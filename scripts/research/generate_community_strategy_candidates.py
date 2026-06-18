@@ -573,15 +573,24 @@ def workflow_for(candidate: Candidate) -> dict[str, Any]:
                 },
                 "outputObjectType": "decision_result",
             },
+            {
+                "nodeId": "trade_signal_batch",
+                "type": "execution.trade_signal_batch",
+                "title": "Trade Signal Batch",
+                "config": {"channel": "strategy_studio.trade_signals", "execution": BACKTEST_PROTOCOL["execution"]},
+                "outputObjectType": "trade_signal_batch",
+            },
         ],
         "edges": [
             {"fromNodeId": "market_bars", "toNodeId": "community_signal", "fromPath": "$.data.bars", "toInputKey": "bars"},
+            {"fromNodeId": "community_signal", "toNodeId": "trade_signal_batch", "fromPath": "$", "toInputKey": "decision"},
         ],
         "executionProfile": {
             "subscriptionTargets": [{"symbol": "MNQ", "timeframe": "5m"}],
             "runtimeMode": "research",
         },
-        "outputContract": {"type": "decision_result", "publishable": True},
+        "outputNodeId": "trade_signal_batch",
+        "outputContract": {"type": "trade_signal_batch", "publishable": True},
     }
 
 
@@ -603,7 +612,7 @@ def spec_for(candidate: Candidate) -> dict[str, Any]:
             "signalNode": "decision.coded_signal",
             "communityStrategy": candidate.strategy,
             "parameters": candidate.parameters,
-            "nodeTypes": ["input.market_bars", "decision.coded_signal"],
+            "nodeTypes": ["input.market_bars", "decision.coded_signal", "execution.trade_signal_batch"],
             "backtestProtocol": BACKTEST_PROTOCOL,
         },
         "noLookahead": {
@@ -642,7 +651,10 @@ def backtest_queue_item(spec: dict[str, Any]) -> dict[str, Any]:
                     "timeframe": "5m",
                     "startTime": window["startTime"],
                     "endTime": window["endTime"],
-                    "parameters": {"strategyInputs": {"parameters": merged}},
+                    "parameters": {
+                        "strategyInputs": {"parameters": merged},
+                        "nodeOverrides": {"community_signal": {"parameters": merged}},
+                    },
                     "execution": BACKTEST_PROTOCOL["execution"],
                     "tags": ["community-research-candidate", spec["candidateId"], window_name],
                 }

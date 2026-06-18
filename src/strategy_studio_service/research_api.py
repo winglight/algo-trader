@@ -14,6 +14,8 @@ from .research_schemas import (
     StudioResearchGeneratePresetRequest,
     StudioResearchGeneratePresetResponse,
     StudioResearchGenerateSubtitlesResponse,
+    StudioResearchGenerateWorkflowRequest,
+    StudioResearchGenerateWorkflowResponse,
     StudioResearchInputRequest,
     StudioResearchManualSourceRequest,
     StudioResearchSettings,
@@ -230,6 +232,26 @@ async def generate_research_preset(
 ) -> StudioResearchGeneratePresetResponse:
     try:
         return await _service(request).generate_preset(source_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+@router.post(
+    "/strategy-studio/research/sources/{source_id}/generate-workflow",
+    response_model=StudioResearchGenerateWorkflowResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def generate_research_workflow(
+    source_id: str,
+    payload: StudioResearchGenerateWorkflowRequest,
+    request: Request,
+) -> StudioResearchGenerateWorkflowResponse:
+    try:
+        return await _service(request).generate_workflow(source_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     except ValueError as exc:

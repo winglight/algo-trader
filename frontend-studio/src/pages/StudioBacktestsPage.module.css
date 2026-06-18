@@ -314,6 +314,22 @@
   font-weight: 800;
 }
 
+.titleLinkButton {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #0f172a;
+  cursor: pointer;
+  font: inherit;
+  font-weight: inherit;
+  text-align: left;
+}
+
+.titleLinkButton:hover {
+  color: #2563eb;
+  text-decoration: underline;
+}
+
 .metricGrid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));

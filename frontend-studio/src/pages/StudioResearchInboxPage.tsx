@@ -12,6 +12,7 @@ import {
   fetchResearchSources,
   generateResearchSubtitles,
   generateResearchPreset,
+  generateResearchWorkflow,
   saveResearchSettings,
   type StudioResearchCollectRun,
   type StudioResearchSettings,
@@ -23,6 +24,12 @@ import { setActiveView } from '@store/studioShellSlice';
 import { addToast } from '@store/toastSlice';
 import { useTopModalDismiss } from '../utils/modalDismiss';
 import styles from './StudioResearchInboxPage.module.css';
+
+interface StudioResearchInboxPageProps {
+  onOpenAgentForIdea?: (source: StudioResearchSource, target: 'preset' | 'workflow') => void;
+  onOpenPreset?: (presetId: string) => void;
+  onOpenWorkflow?: (workflowId: string) => void;
+}
 
 const defaultSettings: StudioResearchSettings = {
   collectEnabled: false,
@@ -345,7 +352,11 @@ const markdownBlocks = (markdown: string): Array<{ kind: 'heading' | 'list' | 'p
   return blocks.slice(0, 80);
 };
 
-function StudioResearchInboxPage() {
+function StudioResearchInboxPage({
+  onOpenAgentForIdea,
+  onOpenPreset,
+  onOpenWorkflow
+}: StudioResearchInboxPageProps = {}) {
   const dispatch = useAppDispatch();
   const [sources, setSources] = useState<StudioResearchSource[]>([]);
   const [sourcesPage, setSourcesPage] = useState(1);
@@ -368,7 +379,6 @@ function StudioResearchInboxPage() {
   const [jsonModalOpen, setJsonModalOpen] = useState(false);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
   const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
-  const [presetModalOpen, setPresetModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<StudioResearchSource | null>(null);
   const [deletingSourceId, setDeletingSourceId] = useState<string | null>(null);
   const [collectModalOpen, setCollectModalOpen] = useState(false);
@@ -384,7 +394,6 @@ function StudioResearchInboxPage() {
   const jsonModalDismiss = useTopModalDismiss(jsonModalOpen, () => setJsonModalOpen(false));
   const noteModalDismiss = useTopModalDismiss(noteModalOpen, () => setNoteModalOpen(false));
   const duplicateModalDismiss = useTopModalDismiss(duplicateModalOpen, () => setDuplicateModalOpen(false));
-  const presetModalDismiss = useTopModalDismiss(presetModalOpen, () => setPresetModalOpen(false));
   const deleteConfirmModalDismiss = useTopModalDismiss(Boolean(deleteTarget), () => setDeleteTarget(null));
   const collectModalDismiss = useTopModalDismiss(collectModalOpen, () => setCollectModalOpen(false));
   const [manualInput, setManualInput] = useState('');
@@ -401,7 +410,6 @@ function StudioResearchInboxPage() {
   const [searchText, setSearchText] = useState('');
   const [noteText, setNoteText] = useState('');
   const [duplicateOfSourceId, setDuplicateOfSourceId] = useState('');
-  const [presetDraft, setPresetDraft] = useState({ presetId: '', name: '' });
   const listScrollRef = useRef<HTMLDivElement | null>(null);
 
   const selectCollectRun = useCallback((run: StudioResearchCollectRun | null) => {
@@ -947,23 +955,49 @@ function StudioResearchInboxPage() {
     setFeedback('Duplicate link saved.');
   };
 
+  const linkedPresetId = (source: StudioResearchSource | null | undefined): string | null => {
+    const value = source?.latestAction?.linkedPresetId;
+    return typeof value === 'string' && value.trim() ? value.trim() : null;
+  };
+
+  const linkedWorkflowId = (source: StudioResearchSource | null | undefined): string | null => {
+    const value = source?.latestAction?.linkedWorkflowId;
+    return typeof value === 'string' && value.trim() ? value.trim() : null;
+  };
+
   const generatePreset = async (source: StudioResearchSource) => {
+    onOpenAgentForIdea?.(source, 'preset');
     setError(null);
     setFeedback(null);
     try {
       const result = await generateResearchPreset(source.sourceId, {
-        presetId: presetDraft.presetId || null,
-        name: presetDraft.name || source.title,
+        presetId: linkedPresetId(source),
+        name: source.title,
         category: 'research',
         conflictPolicy: 'version'
       });
-      setPresetDraft({ presetId: '', name: '' });
-      setPresetModalOpen(false);
-      setFeedback(`Preset generated: ${result.preset.presetId}`);
+      setFeedback(`${result.created ? 'Preset generated' : 'Preset updated'}: ${result.preset.presetId}`);
+      setSources((current) => mergeSource(current, result.source));
+      dispatch(setActiveView('workflow-market'));
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to generate preset.');
+    }
+  };
+
+  const generateWorkflow = async (source: StudioResearchSource) => {
+    onOpenAgentForIdea?.(source, 'workflow');
+    setError(null);
+    setFeedback(null);
+    try {
+      const result = await generateResearchWorkflow(source.sourceId, {
+        workflowId: linkedWorkflowId(source),
+        name: source.title
+      });
+      setFeedback(`${result.created ? 'Workflow generated' : 'Workflow updated'}: ${result.workflow.workflowId}`);
       setSources((current) => mergeSource(current, result.source));
       dispatch(setActiveView('workspace'));
     } catch (nextError) {
-      setError(nextError instanceof Error ? nextError.message : 'Failed to generate preset.');
+      setError(nextError instanceof Error ? nextError.message : 'Failed to generate workflow.');
     }
   };
 
@@ -1291,6 +1325,10 @@ function StudioResearchInboxPage() {
                   <strong>{formatDateTime(selected.collectedAt)}</strong>
                   <span>Action</span>
                   <strong>{String(selected.latestAction?.actionType || 'none')}</strong>
+                  <span>Preset</span>
+                  <strong>{linkedPresetId(selected) ?? 'n/a'}</strong>
+                  <span>Workflow</span>
+                  <strong>{linkedWorkflowId(selected) ?? 'n/a'}</strong>
                   <span>Recommended</span>
                   <strong>{String(selected.latestEvaluation?.recommendedAction || 'n/a')}</strong>
                 </div>
@@ -1390,7 +1428,18 @@ function StudioResearchInboxPage() {
                   ) : null}
                   <button type="button" onClick={() => setNoteModalOpen(true)}>Add Note</button>
                   <button type="button" onClick={() => setDuplicateModalOpen(true)}>Mark Duplicate</button>
-                  <button type="button" onClick={() => setPresetModalOpen(true)}>Generate Preset</button>
+                  <button type="button" onClick={() => void generatePreset(selected)}>
+                    {linkedPresetId(selected) ? 'Update Preset' : 'Generate Preset'}
+                  </button>
+                  <button type="button" onClick={() => void generateWorkflow(selected)}>
+                    {linkedWorkflowId(selected) ? 'Update Workflow' : 'Generate Workflow'}
+                  </button>
+                  {linkedPresetId(selected) && onOpenPreset ? (
+                    <button type="button" onClick={() => onOpenPreset(linkedPresetId(selected) ?? '')}>Open Preset</button>
+                  ) : null}
+                  {linkedWorkflowId(selected) && onOpenWorkflow ? (
+                    <button type="button" onClick={() => onOpenWorkflow(linkedWorkflowId(selected) ?? '')}>Open Workflow</button>
+                  ) : null}
                 </div>
                 {selected.sourceType === 'github' ? (
                   <div className={styles.readmePanel}>
@@ -1558,22 +1607,6 @@ function StudioResearchInboxPage() {
             <div className={styles.modalActions}>
               <button type="button" onClick={() => setDuplicateModalOpen(false)}>Cancel</button>
               <button type="submit" className={styles.primary}>Mark duplicate</button>
-            </div>
-          </form>
-        </div>
-      ) : null}
-      {selected && presetModalOpen ? (
-        <div className={styles.modalBackdrop} role="presentation" onClick={presetModalDismiss.handleBackdropClick}>
-          <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void generatePreset(selected); }}>
-            <div className={styles.modalHeader}>
-              <h3>Generate Preset</h3>
-              <button type="button" aria-label="Close" onClick={() => setPresetModalOpen(false)}>×</button>
-            </div>
-            <input placeholder="Preset id optional" value={presetDraft.presetId} onChange={(event) => setPresetDraft({ ...presetDraft, presetId: event.target.value })} />
-            <input placeholder="Preset name" value={presetDraft.name} onChange={(event) => setPresetDraft({ ...presetDraft, name: event.target.value })} />
-            <div className={styles.modalActions}>
-              <button type="button" onClick={() => setPresetModalOpen(false)}>Cancel</button>
-              <button type="submit" className={styles.primary}>Generate Preset</button>
             </div>
           </form>
         </div>

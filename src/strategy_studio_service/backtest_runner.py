@@ -574,6 +574,7 @@ class StudioBacktestRunner:
             workflow_id=request.workflow_id,
             inline_workflow=None,
         )
+        workflow = self._apply_node_overrides(workflow, request.parameters.node_overrides)
         workflow_version = request.workflow_version
         if workflow_version is None:
             with contextlib.suppress(Exception):
@@ -959,6 +960,7 @@ class StudioBacktestRunner:
                 workflow_id=request.workflow_id,
                 inline_workflow=None,
             )
+            workflow = self._apply_node_overrides(workflow, request.parameters.node_overrides)
             workflow = self._project_workflow_symbols_for_backtest(workflow, request)
             try:
                 market_data = await self._load_market_data(workflow, request)
@@ -1287,6 +1289,21 @@ class StudioBacktestRunner:
             value = initial_cash + ((close - initial_close) * quantity * point_value)
             curve.append({"time": timestamp.isoformat(), "value": value})
         return curve
+
+    @staticmethod
+    def _apply_node_overrides(workflow: Any, node_overrides: Mapping[str, Any]) -> Any:
+        if not node_overrides:
+            return workflow
+        patched = workflow.model_copy(deep=True) if hasattr(workflow, "model_copy") else copy.deepcopy(workflow)
+        for node in getattr(patched, "nodes", []) or []:
+            node_id = str(getattr(node, "node_id", "") or getattr(node, "nodeId", "") or "")
+            override = node_overrides.get(node_id)
+            if not isinstance(override, Mapping):
+                continue
+            config_patch = override.get("config") if isinstance(override.get("config"), Mapping) else override
+            current_config = dict(getattr(node, "config", {}) or {})
+            node.config = {**current_config, **dict(config_patch)}
+        return patched
 
     @staticmethod
     def _coerce_bar_close(bar: Mapping[str, Any]) -> float | None:

@@ -41,6 +41,7 @@ import {
   deleteWorkflow,
   deletePreset,
   debugRunNode,
+  fetchBacktestRuns,
   fetchArtifactChart,
   fetchArtifactPage,
   fetchArtifactPreview,
@@ -62,6 +63,7 @@ import {
   fetchWorkflowRunNodes,
   fetchWorkflowRuns,
   fetchWorkflows,
+  fetchSimulationRuns,
   importPreset,
   previewEffectiveRuntime,
   resolveWorkflowBindings,
@@ -77,6 +79,7 @@ import {
   type StudioArtifactChartResponse,
   type StudioArtifactPageResponse,
   type StudioArtifactPreviewResponse,
+  type StudioBacktestRunSummary,
   type StudioNodeRegistryResponse,
   type StudioPresetDetailResponse,
   type StudioPresetSummary,
@@ -85,7 +88,9 @@ import {
   type StudioSubscriptionTargetDefinition,
   type StudioRiskEEValidateResponse,
   type StudioEffectiveRuntimePreviewResponse,
+  type StudioResearchSource,
   type StudioSimulationRecommendationPatch,
+  type StudioSimulationRunSummary,
   type StudioSimulationTemplate,
   type StudioSpecTemplateListResponse,
   type StudioSpecSummaryResponse,
@@ -113,6 +118,7 @@ import StudioSimulationsPage from './StudioSimulationsPage';
 import StudioResearchInboxPage from './StudioResearchInboxPage';
 
 type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs';
+type WorkflowDesignerPanel = 'designer' | 'backtests' | 'simulations';
 type StageId = 'screener' | 'technical' | 'options' | 'signal';
 const ARTIFACT_CHART_WINDOW_SIZE = 500;
 const WORKSPACE_WORKFLOW_PAGE_SIZE = 10;
@@ -142,7 +148,7 @@ type ArtifactChartMarker = {
   price?: number | null;
 };
 type SpecEditorKind = 'risk' | 'ee' | 'order' | 'simulation';
-type AgentDialogMode = 'generate' | 'modify-preset' | 'modify-workflow';
+type AgentDialogMode = 'generate' | 'modify-preset' | 'modify-workflow' | 'research-preset' | 'research-workflow';
 type WorkflowEvaluationReport = {
   evaluation: Record<string, unknown>;
   diff: Record<string, unknown> | null;
@@ -159,11 +165,12 @@ const AGENT_COMMAND_HINTS = [
   { command: '/evaluate_workflow', label: 'Evaluate Workflow', description: 'Analyze the selected workflow without extra input.', modes: ['modify-workflow'] },
   { command: '/modify_workflow', label: 'Modify Workflow', description: 'Change nodes or runtime configuration.', modes: ['modify-workflow'] },
   { command: '/modify_preset', label: 'Modify Preset', description: 'Generate a revised preset.', modes: ['modify-preset'] },
-  { command: '/generate_strategy_intent', label: 'Strategy Intent', description: 'Generate strategy intent from the request.', modes: ['generate'] },
-  { command: '/generate_preset_yaml', label: 'Preset YAML', description: 'Generate preset JSON/YAML from strategy intent.', modes: ['generate'] },
-  { command: '/examples', label: 'Examples', description: 'Show sample prompts.', modes: ['generate', 'modify-preset', 'modify-workflow'] },
-  { command: '/status', label: 'Status', description: 'Show session state.', modes: ['generate', 'modify-preset', 'modify-workflow'] },
-  { command: '/artifacts', label: 'Artifacts', description: 'Show generated results.', modes: ['generate', 'modify-preset', 'modify-workflow'] }
+  { command: '/generate_strategy_intent', label: 'Strategy Intent', description: 'Generate strategy intent from the request.', modes: ['generate', 'research-preset', 'research-workflow'] },
+  { command: '/generate_preset_yaml', label: 'Preset YAML', description: 'Generate preset JSON/YAML from strategy intent.', modes: ['generate', 'research-preset'] },
+  { command: '/modify_workflow', label: 'Workflow', description: 'Generate or update a workflow from the idea.', modes: ['research-workflow'] },
+  { command: '/examples', label: 'Examples', description: 'Show sample prompts.', modes: ['generate', 'modify-preset', 'modify-workflow', 'research-preset', 'research-workflow'] },
+  { command: '/status', label: 'Status', description: 'Show session state.', modes: ['generate', 'modify-preset', 'modify-workflow', 'research-preset', 'research-workflow'] },
+  { command: '/artifacts', label: 'Artifacts', description: 'Show generated results.', modes: ['generate', 'modify-preset', 'modify-workflow', 'research-preset', 'research-workflow'] }
 ];
 
 const WORKFLOW_AGENT_SCOPE_HINTS = [
@@ -286,6 +293,20 @@ const DEFAULT_USER_LABEL = 'guest';
 
 const formatTime = (value?: string | null): string => {
   return formatBrowserDateTime(value, '—');
+};
+
+const formatCompactNumber = (value?: number | null, digits = 2): string => {
+  if (value == null || !Number.isFinite(value)) {
+    return '—';
+  }
+  return new Intl.NumberFormat(undefined, { maximumFractionDigits: digits }).format(value);
+};
+
+const formatCompactPercent = (value?: number | null): string => {
+  if (value == null || !Number.isFinite(value)) {
+    return '—';
+  }
+  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 1, style: 'percent' }).format(value);
 };
 
 const compactHash = (value?: string | null): string => {
@@ -2857,8 +2878,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [loadingWorkflowDetail, setLoadingWorkflowDetail] = useState(false);
   const [selectedEditorNodeId, setSelectedEditorNodeId] = useState<string | null>(null);
   const [backtestWorkflowId, setBacktestWorkflowId] = useState<string | null>(null);
+  const [backtestRunId, setBacktestRunId] = useState<string | null>(null);
   const [backtestCreateNonce, setBacktestCreateNonce] = useState(0);
   const [simulationWorkflowId, setSimulationWorkflowId] = useState<string | null>(null);
+  const [simulationRunId, setSimulationRunId] = useState<string | null>(null);
   const [simulationCreateNonce, setSimulationCreateNonce] = useState(0);
 
   const [presets, setPresets] = useState<StudioPresetSummary[]>([]);
@@ -2910,6 +2933,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [stageJobs, setStageJobs] = useState<Record<string, StudioStageJobStatusResponse>>({});
 
   const [detailTab, setDetailTab] = useState<WorkflowDetailTab>('designer');
+  const [designerPanel, setDesignerPanel] = useState<WorkflowDesignerPanel>('designer');
+  const [relatedBacktestRuns, setRelatedBacktestRuns] = useState<StudioBacktestRunSummary[]>([]);
+  const [relatedBacktestTotal, setRelatedBacktestTotal] = useState(0);
+  const [loadingRelatedBacktests, setLoadingRelatedBacktests] = useState(false);
+  const [relatedSimulationRuns, setRelatedSimulationRuns] = useState<StudioSimulationRunSummary[]>([]);
+  const [relatedSimulationTotal, setRelatedSimulationTotal] = useState(0);
+  const [loadingRelatedSimulations, setLoadingRelatedSimulations] = useState(false);
   const [selectedStageId, setSelectedStageId] = useState<StageId>('screener');
   const [nodeConfigText, setNodeConfigText] = useState('{}');
   const [specEditorKind, setSpecEditorKind] = useState<SpecEditorKind | null>(null);
@@ -2923,6 +2953,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [effectiveRuntimePreview, setEffectiveRuntimePreview] = useState<StudioEffectiveRuntimePreviewResponse | null>(null);
   const [validatingRuntimeRules, setValidatingRuntimeRules] = useState(false);
   const [agentDialogMode, setAgentDialogMode] = useState<AgentDialogMode | null>(null);
+  const [agentResearchSource, setAgentResearchSource] = useState<StudioResearchSource | null>(null);
   const [agentPrompt, setAgentPrompt] = useState('');
   const [agentSession, setAgentSession] = useState<StudioAgentSession | null>(null);
   const [agentSessions, setAgentSessions] = useState<StudioAgentSessionListResponse['items']>([]);
@@ -3090,9 +3121,28 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         simulationSpec: workflowDraft.simulationSpec ?? null
       };
     }
+    if ((agentDialogMode === 'research-preset' || agentDialogMode === 'research-workflow') && agentResearchSource) {
+      context.researchSource = agentResearchSource;
+      context.researchIdea = {
+        sourceId: agentResearchSource.sourceId,
+        title: agentResearchSource.title,
+        sourceType: agentResearchSource.sourceType,
+        url: agentResearchSource.url ?? null,
+        latestEvaluation: agentResearchSource.latestEvaluation ?? null,
+        latestAction: agentResearchSource.latestAction ?? null,
+        source: agentResearchSource.source
+      };
+      context.targetArtifact = agentDialogMode === 'research-preset' ? 'preset' : 'workflow';
+    }
     return context;
-  }, [agentDialogMode, presetDetail?.preset, selectedPreset, workflowDetail?.sourceWorkspaceId, workflowDraft]);
+  }, [agentDialogMode, agentResearchSource, presetDetail?.preset, selectedPreset, workflowDetail?.sourceWorkspaceId, workflowDraft]);
   const agentDialogTitle = useMemo(() => {
+    if (agentDialogMode === 'research-preset') {
+      return agentResearchSource ? `Idea Agent: ${agentResearchSource.title}` : 'Idea Preset Agent';
+    }
+    if (agentDialogMode === 'research-workflow') {
+      return agentResearchSource ? `Idea Workflow Agent: ${agentResearchSource.title}` : 'Idea Workflow Agent';
+    }
     if (agentDialogMode === 'modify-preset') {
       return selectedPreset ? `Preset Agent: ${selectedPreset.name}` : 'Preset Agent';
     }
@@ -3100,14 +3150,24 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       return workflowDraft ? `Workflow Agent: ${workflowDraft.name}` : 'Workflow Agent';
     }
     return 'Strategy Studio V2 Agent';
-  }, [agentDialogMode, selectedPreset, workflowDraft]);
+  }, [agentDialogMode, agentResearchSource, selectedPreset, workflowDraft]);
   const agentPrimaryActionLabel =
-    agentDialogMode === 'modify-preset'
-      ? 'Generate Preset Revision'
-      : agentDialogMode === 'modify-workflow'
-        ? 'Evaluate Workflow'
-        : 'Generate Preset';
+    agentDialogMode === 'research-preset'
+      ? 'Generate Preset'
+      : agentDialogMode === 'research-workflow'
+        ? 'Generate Workflow'
+        : agentDialogMode === 'modify-preset'
+          ? 'Generate Preset Revision'
+          : agentDialogMode === 'modify-workflow'
+            ? 'Evaluate Workflow'
+            : 'Generate Preset';
   const buildAgentSessionTitle = useCallback((mode: AgentDialogMode, prompt = ''): string => {
+    if (mode === 'research-preset') {
+      return `Idea Preset: ${normalizeAgentSessionTitlePart(agentResearchSource?.title, 'Research Idea')}`;
+    }
+    if (mode === 'research-workflow') {
+      return `Idea Workflow: ${normalizeAgentSessionTitlePart(agentResearchSource?.title, 'Research Idea')}`;
+    }
     if (mode === 'modify-workflow') {
       return `Revision: ${normalizeAgentSessionTitlePart(workflowDraft?.name, 'Workflow')}`;
     }
@@ -3115,7 +3175,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       return `Revision: ${normalizeAgentSessionTitlePart(selectedPreset?.name, 'Preset')}`;
     }
     return `New Preset: ${titleFromAgentPrompt(prompt, 'Untitled Preset')}`;
-  }, [selectedPreset?.name, workflowDraft?.name]);
+  }, [agentResearchSource?.title, selectedPreset?.name, workflowDraft?.name]);
   const selectedEditorNode = useMemo(
     () => workflowDraft?.nodes.find((item) => item.nodeId === selectedEditorNodeId) ?? null,
     [selectedEditorNodeId, workflowDraft]
@@ -3516,6 +3576,70 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       cancelled = true;
     };
   }, [refreshBase]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadRelatedBacktests = async () => {
+      if (activeView !== 'workspace' || detailTab !== 'designer' || designerPanel !== 'backtests' || !selectedWorkflowId) {
+        return;
+      }
+      setLoadingRelatedBacktests(true);
+      try {
+        const response = await fetchBacktestRuns({
+          workflowId: selectedWorkflowId,
+          page: 1,
+          pageSize: WORKSPACE_WORKFLOW_PAGE_SIZE
+        });
+        if (cancelled) {
+          return;
+        }
+        setRelatedBacktestRuns(response.items);
+        setRelatedBacktestTotal(response.total);
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load related backtests');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingRelatedBacktests(false);
+        }
+      }
+    };
+    void loadRelatedBacktests();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, designerPanel, detailTab, selectedWorkflowId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadRelatedSimulations = async () => {
+      if (activeView !== 'workspace' || detailTab !== 'designer' || designerPanel !== 'simulations' || !selectedWorkflowId) {
+        return;
+      }
+      setLoadingRelatedSimulations(true);
+      try {
+        const response = await fetchSimulationRuns({ workflowId: selectedWorkflowId });
+        if (cancelled) {
+          return;
+        }
+        setRelatedSimulationRuns(response.items.slice(0, WORKSPACE_WORKFLOW_PAGE_SIZE));
+        setRelatedSimulationTotal(response.total);
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load related simulations');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingRelatedSimulations(false);
+        }
+      }
+    };
+    void loadRelatedSimulations();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, designerPanel, detailTab, selectedWorkflowId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -4096,6 +4220,71 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setSelectedWorkflowId(workflowId);
     },
     [confirmDiscardWorkflowDesignerChanges, selectedWorkflowId]
+  );
+
+  const openWorkflowFromRun = useCallback(
+    (workflowId: string) => {
+      if (!workflowId || (workflowId !== selectedWorkflowId && !confirmDiscardWorkflowDesignerChanges())) {
+        return;
+      }
+      setSelectedWorkflowId(workflowId);
+      setDetailTab('designer');
+      setDesignerPanel('designer');
+      startTransition(() => {
+        dispatch(setActiveView('workspace'));
+      });
+    },
+    [confirmDiscardWorkflowDesignerChanges, dispatch, selectedWorkflowId]
+  );
+
+  const openPresetFromResearch = useCallback((presetId: string) => {
+    if (!presetId) {
+      return;
+    }
+    setSelectedPresetId(presetId);
+    void fetchPresetDetail(presetId).then((response) => {
+      setPresetDetail(response);
+      const preset = response.preset;
+      const summary: StudioPresetSummary = {
+        presetId: preset.presetId,
+        version: preset.version,
+        revisionNumber: preset.revisionNumber,
+        baseName: preset.baseName,
+        name: preset.name,
+        category: preset.category,
+        description: preset.description,
+        source: preset.source,
+        status: String(preset.lifecycle?.status ?? 'draft'),
+        requiresReview: Boolean(preset.lifecycle?.requires_review ?? preset.lifecycle?.requiresReview ?? false),
+        tags: preset.tags ?? [],
+        updatedAt: response.updatedAt ?? null,
+        installCount: preset.installCount ?? 0
+      };
+      setPresets((current) => [summary, ...current.filter((item) => item.presetId !== presetId)]);
+    }).catch((loadError: unknown) => {
+      setError(loadError instanceof Error ? loadError.message : 'Failed to load preset detail');
+    });
+    startTransition(() => {
+      dispatch(setActiveView('workflow-market'));
+    });
+  }, [dispatch]);
+
+  const openBacktestRunDetail = useCallback(
+    (run: StudioBacktestRunSummary) => {
+      setBacktestWorkflowId(run.workflowId);
+      setBacktestRunId(run.runId);
+      switchActiveView('backtests');
+    },
+    [switchActiveView]
+  );
+
+  const openSimulationRunDetail = useCallback(
+    (run: StudioSimulationRunSummary) => {
+      setSimulationWorkflowId(run.workflowId);
+      setSimulationRunId(run.runId);
+      switchActiveView('simulations');
+    },
+    [switchActiveView]
   );
 
   const persistNodePositions = useCallback(
@@ -4901,6 +5090,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       return;
     }
     setBacktestWorkflowId(selectedWorkflowId);
+    setBacktestRunId(null);
     setBacktestCreateNonce((current) => current + 1);
     switchActiveView('backtests');
   };
@@ -4914,6 +5104,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       return;
     }
     setSimulationWorkflowId(selectedWorkflowId);
+    setSimulationRunId(null);
     setSimulationCreateNonce((current) => current + 1);
     switchActiveView('simulations');
   };
@@ -5230,13 +5421,28 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
   const openAgentDialog = (mode: AgentDialogMode) => {
     setAgentDialogMode(mode);
+    setAgentResearchSource(null);
     setAgentPrompt('');
     setAgentSession(null);
     setAgentDialogError(null);
   };
 
+  const openResearchAgentDialog = useCallback((source: StudioResearchSource, target: 'preset' | 'workflow') => {
+    const mode: AgentDialogMode = target === 'preset' ? 'research-preset' : 'research-workflow';
+    setAgentDialogMode(mode);
+    setAgentResearchSource(source);
+    setAgentPrompt(
+      target === 'preset'
+        ? `/generate_preset_yaml\nGenerate or update the one-to-one preset for research idea ${source.sourceId}: ${source.title}`
+        : `/modify_workflow\nGenerate or update the one-to-one workflow for research idea ${source.sourceId}: ${source.title}`
+    );
+    setAgentSession(null);
+    setAgentDialogError(null);
+  }, []);
+
   const closeAgentDialog = useCallback(() => {
     setAgentDialogMode(null);
+    setAgentResearchSource(null);
     setAgentBusy(false);
     setAgentDialogError(null);
   }, []);
@@ -5788,6 +5994,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         ? 'Examples: evaluate this workflow; tighten Risk Policy max loss; enable Simulation profile; change Exit Engine hard stop and take profit; update Order Spec slippage guards.'
                         : agentDialogMode === 'modify-preset'
                           ? 'Describe how the selected preset should change.'
+                          : agentDialogMode === 'research-preset'
+                            ? 'Generate or update the one-to-one preset for this research idea.'
+                            : agentDialogMode === 'research-workflow'
+                              ? 'Generate or update the one-to-one workflow for this research idea.'
                           : 'Describe a new SPEC V2 preset to generate.'
                     }
                     spellCheck={false}
@@ -7508,6 +7718,70 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     </div>
   );
 
+  const relatedDesignerPanel = designerPanel === 'backtests' ? (
+    <div className={styles.relatedRunPanel}>
+      {loadingRelatedBacktests ? <div className={styles.loadingState}>Loading related backtests...</div> : null}
+      {!loadingRelatedBacktests && !relatedBacktestRuns.length ? <div className={styles.empty}>No backtests found for this workflow.</div> : null}
+      <div className={styles.relatedRunList}>
+        {relatedBacktestRuns.map((run) => (
+          <button key={run.runId} type="button" className={styles.relatedRunItem} onClick={() => openBacktestRunDetail(run)}>
+            <div className={styles.relatedRunItemHeader}>
+              <strong>{run.strategyName}</strong>
+              <span className={styles.badge}>{run.status}</span>
+            </div>
+            <div className={styles.relatedRunMeta}>
+              <span>Run {compactHash(run.runId)}</span>
+              <span>V{run.workflowVersion ?? '-'}</span>
+              <span>{run.symbols.join(', ') || '-'}</span>
+              <span>{(run.timeframes?.length ? run.timeframes : [run.timeframe]).join(', ')}</span>
+              <span>{formatTime(run.startTime)} - {formatTime(run.endTime)}</span>
+            </div>
+            <div className={styles.relatedRunMetrics}>
+              <span>PnL <strong>{formatCompactNumber(run.totalPnl)}</strong></span>
+              <span>Win <strong>{formatCompactPercent(run.winRate)}</strong></span>
+              <span>Trades <strong>{run.liveTradeCount}</strong></span>
+              <span>Updated <strong>{formatTime(run.updatedAt)}</strong></span>
+            </div>
+          </button>
+        ))}
+      </div>
+      {!loadingRelatedBacktests && relatedBacktestTotal > relatedBacktestRuns.length ? (
+        <div className={styles.listStatus}>Showing {relatedBacktestRuns.length} of {relatedBacktestTotal} backtests.</div>
+      ) : null}
+    </div>
+  ) : designerPanel === 'simulations' ? (
+    <div className={styles.relatedRunPanel}>
+      {loadingRelatedSimulations ? <div className={styles.loadingState}>Loading related simulations...</div> : null}
+      {!loadingRelatedSimulations && !relatedSimulationRuns.length ? <div className={styles.empty}>No simulations found for this workflow.</div> : null}
+      <div className={styles.relatedRunList}>
+        {relatedSimulationRuns.map((run) => (
+          <button key={run.runId} type="button" className={styles.relatedRunItem} onClick={() => openSimulationRunDetail(run)}>
+            <div className={styles.relatedRunItemHeader}>
+              <strong>{run.strategyName}</strong>
+              <span className={styles.badge}>{run.status}</span>
+            </div>
+            <div className={styles.relatedRunMeta}>
+              <span>Run {compactHash(run.runId)}</span>
+              <span>V{run.workflowVersion ?? '-'}</span>
+              <span>{run.symbols.join(', ') || '-'}</span>
+              <span>{(run.timeframes?.length ? run.timeframes : [run.timeframe]).join(', ')}</span>
+              <span>{formatTime(run.startTime)} - {formatTime(run.endTime)}</span>
+            </div>
+            <div className={styles.relatedRunMetrics}>
+              <span>Verdict <strong>{run.verdict ?? '-'}</strong></span>
+              <span>Confidence <strong>{formatCompactNumber(run.confidenceScore)}</strong></span>
+              <span>Template <strong>{run.templateId}</strong></span>
+              <span>Updated <strong>{formatTime(run.updatedAt)}</strong></span>
+            </div>
+          </button>
+        ))}
+      </div>
+      {!loadingRelatedSimulations && relatedSimulationTotal > relatedSimulationRuns.length ? (
+        <div className={styles.listStatus}>Showing {relatedSimulationRuns.length} of {relatedSimulationTotal} simulations.</div>
+      ) : null}
+    </div>
+  ) : null;
+
   const designerCanvas = workflowDraft ? (
     <div className={styles.canvasCard}>
       <div className={styles.sectionHeader}>
@@ -7516,6 +7790,16 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           <h3 className={styles.sectionTitle}>Workflow Designer</h3>
         </div>
         <div className={styles.cardActions}>
+          {(['designer', 'backtests', 'simulations'] as WorkflowDesignerPanel[]).map((item) => (
+            <button
+              key={item}
+              type="button"
+              className={clsx(styles.tabButton, designerPanel === item && styles.tabButtonActive)}
+              onClick={() => setDesignerPanel(item)}
+            >
+              {item === 'designer' ? 'Designer' : item === 'backtests' ? 'Backtests' : 'Simulations'}
+            </button>
+          ))}
           <button type="button" className={styles.secondaryButton} onClick={openWorkflowVersionsModal} disabled={!selectedWorkflowId}>
             Versions
           </button>
@@ -7558,6 +7842,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           </button>
         </div>
       </div>
+      {designerPanel !== 'designer' ? relatedDesignerPanel : null}
+      {designerPanel === 'designer' ? (
+        <>
       <div className={styles.configStrip}>
         {runtimeConfigCards.map((item) => (
           <div key={item.kind} className={styles.configBlockCard}>
@@ -7828,6 +8115,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           ) : null}
         </div>
       </div>
+        </>
+      ) : null}
     </div>
   ) : (
     <div className={styles.empty}>No workflow selected.</div>
@@ -9124,26 +9413,36 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
         {loading ? <div className={styles.loadingState}>Loading studio workspace...</div> : null}
         {!loading && activeView === 'workspace' ? workspaceView : null}
-        {!loading && activeView === 'research' ? <StudioResearchInboxPage /> : null}
+        {!loading && activeView === 'research' ? (
+          <StudioResearchInboxPage
+            onOpenAgentForIdea={openResearchAgentDialog}
+            onOpenPreset={openPresetFromResearch}
+            onOpenWorkflow={openWorkflowFromRun}
+          />
+        ) : null}
         {!loading && activeView === 'workflow-market' ? presetView : null}
         {!loading && activeView === 'agents' ? agentsView : null}
         {!loading && activeView === 'backtests' ? (
           <StudioBacktestsPage
             embedded
             initialWorkflowId={backtestWorkflowId ?? selectedWorkflowId}
+            initialRunId={backtestRunId}
             autoOpenCreateKey={backtestCreateNonce}
             onAutoOpenCreateHandled={handleBacktestCreateAutoOpenHandled}
+            onOpenWorkflow={openWorkflowFromRun}
           />
         ) : null}
         {!loading && activeView === 'simulations' ? (
           <StudioSimulationsPage
             embedded
             initialWorkflowId={simulationWorkflowId ?? selectedWorkflowId}
+            initialRunId={simulationRunId}
             initialWorkflowName={workflowDraft?.name ?? workflowDetail?.workflow?.name ?? null}
             initialWorkflowVersion={workflowDetail?.versionNumber ?? null}
             autoOpenCreateKey={simulationCreateNonce}
             onAutoOpenCreateHandled={handleSimulationCreateAutoOpenHandled}
             onApplyRecommendationPatch={handleApplySimulationRecommendationPatch}
+            onOpenWorkflow={openWorkflowFromRun}
           />
         ) : null}
       </main>

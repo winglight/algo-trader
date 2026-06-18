@@ -35,11 +35,13 @@ import styles from './StudioBacktestsPage.module.css';
 interface StudioSimulationsPageProps {
   embedded?: boolean;
   initialWorkflowId?: string | null;
+  initialRunId?: string | null;
   initialWorkflowName?: string | null;
   initialWorkflowVersion?: number | null;
   autoOpenCreateKey?: number;
   onAutoOpenCreateHandled?: (key: number) => void;
   onApplyRecommendationPatch?: (patch: StudioSimulationRecommendationPatch) => Promise<void> | void;
+  onOpenWorkflow?: (workflowId: string) => void;
 }
 
 type SimulationStreamPayload = {
@@ -295,11 +297,13 @@ const buildSimulationStages = (templateId: string, phaseIds: string[]) => {
 export default function StudioSimulationsPage({
   embedded = false,
   initialWorkflowId,
+  initialRunId,
   initialWorkflowName,
   initialWorkflowVersion,
   autoOpenCreateKey = 0,
   onAutoOpenCreateHandled,
-  onApplyRecommendationPatch
+  onApplyRecommendationPatch,
+  onOpenWorkflow
 }: StudioSimulationsPageProps) {
   const dispatch = useAppDispatch();
   const [runs, setRuns] = useState<StudioSimulationRunSummary[]>([]);
@@ -523,9 +527,17 @@ export default function StudioSimulationsPage({
     setLoading(true);
     setError(null);
     try {
-      const response = await fetchSimulationRuns();
+      const response = await fetchSimulationRuns({ workflowId: initialWorkflowId ?? undefined });
       setRuns(response.items);
-      setSelectedRunId((current) => current ?? response.items[0]?.runId ?? null);
+      setSelectedRunId((current) => {
+        if (initialRunId && response.items.some((item) => item.runId === initialRunId)) {
+          return initialRunId;
+        }
+        if (current && response.items.some((item) => item.runId === current)) {
+          return current;
+        }
+        return response.items[0]?.runId ?? null;
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load simulations');
     } finally {
@@ -535,7 +547,13 @@ export default function StudioSimulationsPage({
 
   useEffect(() => {
     void loadRuns();
-  }, []);
+  }, [initialRunId, initialWorkflowId]);
+
+  useEffect(() => {
+    if (initialRunId && runs.some((item) => item.runId === initialRunId)) {
+      setSelectedRunId(initialRunId);
+    }
+  }, [initialRunId, runs]);
 
   useEffect(() => {
     if (initialWorkflowId) {
@@ -1001,7 +1019,13 @@ export default function StudioSimulationsPage({
             <section className={styles.card}>
               <div className={styles.cardHeader}>
                 <div>
-                  <h2 className={styles.cardTitle}>{selectedRun.strategyName}</h2>
+                  <h2 className={styles.cardTitle}>
+                    {onOpenWorkflow ? (
+                      <button type="button" className={styles.titleLinkButton} onClick={() => onOpenWorkflow(selectedRun.workflowId)}>
+                        {selectedRun.strategyName}
+                      </button>
+                    ) : selectedRun.strategyName}
+                  </h2>
                   <p className={styles.subtitle}>V{selectedRun.workflowVersion ?? '-'} · {selectedRun.runId} · {selectedRun.statusMessage ?? selectedRun.status}</p>
                 </div>
                 <div className={styles.headerActions}>

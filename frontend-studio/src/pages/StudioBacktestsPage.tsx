@@ -160,8 +160,10 @@ type MonteCarloStreamPayload = {
 interface StudioBacktestsPageProps {
   embedded?: boolean;
   initialWorkflowId?: string | null;
+  initialRunId?: string | null;
   autoOpenCreateKey?: number;
   onAutoOpenCreateHandled?: (requestKey: number) => void;
+  onOpenWorkflow?: (workflowId: string) => void;
 }
 
 const numberFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
@@ -1310,8 +1312,10 @@ function runStatusClass(status: StudioBacktestRunSummary['status']) {
 export default function StudioBacktestsPage({
   embedded = false,
   initialWorkflowId = null,
+  initialRunId = null,
   autoOpenCreateKey = 0,
-  onAutoOpenCreateHandled
+  onAutoOpenCreateHandled,
+  onOpenWorkflow
 }: StudioBacktestsPageProps) {
   const [searchParams] = useSearchParams();
   const lastAutoOpenCreateKey = useRef(0);
@@ -1358,7 +1362,7 @@ export default function StudioBacktestsPage({
   const [tradesLoading, setTradesLoading] = useState(false);
   const [logsLoading, setLogsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [workflowFilter, setWorkflowFilter] = useState('');
+  const [workflowFilter, setWorkflowFilter] = useState(initialWorkflowId ?? '');
   const [statusFilter, setStatusFilter] = useState('');
   const [symbolFilter, setSymbolFilter] = useState('');
   const [sortField, setSortField] = useState<SortField>('index');
@@ -1423,6 +1427,9 @@ export default function StudioBacktestsPage({
       setRunsTotal(response.total);
       if (!append) {
         setSelectedRunId((current) => {
+          if (initialRunId && response.items.some((item) => item.runId === initialRunId)) {
+            return initialRunId;
+          }
           if (current && response.items.some((item) => item.runId === current)) {
             return current;
           }
@@ -1438,7 +1445,7 @@ export default function StudioBacktestsPage({
         setRunsLoading(false);
       }
     }
-  }, [statusFilter, symbolFilter, workflowFilter]);
+  }, [initialRunId, statusFilter, symbolFilter, workflowFilter]);
 
   useEffect(() => {
     void fetchWorkflows().then((response) => setWorkflows(response.items)).catch((err: unknown) => {
@@ -1460,8 +1467,15 @@ export default function StudioBacktestsPage({
   useEffect(() => {
     if (initialWorkflowId) {
       setForm((current) => ({ ...current, workflowId: initialWorkflowId }));
+      setWorkflowFilter(initialWorkflowId);
     }
   }, [initialWorkflowId]);
+
+  useEffect(() => {
+    if (initialRunId && runs.some((item) => item.runId === initialRunId)) {
+      setSelectedRunId(initialRunId);
+    }
+  }, [initialRunId, runs]);
 
   const openCreateModal = useCallback(() => {
     const dates = defaultDateRange();
@@ -1870,6 +1884,7 @@ export default function StudioBacktestsPage({
   const selectedRunRange = selectedRun ? formatRange(selectedRun.startTime, selectedRun.endTime) : null;
   const reportWorkflow = report ? asRecord(report.workflow) : null;
   const reportWorkflowVersion = reportWorkflow ? workflowVersionLabel(reportWorkflow, selectedRun?.workflowVersion) : null;
+  const reportWorkflowId = String(reportWorkflow?.workflowId ?? selectedRun?.workflowId ?? '');
   const reportTitle = `${String(reportWorkflow?.name ?? selectedRun?.strategyName ?? 'Backtest')}${reportWorkflowVersion ? ` - ${reportWorkflowVersion}` : ''}`;
   const createBatchMonteCarlo = useCallback(async (batchId: string) => {
     const response = await createMonteCarloAnalysis({
@@ -2558,7 +2573,17 @@ export default function StudioBacktestsPage({
             <div className={styles.card}>
               <div className={styles.cardHeader}>
                 <div>
-                  <div className={styles.cardTitle}>{reportTitle}</div>
+                  <div className={styles.cardTitle}>
+                    {onOpenWorkflow && reportWorkflowId ? (
+                      <button
+                        type="button"
+                        className={styles.titleLinkButton}
+                        onClick={() => onOpenWorkflow(reportWorkflowId)}
+                      >
+                        {reportTitle}
+                      </button>
+                    ) : reportTitle}
+                  </div>
                   <div className={styles.runMeta}>
                     <span className={styles.tag}>{String(report.universe.symbols ?? '')}</span>
                     <span className={styles.tag}>{Array.isArray(report.universe.timeframes) ? report.universe.timeframes.join(', ') : String(report.universe.timeframe ?? '')}</span>
@@ -2922,7 +2947,13 @@ export default function StudioBacktestsPage({
             <div className={styles.card}>
               <div className={styles.cardHeader}>
                 <div>
-                  <div className={styles.cardTitle}>{selectedRun.strategyName}</div>
+                  <div className={styles.cardTitle}>
+                    {onOpenWorkflow ? (
+                      <button type="button" className={styles.titleLinkButton} onClick={() => onOpenWorkflow(selectedRun.workflowId)}>
+                        {selectedRun.strategyName}
+                      </button>
+                    ) : selectedRun.strategyName}
+                  </div>
                   <div className={styles.runMeta}>
                     <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
                     <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>
@@ -2952,7 +2983,13 @@ export default function StudioBacktestsPage({
             <div className={styles.card}>
               <div className={styles.cardHeader}>
                 <div>
-                  <div className={styles.cardTitle}>{selectedRun.strategyName}</div>
+                  <div className={styles.cardTitle}>
+                    {onOpenWorkflow ? (
+                      <button type="button" className={styles.titleLinkButton} onClick={() => onOpenWorkflow(selectedRun.workflowId)}>
+                        {selectedRun.strategyName}
+                      </button>
+                    ) : selectedRun.strategyName}
+                  </div>
                   <div className={styles.runMeta}>
                     <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
                     <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>
@@ -2981,7 +3018,13 @@ export default function StudioBacktestsPage({
           <div className={styles.card}>
             <div className={styles.cardHeader}>
               <div>
-                <div className={styles.cardTitle}>{selectedRun.strategyName}</div>
+                <div className={styles.cardTitle}>
+                  {onOpenWorkflow ? (
+                    <button type="button" className={styles.titleLinkButton} onClick={() => onOpenWorkflow(selectedRun.workflowId)}>
+                      {selectedRun.strategyName}
+                    </button>
+                  ) : selectedRun.strategyName}
+                </div>
                 <div className={styles.runMeta}>
                   <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
                   <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>

@@ -4,7 +4,9 @@
 This script creates Strategy Studio workflow/SPEC drafts only. It does not read
 market data and does not calculate backtest results locally. Strategy logic is
 embedded in `decision.coded_signal` so Studio backtest executes the intended
-idea instead of falling back through generic `strategyType` handling.
+idea instead of falling back through generic `strategyType` handling. Each idea
+gets exactly one workflow; parameter variants are backtest inputs, not workflow
+name/version forks.
 """
 
 from __future__ import annotations
@@ -546,10 +548,9 @@ def generate_signal(inputs, config, helpers):
 '''
 
 
-def workflow_for(candidate: Candidate, parameters: dict[str, Any] | None = None, *, variant_id: str | None = None) -> dict[str, Any]:
+def workflow_for(candidate: Candidate) -> dict[str, Any]:
     symbol = candidate.symbols[0]
-    effective_parameters = dict(parameters or candidate.parameters)
-    workflow_suffix = f"_{variant_id}" if variant_id else ""
+    effective_parameters = dict(candidate.parameters)
     nodes: list[dict[str, Any]] = [
         {
             "nodeId": "market_bars",
@@ -608,9 +609,19 @@ def workflow_for(candidate: Candidate, parameters: dict[str, Any] | None = None,
             "outputObjectType": "decision_result",
         }
     )
+    nodes.append(
+        {
+            "nodeId": "trade_signal_batch",
+            "type": "execution.trade_signal_batch",
+            "title": "Trade Signal Batch",
+            "config": {"channel": "strategy_studio.trade_signals", "execution": BACKTEST_PROTOCOL["execution"]},
+            "outputObjectType": "trade_signal_batch",
+        }
+    )
+    edges.append({"fromNodeId": "coded_signal", "toNodeId": "trade_signal_batch", "fromPath": "$", "toInputKey": "decision"})
     return {
-        "workflowId": f"research_coded_{candidate.candidate_id}{workflow_suffix}",
-        "name": f"{candidate.name} coded{f' {variant_id}' if variant_id else ''}",
+        "workflowId": f"research_coded_{candidate.candidate_id}",
+        "name": f"{candidate.name} coded",
         "description": candidate.theory,
         "runtimeMode": "research",
         "metadata": {
@@ -619,7 +630,6 @@ def workflow_for(candidate: Candidate, parameters: dict[str, Any] | None = None,
             "generatedAt": GENERATED_AT,
             "stage": "coded_signal_candidate_workflow",
             "supersedes": f"research_{candidate.candidate_id}",
-            "variantId": variant_id,
             "effectiveParameters": effective_parameters,
         },
         "nodes": nodes,
@@ -633,24 +643,13 @@ def workflow_for(candidate: Candidate, parameters: dict[str, Any] | None = None,
             "runtimeMode": "research",
         },
         "universeSpec": {"symbols": list(candidate.symbols), "primaryTimeframe": BACKTEST_PROTOCOL["timeframe"]},
-        "outputNodeId": "coded_signal",
-        "outputContract": {"type": "decision_result", "publishable": True},
+        "outputNodeId": "trade_signal_batch",
+        "outputContract": {"type": "trade_signal_batch", "publishable": True},
     }
 
 
 def spec_for(candidate: Candidate) -> dict[str, Any]:
     source = SOURCES[candidate.source_key]
-    variant_workflows = []
-    for index, params in enumerate(candidate.variants, start=1):
-        merged = {**candidate.parameters, **params}
-        variant_id = f"v{index}"
-        variant_workflows.append(
-            {
-                "variantId": f"{candidate.candidate_id}-{variant_id}",
-                "workflowId": f"research_coded_{candidate.candidate_id}_{variant_id}",
-                "parameters": merged,
-            }
-        )
     return {
         "candidateId": candidate.candidate_id,
         "name": f"{candidate.name} coded",
@@ -660,7 +659,6 @@ def spec_for(candidate: Candidate) -> dict[str, Any]:
         "sourceSummary": source["summary"],
         "theory": candidate.theory,
         "workflow": workflow_for(candidate),
-        "variantWorkflows": variant_workflows,
         "parameterVariants": candidate.variants,
         "implementableFields": {
             "symbols": list(candidate.symbols),
@@ -668,7 +666,7 @@ def spec_for(candidate: Candidate) -> dict[str, Any]:
             "signalType": candidate.signal_type,
             "signalNode": "decision.coded_signal",
             "parameters": candidate.parameters,
-            "nodeTypes": ["input.market_bars", "decision.coded_signal"],
+            "nodeTypes": ["input.market_bars", "decision.coded_signal", "execution.trade_signal_batch"],
             "backtestProtocol": BACKTEST_PROTOCOL,
         },
         "noLookahead": {
@@ -694,7 +692,6 @@ def backtest_queue_item(spec: dict[str, Any]) -> dict[str, Any]:
     base = dict(spec["implementableFields"]["parameters"])
     for variant_id, params in enumerate(spec["parameterVariants"], start=1):
         merged = {**base, **params}
-        variant_workflow_id = f"research_coded_{spec['candidateId']}_v{variant_id}"
         for window_name in ["inSample", "outOfSample", "paperObservation"]:
             window = BACKTEST_PROTOCOL["windows"][window_name]
             items.append(
@@ -702,12 +699,15 @@ def backtest_queue_item(spec: dict[str, Any]) -> dict[str, Any]:
                     "candidateId": spec["candidateId"],
                     "variantId": f"{spec['candidateId']}-v{variant_id}",
                     "window": window_name,
-                    "workflowId": variant_workflow_id,
+                    "workflowId": spec["workflow"]["workflowId"],
                     "symbols": spec["implementableFields"]["symbols"],
                     "timeframe": BACKTEST_PROTOCOL["timeframe"],
                     "startTime": window["startTime"],
                     "endTime": window["endTime"],
-                    "parameters": {"strategyInputs": {"parameters": merged}},
+                    "parameters": {
+                        "strategyInputs": {"parameters": merged},
+                        "nodeOverrides": {"coded_signal": {"parameters": merged}},
+                    },
                     "execution": BACKTEST_PROTOCOL["execution"],
                     "tags": ["public-source-coded-candidate", spec["candidateId"], window_name],
                 }
@@ -736,15 +736,9 @@ def main() -> None:
     args = parser.parse_args()
     out = Path(args.output_dir)
     specs = [spec_for(item) for item in candidates()]
-    candidate_by_id = {item.candidate_id: item for item in candidates()}
     for spec in specs:
         write_json(out / "specs" / f"{spec['candidateId']}.json", spec)
         write_json(out / "workflows" / f"{spec['workflow']['workflowId']}.json", spec["workflow"])
-        candidate = candidate_by_id[spec["candidateId"]]
-        for index, params in enumerate(candidate.variants, start=1):
-            merged = {**candidate.parameters, **params}
-            variant_workflow = workflow_for(candidate, merged, variant_id=f"v{index}")
-            write_json(out / "workflows" / f"{variant_workflow['workflowId']}.json", variant_workflow)
     queue = [backtest_queue_item(spec) for spec in specs]
     payloads = [research_payload(spec) for spec in specs]
     summary: dict[str, Any] = {

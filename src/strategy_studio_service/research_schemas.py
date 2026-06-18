@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .schemas import StrategyStudioPreset, StrategyStudioWorkflowValidationIssue
+from .schemas import StrategyStudioPreset, StrategyStudioWorkflowDefinition, StrategyStudioWorkflowValidationIssue
 
 
 def default_research_source_urls() -> dict[str, list[str]]:
@@ -235,6 +235,23 @@ class StudioResearchGeneratePresetResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     preset: StrategyStudioPreset
+    source: StudioResearchSourceSummary
+    created: bool
+    issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StudioResearchGenerateWorkflowRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    name: str | None = None
+
+
+class StudioResearchGenerateWorkflowResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    workflow: StrategyStudioWorkflowDefinition
     source: StudioResearchSourceSummary
     created: bool
     issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)

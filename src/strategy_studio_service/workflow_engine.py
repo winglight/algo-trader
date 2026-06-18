@@ -3039,31 +3039,50 @@ class StrategyStudioWorkflowEngine:
             if isinstance(decision, Mapping) and isinstance(decision.get("meta"), Mapping)
             else {}
         )
-        signal = {
-            "symbol": data.get("symbol"),
-            "action": action,
-            "timestamp": timestamp,
-            "entryPrice": data.get("entryPrice") or data.get("price"),
-            "reason": data.get("reason"),
-            "confidence": data.get("confidence"),
-        }
-        for key in (
-            "contract",
-            "direction",
-            "secType",
-            "underlyingSymbol",
-            "executionTarget",
-            "metadata",
-            "limitPrice",
-            "effectiveQuantity",
-            "quantityMultiplier",
-            "maxSlippageTicks",
-            "ttlSeconds",
-            "preEntryRisk",
-        ):
-            if key in data:
-                signal[key] = data.get(key)
-        signals = [] if action == "HOLD" else [signal]
+        passthrough_rows = _extract_runtime_signal_rows(decision)
+
+        def normalize_signal(raw: Mapping[str, Any]) -> dict[str, Any]:
+            row = dict(raw)
+            row_action = str(row.get("action") or row.get("side") or action or "HOLD").upper()
+            row["action"] = row_action
+            row["side"] = row.get("side") or row_action
+            row["timestamp"] = _timestamp_to_iso(row.get("timestamp") or row.get("time")) or timestamp
+            if "entryPrice" not in row and "price" in row:
+                row["entryPrice"] = row.get("price")
+            return row
+
+        signals = [
+            normalize_signal(item)
+            for item in passthrough_rows
+            if str(item.get("action") or item.get("side") or "").upper() not in {"", "HOLD"}
+        ]
+        if not passthrough_rows:
+            signal = {
+                "symbol": data.get("symbol"),
+                "action": action,
+                "side": action,
+                "timestamp": timestamp,
+                "entryPrice": data.get("entryPrice") or data.get("price"),
+                "reason": data.get("reason"),
+                "confidence": data.get("confidence"),
+            }
+            for key in (
+                "contract",
+                "direction",
+                "secType",
+                "underlyingSymbol",
+                "executionTarget",
+                "metadata",
+                "limitPrice",
+                "effectiveQuantity",
+                "quantityMultiplier",
+                "maxSlippageTicks",
+                "ttlSeconds",
+                "preEntryRisk",
+            ):
+                if key in data:
+                    signal[key] = data.get(key)
+            signals = [] if action == "HOLD" else [signal]
         runtime_signals = list(signals)
         latest_signal = signals[-1] if signals else None
         summary = {

@@ -43,12 +43,14 @@ from .research_schemas import (
     StudioResearchCollectRunSummary,
     StudioResearchGeneratePresetRequest,
     StudioResearchGeneratePresetResponse,
+    StudioResearchGenerateWorkflowRequest,
+    StudioResearchGenerateWorkflowResponse,
     StudioResearchInputRequest,
     StudioResearchManualSourceRequest,
     StudioResearchSettings,
     StudioResearchSourceSummary,
 )
-from .schemas import StrategyStudioPresetImportRequest
+from .schemas import StrategyStudioPresetImportRequest, StrategyStudioWorkflowDefinition
 
 _DEFAULT_COLLECT_URLS: dict[str, list[str]] = {
     "github": ["https://github.com/search?q=trading+strategy+language%3APython&type=repositories&s=updated&o=desc"],
@@ -1292,6 +1294,10 @@ class StudioResearchService:
         summary = await self._source_summary(source)
         evaluation = summary.latest_evaluation or {}
         evaluation_id = str(evaluation.get("evaluationId") or "").strip() or None
+        linked_preset_id = self._linked_id(summary, "linkedPresetId")
+        linked_workflow_id = self._linked_id(summary, "linkedWorkflowId")
+        if linked_preset_id and not payload.preset_id:
+            payload = payload.model_copy(update={"preset_id": linked_preset_id})
         preset_payload = self._build_preset_payload(summary, evaluation, payload)
         import_request = StrategyStudioPresetImportRequest(
             contentType="json",
@@ -1300,13 +1306,15 @@ class StudioResearchService:
         )
         validation = service.validate_preset(import_request)
         if not validation.ok:
-            raise ValueError("preset validation failed")
+            detail = "; ".join(issue.message for issue in validation.issues) or "preset validation failed"
+            raise ValueError(f"preset validation failed: {detail}")
         imported = await service.import_preset(import_request)
         action, updated_source = await self.apply_action(
             source_id,
             StudioResearchActionRequest(
                 actionType="link_strategy",
                 linkedPresetId=imported.preset.preset_id,
+                linkedWorkflowId=linked_workflow_id,
                 note="Generated draft preset from research source.",
                 metadata={
                     "generatedPresetId": imported.preset.preset_id,
@@ -1325,6 +1333,95 @@ class StudioResearchService:
             issues=validation.issues,
             updatedAt=imported.updated_at,
         )
+
+    async def generate_workflow(
+        self,
+        source_id: str,
+        payload: StudioResearchGenerateWorkflowRequest,
+        *,
+        studio_service: Any | None = None,
+        user_id: str = "guest",
+    ) -> StudioResearchGenerateWorkflowResponse:
+        service = studio_service or self._studio_service
+        if service is None:
+            raise RuntimeError("Strategy Studio service is not configured")
+        source = await self._repository.get_source(source_id)
+        if source is None:
+            raise KeyError(source_id)
+        summary = await self._source_summary(source)
+        evaluation = summary.latest_evaluation or {}
+        evaluation_id = str(evaluation.get("evaluationId") or "").strip() or None
+        linked_workflow_id = self._linked_id(summary, "linkedWorkflowId")
+        linked_preset_id = self._linked_id(summary, "linkedPresetId")
+        generated_workflow_id = (
+            payload.workflow_id
+            or linked_workflow_id
+            or f"wf-research-{self._slug(payload.name or summary.title or 'strategy-idea')}-{source_id[-6:]}"
+        )
+        preset_payload = self._build_preset_payload(
+            summary,
+            evaluation,
+            StudioResearchGeneratePresetRequest(
+                presetId=f"research_{self._slug(payload.name or summary.title or 'strategy-idea')}_{source_id[-6:]}",
+                name=payload.name or summary.title,
+                category="research",
+                conflictPolicy="version",
+            ),
+        )
+        workflow_payload = dict(preset_payload.get("workflow") or {})
+        workflow_payload["workflowId"] = generated_workflow_id
+        workflow_payload["name"] = (payload.name or summary.title or workflow_payload.get("name") or "Research Workflow").strip()
+        workflow_payload["origin"] = {
+            **dict(workflow_payload.get("origin") or {}),
+            "sourceType": "agent_generated",
+        }
+        workflow_payload["metadata"] = {
+            **dict(workflow_payload.get("metadata") or {}),
+            "researchSourceId": source_id,
+            "researchEvaluationId": evaluation_id,
+            "generatedFromResearch": True,
+        }
+        workflow = StrategyStudioWorkflowDefinition.model_validate(workflow_payload)
+        issues = service._workflow_engine.validate(workflow)  # noqa: SLF001 - service owns canonical validation.
+        blocking = [item for item in issues if item.severity == "error"]
+        if blocking:
+            detail = "; ".join(item.message for item in blocking) or "workflow validation failed"
+            raise ValueError(f"workflow validation failed: {detail}")
+        created = linked_workflow_id is None
+        saved = await service.save_workflow(
+            workflow,
+            source_workspace_id=getattr(service._workspace_store.get_workspace(), "workspace_id", None),  # noqa: SLF001
+            change_note=f"Generated from research source {source_id}",
+        )
+        action, updated_source = await self.apply_action(
+            source_id,
+            StudioResearchActionRequest(
+                actionType="link_strategy",
+                linkedWorkflowId=saved.workflow.workflow_id,
+                linkedPresetId=linked_preset_id,
+                note="Generated workflow from research source.",
+                metadata={
+                    "generatedWorkflowId": saved.workflow.workflow_id,
+                    "evaluationId": evaluation_id,
+                    "sourceId": source_id,
+                },
+            ),
+            user_id=user_id,
+        )
+        _ = action
+        return StudioResearchGenerateWorkflowResponse(
+            workflow=saved.workflow,
+            source=updated_source,
+            created=created,
+            issues=issues,
+            updatedAt=saved.updated_at,
+        )
+
+    @staticmethod
+    def _linked_id(source: StudioResearchSourceSummary, key: str) -> str | None:
+        latest = source.latest_action if isinstance(source.latest_action, dict) else {}
+        value = latest.get(key)
+        return str(value).strip() if isinstance(value, str) and value.strip() else None
 
     async def _source_summary(self, source: dict[str, Any]) -> StudioResearchSourceSummary:
         payload = dict(source)
@@ -2434,7 +2531,7 @@ class StudioResearchService:
                         }
                     ]
                 },
-                "outputContract": {"type": "trade_signal_batch", "publishable": False},
+                "outputContract": {"type": "generic_object", "publishable": False},
                 "runtimeSpecs": {
                     "riskSpec": risk_spec,
                     "eeSpec": ee_spec,

@@ -2183,6 +2183,57 @@ async def test_trade_signal_batch_carries_hold_rule_trace_in_summary(tmp_path) -
 
 
 @pytest.mark.asyncio
+async def test_trade_signal_batch_preserves_decision_signal_rows(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    debug_run = await service.debug_run_node(
+        "execution.trade_signal_batch",
+        StrategyStudioNodeDebugRunRequest(
+            config={},
+            resolvedInputs={
+                "decision": {
+                    "type": "decision_result",
+                    "data": {
+                        "action": "BUY",
+                        "signals": [
+                            {
+                                "timestamp": "2026-03-11T14:40:00+00:00",
+                                "symbol": "MNQ",
+                                "side": "BUY",
+                                "price": 19000.0,
+                                "reason": "coded_signal_long",
+                            },
+                            {
+                                "timestamp": "2026-03-11T15:10:00+00:00",
+                                "symbol": "MNQ",
+                                "side": "SELL",
+                                "price": 19025.0,
+                                "reason": "coded_signal_short",
+                            },
+                        ],
+                    },
+                }
+            },
+        ),
+    )
+
+    signals = debug_run.output["data"]["signals"]
+    assert debug_run.status == "completed"
+    assert len(signals) == 2
+    assert signals[0]["action"] == "BUY"
+    assert signals[0]["entryPrice"] == 19000.0
+    assert signals[1]["action"] == "SELL"
+    assert debug_run.output["data"]["latestSignal"]["reason"] == "coded_signal_short"
+
+
+@pytest.mark.asyncio
 async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(
