@@ -531,6 +531,144 @@ def test_tradingview_direct_crawl_normalizes_url_before_render() -> None:
     assert candidate["url"] == "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"
 
 
+def test_tradingview_redirect_requires_manual_browser_intervention() -> None:
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+
+    reason = service._rendered_crawl_manual_intervention_reason(  # type: ignore[attr-defined]
+        source_type="tradingview",
+        requested_url="https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
+        final_url="https://www.tradingview.com/support/solutions/43000529348-i-see-the-page-was-not-found/",
+        title="Help Center and Support",
+        body_text="This isn't the page you're looking for.",
+    )
+
+    assert reason == (
+        "TradingView browser navigated from "
+        "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5 to "
+        "https://www.tradingview.com/support/solutions/43000529348-i-see-the-page-was-not-found"
+    )
+
+
+def test_manual_browser_intervention_waits_until_page_is_valid() -> None:
+    class FakePage:
+        def __init__(self) -> None:
+            self._index = 0
+            self.snapshots = [
+                {
+                    "url": "https://www.tradingview.com/support/solutions/43000529348-i-see-the-page-was-not-found/",
+                    "title": "Help Center and Support",
+                    "body": "This isn't the page you're looking for.",
+                },
+                {
+                    "url": "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
+                    "title": "SMC Confluence + EMA 9/15 + Fib 0.5",
+                    "body": "This TradingView idea describes a strategy with entries, exits, filters, risk management, "
+                    "trend confirmation, and implementation notes for enough content to pass validation.",
+                },
+            ]
+            self.waits = 0
+
+        @property
+        def url(self) -> str:
+            return self.snapshots[self._index]["url"]
+
+        def title(self) -> str:
+            return self.snapshots[self._index]["title"]
+
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            self.waits += 1
+            self._index = min(self._index + 1, len(self.snapshots) - 1)
+
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    page = FakePage()
+    service._best_rendered_text = lambda fake_page: fake_page.snapshots[fake_page._index]["body"]  # type: ignore[method-assign]
+
+    title, body_text, final_url = service._wait_for_manual_rendered_crawl_intervention(  # type: ignore[attr-defined]
+        page,
+        source_type="tradingview",
+        requested_url="https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
+        reason="TradingView returned a help/not-found page instead of the requested idea page",
+        timeout_seconds=10,
+    )
+
+    assert page.waits == 1
+    assert final_url == "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"
+    assert title == "SMC Confluence + EMA 9/15 + Fib 0.5"
+    assert body_text.startswith("This TradingView idea describes")
+
+
+def test_rendered_browser_cleanup_ignores_already_closed_resources() -> None:
+    class ClosedResource:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+            raise RuntimeError("Target page, context or browser has been closed")
+
+    page = ClosedResource()
+    context = ClosedResource()
+    browser = ClosedResource()
+
+    StudioResearchService._close_rendered_browser_resources(  # type: ignore[attr-defined]
+        page=page,
+        context=context,
+        browser=browser,
+        close_context=True,
+    )
+
+    assert page.close_calls == 1
+    assert context.close_calls == 1
+    assert browser.close_calls == 1
+
+
+def test_manual_browser_intervention_recovers_when_current_page_is_closed() -> None:
+    class ClosedPage:
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            raise RuntimeError("Target page, context or browser has been closed")
+
+    class OpenPage:
+        url = "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"
+
+        def __init__(self) -> None:
+            self.waits = 0
+
+        def is_closed(self) -> bool:
+            return False
+
+        def title(self) -> str:
+            return "SMC Confluence + EMA 9/15 + Fib 0.5"
+
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            self.waits += 1
+
+    class FakeContext:
+        def __init__(self, page: OpenPage) -> None:
+            self.pages = [page]
+
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    open_page = OpenPage()
+    context = FakeContext(open_page)
+    service._best_rendered_text = (  # type: ignore[method-assign]
+        lambda _page: "This TradingView idea describes entries, exits, filters, risk management, "
+        "trend confirmation, and implementation notes for enough content to pass validation."
+    )
+
+    title, body_text, final_url = service._wait_for_manual_rendered_crawl_intervention(  # type: ignore[attr-defined]
+        ClosedPage(),
+        context=context,
+        source_type="tradingview",
+        requested_url="https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
+        reason="TradingView anti-bot verification blocked the crawler",
+        timeout_seconds=10,
+    )
+
+    assert open_page.waits == 1
+    assert final_url == "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"
+    assert title == "SMC Confluence + EMA 9/15 + Fib 0.5"
+    assert body_text.startswith("This TradingView idea describes")
+
+
 def test_youtube_subtitle_download_uses_ytdlp_auto_subtitle_command() -> None:
     service = StudioResearchService(None)  # type: ignore[arg-type]
     args = service._youtube_subtitle_args(  # type: ignore[attr-defined]

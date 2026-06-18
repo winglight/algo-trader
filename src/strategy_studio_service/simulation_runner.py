@@ -355,7 +355,7 @@ class StudioSimulationRunner:
                 "enabled": True,
                 "mode": "suggested_next_sweep",
                 "sourceRunId": run_id,
-                "selectionPolicy": "comparable_sample_first",
+                "selectionPolicy": self._selection_policy(request),
                 "candidates": candidates,
             }
         )
@@ -385,7 +385,7 @@ class StudioSimulationRunner:
                 "workflowId": request.workflow_id,
                 "workflowVersion": request.workflow_version,
                 "available": False,
-                "selectionPolicy": "comparable_sample_first",
+                "selectionPolicy": self._selection_policy(request),
                 "source": "simulation_runner",
                 "candidateCount": 0,
                 "candidates": [],
@@ -402,7 +402,7 @@ class StudioSimulationRunner:
             "workflowId": request.workflow_id,
             "workflowVersion": request.workflow_version,
             "available": bool(candidates),
-            "selectionPolicy": "comparable_sample_first",
+            "selectionPolicy": self._selection_policy(request),
             "source": "simulation_runner",
             "candidateCount": len(candidates),
             "candidates": candidates,
@@ -411,7 +411,7 @@ class StudioSimulationRunner:
                     "enabled": True,
                     "mode": "suggested_next_sweep",
                     "sourceRunId": run_id,
-                    "selectionPolicy": "comparable_sample_first",
+                    "selectionPolicy": self._selection_policy(request),
                     "candidates": candidates,
                 },
             },
@@ -542,19 +542,38 @@ class StudioSimulationRunner:
             )
         baseline_avg = self._coerce_float(order_activity.get("avgOrdersPerDay"), 0.0)
         baseline_gap = abs(baseline_avg - target)
-        best_comparison = min(
+        objective = self._optimization_objective(request)
+        best_comparison = self._select_best_comparison_for_objective(
             comparison_items,
-            key=lambda item: abs(self._coerce_float(item.get("avgOrdersPerDay"), 0.0) - target),
+            baseline_avg=baseline_avg,
+            target=target,
+            objective=objective,
         )
-        best_avg = self._coerce_float(best_comparison.get("avgOrdersPerDay"), 0.0)
-        best_gap = abs(best_avg - target)
-        if best_gap >= baseline_gap:
+        if best_comparison is None:
             return StudioSimulationRecommendationPatchResponse(
                 runId=run_id,
                 workflowId=run.workflow_id,
                 workflowVersion=run.workflow_version,
                 applicable=False,
-                reason="No verified candidate improved the backtest order-frequency reference versus baseline.",
+                reason=f"No verified candidate matched optimization objective '{objective}'.",
+                summary="Run a targeted parameter sweep for the selected simulation objective before applying workflow changes.",
+            )
+        best_avg = self._coerce_float(best_comparison.get("avgOrdersPerDay"), 0.0)
+        best_gap = abs(best_avg - target)
+        improved = (
+            best_avg > baseline_avg
+            if objective == "increase_trade_count"
+            else best_avg < baseline_avg
+            if objective == "decrease_trade_count"
+            else best_gap < baseline_gap
+        )
+        if not improved:
+            return StudioSimulationRecommendationPatchResponse(
+                runId=run_id,
+                workflowId=run.workflow_id,
+                workflowVersion=run.workflow_version,
+                applicable=False,
+                reason=f"No verified candidate improved optimization objective '{objective}' versus baseline.",
                 summary=(
                     f"Baseline averaged {round(baseline_avg, 4)} simulated orders/day against backtest reference {round(target, 4)}. "
                     f"Best candidate averaged {round(best_avg, 4)} simulated orders/day."
@@ -637,7 +656,8 @@ class StudioSimulationRunner:
             )
         summary = (
             f"Apply verified candidate {candidate_id}: baseline {round(baseline_avg, 4)} simulated orders/day, "
-            f"candidate {round(best_avg, 4)} simulated orders/day, backtest reference {round(target, 4)}."
+            f"candidate {round(best_avg, 4)} simulated orders/day, backtest reference {round(target, 4)}, "
+            f"objective {objective}."
         )
         candidate_payload = dict(candidate_config)
         candidate_payload.update(best_comparison)
@@ -646,7 +666,7 @@ class StudioSimulationRunner:
             workflowId=run.workflow_id,
             workflowVersion=run.workflow_version,
             applicable=True,
-            reason="Verified candidate improved the backtest order-frequency reference versus baseline.",
+            reason=f"Verified candidate improved optimization objective '{objective}' versus baseline.",
             summary=summary,
             candidate=candidate_payload,
             patch={"nodeOverrides": valid_overrides, "runtimeSpecOverrides": valid_runtime_spec_overrides},
@@ -689,7 +709,14 @@ class StudioSimulationRunner:
         }
         for comparison in comparisons:
             avg = self._coerce_float(comparison.get("avgOrdersPerDay"), 0.0)
-            if abs(avg - target) >= baseline_gap:
+            objective = self._optimization_objective(request)
+            if objective == "increase_trade_count":
+                if avg <= baseline_avg:
+                    continue
+            elif objective == "decrease_trade_count":
+                if avg >= baseline_avg:
+                    continue
+            elif abs(avg - target) >= baseline_gap:
                 continue
             candidate = candidates_by_id.get(str(comparison.get("experimentId") or "").strip())
             if not candidate:
@@ -1823,6 +1850,7 @@ class StudioSimulationRunner:
         risk_metrics = baseline.risk_metrics
         comparisons = [self._compare_experiment(baseline, item) for item in candidate_results]
         activity_diagnostics = self._activity_diagnostics(request, workflow, baseline, comparisons)
+        selection_policy = self._selection_policy(request)
         suggested_next_sweep = self._suggested_next_sweep_candidates(
             request,
             workflow,
@@ -1931,6 +1959,8 @@ class StudioSimulationRunner:
                 "templateIds": template_ids,
                 "stages": self._resolve_stages(template_ids),
                 "executionModel": "single_run_consolidated_experiments",
+                "optimizationObjective": self._optimization_objective(request),
+                "primaryObjective": self._objective_description(request),
             },
             verdict=verdict,
             confidenceScore=confidence,
@@ -1943,7 +1973,7 @@ class StudioSimulationRunner:
                 "candidateComparisons": comparisons,
                 "suggestedNextSweep": {
                     "available": bool(suggested_next_sweep),
-                    "selectionPolicy": "comparable_sample_first",
+                    "selectionPolicy": selection_policy,
                     "source": "simulation_runner",
                     "candidates": suggested_next_sweep,
                 },
@@ -2515,8 +2545,8 @@ class StudioSimulationRunner:
             "targetSignalsSource": target_source,
             "targetSignalsComparable": target_comparable,
             "targetSignalsCompatibility": self._target_source_compatibility_note(target_source),
-            "optimizationObjective": "workflow_parameter_quality",
-            "primaryObjective": "maximize risk-adjusted order/exit performance while preserving backtest-like trade activity",
+            "optimizationObjective": self._optimization_objective(request),
+            "primaryObjective": self._objective_description(request),
             "excessSignalRatio": excess,
             "directionAlternationRate": round(flips / denominator, 4),
             "directionRepeatRate": round(repeats / denominator, 4),
@@ -2558,6 +2588,8 @@ class StudioSimulationRunner:
                 "avgSignalsPerDay": baseline.signal_metrics.get("avgSignalsPerDay", 0.0),
                 "targetSignalsPerDay": baseline.signal_metrics.get("targetSignalsPerDay"),
                 "targetSignalsSource": baseline.signal_metrics.get("targetSignalsSource"),
+                "optimizationObjective": self._optimization_objective(request),
+                "primaryObjective": self._objective_description(request),
             },
             "orderActivity": {
                 "orderEvents": baseline.order_metrics.get("orderEvents", 0),
@@ -4444,6 +4476,82 @@ class StudioSimulationRunner:
             "YM": 5.0,
         }.get(root)
 
+    @staticmethod
+    def _optimization_objective(request: StudioSimulationRunCreateRequest) -> str:
+        value = str(getattr(request, "optimization_objective", "") or "").strip()
+        return value or "balanced_activity"
+
+    def _selection_policy(self, request: StudioSimulationRunCreateRequest) -> str:
+        objective = self._optimization_objective(request)
+        if objective == "increase_trade_count":
+            return "increase_trade_count_first"
+        if objective == "decrease_trade_count":
+            return "decrease_trade_count_first"
+        if objective == "optimize_ee_rules":
+            return "exit_engine_quality_first"
+        if objective == "optimize_risk_rules":
+            return "risk_policy_quality_first"
+        if objective == "optimize_order_rules":
+            return "order_execution_quality_first"
+        return "comparable_sample_first"
+
+    def _objective_description(self, request: StudioSimulationRunCreateRequest) -> str:
+        objective = self._optimization_objective(request)
+        return {
+            "increase_trade_count": "increase executable trade activity while preserving risk and closed-trade diagnostics",
+            "decrease_trade_count": "reduce excessive executable trade activity without collapsing the replay sample",
+            "optimize_ee_rules": "optimize Exit Engine rule behavior and holding-time outcomes",
+            "optimize_risk_rules": "optimize Risk Policy gates and pass/block diagnostics",
+            "optimize_order_rules": "optimize Order Spec execution assumptions and fill-quality diagnostics",
+        }.get(objective, "maximize risk-adjusted order/exit performance while preserving backtest-like trade activity")
+
+    def _select_best_comparison_for_objective(
+        self,
+        comparison_items: Sequence[Mapping[str, Any]],
+        *,
+        baseline_avg: float,
+        target: float,
+        objective: str,
+    ) -> Mapping[str, Any] | None:
+        comparable = [dict(item) for item in comparison_items if bool(item.get("comparable", True))]
+        items = comparable or [dict(item) for item in comparison_items]
+        if not items:
+            return None
+        if objective == "increase_trade_count":
+            higher = [
+                item
+                for item in items
+                if self._coerce_float(item.get("avgOrdersPerDay"), 0.0) > baseline_avg
+            ]
+            if not higher:
+                return None
+            return max(
+                higher,
+                key=lambda item: (
+                    self._coerce_float(item.get("avgOrdersPerDay"), 0.0),
+                    self._coerce_float(item.get("totalPnl"), 0.0),
+                ),
+            )
+        if objective == "decrease_trade_count":
+            lower = [
+                item
+                for item in items
+                if self._coerce_float(item.get("avgOrdersPerDay"), 0.0) < baseline_avg
+            ]
+            if not lower:
+                return None
+            return min(
+                lower,
+                key=lambda item: (
+                    self._coerce_float(item.get("avgOrdersPerDay"), 0.0),
+                    -self._coerce_float(item.get("totalPnl"), 0.0),
+                ),
+            )
+        return min(
+            items,
+            key=lambda item: abs(self._coerce_float(item.get("avgOrdersPerDay"), 0.0) - target),
+        )
+
     def _parameter_candidates(self, request: StudioSimulationRunCreateRequest, workflow: Any) -> list[Mapping[str, Any]]:
         sweep = request.template.parameter_sweep if isinstance(request.template.parameter_sweep, Mapping) else {}
         raw = sweep.get("candidates")
@@ -4453,7 +4561,7 @@ class StudioSimulationRunner:
                 return explicit
         if sweep.get("enabled") is False:
             return []
-        return self._system_generated_candidates(workflow)
+        return self._system_generated_candidates(workflow, objective=self._optimization_objective(request))
 
     def _suggested_next_sweep_candidates(
         self,
@@ -4474,6 +4582,7 @@ class StudioSimulationRunner:
         metrics = dict(metrics or {})
         comparisons = [dict(item) for item in comparisons or [] if isinstance(item, Mapping)]
         sweep = request.template.parameter_sweep if isinstance(request.template.parameter_sweep, Mapping) else {}
+        objective = self._optimization_objective(request)
         raw_request_candidates = sweep.get("candidates")
         request_candidates = [
             dict(item)
@@ -4517,7 +4626,24 @@ class StudioSimulationRunner:
             sell_conditions = [item for item in sell_rule.get("conditions", []) if str(item).strip()] if isinstance(sell_rule.get("conditions"), Sequence) and not isinstance(sell_rule.get("conditions"), (str, bytes)) else []
             buy_min = max(self._coerce_positive_int(buy_rule.get("minScore"), 4), 1)
             sell_min = max(self._coerce_positive_int(sell_rule.get("minScore"), 5), 1)
-            if not previous_degenerate_strict_score and buy_min < len(buy_conditions) and sell_min < len(sell_conditions):
+            if objective == "increase_trade_count" and (buy_min > 1 or sell_min > 1):
+                candidates.append(
+                    {
+                        "id": "suggested_signal_score_minus_1",
+                        "description": "Suggested activity sweep: lower signal-rule score by one point.",
+                        "generatedBy": "simulation_runner.suggested_next_sweep",
+                        "rationale": "Selected because the simulation objective is to increase executable trade activity.",
+                        "nodeOverrides": {
+                            signal_node_id: {
+                                "signalRules": {
+                                    "BUY": {"minScore": max(buy_min - 1, 1)},
+                                    "SELL": {"minScore": max(sell_min - 1, 1)},
+                                }
+                            }
+                        },
+                    }
+                )
+            elif not previous_degenerate_strict_score and buy_min < len(buy_conditions) and sell_min < len(sell_conditions):
                 candidates.append(
                     {
                         "id": "suggested_signal_score_plus_1",
@@ -4538,40 +4664,70 @@ class StudioSimulationRunner:
             current_slope_lookback = max(self._coerce_positive_int(signal_config.get("slopeLookback"), 4), 1)
             current_hyst = self._coerce_float(signal_config.get("trendHystPct"), 2.0)
             current_strong_slope = self._coerce_float(signal_config.get("strongSlopePct"), 10.0)
-            candidates.extend(
-                [
-                    {
-                        "id": "suggested_trend_persistence_confirmation",
-                        "description": "Suggested structural sweep: require more trend persistence before emitting BUY/SELL signals.",
-                        "generatedBy": "simulation_runner.suggested_next_sweep",
-                        "rationale": "Targets alternating direction at the signal source instead of mechanically moving HMA or downstream ADX thresholds.",
-                        "nodeOverrides": {
-                            signal_node_id: {
-                                "minBarsConfirm": current_min_bars + 1,
-                                "slopeLookback": current_slope_lookback + 2,
-                                "trendHystPct": current_hyst + 1.0,
-                            }
+            if objective == "increase_trade_count":
+                candidates.extend(
+                    [
+                        {
+                            "id": "suggested_faster_trend_confirmation",
+                            "description": "Suggested activity sweep: allow faster trend confirmation before emitting BUY/SELL signals.",
+                            "generatedBy": "simulation_runner.suggested_next_sweep",
+                            "rationale": "Tests whether spec-v2 gating became too conservative after normalization.",
+                            "nodeOverrides": {
+                                signal_node_id: {
+                                    "minBarsConfirm": max(current_min_bars - 1, 1),
+                                    "slopeLookback": max(current_slope_lookback - 1, 1),
+                                    "trendHystPct": max(current_hyst - 0.5, 0.0),
+                                }
+                            },
                         },
-                    },
-                    {
-                        "id": "suggested_stronger_slope_state",
-                        "description": "Suggested structural sweep: require stronger slope state before signal emission.",
-                        "generatedBy": "simulation_runner.suggested_next_sweep",
-                        "rationale": "Tests whether signal churn is caused by weak slope transitions while preserving a comparable replay sample.",
-                        "nodeOverrides": {
-                            signal_node_id: {
-                                "minBarsConfirm": current_min_bars + 2,
-                                "strongSlopePct": current_strong_slope + 5.0,
-                            }
+                        {
+                            "id": "suggested_weaker_slope_state",
+                            "description": "Suggested activity sweep: lower strong-slope threshold for state transitions.",
+                            "generatedBy": "simulation_runner.suggested_next_sweep",
+                            "rationale": "Targets low signal volume by testing a less restrictive slope state.",
+                            "nodeOverrides": {
+                                signal_node_id: {
+                                    "strongSlopePct": max(current_strong_slope - 2.5, 0.0),
+                                }
+                            },
                         },
-                    },
-                ]
-            )
+                    ]
+                )
+            else:
+                candidates.extend(
+                    [
+                        {
+                            "id": "suggested_trend_persistence_confirmation",
+                            "description": "Suggested structural sweep: require more trend persistence before emitting BUY/SELL signals.",
+                            "generatedBy": "simulation_runner.suggested_next_sweep",
+                            "rationale": "Targets alternating direction at the signal source instead of mechanically moving HMA or downstream ADX thresholds.",
+                            "nodeOverrides": {
+                                signal_node_id: {
+                                    "minBarsConfirm": current_min_bars + 1,
+                                    "slopeLookback": current_slope_lookback + 2,
+                                    "trendHystPct": current_hyst + 1.0,
+                                }
+                            },
+                        },
+                        {
+                            "id": "suggested_stronger_slope_state",
+                            "description": "Suggested structural sweep: require stronger slope state before signal emission.",
+                            "generatedBy": "simulation_runner.suggested_next_sweep",
+                            "rationale": "Tests whether signal churn is caused by weak slope transitions while preserving a comparable replay sample.",
+                            "nodeOverrides": {
+                                signal_node_id: {
+                                    "minBarsConfirm": current_min_bars + 2,
+                                    "strongSlopePct": current_strong_slope + 5.0,
+                                }
+                            },
+                        },
+                    ]
+                )
 
         risk_node = self._find_node(workflow, "risk.trend_guardrails")
         risk_node_id = self._node_id(risk_node)
         risk_config = dict(getattr(risk_node, "config", {}) or {}) if risk_node is not None else {}
-        if risk_node_id and not bool(risk_config.get("requireMtfAlignment", False)):
+        if objective != "increase_trade_count" and risk_node_id and not bool(risk_config.get("requireMtfAlignment", False)):
             candidates.append(
                 {
                     "id": "suggested_require_mtf_alignment",
@@ -4581,7 +4737,7 @@ class StudioSimulationRunner:
                     "nodeOverrides": {risk_node_id: {"requireMtfAlignment": True}},
                 }
             )
-        if risk_node_id and not bool(risk_config.get("blockOnMissingHtf", False)):
+        if objective != "increase_trade_count" and risk_node_id and not bool(risk_config.get("blockOnMissingHtf", False)):
             candidates.append(
                 {
                     "id": "suggested_block_missing_htf_context",
@@ -4594,7 +4750,7 @@ class StudioSimulationRunner:
 
         runtime_candidates = [
             dict(item)
-            for item in self._system_generated_runtime_spec_candidates(workflow)
+            for item in self._system_generated_runtime_spec_candidates(workflow, objective=objective)
             if isinstance(item, Mapping)
         ]
         for candidate in runtime_candidates:
@@ -4688,7 +4844,7 @@ class StudioSimulationRunner:
                 f"unexpected changes: {', '.join(changed_keys)}"
             )
 
-    def _system_generated_candidates(self, workflow: Any) -> list[Mapping[str, Any]]:
+    def _system_generated_candidates(self, workflow: Any, *, objective: str = "balanced_activity") -> list[Mapping[str, Any]]:
         signal_node = self._find_node(workflow, "decision.signal_rule_engine")
         if signal_node is None:
             return []
@@ -4710,7 +4866,23 @@ class StudioSimulationRunner:
         buy_conditions = [item for item in buy_rule.get("conditions", []) if str(item).strip()] if isinstance(buy_rule.get("conditions"), Sequence) and not isinstance(buy_rule.get("conditions"), (str, bytes)) else []
         sell_conditions = [item for item in sell_rule.get("conditions", []) if str(item).strip()] if isinstance(sell_rule.get("conditions"), Sequence) and not isinstance(sell_rule.get("conditions"), (str, bytes)) else []
         can_tighten_score = buy_min < len(buy_conditions) and sell_min < len(sell_conditions)
-        if signal_node_id and can_tighten_score:
+        if signal_node_id and objective == "increase_trade_count" and (buy_min > 1 or sell_min > 1):
+            candidates.append(
+                {
+                    "id": "system_looser_signal_score",
+                    "description": "System-generated: lower TrendTracker rule score by one point to test whether spec-v2 gating is too conservative.",
+                    "generatedBy": "simulation_runner",
+                    "nodeOverrides": {
+                        signal_node_id: {
+                            "signalRules": {
+                                "BUY": {"minScore": max(buy_min - 1, 1)},
+                                "SELL": {"minScore": max(sell_min - 1, 1)},
+                            }
+                        }
+                    },
+                }
+            )
+        elif signal_node_id and can_tighten_score:
             strict_signal_override = {
                 "signalRules": {
                     "BUY": {"minScore": buy_min + 1},
@@ -4725,7 +4897,17 @@ class StudioSimulationRunner:
                     "nodeOverrides": {signal_node_id: strict_signal_override},
                 }
             )
-        if risk_node_id:
+        if risk_node_id and objective == "increase_trade_count":
+            for step in (2.0, 4.0, 6.0):
+                candidates.append(
+                    {
+                        "id": f"system_trend_guardrail_adx_minus_{int(step)}",
+                        "description": f"System-generated: lower Trend Guardrails minimum ADX by {step:g} points.",
+                        "generatedBy": "simulation_runner",
+                        "nodeOverrides": {risk_node_id: {"minAdx": max(min_adx - step, 0.0)}},
+                    }
+                )
+        elif risk_node_id:
             for step in (2.0, 4.0, 6.0):
                 candidates.append(
                     {
@@ -4735,7 +4917,24 @@ class StudioSimulationRunner:
                         "nodeOverrides": {risk_node_id: {"minAdx": min_adx + step}},
                     }
                 )
-        if signal_node_id and risk_node_id and can_tighten_score:
+        if signal_node_id and risk_node_id and objective == "increase_trade_count" and (buy_min > 1 or sell_min > 1):
+            candidates.append(
+                {
+                    "id": "system_loose_signal_and_guardrail",
+                    "description": "System-generated: combine lower signal score with lower ADX guardrail.",
+                    "generatedBy": "simulation_runner",
+                    "nodeOverrides": {
+                        signal_node_id: {
+                            "signalRules": {
+                                "BUY": {"minScore": max(buy_min - 1, 1)},
+                                "SELL": {"minScore": max(sell_min - 1, 1)},
+                            }
+                        },
+                        risk_node_id: {"minAdx": max(min_adx - 2.0, 0.0)},
+                    },
+                }
+            )
+        elif signal_node_id and risk_node_id and can_tighten_score:
             candidates.append(
                 {
                     "id": "system_strict_signal_and_guardrail",
@@ -4752,10 +4951,10 @@ class StudioSimulationRunner:
                     },
                 }
             )
-        candidates.extend(self._system_generated_runtime_spec_candidates(workflow))
+        candidates.extend(self._system_generated_runtime_spec_candidates(workflow, objective=objective))
         return candidates
 
-    def _system_generated_runtime_spec_candidates(self, workflow: Any) -> list[Mapping[str, Any]]:
+    def _system_generated_runtime_spec_candidates(self, workflow: Any, *, objective: str = "balanced_activity") -> list[Mapping[str, Any]]:
         candidates: list[Mapping[str, Any]] = []
         risk_spec = self._resolve_risk_spec(workflow)
         order_spec = self._resolve_order_spec(workflow)
@@ -4765,17 +4964,40 @@ class StudioSimulationRunner:
             scope="preEntry",
             rule_type="entry_location_gate",
             keys=("maxDistancePoints", "max_distance_points", "maxDistanceFromReference"),
-            transform=lambda value: max(value * 0.8, 0.0),
-            candidate_id="system_risk_tighter_entry_location",
-            description="System-generated: tighten entry-location distance by 20% to test whether late entries should be blocked earlier.",
+            transform=(
+                (lambda value: value * 1.2)
+                if objective == "increase_trade_count"
+                else (lambda value: max(value * 0.8, 0.0))
+            ),
+            candidate_id="system_risk_looser_entry_location" if objective == "increase_trade_count" else "system_risk_tighter_entry_location",
+            description=(
+                "System-generated: widen entry-location distance by 20% to test whether Risk gating is suppressing valid entries."
+                if objective == "increase_trade_count"
+                else "System-generated: tighten entry-location distance by 20% to test whether late entries should be blocked earlier."
+            ),
         )
-        if risk_entry_location is not None:
+        if risk_entry_location is not None and objective in {
+            "balanced_activity",
+            "increase_trade_count",
+            "decrease_trade_count",
+            "optimize_risk_rules",
+        }:
             candidates.append(risk_entry_location)
-        order_candidate = self._order_spec_slippage_candidate(order_spec)
-        if order_candidate is not None:
+        order_candidate = self._order_spec_slippage_candidate(order_spec, objective=objective)
+        if order_candidate is not None and objective in {
+            "balanced_activity",
+            "increase_trade_count",
+            "decrease_trade_count",
+            "optimize_order_rules",
+        }:
             candidates.append(order_candidate)
-        ee_candidate = self._ee_spec_hard_stop_candidate(ee_spec)
-        if ee_candidate is not None:
+        ee_candidate = self._ee_spec_hard_stop_candidate(ee_spec, objective=objective)
+        if ee_candidate is not None and objective in {
+            "balanced_activity",
+            "increase_trade_count",
+            "decrease_trade_count",
+            "optimize_ee_rules",
+        }:
             candidates.append(ee_candidate)
         return candidates
 
@@ -4818,7 +5040,7 @@ class StudioSimulationRunner:
                 }
         return None
 
-    def _order_spec_slippage_candidate(self, order_spec: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    def _order_spec_slippage_candidate(self, order_spec: Mapping[str, Any], *, objective: str = "balanced_activity") -> Mapping[str, Any] | None:
         if not order_spec:
             return None
         risk_guards = order_spec.get("riskGuards") if isinstance(order_spec.get("riskGuards"), Mapping) else {}
@@ -4827,16 +5049,26 @@ class StudioSimulationRunner:
             return None
         patched = copy.deepcopy(dict(order_spec))
         patched_guards = dict(patched.get("riskGuards") or {})
-        patched_guards["maxSlippageTicks"] = max(current - 1.0, 0.0)
+        patched_guards["maxSlippageTicks"] = (
+            current + 1.0 if objective == "increase_trade_count" else max(current - 1.0, 0.0)
+        )
         patched["riskGuards"] = patched_guards
         return {
-            "id": "system_order_tighter_slippage_guard",
-            "description": "System-generated: reduce OrderSpec max slippage by one tick to test execution-readiness sensitivity.",
+            "id": (
+                "system_order_looser_slippage_guard"
+                if objective == "increase_trade_count"
+                else "system_order_tighter_slippage_guard"
+            ),
+            "description": (
+                "System-generated: increase OrderSpec max slippage by one tick to test whether execution guards are suppressing fills."
+                if objective == "increase_trade_count"
+                else "System-generated: reduce OrderSpec max slippage by one tick to test execution-readiness sensitivity."
+            ),
             "generatedBy": "simulation_runner",
             "runtimeSpecOverrides": {"orderSpec": patched},
         }
 
-    def _ee_spec_hard_stop_candidate(self, ee_spec: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    def _ee_spec_hard_stop_candidate(self, ee_spec: Mapping[str, Any], *, objective: str = "balanced_activity") -> Mapping[str, Any] | None:
         if not ee_spec:
             return None
         patched = copy.deepcopy(dict(ee_spec))
@@ -4854,13 +5086,18 @@ class StudioSimulationRunner:
             current = self._coerce_optional_float(params.get("value") or params.get("points"))
             if current is None or current <= 0:
                 continue
+            next_value = current * 1.2 if objective == "increase_trade_count" else max(current * 0.8, 0.0)
             if "value" in params:
-                params["value"] = max(current * 0.8, 0.0)
+                params["value"] = next_value
             else:
-                params["points"] = max(current * 0.8, 0.0)
+                params["points"] = next_value
             return {
-                "id": "system_ee_tighter_hard_stop",
-                "description": "System-generated: tighten the EE hard-stop distance by 20% to test downside-control sensitivity.",
+                "id": "system_ee_wider_hard_stop" if objective == "increase_trade_count" else "system_ee_tighter_hard_stop",
+                "description": (
+                    "System-generated: widen the EE hard-stop distance by 20% to test whether exits are cutting trade activity too early."
+                    if objective == "increase_trade_count"
+                    else "System-generated: tighten the EE hard-stop distance by 20% to test downside-control sensitivity."
+                ),
                 "generatedBy": "simulation_runner",
                 "runtimeSpecOverrides": {"eeSpec": patched},
             }
@@ -5012,9 +5249,21 @@ class StudioSimulationRunner:
         recommendations: list[dict[str, Any]] = []
         reference_orders = self._coerce_optional_float(order_metrics.get("referenceOrdersPerDay"))
         avg_orders = self._coerce_optional_float(order_metrics.get("avgOrdersPerDay"))
+        objective = str(metrics.get("optimizationObjective") or "balanced_activity")
         if reference_orders is not None and reference_orders > 0 and avg_orders is not None:
             ratio = avg_orders / reference_orders
-            if ratio > 1.25:
+            if objective == "increase_trade_count" and ratio < 0.95:
+                candidate_note = self._candidate_frequency_note(baseline, candidates)
+                recommendations.append(
+                    {
+                        "scope": "strategy.orderActivity",
+                        "priority": "high" if verdict == "not_ready" else "medium",
+                        "change": "Increase executable order frequency only through replay-verified signal, Risk, EE, or Order candidates.",
+                        "reason": f"Simulation produced {round(avg_orders, 4)} orders/day versus backtest reference {round(reference_orders, 4)} orders/day. {candidate_note}",
+                        "recommendationType": "verified_or_next_experiment",
+                    }
+                )
+            elif ratio > 1.25:
                 candidate_note = self._candidate_frequency_note(baseline, candidates)
                 recommendations.append(
                     {
@@ -5030,7 +5279,11 @@ class StudioSimulationRunner:
                     {
                         "scope": "simulation.riskExitOrderFlow",
                         "priority": "high" if verdict == "not_ready" else "medium",
-                        "change": "Inspect Risk, flat-position gating, and EE state handling before treating low simulated PnL as a strategy conclusion.",
+                        "change": (
+                            "Run increase-trade-count candidates for signal thresholds and runtime gates before treating low simulated PnL as a strategy conclusion."
+                            if objective == "increase_trade_count"
+                            else "Inspect Risk, flat-position gating, and EE state handling before treating low simulated PnL as a strategy conclusion."
+                        ),
                         "reason": f"Simulation produced only {round(avg_orders, 4)} orders/day versus backtest reference {round(reference_orders, 4)} orders/day.",
                         "recommendationType": "diagnostic_required",
                     }

@@ -80,6 +80,7 @@ def _compact_curves_payload(curves: Mapping[str, Any]) -> dict[str, list[dict[st
 
     return {
         "equity": _compact_curve_points(point_list("equity")),
+        "buyAndHold": _compact_curve_points(point_list("buyAndHold")),
     }
 
 

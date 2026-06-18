@@ -10,6 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SimulationStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 SimulationVerdict = Literal["ready", "watch", "not_ready"]
+SimulationOptimizationObjective = Literal[
+    "balanced_activity",
+    "increase_trade_count",
+    "decrease_trade_count",
+    "optimize_ee_rules",
+    "optimize_risk_rules",
+    "optimize_order_rules",
+]
 
 
 class StudioSimulationExecutionConfig(BaseModel):
@@ -117,6 +125,10 @@ class StudioSimulationRunCreateRequest(BaseModel):
     end_time: datetime = Field(alias="endTime")
     template: StudioSimulationTemplateConfig = Field(default_factory=StudioSimulationTemplateConfig)
     execution: StudioSimulationExecutionConfig = Field(default_factory=StudioSimulationExecutionConfig)
+    optimization_objective: SimulationOptimizationObjective = Field(
+        default="balanced_activity",
+        alias="optimizationObjective",
+    )
     post_run_analyses: StudioSimulationPostRunAnalysesConfig = Field(default_factory=StudioSimulationPostRunAnalysesConfig, alias="postRunAnalyses")
     tags: list[str] = Field(default_factory=list)
 

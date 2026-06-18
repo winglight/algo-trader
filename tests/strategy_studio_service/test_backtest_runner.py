@@ -1217,8 +1217,56 @@ def test_get_curves_backfills_buy_and_hold_for_persisted_legacy_run(tmp_path) ->
     curves = runner.get_curves("sbt_legacy")
 
     assert curves["buyAndHold"] == [
-        {"time": start.isoformat(), "value": 100000.0},
-        {"time": (start + timedelta(days=1)).isoformat(), "value": 100012.0},
+        {"time": "2026-01-01", "value": 100000.0},
+        {"time": "2026-01-02", "value": 100012.0},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_get_curves_async_backfills_buy_and_hold_for_repository_run() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    request = _request(start)
+    request.execution.initial_cash = 100000.0
+    request.execution.default_quantity = 1.0
+
+    class FakeRepository:
+        async def get_curves(self, run_id: str, *, compact: bool = False) -> dict[str, list[dict[str, object]]]:
+            assert run_id == "sbt_repo"
+            assert compact is True
+            return {
+                "equity": [
+                    {"time": "2026-01-01", "value": 100000.0},
+                    {"time": "2026-01-02", "value": 100002.0},
+                ]
+            }
+
+        async def get_chart_bars(self, run_id: str) -> list[dict[str, object]]:
+            assert run_id == "sbt_repo"
+            return [
+                {"timestamp": start.isoformat(), "close": 100.0},
+                {"timestamp": (start + timedelta(days=1)).isoformat(), "close": 103.0},
+            ]
+
+        async def get_trades(self, run_id: str) -> list[SimpleNamespace]:
+            assert run_id == "sbt_repo"
+            return [SimpleNamespace(quantity=2.0)]
+
+    runner._repository = FakeRepository()
+    runner._runs = {
+        "sbt_repo": SimpleNamespace(
+            request=request,
+            report=None,
+            bars=[],
+            trades=[],
+        )
+    }
+
+    curves = await runner.get_curves_async("sbt_repo")
+
+    assert curves["buyAndHold"] == [
+        {"time": "2026-01-01", "value": 100000.0},
+        {"time": "2026-01-02", "value": 100012.0},
     ]
 
 

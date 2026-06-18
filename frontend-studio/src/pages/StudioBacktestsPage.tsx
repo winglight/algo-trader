@@ -1317,6 +1317,8 @@ export default function StudioBacktestsPage({
   const suppressWorkflowDefaultsRef = useRef(false);
   const loadedAiEvaluationRunRef = useRef<string | null>(null);
   const loadedMonteCarloRunRef = useRef<string | null>(null);
+  const loadedBatchMonteCarloBatchRef = useRef<string | null>(null);
+  const autoBatchMonteCarloBatchRef = useRef<string | null>(null);
   const initialDates = useMemo(() => defaultDateRange(), []);
   const [runs, setRuns] = useState<StudioBacktestRunSummary[]>([]);
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
@@ -1598,6 +1600,7 @@ export default function StudioBacktestsPage({
       setBatchMcAnalyses([]);
       setBatchMcReport(null);
       loadedMonteCarloRunRef.current = null;
+      loadedBatchMonteCarloBatchRef.current = null;
       return;
     }
     const selected = runs.find((item) => item.runId === selectedRunId);
@@ -1607,6 +1610,7 @@ export default function StudioBacktestsPage({
       setBatchMcAnalyses([]);
       setBatchMcReport(null);
       loadedMonteCarloRunRef.current = null;
+      loadedBatchMonteCarloBatchRef.current = null;
       return;
     }
     const loadKey = `${selectedRunId}:${selected.batchId ?? ''}`;
@@ -1633,9 +1637,11 @@ export default function StudioBacktestsPage({
       .finally(() => setMcLoading(false));
     if (selected.batchId) {
       setBatchMcLoading(true);
+      loadedBatchMonteCarloBatchRef.current = null;
       fetchMonteCarloAnalyses({ sourceType: 'backtest_batch', sourceRunId: selected.batchId })
         .then(async (response) => {
           setBatchMcAnalyses(response.items);
+          loadedBatchMonteCarloBatchRef.current = selected.batchId ?? null;
           const latestCompleted = response.items.find((item) => ['completed', 'blocked'].includes(item.status));
           if (latestCompleted) {
             const reportResponse = await fetchMonteCarloReport(latestCompleted.analysisId);
@@ -1647,11 +1653,13 @@ export default function StudioBacktestsPage({
         .catch(() => {
           setBatchMcAnalyses([]);
           setBatchMcReport(null);
+          loadedBatchMonteCarloBatchRef.current = null;
         })
         .finally(() => setBatchMcLoading(false));
     } else {
       setBatchMcAnalyses([]);
       setBatchMcReport(null);
+      loadedBatchMonteCarloBatchRef.current = null;
     }
   }, [runs, selectedRunId]);
 
@@ -1833,6 +1841,43 @@ export default function StudioBacktestsPage({
   const reportWorkflow = report ? asRecord(report.workflow) : null;
   const reportWorkflowVersion = reportWorkflow ? workflowVersionLabel(reportWorkflow, selectedRun?.workflowVersion) : null;
   const reportTitle = `${String(reportWorkflow?.name ?? selectedRun?.strategyName ?? 'Backtest')}${reportWorkflowVersion ? ` - ${reportWorkflowVersion}` : ''}`;
+  const createBatchMonteCarlo = useCallback(async (batchId: string) => {
+    const response = await createMonteCarloAnalysis({
+      sourceType: 'backtest_batch',
+      sourceRunId: batchId,
+      profile: 'overfit_analysis',
+      seed: 20260613,
+      iterationCount: 1000,
+      methods: ['parameter_plateau', 'rolling_window', 'combined_verdict']
+    });
+    upsertBatchMonteCarloAnalysis(response.analysis);
+    setBatchMcReport(null);
+    if (response.analysis.status === 'failed' && response.analysis.error) {
+      setError(response.analysis.error);
+    }
+  }, [upsertBatchMonteCarloAnalysis]);
+
+  useEffect(() => {
+    const batchId = selectedRun?.batchId ?? null;
+    if (!selectedRunId || !batchId || selectedRun?.status !== 'completed') return;
+    if (batchMcLoading || batchMcSubmitting || batchMcAnalyses.length > 0) return;
+    if (loadedBatchMonteCarloBatchRef.current !== batchId) return;
+    if (autoBatchMonteCarloBatchRef.current === batchId) return;
+    autoBatchMonteCarloBatchRef.current = batchId;
+    setBatchMcSubmitting(true);
+    void createBatchMonteCarlo(batchId)
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setBatchMcSubmitting(false));
+  }, [
+    batchMcAnalyses.length,
+    batchMcLoading,
+    batchMcSubmitting,
+    createBatchMonteCarlo,
+    selectedRun?.batchId,
+    selectedRun?.status,
+    selectedRunId
+  ]);
+
   useEffect(() => {
     if (compare) return;
     setCompareExpanded(false);
@@ -2207,16 +2252,8 @@ export default function StudioBacktestsPage({
     setError(null);
     setBatchMcSubmitting(true);
     try {
-      const response = await createMonteCarloAnalysis({
-        sourceType: 'backtest_batch',
-        sourceRunId: selectedRun.batchId,
-        profile: 'overfit_analysis',
-        seed: 20260613,
-        iterationCount: 1000,
-        methods: ['parameter_plateau', 'rolling_window', 'combined_verdict']
-      });
-      upsertBatchMonteCarloAnalysis(response.analysis);
-      setBatchMcReport(null);
+      autoBatchMonteCarloBatchRef.current = selectedRun.batchId;
+      await createBatchMonteCarlo(selectedRun.batchId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

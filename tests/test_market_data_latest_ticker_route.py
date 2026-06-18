@@ -12,7 +12,7 @@ from src.market_data.service import RealTimeDataUnavailableError
 class _Service:
     def __init__(self) -> None:
         self.get_latest_ticker_by_symbol = AsyncMock()
-        self.get_latest_price = AsyncMock()
+        self.get_latest_ticker = AsyncMock()
 
 
 @pytest.mark.asyncio
@@ -67,7 +67,7 @@ async def test_get_latest_ticker_symbol_missing_maps_to_503() -> None:
 @pytest.mark.asyncio
 async def test_get_latest_ticker_falls_back_to_symbol_lookup_when_subscription_missing() -> None:
     service = _Service()
-    service.get_latest_price.side_effect = RealTimeDataUnavailableError(
+    service.get_latest_ticker.side_effect = RealTimeDataUnavailableError(
         "missing",
         reason="subscription_missing",
     )
@@ -89,7 +89,7 @@ async def test_get_latest_ticker_falls_back_to_symbol_lookup_when_subscription_m
     )
 
     assert payload["symbol"] == "M2K"
-    service.get_latest_price.assert_awaited_once_with(
+    service.get_latest_ticker.assert_awaited_once_with(
         "M2K",
         force_refresh=True,
         snapshot=True,

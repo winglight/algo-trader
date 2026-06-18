@@ -165,7 +165,6 @@ def _restart_reason_family(reason: str | None) -> str | None:
     if token in {
         "stream_restart_exhausted",
         "ib_healthcheck_failure",
-        "ib_competing_live_session",
     }:
         return "ib_market_data_recovery"
     return None
@@ -2521,8 +2520,6 @@ class MarketDataService:
         self._ib_competing_sessions: dict[
             tuple[str, str], _CompetingLiveSessionState
         ] = {}
-        self._ib_competing_session_reconnect_lock = asyncio.Lock()
-        self._last_ib_competing_session_reconnect_at: float | None = None
         self._stream_resubscribe_attempts: dict[str, dict[str, int]] = {}
         self._stream_push_marks: dict[str, dict[str, datetime]] = {}
         self._stream_restart_counts: dict[str, dict[str, int]] = {}
@@ -4015,7 +4012,7 @@ class MarketDataService:
                 currency=currency,
                 local_symbol=local_symbol,
                 require_active=False,
-                required_capability="latest_price",
+                required_capability="ticker",
             )
         except SymbolSubscriptionNotFoundError:
             pass
@@ -6882,7 +6879,53 @@ class MarketDataService:
         session.error_count += 1
         session.last_error = error_text
         session.symbol = symbol
-        await self._maybe_recover_from_competing_live_session()
+        LOGGER.warning(
+            "ib.market_data_session.competing_live_session",
+            extra={
+                "event": "ib.market_data_session.competing_live_session",
+                "subscription_id": subscription_id,
+                "symbol": symbol,
+                "stream": stream,
+                "error_count": session.error_count,
+                "last_error": error_text,
+            },
+        )
+        await self._notify_competing_live_session(
+            subscription_id=subscription_id,
+            symbol=symbol,
+            stream=stream,
+            error_text=error_text,
+            error_count=session.error_count,
+        )
+
+    async def _notify_competing_live_session(
+        self,
+        *,
+        subscription_id: str,
+        symbol: str,
+        stream: str,
+        error_text: str,
+        error_count: int,
+    ) -> None:
+        await self._emit_system_notification(
+            title="IB Market Data Session Conflict",
+            message=(
+                "IB rejected live market data because another live market data "
+                f"session is active; symbol={symbol}, stream={stream}"
+            ),
+            level="warning",
+            metadata={
+                "service": "market_data",
+                "action": "operator_attention_required",
+                "reason": "ib_competing_live_session",
+                "subscription_id": subscription_id,
+                "symbol": symbol,
+                "stream": stream,
+                "error_count": error_count,
+                "error": error_text,
+            },
+            dedupe_key=f"ib_competing_live_session:{subscription_id}:{stream}",
+        )
 
     def _read_recovery_attempt_state(self) -> _RecoveryAttemptState:
         path = self._recovery_state_path
@@ -7130,77 +7173,6 @@ class MarketDataService:
         next_open = next_market_open(now, symbol=symbol, exchange=exchange, sec_type=sec_type)
         pause_seconds = max(5.0, (next_open - now).total_seconds())
         return True, pause_seconds
-
-    async def _maybe_recover_from_competing_live_session(self) -> None:
-        snapshot = self._competing_live_session_snapshot()
-        client = self._ib_client
-        if snapshot is None or client is None:
-            return
-        paused, pause_seconds = self._live_market_data_paused(
-            symbol=str(snapshot.get("symbol") or ""),
-            exchange=None,
-            sec_type=None,
-        )
-        if paused:
-            LOGGER.info(
-                "ib.market_data_session.recovery_paused_market_closed",
-                extra={
-                    "event": "ib.market_data_session.recovery_paused_market_closed",
-                    "symbol": snapshot.get("symbol"),
-                    "stream": snapshot.get("stream"),
-                    "pause_seconds": round(pause_seconds, 3),
-                },
-            )
-            return
-
-        min_active_seconds = max(
-            15.0,
-            float(
-                getattr(self.settings, "ib_healthcheck_interval_seconds", 60.0) or 60.0
-            ),
-        )
-
-        cooldown_seconds = max(30.0, min_active_seconds)
-        async with self._ib_competing_session_reconnect_lock:
-            now = monotonic()
-            if self._last_ib_competing_session_reconnect_at is not None:
-                elapsed = now - self._last_ib_competing_session_reconnect_at
-                if elapsed < cooldown_seconds:
-                    return
-            self._last_ib_competing_session_reconnect_at = now
-
-        LOGGER.error(
-            "ib.market_data_session.reconnect_requested",
-            extra={
-                "event": "ib.market_data_session.recovery_requested",
-                "symbol": snapshot.get("symbol"),
-                "stream": snapshot.get("stream"),
-                "error_count": snapshot.get("error_count"),
-                "active_seconds": round(float(snapshot.get("active_seconds", 0.0)), 3),
-                "last_error": snapshot.get("last_error"),
-            },
-        )
-        details = {
-            "symbol": snapshot.get("symbol"),
-            "stream": snapshot.get("stream"),
-            "error_count": snapshot.get("error_count"),
-            "active_seconds": round(float(snapshot.get("active_seconds", 0.0)), 3),
-            "last_error": snapshot.get("last_error"),
-        }
-        recent_service_restart = await self._has_recent_service_restart_attempt()
-        if not recent_service_restart:
-            restart_requested = await self._request_service_restart(
-                reason="ib_competing_live_session",
-                details=details,
-            )
-            if restart_requested:
-                return
-
-        await self._restart_ib_gateway(
-            reason="ib_market_data_recovery",
-            details=details,
-            reconnect_client=True,
-        )
 
     def _should_publish(self, handle: _SubscriptionHandle, kind: str, throttle: float) -> bool:
         if throttle <= 0:
@@ -7519,11 +7491,14 @@ class MarketDataService:
                 raise MarketDataServiceError("IB client reports disconnected state")
             competing_session = self._competing_live_session_snapshot()
             if competing_session is not None:
-                raise MarketDataServiceError(
-                    "IB market data session blocked by competing live session "
-                    f"(symbol={competing_session.get('symbol')}, "
-                    f"stream={competing_session.get('stream')}, "
-                    f"errors={competing_session.get('error_count')})"
+                LOGGER.warning(
+                    "ib.healthcheck.competing_live_session_observed",
+                    extra={
+                        "event": "ib.healthcheck.competing_live_session_observed",
+                        "symbol": competing_session.get("symbol"),
+                        "stream": competing_session.get("stream"),
+                        "error_count": competing_session.get("error_count"),
+                    },
                 )
         except Exception as exc:
             await self._record_ib_health_failure(exc)
@@ -7996,16 +7971,16 @@ class MarketDataService:
         if threshold and attempt_number >= threshold:
             competing_session = self._competing_live_session_snapshot()
             if competing_session is not None:
-                await self._restart_ib_gateway(
-                    reason="stream_restart_exhausted_competing_session",
-                    details={
+                LOGGER.warning(
+                    "market.subscription.stream_restart_exhausted_competing_session",
+                    extra={
+                        "event": "market.subscription.stream_restart_exhausted_competing_session",
                         "subscription_id": subscription_id,
                         "symbol": handle.config.symbol,
                         "stream": stream,
                         "attempts": attempt_number,
                         "competing_symbol": competing_session.get("symbol"),
                     },
-                    reconnect_client=True,
                 )
                 return
             invoked = await self._request_service_restart(

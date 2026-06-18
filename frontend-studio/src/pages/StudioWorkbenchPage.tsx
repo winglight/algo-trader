@@ -59,6 +59,7 @@ import {
   fetchWorkflowRunNodes,
   fetchWorkflowRuns,
   fetchWorkflows,
+  importPreset,
   previewEffectiveRuntime,
   resolveWorkflowBindings,
   runWorkflowAsync,
@@ -2810,6 +2811,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [presetYamlText, setPresetYamlText] = useState('');
   const [presetValidation, setPresetValidation] = useState<StudioPresetValidateResponse | null>(null);
   const [isPresetSourceModalOpen, setIsPresetSourceModalOpen] = useState(false);
+  const [presetSourceMode, setPresetSourceMode] = useState<'create' | 'edit'>('edit');
   const [presetSourceText, setPresetSourceText] = useState('');
   const [presetSourceFormat, setPresetSourceFormat] = useState<'json' | 'yaml'>('yaml');
   const [presetSourceError, setPresetSourceError] = useState<string | null>(null);
@@ -4699,6 +4701,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     if (!selectedPresetId) {
       return;
     }
+    setPresetSourceMode('edit');
     setPresetSourceFormat('yaml');
     setPresetSourceText(presetYamlText || (presetDetail?.preset ? formatYaml(presetDetail.preset) : ''));
     setPresetSourceError(null);
@@ -4706,11 +4709,22 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setIsPresetSourceModalOpen(true);
   }, [presetDetail?.preset, presetYamlText, selectedPresetId]);
 
+  const openNewPresetSourceModal = useCallback(() => {
+    setPresetSourceMode('create');
+    setPresetSourceFormat('yaml');
+    setPresetSourceText('');
+    setPresetSourceError(null);
+    setPresetSourceIssues([]);
+    setPresetValidation(null);
+    setIsPresetSourceModalOpen(true);
+  }, []);
+
   const closePresetSourceModal = useCallback(() => {
     if (savingPreset || validatingPreset) {
       return;
     }
     setIsPresetSourceModalOpen(false);
+    setPresetSourceMode('edit');
     setPresetSourceError(null);
     setPresetSourceIssues([]);
   }, [savingPreset, validatingPreset]);
@@ -4756,7 +4770,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   );
 
   const handleSavePresetSource = async () => {
-    if (!selectedPresetId) {
+    if (presetSourceMode === 'edit' && !selectedPresetId) {
       return;
     }
     if (!presetSourceText.trim()) {
@@ -4779,13 +4793,21 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         setPresetSourceError('Validation failed. Fix the preset source and try again.');
         return;
       }
-      await updatePreset(selectedPresetId, {
-        contentType: presetSourceFormat,
-        content: presetSourceText,
-        conflictPolicy: 'overwrite'
-      });
+      const imported = presetSourceMode === 'create'
+        ? await importPreset({
+            contentType: presetSourceFormat,
+            content: presetSourceText,
+            conflictPolicy: 'reject'
+          })
+        : await updatePreset(selectedPresetId as string, {
+            contentType: presetSourceFormat,
+            content: presetSourceText,
+            conflictPolicy: 'overwrite'
+          });
       await refreshBase();
-      const detailResponse = await fetchPresetDetail(selectedPresetId);
+      const nextPresetId = imported.preset.presetId;
+      setSelectedPresetId(nextPresetId);
+      const detailResponse = await fetchPresetDetail(nextPresetId);
       setPresetDetail(detailResponse);
       setPresetYamlText(detailResponse.presetYaml ?? '');
       setPresetSourceText(
@@ -4794,7 +4816,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           : formatJson(detailResponse.preset)
       );
       setIsPresetSourceModalOpen(false);
-      setStatus('Preset source validated and saved.');
+      setPresetSourceMode('edit');
+      setStatus(presetSourceMode === 'create' ? 'Preset source validated and created.' : 'Preset source validated and saved.');
     } catch (updateError) {
       setPresetSourceError(updateError instanceof Error ? updateError.message : 'Failed to save preset source');
     } finally {
@@ -6819,13 +6842,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     );
 
   const presetSourceModal =
-    !isPresetSourceModalOpen || !selectedPreset ? null : (
+    !isPresetSourceModalOpen ? null : (
       <div className={styles.modalOverlay} role="presentation" onClick={presetSourceModalDismiss.handleBackdropClick}>
         <div className={clsx(styles.modalCard, styles.workflowSourceModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
           <div className={styles.sectionHeader}>
             <div>
-              <div className={styles.sectionEyebrow}>Preset Source</div>
-              <h3 className={styles.sectionTitle}>Edit Preset Source</h3>
+              <div className={styles.sectionEyebrow}>{presetSourceMode === 'create' ? 'New Preset' : 'Preset Source'}</div>
+              <h3 className={styles.sectionTitle}>
+                {presetSourceMode === 'create' ? 'Import JSON / YAML' : 'Edit Preset Source'}
+              </h3>
             </div>
             <button type="button" className={styles.linkButton} onClick={closePresetSourceModal} disabled={savingPreset || validatingPreset}>
               Close
@@ -6850,7 +6875,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             </button>
           </div>
           <div className={styles.verificationWarning}>
-            Save validates the preset first. Only a valid SPEC V2 preset is written back.
+            Save validates the preset first. Only a valid SPEC V2 preset is written.
           </div>
           <textarea
             className={styles.configEditor}
@@ -6870,7 +6895,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               Cancel
             </button>
             <button type="button" className={styles.primaryButton} onClick={() => void handleSavePresetSource()} disabled={savingPreset || validatingPreset}>
-              {savingPreset || validatingPreset ? 'Saving...' : 'Save Preset'}
+              {savingPreset || validatingPreset ? 'Saving...' : presetSourceMode === 'create' ? 'Create Preset' : 'Save Preset'}
             </button>
           </div>
         </div>
@@ -8256,7 +8281,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           <p>Preset is the primary reusable object for repeatedly generating workflows and later packages.</p>
           <div className={styles.cardActions}>
             <button type="button" className={styles.primaryButton} onClick={() => openAgentDialog('generate')} disabled={agentBusy}>
-              新增preset
+              new in agent
+            </button>
+            <button type="button" className={styles.secondaryButton} onClick={openNewPresetSourceModal} disabled={savingPreset || validatingPreset}>
+              new
             </button>
           </div>
         </div>

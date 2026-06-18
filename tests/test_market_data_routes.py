@@ -91,6 +91,22 @@ class _FakeSubscriptionService:
             "last": 1.0,
         }
 
+    async def get_latest_ticker(
+        self,
+        subscription_id: str,
+        *,
+        force_refresh: bool = False,
+        snapshot: bool | None = None,
+    ) -> dict[str, object]:
+        _ = (force_refresh, snapshot)
+        symbol = subscription_id.split("|", 1)[0]
+        return {
+            "status": "ok",
+            "subscription_id": subscription_id,
+            "symbol": symbol,
+            "last": 1.0,
+        }
+
     async def remove_subscription(
         self,
         subscription_id: str,

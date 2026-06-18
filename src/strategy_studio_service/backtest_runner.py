@@ -346,18 +346,18 @@ class StudioBacktestRunner:
     async def get_curves_async(self, run_id: str) -> dict[str, list[dict[str, Any]]]:
         state = self._state(run_id)
         if state.report is not None:
-            return self._compact_curves(self._curves_with_buy_and_hold(run_id, dict(state.report.curves)))
+            return await self._compact_curves_async(run_id, dict(state.report.curves))
         legacy_path = self._legacy_run_file(run_id, "curves.json")
         if legacy_path is not None and legacy_path.exists():
             payload = json.loads(legacy_path.read_text(encoding="utf-8"))
             curves = dict(payload if isinstance(payload, dict) else {})
-            return self._compact_curves(self._curves_with_buy_and_hold(run_id, curves))
+            return await self._compact_curves_async(run_id, curves)
         if self._repository is not None:
             curves = await self._repository.get_curves(run_id, compact=True)
             if curves:
-                return curves
+                return await self._compact_curves_async(run_id, curves)
         report = await self.get_report_async(run_id)
-        return self._compact_curves(self._curves_with_buy_and_hold(run_id, dict(report.curves)))
+        return await self._compact_curves_async(run_id, dict(report.curves))
 
     def get_chart(self, run_id: str, *, offset: int = 0, limit: int = 500) -> dict[str, Any]:
         state = self._state(run_id)
@@ -401,6 +401,7 @@ class StudioBacktestRunner:
 
         return {
             "equity": compact_day(list(curves.get("equity") or [])),
+            "buyAndHold": compact_day(list(curves.get("buyAndHold") or [])),
         }
 
     @staticmethod
@@ -447,6 +448,28 @@ class StudioBacktestRunner:
             curves["buyAndHold"] = buy_and_hold
         return curves
 
+    async def _compact_curves_async(
+        self,
+        run_id: str,
+        curves: dict[str, list[dict[str, Any]]],
+    ) -> dict[str, list[dict[str, Any]]]:
+        return self._compact_curves(await self._curves_with_buy_and_hold_async(run_id, curves))
+
+    async def _curves_with_buy_and_hold_async(
+        self,
+        run_id: str,
+        curves: dict[str, list[dict[str, Any]]],
+    ) -> dict[str, list[dict[str, Any]]]:
+        if curves.get("buyAndHold"):
+            return curves
+        state = self._state(run_id)
+        bars = state.bars or await self._load_persisted_chart_bars_async(run_id)
+        trades = state.trades or await self.get_trades_async(run_id)
+        buy_and_hold = self._build_buy_and_hold_curve_from_inputs(bars, trades, state.request)
+        if buy_and_hold:
+            curves["buyAndHold"] = buy_and_hold
+        return curves
+
     def _load_persisted_chart_bars(self, run_id: str) -> list[dict[str, Any]]:
         state = self._state(run_id)
         if state.report is not None:
@@ -458,6 +481,26 @@ class StudioBacktestRunner:
             chart = payload if isinstance(payload, Mapping) else {}
             bars = chart.get("bars")
             return [dict(item) for item in list(bars or []) if isinstance(item, Mapping)]
+        try:
+            report = self.get_report(run_id)
+        except KeyError:
+            return []
+        bars = report.chart.get("bars") if isinstance(report.chart, Mapping) else None
+        return [dict(item) for item in list(bars or []) if isinstance(item, Mapping)]
+
+    async def _load_persisted_chart_bars_async(self, run_id: str) -> list[dict[str, Any]]:
+        state = self._state(run_id)
+        if state.report is not None:
+            bars = state.report.chart.get("bars") if isinstance(state.report.chart, Mapping) else None
+            return [dict(item) for item in list(bars or []) if isinstance(item, Mapping)]
+        legacy_path = self._legacy_run_file(run_id, "chart.json")
+        if legacy_path is not None and legacy_path.exists():
+            payload = json.loads(legacy_path.read_text(encoding="utf-8"))
+            chart = payload if isinstance(payload, Mapping) else {}
+            bars = chart.get("bars")
+            return [dict(item) for item in list(bars or []) if isinstance(item, Mapping)]
+        if self._repository is not None:
+            return await self._repository.get_chart_bars(run_id)
         try:
             report = self.get_report(run_id)
         except KeyError:

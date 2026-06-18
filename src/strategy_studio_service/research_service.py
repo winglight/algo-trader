@@ -1414,6 +1414,7 @@ class StudioResearchService:
         cdp_url = os.environ.get("STRATEGY_STUDIO_CRAWLER_CDP_URL", "").strip()
         user_data_dir = os.environ.get("STRATEGY_STUDIO_CRAWLER_USER_DATA_DIR", "").strip()
         browser_channel = os.environ.get("STRATEGY_STUDIO_CRAWLER_BROWSER_CHANNEL", "chrome").strip() or None
+        manual_timeout_seconds = self._crawler_manual_intervention_timeout_seconds()
         with sync_playwright() as playwright:
             browser = None
             context = None
@@ -1460,9 +1461,23 @@ class StudioResearchService:
                 for _ in range(4):
                     page.mouse.wheel(0, 1800)
                     page.wait_for_timeout(700)
-                title = self._clean_text(page.title() or url) or url
-                body_text = self._best_rendered_text(page)
-                final_url = str(page.url or "")
+                title, body_text, final_url = self._rendered_page_snapshot(page, url)
+                manual_reason = self._rendered_crawl_manual_intervention_reason(
+                    source_type=source_type,
+                    requested_url=url,
+                    final_url=final_url,
+                    title=title,
+                    body_text=body_text,
+                )
+                if manual_reason is not None:
+                    title, body_text, final_url = self._wait_for_manual_rendered_crawl_intervention(
+                        page,
+                        context=context,
+                        source_type=source_type,
+                        requested_url=url,
+                        reason=manual_reason,
+                        timeout_seconds=manual_timeout_seconds,
+                    )
                 self._validate_rendered_crawl_result(
                     source_type=source_type,
                     requested_url=url,
@@ -1490,15 +1505,12 @@ class StudioResearchService:
                     )
                 return candidate
             finally:
-                if page is not None:
-                    try:
-                        page.close()
-                    except Exception:
-                        pass
-                if context is not None and not connected_over_cdp:
-                    context.close()
-                if browser is not None:
-                    browser.close()
+                self._close_rendered_browser_resources(
+                    page=page,
+                    context=context,
+                    browser=browser,
+                    close_context=not connected_over_cdp,
+                )
 
     @staticmethod
     def _browser_user_agent() -> str:
@@ -1507,6 +1519,30 @@ class StudioResearchService:
             "AppleWebKit/537.36 (KHTML, like Gecko) "
             "Chrome/123.0.0.0 Safari/537.36"
         )
+
+    @staticmethod
+    def _close_rendered_browser_resources(
+        *,
+        page: Any,
+        context: Any,
+        browser: Any,
+        close_context: bool,
+    ) -> None:
+        if page is not None:
+            try:
+                page.close()
+            except Exception:
+                pass
+        if context is not None and close_context:
+            try:
+                context.close()
+            except Exception:
+                pass
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:
+                pass
 
     @staticmethod
     def _route_lightweight_render_request(route: Any) -> None:
@@ -1583,6 +1619,125 @@ class StudioResearchService:
         text = value.strip()
         return text.endswith("...") or text.endswith("…") or " / ..." in text[-120:]
 
+    def _rendered_page_snapshot(self, page: Any, fallback_url: str) -> tuple[str, str, str]:
+        title = self._clean_text(page.title() or fallback_url) or fallback_url
+        body_text = self._best_rendered_text(page)
+        final_url = str(page.url or "")
+        return title, body_text, final_url
+
+    @staticmethod
+    def _crawler_manual_intervention_timeout_seconds() -> float | None:
+        raw_value = os.environ.get("STRATEGY_STUDIO_CRAWLER_MANUAL_INTERVENTION_TIMEOUT_SECONDS", "0").strip()
+        if not raw_value:
+            return None
+        try:
+            value = float(raw_value)
+        except ValueError:
+            LOGGER.warning("Invalid STRATEGY_STUDIO_CRAWLER_MANUAL_INTERVENTION_TIMEOUT_SECONDS=%r; waiting indefinitely", raw_value)
+            return None
+        return value if value > 0 else None
+
+    def _wait_for_manual_rendered_crawl_intervention(
+        self,
+        page: Any,
+        *,
+        context: Any | None = None,
+        source_type: str,
+        requested_url: str,
+        reason: str,
+        timeout_seconds: float | None,
+    ) -> tuple[str, str, str]:
+        LOGGER.warning(
+            "Rendered crawl needs manual browser intervention for %s: %s. "
+            "Leave the browser open, complete login/verification or navigate back to the requested page, then the crawler will continue.",
+            requested_url,
+            reason,
+        )
+        started_at = datetime.now(UTC)
+        while True:
+            try:
+                page.wait_for_timeout(2000)
+                title, body_text, final_url = self._rendered_page_snapshot(page, requested_url)
+            except Exception as exc:
+                replacement_page = self._recover_manual_intervention_page(
+                    context,
+                    requested_url=requested_url,
+                    error=exc,
+                )
+                if replacement_page is None:
+                    raise RuntimeError(
+                        "Manual browser intervention was interrupted because the crawler browser context was closed"
+                    ) from exc
+                page = replacement_page
+                continue
+            current_reason = self._rendered_crawl_manual_intervention_reason(
+                source_type=source_type,
+                requested_url=requested_url,
+                final_url=final_url,
+                title=title,
+                body_text=body_text,
+            )
+            if current_reason is None:
+                LOGGER.info("Manual browser intervention completed for rendered crawl: %s", requested_url)
+                return title, body_text, final_url
+            if timeout_seconds is not None:
+                elapsed = (datetime.now(UTC) - started_at).total_seconds()
+                if elapsed >= timeout_seconds:
+                    raise RuntimeError(f"Timed out waiting for manual browser intervention: {current_reason}")
+
+    def _recover_manual_intervention_page(self, context: Any | None, *, requested_url: str, error: Exception) -> Any | None:
+        if context is None:
+            return None
+        try:
+            pages = [candidate for candidate in context.pages if not candidate.is_closed()]
+            if pages:
+                LOGGER.warning(
+                    "Manual intervention page was closed during crawl; continuing with another open browser page for %s: %s",
+                    requested_url,
+                    error,
+                )
+                return pages[-1]
+            LOGGER.warning(
+                "Manual intervention page was closed during crawl; opening a new browser page for %s: %s",
+                requested_url,
+                error,
+            )
+            page = context.new_page()
+            try:
+                page.goto(requested_url, wait_until="domcontentloaded", timeout=30000)
+            except Exception:
+                LOGGER.exception("Failed to navigate recovered manual intervention page to %s", requested_url)
+            return page
+        except Exception:
+            LOGGER.exception("Failed to recover manual intervention page for %s", requested_url)
+            return None
+
+    def _rendered_crawl_manual_intervention_reason(
+        self,
+        *,
+        source_type: str,
+        requested_url: str,
+        final_url: str,
+        title: str,
+        body_text: str,
+    ) -> str | None:
+        reason = self._rendered_crawl_failure_reason(
+            source_type=source_type,
+            requested_url=requested_url,
+            final_url=final_url,
+            title=title,
+            body_text=body_text,
+        )
+        if reason is None:
+            return None
+        if source_type == "tradingview":
+            return reason
+        requested_host = (urlparse(requested_url).hostname or "").lower()
+        final_host = (urlparse(final_url).hostname or "").lower()
+        if final_host and requested_host and final_host != requested_host:
+            return reason
+        return None
+
     def _validate_rendered_crawl_result(
         self,
         *,
@@ -1592,27 +1747,51 @@ class StudioResearchService:
         title: str,
         body_text: str,
     ) -> None:
+        reason = self._rendered_crawl_failure_reason(
+            source_type=source_type,
+            requested_url=requested_url,
+            final_url=final_url,
+            title=title,
+            body_text=body_text,
+        )
+        if reason is not None:
+            raise RuntimeError(reason)
+
+    def _rendered_crawl_failure_reason(
+        self,
+        *,
+        source_type: str,
+        requested_url: str,
+        final_url: str,
+        title: str,
+        body_text: str,
+    ) -> str | None:
         requested_host = (urlparse(requested_url).hostname or "").lower()
         final_host = (urlparse(final_url).hostname or "").lower()
         if final_host and requested_host and final_host != requested_host:
-            raise RuntimeError(f"crawler was redirected from {requested_host} to {final_host}")
+            return f"crawler was redirected from {requested_host} to {final_host}"
         lowered_title = title.lower()
         lowered_body = body_text.lower()
         if source_type == "tradingview":
+            requested_url_normalized = self._normalize_candidate_url(source_type, requested_url).rstrip("/")
+            final_url_normalized = self._normalize_candidate_url(source_type, final_url).rstrip("/")
+            if final_url_normalized and requested_url_normalized and final_url_normalized != requested_url_normalized:
+                return f"TradingView browser navigated from {requested_url_normalized} to {final_url_normalized}"
             if (
                 "help center and support" in lowered_title
                 or "page not found" in lowered_title
                 or "this isn't the page you're looking for" in lowered_body
                 or "/support/" in final_url.lower()
             ):
-                raise RuntimeError("TradingView returned a help/not-found page instead of the requested idea page")
+                return "TradingView returned a help/not-found page instead of the requested idea page"
             navigation_signature = "search products community markets brokers more"
             if navigation_signature in lowered_body and "pine script" in lowered_body and "terms of use" in lowered_body:
-                raise RuntimeError("TradingView returned site navigation text instead of idea content")
+                return "TradingView returned site navigation text instead of idea content"
             if any(marker in lowered_body for marker in ("verify you are human", "access denied", "captcha")):
-                raise RuntimeError("TradingView anti-bot verification blocked the crawler")
+                return "TradingView anti-bot verification blocked the crawler"
             if len(body_text.strip()) < 120:
-                raise RuntimeError("TradingView rendered content is too short to be a valid idea page")
+                return "TradingView rendered content is too short to be a valid idea page"
+        return None
 
     @staticmethod
     def _is_http_url(value: str) -> bool:

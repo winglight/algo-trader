@@ -118,6 +118,33 @@ const VERDICT_LABELS: Record<string, string> = {
   not_ready: 'Not ready for deployment'
 };
 
+const OPTIMIZATION_OBJECTIVES: Record<string, { label: string; description: string }> = {
+  balanced_activity: {
+    label: 'Balanced activity',
+    description: '保持与 backtest 可比的交易活跃度，同时优化 signal / Risk / EE / Order 诊断。'
+  },
+  increase_trade_count: {
+    label: 'Increase trade count',
+    description: '优先验证哪些 signal 阈值、Risk/EE/Order gate 可以提高可执行交易数量。'
+  },
+  decrease_trade_count: {
+    label: 'Decrease trade count',
+    description: '优先验证哪些参数可以降低过高的交易频率，并避免样本坍缩。'
+  },
+  optimize_ee_rules: {
+    label: 'Optimize EE rules',
+    description: '优先评估 Exit Engine 规则、持仓时间和退出触发质量。'
+  },
+  optimize_risk_rules: {
+    label: 'Optimize Risk rules',
+    description: '优先评估 Risk Policy 的 pass/block 行为和入场 gate。'
+  },
+  optimize_order_rules: {
+    label: 'Optimize Order rules',
+    description: '优先评估 Order Spec 的成交、滑点和执行质量。'
+  }
+};
+
 const MANUAL_EVALUATION_TEMPLATE = JSON.stringify({
   summary: 'Short human-reviewed assessment of the simulation report.',
   verdict: 'watch',
@@ -295,6 +322,7 @@ export default function StudioSimulationsPage({
   const [applyingRecommendationPatch, setApplyingRecommendationPatch] = useState(false);
   const [suggestedSweepSubmitting, setSuggestedSweepSubmitting] = useState(false);
   const [detailExpanded, setDetailExpanded] = useState(false);
+  const [stagesExpanded, setStagesExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -313,6 +341,7 @@ export default function StudioSimulationsPage({
     endDate: todayDate(),
     templateIds: ['deployment_readiness', 'signal_diagnostics', 'execution_readiness'],
     phaseIds: ['phase1', 'phase2', 'phase3'],
+    optimizationObjective: 'balanced_activity',
     simulationSpecMode: 'workflow_current',
     parameterSweepMode: 'auto',
     customCandidatesJson: DEFAULT_CUSTOM_CANDIDATES_JSON,
@@ -361,6 +390,7 @@ export default function StudioSimulationsPage({
   const simulationSpecSourceText = form.simulationSpecMode === 'workflow_current'
     ? '使用 workflow 当前 Simulation Spec；Template 负责选择自动化仿真阶段。'
     : '忽略 workflow 当前 Simulation Spec，使用所选 Template 的默认仿真配置。';
+  const selectedOptimizationObjective = OPTIMIZATION_OBJECTIVES[form.optimizationObjective] ?? OPTIMIZATION_OBJECTIVES.balanced_activity;
   const parameterSweepText = !form.phaseIds.includes('phase3') || form.parameterSweepMode === 'disabled'
     ? '不会运行参数候选对比。'
     : form.parameterSweepMode === 'guided'
@@ -372,6 +402,7 @@ export default function StudioSimulationsPage({
     `本次会对 ${workflowDisplayName || 'selected workflow'} ${workflowVersionLabel} 在 ${form.startDate} 至 ${form.endDate} 的 ${form.symbols || '-'} / ${form.timeframes || form.timeframe} 数据窗口上运行 ${selectedTemplateLabels} 模板。`,
     `只会创建一个综合 Simulation 任务；后端会在同一个 run 内部展开 baseline、所选模板覆盖范围和参数候选，并最终生成一个综合报告。`,
     `任务阶段：${selectedPhaseLabels || 'no phases selected'}。默认覆盖 Phase 1 baseline、Phase 2 runtime execution、Phase 3 deep historical replay + parameter sweep。`,
+    `优化目标：${selectedOptimizationObjective.label}；${selectedOptimizationObjective.description}`,
     `参数候选：${parameterSweepText}`,
     simulationSpecSourceText,
     `执行假设为 ${form.commissionModel} commission、${form.defaultQuantity || '1'} 口/股默认数量，并会覆盖 slippage ticks: ${form.slippageTicks || '-'}.`,
@@ -529,6 +560,7 @@ export default function StudioSimulationsPage({
     if (!selectedRunId) {
       setLogs([]);
       setStages([]);
+      setStagesExpanded(false);
       setReport(null);
       setMcAnalyses([]);
       setMcReport(null);
@@ -541,6 +573,7 @@ export default function StudioSimulationsPage({
     const isCurrentRequest = () => detailRequestRef.current === requestId && selectedRunIdRef.current === runId;
     setLogs([]);
     setStages([]);
+    setStagesExpanded(selectedRun ? !isTerminalSimulationStatus(selectedRun.status) : false);
     setReport(null);
     setMcAnalyses([]);
     setMcReport(null);
@@ -637,6 +670,7 @@ export default function StudioSimulationsPage({
       }
       if (payload.run) {
         setRuns((current) => current.map((item) => (item.runId === payload.run?.runId ? payload.run : item)));
+        setStagesExpanded(!isTerminalSimulationStatus(payload.run.status));
       }
       if (payload.recentLogs) {
         setLogs(payload.recentLogs);
@@ -703,6 +737,7 @@ export default function StudioSimulationsPage({
         timeframe: form.timeframe.trim(),
         timeframes: form.timeframes.split(',').map((item) => item.trim()).filter(Boolean),
         ...toUtcWindow(form.startDate, form.endDate),
+        optimizationObjective: form.optimizationObjective,
         template: {
           templateId: form.templateIds.length > 1 ? 'all_templates' : form.templateIds[0],
           templateIds: form.templateIds,
@@ -1009,31 +1044,43 @@ export default function StudioSimulationsPage({
             </section>
 
             <section className={styles.card}>
-              <h3 className={styles.cardTitle}>Stages</h3>
-              <div className={styles.tableWrap}>
-                <table className={styles.table}>
-                  <thead><tr><th>Phase</th><th>Stage</th><th>Status</th><th>Progress</th><th>Updated</th><th>Scope</th><th>Note</th></tr></thead>
-                  <tbody>
-                    {stages.map((stage) => {
-                      const stageDiagnostics = asRecord(stage.diagnostics);
-                      const stageProgress = stage.status === 'running' && stageDiagnostics.elapsedSeconds != null
-                        ? `running · ${formatDuration(stageDiagnostics.elapsedSeconds)}`
-                        : formatPercent(stage.progress);
-                      return (
-                        <tr key={stage.stageId}>
-                          <td>{String(stage.summary.phaseLabel ?? stage.summary.phaseId ?? '-')}</td>
-                          <td>{stage.stageId}</td>
-                          <td>{stage.status}</td>
-                          <td>{stageProgress}</td>
-                          <td>{formatActivityTime(stage.updatedAt ?? stage.finishedAt ?? stage.startedAt, isTerminalSimulationStatus(stage.status))}</td>
-                          <td>{Array.isArray(stage.summary.scope) ? stage.summary.scope.join(', ') : '-'}</td>
-                          <td>{String(stageDiagnostics.note ?? '')}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+              <div className={styles.cardHeader}>
+                <div>
+                  <h3 className={styles.cardTitle}>Stages</h3>
+                  <p className={styles.subtitle}>
+                    {isTerminalSimulationStatus(selectedRun.status) ? 'Collapsed after completion.' : 'Live execution progress.'}
+                  </p>
+                </div>
+                <button className={styles.secondaryButton} type="button" onClick={() => setStagesExpanded((current) => !current)}>
+                  {stagesExpanded ? '^' : 'v'}
+                </button>
               </div>
+              {stagesExpanded ? (
+                <div className={styles.tableWrap}>
+                  <table className={styles.table}>
+                    <thead><tr><th>Phase</th><th>Stage</th><th>Status</th><th>Progress</th><th>Updated</th><th>Scope</th><th>Note</th></tr></thead>
+                    <tbody>
+                      {stages.map((stage) => {
+                        const stageDiagnostics = asRecord(stage.diagnostics);
+                        const stageProgress = stage.status === 'running' && stageDiagnostics.elapsedSeconds != null
+                          ? `running · ${formatDuration(stageDiagnostics.elapsedSeconds)}`
+                          : formatPercent(stage.progress);
+                        return (
+                          <tr key={stage.stageId}>
+                            <td>{String(stage.summary.phaseLabel ?? stage.summary.phaseId ?? '-')}</td>
+                            <td>{stage.stageId}</td>
+                            <td>{stage.status}</td>
+                            <td>{stageProgress}</td>
+                            <td>{formatActivityTime(stage.updatedAt ?? stage.finishedAt ?? stage.startedAt, isTerminalSimulationStatus(stage.status))}</td>
+                            <td>{Array.isArray(stage.summary.scope) ? stage.summary.scope.join(', ') : '-'}</td>
+                            <td>{String(stageDiagnostics.note ?? '')}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
             </section>
 
             <section className={styles.card}>
@@ -1147,6 +1194,8 @@ export default function StudioSimulationsPage({
                 const aiNextActions = asArray(aiPayload.nextActions ?? aiEvaluation?.nextActions).map(String);
                 const aiRecommendation = String(aiPayload.recommendation ?? aiPayload.paperTestRecommendation ?? aiEvaluation?.recommendation ?? 'n/a');
                 const baselineSignalCount = asNumber(metrics.signalCount);
+                const reportObjective = String(report.template.optimizationObjective ?? metrics.optimizationObjective ?? 'balanced_activity');
+                const reportObjectiveDetail = OPTIMIZATION_OBJECTIVES[reportObjective] ?? OPTIMIZATION_OBJECTIVES.balanced_activity;
                 const verdictLabel = VERDICT_LABELS[report.verdict] ?? report.verdict;
                 const latestMc = mcAnalyses[0] ?? null;
                 const mcExecutionStress = asRecord(mcReport?.executionStress);
@@ -1174,9 +1223,10 @@ export default function StudioSimulationsPage({
                           <div className={styles.metric}><span className={styles.metricLabel}>Signals/day</span><div className={styles.metricValue}>{formatDecimal(metrics.avgSignalsPerDay)}</div></div>
                           <div className={styles.metric}><span className={styles.metricLabel}>Orders/day</span><div className={styles.metricValue}>{formatDecimal(avgOrdersPerDay)}</div></div>
                           <div className={styles.metric}><span className={styles.metricLabel}>Backtest orders/day</span><div className={styles.metricValue}>{referenceOrdersPerDay == null ? 'n/a' : formatDecimal(referenceOrdersPerDay)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Objective</span><div className={styles.metricValue}>{reportObjectiveDetail.label}</div></div>
                         </div>
                         <p className={styles.fieldHint}>
-                          Signal target source: {String(signalActivity.targetSignalsSource ?? metrics.targetSignalsSource ?? 'not_configured')}; order reference source: {String(orderActivity.referenceOrdersSource ?? 'not_configured')}
+                          Signal target source: {String(signalActivity.targetSignalsSource ?? metrics.targetSignalsSource ?? 'not_configured')}; order reference source: {String(orderActivity.referenceOrdersSource ?? 'not_configured')}; objective: {reportObjectiveDetail.description}
                         </p>
                         <div className={styles.infoPanel}>
                           <div className={styles.aiEvalSectionTitle}>Confidence calculation</div>
@@ -1558,6 +1608,15 @@ export default function StudioSimulationsPage({
                     ? 'Uses the workflow current simulationSpec; template selects the automated stages.'
                     : 'Ignores workflow simulationSpec and runs with template defaults.'}
                 </span>
+              </label>
+              <label title="Controls the direction used by automatic candidates, suggested sweeps, recommendations, and workflow patch selection.">
+                Optimization objective
+                <select value={form.optimizationObjective} onChange={(event) => setForm((current) => ({ ...current, optimizationObjective: event.target.value }))}>
+                  {Object.entries(OPTIMIZATION_OBJECTIVES).map(([value, detail]) => (
+                    <option key={value} value={value}>{detail.label}</option>
+                  ))}
+                </select>
+                <span className={styles.fieldHint}>{selectedOptimizationObjective.description}</span>
               </label>
               <label title="Controls how parameter candidates are selected for Phase 3. Auto lets the backend generate safe strategy-specific candidates; Custom JSON sends exactly the candidate list below; Disabled skips parameter sweep even if Phase 3 is selected.">
                 Parameter candidates
