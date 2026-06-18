@@ -336,10 +336,10 @@ _NODE_INPUT_CONTRACTS_BY_TYPE: dict[str, dict[str, dict[str, Any]]] = {
     },
     "execution.trade_signal_batch": {
         "decision": {
-            "expectedObjectTypes": ["decision_result"],
+            "expectedObjectTypes": ["decision_result", "trade_signal"],
             "preferredFromPaths": ["$"],
             "acceptedFromPaths": ["$", "$.data"],
-            "summary": "Trade signal batch should normally receive the full decision envelope.",
+            "summary": "Trade signal batch should normally receive the full decision envelope; legacy strategy nodes may pass a trade_signal envelope.",
         }
     },
     "strategy.trend_tracker": {
@@ -905,6 +905,9 @@ class StrategyStudioWorkflowListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     items: list[StrategyStudioWorkflowSummary]
+    total: int = 0
+    page: int | None = None
+    page_size: int | None = Field(default=None, alias="pageSize")
 
 
 class StrategyStudioWorkflowDetailResponse(BaseModel):
@@ -989,6 +992,9 @@ class StrategyStudioPresetListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     items: list[StrategyStudioPresetSummary] = Field(default_factory=list)
+    total: int = 0
+    page: int | None = None
+    page_size: int | None = Field(default=None, alias="pageSize")
 
 
 class StrategyStudioPresetDetailResponse(BaseModel):
@@ -1482,6 +1488,13 @@ def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
                     },
                 ),
                 StrategyStudioWorkflowNode(
+                    nodeId="trade-signal-batch",
+                    type="execution.trade_signal_batch",
+                    title="Trade Signal Batch",
+                    description="将策略信号标准化为 trade_signal_batch，作为可发布交易策略的最终输出。",
+                    config={},
+                ),
+                StrategyStudioWorkflowNode(
                     nodeId="trade-plan",
                     type="signal.trade_plan",
                     title="Trade Plan",
@@ -1498,12 +1511,18 @@ def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
                 ),
                 StrategyStudioWorkflowEdge(
                     fromNodeId="trend-tracker",
+                    toNodeId="trade-signal-batch",
+                    toInputKey="decision",
+                    fromPath="$",
+                ),
+                StrategyStudioWorkflowEdge(
+                    fromNodeId="trade-signal-batch",
                     toNodeId="trade-plan",
                     toInputKey="strategy",
                     fromPath="$",
                 ),
             ],
-            outputNodeId="trade-plan",
+            outputNodeId="trade-signal-batch",
             layout={},
             settings={},
             metadata={

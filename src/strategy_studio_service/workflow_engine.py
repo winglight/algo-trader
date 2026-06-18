@@ -1144,6 +1144,27 @@ class StrategyStudioWorkflowEngine:
                     message=f"Unknown output node `{workflow.output_node_id}`.",
                 )
             )
+        if workflow.output_contract.publishable or workflow.output_contract.type == "trade_signal_batch":
+            output_node = nodes_by_id.get(workflow.output_node_id or "")
+            if output_node is None:
+                issues.append(
+                    StrategyStudioWorkflowValidationIssue(
+                        severity="error",
+                        path="outputNodeId",
+                        message="Publishable strategy workflows must explicitly set outputNodeId to an `execution.trade_signal_batch` node.",
+                    )
+                )
+            elif output_node.type != "execution.trade_signal_batch":
+                issues.append(
+                    StrategyStudioWorkflowValidationIssue(
+                        severity="error",
+                        path="outputNodeId",
+                        message=(
+                            "Publishable strategy workflows must output `trade_signal_batch`; "
+                            f"output node `{output_node.node_id}` is `{output_node.type}`."
+                        ),
+                    )
+                )
 
         order = self._topological_order(workflow)
         if order is None:

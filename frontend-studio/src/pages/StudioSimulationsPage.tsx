@@ -994,7 +994,7 @@ export default function StudioSimulationsPage({
         </div>
       </aside>
 
-      <main className={clsx(styles.content, detailExpanded && styles.simulationExpandedContent)}>
+      <main className={clsx(styles.main, styles.content, detailExpanded && styles.simulationExpandedContent)}>
         {!selectedRun ? <div className={styles.empty}>Select a simulation run.</div> : null}
         {selectedRun ? (
           <>

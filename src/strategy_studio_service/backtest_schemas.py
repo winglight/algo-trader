@@ -183,6 +183,8 @@ class StudioBacktestRunSummary(BaseModel):
 class StudioBacktestRunsResponse(BaseModel):
     items: list[StudioBacktestRunSummary] = Field(default_factory=list)
     total: int = 0
+    page: int = 1
+    page_size: int = Field(default=10, alias="pageSize")
 
 
 class StudioBacktestRunResponse(BaseModel):

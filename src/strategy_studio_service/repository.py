@@ -1024,7 +1024,20 @@ class StrategyStudioWorkspaceStore:
 
     async def initialize(self) -> None:
         if self._repository is None:
-            raise RuntimeError("StrategyStudioWorkspaceStore requires a repository-backed database")
+            if self._path is None or not self._path.exists():
+                self._updated_at = datetime.now(UTC).isoformat()
+                return
+            try:
+                payload = _parse_config_value(self._path.read_text(encoding="utf-8"))
+            except OSError:
+                payload = {}
+            workspaces, selected_workspace_id = _decode_workspace_payload(payload)
+            if workspaces:
+                self._workspaces = workspaces
+                self._selected_workspace_id = selected_workspace_id
+                self._ensure_selected_workspace()
+            self._updated_at = datetime.now(UTC).isoformat()
+            return
         await self._repository.ensure_schema()
         loaded = await self._repository.load()
         if loaded is not None:
@@ -1174,7 +1187,22 @@ class StrategyStudioWorkspaceStore:
         self._ensure_selected_workspace()
         self._updated_at = datetime.now(UTC).isoformat()
         if self._repository is None:
-            raise RuntimeError("StrategyStudioWorkspaceStore requires a repository-backed database")
+            if self._path is None:
+                return self._updated_at
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "items": [
+                    workspace.model_dump(by_alias=True)
+                    for workspace in self._workspaces.values()
+                ],
+                "selectedWorkspaceId": self._selected_workspace_id,
+                "updatedAt": self._updated_at,
+            }
+            self._path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return self._updated_at
         self._updated_at = await self._repository.save(
             self._workspaces,
             selected_workspace_id=self._selected_workspace_id,
@@ -1621,6 +1649,13 @@ class StrategyStudioPresetStore:
                 payload, updated_at = loaded
                 self._decode_payload(payload)
                 self._updated_at = updated_at
+        elif self._path is not None and self._path.exists():
+            try:
+                payload = _parse_config_value(self._path.read_text(encoding="utf-8"))
+            except OSError:
+                payload = {}
+            self._decode_payload(payload)
+            self._updated_at = str(payload.get("updatedAt") or datetime.now(UTC).isoformat())
         if loaded is None and self._presets:
             await self._persist()
 
@@ -1717,7 +1752,13 @@ class StrategyStudioPresetStore:
             "updatedAt": self._updated_at,
         }
         if self._repository is None:
-            raise RuntimeError("StrategyStudioPresetStore requires a repository-backed database")
+            if self._path is not None:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                self._path.write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            return self._updated_at
         self._updated_at = await self._repository.save(payload)
         return self._updated_at
 

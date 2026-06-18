@@ -68,9 +68,26 @@ def _monte_carlo_runner(request: Request) -> StudioMonteCarloRunner | None:
 async def list_backtest_runs(
     request: Request,
     workflow_id: str | None = None,
+    status: str | None = None,
+    symbol: str | None = None,
+    page: int = 1,
+    page_size: int = 10,
 ) -> StudioBacktestRunsResponse:
-    items = _runner(request).list_runs(workflow_id=workflow_id)
-    return StudioBacktestRunsResponse(items=items, total=len(items))
+    normalized_page = max(int(page or 1), 1)
+    normalized_page_size = min(max(int(page_size or 10), 1), 100)
+    items, total = _runner(request).list_runs_page(
+        workflow_id=workflow_id,
+        status=status,
+        symbol=symbol,
+        page=normalized_page,
+        page_size=normalized_page_size,
+    )
+    return StudioBacktestRunsResponse(
+        items=items,
+        total=total,
+        page=normalized_page,
+        pageSize=normalized_page_size,
+    )
 
 
 @router.post(

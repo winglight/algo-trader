@@ -18,6 +18,7 @@ from src.strategy_studio_service.backtest_schemas import (
     StudioBacktestCompareRequest,
     StudioBacktestReportSummaryResponse,
     StudioBacktestRunCreateRequest,
+    StudioBacktestRunSummary,
     StudioBacktestTradeRecord,
 )
 from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition, StrategyStudioWorkflowNode
@@ -293,6 +294,58 @@ def test_get_trades_page_rejects_unsupported_sort_field() -> None:
 
     with pytest.raises(ValueError, match="unsupported_trade_sort"):
         StudioBacktestRunner.get_trades_page(runner, "run_1", sort_by="raw")
+
+
+def _run_summary(
+    run_id: str,
+    *,
+    workflow_id: str,
+    status: str = "completed",
+    symbols: list[str] | None = None,
+    created_at: datetime,
+) -> StudioBacktestRunSummary:
+    return StudioBacktestRunSummary(
+        runId=run_id,
+        workflowId=workflow_id,
+        strategyName=workflow_id,
+        symbols=symbols or ["MNQ"],
+        timeframe="5m",
+        status=status,
+        progress=1.0,
+        createdAt=created_at,
+        updatedAt=created_at,
+    )
+
+
+def test_list_runs_page_filters_before_pagination() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    request = _request(base)
+    runner._runs = {
+        "old_mnq": SimpleNamespace(
+            request=request,
+            summary=_run_summary("old_mnq", workflow_id="wf_a", symbols=["MNQ"], created_at=base),
+        ),
+        "new_es": SimpleNamespace(
+            request=request,
+            summary=_run_summary("new_es", workflow_id="wf_a", symbols=["ES"], created_at=base + timedelta(minutes=2)),
+        ),
+        "new_mnq": SimpleNamespace(
+            request=request,
+            summary=_run_summary("new_mnq", workflow_id="wf_a", symbols=["MNQ"], created_at=base + timedelta(minutes=1)),
+        ),
+    }
+
+    items, total = StudioBacktestRunner.list_runs_page(
+        runner,
+        workflow_id="wf_a",
+        symbol="MNQ",
+        page=1,
+        page_size=1,
+    )
+
+    assert total == 2
+    assert [item.run_id for item in items] == ["new_mnq"]
 
 
 def test_backtest_fast_signal_path_business_node_allowlist_is_explicit() -> None:

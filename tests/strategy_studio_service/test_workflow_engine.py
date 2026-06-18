@@ -32,6 +32,7 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowRunRequest,
     StrategyStudioPresetImportRequest,
     StrategyStudioPresetValidateRequest,
+    StrategyStudioPreset,
     StrategyStudioSpecDeploymentRecord,
     StrategyStudioWorkflowValidateRequest,
 )
@@ -55,6 +56,133 @@ def test_workflow_summary_preserves_preset_metadata() -> None:
 
     assert summary.metadata["presetId"] == "trend_coded"
     assert summary.model_dump(by_alias=True)["metadata"]["presetId"] == "trend_coded"
+
+
+def test_workflow_list_response_paginates_with_total_metadata() -> None:
+    items = [
+        StrategyStudioWorkflowSummary(
+            workflowId=f"wf-{index}",
+            name=f"Workflow {index}",
+            tags=[],
+            sourceWorkspaceId="guest",
+        )
+        for index in range(5)
+    ]
+
+    response = StrategyStudioService._workflow_list_response(items, page=2, page_size=2)
+
+    assert response.total == 5
+    assert response.page == 2
+    assert response.page_size == 2
+    assert [item.workflow_id for item in response.items] == ["wf-2", "wf-3"]
+
+
+def test_workflow_summary_filters_availability_and_name_query() -> None:
+    items = [
+        StrategyStudioWorkflowSummary(
+            workflowId="wf-active-bollinger",
+            name="Bollinger squeeze breakout",
+            tags=[],
+            sourceWorkspaceId="guest",
+            status="active",
+        ),
+        StrategyStudioWorkflowSummary(
+            workflowId="wf-archived-bollinger",
+            name="Archived Bollinger idea",
+            tags=[],
+            sourceWorkspaceId="guest",
+            status="archived",
+        ),
+        StrategyStudioWorkflowSummary(
+            workflowId="wf-active-trend",
+            name="Trend Tracker",
+            tags=[],
+            sourceWorkspaceId="guest",
+            status="active",
+        ),
+    ]
+
+    available = StrategyStudioService._filter_workflow_summaries(
+        items,
+        source_workspace_id="guest",
+        availability="available",
+        query="bollinger",
+    )
+    all_matches = StrategyStudioService._filter_workflow_summaries(
+        items,
+        source_workspace_id="guest",
+        availability="all",
+        query="bollinger",
+    )
+
+    assert [item.workflow_id for item in available] == ["wf-active-bollinger"]
+    assert [item.workflow_id for item in all_matches] == ["wf-active-bollinger", "wf-archived-bollinger"]
+
+
+def test_preset_summary_filters_availability_and_name_query() -> None:
+    from src.strategy_studio_service.schemas import StrategyStudioPresetSummary
+
+    items = [
+        StrategyStudioPresetSummary(
+            presetId="preset-active-bollinger",
+            name="Bollinger squeeze preset",
+            status="active",
+            tags=[],
+        ),
+        StrategyStudioPresetSummary(
+            presetId="preset-archived-bollinger",
+            name="Archived Bollinger preset",
+            status="archived",
+            tags=[],
+        ),
+        StrategyStudioPresetSummary(
+            presetId="preset-active-trend",
+            name="Trend tracker preset",
+            status="active",
+            tags=[],
+        ),
+    ]
+
+    available = StrategyStudioService._filter_preset_summaries(
+        items,
+        availability="available",
+        query="bollinger",
+    )
+    all_matches = StrategyStudioService._filter_preset_summaries(
+        items,
+        availability="all",
+        query="bollinger",
+    )
+
+    assert [item.preset_id for item in available] == ["preset-active-bollinger"]
+    assert [item.preset_id for item in all_matches] == ["preset-active-bollinger", "preset-archived-bollinger"]
+
+
+def test_publishable_workflow_must_output_trade_signal_batch() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-publishable-decision-only",
+        name="Decision Only Publishable",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.coded_signal",
+                title="Coded Decision",
+                config={"sourceCode": "def generate_signals(context):\n    return []\n"},
+            )
+        ],
+        outputNodeId="decision",
+        outputContract=StrategyStudioWorkflowOutputContract(type="trade_signal_batch", publishable=True),
+    )
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    assert any(
+        item.severity == "error"
+        and item.path == "outputNodeId"
+        and "trade_signal_batch" in item.message
+        and "decision.coded_signal" in item.message
+        for item in issues
+    )
 
 
 def _build_bars(count: int = 720) -> list[dict[str, object]]:
@@ -2074,6 +2202,74 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     )
     await workflow_store.initialize()
     await preset_store.initialize()
+    await preset_store.save_preset(
+        StrategyStudioPreset(
+            presetId="trend_coded",
+            version="1.1.0",
+            name="Installed Trend Tracker",
+            baseName="Installed Trend Tracker",
+            workflow=StrategyStudioWorkflowDefinition(
+                workflowId="trend-coded-template",
+                name="Installed Trend Tracker",
+                category="signal",
+                nodes=[
+                    StrategyStudioWorkflowNode(
+                        nodeId="bars-source-execution",
+                        type="input.market_bars",
+                        title="Execution Bars",
+                        config={"symbol": "{{symbol}}", "timeframe": "{{timeframe}}", "lookbackBars": 720},
+                    ),
+                    StrategyStudioWorkflowNode(
+                        nodeId="bars-source-trend",
+                        type="input.market_bars",
+                        title="Trend Bars",
+                        config={"symbol": "{{symbol}}", "timeframe": "{{timeframe}}", "lookbackBars": 720},
+                    ),
+                    StrategyStudioWorkflowNode(
+                        nodeId="coded-signal",
+                        type="decision.coded_signal",
+                        title="Coded Signal",
+                        config={
+                            "sourceCode": (
+                                "def generate_signals(context):\n"
+                                "    executionFeatures = context.get('executionFeatures')\n"
+                                "    trendFeatures = context.get('trendFeatures')\n"
+                                "    return []\n"
+                            )
+                        },
+                    ),
+                    StrategyStudioWorkflowNode(
+                        nodeId="trade-signal-batch",
+                        type="execution.trade_signal_batch",
+                        title="Trade Signal Batch",
+                        config={},
+                    ),
+                ],
+                edges=[
+                    StrategyStudioWorkflowEdge(
+                        fromNodeId="bars-source-execution",
+                        toNodeId="coded-signal",
+                        toInputKey="bars",
+                        fromPath="$.data.bars",
+                    ),
+                    StrategyStudioWorkflowEdge(
+                        fromNodeId="coded-signal",
+                        toNodeId="trade-signal-batch",
+                        toInputKey="decision",
+                        fromPath="$",
+                    ),
+                ],
+                outputNodeId="trade-signal-batch",
+            ),
+            parameters={
+                "fields": [
+                    {"name": "symbol", "default": "MNQ"},
+                    {"name": "timeframe", "default": "5m"},
+                    {"name": "duration", "default": "10d"},
+                ]
+            },
+        )
+    )
     await binding_store.initialize(workflow_store)
     await run_store.initialize()
     service = StrategyStudioService(
@@ -2129,7 +2325,7 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     installed = await service.create_workflow_from_preset(
         StrategyStudioWorkflowFromPresetRequest(
             presetId="trend_coded",
-            name="Installed Trend Tracker",
+            name="Installed Trend Tracker v1",
             parameters={"symbol": "ES", "timeframe": "15m", "duration": "20d"},
         )
     )
@@ -2149,15 +2345,23 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     installed_with_defaults = await service.create_workflow_from_preset(
         StrategyStudioWorkflowFromPresetRequest(
             presetId="trend_coded",
-            name="Installed Trend Tracker Defaults",
+            name="Installed Trend Tracker v2",
         )
     )
+    assert installed_with_defaults.workflow.workflow_id == installed.workflow.workflow_id
+    assert installed_with_defaults.workflow.name == "Installed Trend Tracker"
     assert installed_with_defaults.workflow.execution_profile.symbol == "MNQ"
     assert installed_with_defaults.workflow.execution_profile.timeframe == "5m"
     assert "{{symbol}}" not in json.dumps(
         installed_with_defaults.workflow.model_dump(by_alias=True),
         ensure_ascii=False,
     )
+    installed_matches = [
+        item.workflow_id
+        for item in service.list_workflows().items
+        if item.origin.preset_id == "trend_coded"
+    ]
+    assert installed_matches == [installed.workflow.workflow_id]
 
 
 @pytest.mark.asyncio

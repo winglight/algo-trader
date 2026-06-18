@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import sqrt
@@ -90,6 +91,7 @@ from .schemas import (
     StrategyStudioSubscriptionTarget,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowNodeRun,
+    StrategyStudioWorkflowOutputContract,
     StrategyStudioWorkflowVersionListResponse,
     StrategyStudioWorkflowVersionSummary,
     StrategyStudioWorkflowBindingResolutionResponse,
@@ -855,12 +857,20 @@ class StrategyStudioService:
     def list_workspaces(self) -> StrategyStudioWorkspaceListResponse:
         return self._workspace_store.list_workspaces()
 
-    def list_workflows(self) -> StrategyStudioWorkflowListResponse:
+    def list_workflows(
+        self,
+        *,
+        source_workspace_id: str | None = None,
+        availability: str | None = None,
+        query: str | None = None,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> StrategyStudioWorkflowListResponse:
         if self._workflow_store is not None:
             items: list[StrategyStudioWorkflowSummary] = []
-            for workflow, source_workspace_id in self._workflow_store.list_items():
+            for workflow, workflow_source_workspace_id in self._workflow_store.list_items():
                 try:
-                    workspace = self._workspace_store.get_workspace(source_workspace_id)
+                    workspace = self._workspace_store.get_workspace(workflow_source_workspace_id)
                     fallback_binding = workspace.binding
                     updated_at = self._workflow_store.updated_at
                 except KeyError:
@@ -880,7 +890,7 @@ class StrategyStudioService:
                         tags=workflow.tags,
                         status=workflow.status,
                         publishable=workflow.output_contract.publishable,
-                        sourceWorkspaceId=source_workspace_id,
+                        sourceWorkspaceId=workflow_source_workspace_id,
                         boundStrategyId=binding.strategy_id,
                         boundStrategyName=binding.strategy_name,
                         online=bool(binding.online),
@@ -890,11 +900,19 @@ class StrategyStudioService:
                     )
                 )
             items.sort(key=lambda item: item.name.lower())
-            return StrategyStudioWorkflowListResponse(items=items)
+            items = self._filter_workflow_summaries(
+                items,
+                source_workspace_id=source_workspace_id,
+                availability=availability,
+                query=query,
+            )
+            return self._workflow_list_response(items, page=page, page_size=page_size)
 
         workspaces = self._workspace_store.list_workspace_models()
         items: list[StrategyStudioWorkflowSummary] = []
         for workspace in workspaces:
+            if source_workspace_id and workspace.workspace_id != source_workspace_id:
+                continue
             for workflow in workspace.workflow_definitions:
                 binding = (
                     self._binding_store.get_binding(workflow.workflow_id)
@@ -920,7 +938,54 @@ class StrategyStudioService:
                     )
                 )
         items.sort(key=lambda item: item.name.lower())
-        return StrategyStudioWorkflowListResponse(items=items)
+        items = self._filter_workflow_summaries(
+            items,
+            source_workspace_id=None,
+            availability=availability,
+            query=query,
+        )
+        return self._workflow_list_response(items, page=page, page_size=page_size)
+
+    @staticmethod
+    def _filter_workflow_summaries(
+        items: list[StrategyStudioWorkflowSummary],
+        *,
+        source_workspace_id: str | None = None,
+        availability: str | None = None,
+        query: str | None = None,
+    ) -> list[StrategyStudioWorkflowSummary]:
+        filtered = items
+        if source_workspace_id:
+            filtered = [item for item in filtered if item.source_workspace_id == source_workspace_id]
+        normalized_availability = str(availability or "").strip().lower()
+        if normalized_availability in {"available", "active"}:
+            filtered = [item for item in filtered if item.status != "archived"]
+        elif normalized_availability == "archived":
+            filtered = [item for item in filtered if item.status == "archived"]
+        normalized_query = str(query or "").strip().lower()
+        if normalized_query:
+            filtered = [item for item in filtered if normalized_query in item.name.lower()]
+        return filtered
+
+    @staticmethod
+    def _workflow_list_response(
+        items: list[StrategyStudioWorkflowSummary],
+        *,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> StrategyStudioWorkflowListResponse:
+        total = len(items)
+        if page is None and page_size is None:
+            return StrategyStudioWorkflowListResponse(items=items, total=total)
+        normalized_page = max(int(page or 1), 1)
+        normalized_page_size = min(max(int(page_size or 10), 1), 100)
+        start = (normalized_page - 1) * normalized_page_size
+        return StrategyStudioWorkflowListResponse(
+            items=items[start:start + normalized_page_size],
+            total=total,
+            page=normalized_page,
+            pageSize=normalized_page_size,
+        )
 
     def get_workflow(self, workflow_id: str, *, include_runs: bool = False) -> StrategyStudioWorkflowDetailResponse:
         workspace, workflow = self._find_workflow(workflow_id)
@@ -1102,9 +1167,16 @@ class StrategyStudioService:
         }
         return normalized
 
-    def list_presets(self) -> StrategyStudioPresetListResponse:
+    def list_presets(
+        self,
+        *,
+        availability: str | None = None,
+        query: str | None = None,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> StrategyStudioPresetListResponse:
         if self._preset_store is None:
-            return StrategyStudioPresetListResponse(items=[])
+            return StrategyStudioPresetListResponse(items=[], total=0, page=page, pageSize=page_size)
         items = [
             StrategyStudioPresetSummary(
                 presetId=preset.preset_id,
@@ -1124,7 +1196,46 @@ class StrategyStudioService:
             for preset in self._preset_store.list_presets()
         ]
         items.sort(key=lambda item: (item.category.lower(), item.name.lower(), item.version))
-        return StrategyStudioPresetListResponse(items=items)
+        items = self._filter_preset_summaries(items, availability=availability, query=query)
+        return self._preset_list_response(items, page=page, page_size=page_size)
+
+    @staticmethod
+    def _filter_preset_summaries(
+        items: list[StrategyStudioPresetSummary],
+        *,
+        availability: str | None = None,
+        query: str | None = None,
+    ) -> list[StrategyStudioPresetSummary]:
+        filtered = items
+        normalized_availability = str(availability or "").strip().lower()
+        if normalized_availability in {"available", "active"}:
+            filtered = [item for item in filtered if item.status != "archived"]
+        elif normalized_availability == "archived":
+            filtered = [item for item in filtered if item.status == "archived"]
+        normalized_query = str(query or "").strip().lower()
+        if normalized_query:
+            filtered = [item for item in filtered if normalized_query in item.name.lower()]
+        return filtered
+
+    @staticmethod
+    def _preset_list_response(
+        items: list[StrategyStudioPresetSummary],
+        *,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> StrategyStudioPresetListResponse:
+        total = len(items)
+        if page is None and page_size is None:
+            return StrategyStudioPresetListResponse(items=items, total=total)
+        normalized_page = max(int(page or 1), 1)
+        normalized_page_size = min(max(int(page_size or 10), 1), 100)
+        start = (normalized_page - 1) * normalized_page_size
+        return StrategyStudioPresetListResponse(
+            items=items[start:start + normalized_page_size],
+            total=total,
+            page=normalized_page,
+            pageSize=normalized_page_size,
+        )
 
     def get_preset(self, preset_id: str) -> StrategyStudioPresetDetailResponse:
         if self._preset_store is None:
@@ -1256,6 +1367,20 @@ class StrategyStudioService:
             return False
         return await self._preset_store.delete_preset(preset_id)
 
+    async def archive_preset(self, preset_id: str) -> StrategyStudioPresetDetailResponse:
+        if self._preset_store is None:
+            raise KeyError(preset_id)
+        preset = self._preset_store.get_preset(preset_id)
+        archived = preset.model_copy(deep=True)
+        archived.lifecycle = {**dict(archived.lifecycle or {}), "status": "archived"}
+        updated_at = await self._preset_store.save_preset(archived, force_new_version=False)
+        return StrategyStudioPresetDetailResponse(
+            preset=archived,
+            presetYaml=self._serialize_preset_yaml(archived),
+            isLatestVersion=True,
+            updatedAt=updated_at,
+        )
+
     async def update_preset(
         self,
         preset_id: str,
@@ -1325,8 +1450,10 @@ class StrategyStudioService:
             resolved_parameters,
         )
         workflow = StrategyStudioWorkflowDefinition.model_validate(workflow_payload)
-        workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
-        workflow.name = request.name.strip() if isinstance(request.name, str) and request.name.strip() else f"{preset.name} Workflow"
+        requested_name = request.name.strip() if isinstance(request.name, str) and request.name.strip() else None
+        workflow_name = self._workflow_name_from_preset_install(
+            requested_name or getattr(preset, "base_name", None) or getattr(preset, "name", None) or workflow.name
+        )
         workflow.origin.source_type = "preset"
         workflow.origin.preset_id = preset.preset_id
         workflow.origin.preset_version = preset.version
@@ -1341,15 +1468,18 @@ class StrategyStudioService:
         }
         self._sync_execution_profile_from_preset_parameters(workflow, resolved_parameters)
         workspace_id = request.workspace_id or self._workspace_store.selected_workspace_id
-        if workspace_id is None:
-            created = await self.create_workflow(
-                name=workflow.name,
-                description=workflow.description,
-                category=workflow.category,
-            )
-            source_workspace_id = created.source_workspace_id
+        workspace = self._workspace_store.get_workspace(workspace_id)
+        source_workspace_id = workspace.workspace_id
+        existing_workflow = self._find_existing_workflow_for_preset_install(
+            source_workspace_id=source_workspace_id,
+            preset=preset,
+            workflow_name=workflow_name,
+        )
+        if existing_workflow is not None:
+            workflow.workflow_id = existing_workflow.workflow_id
         else:
-            source_workspace_id = workspace_id
+            workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
+        workflow.name = workflow_name
         saved = await self.save_workflow(workflow, source_workspace_id=source_workspace_id)
         await self._preset_store.increment_install_count(request.preset_id)
         return StrategyStudioWorkflowFromPresetResponse(
@@ -1358,6 +1488,58 @@ class StrategyStudioService:
             sourceWorkspaceId=saved.source_workspace_id,
             updatedAt=saved.updated_at,
         )
+
+    @classmethod
+    def _workflow_name_from_preset_install(cls, value: Any) -> str:
+        text = str(value or "").strip() or "Strategy Workflow"
+        text = re.sub(r"\s+", " ", text)
+        text = re.sub(r"\s+(?:coded\s+)?v(?:ersion)?\s*\d+\s*$", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s+\(v(?:ersion)?\s*\d+\)\s*$", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s+coded\s*$", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s+workflow\s*$", "", text, flags=re.IGNORECASE)
+        return text.strip() or "Strategy Workflow"
+
+    @classmethod
+    def _workflow_install_identity(cls, value: Any) -> str:
+        text = cls._workflow_name_from_preset_install(value).lower()
+        text = re.sub(r"[^a-z0-9]+", " ", text)
+        return re.sub(r"\s+", " ", text).strip()
+
+    def _find_existing_workflow_for_preset_install(
+        self,
+        *,
+        source_workspace_id: str,
+        preset: Any,
+        workflow_name: str,
+    ) -> StrategyStudioWorkflowDefinition | None:
+        target_preset_id = str(getattr(preset, "preset_id", "") or "").strip()
+        target_base_name = self._workflow_install_identity(getattr(preset, "base_name", None) or getattr(preset, "name", None))
+        target_name = self._workflow_install_identity(workflow_name)
+        candidates = [
+            item
+            for item in self.list_workflows(source_workspace_id=source_workspace_id, availability="available").items
+            if item.source_workspace_id == source_workspace_id
+        ]
+        for summary in candidates:
+            try:
+                _, workflow = self._find_workflow(summary.workflow_id)
+            except KeyError:
+                continue
+            if target_preset_id and workflow.origin.preset_id == target_preset_id:
+                return workflow
+            metadata = workflow.metadata if isinstance(workflow.metadata, Mapping) else {}
+            metadata_preset_id = str(metadata.get("presetId") or "").strip()
+            if target_preset_id and metadata_preset_id == target_preset_id:
+                return workflow
+            existing_base = self._workflow_install_identity(
+                metadata.get("presetBaseName") or workflow.origin.preset_name or workflow.name
+            )
+            existing_name = self._workflow_install_identity(workflow.name)
+            if target_base_name and existing_base == target_base_name:
+                return workflow
+            if target_name and existing_name == target_name:
+                return workflow
+        return None
 
     async def sync_workflow_to_preset(
         self,
@@ -1701,6 +1883,7 @@ class StrategyStudioService:
             base_workflow.nodes = []
             base_workflow.edges = []
             base_workflow.output_node_id = None
+            base_workflow.output_contract = StrategyStudioWorkflowOutputContract()
             base_workflow.layout = {}
             base_workflow.settings = {}
             base_workflow.ui_layout = {}
@@ -1870,6 +2053,33 @@ class StrategyStudioService:
             params={"workflow_id": updated.workflow_id, "source_workspace_id": workspace.workspace_id},
         )
         return await self.get_workflow_detail(updated.workflow_id)
+
+    async def archive_workflow(
+        self,
+        workflow_id: str,
+        *,
+        source_workspace_id: str | None = None,
+    ) -> StrategyStudioWorkflowDetailResponse:
+        workspace, workflow = self._find_workflow(workflow_id)
+        if source_workspace_id:
+            workspace = self._workspace_store.get_workspace(source_workspace_id)
+        archived = workflow.model_copy(deep=True)
+        archived.status = "archived"
+        if self._workflow_store is not None:
+            await self._workflow_store.save_workflow(
+                archived,
+                source_workspace_id=workspace.workspace_id,
+                record_version=False,
+            )
+        workspace.selected_workflow_id = None if workspace.selected_workflow_id == workflow_id else workspace.selected_workflow_id
+        workspace.workflow_definitions = []
+        await self._workspace_store.save_workspace(self._hydrate_workspace_strategy_spec(workspace))
+        self._emit_audit_event(
+            "strategy_studio.workflow.archived",
+            strategy_id=workflow_id,
+            params={"workflow_id": workflow_id, "source_workspace_id": workspace.workspace_id},
+        )
+        return await self.get_workflow_detail(workflow_id)
 
     async def update_workflow_runtime_baseline(
         self,

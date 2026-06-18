@@ -164,6 +164,7 @@
   grid-template-columns: 320px minmax(0, 1fr);
   gap: 18px;
   align-items: start;
+  min-height: 0;
 }
 
 .contentLayoutRailCollapsed {
@@ -184,6 +185,14 @@
 .workflowRail,
 .detailPane {
   padding: 20px;
+}
+
+.workflowRail {
+  height: calc(100vh - 220px);
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .workflowRailCollapsed {
@@ -283,6 +292,103 @@
   line-height: 1.6;
 }
 
+.workspaceFilters {
+  display: grid;
+  gap: 10px;
+}
+
+.workflowAvailabilityTabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 14px;
+  overflow: hidden;
+  background: #f8fafc;
+}
+
+.workflowAvailabilityTabs button {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  min-height: 38px;
+}
+
+.workflowAvailabilityTabs .workflowAvailabilityTabActive {
+  background: #0f172a;
+  color: #ffffff;
+}
+
+.workflowSearchRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42px;
+  gap: 8px;
+}
+
+.workflowSearchButton {
+  display: grid;
+  place-items: center;
+  min-height: 42px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 12px;
+  background: #ffffff;
+  color: #334155;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.searchHistoryList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.searchHistoryItem {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 999px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.searchHistoryItem button {
+  min-height: 28px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.searchHistoryItem button:first-child {
+  max-width: 160px;
+  padding: 0 8px 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.searchHistoryRemove {
+  width: 28px;
+  border-left: 1px solid rgba(203, 216, 230, 0.96) !important;
+  color: #64748b !important;
+  font-weight: 800 !important;
+}
+
+.searchHistoryItem button:hover,
+.searchHistoryRemove:hover {
+  background: #eef4ff;
+  color: #2563eb !important;
+}
+
 .workspaceBadge,
 .sectionEyebrow {
   display: inline-flex;
@@ -332,6 +438,22 @@
   margin-top: 16px;
 }
 
+.workspaceWorkflowList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  align-content: start;
+  padding-right: 2px;
+}
+
+.listStatus {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 8px 0;
+  text-align: center;
+}
+
 .workflowItem,
 .registryItem,
 .timelineItem,
@@ -349,6 +471,39 @@
 .registryItem {
   display: grid;
   gap: 6px;
+}
+
+.workflowItem {
+  position: relative;
+  cursor: pointer;
+  padding-right: 44px;
+}
+
+.workflowArchiveButton {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 999px;
+  background: #ffffff;
+  color: #64748b;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.workflowArchiveButton:hover:not(:disabled) {
+  border-color: rgba(248, 113, 113, 0.75);
+  color: #b91c1c;
+  background: #fff1f2;
+}
+
+.workflowArchiveButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .registryItem {
@@ -387,6 +542,29 @@
 .metaRow span {
   color: var(--text-secondary);
   font-size: 13px;
+}
+
+.nodeIdDisplay {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.nodeIdDisplay span {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0;
+  text-transform: uppercase;
+}
+
+.nodeIdDisplay code {
+  color: #0f172a;
+  font: 12px/1.45 "SFMono-Regular", "Menlo", monospace;
+  overflow-wrap: anywhere;
 }
 
 .workflowDescriptionClamp {

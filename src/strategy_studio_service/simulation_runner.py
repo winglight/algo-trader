@@ -287,17 +287,13 @@ class StudioSimulationRunner:
         return run
 
     async def create_run(self, request: StudioSimulationRunCreateRequest) -> StudioSimulationRunSummary:
-        workflow = self._studio_service._resolve_workflow_definition(
-            workspace=None,
-            workflow_id=request.workflow_id,
-            inline_workflow=None,
-        )
         workflow_version = request.workflow_version
         if workflow_version is None:
             with contextlib.suppress(Exception):
-                detail = await self._studio_service.get_workflow_detail(workflow.workflow_id)
+                detail = await self._studio_service.get_workflow_detail(request.workflow_id)
                 workflow_version = getattr(detail, "version_number", None)
                 request.workflow_version = workflow_version
+        workflow = await self._resolve_workflow_for_request(request)
         template_ids = self._template_ids(request)
         request.template.template_ids = template_ids
         request.template.template_id = "all_templates" if len(template_ids) > 1 else template_ids[0]
@@ -335,11 +331,7 @@ class StudioSimulationRunner:
         report = await self._repository.get_report(run_id)
         if report is None:
             raise ValueError("Simulation report is not ready; complete the current run before generating a suggested sweep.")
-        workflow = self._studio_service._resolve_workflow_definition(
-            workspace=None,
-            workflow_id=request.workflow_id,
-            inline_workflow=None,
-        )
+        workflow = await self._resolve_workflow_for_request(request)
         sweep_depth = await self._suggested_sweep_depth(run_id, request)
         if sweep_depth >= 2 and self._has_improving_applicable_candidate(request, workflow, report):
             raise ValueError(
@@ -373,11 +365,7 @@ class StudioSimulationRunner:
         report = await self._repository.get_report(run_id)
         if report is None:
             raise ValueError("Simulation report is not ready; complete the current run before previewing a suggested sweep.")
-        workflow = self._studio_service._resolve_workflow_definition(
-            workspace=None,
-            workflow_id=request.workflow_id,
-            inline_workflow=None,
-        )
+        workflow = await self._resolve_workflow_for_request(request)
         sweep_depth = await self._suggested_sweep_depth(run_id, request)
         if sweep_depth >= 2 and self._has_improving_applicable_candidate(request, workflow, report):
             return {
@@ -490,6 +478,21 @@ class StudioSimulationRunner:
             raise KeyError("report_not_ready")
         return report
 
+    async def _resolve_workflow_for_request(self, request: StudioSimulationRunCreateRequest) -> Any:
+        if request.workflow_version is not None:
+            get_version_detail = getattr(self._studio_service, "get_workflow_version_detail", None)
+            if callable(get_version_detail):
+                detail = await get_version_detail(request.workflow_id, int(request.workflow_version))
+                workflow = detail.workflow
+                if hasattr(workflow, "model_copy"):
+                    return workflow.model_copy(deep=True)
+                return copy.deepcopy(workflow)
+        return self._studio_service._resolve_workflow_definition(
+            workspace=None,
+            workflow_id=request.workflow_id,
+            inline_workflow=None,
+        )
+
     async def build_recommendation_patch(self, run_id: str) -> StudioSimulationRecommendationPatchResponse:
         run = await self.get_run(run_id)
         report = await self.get_report(run_id)
@@ -505,11 +508,21 @@ class StudioSimulationRunner:
                 reason="Simulation run is not completed.",
                 summary="Wait for the simulation to complete before applying recommendations.",
             )
-        workflow = self._studio_service._resolve_workflow_definition(
-            workspace=None,
-            workflow_id=request.workflow_id,
-            inline_workflow=None,
-        )
+        try:
+            workflow = await self._resolve_workflow_for_request(request)
+        except KeyError:
+            return StudioSimulationRecommendationPatchResponse(
+                runId=run_id,
+                workflowId=run.workflow_id,
+                workflowVersion=run.workflow_version,
+                applicable=False,
+                reason=(
+                    f"Workflow version {run.workflow_version} used by this simulation run is no longer available."
+                    if run.workflow_version is not None
+                    else "Workflow used by this simulation run is no longer available."
+                ),
+                summary="The simulation recommendation cannot be applied to a different workflow version.",
+            )
         signal_diagnostics = report.signal_diagnostics if isinstance(report.signal_diagnostics, Mapping) else {}
         metrics = signal_diagnostics.get("metrics") if isinstance(signal_diagnostics.get("metrics"), Mapping) else {}
         comparisons = signal_diagnostics.get("candidateComparisons")
@@ -773,11 +786,7 @@ class StudioSimulationRunner:
             request = await self._repository.get_request(run_id)
             if request is None:
                 raise KeyError(run_id)
-            workflow = self._studio_service._resolve_workflow_definition(
-                workspace=None,
-                workflow_id=request.workflow_id,
-                inline_workflow=None,
-            )
+            workflow = await self._resolve_workflow_for_request(request)
             await self._prime_backtest_signal_target(request, workflow)
             template_ids = self._template_ids(request)
             await self._repository.update_run(

@@ -202,14 +202,56 @@ class StudioBacktestRunner:
             return
         await asyncio.gather(*list(self._persist_tasks), return_exceptions=True)
 
-    def list_runs(self, workflow_id: str | None = None) -> list[StudioBacktestRunSummary]:
+    def list_runs(
+        self,
+        workflow_id: str | None = None,
+        *,
+        status: str | None = None,
+        symbol: str | None = None,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> list[StudioBacktestRunSummary]:
+        items, _total = self.list_runs_page(
+            workflow_id=workflow_id,
+            status=status,
+            symbol=symbol,
+            page=page,
+            page_size=page_size,
+        )
+        return items
+
+    def list_runs_page(
+        self,
+        workflow_id: str | None = None,
+        *,
+        status: str | None = None,
+        symbol: str | None = None,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> tuple[list[StudioBacktestRunSummary], int]:
         for state in self._runs.values():
             if not state.summary.timeframes:
                 state.summary.timeframes = state.request.timeframes or [state.request.timeframe]
         items = [state.summary for state in self._runs.values()]
         if workflow_id:
             items = [item for item in items if item.workflow_id == workflow_id]
-        return sorted(items, key=lambda item: item.created_at, reverse=True)
+        normalized_status = str(status or "").strip().lower()
+        if normalized_status:
+            items = [item for item in items if item.status == normalized_status]
+        normalized_symbol = str(symbol or "").strip().upper()
+        if normalized_symbol:
+            items = [
+                item for item in items
+                if normalized_symbol in {str(candidate).strip().upper() for candidate in item.symbols}
+            ]
+        sorted_items = sorted(items, key=lambda item: item.created_at, reverse=True)
+        total = len(sorted_items)
+        if page is None and page_size is None:
+            return sorted_items, total
+        normalized_page = max(int(page or 1), 1)
+        normalized_page_size = min(max(int(page_size or 10), 1), 100)
+        start = (normalized_page - 1) * normalized_page_size
+        return sorted_items[start:start + normalized_page_size], total
 
     def get_run(self, run_id: str) -> StudioBacktestRunSummary:
         return self._state(run_id).summary

@@ -190,7 +190,14 @@ async def proxy_sim_templates(request: Request) -> Response:
     response_model=StrategyStudioWorkflowListResponse,
 )
 async def list_workflows(request: Request) -> StrategyStudioWorkflowListResponse:
-    return _get_service(request).list_workflows()
+    query = request.query_params
+    return _get_service(request).list_workflows(
+        source_workspace_id=query.get("source_workspace_id") or query.get("workspace_id"),
+        availability=query.get("availability"),
+        query=query.get("query"),
+        page=int(query["page"]) if "page" in query else None,
+        page_size=int(query["page_size"]) if "page_size" in query else None,
+    )
 
 
 @router.post(
@@ -330,6 +337,31 @@ async def update_workflow_metadata(
         return await _get_service(request).update_workflow_metadata(
             workflow,
             source_workspace_id=payload.source_workspace_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+
+
+@router.post(
+    "/strategy-studio/workflows/{workflow_id}/archive",
+    response_model=StrategyStudioWorkflowDetailResponse,
+)
+async def archive_workflow(
+    workflow_id: str,
+    request: Request,
+) -> StrategyStudioWorkflowDetailResponse:
+    source_workspace_id: str | None = None
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if isinstance(payload, dict):
+        raw_workspace_id = payload.get("sourceWorkspaceId") or payload.get("source_workspace_id")
+        source_workspace_id = str(raw_workspace_id).strip() if raw_workspace_id else None
+    try:
+        return await _get_service(request).archive_workflow(
+            workflow_id,
+            source_workspace_id=source_workspace_id,
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
@@ -898,7 +930,13 @@ async def list_workflow_run_events(
     response_model=StrategyStudioPresetListResponse,
 )
 async def list_presets(request: Request) -> StrategyStudioPresetListResponse:
-    return _get_service(request).list_presets()
+    query = request.query_params
+    return _get_service(request).list_presets(
+        availability=query.get("availability"),
+        query=query.get("query"),
+        page=int(query["page"]) if "page" in query else None,
+        page_size=int(query["page_size"]) if "page_size" in query else None,
+    )
 
 
 @router.get(
@@ -978,6 +1016,20 @@ async def delete_preset(
 ) -> dict[str, bool]:
     deleted = await _get_service(request).delete_preset(preset_id)
     return {"deleted": deleted}
+
+
+@router.post(
+    "/strategy-studio/presets/{preset_id}/archive",
+    response_model=StrategyStudioPresetDetailResponse,
+)
+async def archive_preset(
+    preset_id: str,
+    request: Request,
+) -> StrategyStudioPresetDetailResponse:
+    try:
+        return await _get_service(request).archive_preset(preset_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
 
 
 @router.put(

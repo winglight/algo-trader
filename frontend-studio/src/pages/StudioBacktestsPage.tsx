@@ -101,6 +101,7 @@ type CompareColumn = {
 type ExitScenarioType = 'fixed' | 'atr' | 'trail_atr';
 const BACKTEST_MARKET_TIMEZONE = 'America/New_York';
 const BACKTEST_CHART_PAGE_SIZE = 500;
+const BACKTEST_RUN_PAGE_SIZE = 10;
 const EXIT_SCENARIO_TYPES: ExitScenarioType[] = ['fixed', 'atr', 'trail_atr'];
 const COMPARE_COLUMNS: CompareColumn[] = [
   { key: 'runId', label: 'Run' },
@@ -1321,6 +1322,10 @@ export default function StudioBacktestsPage({
   const autoBatchMonteCarloBatchRef = useRef<string | null>(null);
   const initialDates = useMemo(() => defaultDateRange(), []);
   const [runs, setRuns] = useState<StudioBacktestRunSummary[]>([]);
+  const [runsPage, setRunsPage] = useState(1);
+  const [runsTotal, setRunsTotal] = useState(0);
+  const [runsLoading, setRunsLoading] = useState(false);
+  const [runsLoadingMore, setRunsLoadingMore] = useState(false);
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -1364,6 +1369,7 @@ export default function StudioBacktestsPage({
   const [tradePage, setTradePage] = useState(1);
   const [focusedTradeTime, setFocusedTradeTime] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const runListRef = useRef<HTMLUListElement | null>(null);
   const createBacktestModalDismiss = useTopModalDismiss(modalOpen, () => setModalOpen(false));
   const manualAiEvaluationDismiss = useTopModalDismiss(manualAiEvaluationOpen, () => setManualAiEvaluationOpen(false));
   const upsertMonteCarloAnalysis = useCallback((analysis: StudioMonteCarloAnalysisSummary) => {
@@ -1398,15 +1404,50 @@ export default function StudioBacktestsPage({
   const chartLoadKey = `${chartOffset}`;
   const tradeLoadKey = `${tradePage}:${sortField}:${sortDir}`;
 
-  const loadRuns = useCallback(async () => {
-    const response = await fetchBacktestRuns();
-    setRuns(response.items);
+  const loadRuns = useCallback(async (page = 1, append = false) => {
+    if (append) {
+      setRunsLoadingMore(true);
+    } else {
+      setRunsLoading(true);
+    }
+    try {
+      const response = await fetchBacktestRuns({
+        workflowId: workflowFilter || undefined,
+        status: statusFilter ? statusFilter as StudioBacktestRunSummary['status'] : undefined,
+        symbol: symbolFilter.trim() || undefined,
+        page,
+        pageSize: BACKTEST_RUN_PAGE_SIZE
+      });
+      setRuns((current) => append ? [...current, ...response.items] : response.items);
+      setRunsPage(response.page ?? page);
+      setRunsTotal(response.total);
+      if (!append) {
+        setSelectedRunId((current) => {
+          if (current && response.items.some((item) => item.runId === current)) {
+            return current;
+          }
+          return response.items[0]?.runId ?? null;
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (append) {
+        setRunsLoadingMore(false);
+      } else {
+        setRunsLoading(false);
+      }
+    }
+  }, [statusFilter, symbolFilter, workflowFilter]);
+
+  useEffect(() => {
+    void fetchWorkflows().then((response) => setWorkflows(response.items)).catch((err: unknown) => {
+      setError(err instanceof Error ? err.message : String(err));
+    });
   }, []);
 
   useEffect(() => {
-    void Promise.all([loadRuns(), fetchWorkflows().then((response) => setWorkflows(response.items))]).catch((err: unknown) => {
-      setError(err instanceof Error ? err.message : String(err));
-    });
+    void loadRuns();
   }, [loadRuns]);
 
   useEffect(() => {
@@ -1810,26 +1851,15 @@ export default function StudioBacktestsPage({
       .finally(() => setLogsLoading(false));
   }, [logsLoading, logsVisible, selectedLogs.length, selectedRunId]);
 
-  const filteredRuns = useMemo(
-    () =>
-      runs.filter((run) => {
-        if (workflowFilter && run.workflowId !== workflowFilter) return false;
-        if (statusFilter && run.status !== statusFilter) return false;
-        if (symbolFilter && !run.symbols.includes(symbolFilter.toUpperCase())) return false;
-        return true;
-      }),
-    [runs, statusFilter, symbolFilter, workflowFilter]
-  );
-
   const groupedRuns = useMemo(() => {
     const groups = new Map<string, StudioBacktestRunSummary[]>();
-    filteredRuns.forEach((run) => {
+    runs.forEach((run) => {
       const key = run.strategyName || run.workflowId;
       groups.set(key, [...(groups.get(key) ?? []), run]);
     });
     return Array.from(groups.entries());
-  }, [filteredRuns]);
-  const allVisibleSelected = filteredRuns.length > 0 && filteredRuns.every((run) => selectedIds.has(run.runId));
+  }, [runs]);
+  const allVisibleSelected = runs.length > 0 && runs.every((run) => selectedIds.has(run.runId));
   const selectedRuns = useMemo(
     () => runs.filter((run) => selectedIds.has(run.runId)),
     [runs, selectedIds]
@@ -1996,9 +2026,9 @@ export default function StudioBacktestsPage({
     setSelectedIds((current) => {
       const next = new Set(current);
       if (allVisibleSelected) {
-        filteredRuns.forEach((run) => next.delete(run.runId));
+        runs.forEach((run) => next.delete(run.runId));
       } else {
-        filteredRuns.forEach((run) => next.add(run.runId));
+        runs.forEach((run) => next.add(run.runId));
       }
       return next;
     });
@@ -2315,6 +2345,17 @@ export default function StudioBacktestsPage({
     await loadRuns();
   };
 
+  const handleRunListScroll = () => {
+    const element = runListRef.current;
+    if (!element || runsLoading || runsLoadingMore || runs.length >= runsTotal) {
+      return;
+    }
+    const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
+    if (remaining < 80) {
+      void loadRuns(runsPage + 1, true);
+    }
+  };
+
   const focusTrade = (trade: StudioBacktestTradeRecord) => {
     setFocusedTradeTime(trade.entryTime);
   };
@@ -2355,10 +2396,10 @@ export default function StudioBacktestsPage({
             <input
               type="checkbox"
               checked={allVisibleSelected}
-              disabled={!filteredRuns.length}
+              disabled={!runs.length}
               onChange={toggleSelectAllVisible}
             />
-            <span>Select all visible ({filteredRuns.length})</span>
+            <span>Select loaded ({runs.length}/{runsTotal})</span>
           </label>
           <div className={styles.filterRow}>
             <label>Workflow</label>
@@ -2387,7 +2428,8 @@ export default function StudioBacktestsPage({
             <input value={symbolFilter} onChange={(event) => setSymbolFilter(event.target.value)} placeholder="MNQ" />
           </div>
         </div>
-        <ul className={styles.runList}>
+        <ul ref={runListRef} className={styles.runList} onScroll={handleRunListScroll}>
+          {runsLoading && !runs.length ? <li className={styles.empty}>Loading backtests...</li> : null}
           {groupedRuns.map(([group, items]) => (
             <li key={group}>
               <div className={styles.groupLabel}>{group}</div>
@@ -2424,7 +2466,11 @@ export default function StudioBacktestsPage({
               ))}
             </li>
           ))}
-          {!groupedRuns.length ? <li className={styles.empty}>No backtests found.</li> : null}
+          {!runsLoading && !groupedRuns.length ? <li className={styles.empty}>No backtests found.</li> : null}
+          {runsLoadingMore ? <li className={styles.listStatus}>Loading more...</li> : null}
+          {!runsLoading && !runsLoadingMore && runs.length > 0 && runs.length >= runsTotal ? (
+            <li className={styles.listStatus}>All backtests loaded.</li>
+          ) : null}
         </ul>
       </aside>
       <main className={styles.main}>

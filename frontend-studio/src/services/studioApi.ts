@@ -35,6 +35,9 @@ export interface StudioWorkflowSummary {
 
 export interface StudioWorkflowListResponse {
   items: StudioWorkflowSummary[];
+  total: number;
+  page?: number | null;
+  pageSize?: number | null;
 }
 
 export interface StudioWorkflowNodeDefinition {
@@ -412,6 +415,8 @@ export interface StudioBacktestRunSummary {
 export interface StudioBacktestRunsResponse {
   items: StudioBacktestRunSummary[];
   total: number;
+  page?: number;
+  pageSize?: number;
 }
 
 export interface StudioBacktestRunResponse {
@@ -799,6 +804,9 @@ export interface StudioPresetSummary {
 
 export interface StudioPresetListResponse {
   items: StudioPresetSummary[];
+  total: number;
+  page?: number | null;
+  pageSize?: number | null;
 }
 
 export interface StudioPresetDefinition {
@@ -995,8 +1003,22 @@ export function selectWorkspace(workspaceId: string) {
   });
 }
 
-export function fetchWorkflows() {
-  return requestJson<StudioWorkflowListResponse>('/strategy-studio/workflows');
+export function fetchWorkflows(params: {
+  sourceWorkspaceId?: string | null;
+  availability?: 'available' | 'all' | 'archived' | null;
+  query?: string | null;
+  page?: number;
+  pageSize?: number;
+} = {}) {
+  return requestJson<StudioWorkflowListResponse>(
+    `/strategy-studio/workflows${buildQuery({
+      source_workspace_id: params.sourceWorkspaceId,
+      availability: params.availability,
+      query: params.query,
+      page: params.page == null ? undefined : String(params.page),
+      page_size: params.pageSize == null ? undefined : String(params.pageSize)
+    })}`
+  );
 }
 
 export function createWorkspace(payload: { name?: string | null; strategyName?: string | null }) {
@@ -1088,6 +1110,16 @@ export function saveWorkflowMetadata(
   );
 }
 
+export function archiveWorkflow(workflowId: string, payload: { sourceWorkspaceId?: string | null } = {}) {
+  return requestJson<StudioWorkflowDetailResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/archive`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
 export function deleteWorkflow(workflowId: string) {
   return requestJson<{ deleted: boolean }>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}`,
@@ -1156,8 +1188,20 @@ export function fetchSpecSummary(params: { workspaceId?: string | null; workflow
   );
 }
 
-export function fetchPresets() {
-  return requestJson<StudioPresetListResponse>('/strategy-studio/presets');
+export function fetchPresets(params: {
+  availability?: 'available' | 'all' | 'archived' | null;
+  query?: string | null;
+  page?: number;
+  pageSize?: number;
+} = {}) {
+  return requestJson<StudioPresetListResponse>(
+    `/strategy-studio/presets${buildQuery({
+      availability: params.availability,
+      query: params.query,
+      page: params.page == null ? undefined : String(params.page),
+      page_size: params.pageSize == null ? undefined : String(params.pageSize)
+    })}`
+  );
 }
 
 export function fetchPresetDetail(presetId: string) {
@@ -1218,6 +1262,13 @@ export function deletePreset(presetId: string) {
   return requestJson<{ deleted: boolean }>(`/strategy-studio/presets/${encodeURIComponent(presetId)}`, {
     method: 'DELETE'
   });
+}
+
+export function archivePreset(presetId: string) {
+  return requestJson<StudioPresetDetailResponse>(
+    `/strategy-studio/presets/${encodeURIComponent(presetId)}/archive`,
+    { method: 'POST' }
+  );
 }
 
 export function createWorkflowFromPreset(payload: {
@@ -1351,9 +1402,21 @@ export function fetchStageJob(jobId: string) {
   );
 }
 
-export function fetchBacktestRuns(params: { workflowId?: string | null } = {}) {
+export function fetchBacktestRuns(params: {
+  workflowId?: string | null;
+  status?: StudioBacktestRunSummary['status'] | '' | null;
+  symbol?: string | null;
+  page?: number;
+  pageSize?: number;
+} = {}) {
   return requestJson<StudioBacktestRunsResponse>(
-    `/strategy-studio/backtests/runs${buildQuery({ workflow_id: params.workflowId })}`
+    `/strategy-studio/backtests/runs${buildQuery({
+      workflow_id: params.workflowId,
+      status: params.status,
+      symbol: params.symbol,
+      page: params.page == null ? undefined : String(params.page),
+      page_size: params.pageSize == null ? undefined : String(params.pageSize)
+    })}`
   );
 }
 
