@@ -60,6 +60,30 @@ def test_backtest_create_request_accepts_post_run_monte_carlo_config() -> None:
     assert request.post_run_analyses.monte_carlo.stress["slippageTicks"] == [0, 2]
 
 
+def test_backtest_runner_applies_node_overrides_without_mutating_workflow() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-node-overrides",
+        name="Node Overrides",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="coded_signal",
+                type="decision.coded_signal",
+                title="Coded Signal",
+                config={"parameters": {"fast": 12, "slow": 26}, "entryFunction": "generate_signal"},
+            )
+        ],
+    )
+
+    patched = StudioBacktestRunner._apply_node_overrides(
+        workflow,
+        {"coded_signal": {"parameters": {"fast": 8, "slow": 21}}},
+    )
+
+    assert workflow.nodes[0].config["parameters"] == {"fast": 12, "slow": 26}
+    assert patched.nodes[0].config["entryFunction"] == "generate_signal"
+    assert patched.nodes[0].config["parameters"] == {"fast": 8, "slow": 21}
+
+
 def test_simulation_create_request_accepts_post_run_monte_carlo_stress_config() -> None:
     request = StudioSimulationRunCreateRequest.model_validate(
         {
