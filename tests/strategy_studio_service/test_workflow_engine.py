@@ -511,6 +511,35 @@ async def test_market_bars_source_sorts_inline_bars_before_slicing_lookback() ->
     assert output["bars"][-1]["timestamp"] == bars[-1]["timestamp"]
 
 
+@pytest.mark.asyncio
+async def test_market_bars_backtest_inline_bars_keep_full_window() -> None:
+    bars = _build_bars_from(datetime(2020, 6, 1, 8, 0, tzinfo=UTC), 120)
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="market_bars",
+        type="input.market_bars",
+        title="Market Bars",
+        config={"symbol": "SPY", "timeframe": "1h", "lookbackBars": 50},
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-backtest-bars",
+        name="Backtest Bars",
+        executionProfile={"symbol": "SPY", "timeframe": "1h"},
+        nodes=[node],
+    )
+
+    output = await engine._execute_market_bars(  # noqa: SLF001
+        node,
+        {},
+        WorkflowExecutionContext(workflow=workflow, inputs={"bars": bars}, variables={"runtimeMode": "backtest"}),
+    )
+
+    assert len(output["bars"]) == 120
+    assert output["bars"][0]["timestamp"] == bars[0]["timestamp"]
+    assert output["bars"][-1]["timestamp"] == bars[-1]["timestamp"]
+    assert output["effectiveBars"] == 120
+
+
 def _build_downtrend_bars(count: int = 720) -> list[dict[str, object]]:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     bars: list[dict[str, object]] = []

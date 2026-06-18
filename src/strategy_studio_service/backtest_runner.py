@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import json
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -180,11 +181,20 @@ class StudioBacktestRunner:
         self._studio_service = studio_service
         self._repository = repository
         self._runs: dict[str, _RunState] = {}
-        self._run_lock = asyncio.Lock()
+        self._run_semaphore = asyncio.Semaphore(self._configured_concurrency())
         self._bars_cache: dict[str, list[dict[str, Any]]] = {}
         self._signal_cache: dict[str, list[Mapping[str, Any] | None]] = {}
         self._persist_tasks: set[asyncio.Task[None]] = set()
         self._completion_callback: Callable[[str, StudioBacktestRunCreateRequest], Awaitable[None]] | None = None
+
+    @staticmethod
+    def _configured_concurrency() -> int:
+        raw = os.getenv("STRATEGY_STUDIO_BACKTEST_CONCURRENCY", "1")
+        try:
+            value = int(raw)
+        except ValueError:
+            return 1
+        return min(max(value, 1), 8)
 
     def set_completion_callback(
         self,
@@ -934,7 +944,7 @@ class StudioBacktestRunner:
     async def _run(self, run_id: str) -> None:
         state = self._state(run_id)
         request = state.request
-        async with self._run_lock:
+        async with self._run_semaphore:
             await self._run_locked(run_id, state, request)
 
     async def _run_locked(
@@ -2125,14 +2135,20 @@ class StudioBacktestRunner:
         )
 
     def _signal_cache_key(self, workflow: Any, request: StudioBacktestRunCreateRequest) -> str:
+        workflow_payload = (
+            workflow.model_dump(mode="json", by_alias=True)
+            if hasattr(workflow, "model_dump")
+            else dict(workflow) if isinstance(workflow, Mapping) else str(workflow)
+        )
         return self._fingerprint(
             {
                 "workflowId": request.workflow_id,
                 "workflowVersion": request.workflow_version,
+                "workflowFingerprint": self._fingerprint({"workflow": workflow_payload}),
                 "bars": self._bars_cache_key(request),
                 "timeframes": request.timeframes,
                 "parameters": request.parameters.model_dump(mode="json", by_alias=True),
-                "signalCacheVersion": 3,
+                "signalCacheVersion": 5,
             }
         )
 

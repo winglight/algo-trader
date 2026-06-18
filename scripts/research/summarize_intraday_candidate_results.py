@@ -78,9 +78,9 @@ def fetch_latest(client: StudioClient, submissions: list[dict[str, Any]]) -> lis
                     )
                 except Exception as exc:  # noqa: BLE001 - audit record.
                     report = {"error": str(exc)}
-            rows.append({**{k: item.get(k) for k in ("candidateId", "variantId", "window", "costMultiplier", "runId")}, "run": run, "report": report})
+            rows.append({**{k: item.get(k) for k in ("candidateId", "variantId", "window", "costMultiplier", "exitType", "runId")}, "run": run, "report": report})
         except Exception as exc:  # noqa: BLE001 - audit record.
-            rows.append({**{k: item.get(k) for k in ("candidateId", "variantId", "window", "costMultiplier", "runId")}, "run": None, "report": None, "fetchError": str(exc)})
+            rows.append({**{k: item.get(k) for k in ("candidateId", "variantId", "window", "costMultiplier", "exitType", "runId")}, "run": None, "report": None, "fetchError": str(exc)})
     return rows
 
 
@@ -92,69 +92,88 @@ def metric(row: dict[str, Any], section: str, name: str) -> float | int | None:
     return value if isinstance(value, (int, float)) else None
 
 
-def by_key(rows: list[dict[str, Any]]) -> dict[tuple[str, str, str, float], dict[str, Any]]:
-    out: dict[tuple[str, str, str, float], dict[str, Any]] = {}
+def by_key(rows: list[dict[str, Any]]) -> dict[tuple[str, str, str, str, float], dict[str, Any]]:
+    out: dict[tuple[str, str, str, str, float], dict[str, Any]] = {}
     for row in rows:
-        out[(str(row.get("candidateId")), str(row.get("variantId")), str(row.get("window")), float(row.get("costMultiplier") or 1.0))] = row
+        out[
+            (
+                str(row.get("candidateId")),
+                str(row.get("variantId")),
+                str(row.get("exitType") or "spec"),
+                str(row.get("window")),
+                float(row.get("costMultiplier") or 1.0),
+            )
+        ] = row
     return out
 
 
 def evaluate_candidate(candidate_id: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
     variants = sorted({str(row.get("variantId")) for row in rows if row.get("variantId")})
+    exit_types = sorted({str(row.get("exitType") or "spec") for row in rows if row.get("variantId")})
     indexed = by_key(rows)
     failures: list[str] = []
     pending: list[str] = []
     variant_results: list[dict[str, Any]] = []
 
     for variant_id in variants:
-        is_row = indexed.get((candidate_id, variant_id, "inSample", 1.0))
-        oos_1 = indexed.get((candidate_id, variant_id, "outOfSample", 1.0))
-        oos_2 = indexed.get((candidate_id, variant_id, "outOfSample", 2.0))
-        oos_3 = indexed.get((candidate_id, variant_id, "outOfSample", 3.0))
-        required = [("inSample 1x", is_row), ("OOS 1x", oos_1), ("OOS 2x", oos_2), ("OOS 3x", oos_3)]
-        missing_or_incomplete = [
-            label
-            for label, row in required
-            if not row or not isinstance(row.get("run"), dict) or row["run"].get("status") != "completed"
-        ]
-        if missing_or_incomplete:
-            pending.append(f"{variant_id}: incomplete {', '.join(missing_or_incomplete)}")
-            variant_results.append({"variantId": variant_id, "status": "pending", "reason": missing_or_incomplete})
-            continue
+        for exit_type in exit_types:
+            result_id = f"{variant_id}/{exit_type}"
+            is_row = indexed.get((candidate_id, variant_id, exit_type, "inSample", 1.0))
+            oos_1 = indexed.get((candidate_id, variant_id, exit_type, "outOfSample", 1.0))
+            oos_2 = indexed.get((candidate_id, variant_id, exit_type, "outOfSample", 2.0))
+            oos_3 = indexed.get((candidate_id, variant_id, exit_type, "outOfSample", 3.0))
+            required = [("inSample 1x", is_row), ("OOS 1x", oos_1), ("OOS 2x", oos_2), ("OOS 3x", oos_3)]
+            missing_or_incomplete = [
+                label
+                for label, row in required
+                if not row or not isinstance(row.get("run"), dict) or row["run"].get("status") != "completed"
+            ]
+            if missing_or_incomplete:
+                pending.append(f"{result_id}: incomplete {', '.join(missing_or_incomplete)}")
+                variant_results.append(
+                    {
+                        "variantId": variant_id,
+                        "exitType": exit_type,
+                        "status": "pending",
+                        "reason": missing_or_incomplete,
+                    }
+                )
+                continue
 
-        oos_pnl = metric(oos_1, "execution", "totalPnl")
-        oos_sharpe = metric(oos_1, "execution", "sharpeRatio")
-        oos_dd = metric(oos_1, "execution", "maxDrawdownPct")
-        oos_trades = metric(oos_1, "trades", "total")
-        cost3_pnl = metric(oos_3, "execution", "totalPnl")
-        reasons: list[str] = []
-        if oos_pnl is None or oos_pnl <= 0:
-            reasons.append(f"OOS 1x totalPnl <= 0 ({oos_pnl})")
-        if oos_sharpe is None or oos_sharpe < GATES["minOosSharpe"]:
-            reasons.append(f"OOS Sharpe < {GATES['minOosSharpe']} ({oos_sharpe})")
-        if oos_dd is None or oos_dd > GATES["maxOosDrawdownPct"]:
-            reasons.append(f"OOS maxDrawdownPct > {GATES['maxOosDrawdownPct']} ({oos_dd})")
-        if oos_trades is None or oos_trades < GATES["minOosTrades"]:
-            reasons.append(f"OOS trades < {GATES['minOosTrades']} ({oos_trades})")
-        if cost3_pnl is None or cost3_pnl <= 0:
-            reasons.append(f"OOS 3x cost totalPnl <= 0 ({cost3_pnl})")
+            oos_pnl = metric(oos_1, "execution", "totalPnl")
+            oos_sharpe = metric(oos_1, "execution", "sharpeRatio")
+            oos_dd = metric(oos_1, "execution", "maxDrawdownPct")
+            oos_trades = metric(oos_1, "trades", "total")
+            cost3_pnl = metric(oos_3, "execution", "totalPnl")
+            reasons: list[str] = []
+            if oos_pnl is None or oos_pnl <= 0:
+                reasons.append(f"OOS 1x totalPnl <= 0 ({oos_pnl})")
+            if oos_sharpe is None or oos_sharpe < GATES["minOosSharpe"]:
+                reasons.append(f"OOS Sharpe < {GATES['minOosSharpe']} ({oos_sharpe})")
+            if oos_dd is None or oos_dd > GATES["maxOosDrawdownPct"]:
+                reasons.append(f"OOS maxDrawdownPct > {GATES['maxOosDrawdownPct']} ({oos_dd})")
+            if oos_trades is None or oos_trades < GATES["minOosTrades"]:
+                reasons.append(f"OOS trades < {GATES['minOosTrades']} ({oos_trades})")
+            if cost3_pnl is None or cost3_pnl <= 0:
+                reasons.append(f"OOS 3x cost totalPnl <= 0 ({cost3_pnl})")
 
-        status = "passed_backtest_gates" if not reasons else "rejected"
-        variant_results.append(
-            {
-                "variantId": variant_id,
-                "status": status,
-                "metrics": {
-                    "oosTotalPnl": oos_pnl,
-                    "oosSharpe": oos_sharpe,
-                    "oosMaxDrawdownPct": oos_dd,
-                    "oosTrades": oos_trades,
-                    "oosCost3TotalPnl": cost3_pnl,
-                },
-                "failureReasons": reasons,
-            }
-        )
-        failures.extend(f"{variant_id}: {reason}" for reason in reasons)
+            status = "passed_backtest_gates" if not reasons else "rejected"
+            variant_results.append(
+                {
+                    "variantId": variant_id,
+                    "exitType": exit_type,
+                    "status": status,
+                    "metrics": {
+                        "oosTotalPnl": oos_pnl,
+                        "oosSharpe": oos_sharpe,
+                        "oosMaxDrawdownPct": oos_dd,
+                        "oosTrades": oos_trades,
+                        "oosCost3TotalPnl": cost3_pnl,
+                    },
+                    "failureReasons": reasons,
+                }
+            )
+            failures.extend(f"{result_id}: {reason}" for reason in reasons)
 
     passed_variants = [item for item in variant_results if item.get("status") == "passed_backtest_gates"]
     status = "pending_backtest_completion"

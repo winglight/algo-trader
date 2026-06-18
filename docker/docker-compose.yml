@@ -191,6 +191,7 @@ services:
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       STRATEGY_STUDIO_SIGNAL_CHANNEL: strategy_studio.trade_signals
+      STRATEGY_STUDIO_BACKTEST_CONCURRENCY: "4"
       STRATEGY_STUDIO_SERVICE_REGISTRY_RESTART_MODE: docker
       STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-strategy-studio
       STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock

@@ -18,6 +18,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.research.studio_protocol_defaults import (
+    EXIT_SCENARIO_TYPES,
+    asset_defaults,
+    build_backtest_exit_engine,
+)
+
 
 DEFAULT_ARTIFACT_DIR = Path("artifacts/intraday_strategy_candidates_20260618")
 DEFAULT_BASE_URL = "http://127.0.0.1:8112"
@@ -174,21 +186,32 @@ def import_workflows(
     return results
 
 
-def backtest_request(item: dict[str, Any], cost_multiplier: float, batch_id: str) -> dict[str, Any]:
+def backtest_request(item: dict[str, Any], cost_multiplier: float, batch_id: str, exit_type: str) -> dict[str, Any]:
     execution = json.loads(json.dumps(item.get("execution") or {}))
     execution["costStressMultiplier"] = cost_multiplier
+    symbols = [str(symbol).strip().upper() for symbol in item["symbols"] if str(symbol).strip()]
+    defaults = asset_defaults(symbols)
+    execution["defaultQuantity"] = defaults["defaultQuantity"]
+    workflow_id = str(item["workflowId"])
+    timeframe = str(item["timeframe"])
     return {
         "mode": "backtest",
-        "workflowId": item["workflowId"],
-        "name": f"{item['candidateId']} {item['variantId']} {item['window']} cost {cost_multiplier:g}x",
-        "symbols": item["symbols"],
-        "timeframe": item["timeframe"],
-        "timeframes": [item["timeframe"]],
+        "workflowId": workflow_id,
+        "name": str(item.get("workflowName") or workflow_id),
+        "symbols": symbols,
+        "timeframe": timeframe,
+        "timeframes": [timeframe],
         "startTime": item["startTime"],
         "endTime": item["endTime"],
         "dataSource": {"type": "studio_cache", "requireCompleteCoverage": True},
         "execution": execution,
         "risk": {"enabled": False, "reason": "studio_backtest_runs_ee_only"},
+        "exitEngine": build_backtest_exit_engine(
+            exit_type,
+            workflow_id=workflow_id,
+            timeframe=timeframe,
+            symbols=symbols,
+        ),
         "parameters": item.get("parameters") or {},
         "postRunAnalyses": {
             "monteCarlo": {
@@ -199,7 +222,7 @@ def backtest_request(item: dict[str, Any], cost_multiplier: float, batch_id: str
                 "stress": {"costMultiplier": cost_multiplier},
             }
         },
-        "tags": [*item.get("tags", []), f"cost-{cost_multiplier:g}x", "fixed-protocol"],
+        "tags": [*item.get("tags", []), f"cost-{cost_multiplier:g}x", f"ee-{exit_type}", "fixed-protocol"],
         "batchId": batch_id,
     }
 
@@ -213,6 +236,7 @@ def submit_backtests(
     include_paper: bool,
     submit_limit: int | None,
     batch_id: str,
+    exit_types: list[str],
 ) -> list[dict[str, Any]]:
     submitted: list[dict[str, Any]] = []
     queue = read_json(artifact_dir / "studio_backtest_queue.json")
@@ -229,29 +253,31 @@ def submit_backtests(
                 continue
             multipliers = [1.0] if window == "inSample" else [1.0, 2.0, 3.0]
             for multiplier in multipliers:
-                if submit_limit is not None and len(submitted) >= submit_limit:
-                    return submitted
-                request_payload = backtest_request(item, multiplier, batch_id)
-                record = {
-                    "candidateId": item.get("candidateId"),
-                    "variantId": item.get("variantId"),
-                    "window": window,
-                    "costMultiplier": multiplier,
-                    "request": request_payload,
-                }
-                try:
-                    response = client.post("/strategy-studio/backtests/runs", request_payload)
-                    run = response.get("run") if isinstance(response, dict) else None
-                    record.update(
-                        {
-                            "status": "submitted",
-                            "runId": run.get("runId") if isinstance(run, dict) else None,
-                            "runStatus": run.get("status") if isinstance(run, dict) else None,
-                        }
-                    )
-                except Exception as exc:  # noqa: BLE001 - persisted for audit.
-                    record.update({"status": "failed", "error": str(exc)})
-                submitted.append(record)
+                for exit_type in exit_types:
+                    if submit_limit is not None and len(submitted) >= submit_limit:
+                        return submitted
+                    request_payload = backtest_request(item, multiplier, batch_id, exit_type)
+                    record = {
+                        "candidateId": item.get("candidateId"),
+                        "variantId": item.get("variantId"),
+                        "window": window,
+                        "costMultiplier": multiplier,
+                        "exitType": exit_type,
+                        "request": request_payload,
+                    }
+                    try:
+                        response = client.post("/strategy-studio/backtests/runs", request_payload)
+                        run = response.get("run") if isinstance(response, dict) else None
+                        record.update(
+                            {
+                                "status": "submitted",
+                                "runId": run.get("runId") if isinstance(run, dict) else None,
+                                "runStatus": run.get("status") if isinstance(run, dict) else None,
+                            }
+                        )
+                    except Exception as exc:  # noqa: BLE001 - persisted for audit.
+                        record.update({"status": "failed", "error": str(exc)})
+                    submitted.append(record)
     return submitted
 
 
@@ -298,10 +324,65 @@ def fetch_completed_reports(client: StudioClient, submitted: list[dict[str, Any]
                     )
                 except Exception as exc:  # noqa: BLE001
                     report = {"status": "report_failed", "error": str(exc)}
-            reports.append({**{k: row.get(k) for k in ("candidateId", "variantId", "window", "costMultiplier")}, "run": run, "report": report})
+            reports.append({**{k: row.get(k) for k in ("candidateId", "variantId", "window", "costMultiplier", "exitType")}, "run": run, "report": report})
         except Exception as exc:  # noqa: BLE001
-            reports.append({**{k: row.get(k) for k in ("candidateId", "variantId", "window", "costMultiplier")}, "runId": run_id, "error": str(exc)})
+            reports.append({**{k: row.get(k) for k in ("candidateId", "variantId", "window", "costMultiplier", "exitType")}, "runId": run_id, "error": str(exc)})
     return reports
+
+
+def fetch_data_audits(client: StudioClient, reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    audits: list[dict[str, Any]] = []
+    for row in reports:
+        run = row.get("run") if isinstance(row.get("run"), dict) else {}
+        run_id = run.get("runId") or row.get("runId")
+        if not run_id:
+            continue
+        audit = {
+            **{k: row.get(k) for k in ("candidateId", "variantId", "window", "costMultiplier", "exitType")},
+            "runId": run_id,
+            "status": run.get("status"),
+            "requestStartTime": run.get("startTime"),
+            "requestEndTime": run.get("endTime"),
+            "processedBars": run.get("processedBars"),
+            "totalBars": run.get("totalBars"),
+            "firstBarTime": None,
+            "firstTradeEntryTime": None,
+            "firstTradeExitTime": None,
+            "firstTradeReason": None,
+            "warnings": [],
+        }
+        try:
+            chart = client.get(f"/strategy-studio/backtests/runs/{urllib.parse.quote(str(run_id))}/chart?offset=0&limit=1")
+            bars = (chart.get("chart") or {}).get("bars") if isinstance(chart, dict) else []
+            if isinstance(bars, list) and bars:
+                audit["firstBarTime"] = bars[0].get("timestamp") or bars[0].get("time")
+        except Exception as exc:  # noqa: BLE001
+            audit["warnings"].append(f"chart_audit_failed:{exc}")
+        try:
+            trades = client.get(f"/strategy-studio/backtests/runs/{urllib.parse.quote(str(run_id))}/trades?limit=1")
+            items = trades.get("items") if isinstance(trades, dict) else []
+            if isinstance(items, list) and items:
+                first = items[0]
+                audit["firstTradeEntryTime"] = first.get("entryTime")
+                audit["firstTradeExitTime"] = first.get("exitTime")
+                audit["firstTradeReason"] = first.get("exitReason")
+        except Exception as exc:  # noqa: BLE001
+            audit["warnings"].append(f"trade_audit_failed:{exc}")
+        if audit["requestStartTime"] and audit["firstBarTime"]:
+            request_day = str(audit["requestStartTime"])[:10]
+            first_bar_day = str(audit["firstBarTime"])[:10]
+            if first_bar_day > request_day:
+                audit["warnings"].append("first_bar_after_request_start")
+        if audit["requestStartTime"] and audit["firstTradeEntryTime"]:
+            try:
+                start = datetime.fromisoformat(str(audit["requestStartTime"]).replace("Z", "+00:00"))
+                first_trade = datetime.fromisoformat(str(audit["firstTradeEntryTime"]).replace("Z", "+00:00"))
+                if (first_trade - start).days > 90:
+                    audit["warnings"].append("first_trade_more_than_90_days_after_start")
+            except ValueError:
+                audit["warnings"].append("first_trade_time_parse_failed")
+        audits.append(audit)
+    return audits
 
 
 def main() -> int:
@@ -319,6 +400,7 @@ def main() -> int:
     parser.add_argument("--skip-research-import", action="store_true")
     parser.add_argument("--preserve-research-settings", action="store_true")
     parser.add_argument("--batch-id", default="intraday-candidates-20260618")
+    parser.add_argument("--exit-types", default="spec,fixed,atr,trail_atr")
     parser.add_argument("--research-only", action="store_true")
     args = parser.parse_args()
 
@@ -350,6 +432,13 @@ def main() -> int:
     if args.windows.strip():
         windows = {item.strip() for item in args.windows.split(",") if item.strip()}
         log["windowFilter"] = sorted(windows)
+    exit_types = [item.strip() for item in args.exit_types.split(",") if item.strip()]
+    invalid_exit_types = [item for item in exit_types if item not in EXIT_SCENARIO_TYPES]
+    if invalid_exit_types:
+        raise ValueError(f"Unsupported exit types: {', '.join(invalid_exit_types)}")
+    if not exit_types:
+        raise ValueError("At least one exit type is required")
+    log["exitTypes"] = exit_types
 
     try:
         log["healthz"] = client.get("/healthz")
@@ -405,6 +494,7 @@ def main() -> int:
             include_paper=args.include_paper,
             submit_limit=args.submit_limit or None,
             batch_id=args.batch_id,
+            exit_types=exit_types,
         )
         write_json(run_dir / "backtest_submissions.json", submitted)
         log["backtestSubmission"] = {
@@ -419,6 +509,12 @@ def main() -> int:
         reports = fetch_completed_reports(client, submitted)
         write_json(run_dir / "backtest_reports.json", reports)
         log["reportsFetched"] = len(reports)
+        audits = fetch_data_audits(client, reports)
+        write_json(run_dir / "backtest_data_audits.json", audits)
+        log["dataAudit"] = {
+            "total": len(audits),
+            "warned": sum(1 for item in audits if item.get("warnings")),
+        }
         log["finishedAt"] = utc_now()
         log["status"] = "completed"
     except Exception as exc:  # noqa: BLE001 - persisted for audit.

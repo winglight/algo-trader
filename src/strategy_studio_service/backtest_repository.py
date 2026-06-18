@@ -644,7 +644,6 @@ class StudioBacktestRepository(BaseRepository):
 
     async def save_cached_signals(self, cache_key: str, signals: list[Mapping[str, Any] | None]) -> None:
         now = datetime.now(UTC)
-        await self.execute(f"DELETE FROM {_SIGNAL_CACHE_CHUNKS} WHERE cache_key = ?", (cache_key,))
         total = len(signals)
         for chunk_index, start in enumerate(range(0, total, _SIGNAL_CHUNK_SIZE)):
             await self.execute(
@@ -652,6 +651,10 @@ class StudioBacktestRepository(BaseRepository):
                 INSERT INTO {_SIGNAL_CACHE_CHUNKS}
                     (cache_key, chunk_index, signals_json, signal_count, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    signals_json = VALUES(signals_json),
+                    signal_count = VALUES(signal_count),
+                    updated_at = VALUES(updated_at)
                 """,
                 (
                     cache_key,

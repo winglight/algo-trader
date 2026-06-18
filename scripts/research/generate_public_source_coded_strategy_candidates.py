@@ -29,6 +29,7 @@ from scripts.research.generate_intraday_strategy_candidates import (  # noqa: E4
     candidates,
     write_json,
 )
+from scripts.research.studio_protocol_defaults import apply_runtime_and_simulation_specs  # noqa: E402
 
 
 OUT_ROOT = ROOT / "artifacts" / "public_source_coded_strategy_candidates_20260618"
@@ -619,7 +620,7 @@ def workflow_for(candidate: Candidate) -> dict[str, Any]:
         }
     )
     edges.append({"fromNodeId": "coded_signal", "toNodeId": "trade_signal_batch", "fromPath": "$", "toInputKey": "decision"})
-    return {
+    workflow = {
         "workflowId": f"research_coded_{candidate.candidate_id}",
         "name": f"{candidate.name} coded",
         "description": candidate.theory,
@@ -646,6 +647,13 @@ def workflow_for(candidate: Candidate) -> dict[str, Any]:
         "outputNodeId": "trade_signal_batch",
         "outputContract": {"type": "trade_signal_batch", "publishable": True},
     }
+    return apply_runtime_and_simulation_specs(
+        workflow,
+        symbols=candidate.symbols,
+        timeframe=BACKTEST_PROTOCOL["timeframe"],
+        asset_class="ETF",
+        include_ee_spec=True,
+    )
 
 
 def spec_for(candidate: Candidate) -> dict[str, Any]:
@@ -700,6 +708,7 @@ def backtest_queue_item(spec: dict[str, Any]) -> dict[str, Any]:
                     "variantId": f"{spec['candidateId']}-v{variant_id}",
                     "window": window_name,
                     "workflowId": spec["workflow"]["workflowId"],
+                    "workflowName": spec["workflow"]["name"],
                     "symbols": spec["implementableFields"]["symbols"],
                     "timeframe": BACKTEST_PROTOCOL["timeframe"],
                     "startTime": window["startTime"],

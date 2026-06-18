@@ -1676,6 +1676,16 @@ class StrategyStudioWorkflowEngine:
             normalized_bars = _sort_bars_chronologically([dict(item) for item in bars if isinstance(item, Mapping)])
             if not normalized_bars:
                 raise RuntimeError("Inline bars input is empty.")
+            if str(context.variables.get("runtimeMode") or "").strip().lower() == "backtest":
+                return {
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "bars": normalized_bars,
+                    "source": "inline",
+                    "requestedBars": configured_lookback,
+                    "effectiveBars": len(normalized_bars),
+                    "minimumRequiredBars": required_lookback,
+                }
             if len(normalized_bars) >= lookback_bars:
                 return {
                     "symbol": symbol,

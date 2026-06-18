@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.research.generate_intraday_strategy_candidates import write_json
+from scripts.research.studio_protocol_defaults import apply_runtime_and_simulation_specs
 
 
 GENERATED_AT = "2026-06-18T08:40:00Z"
@@ -540,7 +541,7 @@ def candidates() -> list[Candidate]:
 
 
 def workflow_for(candidate: Candidate) -> dict[str, Any]:
-    return {
+    workflow = {
         "workflowId": f"research_{candidate.candidate_id}",
         "name": candidate.name,
         "description": candidate.theory,
@@ -592,6 +593,13 @@ def workflow_for(candidate: Candidate) -> dict[str, Any]:
         "outputNodeId": "trade_signal_batch",
         "outputContract": {"type": "trade_signal_batch", "publishable": True},
     }
+    return apply_runtime_and_simulation_specs(
+        workflow,
+        symbols=["MNQ"],
+        timeframe=BACKTEST_PROTOCOL["timeframe"],
+        asset_class="FUTURE",
+        include_ee_spec=True,
+    )
 
 
 def spec_for(candidate: Candidate) -> dict[str, Any]:
@@ -647,6 +655,7 @@ def backtest_queue_item(spec: dict[str, Any]) -> dict[str, Any]:
                     "variantId": f"{spec['candidateId']}-v{variant_id}",
                     "window": window_name,
                     "workflowId": workflow["workflowId"],
+                    "workflowName": workflow["name"],
                     "symbols": ["MNQ"],
                     "timeframe": "5m",
                     "startTime": window["startTime"],

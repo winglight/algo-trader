@@ -117,8 +117,7 @@ import StudioBacktestsPage from './StudioBacktestsPage';
 import StudioSimulationsPage from './StudioSimulationsPage';
 import StudioResearchInboxPage from './StudioResearchInboxPage';
 
-type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs';
-type WorkflowDesignerPanel = 'designer' | 'backtests' | 'simulations';
+type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs' | 'backtests' | 'simulations';
 type StageId = 'screener' | 'technical' | 'options' | 'signal';
 const ARTIFACT_CHART_WINDOW_SIZE = 500;
 const WORKSPACE_WORKFLOW_PAGE_SIZE = 10;
@@ -275,7 +274,9 @@ const WORKFLOW_TABS: Array<{ key: WorkflowDetailTab; label: string }> = [
   { key: 'designer', label: 'Designer' },
   { key: 'stage-jobs', label: 'Stage Jobs' },
   { key: 'checks', label: 'Checks' },
-  { key: 'runs', label: 'Runs' }
+  { key: 'runs', label: 'Runs' },
+  { key: 'backtests', label: 'Backtests' },
+  { key: 'simulations', label: 'Simulations' }
 ];
 
 const STAGE_ITEMS: Array<{ id: StageId; label: string; hint: string }> = [
@@ -2933,7 +2934,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [stageJobs, setStageJobs] = useState<Record<string, StudioStageJobStatusResponse>>({});
 
   const [detailTab, setDetailTab] = useState<WorkflowDetailTab>('designer');
-  const [designerPanel, setDesignerPanel] = useState<WorkflowDesignerPanel>('designer');
   const [relatedBacktestRuns, setRelatedBacktestRuns] = useState<StudioBacktestRunSummary[]>([]);
   const [relatedBacktestTotal, setRelatedBacktestTotal] = useState(0);
   const [loadingRelatedBacktests, setLoadingRelatedBacktests] = useState(false);
@@ -3580,7 +3580,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   useEffect(() => {
     let cancelled = false;
     const loadRelatedBacktests = async () => {
-      if (activeView !== 'workspace' || detailTab !== 'designer' || designerPanel !== 'backtests' || !selectedWorkflowId) {
+      if (activeView !== 'workspace' || detailTab !== 'backtests' || !selectedWorkflowId) {
         return;
       }
       setLoadingRelatedBacktests(true);
@@ -3609,12 +3609,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     return () => {
       cancelled = true;
     };
-  }, [activeView, designerPanel, detailTab, selectedWorkflowId]);
+  }, [activeView, detailTab, selectedWorkflowId]);
 
   useEffect(() => {
     let cancelled = false;
     const loadRelatedSimulations = async () => {
-      if (activeView !== 'workspace' || detailTab !== 'designer' || designerPanel !== 'simulations' || !selectedWorkflowId) {
+      if (activeView !== 'workspace' || detailTab !== 'simulations' || !selectedWorkflowId) {
         return;
       }
       setLoadingRelatedSimulations(true);
@@ -3639,7 +3639,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     return () => {
       cancelled = true;
     };
-  }, [activeView, designerPanel, detailTab, selectedWorkflowId]);
+  }, [activeView, detailTab, selectedWorkflowId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -4229,7 +4229,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       }
       setSelectedWorkflowId(workflowId);
       setDetailTab('designer');
-      setDesignerPanel('designer');
       startTransition(() => {
         dispatch(setActiveView('workspace'));
       });
@@ -7718,7 +7717,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     </div>
   );
 
-  const relatedDesignerPanel = designerPanel === 'backtests' ? (
+  const relatedBacktestsPanel = (
     <div className={styles.relatedRunPanel}>
       {loadingRelatedBacktests ? <div className={styles.loadingState}>Loading related backtests...</div> : null}
       {!loadingRelatedBacktests && !relatedBacktestRuns.length ? <div className={styles.empty}>No backtests found for this workflow.</div> : null}
@@ -7749,7 +7748,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         <div className={styles.listStatus}>Showing {relatedBacktestRuns.length} of {relatedBacktestTotal} backtests.</div>
       ) : null}
     </div>
-  ) : designerPanel === 'simulations' ? (
+  );
+
+  const relatedSimulationsPanel = (
     <div className={styles.relatedRunPanel}>
       {loadingRelatedSimulations ? <div className={styles.loadingState}>Loading related simulations...</div> : null}
       {!loadingRelatedSimulations && !relatedSimulationRuns.length ? <div className={styles.empty}>No simulations found for this workflow.</div> : null}
@@ -7780,7 +7781,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         <div className={styles.listStatus}>Showing {relatedSimulationRuns.length} of {relatedSimulationTotal} simulations.</div>
       ) : null}
     </div>
-  ) : null;
+  );
 
   const designerCanvas = workflowDraft ? (
     <div className={styles.canvasCard}>
@@ -7790,16 +7791,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           <h3 className={styles.sectionTitle}>Workflow Designer</h3>
         </div>
         <div className={styles.cardActions}>
-          {(['designer', 'backtests', 'simulations'] as WorkflowDesignerPanel[]).map((item) => (
-            <button
-              key={item}
-              type="button"
-              className={clsx(styles.tabButton, designerPanel === item && styles.tabButtonActive)}
-              onClick={() => setDesignerPanel(item)}
-            >
-              {item === 'designer' ? 'Designer' : item === 'backtests' ? 'Backtests' : 'Simulations'}
-            </button>
-          ))}
           <button type="button" className={styles.secondaryButton} onClick={openWorkflowVersionsModal} disabled={!selectedWorkflowId}>
             Versions
           </button>
@@ -7842,9 +7833,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           </button>
         </div>
       </div>
-      {designerPanel !== 'designer' ? relatedDesignerPanel : null}
-      {designerPanel === 'designer' ? (
-        <>
       <div className={styles.configStrip}>
         {runtimeConfigCards.map((item) => (
           <div key={item.kind} className={styles.configBlockCard}>
@@ -8115,8 +8103,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           ) : null}
         </div>
       </div>
-        </>
-      ) : null}
     </div>
   ) : (
     <div className={styles.empty}>No workflow selected.</div>
@@ -8528,6 +8514,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       </div>
 
       {detailTab === 'designer' ? designerCanvas : null}
+      {detailTab === 'backtests' ? <div className={styles.card}>{relatedBacktestsPanel}</div> : null}
+      {detailTab === 'simulations' ? <div className={styles.card}>{relatedSimulationsPanel}</div> : null}
       {runtimeRulesFixModalView}
       {specEditorModal}
       {detailTab === 'stage-jobs' ? (

@@ -84,6 +84,42 @@ def test_backtest_runner_applies_node_overrides_without_mutating_workflow() -> N
     assert patched.nodes[0].config["parameters"] == {"fast": 8, "slow": 21}
 
 
+def test_signal_cache_key_includes_workflow_content() -> None:
+    request = _request(datetime(2026, 1, 1, tzinfo=UTC))
+    request.workflow_version = 1
+    workflow_a = StrategyStudioWorkflowDefinition(
+        workflowId=request.workflow_id,
+        name="Cache Key",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="coded_signal",
+                type="decision.coded_signal",
+                title="Coded Signal",
+                config={"sourceCode": "def generate_signal(): return 'a'"},
+            )
+        ],
+    )
+    workflow_b = workflow_a.model_copy(deep=True)
+    workflow_b.nodes[0].config["sourceCode"] = "def generate_signal(): return 'b'"
+    runner = object.__new__(StudioBacktestRunner)
+
+    key_a = runner._signal_cache_key(workflow_a, request)
+    key_b = runner._signal_cache_key(workflow_b, request)
+
+    assert key_a != key_b
+
+
+def test_backtest_runner_concurrency_env_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STRATEGY_STUDIO_BACKTEST_CONCURRENCY", "4")
+    assert StudioBacktestRunner._configured_concurrency() == 4
+
+    monkeypatch.setenv("STRATEGY_STUDIO_BACKTEST_CONCURRENCY", "999")
+    assert StudioBacktestRunner._configured_concurrency() == 8
+
+    monkeypatch.setenv("STRATEGY_STUDIO_BACKTEST_CONCURRENCY", "invalid")
+    assert StudioBacktestRunner._configured_concurrency() == 1
+
+
 def test_simulation_create_request_accepts_post_run_monte_carlo_stress_config() -> None:
     request = StudioSimulationRunCreateRequest.model_validate(
         {

@@ -13,6 +13,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.research.studio_protocol_defaults import asset_defaults
+
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8112"
 
@@ -64,6 +72,7 @@ def simulation_request(
     start_time: str,
     end_time: str,
 ) -> dict[str, Any]:
+    defaults = asset_defaults(symbols)
     return {
         "workflowId": workflow_id,
         "name": f"{variant_id} paper-admission simulation",
@@ -79,7 +88,7 @@ def simulation_request(
         },
         "execution": {
             "initialCash": 100000,
-            "defaultQuantity": 1,
+            "defaultQuantity": defaults["defaultQuantity"],
             "commissionModel": "fixed_bps_research",
             "fillModel": "next_bar_open",
             "slippageTicks": [0, 1, 2],
@@ -97,6 +106,16 @@ def simulation_request(
         },
         "tags": ["public-source-coded", "paper-admitted", variant_id],
     }
+
+
+def assert_workflow_has_simulation_spec(client: StudioClient, workflow_id: str) -> None:
+    response = client.get(f"/strategy-studio/workflows/{urllib.parse.quote(workflow_id)}")
+    workflow = response.get("workflow") if isinstance(response, dict) else None
+    if not isinstance(workflow, dict):
+        raise RuntimeError(f"Workflow {workflow_id} not found before simulation")
+    simulation_spec = workflow.get("simulationSpec")
+    if not isinstance(simulation_spec, dict) or not simulation_spec.get("enabled"):
+        raise RuntimeError(f"Workflow {workflow_id} is missing enabled simulationSpec")
 
 
 def poll_runs(client: StudioClient, run_ids: list[str], poll_seconds: int) -> list[dict[str, Any]]:
@@ -156,6 +175,7 @@ def main() -> int:
             if "=" not in item:
                 raise RuntimeError(f"Invalid --variant `{item}`, expected variantId=workflowId")
             variant_id, workflow_id = [part.strip() for part in item.split("=", 1)]
+            assert_workflow_has_simulation_spec(client, workflow_id)
             request_payload = simulation_request(
                 workflow_id=workflow_id,
                 variant_id=variant_id,
