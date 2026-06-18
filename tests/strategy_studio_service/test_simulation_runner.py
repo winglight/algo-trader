@@ -1384,6 +1384,112 @@ async def test_recommendation_patch_does_not_default_missing_target_to_four() ->
     assert runner._has_improving_applicable_candidate(request, workflow, report) is False
 
 
+@pytest.mark.asyncio
+async def test_recommendation_patch_validates_candidate_against_run_workflow_version() -> None:
+    now = datetime(2026, 6, 15, tzinfo=timezone.utc)
+    request = _request()
+    request.optimization_objective = "increase_trade_count"
+    request.template.parameter_sweep = {
+        "enabled": True,
+        "mode": "suggested_next_sweep",
+        "candidates": [
+            {
+                "id": "suggested_faster_trend_confirmation",
+                "nodeOverrides": {
+                    "star_filtered_signal": {
+                        "minBarsConfirm": 1,
+                        "slopeLookback": 3,
+                        "trendHystPct": 1.5,
+                    }
+                },
+            }
+        ],
+    }
+    report = StudioSimulationReportResponse(
+        runId="ssim_versioned_patch",
+        workflow={},
+        window={},
+        template={},
+        verdict="watch",
+        confidenceScore=0.62,
+        signalDiagnostics={
+            "metrics": {"avgSignalsPerDay": 8.2895},
+            "candidateComparisons": [
+                {
+                    "experimentId": "suggested_faster_trend_confirmation",
+                    "avgOrdersPerDay": 2.5538,
+                    "comparable": True,
+                }
+            ],
+        },
+        riskDiagnostics={},
+        exitDiagnostics={},
+        orderDiagnostics={},
+        activityDiagnostics={
+            "orderActivity": {
+                "avgOrdersPerDay": 2.5049,
+                "referenceOrdersPerDay": 1.9238,
+            }
+        },
+        generatedAt=now,
+    )
+    run = StudioSimulationRunSummary(
+        runId="ssim_versioned_patch",
+        workflowId="wf-test",
+        workflowVersion=1,
+        strategyName="TrendTracker",
+        templateId="deployment_readiness",
+        symbols=["MNQ"],
+        timeframe="5m",
+        timeframes=["5m"],
+        startTime=request.start_time,
+        endTime=request.end_time,
+        status="completed",
+        progress=1.0,
+        createdAt=now,
+        updatedAt=now,
+    )
+    versioned_workflow = SimpleNamespace(
+        workflow_id="wf-test",
+        nodes=[
+            SimpleNamespace(
+                node_id="actual_four_star_signal_filter",
+                type="decision.signal_rule_engine",
+                config={"strategyType": "mnq_trend_tracker_pro"},
+            )
+        ],
+    )
+    current_workflow = SimpleNamespace(
+        workflow_id="wf-test",
+        nodes=[
+            SimpleNamespace(
+                node_id="star_filtered_signal",
+                type="decision.signal_rule_engine",
+                config={"strategyType": "mnq_trend_tracker_pro"},
+            )
+        ],
+    )
+
+    class _VersionedWorkflowService:
+        async def get_workflow_version_detail(self, workflow_id: str, version: int) -> SimpleNamespace:
+            assert workflow_id == "wf-test"
+            assert version == 1
+            return SimpleNamespace(workflow=versioned_workflow)
+
+        def _resolve_workflow_definition(self, **_: object) -> SimpleNamespace:
+            return current_workflow
+
+    runner = object.__new__(StudioSimulationRunner)
+    runner._repository = _RecommendationPatchRepository(request, report, run)
+    runner._studio_service = _VersionedWorkflowService()
+
+    patch = await runner.build_recommendation_patch("ssim_versioned_patch")
+
+    assert patch.applicable is False
+    assert patch.operations == []
+    assert "no applicable nodeOverrides" in patch.reason
+
+
 def test_suggested_sweep_rerun_allows_only_parameter_sweep_changes() -> None:
     original = _request()
     original.template.stages = ["historical_data_load", "signal_replay", "parameter_sweep"]

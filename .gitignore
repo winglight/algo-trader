@@ -276,3 +276,4 @@ reports/*
 mlruns/
 mlflow/
 .gitnexus
+artifacts/
