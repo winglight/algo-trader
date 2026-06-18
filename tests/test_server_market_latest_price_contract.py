@@ -29,23 +29,41 @@ class _FakeMarketDataClient:
     async def start_subscription(self, request):  # type: ignore[no-untyped-def]
         self.last_request = request
         self.start_requests.append(request)
+        subscribers = []
+        latest_price_subscribers = []
+        bar_subscribers = []
+        if request.enable_latest_price:
+            latest_price_subscribers.append(
+                {
+                    "owner_id": request.owner_id,
+                    "source": request.source,
+                    "stream": "latest_price",
+                }
+            )
+            latest_price_subscribers.extend(self.extra_start_latest_price_subscribers)
+            subscribers.extend(latest_price_subscribers)
+        if request.enable_bars:
+            bar_subscribers.append(
+                {
+                    "owner_id": request.owner_id,
+                    "source": request.source,
+                    "stream": "bars",
+                    "timeframe": request.bar_timeframe,
+                }
+            )
+            subscribers.extend(bar_subscribers)
         return MarketDataSubscriptionResponse.model_validate(
             {
                 "status": "started",
                 "subscription_id": "sub-mnq",
                 "symbol": "MNQ",
-                "enable_dom": False,
-                "enable_ticker": False,
-                "enable_latest_price": True,
-                "enable_bars": False,
-                "latest_price_subscribers": [
-                    {
-                        "owner_id": request.owner_id,
-                        "source": request.source,
-                        "stream": "latest_price",
-                    },
-                    *self.extra_start_latest_price_subscribers,
-                ],
+                "enable_dom": request.enable_dom,
+                "enable_ticker": request.enable_ticker,
+                "enable_latest_price": request.enable_latest_price,
+                "enable_bars": request.enable_bars,
+                "subscribers": subscribers,
+                "latest_price_subscribers": latest_price_subscribers,
+                "bar_subscribers": bar_subscribers,
             }
         )
 
@@ -125,6 +143,35 @@ async def test_duplicate_websocket_market_subscribe_is_released_once() -> None:
     assert len(client.stop_requests) == 1
     assert client.stop_requests[0].subscription_id == "sub-mnq"
     assert await coordinator.get_subscription_record("sub-mnq") is None
+
+
+@pytest.mark.asyncio
+async def test_websocket_bar_subscription_release_includes_timeframe() -> None:
+    client = _FakeMarketDataClient()
+    coordinator = MarketSubscriptionCoordinator(
+        client, default_contracts={"MNQ": {"sec_type": "FUT"}}
+    )
+
+    details = await coordinator.subscribe(
+        "client-1",
+        symbol="MNQ",
+        timeframe="5m",
+        topics=["market.bar-MNQ"],
+    )
+
+    assert details is not None
+    assert client.last_request.bar_timeframe == "bar_5m"
+    assert details.record.timeframe == "bar_5m"
+
+    await coordinator.release_client("client-1")
+
+    assert len(client.stop_requests) == 1
+    request = client.stop_requests[0]
+    assert request.subscription_id == "sub-mnq"
+    assert request.owner_id == "ws:client-1"
+    assert request.source == "ws:client-1"
+    assert request.bar_timeframe == "bar_5m"
+    assert request.enable_bars is False
 
 
 @pytest.mark.asyncio

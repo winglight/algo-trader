@@ -1341,7 +1341,7 @@ async def get_latest_ticker(
     )
     try:
         if subscription_id_value:
-            latest = await service.get_latest_price(
+            latest = await service.get_latest_ticker(
                 subscription_id_value,
                 force_refresh=snapshot,
                 snapshot=snapshot,
