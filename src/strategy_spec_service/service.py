@@ -6330,6 +6330,23 @@ class StrategySpecService:
             filtered.append(row)
         return filtered
 
+    @classmethod
+    def _limit_subscription_rows_preserving_live_state(
+        cls,
+        rows: list[dict[str, Any]],
+        *,
+        live_rows: list[dict[str, Any]],
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        latest_rows = list(rows[:limit])
+        included_ids = {row.get("id") for row in latest_rows}
+        missing_live_rows = [
+            row for row in live_rows if row.get("id") not in included_ids
+        ]
+        if not missing_live_rows:
+            return latest_rows
+        return cls._sort_runtime_events_desc([*latest_rows, *missing_live_rows])
+
     def _trigger_missing_market_data_subscription_recovery(
         self,
         deployment: dict[str, Any],
@@ -6755,6 +6772,11 @@ class StrategySpecService:
         subscription_rows = self._filter_subscription_failures_shadowed_by_success(
             subscription_rows
         )
+        subscription_response_rows = self._limit_subscription_rows_preserving_live_state(
+            subscription_rows,
+            live_rows=live_subscription_rows,
+            limit=normalized_limit,
+        )
 
         processing_rows = self._sort_runtime_events_desc(
             [
@@ -6794,7 +6816,7 @@ class StrategySpecService:
         return StrategySpecRuntimeLogGroupsResponse(
             subscription=[
                 StrategySpecRuntimeEventSummary.model_validate(row)
-                for row in subscription_rows[:normalized_limit]
+                for row in subscription_response_rows
             ],
             processing=[
                 StrategySpecRuntimeEventSummary.model_validate(row)
