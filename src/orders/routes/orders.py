@@ -17,6 +17,7 @@ from src.common.schemas import OrderExecutionResult as RuntimeOrderExecutionResu
 from src.common.schemas import OrderIntent as RuntimeOrderIntent
 from src.common.orders import OrderSide
 from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, OrderRecord, PositionEffect
+from src.orders.display_semantics import resolve_exit_reason_semantic
 from src.orders.repository import OrderRepository
 from src.orders.service import (
     BrokerExitCleanupResult,
@@ -200,6 +201,9 @@ def _record_payload(record: OrderRecord) -> dict[str, Any]:
             payload["exit_id"] = str(exit_id)
     if isinstance(record.position_opened_at, datetime):
         payload["position_opened_at"] = _to_iso_string(record.position_opened_at)
+    exit_reason_semantic = resolve_exit_reason_semantic(record)
+    if exit_reason_semantic is not None:
+        payload["exit_reason_semantic"] = exit_reason_semantic
     return payload
 
 
@@ -237,6 +241,7 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
             "ib_open_close",
             "position_effect",
             "execution_kind",
+            "exit_reason_semantic",
             "notes",
         )
         if payload.get(key) is not None

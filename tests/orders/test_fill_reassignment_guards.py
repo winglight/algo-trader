@@ -661,7 +661,7 @@ async def test_record_order_fill_does_not_reassign_existing_exec_only_by_target_
 
 
 @pytest.mark.asyncio
-async def test_empty_inactive_market_update_without_fill_evidence_is_ignored() -> None:
+async def test_empty_inactive_market_update_without_commission_can_mark_inactive() -> None:
     service = OrderExecutionService(
         repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),
@@ -693,9 +693,9 @@ async def test_empty_inactive_market_update_without_fill_evidence_is_ignored() -
 
     updated = await service._apply_trade_update(order, update)
 
-    assert updated.status == OrderStatus.SUBMITTED
-    assert updated.filled_quantity is None
-    assert updated.remaining_quantity == 0.0
+    assert updated.status == OrderStatus.INACTIVE
+    assert updated.filled_quantity == pytest.approx(0.0)
+    assert updated.remaining_quantity == pytest.approx(0.0)
 
 
 @pytest.mark.asyncio
@@ -1285,7 +1285,7 @@ async def test_ib_rejected_order_status_publishes_notification_alert() -> None:
 
 
 @pytest.mark.asyncio
-async def test_flush_drops_expired_empty_inactive_market_update() -> None:
+async def test_flush_applies_expired_empty_inactive_market_update_without_commission() -> None:
     record = OrderRecord(
         id=3011,
         symbol="MNQ",
@@ -1330,12 +1330,13 @@ async def test_flush_drops_expired_empty_inactive_market_update() -> None:
     )
     await service._flush_order_updates()  # noqa: SLF001
 
-    assert repository.updated_payloads == []
-    assert record.status == OrderStatus.SUBMITTED
+    assert repository.updated_payloads
+    assert repository.updated_payloads[-1]["status"] == OrderStatus.INACTIVE
+    assert record.status == OrderStatus.INACTIVE
 
 
 @pytest.mark.asyncio
-async def test_flush_drops_expired_empty_inactive_market_update_with_string_order_type() -> None:
+async def test_flush_applies_expired_empty_inactive_market_update_with_string_order_type_without_commission() -> None:
     record = OrderRecord(
         id=3012,
         symbol="MNQ",
@@ -1358,6 +1359,58 @@ async def test_flush_drops_expired_empty_inactive_market_update_with_string_orde
     event_time = datetime.now(timezone.utc) - timedelta(minutes=10)
     inactive_update = TradeUpdate(
         ib_order_id="5963",
+        status="Inactive",
+        filled=0.0,
+        remaining=0.0,
+        event_time=event_time,
+        message={
+            "source": "orderStatusEvent",
+            "status": {"status": "Inactive", "filled": 0.0, "remaining": 0.0},
+        },
+    )
+
+    await service._buffer_order_update(  # noqa: SLF001
+        record,
+        {
+            "status": OrderStatus.INACTIVE,
+            "filled_quantity": 0.0,
+            "remaining_quantity": 0.0,
+        },
+        event_time,
+        inactive_update,
+    )
+    await service._flush_order_updates()  # noqa: SLF001
+
+    assert repository.updated_payloads
+    assert repository.updated_payloads[-1]["status"] == OrderStatus.INACTIVE
+    assert record.status == OrderStatus.INACTIVE
+
+
+@pytest.mark.asyncio
+async def test_flush_drops_expired_empty_inactive_market_update_when_commission_exists() -> None:
+    record = OrderRecord(
+        id=3013,
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.SUBMITTED,
+        order_type=OrderType.MARKET,
+        quantity=1.0,
+        filled_quantity=0.0,
+        remaining_quantity=0.0,
+        commission=0.62,
+        ib_order_id="5753",
+    )
+    repository = _FlushRepository(record)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+    event_time = datetime.now(timezone.utc) - timedelta(minutes=10)
+    inactive_update = TradeUpdate(
+        ib_order_id="5753",
         status="Inactive",
         filled=0.0,
         remaining=0.0,
