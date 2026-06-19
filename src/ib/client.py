@@ -1363,7 +1363,9 @@ class IBAsyncClient:
                         normalized = since.replace(tzinfo=timezone.utc)
                     else:
                         normalized = since.astimezone(timezone.utc)
-                    execution_filter.time = normalized.strftime("%Y%m%d %H:%M:%S")
+                    execution_filter.time = _format_ib_execution_filter_time(
+                        normalized
+                    )
                 else:
                     execution_filter.time = str(since)
                 account = getattr(self._settings, "account", None)
@@ -3679,6 +3681,14 @@ def _require_contract(contract: Any) -> Any:
 
 
 _IB_TIMESTAMP_ZONE = ZoneInfo("America/New_York")
+
+
+def _format_ib_execution_filter_time(value: datetime) -> str:
+    """Format an execution filter timestamp in IB/TWS timestamp timezone."""
+
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(_IB_TIMESTAMP_ZONE).strftime("%Y%m%d %H:%M:%S")
 
 
 def _localize_ib_datetime(value: datetime) -> datetime:

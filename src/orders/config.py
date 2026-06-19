@@ -63,7 +63,7 @@ class OrdersServiceSettings:
     ib_gateway_auto_restart_enabled: bool = False
     ib_gateway_auto_restart_min_failures: int = 6
     ib_gateway_auto_restart_cooldown_seconds: float = 300.0
-    ib_gateway_auto_restart_pending_order_threshold: int = 1
+    ib_gateway_auto_restart_pending_order_threshold: int = 0
     ib_gateway_restart_base_url: str | None = None
 
 
@@ -332,7 +332,7 @@ def load_orders_settings(
             ),
         ),
         ib_gateway_auto_restart_pending_order_threshold=max(
-            1,
+            0,
             int(
                 env_map.get(
                     "ORDERS_IB_GATEWAY_AUTO_RESTART_PENDING_ORDER_THRESHOLD",

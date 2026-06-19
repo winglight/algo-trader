@@ -78,3 +78,44 @@ async def test_orders_schedules_broker_sync_after_ib_1102_restore() -> None:
     await asyncio.sleep(0)
 
     assert scheduled == [("ib_connectivity_restored", "1102")]
+
+
+@pytest.mark.asyncio
+async def test_orders_connection_state_failure_enters_gateway_recovery() -> None:
+    service = OrderExecutionService(
+        repository=object(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    captured: list[tuple[str, str]] = []
+
+    async def _handle_failure(exc: Exception, *, context: str) -> None:
+        captured.append((str(exc), context))
+
+    service._handle_ib_gateway_failure = _handle_failure  # type: ignore[method-assign]
+
+    service._handle_ib_connection_state(
+        "reconnecting",
+        {
+            "reconnect_reason": "ib_error_1100",
+            "code": 1100,
+        },
+    )
+    await asyncio.sleep(0)
+
+    assert captured == [
+        (
+            "IB gateway connection state reconnecting: ib_error_1100",
+            "connection_state:reconnecting:ib_error_1100",
+        )
+    ]
+
+
+def test_orders_ib_gateway_restart_threshold_allows_zero_pending_orders() -> None:
+    service = OrderExecutionService(
+        repository=object(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(
+            ib_gateway_auto_restart_pending_order_threshold=0
+        ),
+    )
+
+    assert service._ib_gateway_auto_restart_pending_order_threshold == 0

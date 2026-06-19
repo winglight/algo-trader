@@ -409,10 +409,10 @@ class OrderExecutionService:
             ),
         )
         self._ib_gateway_auto_restart_pending_order_threshold = max(
-            1,
+            0,
             int(
-                getattr(settings, "ib_gateway_auto_restart_pending_order_threshold", 1)
-                or 1
+                getattr(settings, "ib_gateway_auto_restart_pending_order_threshold", 0)
+                or 0
             ),
         )
         restart_base_url = (
@@ -2944,17 +2944,26 @@ class OrderExecutionService:
             stale_skipped,
             include_stale,
         )
+        poll_attempts = 0
+        poll_successes = 0
+        poll_failures: list[str] = []
         if callable(poll_open):
+            poll_attempts += 1
             try:
                 updates.extend(await poll_open())
+                poll_successes += 1
             except Exception:  # pragma: no cover - network failure
+                poll_failures.append("open_orders")
                 LOGGER.warning("Failed to poll open orders from IB")
 
         poll_completed = getattr(client, "request_completed_orders", None)
         if callable(poll_completed):
+            poll_attempts += 1
             try:
                 updates.extend(await poll_completed())
+                poll_successes += 1
             except Exception:  # pragma: no cover - network failure
+                poll_failures.append("completed_orders")
                 LOGGER.warning("Failed to poll completed orders from IB")
 
         poll_exec = getattr(client, "request_executions", None)
@@ -2974,9 +2983,12 @@ class OrderExecutionService:
                             != target_account
                         ):
                             client_settings.account = target_account  # type: ignore[attr-defined]
+                        poll_attempts += 1
                         execution_updates = await poll_exec(since=since_time)
                         updates.extend(execution_updates)
+                        poll_successes += 1
                     except Exception:  # pragma: no cover - network failure
+                        poll_failures.append("executions")
                         LOGGER.warning("Failed to poll executions from IB")
                     finally:
                         if (
@@ -2986,16 +2998,25 @@ class OrderExecutionService:
                         ):
                             client_settings.account = original_account  # type: ignore[attr-defined]
                 try:
+                    poll_attempts += 1
                     execution_updates = await poll_exec()
                     updates.extend(execution_updates)
+                    poll_successes += 1
                 except Exception:  # pragma: no cover - network failure
+                    poll_failures.append("executions_unfiltered")
                     LOGGER.warning("Failed to poll unfiltered executions from IB")
             else:
                 try:
+                    poll_attempts += 1
                     execution_updates = await poll_exec()
                     updates.extend(execution_updates)
+                    poll_successes += 1
                 except Exception:  # pragma: no cover - network failure
+                    poll_failures.append("executions")
                     LOGGER.warning("Failed to poll executions from IB")
+        if poll_attempts > 0 and poll_successes == 0:
+            failure_text = ",".join(poll_failures) or "unknown"
+            raise OrderExecutionError(f"broker_sync_poll_failed: {failure_text}")
 
         processed: dict[int, OrderRecord] = {}
         for update in updates:
@@ -9251,14 +9272,33 @@ class OrderExecutionService:
     def _handle_ib_connection_state(
         self, state: str, payload: Mapping[str, Any]
     ) -> None:
-        if state != "restored":
-            return
+        normalized_state = str(state or "").strip().lower()
+        if normalized_state in {"connected", "restored"}:
+            self._reset_ib_gateway_failure_streak()
         reconnect_reason = str(payload.get("reconnect_reason") or "")
-        if reconnect_reason != "ib_error_1102":
+        if normalized_state in {"disconnected", "reconnecting"}:
+            asyncio.create_task(
+                self._handle_ib_connection_state_failure(normalized_state, payload),
+                name=f"orders_ib_{normalized_state}_recovery",
+            )
+            return
+        if normalized_state != "restored" or reconnect_reason != "ib_error_1102":
             return
         asyncio.create_task(
             self._sync_after_ib_connectivity_restored(payload),
             name="orders_ib_restored_sync",
+        )
+
+    async def _handle_ib_connection_state_failure(
+        self, state: str, payload: Mapping[str, Any]
+    ) -> None:
+        reconnect_reason = str(payload.get("reconnect_reason") or "").strip()
+        code = payload.get("code")
+        reason = reconnect_reason or (f"ib_error_{code}" if code else state)
+        exc = OrderExecutionError(f"IB gateway connection state {state}: {reason}")
+        await self._handle_ib_gateway_failure(
+            exc,
+            context=f"connection_state:{state}:{reason}",
         )
 
     async def _sync_after_ib_connectivity_restored(

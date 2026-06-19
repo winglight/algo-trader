@@ -7,7 +7,7 @@ import pytest
 from src.orders.config import OrdersServiceSettings
 from src.common.trade_update import TradeUpdate
 from src.orders.models import OrderRecord, OrderSide, OrderStatus
-from src.orders.service import OrderExecutionService
+from src.orders.service import OrderExecutionError, OrderExecutionService
 
 
 class _Repo:
@@ -36,6 +36,17 @@ class _Client:
     async def request_executions(self, since: datetime | None = None):
         self.execution_since.append(since)
         return list(self._execution_updates)
+
+
+class _FailingClient:
+    async def request_open_orders(self):
+        raise RuntimeError("open orders unavailable")
+
+    async def request_completed_orders(self):
+        raise RuntimeError("completed orders unavailable")
+
+    async def request_executions(self, since: datetime | None = None):
+        raise RuntimeError("executions unavailable")
 
 
 def _build_record(created_at: datetime) -> OrderRecord:
@@ -117,3 +128,21 @@ async def test_sync_with_broker_temporarily_disables_unmatched_age_cutoff(monkey
     assert observed_windows
     assert all(window is None for window in observed_windows)
     assert service._max_unmatched_update_window == timedelta(seconds=60)  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_sync_with_broker_fails_when_all_broker_polls_fail(monkeypatch):
+    repository = _Repo([])
+    client = _FailingClient()
+    service = OrderExecutionService(
+        repository=repository,
+        settings=OrdersServiceSettings(),
+    )  # type: ignore[arg-type]
+
+    async def _fake_ensure_client():
+        return client
+
+    monkeypatch.setattr(service, "_ensure_ib_client", _fake_ensure_client)
+
+    with pytest.raises(OrderExecutionError, match="broker_sync_poll_failed"):
+        await service.sync_with_broker()

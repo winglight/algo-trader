@@ -41,6 +41,15 @@ class _AckingIB:
         await asyncio.sleep(0)
 
 
+class _ExecutionsIB:
+    def __init__(self) -> None:
+        self.filters: list[object] = []
+
+    async def reqExecutionsAsync(self, execution_filter=None):
+        self.filters.append(execution_filter)
+        return []
+
+
 @pytest.mark.asyncio
 async def test_place_order_returns_after_submission_ack_without_waiting_for_fill() -> None:
     client = IBAsyncClient(IBGatewaySettings())
@@ -55,6 +64,25 @@ async def test_place_order_returns_after_submission_ack_without_waiting_for_fill
     assert result.order_id == 321
     assert result.status == "Submitted"
     assert ib.wait_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_request_executions_formats_since_in_ib_timestamp_timezone(monkeypatch) -> None:
+    client = IBAsyncClient(IBGatewaySettings(account="DU9956252"))
+    ib = _ExecutionsIB()
+
+    async def fake_run(func):
+        return await func(ib)
+
+    monkeypatch.setattr(client, "_run_with_ib_async", fake_run)
+
+    await client.request_executions(datetime(2026, 6, 19, 15, 20, tzinfo=timezone.utc))
+
+    assert len(ib.filters) == 1
+    execution_filter = ib.filters[0]
+    assert execution_filter is not None
+    assert execution_filter.time == "20260619 11:20:00"
+    assert execution_filter.acctCode == "DU9956252"
 
 
 def test_trade_update_does_not_treat_order_id_as_perm_id_identifier() -> None:
