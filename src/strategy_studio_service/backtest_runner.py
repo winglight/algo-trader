@@ -71,6 +71,11 @@ from .workflow_engine import (
 )
 
 BACKTEST_MARKET_TIMEZONE = "America/New_York"
+BACKTEST_PASS_MIN_TRADES = 30
+BACKTEST_PASS_MIN_PROFIT_FACTOR = 1.05
+BACKTEST_PASS_MAX_DRAWDOWN_PCT = 0.15
+BACKTEST_PASS_MAX_FIRST_TRADE_DELAY_DAYS = 90
+BACKTEST_COMPLETED_STATUSES = {"completed", "passed"}
 _FAST_SIGNAL_WORKFLOW_NODE_TYPES = frozenset(
     {
         "decision.signal_rule_engine",
@@ -184,6 +189,7 @@ class StudioBacktestRunner:
         self._run_semaphore = asyncio.Semaphore(self._configured_concurrency())
         self._bars_cache: dict[str, list[dict[str, Any]]] = {}
         self._signal_cache: dict[str, list[Mapping[str, Any] | None]] = {}
+        self._signal_locks: dict[str, asyncio.Lock] = {}
         self._persist_tasks: set[asyncio.Task[None]] = set()
         self._completion_callback: Callable[[str, StudioBacktestRunCreateRequest], Awaitable[None]] | None = None
 
@@ -262,6 +268,31 @@ class StudioBacktestRunner:
         normalized_page_size = min(max(int(page_size or 10), 1), 100)
         start = (normalized_page - 1) * normalized_page_size
         return sorted_items[start:start + normalized_page_size], total
+
+    async def list_runs_page_async(
+        self,
+        workflow_id: str | None = None,
+        *,
+        status: str | None = None,
+        symbol: str | None = None,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> tuple[list[StudioBacktestRunSummary], int]:
+        if self._repository is not None:
+            return await self._repository.list_runs_page(
+                workflow_id=workflow_id,
+                status=status,
+                symbol=symbol,
+                page=max(int(page or 1), 1),
+                page_size=min(max(int(page_size or 10), 1), 100),
+            )
+        return self.list_runs_page(
+            workflow_id=workflow_id,
+            status=status,
+            symbol=symbol,
+            page=page,
+            page_size=page_size,
+        )
 
     def get_run(self, run_id: str) -> StudioBacktestRunSummary:
         return self._state(run_id).summary
@@ -788,7 +819,7 @@ class StudioBacktestRunner:
         entries: list[StudioBacktestCompareEntry] = []
         for run_id in request.run_ids:
             run = self.get_run(run_id)
-            if run.status != "completed":
+            if run.status not in BACKTEST_COMPLETED_STATUSES:
                 raise ValueError(f"Backtest run {run_id} is not completed and cannot be compared")
             report = load_report(run_id)
             entries.append(self._compare_entry(run_id, run, report))
@@ -803,7 +834,7 @@ class StudioBacktestRunner:
         entries: list[StudioBacktestCompareEntry] = []
         for run_id in request.run_ids:
             run = self.get_run(run_id)
-            if run.status != "completed":
+            if run.status not in BACKTEST_COMPLETED_STATUSES:
                 raise ValueError(f"Backtest run {run_id} is not completed and cannot be compared")
             report = await load_report(run_id)
             entries.append(self._compare_entry(run_id, run, report))
@@ -1010,14 +1041,16 @@ class StudioBacktestRunner:
             await self._replay(run_id, workflow, market_data, ee_spec)
             report = self._build_report(run_id, workflow)
             state.report = report
-            state.summary.status = "completed"
             state.summary.progress = 1.0
             state.summary.finished_at = datetime.now(UTC)
             state.summary.updated_at = state.summary.finished_at
-            state.summary.status_message = "Backtest completed."
             state.summary.live_trade_count = len(state.trades)
             state.summary.total_pnl = float(report.execution.get("totalPnl") or 0)
             state.summary.win_rate = float(report.trades.get("winRate") or 0)
+            evaluation = self._evaluate_backtest_result(report)
+            state.summary.evaluation = evaluation
+            state.summary.status = "passed" if bool(evaluation.get("passed")) else "completed"
+            state.summary.status_message = "Backtest passed." if state.summary.status == "passed" else "Backtest completed."
             baseline_artifact = build_backtest_runtime_baseline_artifact(report, run_id=run_id)
             await self._persist_pending_trades(run_id)
             if self._repository is not None:
@@ -1095,39 +1128,56 @@ class StudioBacktestRunner:
                 {"source": "memory", "bars": len(signals)},
             )
         else:
-            if self._repository is not None:
-                persisted_signals = await self._repository.get_cached_signals(signal_key)
-                if persisted_signals is not None and len(persisted_signals) == len(bars):
-                    signals = persisted_signals
-                    self._signal_cache[signal_key] = persisted_signals
+            signal_lock = self._signal_locks.setdefault(signal_key, asyncio.Lock())
+            async with signal_lock:
+                cached_signals = self._signal_cache.get(signal_key)
+                if cached_signals is not None and len(cached_signals) == len(bars):
+                    signals = cached_signals
                     await self._append_log(
                         run_id,
                         "info",
                         "Using cached workflow signals.",
-                        {"source": "database", "bars": len(signals)},
+                        {"source": "memory", "bars": len(signals)},
                     )
-            if signals is None:
-                signal_done = asyncio.Event()
-                signal_heartbeat = asyncio.create_task(
-                    self._heartbeat_status(
-                        run_id,
-                        signal_done,
-                        "Computing workflow signals",
-                        start_progress=0.08,
-                        end_progress=0.15,
-                        include_bars=False,
+                if signals is None and self._repository is not None:
+                    persisted_signals = await self._repository.get_cached_signals(signal_key)
+                    if persisted_signals is not None and len(persisted_signals) == len(bars):
+                        signals = persisted_signals
+                        self._signal_cache[signal_key] = persisted_signals
+                        await self._append_log(
+                            run_id,
+                            "info",
+                            "Using cached workflow signals.",
+                            {"source": "database", "bars": len(signals)},
+                        )
+                if signals is None:
+                    signal_done = asyncio.Event()
+                    signal_heartbeat = asyncio.create_task(
+                        self._heartbeat_status(
+                            run_id,
+                            signal_done,
+                            "Computing workflow signals",
+                            start_progress=0.08,
+                            end_progress=0.15,
+                            include_bars=False,
+                        )
                     )
-                )
-                try:
-                    signals = await asyncio.to_thread(self._try_compute_fast_signals, workflow, bars, request, market_data)
-                finally:
-                    signal_done.set()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await signal_heartbeat
-                if signals is not None:
-                    self._signal_cache[signal_key] = signals
-                    if self._repository is not None:
-                        await self._repository.save_cached_signals(signal_key, signals)
+                    try:
+                        signals = await asyncio.to_thread(
+                            self._try_compute_fast_signals,
+                            workflow,
+                            bars,
+                            request,
+                            market_data,
+                        )
+                    finally:
+                        signal_done.set()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await signal_heartbeat
+                    if signals is not None:
+                        self._signal_cache[signal_key] = signals
+                        if self._repository is not None:
+                            await self._repository.save_cached_signals(signal_key, signals)
         if signals is not None:
             await self._append_log(
                 run_id,
@@ -1663,16 +1713,25 @@ class StudioBacktestRunner:
         for rule in ee_spec.strategy_ee_spec.layers.risk:
             if not rule.enabled:
                 continue
-            if rule.rule_id == "hard_stop.fixed_points":
+            params = dict(rule.params or {})
+            rule_id = str(rule.rule_id or "")
+            mode = str(params.get("mode") or "").strip()
+            unit = str(params.get("unit") or "").strip()
+            if rule_id == "hard_stop.atr_multiple" or mode in {"atr", "atr_multiple"} or unit == "atr":
+                atr = estimate_ee_atr(bars, index, ee_spec)
+                multiplier = float(params.get("atrMultiplier") or params.get("atrMultiple") or params.get("multiplier") or params.get("value") or 0)
+                if atr is not None and multiplier > 0:
+                    initial_risk = atr * multiplier
+                    break
+            elif rule_id == "hard_stop.percent" or mode in {"percent", "pct"} or unit in {"percent", "pct"}:
+                percent = float(params.get("percent") or params.get("pct") or params.get("value") or 0)
+                if percent > 0:
+                    initial_risk = abs(position.entry_price * percent)
+                    break
+            elif rule_id == "hard_stop.fixed_points":
                 value = float(rule.params.get("value") or rule.params.get("points") or 0)
                 if value > 0:
                     initial_risk = value
-                    break
-            elif rule.rule_id == "hard_stop.atr_multiple":
-                atr = estimate_ee_atr(bars, index, ee_spec)
-                multiplier = float(rule.params.get("atrMultiplier") or rule.params.get("multiplier") or 0)
-                if atr is not None and multiplier > 0:
-                    initial_risk = atr * multiplier
                     break
         if initial_risk is None or initial_risk <= 0:
             return
@@ -1863,6 +1922,62 @@ class StudioBacktestRunner:
             notes=[],
             generatedAt=generated_at,
         )
+
+    @classmethod
+    def _evaluate_backtest_result(cls, report: StudioBacktestReportResponse) -> dict[str, Any]:
+        execution = dict(report.execution or {})
+        trades = dict(report.trades or {})
+        trade_list = list(report.trade_list or [])
+        window = dict(report.window or {})
+        total_pnl = float(execution.get("totalPnl") or 0.0)
+        max_drawdown_pct = float(execution.get("maxDrawdownPct") or 0.0)
+        profit_factor = float(trades.get("profitFactor") or 0.0)
+        trade_count = int(trades.get("total") or len(trade_list))
+        reasons: list[str] = []
+        first_trade_entry_time: str | None = None
+        if trade_list:
+            first_trade = min(trade_list, key=lambda item: getattr(item, "entry_time", datetime.max.replace(tzinfo=UTC)))
+            first_trade_entry_time = first_trade.entry_time.isoformat()
+        if trade_count < BACKTEST_PASS_MIN_TRADES:
+            reasons.append(f"trades < {BACKTEST_PASS_MIN_TRADES} ({trade_count})")
+        if total_pnl <= 0:
+            reasons.append(f"totalPnl <= 0 ({total_pnl})")
+        if profit_factor < BACKTEST_PASS_MIN_PROFIT_FACTOR:
+            reasons.append(f"profitFactor < {BACKTEST_PASS_MIN_PROFIT_FACTOR} ({profit_factor})")
+        if max_drawdown_pct > BACKTEST_PASS_MAX_DRAWDOWN_PCT:
+            reasons.append(f"maxDrawdownPct > {BACKTEST_PASS_MAX_DRAWDOWN_PCT} ({max_drawdown_pct})")
+        start_time_raw = window.get("startTime")
+        if start_time_raw and first_trade_entry_time:
+            try:
+                start_time = datetime.fromisoformat(str(start_time_raw).replace("Z", "+00:00"))
+                first_trade_time = datetime.fromisoformat(first_trade_entry_time.replace("Z", "+00:00"))
+                if (first_trade_time - start_time).days > BACKTEST_PASS_MAX_FIRST_TRADE_DELAY_DAYS:
+                    reasons.append(
+                        "firstTradeEntryTime more than "
+                        f"{BACKTEST_PASS_MAX_FIRST_TRADE_DELAY_DAYS} days after start "
+                        f"({first_trade_entry_time})"
+                    )
+            except ValueError:
+                reasons.append("firstTradeEntryTime parse failed")
+        elif trade_count > 0:
+            reasons.append("firstTradeEntryTime missing")
+        return {
+            "passed": not reasons,
+            "reasons": reasons,
+            "rules": {
+                "minTrades": BACKTEST_PASS_MIN_TRADES,
+                "minProfitFactor": BACKTEST_PASS_MIN_PROFIT_FACTOR,
+                "maxDrawdownPct": BACKTEST_PASS_MAX_DRAWDOWN_PCT,
+                "maxFirstTradeDelayDays": BACKTEST_PASS_MAX_FIRST_TRADE_DELAY_DAYS,
+            },
+            "metrics": {
+                "totalPnl": total_pnl,
+                "tradeCount": trade_count,
+                "profitFactor": profit_factor,
+                "maxDrawdownPct": max_drawdown_pct,
+                "firstTradeEntryTime": first_trade_entry_time,
+            },
+        }
 
     async def _load_market_data(self, workflow: Any, request: StudioBacktestRunCreateRequest) -> _BacktestMarketData:
         primary = _BarSubscription(
@@ -2148,7 +2263,7 @@ class StudioBacktestRunner:
                 "bars": self._bars_cache_key(request),
                 "timeframes": request.timeframes,
                 "parameters": request.parameters.model_dump(mode="json", by_alias=True),
-                "signalCacheVersion": 5,
+                "signalCacheVersion": 6,
             }
         )
 

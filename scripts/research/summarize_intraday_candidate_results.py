@@ -71,7 +71,7 @@ def fetch_latest(client: StudioClient, submissions: list[dict[str, Any]]) -> lis
             run_response = client.get(f"/strategy-studio/backtests/runs/{urllib.parse.quote(str(run_id))}")
             run = run_response.get("run") if isinstance(run_response, dict) else None
             report = None
-            if isinstance(run, dict) and run.get("status") == "completed":
+            if isinstance(run, dict) and run.get("status") in {"completed", "passed"}:
                 try:
                     report = client.get(
                         f"/strategy-studio/backtests/runs/{urllib.parse.quote(str(run_id))}/report/summary"

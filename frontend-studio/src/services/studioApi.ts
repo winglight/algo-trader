@@ -394,7 +394,7 @@ export interface StudioBacktestRunSummary {
   startTime?: string | null;
   endTime?: string | null;
   eeVariantId?: string | null;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  status: 'queued' | 'running' | 'completed' | 'passed' | 'failed' | 'cancelled';
   progress: number;
   processedBars: number;
   totalBars: number;
@@ -403,6 +403,7 @@ export interface StudioBacktestRunSummary {
   statusMessage?: string | null;
   totalPnl?: number | null;
   winRate?: number | null;
+  evaluation?: Record<string, unknown>;
   reportAvailable?: boolean;
   specHash?: string | null;
   createdAt: string;

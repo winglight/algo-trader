@@ -16,6 +16,7 @@ from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _B
 from src.strategy_studio_service.backtest_schemas import (
     StudioBacktestBatchCreateRequest,
     StudioBacktestCompareRequest,
+    StudioBacktestReportResponse,
     StudioBacktestReportSummaryResponse,
     StudioBacktestRunCreateRequest,
     StudioBacktestRunSummary,
@@ -118,6 +119,81 @@ def test_backtest_runner_concurrency_env_is_bounded(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setenv("STRATEGY_STUDIO_BACKTEST_CONCURRENCY", "invalid")
     assert StudioBacktestRunner._configured_concurrency() == 1
+
+
+def _report_for_evaluation(
+    *,
+    total_pnl: float,
+    profit_factor: float,
+    max_drawdown_pct: float,
+    trade_count: int,
+    first_trade_delay_days: int = 1,
+) -> StudioBacktestReportResponse:
+    start = datetime(2020, 6, 1, tzinfo=UTC)
+    trades = [
+        StudioBacktestTradeRecord(
+            tradeId=f"trade_{index + 1}",
+            symbol="SPY",
+            side="LONG",
+            quantity=100,
+            entryTime=start + timedelta(days=first_trade_delay_days, hours=index),
+            entryPrice=100.0,
+            exitTime=start + timedelta(days=first_trade_delay_days, hours=index + 1),
+            exitPrice=101.0,
+            pnl=10.0,
+            exitReason="test_exit",
+            holdingSeconds=3600.0,
+        )
+        for index in range(trade_count)
+    ]
+    return StudioBacktestReportResponse(
+        runId="sbt_eval",
+        workflow={"workflowId": "wf_eval", "name": "Eval"},
+        window={"startTime": start.isoformat(), "endTime": (start + timedelta(days=365)).isoformat()},
+        universe={"symbols": ["SPY"], "timeframe": "1h"},
+        execution={"totalPnl": total_pnl, "maxDrawdownPct": max_drawdown_pct},
+        orders={"total": trade_count * 2},
+        trades={"total": trade_count, "profitFactor": profit_factor, "winRate": 0.6},
+        exitEngine={"variantId": "fixed"},
+        request={},
+        curves={},
+        chart={},
+        tradeList=trades,
+        logs=[],
+        notes=[],
+        generatedAt=start,
+    )
+
+
+def test_backtest_result_evaluation_passes_profitable_active_run() -> None:
+    report = _report_for_evaluation(
+        total_pnl=1200.0,
+        profit_factor=1.4,
+        max_drawdown_pct=0.08,
+        trade_count=35,
+    )
+
+    evaluation = StudioBacktestRunner._evaluate_backtest_result(report)
+
+    assert evaluation["passed"] is True
+    assert evaluation["reasons"] == []
+
+
+def test_backtest_result_evaluation_rejects_bad_or_stale_run() -> None:
+    report = _report_for_evaluation(
+        total_pnl=-10.0,
+        profit_factor=0.9,
+        max_drawdown_pct=0.2,
+        trade_count=2,
+        first_trade_delay_days=150,
+    )
+
+    evaluation = StudioBacktestRunner._evaluate_backtest_result(report)
+
+    assert evaluation["passed"] is False
+    assert any("trades <" in reason for reason in evaluation["reasons"])
+    assert any("totalPnl <=" in reason for reason in evaluation["reasons"])
+    assert any("firstTradeEntryTime more than" in reason for reason in evaluation["reasons"])
 
 
 def test_simulation_create_request_accepts_post_run_monte_carlo_stress_config() -> None:
@@ -406,6 +482,51 @@ def test_list_runs_page_filters_before_pagination() -> None:
 
     assert total == 2
     assert [item.run_id for item in items] == ["new_mnq"]
+
+
+@pytest.mark.asyncio
+async def test_list_runs_page_async_uses_repository_pagination() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    expected = _run_summary("repo_page", workflow_id="wf_a", symbols=["MNQ"], created_at=base)
+
+    class _Repository:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def list_runs_page(self, **kwargs: object) -> tuple[list[StudioBacktestRunSummary], int]:
+            self.calls.append(dict(kwargs))
+            return [expected], 123
+
+    repository = _Repository()
+    runner._repository = repository
+    runner._runs = {
+        "memory_item_should_not_be_scanned": SimpleNamespace(
+            request=_request(base),
+            summary=_run_summary("memory_item_should_not_be_scanned", workflow_id="wf_a", created_at=base),
+        )
+    }
+
+    items, total = await StudioBacktestRunner.list_runs_page_async(
+        runner,
+        workflow_id="wf_a",
+        status="completed",
+        symbol="MNQ",
+        page=2,
+        page_size=10,
+    )
+
+    assert total == 123
+    assert items == [expected]
+    assert repository.calls == [
+        {
+            "workflow_id": "wf_a",
+            "status": "completed",
+            "symbol": "MNQ",
+            "page": 2,
+            "page_size": 10,
+        }
+    ]
 
 
 def test_backtest_fast_signal_path_business_node_allowlist_is_explicit() -> None:

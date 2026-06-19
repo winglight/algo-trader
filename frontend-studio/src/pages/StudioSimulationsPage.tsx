@@ -307,6 +307,7 @@ export default function StudioSimulationsPage({
 }: StudioSimulationsPageProps) {
   const dispatch = useAppDispatch();
   const [runs, setRuns] = useState<StudioSimulationRunSummary[]>([]);
+  const [runsTotal, setRunsTotal] = useState(0);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [logs, setLogs] = useState<StudioSimulationLogEntry[]>([]);
@@ -529,6 +530,7 @@ export default function StudioSimulationsPage({
     try {
       const response = await fetchSimulationRuns({ workflowId: initialWorkflowId ?? undefined });
       setRuns(response.items);
+      setRunsTotal(response.total);
       setSelectedRunId((current) => {
         if (initialRunId && response.items.some((item) => item.runId === initialRunId)) {
           return initialRunId;
@@ -780,6 +782,7 @@ export default function StudioSimulationsPage({
         response.run,
         ...current.filter((item) => item.runId !== response.run.runId)
       ]);
+      setRunsTotal((current) => current + (runs.some((item) => item.runId === response.run.runId) ? 0 : 1));
       setSelectedRunId(response.run.runId);
       setModalOpen(false);
     } catch (err) {
@@ -799,6 +802,7 @@ export default function StudioSimulationsPage({
     if (!selectedRunId) return;
     const response = await rerunSimulationRun(selectedRunId);
     setRuns((current) => [response.run, ...current]);
+    setRunsTotal((current) => current + 1);
     setSelectedRunId(response.run.runId);
   };
 
@@ -809,6 +813,7 @@ export default function StudioSimulationsPage({
     try {
       const response = await rerunSimulationWithSuggestedSweep(selectedRunId);
       setRuns((current) => [response.run, ...current.filter((item) => item.runId !== response.run.runId)]);
+      setRunsTotal((current) => current + (runs.some((item) => item.runId === response.run.runId) ? 0 : 1));
       setSelectedRunId(response.run.runId);
       dispatch(addToast({ message: `Started suggested sweep ${response.run.runId}.`, variant: 'success', duration: 3000 }));
     } catch (err) {
@@ -941,13 +946,15 @@ export default function StudioSimulationsPage({
     }
   };
 
+  const runCountLabel = loading && !runs.length ? '...' : `(${runs.length}/${runsTotal})`;
+
   return (
     <div className={clsx(styles.page, embedded && styles.embeddedPage)}>
       <aside className={styles.sidebar}>
         <div className={styles.sidebarHeader}>
           <div className={styles.titleRow}>
             <div>
-              <h1 className={styles.title}>Simulations</h1>
+              <h1 className={styles.title}>Simulations {runCountLabel}</h1>
               <p className={styles.subtitle}>Strategy-level simulation runs backed by MariaDB.</p>
             </div>
             <button className={styles.primaryButton} type="button" onClick={() => setModalOpen(true)}>
@@ -972,7 +979,7 @@ export default function StudioSimulationsPage({
               disabled={!runs.length}
               onChange={toggleSelectAllVisible}
             />
-            <span>Select all visible ({runs.length})</span>
+            <span>Select all visible ({runs.length}/{runsTotal})</span>
           </label>
         </div>
         <div className={styles.runList}>

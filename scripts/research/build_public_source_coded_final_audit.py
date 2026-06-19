@@ -73,13 +73,17 @@ def row_status(row: dict[str, Any]) -> str:
     return str(run.get("status") if isinstance(run, dict) else "")
 
 
+def is_completed_status(status: str) -> bool:
+    return status in {"completed", "passed"}
+
+
 def best_oos(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     completed = [
         row
         for row in rows
         if row.get("window") == "outOfSample"
         and float(row.get("costMultiplier") or 0) == 1.0
-        and row_status(row) == "completed"
+        and is_completed_status(row_status(row))
     ]
     if not completed:
         return None
@@ -178,7 +182,7 @@ def main() -> int:
                     "runDir": relative,
                     "summary": {
                         "runStatusCounts": {
-                            "completed": sum(1 for row in rows if row_status(row) == "completed"),
+                            "completed": sum(1 for row in rows if is_completed_status(row_status(row))),
                             "failed": sum(1 for row in rows if row_status(row) == "failed"),
                         }
                     },
@@ -260,7 +264,7 @@ def main() -> int:
         "runCounts": {
             "candidates": len(candidate_summaries),
             "backtestRowsLoaded": len(backtest_rows),
-            "backtestCompleted": sum(1 for row in backtest_rows if row_status(row) == "completed"),
+            "backtestCompleted": sum(1 for row in backtest_rows if is_completed_status(row_status(row))),
             "backtestFailed": sum(1 for row in backtest_rows if row_status(row) == "failed"),
             "paperRowsLoaded": len(paper_rows),
             "simulationRowsLoaded": len(simulation_rows),

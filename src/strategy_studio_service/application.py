@@ -501,10 +501,10 @@ def create_app(
                 batch_runs = [item for item in backtest_runner.list_runs() if item.batch_id == batch_id]
                 if not batch_runs:
                     return
-                terminal_statuses = {"completed", "failed", "cancelled"}
+                terminal_statuses = {"completed", "passed", "failed", "cancelled"}
                 if any(item.status not in terminal_statuses for item in batch_runs):
                     return
-                if len([item for item in batch_runs if item.status == "completed"]) < 2:
+                if len([item for item in batch_runs if item.status in {"completed", "passed"}]) < 2:
                     return
                 latest_batch = await monte_carlo_repository.latest_for_source("backtest_batch", batch_id)
                 if latest_batch is not None:

@@ -16,7 +16,7 @@ async def build_backtest_monte_carlo_input(
     run_id: str,
 ) -> MonteCarloInputSet:
     run = runner.get_run(run_id)
-    if run.status != "completed":
+    if run.status not in {"completed", "passed"}:
         raise ValueError("Monte Carlo analysis requires a completed backtest run")
     report = await runner.get_report_summary_async(run_id)
     curves = await runner.get_curves_async(run_id)
@@ -72,7 +72,7 @@ async def build_backtest_batch_monte_carlo_input(
     runs = [item for item in runner.list_runs() if item.batch_id == batch_id]
     if not runs:
         raise KeyError(batch_id)
-    completed = [item for item in runs if item.status == "completed"]
+    completed = [item for item in runs if item.status in {"completed", "passed"}]
     if len(completed) < 2:
         raise ValueError("Batch Monte Carlo overfit analysis requires at least two completed backtest runs")
     batch_runs: list[dict[str, Any]] = []

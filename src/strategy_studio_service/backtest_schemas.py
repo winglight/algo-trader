@@ -163,7 +163,7 @@ class StudioBacktestRunSummary(BaseModel):
     start_time: datetime | None = Field(default=None, alias="startTime")
     end_time: datetime | None = Field(default=None, alias="endTime")
     ee_variant_id: str | None = Field(default=None, alias="eeVariantId")
-    status: Literal["queued", "running", "completed", "failed", "cancelled"]
+    status: Literal["queued", "running", "completed", "passed", "failed", "cancelled"]
     progress: float = Field(ge=0.0, le=1.0)
     processed_bars: int = Field(default=0, alias="processedBars")
     total_bars: int = Field(default=0, alias="totalBars")
@@ -172,6 +172,7 @@ class StudioBacktestRunSummary(BaseModel):
     status_message: str | None = Field(default=None, alias="statusMessage")
     total_pnl: float | None = Field(default=None, alias="totalPnl")
     win_rate: float | None = Field(default=None, alias="winRate")
+    evaluation: dict[str, Any] = Field(default_factory=dict)
     spec_hash: str | None = Field(default=None, alias="specHash")
     created_at: datetime = Field(alias="createdAt")
     started_at: datetime | None = Field(default=None, alias="startedAt")

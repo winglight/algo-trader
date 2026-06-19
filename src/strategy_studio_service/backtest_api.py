@@ -75,7 +75,7 @@ async def list_backtest_runs(
 ) -> StudioBacktestRunsResponse:
     normalized_page = max(int(page or 1), 1)
     normalized_page_size = min(max(int(page_size or 10), 1), 100)
-    items, total = _runner(request).list_runs_page(
+    items, total = await _runner(request).list_runs_page_async(
         workflow_id=workflow_id,
         status=status,
         symbol=symbol,
@@ -153,7 +153,7 @@ async def stream_backtest_run(run_id: str, request: Request) -> StreamingRespons
             version = int(payload.get("streamVersion") or version)
             yield f"event: progress\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
             run = payload.get("run") or {}
-            if str(run.get("status") or "").lower() in {"completed", "failed", "cancelled"}:
+            if str(run.get("status") or "").lower() in {"completed", "passed", "failed", "cancelled"}:
                 yield f"event: done\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
                 break
 

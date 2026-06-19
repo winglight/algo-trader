@@ -1309,6 +1309,10 @@ function runStatusClass(status: StudioBacktestRunSummary['status']) {
   return undefined;
 }
 
+function isCompletedBacktestStatus(status?: StudioBacktestRunSummary['status'] | null) {
+  return status === 'completed' || status === 'passed';
+}
+
 export default function StudioBacktestsPage({
   embedded = false,
   initialWorkflowId = null,
@@ -1465,9 +1469,9 @@ export default function StudioBacktestsPage({
   }, [searchParams]);
 
   useEffect(() => {
+    setWorkflowFilter(initialWorkflowId ?? '');
     if (initialWorkflowId) {
       setForm((current) => ({ ...current, workflowId: initialWorkflowId }));
-      setWorkflowFilter(initialWorkflowId);
     }
   }, [initialWorkflowId]);
 
@@ -1659,7 +1663,7 @@ export default function StudioBacktestsPage({
       return;
     }
     const selected = runs.find((item) => item.runId === selectedRunId);
-    if (selected?.status !== 'completed') {
+    if (!isCompletedBacktestStatus(selected?.status)) {
       setMcAnalyses([]);
       setMcReport(null);
       setBatchMcAnalyses([]);
@@ -1800,7 +1804,7 @@ export default function StudioBacktestsPage({
       return;
     }
     const selected = runs.find((item) => item.runId === selectedRunId);
-    if (selected?.status !== 'completed') {
+    if (!isCompletedBacktestStatus(selected?.status)) {
       setAiEvaluation(null);
       loadedAiEvaluationRunRef.current = null;
       return;
@@ -1878,7 +1882,7 @@ export default function StudioBacktestsPage({
     () => runs.filter((run) => selectedIds.has(run.runId)),
     [runs, selectedIds]
   );
-  const compareEligible = selectedRuns.length > 0 && selectedRuns.every((run) => run.status === 'completed');
+  const compareEligible = selectedRuns.length > 0 && selectedRuns.every((run) => isCompletedBacktestStatus(run.status));
 
   const selectedRun = runs.find((item) => item.runId === selectedRunId) ?? null;
   const selectedRunRange = selectedRun ? formatRange(selectedRun.startTime, selectedRun.endTime) : null;
@@ -1904,7 +1908,7 @@ export default function StudioBacktestsPage({
 
   useEffect(() => {
     const batchId = selectedRun?.batchId ?? null;
-    if (!selectedRunId || !batchId || selectedRun?.status !== 'completed') return;
+    if (!selectedRunId || !batchId || !isCompletedBacktestStatus(selectedRun?.status)) return;
     if (batchMcLoading || batchMcSubmitting || batchMcAnalyses.length > 0) return;
     if (loadedBatchMonteCarloBatchRef.current !== batchId) return;
     if (autoBatchMonteCarloBatchRef.current === batchId) return;
@@ -2175,7 +2179,7 @@ export default function StudioBacktestsPage({
     try {
       const latestRun = await fetchBacktestRun(selectedRunId);
       setRuns((current) => current.map((item) => (item.runId === latestRun.run.runId ? latestRun.run : item)));
-      if (latestRun.run.status !== 'completed') {
+      if (!isCompletedBacktestStatus(latestRun.run.status)) {
         setError('Backtest AI evaluation requires a completed run.');
         return;
       }
@@ -2375,13 +2379,15 @@ export default function StudioBacktestsPage({
     setFocusedTradeTime(trade.entryTime);
   };
 
+  const runCountLabel = runsLoading && !runs.length ? '...' : `(${runs.length}/${runsTotal})`;
+
   return (
     <div className={clsx(styles.page, embedded && styles.embeddedPage)}>
       <aside className={styles.sidebar}>
         <div className={styles.sidebarHeader}>
           <div className={styles.titleRow}>
             <div>
-              <h1 className={styles.title}>Backtests</h1>
+              <h1 className={styles.title}>Backtests {runCountLabel}</h1>
               <p className={styles.subtitle}>Workflow StrategySpec V2 reports</p>
             </div>
             <button className={styles.primaryButton} type="button" onClick={openCreateModal}>
@@ -2434,6 +2440,7 @@ export default function StudioBacktestsPage({
               <option value="queued">Queued</option>
               <option value="running">Running</option>
               <option value="completed">Completed</option>
+              <option value="passed">Passed</option>
               <option value="failed">Failed</option>
               <option value="cancelled">Cancelled</option>
             </select>
@@ -2602,7 +2609,7 @@ export default function StudioBacktestsPage({
                   </button>
                 </div>
               </div>
-              {selectedRun && selectedRun.status !== 'completed' ? (
+              {selectedRun && !isCompletedBacktestStatus(selectedRun.status) ? (
                 <div>
                   <div className={styles.progressTrack}>
                     <div className={styles.progressFill} style={{ width: `${Math.round(selectedRun.progress * 100)}%` }} />
@@ -2651,7 +2658,7 @@ export default function StudioBacktestsPage({
                       Rerun
                     </button>
                   ) : null}
-                  <button className={styles.secondaryButton} type="button" disabled={mcSubmitting || selectedRun?.status !== 'completed'} onClick={() => void runMonteCarlo()}>
+                  <button className={styles.secondaryButton} type="button" disabled={mcSubmitting || !isCompletedBacktestStatus(selectedRun?.status)} onClick={() => void runMonteCarlo()}>
                     {mcSubmitting ? 'Starting...' : 'Run MC'}
                   </button>
                 </div>
@@ -2813,13 +2820,13 @@ export default function StudioBacktestsPage({
                   </p>
                 </div>
                 <div className={styles.headerActions}>
-                  <button className={styles.secondaryButton} type="button" disabled={aiEvaluationLoading || selectedRun?.status !== 'completed'} onClick={() => void runAiEvaluation()}>
+                  <button className={styles.secondaryButton} type="button" disabled={aiEvaluationLoading || !isCompletedBacktestStatus(selectedRun?.status)} onClick={() => void runAiEvaluation()}>
                     {aiEvaluationLoading ? 'Generating...' : 'Generate AI Evaluation'}
                   </button>
                   <button
                     className={styles.secondaryButton}
                     type="button"
-                    disabled={manualAiEvaluationSaving || selectedRun?.status !== 'completed'}
+                    disabled={manualAiEvaluationSaving || !isCompletedBacktestStatus(selectedRun?.status)}
                     onClick={openManualAiEvaluation}
                   >
                     Manual Entry
@@ -3014,7 +3021,7 @@ export default function StudioBacktestsPage({
               </pre>
             </div>
           </div>
-        ) : selectedRun?.status === 'completed' && selectedRun.reportAvailable === false ? (
+        ) : isCompletedBacktestStatus(selectedRun?.status) && selectedRun?.reportAvailable === false ? (
           <div className={styles.card}>
             <div className={styles.cardHeader}>
               <div>
@@ -3079,7 +3086,7 @@ export default function StudioBacktestsPage({
               <button
                 className={styles.primaryButton}
                 type="button"
-                disabled={manualAiEvaluationSaving || !manualAiEvaluationText.trim() || selectedRun?.status !== 'completed'}
+                disabled={manualAiEvaluationSaving || !manualAiEvaluationText.trim() || !isCompletedBacktestStatus(selectedRun?.status)}
                 onClick={() => void saveManualAiEvaluation()}
               >
                 {manualAiEvaluationSaving ? 'Saving...' : 'Save Manual Evaluation'}

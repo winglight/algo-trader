@@ -36,7 +36,7 @@ class StudioBacktestAiEvaluationService:
 
     async def generate(self, run_id: str, request: StudioBacktestAiEvaluationGenerateRequest) -> dict[str, Any]:
         run = self._runner.get_run(run_id)
-        if run.status != "completed":
+        if run.status not in {"completed", "passed"}:
             raise ValueError("Backtest AI evaluation requires a completed run")
         summary = await self._build_input_summary(run_id, include_trades=request.include_trades, include_curves=request.include_curves)
         if self._llm_service is None:
@@ -92,7 +92,7 @@ class StudioBacktestAiEvaluationService:
 
     async def save_manual(self, run_id: str, request: StudioBacktestAiEvaluationManualSaveRequest) -> dict[str, Any]:
         run = self._runner.get_run(run_id)
-        if run.status != "completed":
+        if run.status not in {"completed", "passed"}:
             raise ValueError("Backtest AI evaluation requires a completed run")
         evaluation = dict(request.evaluation)
         self._validate_manual_evaluation(evaluation)

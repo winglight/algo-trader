@@ -35,6 +35,10 @@ def metric(row: dict[str, Any], section: str, name: str) -> float | int | None:
     return value if isinstance(value, (int, float)) else None
 
 
+def is_completed_status(status: Any) -> bool:
+    return str(status or "") in {"completed", "passed"}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifact-dir", type=Path, default=Path("artifacts/community_strategy_candidates_20260618"))
@@ -86,7 +90,7 @@ def main() -> int:
             if row.get("window") == "outOfSample"
             and float(row.get("costMultiplier") or 0) == 1.0
             and isinstance(row.get("run"), dict)
-            and row["run"].get("status") == "completed"
+            and is_completed_status(row["run"].get("status"))
         ]
         best = max(oos_1x, key=lambda row: float(metric(row, "execution", "totalPnl") or -10**18), default=None)
         best_metrics = None
@@ -116,7 +120,7 @@ def main() -> int:
     completed_runs = sum(
         1
         for row in rows
-        if isinstance(row.get("run"), dict) and row["run"].get("status") == "completed"
+        if isinstance(row.get("run"), dict) and is_completed_status(row["run"].get("status"))
     )
     cancelled_runs = sum(
         1

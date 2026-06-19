@@ -1,4 +1,5 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type UIEvent } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type UIEvent } from 'react';
+import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import {
@@ -591,10 +592,10 @@ const getEeTemplateDetail = (templateId: string): TemplateHoverDetail => {
   switch (templateId) {
     case 'hard_stop.fixed_points':
       return {
-        summary: 'A fixed-distance protective stop measured directly in price points from the entry.',
-        goal: 'Define the initial 1R risk in absolute points and force a full exit if price crosses that loss boundary.',
-        usage: 'Use when the instrument has stable volatility or the strategy has a known structural invalidation distance.',
-        strategyTypes: 'Works best for scalping, mean reversion, and rules where the stop distance should not expand with volatility.'
+        summary: 'A protective hard stop measured as fixed points, percent of entry, or an ATR multiple.',
+        goal: 'Define the initial 1R risk and force a full exit if price crosses that loss boundary.',
+        usage: 'Use Fixed Points for a known invalidation distance, Percent for price-relative risk, or ATR Multiple for volatility-adjusted risk.',
+        strategyTypes: 'Works for scalping, mean reversion, trend following, and breakout strategies when the mode matches the stop thesis.'
       };
     case 'hard_stop.atr_multiple':
       return {
@@ -728,17 +729,35 @@ const getEeTemplateDetail = (templateId: string): TemplateHoverDetail => {
 const getEeRuleParamDetail = (ruleId: string | undefined, paramKey: string): TemplateHoverDetail => {
   const key = `${ruleId ?? 'generic'}:${paramKey}`;
   const details: Record<string, TemplateHoverDetail> = {
+    'hard_stop.fixed_points:mode': {
+      summary: 'Calculation mode for the hard stop.',
+      goal: 'Controls whether Value is interpreted as fixed points, percent of entry, or ATR multiple.',
+      usage: 'Risk Reward is intentionally not offered for hard stops because RR derives profit targets from stop risk; it does not define stop distance.',
+      strategyTypes: 'Use Fixed Points for structural stops, Percent for price-relative stops, and ATR Multiple for volatility-adjusted stops.'
+    },
     'hard_stop.fixed_points:value': {
-      summary: 'Stop distance in instrument points.',
-      goal: 'For a long position, stop = entry - Value; for a short position, stop = entry + Value.',
+      summary: 'Stop distance or multiplier for the selected mode.',
+      goal: 'Fixed Points uses points from entry; Percent uses entry price * Value; ATR Multiple uses ATR * Value.',
       usage: 'This value becomes initialRiskPoints, so RR targets and break-even activation are calculated from it.',
-      strategyTypes: 'Set from the strategy’s invalidation distance, not from desired PnL alone.'
+      strategyTypes: 'Set from the strategy’s invalidation distance, volatility, or percentage risk budget.'
     },
     'hard_stop.fixed_points:unit': {
-      summary: 'Measurement unit for the fixed hard stop.',
+      summary: 'Measurement unit for the selected hard-stop mode.',
       goal: 'Defines how Value should be interpreted by the exit engine.',
-      usage: 'Use points for the current fixed-points rule. ATR-based stops should use the Hard stop ATR rule instead.',
-      strategyTypes: 'Keep aligned with the selected hard stop mode.'
+      usage: 'Fixed Points supports points or percent. ATR Multiple locks Unit to ATR. Ticks and Currency are not offered because the current runners do not resolve tick size or contract value in this hard-stop rule.',
+      strategyTypes: 'Keep aligned with Mode so local runtime, cloud runner, and summaries agree.'
+    },
+    'hard_stop.fixed_points:atrPeriod': {
+      summary: 'Number of bars used to calculate ATR for the hard stop.',
+      goal: 'Controls how quickly ATR stop distance adapts to volatility changes.',
+      usage: 'Only used when Mode is ATR Multiple. The period is measured on the configured ATR timeframe.',
+      strategyTypes: 'Default 14. Shorter periods react faster; longer periods are smoother.'
+    },
+    'hard_stop.fixed_points:timeframe': {
+      summary: 'Timeframe used to calculate ATR for the hard stop.',
+      goal: 'Binds the ATR period to a concrete bar interval.',
+      usage: 'Only used when Mode is ATR Multiple. Defaults to the workflow/EE runtime primary timeframe.',
+      strategyTypes: 'Keep aligned with the workflow primary timeframe unless the stop intentionally uses another subscribed bar interval.'
     },
     'hard_stop.fixed_points:orderType': {
       summary: 'Order instruction requested when the hard stop needs to close the position.',
@@ -1021,6 +1040,122 @@ const getSimulationTemplateDetail = (
   };
 };
 
+function TooltipInfoCard({
+  label,
+  detail,
+  kind
+}: {
+  label: string;
+  detail: TemplateHoverDetail;
+  kind: 'template' | 'field';
+}) {
+  return (
+    <>
+      <strong className={styles.templateInfoTitle}>{label}</strong>
+      <span className={styles.templateInfoSummary}>{detail.summary}</span>
+      <span className={styles.templateInfoSection}>
+        <span className={styles.templateInfoLabel}>{kind === 'template' ? 'Goal' : 'Meaning'}</span>
+        <span>{detail.goal}</span>
+      </span>
+      <span className={styles.templateInfoSection}>
+        <span className={styles.templateInfoLabel}>Use</span>
+        <span>{detail.usage}</span>
+      </span>
+      <span className={styles.templateInfoSection}>
+        <span className={styles.templateInfoLabel}>{kind === 'template' ? 'Best For' : 'Suggested'}</span>
+        <span>{detail.strategyTypes}</span>
+      </span>
+    </>
+  );
+}
+
+function TooltipPortal({
+  anchorRef,
+  visible,
+  label,
+  detail,
+  kind,
+  width
+}: {
+  anchorRef: React.RefObject<HTMLElement>;
+  visible: boolean;
+  label: string;
+  detail: TemplateHoverDetail;
+  kind: 'template' | 'field';
+  width: number;
+}) {
+  const cardRef = useRef<HTMLSpanElement | null>(null);
+  const [style, setStyle] = useState<CSSProperties | null>(null);
+
+  const updatePosition = useCallback(() => {
+    const anchor = anchorRef.current;
+    if (!anchor || typeof window === 'undefined') {
+      return;
+    }
+    const rect = anchor.getBoundingClientRect();
+    const margin = 16;
+    const gap = 10;
+    const cardWidth = Math.min(width, Math.max(240, window.innerWidth - margin * 2));
+    const measuredHeight = cardRef.current?.offsetHeight ?? 260;
+    let left = rect.left;
+    if (left + cardWidth > window.innerWidth - margin) {
+      left = window.innerWidth - margin - cardWidth;
+    }
+    left = Math.max(margin, left);
+    let top = rect.bottom + gap;
+    let placement: 'top' | 'bottom' = 'bottom';
+    if (top + measuredHeight > window.innerHeight - margin) {
+      top = rect.top - measuredHeight - gap;
+      placement = 'top';
+    }
+    if (top < margin) {
+      top = margin;
+    }
+    setStyle({
+      position: 'fixed',
+      top,
+      left,
+      width: cardWidth,
+      ['--tooltip-arrow-left' as string]: `${Math.min(Math.max(rect.left + 18 - left, 16), cardWidth - 16)}px`
+    } as CSSProperties & Record<string, string | number>);
+    if (cardRef.current) {
+      cardRef.current.dataset.placement = placement;
+    }
+  }, [anchorRef, width]);
+
+  useEffect(() => {
+    if (!visible) {
+      setStyle(null);
+      return;
+    }
+    updatePosition();
+    const raf = window.requestAnimationFrame(updatePosition);
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [updatePosition, visible]);
+
+  if (!visible || typeof document === 'undefined') {
+    return null;
+  }
+  return createPortal(
+    <span
+      ref={cardRef}
+      className={styles.templateInfoCard}
+      role="tooltip"
+      aria-label={`${label} ${kind} description`}
+      style={style ?? { position: 'fixed', visibility: 'hidden', width }}
+    >
+      <TooltipInfoCard label={label} detail={detail} kind={kind} />
+    </span>
+    , document.body
+  );
+}
+
 function TemplateInfoWrap({
   label,
   detail,
@@ -1030,25 +1165,21 @@ function TemplateInfoWrap({
   detail: TemplateHoverDetail;
   children: ReactNode;
 }) {
+  const anchorRef = useRef<HTMLSpanElement | null>(null);
+  const [visible, setVisible] = useState(false);
+  const show = () => setVisible(true);
+  const hide = () => setVisible(false);
   return (
-    <span className={styles.templateInfoAnchor}>
+    <span
+      ref={anchorRef}
+      className={styles.templateInfoAnchor}
+      onMouseEnter={show}
+      onMouseLeave={hide}
+      onFocus={show}
+      onBlur={hide}
+    >
       {children}
-      <span className={styles.templateInfoCard} role="tooltip" aria-label={`${label} template description`}>
-        <strong className={styles.templateInfoTitle}>{label}</strong>
-        <span className={styles.templateInfoSummary}>{detail.summary}</span>
-        <span className={styles.templateInfoSection}>
-          <span className={styles.templateInfoLabel}>Goal</span>
-          <span>{detail.goal}</span>
-        </span>
-        <span className={styles.templateInfoSection}>
-          <span className={styles.templateInfoLabel}>Use</span>
-          <span>{detail.usage}</span>
-        </span>
-        <span className={styles.templateInfoSection}>
-          <span className={styles.templateInfoLabel}>Best For</span>
-          <span>{detail.strategyTypes}</span>
-        </span>
-      </span>
+      <TooltipPortal anchorRef={anchorRef} visible={visible} label={label} detail={detail} kind="template" width={320} />
     </span>
   );
 }
@@ -1062,25 +1193,21 @@ function FieldInfoWrap({
   detail: TemplateHoverDetail;
   children: ReactNode;
 }) {
+  const anchorRef = useRef<HTMLLabelElement | null>(null);
+  const [visible, setVisible] = useState(false);
+  const show = () => setVisible(true);
+  const hide = () => setVisible(false);
   return (
-    <label className={styles.fieldInfoAnchor}>
+    <label
+      ref={anchorRef}
+      className={styles.fieldInfoAnchor}
+      onMouseEnter={show}
+      onMouseLeave={hide}
+      onFocus={show}
+      onBlur={hide}
+    >
       {children}
-      <span className={styles.templateInfoCard} role="tooltip" aria-label={`${label} field description`}>
-        <strong className={styles.templateInfoTitle}>{label}</strong>
-        <span className={styles.templateInfoSummary}>{detail.summary}</span>
-        <span className={styles.templateInfoSection}>
-          <span className={styles.templateInfoLabel}>Meaning</span>
-          <span>{detail.goal}</span>
-        </span>
-        <span className={styles.templateInfoSection}>
-          <span className={styles.templateInfoLabel}>Use</span>
-          <span>{detail.usage}</span>
-        </span>
-        <span className={styles.templateInfoSection}>
-          <span className={styles.templateInfoLabel}>Suggested</span>
-          <span>{detail.strategyTypes}</span>
-        </span>
-      </span>
+      <TooltipPortal anchorRef={anchorRef} visible={visible} label={label} detail={detail} kind="field" width={360} />
     </label>
   );
 }
@@ -1186,8 +1313,14 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
     'order.maxSlippageTicks': {
       summary: 'Maximum tolerated slippage in ticks before rejecting or repricing.',
       goal: 'Prevents fills that are too far from the intended execution price.',
-      usage: 'Increase only for volatile instruments or urgent exits.',
-      strategyTypes: 'Suggested: 1-2 ticks for liquid futures; 3+ only for volatile or thin markets.'
+      usage: 'Decimals are allowed. Actual price tolerance is MaxSlippageTicks * Tick size, so keep Tick size aligned with the symbol.',
+      strategyTypes: 'Suggested tick size: futures contract increment; equities/ETFs usually 0.01; crypto/FX often 0.001 or smaller based on price.'
+    },
+    'order.tickSize': {
+      summary: 'Minimum price increment represented by one tick for this symbol.',
+      goal: 'Converts tick-based execution settings into actual price offsets.',
+      usage: 'Use the contract or venue tick size. MNQ/NQ/ES commonly use 0.25; many equities use 0.01; low-priced or FX/crypto symbols may use 0.001 or smaller.',
+      strategyTypes: 'Review when changing symbols, asset class, exchange, or when live quotes show a finer price grid.'
     },
     'order.rejectStaleQuoteSeconds': {
       summary: 'Maximum quote age allowed before rejecting an order.',
@@ -1240,14 +1373,14 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
     'order.preExitTicks': {
       summary: 'Number of ticks before the target stop where the runner starts exit execution.',
       goal: 'Compensates for service and order-submission latency before the stop threshold is crossed.',
-      usage: 'Use a small positive value for fast instruments; 0 means wait for the actual threshold.',
-      strategyTypes: 'Suggested: 2-6 ticks for MNQ-style intraday exits.'
+      usage: 'Decimals are allowed for assets with fine price grids. Price offset = Pre-exit ticks * Tick size.',
+      strategyTypes: 'Suggested: 2-6 for MNQ-style futures; smaller decimal values can be appropriate for tight equity, FX, or crypto price grids.'
     },
     'order.maxInitialSlippageTicks': {
       summary: 'Maximum initial stop-exit slippage allowed for the first marketable limit attempt.',
       goal: 'Prevents the first LMT from being priced far beyond the intended stop.',
-      usage: 'Increase only when fill probability is more important than price control.',
-      strategyTypes: 'Suggested: 4-12 ticks for volatile futures exits after review.'
+      usage: 'Decimals are allowed. Price tolerance = Initial slippage ticks * Tick size.',
+      strategyTypes: 'Suggested: 4-12 for volatile futures exits; use price-grid-aware decimals for equities, FX, and crypto.'
     },
     'order.retryTimeoutMs': {
       summary: 'How long the runner waits before replacing an unfilled limit exit attempt.',
@@ -1264,8 +1397,8 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
     'order.widenTicksPerAttempt': {
       summary: 'Ticks added to the allowed limit price on each retry attempt.',
       goal: 'Improves fill probability gradually while preserving an auditable slippage path.',
-      usage: 'Set to 0 for strict no-chase behavior.',
-      strategyTypes: 'Suggested: 2-6 ticks for MNQ-style urgent exits.'
+      usage: 'Decimals are allowed. Each retry widens by Widen ticks * Tick size.',
+      strategyTypes: 'Suggested: 2-6 for MNQ-style urgent exits; use smaller decimal increments for tighter price grids.'
     },
     'order.marketFallbackEnabled': {
       summary: 'Allows the runner to use a final MKT order after limit attempts are exhausted.',
@@ -1342,8 +1475,8 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
     'simulation.fixedSlippageTicks': {
       summary: 'Fixed slippage in ticks applied by the execution model.',
       goal: 'Makes replay fills more realistic than frictionless execution.',
-      usage: 'Increase for volatile or less liquid instruments.',
-      strategyTypes: 'Suggested: 1-2 ticks for liquid futures research.'
+      usage: 'Decimals are allowed. Keep this aligned with Order Spec tick size so replay economics match the symbol price grid.',
+      strategyTypes: 'Suggested: futures contract tick units; equities usually 0.01 price tick size; crypto/FX often 0.001 or smaller.'
     },
     'simulation.commissionModel': {
       summary: 'Commission model used in simulated PnL.',
@@ -1378,14 +1511,31 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
   };
 };
 
+const HARD_STOP_RULE_IDS = new Set(['hard_stop.fixed_points', 'hard_stop.percent', 'hard_stop.atr_multiple']);
+
+const isHardStopRuleId = (ruleId?: string): boolean => Boolean(ruleId && HARD_STOP_RULE_IDS.has(ruleId));
+
 const findRuntimeRule = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state', ruleId: string): Record<string, unknown> | null => {
   const strategySpec = asRecord(spec.strategyEESpec);
   const layers = asRecord(strategySpec.layers);
-  return asArray(layers[layer]).find((rule) => rule.ruleId === ruleId) ?? null;
+  const rules = asArray(layers[layer]);
+  if (ruleId === 'hard_stop.fixed_points') {
+    return rules.find((rule) => HARD_STOP_RULE_IDS.has(String(rule.ruleId ?? ''))) ?? null;
+  }
+  return rules.find((rule) => rule.ruleId === ruleId) ?? null;
 };
 
 const runtimeLayerCount = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state'): number =>
   asArray(asRecord(asRecord(spec.strategyEESpec).layers)[layer]).length;
+
+const visibleRuntimeLayerCount = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state'): number => {
+  const rules = asArray(asRecord(asRecord(spec.strategyEESpec).layers)[layer]).filter((rule) => rule.enabled !== false);
+  if (layer !== 'risk') {
+    return rules.length;
+  }
+  const hardStopCount = rules.some((rule) => HARD_STOP_RULE_IDS.has(String(rule.ruleId ?? ''))) ? 1 : 0;
+  return hardStopCount + rules.filter((rule) => !HARD_STOP_RULE_IDS.has(String(rule.ruleId ?? ''))).length;
+};
 
 const hasStrategyEeRules = (spec: Record<string, unknown>): boolean =>
   runtimeLayerCount(spec, 'risk') + runtimeLayerCount(spec, 'profit') + runtimeLayerCount(spec, 'state') > 0;
@@ -1412,6 +1562,36 @@ const updateRuntimeRuleParams = (
   const strategySpec = asRecord(spec.strategyEESpec);
   const layers = asRecord(strategySpec.layers);
   const currentRules = asArray(layers[layer]);
+  if (ruleId === 'hard_stop.fixed_points') {
+    const firstHardStopIndex = currentRules.findIndex((rule) => HARD_STOP_RULE_IDS.has(String(rule.ruleId ?? '')));
+    const existing = firstHardStopIndex >= 0 ? currentRules[firstHardStopIndex] : null;
+    const mergedRule = {
+      ...(existing ?? { layer, type: 'hardStop', enabled: true }),
+      ruleId: 'hard_stop.fixed_points',
+      layer,
+      type: 'hardStop',
+      params: { ...asRecord(existing?.params), ...nextParams }
+    };
+    const nextRules =
+      firstHardStopIndex >= 0
+        ? currentRules.flatMap((rule, index) => {
+            if (!HARD_STOP_RULE_IDS.has(String(rule.ruleId ?? ''))) {
+              return [rule];
+            }
+            return index === firstHardStopIndex ? [mergedRule] : [];
+          })
+        : [...currentRules, mergedRule];
+    return {
+      ...spec,
+      strategyEESpec: {
+        ...strategySpec,
+        layers: {
+          ...layers,
+          [layer]: nextRules
+        }
+      }
+    };
+  }
   const nextRules = currentRules.map((rule) =>
     rule.ruleId === ruleId
       ? { ...rule, params: { ...asRecord(rule.params), ...nextParams } }
@@ -1432,7 +1612,6 @@ const updateRuntimeRuleParams = (
 const EE_RULE_CATALOG: Record<'risk' | 'profit' | 'state', Array<{ ruleId: string; label: string; type: string; defaultParams: Record<string, unknown> }>> = {
   risk: [
     { ruleId: 'hard_stop.fixed_points', label: 'Hard stop points', type: 'hardStop', defaultParams: { mode: 'fixed_points', value: 10, unit: 'points', orderType: 'stop_market', triggerMode: 'realtime_price', orderLink: 'broker_side_oco_preferred' } },
-    { ruleId: 'hard_stop.atr_multiple', label: 'Hard stop ATR', type: 'hardStop', defaultParams: { mode: 'atr_multiple', value: 2, atrPeriod: 14, unit: 'atr', orderType: 'stop_market', triggerMode: 'realtime_price', orderLink: 'broker_side_oco_preferred' } },
     { ruleId: 'time_stop.not_profitable', label: 'Time stop', type: 'timeStop', defaultParams: { maxHoldingBars: 8, onlyWhenNotProfitable: true, action: 'exit_position', triggerMode: 'bar_count', monitorTimeframe: '5m' } },
     { ruleId: 'max_unrealized_loss.points', label: 'Max unrealized loss', type: 'maxUnrealizedLoss', defaultParams: { value: 30, unit: 'points', action: 'exit_position' } },
     { ruleId: 'stale_data.freeze_or_exit', label: 'Stale data exit', type: 'staleDataExit', defaultParams: { maxDataAgeSeconds: 10, action: 'freeze_or_exit' } }
@@ -1459,9 +1638,41 @@ const setEeRuleEnabled = (
   const strategySpec = asRecord(spec.strategyEESpec);
   const layers = asRecord(strategySpec.layers);
   const currentRules = asArray(layers[layer]);
-  const existing = currentRules.find((rule) => rule.ruleId === ruleConfig.ruleId);
+  const isUnifiedHardStop = ruleConfig.ruleId === 'hard_stop.fixed_points';
+  const existing = currentRules.find((rule) =>
+    isUnifiedHardStop ? HARD_STOP_RULE_IDS.has(String(rule.ruleId ?? '')) : rule.ruleId === ruleConfig.ruleId
+  );
+  if (isUnifiedHardStop && existing) {
+    const firstHardStopIndex = currentRules.findIndex((rule) => HARD_STOP_RULE_IDS.has(String(rule.ruleId ?? '')));
+    const collapsedRule = {
+      ...existing,
+      ruleId: 'hard_stop.fixed_points',
+      layer,
+      type: ruleConfig.type,
+      enabled,
+      params: { ...ruleConfig.defaultParams, ...asRecord(existing.params) }
+    };
+    const nextRules = currentRules.flatMap((rule, index) => {
+      if (!HARD_STOP_RULE_IDS.has(String(rule.ruleId ?? ''))) {
+        return [rule];
+      }
+      return index === firstHardStopIndex ? [collapsedRule] : [];
+    });
+    return {
+      ...spec,
+      strategyEESpec: {
+        ...strategySpec,
+        layers: {
+          ...layers,
+          [layer]: nextRules
+        }
+      }
+    };
+  }
   const nextRules = existing
-    ? currentRules.map((rule) => (rule.ruleId === ruleConfig.ruleId ? { ...rule, enabled } : rule))
+    ? currentRules.map((rule) =>
+        (isUnifiedHardStop ? HARD_STOP_RULE_IDS.has(String(rule.ruleId ?? '')) : rule.ruleId === ruleConfig.ruleId) ? { ...rule, enabled } : rule
+      )
     : [
         ...currentRules,
         {
@@ -1622,6 +1833,19 @@ const formatEeTrigger = (params: Record<string, unknown>, fallbackTimeframe?: un
 const findEeRuleParams = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state', ruleId: string): Record<string, unknown> =>
   asRecord(findRuntimeRule(spec, layer, ruleId)?.params);
 
+const formatHardStopSummary = (...candidates: Record<string, unknown>[]): { value: string; params: Record<string, unknown> } => {
+  const params = candidates.find((candidate) => candidate.value != null || candidate.atrMultiplier != null || candidate.atrMultiple != null) ?? {};
+  const mode = String(params.mode ?? '').trim();
+  const unit = String(params.unit ?? '').trim();
+  if (mode === 'atr_multiple' || unit === 'atr') {
+    return { value: `${formatRuleValue(params.value ?? params.atrMultiplier ?? params.atrMultiple)} ATR`, params };
+  }
+  if (mode === 'percent' || unit === 'percent' || unit === 'pct') {
+    return { value: `${formatRuleValue(params.value ?? params.percent ?? params.pct)} percent`, params };
+  }
+  return { value: params.value != null ? `${formatRuleValue(params.value)} ${String(params.unit ?? 'points')}` : '—', params };
+};
+
 const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: number): string[] => {
   const dailyTradeParams = findRiskRuleParams(spec, 'preEntry', 'daily_trade_limit');
   const orderQuantityParams = findRiskRuleParams(spec, 'order', 'max_order_quantity');
@@ -1645,21 +1869,17 @@ const summarizeExitEngine = (spec: Record<string, unknown>, templateCount: numbe
   const strategy = asRecord(spec.strategyEESpec);
   const runtime = asRecord(strategy.runtime);
   const fixedStopParams = findEeRuleParams(spec, 'risk', 'hard_stop.fixed_points');
+  const percentStopParams = findEeRuleParams(spec, 'risk', 'hard_stop.percent');
   const atrStopParams = findEeRuleParams(spec, 'risk', 'hard_stop.atr_multiple');
   const timeStopParams = findEeRuleParams(spec, 'risk', 'time_stop.not_profitable');
   const takeProfitParams = findEeRuleParams(spec, 'profit', 'take_profit.rr');
   const breakEvenParams = findEeRuleParams(spec, 'profit', 'break_even.after_rr');
   const trailingParams = findEeRuleParams(spec, 'profit', 'trailing_stop.atr');
-  const hardStopValue =
-    fixedStopParams.value != null
-      ? `${formatRuleValue(fixedStopParams.value)} ${String(fixedStopParams.unit ?? 'points')}`
-      : atrStopParams.value != null
-        ? `${formatRuleValue(atrStopParams.value)} ATR`
-        : '—';
+  const hardStop = formatHardStopSummary(fixedStopParams, percentStopParams, atrStopParams);
   return [
     `Schema: ${summarizeValue(spec.schemaVersion)}`,
     `Mode: ${summarizeValue(spec.mode)}`,
-    `Hard stop: ${hardStopValue} · ${formatEeTrigger(fixedStopParams.value != null ? fixedStopParams : atrStopParams, runtime.timeframe)}`,
+    `Hard stop: ${hardStop.value} · ${formatEeTrigger(hardStop.params, runtime.timeframe)}`,
     `Take profit RR: ${formatRuleValue(takeProfitParams.rr)} · ${formatEeTrigger(takeProfitParams, runtime.timeframe)}`,
     `Break-even RR: ${formatRuleValue(breakEvenParams.activateAtRR)} · ${formatEeTrigger(breakEvenParams, runtime.timeframe)}`,
     `Trailing ATR: ${formatRuleValue(trailingParams.atrMultiple)} · update ${formatEeTrigger(trailingParams, runtime.timeframe)}; stop real-time`,
@@ -1806,11 +2026,24 @@ const parseCsvRefs = (value: string): string[] =>
     .map((item) => item.trim())
     .filter(Boolean);
 
-const parameterOptionsFor = (paramKey: string): string[] | null => {
+const parameterOptionsFor = (paramKey: string, ruleId?: string, params?: Record<string, unknown>): string[] | null => {
   switch (paramKey) {
     case 'mode':
+      if (isHardStopRuleId(ruleId)) {
+        return ['fixed_points', 'percent', 'atr_multiple'];
+      }
       return ['fixed_points', 'atr_multiple', 'risk_reward'];
     case 'unit':
+      if (isHardStopRuleId(ruleId)) {
+        const mode = String(params?.mode ?? '').trim();
+        if (mode === 'atr_multiple') {
+          return ['atr'];
+        }
+        if (mode === 'percent') {
+          return ['percent'];
+        }
+        return ['points', 'percent'];
+      }
       return ['points', 'ticks', 'atr', 'currency', 'percent'];
     case 'orderType':
       return ['market', 'limit', 'stop_market'];
@@ -2115,6 +2348,94 @@ const normalizeWorkflowEditorDraft = (
 const parseChartNumber = (value: unknown): number | null => {
   const next = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(next) ? next : null;
+};
+
+const firstFiniteNumber = (...values: unknown[]): number | null => {
+  for (const value of values) {
+    const parsed = parseChartNumber(value);
+    if (parsed !== null && parsed > 0) {
+      return parsed;
+    }
+  }
+  return null;
+};
+
+const symbolRoot = (symbol?: string | null): string => String(symbol ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+const inferSuggestedPriceTickSize = (
+  symbol?: string | null,
+  instrumentType?: string | null,
+  price?: unknown,
+  configuredTickSize?: unknown
+): { tickSize: number; source: string } => {
+  const configured = parseChartNumber(configuredTickSize);
+  if (configured !== null && configured > 0) {
+    return { tickSize: configured, source: 'order spec tickSize' };
+  }
+  const root = symbolRoot(symbol);
+  const futuresTicks: Record<string, number> = {
+    MNQ: 0.25,
+    NQ: 0.25,
+    MES: 0.25,
+    ES: 0.25,
+    MYM: 1,
+    YM: 1,
+    M2K: 0.1,
+    RTY: 0.1,
+    CL: 0.01,
+    MCL: 0.01,
+    GC: 0.1,
+    MGC: 0.1,
+    SI: 0.005,
+    HG: 0.0005,
+    ZB: 0.03125,
+    ZN: 0.015625,
+    ZF: 0.0078125,
+    ZT: 0.00390625,
+    '6E': 0.00005,
+    M6E: 0.0001,
+    '6J': 0.0000005,
+    '6B': 0.0001,
+    '6A': 0.0001,
+    '6C': 0.00005,
+  };
+  if (futuresTicks[root] != null) {
+    return { tickSize: futuresTicks[root], source: `${root} contract default` };
+  }
+  const normalizedType = String(instrumentType ?? '').trim().toLowerCase();
+  const currentPrice = parseChartNumber(price);
+  if (normalizedType.includes('future')) {
+    return { tickSize: 0.25, source: 'generic futures default' };
+  }
+  if (normalizedType.includes('forex') || normalizedType.includes('fx')) {
+    return { tickSize: currentPrice !== null && currentPrice < 1 ? 0.00001 : 0.0001, source: 'FX price precision' };
+  }
+  if (normalizedType.includes('crypto')) {
+    if (currentPrice !== null && currentPrice < 1) {
+      return { tickSize: 0.0001, source: 'crypto price precision' };
+    }
+    return { tickSize: currentPrice !== null && currentPrice < 100 ? 0.001 : 0.01, source: 'crypto price precision' };
+  }
+  if (normalizedType.includes('stock') || normalizedType.includes('equity') || normalizedType.includes('etf')) {
+    return { tickSize: currentPrice !== null && currentPrice < 1 ? 0.0001 : 0.01, source: 'equity price precision' };
+  }
+  if (currentPrice !== null) {
+    if (currentPrice >= 100) {
+      return { tickSize: 0.01, source: 'price-based estimate' };
+    }
+    if (currentPrice >= 1) {
+      return { tickSize: 0.001, source: 'price-based estimate' };
+    }
+    return { tickSize: 0.0001, source: 'price-based estimate' };
+  }
+  return { tickSize: 0.01, source: 'generic decimal default' };
+};
+
+const formatDecimalNumber = (value: number): string => {
+  if (!Number.isFinite(value)) {
+    return '0.01';
+  }
+  return value.toFixed(8).replace(/0+$/, '').replace(/\.$/, '') || '0';
 };
 
 const formatCompactTimestamp = (value: string | number | null | undefined): string => {
@@ -4212,6 +4533,26 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     [activeView, confirmDiscardWorkflowDesignerChanges, dispatch]
   );
 
+  const switchRailView = useCallback(
+    (nextView: StudioView) => {
+      if (nextView !== activeView && !confirmDiscardWorkflowDesignerChanges()) {
+        return;
+      }
+      if (nextView === 'backtests') {
+        setBacktestWorkflowId(null);
+        setBacktestRunId(null);
+      }
+      if (nextView === 'simulations') {
+        setSimulationWorkflowId(null);
+        setSimulationRunId(null);
+      }
+      startTransition(() => {
+        dispatch(setActiveView(nextView));
+      });
+    },
+    [activeView, confirmDiscardWorkflowDesignerChanges, dispatch]
+  );
+
   const selectWorkflow = useCallback(
     (workflowId: string) => {
       if (workflowId !== selectedWorkflowId && !confirmDiscardWorkflowDesignerChanges()) {
@@ -5830,6 +6171,54 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const orderExitProtectionExecutionDraft = asRecord(orderExitProtectionDraft.execution);
   const orderExitProtectionRetryDraft = asRecord(orderExitProtectionExecutionDraft.retry);
   const orderExitProtectionFallbackDraft = asRecord(orderExitProtectionExecutionDraft.marketFallback);
+  const workflowRuntimeSpecsDraft = asRecord(workflowDraft?.runtimeSpecs);
+  const workflowTradePlanDraft = asRecord(workflowDraft?.tradePlan);
+  const workflowUiLayoutDraft = asRecord(workflowDraft?.uiLayout);
+  const workflowReferencePrice = firstFiniteNumber(
+    workflowTradePlanDraft.price,
+    workflowTradePlanDraft.entryPrice,
+    workflowTradePlanDraft.lastPrice,
+    workflowTradePlanDraft.markPrice,
+    workflowRuntimeSpecsDraft.marketPrice,
+    workflowRuntimeSpecsDraft.lastPrice,
+    workflowRuntimeSpecsDraft.markPrice,
+    workflowUiLayoutDraft.lastPrice
+  );
+  const workflowSuggestedOrderTick = inferSuggestedPriceTickSize(
+    workflowDraft?.executionProfile?.symbol,
+    workflowDraft?.universeSpec?.instrumentType,
+    workflowReferencePrice,
+    undefined
+  );
+  const suggestedOrderTick = inferSuggestedPriceTickSize(
+    workflowDraft?.executionProfile?.symbol,
+    workflowDraft?.universeSpec?.instrumentType,
+    workflowReferencePrice,
+    orderExitProtectionDraft.tickSize
+  );
+  const orderTickStep = formatDecimalNumber(Math.min(Math.max(suggestedOrderTick.tickSize, 0.000001), 1));
+  const orderTickHint = `Price tick size ${formatDecimalNumber(suggestedOrderTick.tickSize)} (${suggestedOrderTick.source}); decimal tick counts are allowed.`;
+  const applyWorkflowTickSizeToOrderSpec = (spec: Record<string, unknown>): Record<string, unknown> =>
+    mergeOrderSpecDefaults({
+      ...spec,
+      exitProtection: {
+        ...asRecord(spec.exitProtection),
+        tickSize: workflowSuggestedOrderTick.tickSize
+      }
+    });
+  const applyWorkflowTickSizeToSimulationSpec = (spec: Record<string, unknown>): Record<string, unknown> => {
+    const profiles = Array.isArray(spec.profiles) ? (spec.profiles as Array<Record<string, unknown>>) : [];
+    return {
+      ...spec,
+      profiles: profiles.map((profile) => ({
+        ...profile,
+        executionModel: {
+          ...asRecord(profile.executionModel),
+          tickSize: workflowSuggestedOrderTick.tickSize
+        }
+      }))
+    };
+  };
   const simulationProfilesDraft = Array.isArray(specEditorDraft.profiles) ? (specEditorDraft.profiles as Array<Record<string, unknown>>) : [];
   const simulationProfileDraft = asRecord(simulationProfilesDraft[0]);
   const simulationDataSourceDraft = asRecord(simulationProfileDraft.dataSource);
@@ -5837,12 +6226,65 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const simulationRiskModelDraft = asRecord(simulationProfileDraft.riskModel);
   const simulationExitModelDraft = asRecord(simulationProfileDraft.exitModel);
   const simulationOrderModelDraft = asRecord(simulationProfileDraft.orderModel);
+  const specEditorRuntimeTimeframe =
+    String(asRecord(asRecord(specEditorDraft.strategyEESpec).runtime).timeframe ?? workflowDraft?.executionProfile?.timeframe ?? '5m').trim() || '5m';
+
+  const visibleRuleParamEntries = (ruleId: string, params: Record<string, unknown>): Array<[string, unknown]> => {
+    if (!isHardStopRuleId(ruleId)) {
+      return Object.entries(params);
+    }
+    const mode = String(params.mode ?? (ruleId === 'hard_stop.atr_multiple' ? 'atr_multiple' : ruleId === 'hard_stop.percent' ? 'percent' : 'fixed_points'));
+    const normalizedParams: Record<string, unknown> = {
+      ...params,
+      mode,
+      unit: mode === 'atr_multiple' ? 'atr' : mode === 'percent' ? 'percent' : (params.unit ?? 'points'),
+      ...(mode === 'atr_multiple' ? { atrPeriod: params.atrPeriod ?? 14, timeframe: params.timeframe ?? specEditorRuntimeTimeframe } : {})
+    };
+    const keys =
+      mode === 'atr_multiple'
+        ? ['mode', 'value', 'unit', 'atrPeriod', 'timeframe', 'orderType', 'triggerMode', 'orderLink']
+        : ['mode', 'value', 'unit', 'orderType', 'triggerMode', 'orderLink'];
+    return keys.map((key) => [key, normalizedParams[key]]);
+  };
+
+  const buildHardStopParamPatch = (currentParams: Record<string, unknown>, paramKey: string, value: unknown): Record<string, unknown> => {
+    if (paramKey !== 'mode') {
+      return { [paramKey]: value };
+    }
+    const mode = String(value);
+    if (mode === 'atr_multiple') {
+      return {
+        mode,
+        unit: 'atr',
+        value: Number(currentParams.value || 2),
+        atrPeriod: Number(currentParams.atrPeriod || 14),
+        timeframe: String(currentParams.timeframe ?? specEditorRuntimeTimeframe)
+      };
+    }
+    if (mode === 'percent') {
+      return {
+        mode,
+        unit: 'percent',
+        value: Number(currentParams.value || 0.005),
+        atrPeriod: undefined,
+        timeframe: undefined
+      };
+    }
+    return {
+      mode: 'fixed_points',
+      unit: currentParams.unit === 'percent' ? 'percent' : 'points',
+      value: Number(currentParams.value || 10),
+      atrPeriod: undefined,
+      timeframe: undefined
+    };
+  };
 
   const renderRuleParamField = (
     paramKey: string,
     paramValue: unknown,
     onChange: (value: unknown) => void,
-    ruleId?: string
+    ruleId?: string,
+    params?: Record<string, unknown>
   ): ReactNode => {
     const label = humanizeTemplateKey(paramKey);
     const detail = getEeRuleParamDetail(ruleId, paramKey);
@@ -5856,7 +6298,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         </label>
       );
     }
-    const options = parameterOptionsFor(paramKey);
+    const options = parameterOptionsFor(paramKey, ruleId, params);
     if (options) {
       const currentValue = String(paramValue ?? options[0] ?? '');
       const normalizedOptions = options.includes(currentValue) || !currentValue ? options : [currentValue, ...options];
@@ -6656,13 +7098,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <div key={layer} className={styles.summaryCard}>
                     <div className={styles.summaryCardHeader}>
                       <strong>{layer.toUpperCase()} Layer</strong>
-                      <span className={styles.badge}>{asArray(asRecord(asRecord(specEditorDraft.strategyEESpec).layers)[layer]).filter((rule) => rule.enabled !== false).length}</span>
+                      <span className={styles.badge}>{visibleRuntimeLayerCount(specEditorDraft, layer)}</span>
                     </div>
                     <div className={styles.ruleEditorList}>
                       {EE_RULE_CATALOG[layer].map((ruleConfig) => {
                         const rule = findRuntimeRule(specEditorDraft, layer, ruleConfig.ruleId);
                         const enabled = rule !== null && rule.enabled !== false;
                         const params = { ...ruleConfig.defaultParams, ...asRecord(rule?.params) };
+                        const displayRuleId = String(rule?.ruleId ?? ruleConfig.ruleId);
+                        const displayParamEntries = visibleRuleParamEntries(displayRuleId, params);
                         return (
                           <div key={ruleConfig.ruleId} className={styles.ruleEditorCard}>
                             <TemplateInfoWrap label={ruleConfig.label} detail={getEeTemplateDetail(ruleConfig.ruleId)}>
@@ -6677,15 +7121,21 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                             </TemplateInfoWrap>
                             {enabled ? (
                               <div className={styles.ruleParamGrid}>
-                                {Object.entries(params).map(([paramKey, paramValue]) =>
+                                {displayParamEntries.map(([paramKey, paramValue]) =>
                                   renderRuleParamField(
                                     paramKey,
                                     paramValue,
                                     (value) =>
                                       setSpecEditorDraft((current) =>
-                                        updateRuntimeRuleParams(current, layer, ruleConfig.ruleId, { [paramKey]: value })
+                                        updateRuntimeRuleParams(
+                                          current,
+                                          layer,
+                                          ruleConfig.ruleId,
+                                          isHardStopRuleId(displayRuleId) ? buildHardStopParamPatch(params, paramKey, value) : { [paramKey]: value }
+                                        )
                                       ),
-                                    ruleConfig.ruleId
+                                    ruleConfig.ruleId,
+                                    Object.fromEntries(displayParamEntries)
                                   )
                                 )}
                               </div>
@@ -6708,7 +7158,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     className={styles.secondaryButton}
                     onClick={() =>
                       setSpecEditorDraft(
-                        mergeOrderSpecDefaults({
+                        applyWorkflowTickSizeToOrderSpec({
                           id: 'order_spec.direct_limit',
                           type: 'NON_OPTION_ORDER_SPEC',
                           defaults: { orderType: 'limit', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
@@ -6728,7 +7178,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     className={styles.secondaryButton}
                     onClick={() =>
                       setSpecEditorDraft(
-                        mergeOrderSpecDefaults({
+                        applyWorkflowTickSizeToOrderSpec({
                           id: 'order_spec.marketable_limit',
                           type: 'NON_OPTION_ORDER_SPEC',
                           defaults: { orderType: 'limit', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
@@ -6748,7 +7198,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     className={styles.secondaryButton}
                     onClick={() =>
                       setSpecEditorDraft(
-                        mergeOrderSpecDefaults({
+                        applyWorkflowTickSizeToOrderSpec({
                           id: 'order_spec.passive_maker',
                           type: 'NON_OPTION_ORDER_SPEC',
                           defaults: { orderType: 'limit', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
@@ -6890,10 +7340,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                       <input
                         className={styles.formInput}
                         type="number"
+                        min={0}
+                        step={orderTickStep}
                         value={String(orderRiskGuardsDraft.maxSlippageTicks ?? '')}
                         onChange={(event) => setSpecEditorDraft((current) => updateOrderNestedField(current, 'riskGuards', 'maxSlippageTicks', Number(event.target.value || 0)))}
                         placeholder="Max slippage ticks"
                       />
+                      <span className={styles.formHint}>{orderTickHint}</span>
                     </FieldInfoWrap>
                     <FieldInfoWrap label="Reject stale quote seconds" detail={getSpecFieldDetail('order.rejectStaleQuoteSeconds')}>
                       <input
@@ -6949,25 +7402,41 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         <option value="LMT">LMT only</option>
                       </select>
                     </FieldInfoWrap>
+                    <FieldInfoWrap label="Tick size" detail={getSpecFieldDetail('order.tickSize')}>
+                      <input
+                        className={styles.formInput}
+                        type="number"
+                        min={0}
+                        step={orderTickStep}
+                        value={String(orderExitProtectionDraft.tickSize ?? '')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateOrderNestedField(current, 'exitProtection', 'tickSize', Number(event.target.value || 0)))}
+                        placeholder={formatDecimalNumber(suggestedOrderTick.tickSize)}
+                      />
+                      <span className={styles.formHint}>{orderTickHint}</span>
+                    </FieldInfoWrap>
                     <FieldInfoWrap label="Pre-exit ticks" detail={getSpecFieldDetail('order.preExitTicks')}>
                       <input
                         className={styles.formInput}
                         type="number"
                         min={0}
+                        step={orderTickStep}
                         value={String(orderExitProtectionTriggerDraft.preExitTicks ?? '')}
                         onChange={(event) => setSpecEditorDraft((current) => updateOrderExitProtectionField(current, 'trigger', 'preExitTicks', Number(event.target.value || 0)))}
                         placeholder="4"
                       />
+                      <span className={styles.formHint}>{orderTickHint}</span>
                     </FieldInfoWrap>
                     <FieldInfoWrap label="Initial slippage ticks" detail={getSpecFieldDetail('order.maxInitialSlippageTicks')}>
                       <input
                         className={styles.formInput}
                         type="number"
                         min={0}
+                        step={orderTickStep}
                         value={String(orderExitProtectionExecutionDraft.maxInitialSlippageTicks ?? '')}
                         onChange={(event) => setSpecEditorDraft((current) => updateOrderExitProtectionField(current, 'execution', 'maxInitialSlippageTicks', Number(event.target.value || 0)))}
                         placeholder="8"
                       />
+                      <span className={styles.formHint}>{orderTickHint}</span>
                     </FieldInfoWrap>
                     <FieldInfoWrap label="Retry timeout ms" detail={getSpecFieldDetail('order.retryTimeoutMs')}>
                       <input
@@ -6994,10 +7463,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         className={styles.formInput}
                         type="number"
                         min={0}
+                        step={orderTickStep}
                         value={String(orderExitProtectionRetryDraft.widenTicksPerAttempt ?? '')}
                         onChange={(event) => setSpecEditorDraft((current) => updateOrderExitExecutionNestedField(current, 'retry', 'widenTicksPerAttempt', Number(event.target.value || 0)))}
                         placeholder="4"
                       />
+                      <span className={styles.formHint}>{orderTickHint}</span>
                     </FieldInfoWrap>
                     <FieldInfoWrap label="Market fallback" detail={getSpecFieldDetail('order.marketFallbackEnabled')}>
                       <label className={styles.formToggle}>
@@ -7027,13 +7498,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                       type="button"
                       className={styles.secondaryButton}
                       onClick={() =>
-                        setSpecEditorDraft(
-                          cloneJson({
+                      setSpecEditorDraft(
+                          cloneJson(applyWorkflowTickSizeToSimulationSpec({
                             enabled: template.enabled,
                             templateId: template.template_id,
                             name: template.name,
                             ...template.config
-                          })
+                          }))
                         )
                       }
                     >
@@ -7050,7 +7521,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     className={styles.secondaryButton}
                     onClick={() =>
                       setSpecEditorDraft(
-                        cloneJson({
+                        cloneJson(applyWorkflowTickSizeToSimulationSpec({
                           enabled: true,
                           defaultProfileId: 'default_historical_replay',
                           profiles: [
@@ -7065,7 +7536,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                               orderModel: { useOrderSpec: true }
                             }
                           ]
-                        })
+                        }))
                       )
                     }
                   >
@@ -7081,7 +7552,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     className={styles.secondaryButton}
                     onClick={() =>
                       setSpecEditorDraft(
-                        cloneJson({
+                        cloneJson(applyWorkflowTickSizeToSimulationSpec({
                           enabled: true,
                           defaultProfileId: 'shadow_live',
                           profiles: [
@@ -7096,7 +7567,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                               orderModel: { useOrderSpec: true }
                             }
                           ]
-                        })
+                        }))
                       )
                     }
                   >
@@ -7112,7 +7583,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     className={styles.secondaryButton}
                     onClick={() =>
                       setSpecEditorDraft(
-                        cloneJson({
+                        cloneJson(applyWorkflowTickSizeToSimulationSpec({
                           enabled: true,
                           defaultProfileId: 'counterfactual_batch',
                           profiles: [
@@ -7125,7 +7596,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                               parameterSweep: { enabled: true, dimensions: ['slippage', 'exit_template'] }
                             }
                           ]
-                        })
+                        }))
                       )
                     }
                   >
@@ -7256,10 +7727,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                       <input
                         className={styles.formInput}
                         type="number"
+                        min={0}
+                        step={orderTickStep}
                         value={String(simulationExecutionDraft.fixedSlippageTicks ?? '')}
                         onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'executionModel', 'fixedSlippageTicks', Number(event.target.value || 0)))}
                         placeholder="1"
                       />
+                      <span className={styles.formHint}>{orderTickHint}</span>
                     </FieldInfoWrap>
                     <FieldInfoWrap label="Commission model" detail={getSpecFieldDetail('simulation.commissionModel')}>
                       <select
@@ -8786,12 +9260,19 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     </section>
   );
 
+  const workspaceWorkflowCountLabel = loadingWorkspaceWorkflows && !workspaceWorkflowItems.length
+    ? '...'
+    : `(${workspaceWorkflowItems.length}/${workspaceWorkflowTotal})`;
+  const presetCountLabel = loadingPresets && !presets.length
+    ? '...'
+    : `(${presets.length}/${presetTotal})`;
+
   const workspaceView = (
     <section className={clsx(styles.contentLayout, isPrimaryRailCollapsed && styles.contentLayoutRailCollapsed)}>
       <aside className={clsx(styles.workflowRail, isPrimaryRailCollapsed && styles.workflowRailCollapsed)}>
         <div className={styles.panelHeader}>
           {!isPrimaryRailCollapsed ? (
-            <div className={styles.workspaceBadge}>Workspace</div>
+            <div className={styles.workspaceBadge}>Workspace {workspaceWorkflowCountLabel}</div>
           ) : null}
           <button
             type="button"
@@ -8945,7 +9426,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     <section className={styles.contentLayout}>
       <aside className={styles.workflowRail}>
         <div className={styles.panelHeader}>
-          <div className={styles.workspaceBadge}>Preset Catalog</div>
+          <div className={styles.workspaceBadge}>Preset Catalog {presetCountLabel}</div>
         </div>
         <div className={styles.workspaceFilters}>
           <div className={styles.workflowAvailabilityTabs}>
@@ -9382,7 +9863,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               key={item.key}
               type="button"
               className={clsx(styles.railButton, activeView === item.key && styles.railButtonActive)}
-              onClick={() => switchActiveView(item.key)}
+              onClick={() => switchRailView(item.key)}
             >
               <strong>{item.short}</strong>
               <span>{item.label}</span>
@@ -9413,7 +9894,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         {!loading && activeView === 'backtests' ? (
           <StudioBacktestsPage
             embedded
-            initialWorkflowId={backtestWorkflowId ?? selectedWorkflowId}
+            initialWorkflowId={backtestWorkflowId}
             initialRunId={backtestRunId}
             autoOpenCreateKey={backtestCreateNonce}
             onAutoOpenCreateHandled={handleBacktestCreateAutoOpenHandled}
@@ -9423,7 +9904,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         {!loading && activeView === 'simulations' ? (
           <StudioSimulationsPage
             embedded
-            initialWorkflowId={simulationWorkflowId ?? selectedWorkflowId}
+            initialWorkflowId={simulationWorkflowId}
             initialRunId={simulationRunId}
             initialWorkflowName={workflowDraft?.name ?? workflowDetail?.workflow?.name ?? null}
             initialWorkflowVersion={workflowDetail?.versionNumber ?? null}

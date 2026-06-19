@@ -317,7 +317,7 @@ def fetch_completed_reports(client: StudioClient, submitted: list[dict[str, Any]
             run_response = client.get(f"/strategy-studio/backtests/runs/{urllib.parse.quote(str(run_id))}")
             run = run_response.get("run") if isinstance(run_response, dict) else {}
             report = None
-            if isinstance(run, dict) and run.get("status") == "completed":
+            if isinstance(run, dict) and run.get("status") in {"completed", "passed"}:
                 try:
                     report = client.get(
                         f"/strategy-studio/backtests/runs/{urllib.parse.quote(str(run_id))}/report/summary"
@@ -509,6 +509,12 @@ def main() -> int:
         reports = fetch_completed_reports(client, submitted)
         write_json(run_dir / "backtest_reports.json", reports)
         log["reportsFetched"] = len(reports)
+        report_status_counts: dict[str, int] = {}
+        for row in reports:
+            run = row.get("run") if isinstance(row.get("run"), dict) else None
+            status = str((run or {}).get("status") or row.get("error") or "missing")
+            report_status_counts[status] = report_status_counts.get(status, 0) + 1
+        log["reportStatusCounts"] = report_status_counts
         audits = fetch_data_audits(client, reports)
         write_json(run_dir / "backtest_data_audits.json", audits)
         log["dataAudit"] = {
@@ -516,7 +522,16 @@ def main() -> int:
             "warned": sum(1 for item in audits if item.get("warnings")),
         }
         log["finishedAt"] = utc_now()
-        log["status"] = "completed"
+        incomplete_statuses = {
+            status
+            for status in report_status_counts
+            if status not in {"completed", "passed", "failed"}
+        }
+        log["status"] = (
+            "timed_out_with_incomplete_runs"
+            if incomplete_statuses
+            else "completed"
+        )
     except Exception as exc:  # noqa: BLE001 - persisted for audit.
         log["finishedAt"] = utc_now()
         log["status"] = "failed"

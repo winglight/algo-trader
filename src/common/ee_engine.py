@@ -547,7 +547,13 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
     if not rule.enabled:
         return None
     params = rule.params
-    if rule.rule_id == "hard_stop.fixed_points":
+    rule_mode = str(params.get("mode") or "").strip()
+    rule_unit = str(params.get("unit") or "").strip()
+    is_hard_stop = rule.rule_id in {"hard_stop.fixed_points", "hard_stop.percent", "hard_stop.atr_multiple"}
+    is_atr_hard_stop = is_hard_stop and (rule.rule_id == "hard_stop.atr_multiple" or rule_mode in {"atr", "atr_multiple"} or rule_unit == "atr")
+    is_percent_hard_stop = is_hard_stop and (rule.rule_id == "hard_stop.percent" or rule_mode in {"percent", "pct"} or rule_unit in {"percent", "pct"})
+    is_fixed_hard_stop = is_hard_stop and not is_atr_hard_stop and not is_percent_hard_stop
+    if is_fixed_hard_stop:
         value = float(params.get("value") or params.get("points") or 0)
         if value <= 0:
             return None
@@ -577,7 +583,7 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
                 },
             )
         return _move_stop_if_tighter(spec, context, rule, raw_stop, "risk", 60)
-    if rule.rule_id == "hard_stop.percent":
+    if is_percent_hard_stop:
         percent = _first_positive_float_param(params, "percent", "pct", "value")
         if percent <= 0:
             return None
@@ -611,7 +617,7 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
                 },
             )
         return _move_stop_if_tighter(spec, context, rule, raw_stop, "risk", 60)
-    if rule.rule_id == "hard_stop.atr_multiple" and market.atr is not None:
+    if is_atr_hard_stop and market.atr is not None:
         multiplier = _first_positive_float_param(
             params,
             "atrMultiplier",

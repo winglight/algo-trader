@@ -121,8 +121,15 @@ class StudioBacktestRepository(BaseRepository):
                 KEY idx_studio_backtest_runs_workflow (workflow_id),
                 KEY idx_studio_backtest_runs_status (status),
                 KEY idx_studio_backtest_runs_created_at (created_at),
+                KEY idx_studio_backtest_runs_deleted_created (deleted_at, created_at, id),
                 KEY idx_studio_backtest_runs_deleted_at (deleted_at)
             )
+            """
+        )
+        await self.execute(
+            f"""
+            ALTER TABLE {_RUNS}
+            ADD INDEX IF NOT EXISTS idx_studio_backtest_runs_deleted_created (deleted_at, created_at, id)
             """
         )
         await self.execute(
@@ -237,6 +244,61 @@ class StudioBacktestRepository(BaseRepository):
                 continue
             states.append((request, summary))
         return states
+
+    async def list_runs_page(
+        self,
+        *,
+        workflow_id: str | None = None,
+        status: str | None = None,
+        symbol: str | None = None,
+        page: int = 1,
+        page_size: int = 10,
+    ) -> tuple[list[StudioBacktestRunSummary], int]:
+        filters = ["deleted_at IS NULL"]
+        params: list[Any] = []
+        if workflow_id:
+            filters.append("workflow_id = ?")
+            params.append(workflow_id)
+        normalized_status = str(status or "").strip().lower()
+        if normalized_status:
+            filters.append("status = ?")
+            params.append(normalized_status)
+        normalized_symbol = str(symbol or "").strip().upper()
+        if normalized_symbol:
+            filters.append("UPPER(symbols_json) LIKE ?")
+            params.append(f'%"{normalized_symbol}"%')
+        where_sql = " AND ".join(filters)
+        count_row = await self.fetch_one(
+            f"SELECT COUNT(*) AS total FROM {_RUNS} WHERE {where_sql}",
+            tuple(params),
+        )
+        total = int((count_row or {}).get("total") or 0)
+        normalized_page = max(int(page or 1), 1)
+        normalized_page_size = min(max(int(page_size or 10), 1), 100)
+        offset = (normalized_page - 1) * normalized_page_size
+        rows = await self.fetch_all(
+            f"""
+            SELECT request_json, summary_json
+            FROM {_RUNS}
+            WHERE {where_sql}
+            ORDER BY created_at DESC, id DESC
+            LIMIT ? OFFSET ?
+            """,
+            tuple([*params, normalized_page_size, offset]),
+        )
+        items: list[StudioBacktestRunSummary] = []
+        for row in rows:
+            try:
+                request = StudioBacktestRunCreateRequest.model_validate(_json_loads(row.get("request_json"), {}))
+                summary = StudioBacktestRunSummary.model_validate(_json_loads(row.get("summary_json"), {}))
+            except Exception:
+                continue
+            summary.start_time = summary.start_time or request.start_time
+            summary.end_time = summary.end_time or request.end_time
+            if not summary.timeframes:
+                summary.timeframes = request.timeframes or [request.timeframe]
+            items.append(summary)
+        return items, total
 
     async def save_state(
         self,
