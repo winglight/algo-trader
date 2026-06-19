@@ -8,6 +8,7 @@ import pytest
 
 import src.strategy_studio_service.simulation_runner as simulation_runner_module
 from src.sim_service.schemas import SimEstimateRequest, SimEstimateResponse
+from src.strategy_studio_service.monte_carlo_inputs import build_studio_simulation_monte_carlo_input
 from src.strategy_studio_service.simulation_runner import _BarSubscription, _ExperimentResult, _ReplayData, StudioSimulationRunner
 from src.strategy_studio_service.simulation_schemas import (
     StudioSimulationReportResponse,
@@ -345,6 +346,32 @@ def test_simulation_signal_target_is_unconfigured_without_explicit_or_backtest_b
     assert source == "not_configured"
 
 
+def test_rerun_enables_legacy_default_monte_carlo_stress() -> None:
+    request = StudioSimulationRunCreateRequest.model_validate(
+        {
+            **_request_payload(),
+            "postRunAnalyses": {"monteCarloStress": {"enabled": False}},
+        }
+    )
+
+    StudioSimulationRunner._enable_legacy_default_monte_carlo_stress(request)
+
+    assert request.post_run_analyses.monte_carlo_stress.enabled is True
+
+
+def test_rerun_preserves_user_disabled_monte_carlo_stress() -> None:
+    request = StudioSimulationRunCreateRequest.model_validate(
+        {
+            **_request_payload(),
+            "postRunAnalyses": {"monteCarloStress": {"enabled": False, "disabledByUser": True}},
+        }
+    )
+
+    StudioSimulationRunner._enable_legacy_default_monte_carlo_stress(request)
+
+    assert request.post_run_analyses.monte_carlo_stress.enabled is False
+
+
 def test_signal_metrics_reports_average_per_250_trading_days() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     request = _request()
@@ -358,6 +385,60 @@ def test_signal_metrics_reports_average_per_250_trading_days() -> None:
     assert metrics["annualizedSignals"] == 250.0
     assert metrics["tradingDaysPerYear"] == 250.0
     assert metrics["avgSignalsPerDay"] == 1.0
+
+
+def test_report_counts_signal_target_shortfall_as_readiness_pressure() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    workflow = SimpleNamespace(
+        name="Strategy",
+        workflow_id="wf-test",
+        workflow_version=1,
+        metadata={},
+        runtime_specs=SimpleNamespace(order_spec={}, risk_spec={}, ee_spec={}),
+        nodes=[],
+    )
+    baseline = _ExperimentResult(
+        experiment_id="baseline",
+        label="baseline",
+        kind="baseline",
+        workflow=workflow,
+        signals=[],
+        signal_metrics={
+            "signalCount": 1446,
+            "avgSignalsPerDay": 2.8281,
+            "targetSignalsPerDay": 4.5,
+            "targetSignalsSource": "request.template.parameterSweep.targetSignalsPerDay",
+            "targetSignalsComparable": True,
+            "directionAlternationRate": 0.0,
+            "directionSequencePolicy": "emits_on_direction_change_only",
+        },
+        risk_events=[],
+        risk_metrics={"evaluatedEvents": 1446, "allowed": 1446, "blocked": 0},
+        exit_events=[],
+        exit_metrics={"exitEvents": 0},
+        order_events=[],
+        order_metrics={"orderEvents": 1304, "avgOrdersPerDay": 2.5504, "avgExpectedSlippage": 1.0},
+        trade_events=[],
+        trade_metrics={"closedTrades": 1295, "tradesPerYear": 436.867477, "totalPnl": 11098.824995},
+        warnings=[],
+    )
+
+    report = runner._build_report(
+        "ssim_target_shortfall",
+        request,
+        workflow,
+        ["deployment_readiness"],
+        _ReplayData(primary_symbol="MNQ", primary_timeframe="5m", primary_bars=[], subscriptions=[]),
+        baseline,
+        [],
+    )
+
+    confidence_model = report.signal_diagnostics["confidenceModel"]
+    components = {item["key"]: item for item in confidence_model["components"]}
+    assert report.verdict == "watch"
+    assert report.confidence_score == 0.78
+    assert components["signal_target_deviation_pressure"]["value"] == 0.3715
 
 
 def test_inline_monte_carlo_input_uses_runtime_detail_events() -> None:
@@ -414,6 +495,130 @@ def test_inline_monte_carlo_input_uses_runtime_detail_events() -> None:
     assert input_set.order_events[0]["payload"]["status"] == "simulated"
     assert input_set.order_events[0]["payload"]["commission"] == 2.4
     assert input_set.risk_events[0]["eventTime"] == "2026-01-01T00:00:00Z"
+
+
+@pytest.mark.asyncio
+async def test_persist_baseline_events_writes_runtime_rows() -> None:
+    class _Repository:
+        def __init__(self) -> None:
+            self.signal_events: list[dict[str, object]] = []
+            self.risk_events: list[dict[str, object]] = []
+            self.exit_events: list[dict[str, object]] = []
+            self.order_events: list[dict[str, object]] = []
+
+        async def append_signal_events(self, events: list[dict[str, object]]) -> None:
+            self.signal_events = events
+
+        async def append_risk_events(self, events: list[dict[str, object]]) -> None:
+            self.risk_events = events
+
+        async def append_exit_events(self, events: list[dict[str, object]]) -> None:
+            self.exit_events = events
+
+        async def append_order_events(self, events: list[dict[str, object]]) -> None:
+            self.order_events = events
+
+    repository = _Repository()
+    runner = object.__new__(StudioSimulationRunner)
+    runner._repository = repository
+    baseline = _ExperimentResult(
+        experiment_id="baseline",
+        label="baseline",
+        kind="baseline",
+        workflow=SimpleNamespace(),
+        signals=[{"timestamp": "2026-01-01T00:00:00Z", "symbol": "MNQ", "action": "BUY"}],
+        signal_metrics={},
+        risk_events=[{"timestamp": "2026-01-01T00:00:00Z", "symbol": "MNQ", "side": "BUY", "decision": "allow"}],
+        risk_metrics={},
+        exit_events=[{"timestamp": "2026-01-01T00:05:00Z", "symbol": "MNQ", "side": "SELL"}],
+        exit_metrics={},
+        order_events=[{"timestamp": "2026-01-01T00:00:00Z", "symbol": "MNQ", "side": "BUY", "status": "simulated"}],
+        order_metrics={},
+        trade_events=[],
+        trade_metrics={"commission": 2.4},
+        warnings=[],
+    )
+
+    await StudioSimulationRunner._persist_baseline_events(runner, "ssim_persist", baseline)
+
+    assert repository.signal_events[0]["signal_id"] == "ssim_persist_runtime_signal_1"
+    assert repository.risk_events[0]["event_id"] == "ssim_persist_runtime_risk_1"
+    assert repository.exit_events[0]["event_id"] == "ssim_persist_runtime_exit_1"
+    assert repository.order_events[0]["event_id"] == "ssim_persist_runtime_order_1"
+    assert repository.order_events[0]["payload"]["commission"] == 2.4
+
+
+@pytest.mark.asyncio
+async def test_persisted_simulation_monte_carlo_input_uses_saved_events() -> None:
+    request = _request()
+    run = StudioSimulationRunSummary(
+        runId="ssim_persisted_mc",
+        workflowId="wf-test",
+        workflowVersion=7,
+        strategyName="Strategy",
+        templateId="deployment_readiness",
+        symbols=["MNQ"],
+        timeframe="5m",
+        timeframes=["5m"],
+        startTime=request.start_time,
+        endTime=request.end_time,
+        status="completed",
+        progress=1.0,
+        statusMessage="completed",
+        verdict="ready",
+        confidenceScore=0.83,
+        createdAt=datetime(2026, 6, 16, tzinfo=timezone.utc),
+        updatedAt=datetime(2026, 6, 16, tzinfo=timezone.utc),
+    )
+    report = StudioSimulationReportResponse(
+        runId="ssim_persisted_mc",
+        workflow={"workflowId": "wf-test", "workflowVersion": 7, "name": "Strategy"},
+        window={},
+        template={},
+        verdict="ready",
+        confidenceScore=0.83,
+        signalDiagnostics={},
+        riskDiagnostics={},
+        exitDiagnostics={},
+        orderDiagnostics={},
+        generatedAt=datetime(2026, 6, 16, tzinfo=timezone.utc),
+    )
+
+    class _Repository:
+        async def get_run(self, run_id: str) -> StudioSimulationRunSummary:
+            assert run_id == "ssim_persisted_mc"
+            return run
+
+        async def get_request(self, run_id: str) -> StudioSimulationRunCreateRequest:
+            assert run_id == "ssim_persisted_mc"
+            return request
+
+        async def get_report(self, run_id: str) -> StudioSimulationReportResponse:
+            assert run_id == "ssim_persisted_mc"
+            return report
+
+        async def get_signal_events(self, run_id: str, *, limit: int = 500) -> list[dict[str, object]]:
+            return [{"id": "sig_1", "eventTime": "2026-01-01T00:00:00Z", "payload": {"action": "BUY"}}]
+
+        async def get_risk_events(self, run_id: str, *, limit: int = 500) -> list[dict[str, object]]:
+            return [{"id": "risk_1", "eventTime": "2026-01-01T00:00:00Z", "payload": {"decision": "allow"}}]
+
+        async def get_exit_events(self, run_id: str, *, limit: int = 500) -> list[dict[str, object]]:
+            return []
+
+        async def get_order_events(self, run_id: str, *, limit: int = 500) -> list[dict[str, object]]:
+            return [{"id": "order_1", "eventTime": "2026-01-01T00:00:00Z", "payload": {"status": "simulated"}}]
+
+    input_set = await build_studio_simulation_monte_carlo_input(
+        repository=_Repository(),
+        run_id="ssim_persisted_mc",
+    )
+
+    assert input_set.source_type == "studio_simulation"
+    assert input_set.source_run_id == "ssim_persisted_mc"
+    assert len(input_set.order_events) == 1
+    assert input_set.simulation_report["runId"] == "ssim_persisted_mc"
+    assert input_set.metadata["orderRunnerExitProtection"]["planned"] == 0
 
 
 def test_backtest_order_reference_uses_trades_per_year_divided_by_250(tmp_path, monkeypatch) -> None:
@@ -1156,6 +1361,108 @@ def test_system_generated_candidates_include_runtime_spec_patches_and_apply_them
     patched_order = patched.runtime_specs.order_spec
     assert patched_order["riskGuards"]["maxSlippageTicks"] == 1
     assert workflow.runtime_specs.risk_spec["rules"]["preEntry"][0]["params"]["maxTradesPerDay"] == 3
+
+
+def test_auto_candidates_follow_signal_target_when_increasing_trade_count() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    request.optimization_objective = "increase_trade_count"
+    workflow = SimpleNamespace(
+        runtime_specs=SimpleNamespace(order_spec={}, risk_spec={}, ee_spec={}),
+        nodes=[
+            SimpleNamespace(
+                node_id="star_filtered_signal",
+                type="decision.signal_rule_engine",
+                config={
+                    "strategyType": "mnq_trend_tracker_pro",
+                    "signalRules": {
+                        "BUY": {"minScore": 4, "conditions": ["price_above_hma", "hma_slope_positive", "adx_above_threshold", "rsi_not_overbought"]},
+                        "SELL": {"minScore": 4, "conditions": ["price_below_hma", "hma_slope_negative", "adx_above_threshold", "rsi_not_oversold"]},
+                    },
+                },
+            ),
+            SimpleNamespace(node_id="trend_guardrails", type="risk.trend_guardrails", config={"minAdx": 20}),
+        ],
+    )
+    baseline = _ExperimentResult(
+        experiment_id="baseline",
+        label="baseline",
+        kind="baseline",
+        workflow=workflow,
+        signals=[],
+        signal_metrics={
+            "avgSignalsPerDay": 2.8281,
+            "targetSignalsPerDay": 4.5,
+            "targetSignalsComparable": True,
+        },
+        risk_events=[],
+        risk_metrics={},
+        exit_events=[],
+        exit_metrics={},
+        order_events=[],
+        order_metrics={},
+        trade_events=[],
+        trade_metrics={},
+        warnings=[],
+    )
+
+    candidate_ids = {str(candidate.get("id")) for candidate in runner._parameter_candidates(request, workflow, baseline=baseline)}
+
+    assert "system_looser_signal_score" in candidate_ids
+    assert "system_trend_guardrail_adx_minus_2" in candidate_ids
+    assert "system_stricter_signal_score" not in candidate_ids
+    assert "system_trend_guardrail_adx_plus_2" not in candidate_ids
+
+
+def test_auto_candidates_do_not_increase_when_signal_activity_exceeds_target() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    request.optimization_objective = "increase_trade_count"
+    workflow = SimpleNamespace(
+        runtime_specs=SimpleNamespace(order_spec={}, risk_spec={}, ee_spec={}),
+        nodes=[
+            SimpleNamespace(
+                node_id="star_filtered_signal",
+                type="decision.signal_rule_engine",
+                config={
+                    "strategyType": "mnq_trend_tracker_pro",
+                    "signalRules": {
+                        "BUY": {"minScore": 3, "conditions": ["a", "b", "c", "d"]},
+                        "SELL": {"minScore": 3, "conditions": ["a", "b", "c", "d"]},
+                    },
+                },
+            ),
+            SimpleNamespace(node_id="trend_guardrails", type="risk.trend_guardrails", config={"minAdx": 20}),
+        ],
+    )
+    baseline = _ExperimentResult(
+        experiment_id="baseline",
+        label="baseline",
+        kind="baseline",
+        workflow=workflow,
+        signals=[],
+        signal_metrics={
+            "avgSignalsPerDay": 6.0,
+            "targetSignalsPerDay": 4.5,
+            "targetSignalsComparable": True,
+        },
+        risk_events=[],
+        risk_metrics={},
+        exit_events=[],
+        exit_metrics={},
+        order_events=[],
+        order_metrics={},
+        trade_events=[],
+        trade_metrics={},
+        warnings=[],
+    )
+
+    candidate_ids = {str(candidate.get("id")) for candidate in runner._parameter_candidates(request, workflow, baseline=baseline)}
+
+    assert "system_stricter_signal_score" in candidate_ids
+    assert "system_trend_guardrail_adx_plus_2" in candidate_ids
+    assert "system_looser_signal_score" not in candidate_ids
+    assert "system_trend_guardrail_adx_minus_2" not in candidate_ids
 
 
 def test_suggested_next_sweep_skips_mechanical_hma_adx_and_adds_structural_candidates() -> None:

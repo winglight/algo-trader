@@ -151,6 +151,11 @@ async def build_studio_simulation_monte_carlo_input(
     risk_events = await repository.get_risk_events(run_id, limit=5000)
     exit_events = await repository.get_exit_events(run_id, limit=5000)
     order_events = await repository.get_order_events(run_id, limit=5000)
+    order_payloads = [
+        item.get("payload")
+        for item in order_events
+        if isinstance(item.get("payload"), Mapping)
+    ]
     return MonteCarloInputSet(
         sourceType="studio_simulation",
         sourceRunId=run_id,
@@ -175,7 +180,7 @@ async def build_studio_simulation_monte_carlo_input(
             "commissionModel": request.execution.commission_model,
             "fillModel": request.execution.fill_model,
             "slippageTicks": request.execution.slippage_ticks,
-            "orderRunnerExitProtection": _order_runner_trade_summary(trades),
+            "orderRunnerExitProtection": _order_runner_trade_summary(order_payloads),
         },
     )
 

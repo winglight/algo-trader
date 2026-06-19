@@ -322,6 +322,7 @@ class StudioSimulationRunner:
         request = await self._repository.get_request(run_id)
         if request is None:
             raise KeyError(run_id)
+        self._enable_legacy_default_monte_carlo_stress(request)
         return await self.create_run(request)
 
     async def rerun_with_suggested_sweep(self, run_id: str) -> StudioSimulationRunSummary:
@@ -341,6 +342,7 @@ class StudioSimulationRunner:
         if not candidates:
             raise ValueError("No applicable suggested sweep candidates could be generated for this workflow.")
         next_request = request.model_copy(deep=True)
+        self._enable_legacy_default_monte_carlo_stress(next_request)
         sweep = dict(next_request.template.parameter_sweep or {})
         sweep.update(
             {
@@ -357,6 +359,16 @@ class StudioSimulationRunner:
         next_request.template.parameter_sweep = sweep
         self._assert_suggested_sweep_preserves_run_parameters(request, next_request)
         return await self.create_run(next_request)
+
+    @staticmethod
+    def _enable_legacy_default_monte_carlo_stress(request: StudioSimulationRunCreateRequest) -> None:
+        config = getattr(getattr(request, "post_run_analyses", None), "monte_carlo_stress", None)
+        if config is None or getattr(config, "enabled", True):
+            return
+        extra = getattr(config, "model_extra", None)
+        if isinstance(extra, Mapping) and bool(extra.get("disabledByUser")):
+            return
+        config.enabled = True
 
     async def build_suggested_sweep_preview(self, run_id: str) -> dict[str, Any]:
         request = await self._repository.get_request(run_id)
@@ -799,8 +811,6 @@ class StudioSimulationRunner:
             await self._log(run_id, "info", "Simulation started", {"templateIds": template_ids})
             await self._notify(run_id)
 
-            candidates = self._parameter_candidates(request, workflow)
-            experiment_total = 1 + len(candidates)
             replay_data = await self._stage_load_market_data(run_id, request, workflow, template_ids)
             baseline = await self._run_experiment(
                 run_id=run_id,
@@ -811,10 +821,12 @@ class StudioSimulationRunner:
                 label="Current configuration baseline",
                 kind="baseline",
                 experiment_index=1,
-                experiment_total=experiment_total,
+                experiment_total=1,
                 progress_start=0.18,
                 progress_end=0.62,
             )
+            candidates = self._parameter_candidates(request, workflow, baseline=baseline)
+            experiment_total = 1 + len(candidates)
             candidate_results: list[_ExperimentResult] = []
             if candidates:
                 for index, candidate in enumerate(candidates):
@@ -836,6 +848,7 @@ class StudioSimulationRunner:
                     )
             await self._save_parameter_stage(run_id, request, template_ids, baseline, candidate_results, candidates)
             await self._save_template_stages(run_id, request, template_ids, baseline, candidate_results)
+            await self._persist_baseline_events(run_id, baseline)
 
             report = self._build_report(run_id, request, workflow, template_ids, replay_data, baseline, candidate_results)
             await self._repository.save_report(report)
@@ -915,6 +928,54 @@ class StudioSimulationRunner:
                 "Post-run analysis scheduling failed",
                 {"error": str(exc), "analysis": "monte_carlo_stress"},
             )
+
+    async def _persist_baseline_events(self, run_id: str, baseline: _ExperimentResult) -> None:
+        order_count = max(len(baseline.order_events), 1)
+        commission_per_order = self._coerce_float(baseline.trade_metrics.get("commission"), 0.0) / order_count
+
+        def rows_for(
+            items: Sequence[Mapping[str, Any]],
+            *,
+            prefix: str,
+            event_key: str,
+            stage_id: str,
+            extra_payload: Mapping[str, Any] | None = None,
+        ) -> list[dict[str, Any]]:
+            rows: list[dict[str, Any]] = []
+            for index, item in enumerate(items[:5000], start=1):
+                event = self._mc_event_row(item, prefix=prefix, index=index, extra_payload=extra_payload)
+                event_time = self._parse_dt(event.get("eventTime"))
+                rows.append(
+                    {
+                        event_key: f"{run_id}_{event['id']}",
+                        "run_id": run_id,
+                        "stage_id": stage_id,
+                        "event_time": event_time,
+                        "symbol": event.get("symbol"),
+                        "side": event.get("side"),
+                        "payload": event.get("payload") if isinstance(event.get("payload"), Mapping) else {},
+                    }
+                )
+            return rows
+
+        await self._repository.append_signal_events(
+            rows_for(baseline.signals, prefix="signal", event_key="signal_id", stage_id="signal_replay")
+        )
+        await self._repository.append_risk_events(
+            rows_for(baseline.risk_events, prefix="risk", event_key="event_id", stage_id="risk_policy_replay")
+        )
+        await self._repository.append_exit_events(
+            rows_for(baseline.exit_events, prefix="exit", event_key="event_id", stage_id="exit_engine_replay")
+        )
+        await self._repository.append_order_events(
+            rows_for(
+                baseline.order_events,
+                prefix="order",
+                event_key="event_id",
+                stage_id="order_spec_replay",
+                extra_payload={"commission": commission_per_order},
+            )
+        )
 
     async def _run_inline_monte_carlo_stress(
         self,
@@ -1603,13 +1664,13 @@ class StudioSimulationRunner:
         await save_running_progress(
             phase="summarizing_results",
             progress=0.98,
-            note="Skipped process-event artifact persistence; simulation stores result summaries only.",
+            note="Prepared process-event details for baseline persistence and summarized candidate experiments.",
             diagnostics={
-                "processEventPersistence": "skipped",
-                "signalRowsSkipped": len(signals),
-                "riskRowsSkipped": len(risk_events),
-                "exitRowsSkipped": len(exit_events),
-                "orderRowsSkipped": len(order_events),
+                "processEventPersistence": "baseline_only" if kind == "baseline" else "candidate_summary_only",
+                "signalRows": len(signals),
+                "riskRows": len(risk_events),
+                "exitRows": len(exit_events),
+                "orderRows": len(order_events),
             },
         )
 
@@ -1886,13 +1947,13 @@ class StudioSimulationRunner:
         pressure = 0.0
         confidence_components: list[dict[str, Any]] = []
         if target_comparable and target is not None and target > 0:
-            signal_pressure = max((avg_signals / target) - 1.0, 0.0)
+            signal_pressure = abs(avg_signals - target) / target
             pressure += signal_pressure
             confidence_components.append(
                 {
-                    "key": "signal_frequency_pressure",
+                    "key": "signal_target_deviation_pressure",
                     "value": round(signal_pressure, 4),
-                    "reason": f"avgSignalsPerDay {round(avg_signals, 4)} versus reference {round(target, 4)}",
+                    "reason": f"avgSignalsPerDay {round(avg_signals, 4)} versus target {round(target, 4)}",
                 }
             )
         if order_reference_comparable and reference_orders is not None and reference_orders > 0 and avg_orders is not None:
@@ -2542,7 +2603,13 @@ class StudioSimulationRunner:
             if any(str(item.get("replaySource") or "") in {"simulation_runner_trendtracker_2_pro"} for item in signals)
             else "raw_signal_sequence"
         )
+        signal_deviation = (
+            round(abs(avg - target) / target, 4)
+            if target_comparable and target is not None and target > 0
+            else None
+        )
         excess = round(max(avg / target - 1.0, 0.0), 4) if target_comparable and target is not None and target > 0 else None
+        shortfall = round(max(1.0 - (avg / target), 0.0), 4) if target_comparable and target is not None and target > 0 else None
         return {
             "signalCount": len(signals),
             "windowDays": round(days, 2),
@@ -2556,7 +2623,9 @@ class StudioSimulationRunner:
             "targetSignalsCompatibility": self._target_source_compatibility_note(target_source),
             "optimizationObjective": self._optimization_objective(request),
             "primaryObjective": self._objective_description(request),
+            "signalTargetDeviationRatio": signal_deviation,
             "excessSignalRatio": excess,
+            "signalShortfallRatio": shortfall,
             "directionAlternationRate": round(flips / denominator, 4),
             "directionRepeatRate": round(repeats / denominator, 4),
             "trendFlipRate": round(flips / denominator, 4),
@@ -4561,7 +4630,13 @@ class StudioSimulationRunner:
             key=lambda item: abs(self._coerce_float(item.get("avgOrdersPerDay"), 0.0) - target),
         )
 
-    def _parameter_candidates(self, request: StudioSimulationRunCreateRequest, workflow: Any) -> list[Mapping[str, Any]]:
+    def _parameter_candidates(
+        self,
+        request: StudioSimulationRunCreateRequest,
+        workflow: Any,
+        *,
+        baseline: _ExperimentResult | None = None,
+    ) -> list[Mapping[str, Any]]:
         sweep = request.template.parameter_sweep if isinstance(request.template.parameter_sweep, Mapping) else {}
         raw = sweep.get("candidates")
         if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
@@ -4570,7 +4645,30 @@ class StudioSimulationRunner:
                 return explicit
         if sweep.get("enabled") is False:
             return []
-        return self._system_generated_candidates(workflow, objective=self._optimization_objective(request))
+        objective = self._candidate_generation_objective(request, baseline)
+        return self._system_generated_candidates(workflow, objective=objective)
+
+    def _candidate_generation_objective(
+        self,
+        request: StudioSimulationRunCreateRequest,
+        baseline: _ExperimentResult | None,
+    ) -> str:
+        requested = self._optimization_objective(request)
+        if requested not in {"balanced_activity", "increase_trade_count", "decrease_trade_count"}:
+            return requested
+        if baseline is None:
+            return requested
+        target = self._coerce_optional_float(baseline.signal_metrics.get("targetSignalsPerDay"))
+        avg = self._coerce_optional_float(baseline.signal_metrics.get("avgSignalsPerDay"))
+        comparable = bool(baseline.signal_metrics.get("targetSignalsComparable", True))
+        if not comparable or target is None or avg is None or target <= 0:
+            return requested
+        tolerance = max(target * 0.05, 0.05)
+        if avg < target - tolerance:
+            return "increase_trade_count"
+        if avg > target + tolerance:
+            return "decrease_trade_count"
+        return "balanced_activity"
 
     def _suggested_next_sweep_candidates(
         self,

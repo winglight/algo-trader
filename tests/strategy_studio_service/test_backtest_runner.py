@@ -221,6 +221,21 @@ def test_simulation_create_request_accepts_post_run_monte_carlo_stress_config() 
     assert request.post_run_analyses.monte_carlo_stress.stress["commissionMultipliers"] == [1, 2]
 
 
+def test_simulation_create_request_enables_monte_carlo_stress_by_default() -> None:
+    request = StudioSimulationRunCreateRequest.model_validate(
+        {
+            "workflowId": "wf_test",
+            "symbols": ["MNQ"],
+            "timeframe": "5m",
+            "startTime": "2026-01-01T00:00:00Z",
+            "endTime": "2026-01-02T00:00:00Z",
+        }
+    )
+
+    assert request.post_run_analyses.monte_carlo_stress.enabled is True
+    assert request.post_run_analyses.monte_carlo_stress.profile == "execution_readiness"
+
+
 def test_order_spec_exit_protection_uses_common_runner_plan_in_backtest() -> None:
     runner = object.__new__(StudioBacktestRunner)
 
@@ -1780,22 +1795,42 @@ async def test_monte_carlo_rerun_reuses_original_request_payload() -> None:
 
 
 @pytest.mark.asyncio
-async def test_monte_carlo_create_rejects_completed_simulation_source() -> None:
-    mc_runner = object.__new__(StudioMonteCarloRunner)
+async def test_monte_carlo_create_accepts_completed_simulation_source() -> None:
+    class _Repository:
+        async def create_analysis(self, **kwargs: object) -> object:
+            return SimpleNamespace(
+                analysis_id=kwargs["analysis_id"],
+                source_type=kwargs["source_type"],
+                source_run_id=kwargs["source_run_id"],
+            )
 
-    with pytest.raises(ValueError, match="must run inline"):
-        await StudioMonteCarloRunner.create_analysis(
-            mc_runner,
-            StudioMonteCarloAnalysisCreateRequest(
-                sourceType="studio_simulation",
-                sourceRunId="ssim_completed",
-                iterationCount=1000,
-            ),
-        )
+    async def _noop_run_analysis(_analysis_id: str, _request: object) -> None:
+        return None
+
+    mc_runner = object.__new__(StudioMonteCarloRunner)
+    mc_runner._repository = _Repository()
+    mc_runner._tasks = {}
+    mc_runner._conditions = {}
+    mc_runner._stream_versions = {}
+    mc_runner._run_analysis = _noop_run_analysis
+
+    analysis = await StudioMonteCarloRunner.create_analysis(
+        mc_runner,
+        StudioMonteCarloAnalysisCreateRequest(
+            sourceType="studio_simulation",
+            sourceRunId="ssim_completed",
+            iterationCount=1000,
+        ),
+    )
+
+    assert analysis.source_type == "studio_simulation"
+    assert analysis.source_run_id == "ssim_completed"
+    for task in mc_runner._tasks.values():
+        task.cancel()
 
 
 @pytest.mark.asyncio
-async def test_monte_carlo_rerun_rejects_simulation_source() -> None:
+async def test_monte_carlo_rerun_reuses_completed_simulation_source_payload() -> None:
     class _Repository:
         async def get_request_payload(self, analysis_id: str) -> dict[str, object] | None:
             assert analysis_id == "mc_sim"
@@ -1806,11 +1841,21 @@ async def test_monte_carlo_rerun_rejects_simulation_source() -> None:
                 "iterationCount": 1000,
             }
 
+    captured: dict[str, object] = {}
+
+    async def _create_analysis(request: object) -> object:
+        captured["request"] = request
+        return SimpleNamespace(analysis_id="mc_new_sim")
+
     mc_runner = object.__new__(StudioMonteCarloRunner)
     mc_runner._repository = _Repository()
+    mc_runner.create_analysis = _create_analysis
 
-    with pytest.raises(ValueError, match="cannot be rerun"):
-        await StudioMonteCarloRunner.rerun(mc_runner, "mc_sim")
+    result = await StudioMonteCarloRunner.rerun(mc_runner, "mc_sim")
+
+    assert result.analysis_id == "mc_new_sim"
+    assert captured["request"].source_type == "studio_simulation"
+    assert captured["request"].source_run_id == "ssim_completed"
 
 
 def test_risk_adjusted_metrics_from_daily_returns() -> None:

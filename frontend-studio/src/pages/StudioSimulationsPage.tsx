@@ -114,6 +114,49 @@ const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : [
 
 const formatJsonPreview = (value: unknown) => JSON.stringify(value ?? {}, null, 2);
 
+const formatSimulationSourceLabel = (value: unknown) => {
+  const source = String(value ?? '').trim();
+  if (!source || source === 'not_configured') return 'Not configured';
+  if (source.startsWith('workflow.simulationSpec.')) {
+    const field = source.slice('workflow.simulationSpec.'.length).replace(/\./g, ' / ');
+    return `Workflow Simulation Spec: ${field}`;
+  }
+  if (source.startsWith('latest_matching_backtest.')) {
+    const match = source.match(/^latest_matching_backtest\.([^.]+)\.tradesPerYear=([^;]+)/);
+    const version = source.match(/workflowVersion=([^;]+)/);
+    const riskIncompatible = source.includes('riskPolicy=incompatible');
+    const details = [
+      match ? `${Number(match[2]).toFixed(2)} trades/year` : null,
+      version ? `workflow V${version[1]}` : null,
+      riskIncompatible ? 'Risk settings differ' : null
+    ].filter(Boolean);
+    return `Latest matching backtest${match ? ` (${match[1]})` : ''}${details.length ? `: ${details.join(', ')}` : ''}`;
+  }
+  if (source.startsWith('latest_matching_backtest_file.')) {
+    const match = source.match(/^latest_matching_backtest_file\.([^.]+)\.tradesPerYear=([^;]+)/);
+    const riskIncompatible = source.includes('riskPolicy=incompatible');
+    const details = [
+      match ? `${Number(match[2]).toFixed(2)} trades/year` : null,
+      riskIncompatible ? 'Risk settings differ' : null
+    ].filter(Boolean);
+    return `Latest matching backtest file${match ? ` (${match[1]})` : ''}${details.length ? `: ${details.join(', ')}` : ''}`;
+  }
+  return source;
+};
+
+const formatSignalTargetReference = (target: unknown, source: unknown) => {
+  const targetValue = Number(target);
+  const targetText = Number.isFinite(targetValue) && targetValue > 0
+    ? `${targetValue.toFixed(2)} signals/day`
+    : 'Not configured';
+  const sourceText = String(source ?? '').trim();
+  if (!sourceText || sourceText === 'not_configured') return targetText;
+  if (sourceText === 'request.template.parameterSweep.targetSignalsPerDay') {
+    return `Manual target: ${targetText}`;
+  }
+  return `${targetText} (${formatSimulationSourceLabel(sourceText)})`;
+};
+
 const VERDICT_LABELS: Record<string, string> = {
   ready: 'Ready for paper deployment',
   watch: 'Needs monitoring',
@@ -348,6 +391,8 @@ export default function StudioSimulationsPage({
     phaseIds: ['phase1', 'phase2', 'phase3'],
     optimizationObjective: 'balanced_activity',
     simulationSpecMode: 'workflow_current',
+    targetSignalsPerDay: '',
+    monteCarloStressEnabled: true,
     parameterSweepMode: 'auto',
     customCandidatesJson: DEFAULT_CUSTOM_CANDIDATES_JSON,
     guidedRiskDailyLimit: '3',
@@ -396,18 +441,26 @@ export default function StudioSimulationsPage({
     ? '使用 workflow 当前 Simulation Spec；Template 负责选择自动化仿真阶段。'
     : '忽略 workflow 当前 Simulation Spec，使用所选 Template 的默认仿真配置。';
   const selectedOptimizationObjective = OPTIMIZATION_OBJECTIVES[form.optimizationObjective] ?? OPTIMIZATION_OBJECTIVES.balanced_activity;
+  const targetSignalsPerDayPreview = Number(form.targetSignalsPerDay);
+  const targetSignalsPerDayText = Number.isFinite(targetSignalsPerDayPreview) && targetSignalsPerDayPreview > 0
+    ? `${targetSignalsPerDayPreview} signals/day`
+    : '需要在创建任务前填写目标 signals/day。';
   const parameterSweepText = !form.phaseIds.includes('phase3') || form.parameterSweepMode === 'disabled'
     ? '不会运行参数候选对比。'
     : form.parameterSweepMode === 'guided'
       ? '会使用弹窗里的 Guided candidate builder 生成 Risk/EE/Order runtimeSpec 候选并真实回放对比。'
     : form.parameterSweepMode === 'custom'
       ? '会使用下方 Custom candidates JSON 中的候选参数进行真实回放对比。'
-      : '如果没有手工指定 candidates，后端会为支持的策略生成保守系统候选并真实回放对比。';
+      : '如果没有手工指定 candidates，后端会先跑 baseline，再按 optimization objective 和 target signals/day 与 baseline 的偏离方向生成系统候选并真实回放对比。';
   const simulationPlanDescription = [
     `本次会对 ${workflowDisplayName || 'selected workflow'} ${workflowVersionLabel} 在 ${form.startDate} 至 ${form.endDate} 的 ${form.symbols || '-'} / ${form.timeframes || form.timeframe} 数据窗口上运行 ${selectedTemplateLabels} 模板。`,
     `只会创建一个综合 Simulation 任务；后端会在同一个 run 内部展开 baseline、所选模板覆盖范围和参数候选，并最终生成一个综合报告。`,
     `任务阶段：${selectedPhaseLabels || 'no phases selected'}。默认覆盖 Phase 1 baseline、Phase 2 runtime execution、Phase 3 deep historical replay + parameter sweep。`,
     `优化目标：${selectedOptimizationObjective.label}；${selectedOptimizationObjective.description}`,
+    `信号活跃度目标：${targetSignalsPerDayText} 报告会用它作为 targetSignalsPerDay，而不是留下 not_configured。`,
+    form.monteCarloStressEnabled
+      ? 'Simulation 完成前会执行内联 Monte Carlo stress，并在报告里生成 MC stress 结果。'
+      : '本次不会执行 Monte Carlo stress；报告会只包含确定性 simulation 结果。',
     `参数候选：${parameterSweepText}`,
     simulationSpecSourceText,
     `执行假设为 ${form.commissionModel} commission、${form.defaultQuantity || '1'} 口/股默认数量，并会覆盖 slippage ticks: ${form.slippageTicks || '-'}.`,
@@ -725,6 +778,11 @@ export default function StudioSimulationsPage({
       setError('Select at least one simulation phase.');
       return;
     }
+    const targetSignalsPerDay = Number(form.targetSignalsPerDay);
+    if (!Number.isFinite(targetSignalsPerDay) || targetSignalsPerDay <= 0) {
+      setError('Target signals/day is required and must be greater than 0.');
+      return;
+    }
     let customCandidates: unknown[] = [];
     if (form.phaseIds.includes('phase3') && form.parameterSweepMode === 'custom') {
       try {
@@ -766,6 +824,7 @@ export default function StudioSimulationsPage({
           parameterSweep: {
             enabled: parameterSweepEnabled,
             mode: form.parameterSweepMode,
+            targetSignalsPerDay,
             candidates: ['custom', 'guided'].includes(form.parameterSweepMode) ? customCandidates : []
           }
         },
@@ -775,6 +834,18 @@ export default function StudioSimulationsPage({
           commissionModel: form.commissionModel,
           fillModel: 'next_bar_open',
           slippageTicks: form.slippageTicks.split(',').map((item) => Number(item.trim())).filter((item) => Number.isFinite(item))
+        },
+        postRunAnalyses: {
+          monteCarloStress: {
+            enabled: form.monteCarloStressEnabled,
+            disabledByUser: !form.monteCarloStressEnabled,
+            profile: 'execution_readiness',
+            seed: 20260613,
+            iterationCount: 1000,
+            methods: ['execution_stress', 'risk_rule_stress', 'parameter_fragility'],
+            constraints: {},
+            stress: {}
+          }
         }
       };
       const response = await createSimulationRun(payload);
@@ -1176,7 +1247,7 @@ export default function StudioSimulationsPage({
                 const avgSignalsPerDay = asNumber(metrics.avgSignalsPerDay);
                 const referenceOrdersPerDay = orderActivity.referenceOrdersPerDay == null ? null : asNumber(orderActivity.referenceOrdersPerDay);
                 const avgOrdersPerDay = orderActivity.avgOrdersPerDay == null ? asNumber(orderDiagnostics.avgOrdersPerDay) : asNumber(orderActivity.avgOrdersPerDay);
-                const signalPressure = targetPerDay && targetPerDay > 0 ? Math.max((avgSignalsPerDay / targetPerDay) - 1, 0) : 0;
+                const signalPressure = targetPerDay && targetPerDay > 0 ? Math.abs(avgSignalsPerDay - targetPerDay) / targetPerDay : 0;
                 const orderPressure = referenceOrdersPerDay && referenceOrdersPerDay > 0 ? Math.abs(avgOrdersPerDay - referenceOrdersPerDay) / referenceOrdersPerDay : 0;
                 const directionPressure = String(metrics.directionSequencePolicy ?? '') === 'emits_on_direction_change_only'
                   ? 0
@@ -1191,9 +1262,9 @@ export default function StudioSimulationsPage({
                   finalConfidence: report.confidenceScore,
                   components: [
                     {
-                      key: 'signal_frequency_pressure',
+                      key: 'signal_target_deviation_pressure',
                       value: signalPressure,
-                      reason: targetPerDay && targetPerDay > 0 ? `avgSignalsPerDay ${formatDecimal(avgSignalsPerDay, 4)} versus reference ${formatDecimal(targetPerDay, 4)}` : 'no pacing reference configured'
+                      reason: targetPerDay && targetPerDay > 0 ? `avgSignalsPerDay ${formatDecimal(avgSignalsPerDay, 4)} versus target ${formatDecimal(targetPerDay, 4)}` : 'no signal target configured'
                     },
                     {
                       key: 'order_frequency_pressure',
@@ -1257,7 +1328,7 @@ export default function StudioSimulationsPage({
                           <div className={styles.metric}><span className={styles.metricLabel}>Objective</span><div className={styles.metricValue}>{reportObjectiveDetail.label}</div></div>
                         </div>
                         <p className={styles.fieldHint}>
-                          Signal target source: {String(signalActivity.targetSignalsSource ?? metrics.targetSignalsSource ?? 'not_configured')}; order reference source: {String(orderActivity.referenceOrdersSource ?? 'not_configured')}; objective: {reportObjectiveDetail.description}
+                          Signal target: {formatSignalTargetReference(signalActivity.targetSignalsPerDay ?? metrics.targetSignalsPerDay, signalActivity.targetSignalsSource ?? metrics.targetSignalsSource)}; order reference source: {formatSimulationSourceLabel(orderActivity.referenceOrdersSource)}; objective: {reportObjectiveDetail.description}
                         </p>
                         <div className={styles.infoPanel}>
                           <div className={styles.aiEvalSectionTitle}>Confidence calculation</div>
@@ -1649,6 +1720,33 @@ export default function StudioSimulationsPage({
                 </select>
                 <span className={styles.fieldHint}>{selectedOptimizationObjective.description}</span>
               </label>
+              <label title="Explicit activity reference used by the report as template.parameterSweep.targetSignalsPerDay. It prevents the simulation report from showing Signal target source: not_configured.">
+                Target signals/day
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={form.targetSignalsPerDay}
+                  onChange={(event) => setForm((current) => ({ ...current, targetSignalsPerDay: event.target.value }))}
+                  placeholder="e.g. 3"
+                />
+                <span className={styles.fieldHint}>
+                  Required. Use the expected daily signal activity for this strategy and symbol window.
+                </span>
+              </label>
+              <div className={styles.formWide} title="Runs Monte Carlo execution/risk/parameter stress inline before the simulation completes, while runtime event details are still available.">
+                <label className={styles.checkboxLabel}>
+                  <input
+                    type="checkbox"
+                    checked={form.monteCarloStressEnabled}
+                    onChange={(event) => setForm((current) => ({ ...current, monteCarloStressEnabled: event.target.checked }))}
+                  />
+                  <span>Run Monte Carlo stress after simulation</span>
+                </label>
+                <span className={styles.fieldHint}>
+                  Enabled by default. Simulation MC cannot be created later from the completed run because it uses in-memory runtime details.
+                </span>
+              </div>
               <label title="Controls how parameter candidates are selected for Phase 3. Auto lets the backend generate safe strategy-specific candidates; Custom JSON sends exactly the candidate list below; Disabled skips parameter sweep even if Phase 3 is selected.">
                 Parameter candidates
                 <select value={form.parameterSweepMode} onChange={(event) => setForm((current) => ({ ...current, parameterSweepMode: event.target.value }))}>
@@ -1664,7 +1762,7 @@ export default function StudioSimulationsPage({
                       ? 'Generates explicit Risk / EE / Order runtimeSpec candidates from the fields below.'
                     : form.parameterSweepMode === 'disabled'
                       ? 'Skips parameter_sweep and candidate comparison.'
-                      : 'Backend generates conservative candidates for supported strategies and compares them against baseline.'}
+                      : 'Backend runs baseline first, then generates candidates toward the selected objective and target signals/day before comparing them.'}
                 </span>
               </label>
               {form.parameterSweepMode === 'guided' ? (
