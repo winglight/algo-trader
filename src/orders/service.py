@@ -42,6 +42,7 @@ from src.common.trade_attribution import (
     build_close_order_attributions,
 )
 from .config import OrdersServiceSettings
+from .display_semantics import resolve_exit_reason_semantic
 from .models import (
     OrderFillRecord,
     OrderRecord,
@@ -2833,14 +2834,20 @@ class OrderExecutionService:
         for record in updated:
             if not isinstance(record, OrderRecord):
                 continue
-            if record.status is not OrderStatus.FILLED:
-                continue
-            filled_quantity = self._safe_float(record.filled_quantity)
-            if filled_quantity is None or filled_quantity <= 0:
-                continue
-            if record.commission is None:
+            if self._order_needs_trade_metric_followup(record):
                 return True
         return False
+
+    def _order_needs_trade_metric_followup(self, record: OrderRecord) -> bool:
+        if record.status is not OrderStatus.FILLED:
+            return False
+        filled_quantity = self._safe_float(record.filled_quantity)
+        if filled_quantity is None or filled_quantity <= 0:
+            return False
+        return any(
+            getattr(record, field_name, None) is None
+            for field_name in ("commission", "realized_pnl", "pnl")
+        )
 
     def _schedule_metrics_followup_sync(
         self, *, trigger: str, request_id: str | None
@@ -3026,6 +3033,14 @@ class OrderExecutionService:
                 return []
 
             await self._flush_order_updates()
+            refreshed_processed: dict[int, OrderRecord] = {}
+            for order_id, record in processed.items():
+                try:
+                    refreshed = await self._repository.get_by_id(order_id)
+                except Exception:
+                    refreshed = None
+                refreshed_processed[order_id] = refreshed or record
+            processed = refreshed_processed
             LOGGER.info(
                 "Broker synchronisation applied updates to %s orders", len(processed)
             )
@@ -6770,7 +6785,48 @@ class OrderExecutionService:
             return False
         if self._has_fill_signal(update=None, order=order):
             return False
+        # Commission is a blocker for applying an otherwise-empty Inactive, not
+        # a substitute for the empty-Inactive checks above.
+        if not self._has_commission_evidence(order=order, update=update):
+            return False
         return True
+
+    def _has_commission_evidence(
+        self,
+        *,
+        order: OrderRecord | None = None,
+        update: TradeUpdate | None = None,
+        merged_updates: Mapping[str, Any] | None = None,
+    ) -> bool:
+        candidates: list[Any] = []
+        if order is not None:
+            candidates.append(order.commission)
+        if merged_updates is not None:
+            candidates.append(merged_updates.get("commission"))
+        if update is not None:
+            candidates.append(update.commission)
+            message = update.message if isinstance(update.message, Mapping) else None
+            if isinstance(message, Mapping):
+                containers: list[Any] = [
+                    message.get("commissionReport"),
+                    message.get("status"),
+                    message.get("execution"),
+                ]
+                fill_section = message.get("fill")
+                if isinstance(fill_section, Mapping):
+                    containers.append(fill_section.get("commissionReport"))
+                for container in containers:
+                    if isinstance(container, Mapping):
+                        candidates.append(container.get("commission"))
+
+        for candidate in candidates:
+            if candidate is None:
+                continue
+            if isinstance(candidate, str) and not candidate.strip():
+                continue
+            if self._extract_numeric_value(candidate) is not None:
+                return True
+        return False
 
     def _is_unconfirmed_empty_inactive_payload(
         self, update: TradeUpdate | None
@@ -7483,7 +7539,12 @@ class OrderExecutionService:
         avg_value = self._safe_float(merged_updates.get("avg_fill_price"))
         if avg_value is not None and abs(avg_value) > 1e-9:
             return False
-        return True
+        # commission IS NULL is only a necessary gate for applying Inactive.
+        # If commission already exists, the empty terminal status is treated as
+        # unconfirmed and must not overwrite the active/filled evidence.
+        return self._has_commission_evidence(
+            order=order, update=latest_update, merged_updates=merged_updates
+        )
 
     def _schedule_deferred_terminal_flush(
         self, order_id: int, ready_at: datetime
@@ -7747,6 +7808,12 @@ class OrderExecutionService:
                 )
                 self._cancel_market_timeout(order_id)
                 self._market_cancel_exhausted.discard(order_id)
+
+            if self._order_needs_trade_metric_followup(updated):
+                self._schedule_metrics_followup_sync(
+                    trigger="order_update",
+                    request_id=str(updated.id or order_id),
+                )
 
             if updated.status in {
                 OrderStatus.FILLED,
@@ -9492,6 +9559,9 @@ class OrderExecutionService:
             "pnl_estimated": False,
             "timestamp": event_time.isoformat(),
         }
+        exit_reason_semantic = resolve_exit_reason_semantic(record)
+        if exit_reason_semantic is not None:
+            payload["exit_reason_semantic"] = exit_reason_semantic
         raw_payload = record.raw_payload
         if isinstance(raw_payload, Mapping):
             signal_id = _extract_signal_id(raw_payload)

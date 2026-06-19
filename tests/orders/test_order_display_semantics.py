@@ -1,4 +1,6 @@
 from src.orders.models import OrderRecord, OrderSource, PositionEffect
+from src.orders.display_semantics import resolve_exit_reason_semantic
+from src.common.orders import OrderSide
 from src.orders.service import OrderExecutionService
 
 
@@ -92,3 +94,29 @@ def test_ib_open_close_drives_exit_semantics_without_display_label() -> None:
     )
 
     assert service._order_is_exit_submission(order) is True
+
+
+def test_profitable_stop_crossed_exit_is_displayed_as_take_profit() -> None:
+    order = OrderRecord(
+        order_source=OrderSource.RISK,
+        side=OrderSide.SELL,
+        position_effect=PositionEffect.CLOSE,
+        position_side="Long",
+        fill_price=30693.0,
+        avg_fill_price=30693.0,
+        raw_payload={
+            "metadata": {
+                "close_position": True,
+                "current_position": 1.0,
+                "avg_cost": 30628.56,
+                "entry_price_hint": 30628.56,
+                "target_price": 30695.75,
+            }
+        },
+        notes=(
+            "Strategy EE strategy_ee requested EXIT_POSITION: current_stop_crossed. "
+            "LONG market price 30694.25 <= target threshold 30695.75"
+        ),
+    )
+
+    assert resolve_exit_reason_semantic(order) == "take_profit"
