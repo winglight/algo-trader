@@ -484,6 +484,52 @@ def test_evaluate_ee_supports_percent_hard_stop() -> None:
     assert decision.action.target_price == 99
 
 
+def test_evaluate_ee_supports_unified_percent_hard_stop_params() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "hard_stop.fixed_points",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {"mode": "fixed_points", "value": 0.02, "unit": "percent"},
+                }
+            ]
+        )
+    )
+    context = EEContext(position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100))
+
+    decision = evaluate_ee(ee, context, EEMarketSnapshot(price=99.5))
+
+    assert decision.action.type == "PLACE_STOP"
+    assert decision.source.rule_id == "hard_stop.fixed_points"
+    assert decision.action.target_price == 98
+
+
+def test_evaluate_ee_supports_unified_atr_hard_stop_params() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "hard_stop.fixed_points",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {"mode": "atr_multiple", "value": 2, "unit": "atr", "atrPeriod": 14, "timeframe": "5m"},
+                }
+            ]
+        )
+    )
+    context = EEContext(position=EEPosition(symbol="MNQ", side="short", quantity=1, entryPrice=100))
+
+    decision = evaluate_ee(ee, context, EEMarketSnapshot(price=100.5, atr=3))
+
+    assert decision.action.type == "PLACE_STOP"
+    assert decision.source.rule_id == "hard_stop.fixed_points"
+    assert decision.action.target_price == 106
+
+
 def test_evaluate_ee_aligns_index_future_stop_price_to_min_tick() -> None:
     ee = ExitEngineSpec.model_validate(
         _layered_ee(
