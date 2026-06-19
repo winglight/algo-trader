@@ -3149,6 +3149,131 @@ async def test_runtime_log_groups_skips_history_probe_when_live_push_is_present(
 
 
 @pytest.mark.asyncio
+async def test_runtime_log_groups_preserves_all_live_subscription_rows_when_history_is_newer() -> None:
+    now = datetime.now(timezone.utc)
+    deployment = {
+        "deployment_id": 48,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Multi-Timeframe",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-multi-timeframe",
+        "last_heartbeat_at": now.isoformat(),
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            },
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            },
+            {
+                "subscriptionId": "MNQ|bar_1d",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            },
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    for index in range(4):
+        await repository.record_event(
+            package_id=4,
+            version_id=4,
+            deployment_id=48,
+            run_id="spec-deployment-multi-timeframe",
+            event_scope="runtime",
+            event_type="subscription",
+            event_name="historical.bars.loaded",
+            trace_type="workflow_node",
+            trace_id=f"history:{index}",
+            severity="info",
+            payload={"nodeId": f"history_{index}"},
+            occurred_at=(now - timedelta(minutes=index)).isoformat(),
+        )
+    market_data_client = _SubscriptionSnapshotClient(
+        [
+            {
+                "subscription_id": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:48",
+                        "source": "strategy_spec_runtime",
+                        "stream": "bars",
+                        "timeframe": "5m",
+                        "subscribed_at": (now - timedelta(hours=1)).isoformat(),
+                        "pushed_at": (now - timedelta(minutes=1)).isoformat(),
+                    }
+                ],
+            },
+            {
+                "subscription_id": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:48",
+                        "source": "strategy_spec_runtime",
+                        "stream": "bars",
+                        "timeframe": "1h",
+                        "subscribed_at": (now - timedelta(hours=1)).isoformat(),
+                        "pushed_at": (now - timedelta(minutes=30)).isoformat(),
+                    }
+                ],
+            },
+            {
+                "subscription_id": "MNQ|bar_1d",
+                "symbol": "MNQ",
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:48",
+                        "source": "strategy_spec_runtime",
+                        "stream": "bars",
+                        "timeframe": "1d",
+                        "subscribed_at": (now - timedelta(hours=1)).isoformat(),
+                        "pushed_at": (now - timedelta(minutes=30)).isoformat(),
+                    }
+                ],
+            },
+        ]
+    )
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+    service._queue_market_data_subscription_recovery = lambda _deployment: False  # type: ignore[method-assign]
+
+    response = await service.get_runtime_log_groups(48, limit=4, load_history_snapshots=False)
+
+    live_subscription_ids = {
+        event.payload.get("subscriptionId")
+        for event in response.subscription
+        if event.event_name == "subscription.active"
+    }
+    assert live_subscription_ids == {"MNQ|bar_5m", "MNQ|bar_1h", "MNQ|bar_1d"}
+    assert len(response.subscription) > 4
+
+
+@pytest.mark.asyncio
 async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing() -> None:
     deployment = {
         "deployment_id": 35,
