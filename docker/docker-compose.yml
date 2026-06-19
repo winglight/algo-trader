@@ -55,6 +55,10 @@ services:
       ORDERS_SERVICE_REGISTRY_RESTART_MODE: docker
       ORDERS_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-orders
       ORDERS_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
+      ORDERS_IB_GATEWAY_AUTO_RESTART_ENABLED: "true"
+      ORDERS_IB_GATEWAY_AUTO_RESTART_MIN_FAILURES: "1"
+      ORDERS_IB_GATEWAY_AUTO_RESTART_PENDING_ORDER_THRESHOLD: "0"
+      ORDERS_IB_GATEWAY_RESTART_BASE_URL: "http://backend:8000"
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     command: ["./scripts/run/backend.sh", "--no-reload", "orders"]
     restart: unless-stopped
