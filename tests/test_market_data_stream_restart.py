@@ -881,6 +881,141 @@ async def test_upsert_subscription_force_restart_wins_over_metadata_change(monke
     await service.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_force_restart_counts_toward_service_restart_threshold(monkeypatch) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_restart_threshold=1,
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+        )
+    )
+    start_calls: list[str] = []
+    stop_calls: list[str] = []
+
+    async def _fake_resolve_contract(_config):
+        return SimpleNamespace(conId=1)
+
+    async def _fake_start(self, *, start_bars: bool = True) -> None:
+        _ = start_bars
+        start_calls.append(self.config.subscription_id)
+        self.started_at = monotonic()
+
+    async def _fake_stop(self, *, reason: str | None = None) -> bool:
+        stop_calls.append(reason or "")
+        return True
+
+    request_restart = AsyncMock(return_value=True)
+
+    monkeypatch.setattr(service, "_resolve_contract", _fake_resolve_contract)
+    monkeypatch.setattr(service, "_ensure_bootstrap_task", Mock())
+    monkeypatch.setattr(service, "_request_service_restart", request_restart)
+    monkeypatch.setattr("src.market_data.service._SubscriptionHandle.start", _fake_start)
+    monkeypatch.setattr("src.market_data.service._SubscriptionHandle.stop", _fake_stop)
+
+    await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="bar_5m",
+        ),
+        owner_id="spec-deployment:8",
+    )
+    result = await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="5m",
+        ),
+        owner_id="spec-deployment:8",
+        force_restart=True,
+    )
+
+    assert result.subscription_id == "MNQ|bar_5m"
+    assert result.created_new_stream is False
+    request_restart.assert_awaited_once()
+    assert request_restart.await_args.kwargs["reason"] == "stream_restart_exhausted"
+    assert request_restart.await_args.kwargs["details"]["stream"] == "bars"
+    assert request_restart.await_args.kwargs["details"]["source"] == "subscription_force_restart"
+    assert stop_calls == []
+    assert start_calls == ["MNQ|bar_5m"]
+    await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_force_restart_escalates_to_ib_after_recent_service_restart(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_restart_threshold=1,
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+            ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    await service._record_service_restart_attempt(reason="stream_restart_exhausted")
+
+    async def _fake_resolve_contract(_config):
+        return SimpleNamespace(conId=1)
+
+    async def _fake_start(self, *, start_bars: bool = True) -> None:
+        _ = start_bars
+        self.started_at = monotonic()
+
+    stop = AsyncMock(return_value=True)
+    request_restart = AsyncMock(return_value=False)
+    handle_ib_health_alert = AsyncMock()
+
+    monkeypatch.setattr(service, "_resolve_contract", _fake_resolve_contract)
+    monkeypatch.setattr(service, "_ensure_bootstrap_task", Mock())
+    monkeypatch.setattr(service, "_request_service_restart", request_restart)
+    monkeypatch.setattr(service, "_handle_ib_health_alert", handle_ib_health_alert)
+    monkeypatch.setattr("src.market_data.service._SubscriptionHandle.start", _fake_start)
+    monkeypatch.setattr("src.market_data.service._SubscriptionHandle.stop", stop)
+
+    await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="bar_5m",
+        ),
+        owner_id="spec-deployment:8",
+    )
+    await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="5m",
+        ),
+        owner_id="spec-deployment:8",
+        force_restart=True,
+    )
+
+    request_restart.assert_awaited_once()
+    handle_ib_health_alert.assert_awaited_once()
+    stop.assert_not_awaited()
+    await service.shutdown()
+
+
 def test_ensure_handle_streams_starts_price_stream_for_latest_price_only() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     handle = SimpleNamespace(
