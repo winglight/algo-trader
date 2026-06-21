@@ -403,19 +403,17 @@ class AgentsRegistryStore:
                 "strategy_studio_agent": AgentDefinition(
                     agentId="strategy_studio_agent",
                     name="Strategy Studio Agent",
-                    description="Generate and operate Strategy Studio presets and workflows.",
+                    description="Generate and operate Strategy Studio workflows.",
                     status="enabled",
                     capabilities=[
                         "strategy_intent.generate",
-                        "preset_yaml.generate",
-                        "preset.validate",
-                        "preset.import",
-                        "workflow.from_preset",
+                        "workflow.evaluate",
+                        "workflow.modify",
                         "workflow.run",
                         "strategy.bind_draft",
                     ],
                     examples=[
-                        "帮我创建一个 MNQ 5m 趋势 preset，只做多，ADX>30，最多每天 3 笔。",
+                        "帮我创建一个 MNQ 5m 趋势 workflow，只做多，ADX>30，最多每天 3 笔。",
                         "基于 SPY 2m 的关键位回踩生成一个 0DTE 期权 workflow。",
                     ],
                     createdAt=now,

@@ -109,7 +109,6 @@ class StudioResearchRepository(BaseRepository):
                 action_type VARCHAR(64) NOT NULL,
                 note TEXT NULL,
                 linked_workflow_id VARCHAR(191) NULL,
-                linked_preset_id VARCHAR(191) NULL,
                 linked_strategy_id VARCHAR(191) NULL,
                 metadata_json LONGTEXT NULL,
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -363,7 +362,6 @@ class StudioResearchRepository(BaseRepository):
         action_type: str,
         note: str | None,
         linked_workflow_id: str | None,
-        linked_preset_id: str | None,
         linked_strategy_id: str | None,
         metadata: Mapping[str, Any],
     ) -> dict[str, Any]:
@@ -371,8 +369,8 @@ class StudioResearchRepository(BaseRepository):
             f"""
             INSERT INTO {_ACTION_TABLE}
             (action_id, source_id, user_id, action_type, note, linked_workflow_id,
-             linked_preset_id, linked_strategy_id, metadata_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             linked_strategy_id, metadata_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 action_id,
@@ -381,7 +379,6 @@ class StudioResearchRepository(BaseRepository):
                 action_type,
                 note,
                 linked_workflow_id,
-                linked_preset_id,
                 linked_strategy_id,
                 _json_dumps(metadata),
             ),
@@ -414,7 +411,6 @@ class StudioResearchRepository(BaseRepository):
             "actionType": row.get("action_type"),
             "note": row.get("note"),
             "linkedWorkflowId": row.get("linked_workflow_id"),
-            "linkedPresetId": row.get("linked_preset_id"),
             "linkedStrategyId": row.get("linked_strategy_id"),
             "metadata": _json_loads(row.get("metadata_json"), {}),
             "createdAt": _format_ts(row.get("created_at")),

@@ -41,8 +41,6 @@ from .research_schemas import (
     StudioResearchActionRequest,
     StudioResearchCollectRunRequest,
     StudioResearchCollectRunSummary,
-    StudioResearchGeneratePresetRequest,
-    StudioResearchGeneratePresetResponse,
     StudioResearchGenerateWorkflowRequest,
     StudioResearchGenerateWorkflowResponse,
     StudioResearchInputRequest,
@@ -50,7 +48,7 @@ from .research_schemas import (
     StudioResearchSettings,
     StudioResearchSourceSummary,
 )
-from .schemas import StrategyStudioPresetImportRequest, StrategyStudioWorkflowDefinition
+from .schemas import StrategyStudioWorkflowDefinition
 
 _DEFAULT_COLLECT_URLS: dict[str, list[str]] = {
     "github": ["https://github.com/search?q=trading+strategy+language%3APython&type=repositories&s=updated&o=desc"],
@@ -767,7 +765,6 @@ class StudioResearchService:
             action_type=payload.action_type,
             note=payload.note,
             linked_workflow_id=payload.linked_workflow_id,
-            linked_preset_id=payload.linked_preset_id,
             linked_strategy_id=payload.linked_strategy_id,
             metadata=metadata,
         )
@@ -1277,63 +1274,6 @@ class StudioResearchService:
             "subtitleSource": command,
         }
 
-    async def generate_preset(
-        self,
-        source_id: str,
-        payload: StudioResearchGeneratePresetRequest,
-        *,
-        studio_service: Any | None = None,
-        user_id: str = "guest",
-    ) -> StudioResearchGeneratePresetResponse:
-        service = studio_service or self._studio_service
-        if service is None:
-            raise RuntimeError("Strategy Studio service is not configured")
-        source = await self._repository.get_source(source_id)
-        if source is None:
-            raise KeyError(source_id)
-        summary = await self._source_summary(source)
-        evaluation = summary.latest_evaluation or {}
-        evaluation_id = str(evaluation.get("evaluationId") or "").strip() or None
-        linked_preset_id = self._linked_id(summary, "linkedPresetId")
-        linked_workflow_id = self._linked_id(summary, "linkedWorkflowId")
-        if linked_preset_id and not payload.preset_id:
-            payload = payload.model_copy(update={"preset_id": linked_preset_id})
-        preset_payload = self._build_preset_payload(summary, evaluation, payload)
-        import_request = StrategyStudioPresetImportRequest(
-            contentType="json",
-            content={"preset": preset_payload},
-            conflictPolicy=payload.conflict_policy,
-        )
-        validation = service.validate_preset(import_request)
-        if not validation.ok:
-            detail = "; ".join(issue.message for issue in validation.issues) or "preset validation failed"
-            raise ValueError(f"preset validation failed: {detail}")
-        imported = await service.import_preset(import_request)
-        action, updated_source = await self.apply_action(
-            source_id,
-            StudioResearchActionRequest(
-                actionType="link_strategy",
-                linkedPresetId=imported.preset.preset_id,
-                linkedWorkflowId=linked_workflow_id,
-                note="Generated draft preset from research source.",
-                metadata={
-                    "generatedPresetId": imported.preset.preset_id,
-                    "generatedPresetVersion": imported.preset.version,
-                    "evaluationId": evaluation_id,
-                    "sourceId": source_id,
-                },
-            ),
-            user_id=user_id,
-        )
-        _ = action
-        return StudioResearchGeneratePresetResponse(
-            preset=imported.preset,
-            source=updated_source,
-            created=imported.created,
-            issues=validation.issues,
-            updatedAt=imported.updated_at,
-        )
-
     async def generate_workflow(
         self,
         source_id: str,
@@ -1352,23 +1292,17 @@ class StudioResearchService:
         evaluation = summary.latest_evaluation or {}
         evaluation_id = str(evaluation.get("evaluationId") or "").strip() or None
         linked_workflow_id = self._linked_id(summary, "linkedWorkflowId")
-        linked_preset_id = self._linked_id(summary, "linkedPresetId")
         generated_workflow_id = (
             payload.workflow_id
             or linked_workflow_id
             or f"wf-research-{self._slug(payload.name or summary.title or 'strategy-idea')}-{source_id[-6:]}"
         )
-        preset_payload = self._build_preset_payload(
+        workflow_payload = self._build_workflow_payload(
             summary,
             evaluation,
-            StudioResearchGeneratePresetRequest(
-                presetId=f"research_{self._slug(payload.name or summary.title or 'strategy-idea')}_{source_id[-6:]}",
-                name=payload.name or summary.title,
-                category="research",
-                conflictPolicy="version",
-            ),
+            name=payload.name or summary.title,
+            workflow_id=generated_workflow_id,
         )
-        workflow_payload = dict(preset_payload.get("workflow") or {})
         workflow_payload["workflowId"] = generated_workflow_id
         workflow_payload["name"] = (payload.name or summary.title or workflow_payload.get("name") or "Research Workflow").strip()
         workflow_payload["origin"] = {
@@ -1398,7 +1332,6 @@ class StudioResearchService:
             StudioResearchActionRequest(
                 actionType="link_strategy",
                 linkedWorkflowId=saved.workflow.workflow_id,
-                linkedPresetId=linked_preset_id,
                 note="Generated workflow from research source.",
                 metadata={
                     "generatedWorkflowId": saved.workflow.workflow_id,
@@ -2431,11 +2364,13 @@ class StudioResearchService:
             return "review"
         return "high_priority_review"
 
-    def _build_preset_payload(
+    def _build_workflow_payload(
         self,
         source: StudioResearchSourceSummary,
         evaluation: dict[str, Any],
-        payload: StudioResearchGeneratePresetRequest,
+        *,
+        name: str | None,
+        workflow_id: str,
     ) -> dict[str, Any]:
         source_doc = source.source if isinstance(source.source, dict) else {}
         description = str(source_doc.get("description") or source.title).strip()
@@ -2443,8 +2378,7 @@ class StudioResearchService:
         timeframes = [str(item).strip() for item in source.timeframes_mentioned if str(item).strip()]
         primary_symbol = symbols[0] if symbols else "SPY"
         primary_timeframe = timeframes[0] if timeframes else "1d"
-        base_name = (payload.name or source.title or "Research Strategy Idea").strip()
-        preset_id = (payload.preset_id or f"research_{self._slug(base_name)}_{source.source_id[-6:]}").strip()
+        base_name = (name or source.title or "Research Strategy Idea").strip()
         evaluation_id = str(evaluation.get("evaluationId") or "").strip() or None
         tags = [
             "research-generated",
@@ -2459,14 +2393,14 @@ class StudioResearchService:
             "rightsStatus": source.rights_status,
         }
         risk_spec = build_minimal_risk_management_spec(
-            workflow_id=preset_id,
-            strategy_id=preset_id,
+            workflow_id=workflow_id,
+            strategy_id=workflow_id,
             symbols=symbols or [primary_symbol],
             asset_class="NON_OPTION",
         )
         ee_spec = build_percent_exit_engine_spec(
-            workflow_id=preset_id,
-            strategy_id=preset_id,
+            workflow_id=workflow_id,
+            strategy_id=workflow_id,
             symbols=symbols or [primary_symbol],
             timeframe=primary_timeframe,
             stop_loss_pct=0.005,
@@ -2474,28 +2408,7 @@ class StudioResearchService:
         ).model_dump(by_alias=True, mode="json")
         order_spec = build_default_order_spec()
         return {
-            "presetId": preset_id,
-            "version": "v1",
-            "baseName": base_name,
-            "name": base_name,
-            "category": payload.category or "research",
-            "description": description,
-            "lifecycle": {
-                "status": "draft",
-                "requires_review": True,
-                "generated_from_research": True,
-            },
-            "tags": list(dict.fromkeys(tags)),
-            "parameters": {
-                "fields": [
-                    {"key": "symbol", "type": "string", "default": primary_symbol, "label": "Symbol"},
-                    {"key": "timeframe", "type": "string", "default": primary_timeframe, "label": "Timeframe"},
-                ],
-                "research": metadata,
-            },
-            "source": "strategy_studio_research",
-            "workflow": {
-                "workflowId": preset_id,
+                "workflowId": workflow_id,
                 "name": base_name,
                 "category": "research",
                 "description": description,
@@ -2527,7 +2440,7 @@ class StudioResearchService:
                             "timeframe": primary_timeframe,
                             "historyLookback": "180d",
                             "realtimeRequired": True,
-                            "metadata": {"source": "research_generate_preset"},
+                            "metadata": {"source": "research_generate_workflow"},
                         }
                     ]
                 },
@@ -2557,7 +2470,6 @@ class StudioResearchService:
                 "edges": [],
                 "outputNodeId": "market_bars",
                 "metadata": metadata,
-            },
         }
 
     @staticmethod

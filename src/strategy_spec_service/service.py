@@ -7799,7 +7799,7 @@ class StrategySpecService:
         base = cloud_base_url.rstrip("/")
         try:
             response = await client.get(
-                f"{base}/strategy-studio/workflows/{workflow_id}/versions?{urlencode({'page': 1, 'page_size': 100, 'exclude_synced': 'false'})}"
+                f"{base}/strategy-studio/workflows/{workflow_id}/versions?{urlencode({'page': 1, 'page_size': 100})}"
             )
             response.raise_for_status()
         except httpx.HTTPError as exc:

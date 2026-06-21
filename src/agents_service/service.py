@@ -45,7 +45,6 @@ LOGGER = logging.getLogger(__name__)
 
 _GENERIC_SESSION_TITLES = {
     "strategy studio v2 revision",
-    "strategy studio v2 preset generation",
     "strategy studio v2 agent",
 }
 
@@ -59,7 +58,7 @@ def _title_part(value: Any, fallback: str) -> str:
 def _mapping_name(value: Any) -> str | None:
     if not isinstance(value, Mapping):
         return None
-    for key in ("name", "title", "workflowName", "presetName"):
+    for key in ("name", "title", "workflowName"):
         candidate = value.get(key)
         if isinstance(candidate, str) and candidate.strip():
             return candidate.strip()
@@ -82,8 +81,6 @@ def _build_attachment_context_hint(files: list[dict[str, Any]]) -> str:
 
 
 _STRATEGY_STUDIO_V2_INTENT_MODULE = "agents_strategy_studio_v2_intent"
-_STRATEGY_STUDIO_V2_PRESET_MODULE = "agents_strategy_studio_v2_preset"
-_STRATEGY_STUDIO_V2_PRESET_REVISION_MODULE = "agents_strategy_studio_v2_preset_revision"
 _STRATEGY_STUDIO_V2_WORKFLOW_REVISION_MODULE = "agents_strategy_studio_v2_workflow_revision"
 _STRATEGY_STUDIO_V2_WORKFLOW_EVALUATION_MODULE = "agents_strategy_studio_v2_workflow_evaluation"
 
@@ -112,15 +109,6 @@ class AgentsService:
         self._llm_log_store = llm_log_store
         self._event_publisher = event_publisher
         self._repo_root = Path(__file__).resolve().parents[2]
-        self._preset_schema_doc = self._read_reference_doc(
-            self._repo_root / "docs" / "strategy_studio" / "presets" / "preset_schema.md"
-        )
-        self._preset_authoring_guide = self._read_reference_doc(
-            self._repo_root / "docs" / "strategy_studio" / "presets" / "preset_authoring_guide.md"
-        )
-        self._ai_preset_generation_guide = self._read_reference_doc(
-            self._repo_root / "docs" / "strategy_studio" / "presets" / "ai_preset_generation_guide.md"
-        )
         self._risk_ee_operation_guide = self._read_reference_doc(
             self._repo_root / "docs" / "strategy_studio" / "risk_ee_v2_operation_guide.md"
         )
@@ -171,12 +159,6 @@ class AgentsService:
         if mode == "modify-workflow":
             workflow_name = _mapping_name(session.context.get("workflow"))
             return session.model_copy(update={"title": f"Revision: {_title_part(workflow_name, 'Workflow')}"})
-        if mode == "modify-preset":
-            preset_name = _mapping_name(session.context.get("preset"))
-            return session.model_copy(update={"title": f"Revision: {_title_part(preset_name, 'Preset')}"})
-        if mode == "generate":
-            preset_name = _mapping_name(session.context.get("preset"))
-            return session.model_copy(update={"title": f"New Preset: {_title_part(preset_name, 'Untitled Preset')}"})
         return session
 
     def _with_llm_logs(self, session: AgentChatSession) -> AgentChatSession:
@@ -249,20 +231,15 @@ class AgentsService:
         if manual_override is not None:
             return manual_override
         mode = self._session_agent_mode(session)
-        if mode in {"modify-preset", "modify-workflow"}:
-            action_id = (
-                "modify_preset"
-                if mode == "modify-preset"
-                else self._select_workflow_action(command)
-            )
+        if mode == "modify-workflow":
+            action_id = self._select_workflow_action(command)
             run = await self._queue_action_run(session, action_id)
             asyncio.create_task(self._execute_action_run(run.run_id))
             if action_id == "evaluate_workflow":
                 label = "Workflow 评估"
                 message_text = f"已收到你的分析请求，开始生成 `{label}` 与 description 修订稿。"
             else:
-                label = "Preset" if mode == "modify-preset" else "Workflow"
-                message_text = f"已收到你的修改需求，开始生成 `{label}` 修订稿。"
+                message_text = "已收到你的修改需求，开始生成 `Workflow` 修订稿。"
             return await self._append_assistant_message(
                 self._session_store.get_session(session.session_id),
                 content=message_text,
@@ -273,14 +250,13 @@ class AgentsService:
             asyncio.create_task(self._execute_action_run(run.run_id))
             return await self._append_assistant_message(
                 self._session_store.get_session(session.session_id),
-                content="已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
+                content="已收到你的需求，开始生成 `Strategy Intent`。",
                 state="running",
             )
         return await self._append_assistant_message(
             session,
             content=(
-                "已收到你的需求。我可以先生成 `Strategy Intent`，再生成 `Preset`。"
-                " 如果你已经准备好了，也可以直接执行 `/generate_preset_yaml`。"
+                "已收到你的需求。我可以先生成 `Strategy Intent`。"
             ),
             actions=self._build_contextual_actions(session),
             state="ready_for_generation",
@@ -311,25 +287,6 @@ class AgentsService:
             "generate_strategy_intent": [
                 ("parse_intent", "Parse user intent"),
                 ("draft_artifact", "Draft strategy intent artifact"),
-            ],
-            "generate_preset_yaml": [
-                ("parse_intent", "Parse user intent"),
-                ("generate_preset_yaml", "Generate preset YAML"),
-                ("prepare_review", "Prepare review package"),
-            ],
-            "create_workflow_from_preset": [
-                ("load_preset", "Load preset"),
-                ("prepare_parameters", "Resolve preset parameters"),
-                ("call_strategy_studio", "Call Strategy Studio"),
-            ],
-            "modify_preset": [
-                ("load_context", "Load current preset context"),
-                ("revise_preset", "Generate revised preset"),
-                ("validate_preset", "Validate revised preset"),
-            ],
-            "apply_preset_revision": [
-                ("load_revision", "Load revised preset"),
-                ("write_preset", "Write preset back to Strategy Studio"),
             ],
             "modify_workflow": [
                 ("load_context", "Load current workflow context"),
@@ -371,11 +328,8 @@ class AgentsService:
                     "- `/help`：显示完整说明。\n"
                     "- `/examples`：查看示例请求。\n"
                     "- `/status`：查看当前会话状态。\n"
-                    "- `/artifacts`：查看已生成的 intent、preset、workflow revision、validation 等结果。\n"
+                    "- `/artifacts`：查看已生成的 intent、workflow revision、validation 等结果。\n"
                     "- `/generate_strategy_intent`：从需求生成 Strategy Intent。\n"
-                    "- `/generate_preset_yaml`：从 Strategy Intent 生成 SPEC V2 Preset。\n"
-                    "- `/create_workflow_from_preset`：把当前 Preset 导入 Studio 并创建 Workflow。\n"
-                    "- `/modify_preset`：基于当前 Preset 生成修订稿。\n"
                     "- `/evaluate_workflow`：评估当前 Workflow，生成策略劣势、推荐风控类型、建议退出规则，并准备只更新 description 的修订稿。\n"
                     "- `/modify_workflow`：基于当前 Workflow 生成修订稿，用于明确修改节点、runtime rules、order spec、simulation spec。"
                 ),
@@ -404,7 +358,7 @@ class AgentsService:
                 actions=self._build_contextual_actions(session),
                 state=session.state,
             )
-        if lowered in {"/generate_strategy_intent", "/generate_preset_yaml"}:
+        if lowered == "/generate_strategy_intent":
             action_id = lowered[1:]
             run = await self._queue_action_run(session, action_id)
             asyncio.create_task(self._execute_action_run(run.run_id))
@@ -414,37 +368,13 @@ class AgentsService:
                 state="running",
             )
         command_name = lowered.split(maxsplit=1)[0]
-        if command_name in {"/modify_preset", "/modify_workflow", "/evaluate_workflow"}:
+        if command_name in {"/modify_workflow", "/evaluate_workflow"}:
             action_id = command_name[1:]
             run = await self._queue_action_run(session, action_id)
             asyncio.create_task(self._execute_action_run(run.run_id))
             return await self._append_assistant_message(
                 self._session_store.get_session(session.session_id),
                 content=f"已开始执行 `{action_id}`。",
-                state="running",
-            )
-        if lowered == "/create_workflow_from_preset":
-            preset_artifact = self._latest_artifact(session, "preset_yaml")
-            if preset_artifact is None:
-                return await self._append_assistant_message(
-                    session,
-                    content="当前还没有可用的 Preset，请先执行 `/generate_preset_yaml`。",
-                    actions=[self._make_action("generate_preset_yaml", "生成 Preset", "/generate_preset_yaml", variant="primary")],
-                    state="awaiting_user_input",
-                )
-            run = await self._queue_action_run(session, "create_workflow_from_preset")
-            asyncio.create_task(self._execute_action_run(run.run_id))
-            return await self._append_assistant_message(
-                self._session_store.get_session(session.session_id),
-                content="已开始把当前 Preset 导入 Strategy Studio 并创建 Workflow。",
-                state="running",
-            )
-        if lowered == "/confirm create_workflow_from_preset":
-            run = await self._queue_action_run(session, "create_workflow_from_preset")
-            asyncio.create_task(self._execute_action_run(run.run_id))
-            return await self._append_assistant_message(
-                self._session_store.get_session(session.session_id),
-                content="已确认并开始创建 Workflow。",
                 state="running",
             )
         return await self._append_assistant_message(
@@ -491,14 +421,6 @@ class AgentsService:
             await self._update_run_state(run, status="running", progress=10, step_index=0, step_status="running", event_kind="run.started", event_message="Action started")
             if run.action_id == "generate_strategy_intent":
                 await self._execute_generate_strategy_intent(run, session)
-            elif run.action_id == "generate_preset_yaml":
-                await self._execute_generate_preset_yaml(run, session)
-            elif run.action_id == "create_workflow_from_preset":
-                await self._execute_create_workflow_from_preset(run, session)
-            elif run.action_id == "modify_preset":
-                await self._execute_modify_preset(run, session)
-            elif run.action_id == "apply_preset_revision":
-                await self._execute_apply_preset_revision(run, session)
             elif run.action_id == "modify_workflow":
                 await self._execute_modify_workflow(run, session)
             elif run.action_id == "evaluate_workflow":
@@ -531,8 +453,6 @@ class AgentsService:
             latest_session.state = (
                 "awaiting_manual_strategy_intent"
                 if run.action_id == "generate_strategy_intent"
-                else "awaiting_manual_preset_yaml"
-                if run.action_id == "generate_preset_yaml"
                 else "awaiting_manual_workflow_revision"
                 if run.action_id == "modify_workflow"
                 else "awaiting_manual_workflow_evaluation"
@@ -549,7 +469,7 @@ class AgentsService:
     async def _execute_generate_strategy_intent(self, run: AgentActionRun, session: AgentChatSession) -> None:
         session = await self._remove_artifact_types(
             self._session_store.get_session(session.session_id),
-            {"strategy_intent", "preset_yaml", "preset_validation", "workflow_summary"},
+            {"strategy_intent", "workflow_summary"},
             state="running",
         )
         llm_variables = self._build_llm_variables(session)
@@ -587,425 +507,9 @@ class AgentsService:
         )
         await self._append_assistant_message(
             updated_session,
-            content="已生成 `Strategy Intent`，开始生成 `Preset`。",
-            state="running",
-        )
-        next_run = await self._queue_action_run(
-            self._session_store.get_session(updated_session.session_id),
-            "generate_preset_yaml",
-        )
-        asyncio.create_task(self._execute_action_run(next_run.run_id))
-
-    async def _execute_generate_preset_yaml(self, run: AgentActionRun, session: AgentChatSession) -> None:
-        session = await self._remove_artifact_types(
-            self._session_store.get_session(session.session_id),
-            {"preset_yaml", "preset_validation", "workflow_summary"},
-            state="running",
-        )
-        strategy_intent = self._artifact_content(session, "strategy_intent")
-        if not isinstance(strategy_intent, Mapping):
-            raise RuntimeError("strategy intent artifact is missing; cannot generate preset yaml")
-        await self._update_run_state(
-            self._run_store.get_run(run.run_id),
-            status="running",
-            progress=40,
-            step_index=min(1, len(run.steps) - 1),
-            step_status="running",
-            event_kind="llm.requested",
-            event_message="Generating preset YAML",
-        )
-        node_registry = await self._fetch_strategy_studio_node_registry()
-        llm_variables = self._build_preset_llm_variables_with_registry(session, node_registry)
-        prompt_result, preset_content, validation = await self._generate_validated_preset_with_single_retry(
-            run=run,
-            session=session,
-            llm_variables=llm_variables,
-        )
-        preset_content = self._with_preset_workflow_description_note(
-            preset_content,
-            self._build_generated_workflow_description_note(strategy_intent),
-        )
-        validation = await self._validate_preset_content(preset_content, content_type="json")
-        if not bool(validation.get("ok")):
-            raise RuntimeError(f"preset validation failed after description update: {validation.get('issues')}")
-        normalized_preset = validation.get("normalizedPreset")
-        if isinstance(normalized_preset, Mapping):
-            preset_content = normalized_preset
-        artifacts = [
-            AgentArtifact(
-                artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="preset_yaml",
-                title="Preset JSON",
-                content=preset_content,
-                metadata={"model": prompt_result.model or "", "runId": run.run_id, "contentType": "json"},
-                createdAt=_now(),
-            ),
-            AgentArtifact(
-                artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="preset_validation",
-                title="Preset Validation",
-                content=validation,
-                metadata={"runId": run.run_id, "contentType": "json"},
-                createdAt=_now(),
-            ),
-        ]
-        updated_session = self._session_store.get_session(session.session_id)
-        for artifact in artifacts:
-            updated_session = await self._save_artifact(updated_session, artifact, state="preset_ready")
-        await self._update_run_state(
-            self._run_store.get_run(run.run_id),
-            status="completed",
-            progress=100,
-            step_index=len(run.steps) - 1,
-            step_status="completed",
-            event_kind="agent.preset.validated",
-            event_message="Preset generated and validated",
-        )
-        await self._append_assistant_message(
-            updated_session,
-            content="已生成并校验 Preset。如需继续写入 Strategy Studio 并创建 Workflow，可直接点击“创建 Workflow”。",
-            actions=[
-                self._make_action("create_workflow_from_preset", "创建 Workflow", "/create_workflow_from_preset", variant="primary"),
-                self._make_action("artifacts", "查看 Preset", "/artifacts"),
-            ],
-            state="preset_ready",
-        )
-
-    async def _generate_validated_preset_with_single_retry(
-        self,
-        *,
-        run: AgentActionRun,
-        session: AgentChatSession,
-        llm_variables: Mapping[str, Any],
-    ) -> tuple[LlmRunResult, Mapping[str, Any], dict[str, Any]]:
-        prompt_result = await self._llm_service.run(
-            module=_STRATEGY_STUDIO_V2_PRESET_MODULE,
-            variables=dict(llm_variables),
-            request_id=f"{run.run_id}-preset-yaml",
-            max_attempts=1,
-        )
-        if not prompt_result.ok:
-            raise RuntimeError(prompt_result.error or "preset yaml generation failed")
-        preset_content, validation = await self._extract_and_validate_preset_response(prompt_result)
-        if bool(validation.get("ok")):
-            return prompt_result, preset_content, validation
-
-        await self._update_run_state(
-            self._run_store.get_run(run.run_id),
-            status="running",
-            progress=70,
-            step_index=min(1, len(run.steps) - 1),
-            step_status="running",
-            event_kind="llm.retry_requested",
-            event_message="Preset validation failed; requesting one repair pass",
-        )
-        repair_variables = self._build_preset_repair_llm_variables(
-            llm_variables,
-            preset_content=preset_content,
-            validation=validation,
-        )
-        repaired_result = await self._llm_service.run(
-            module=_STRATEGY_STUDIO_V2_PRESET_MODULE,
-            variables=repair_variables,
-            request_id=f"{run.run_id}-preset-yaml-repair",
-            max_attempts=1,
-        )
-        if not repaired_result.ok:
-            raise RuntimeError(repaired_result.error or "preset repair generation failed")
-        repaired_preset, repaired_validation = await self._extract_and_validate_preset_response(repaired_result)
-        if bool(repaired_validation.get("ok")):
-            return repaired_result, repaired_preset, repaired_validation
-
-        await self._save_artifact(
-            self._session_store.get_session(session.session_id),
-            AgentArtifact(
-                artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="preset_validation",
-                title="Preset Validation",
-                content=repaired_validation,
-                metadata={"runId": run.run_id, "contentType": "json"},
-                createdAt=_now(),
-            ),
-            state="awaiting_manual_preset_yaml",
-        )
-        issues = repaired_validation.get("issues")
-        raise RuntimeError(f"preset validation failed after one repair pass: {issues}")
-
-    async def _extract_and_validate_preset_response(
-        self,
-        prompt_result: LlmRunResult,
-    ) -> tuple[Mapping[str, Any], dict[str, Any]]:
-        preset_content = self._extract_preset_content(prompt_result.json_payload)
-        if not isinstance(preset_content, Mapping):
-            raise RuntimeError("preset response did not return JSON object")
-        validation = await self._validate_preset_content(preset_content, content_type="json")
-        normalized_preset = validation.get("normalizedPreset")
-        if isinstance(normalized_preset, Mapping):
-            preset_content = normalized_preset
-        return preset_content, validation
-
-    def _build_preset_repair_llm_variables(
-        self,
-        llm_variables: Mapping[str, Any],
-        *,
-        preset_content: Mapping[str, Any],
-        validation: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        variables = dict(llm_variables)
-        base_hint = str(llm_variables.get("preset_generation_hint") or "").strip()
-        repair_hint = self._build_preset_repair_hint(
-            preset_content=preset_content,
-            validation=validation,
-        )
-        variables["preset_generation_hint"] = "\n".join(
-            part for part in [base_hint, repair_hint] if part
-        )
-        files = variables.get("files")
-        if isinstance(files, list):
-            variables["attachment_context_hint"] = _build_attachment_context_hint(files)
-        return variables
-
-    def _build_preset_repair_hint(
-        self,
-        *,
-        preset_content: Mapping[str, Any],
-        validation: Mapping[str, Any],
-    ) -> str:
-        return (
-            "Preset 首次校验失败。请继续只依据既有附件清单生成修正版，不要新增附件引用。\n"
-            "你必须修复以下校验问题：\n"
-            f"{self._format_preset_validation_report(validation)}\n"
-            "上一次失败的 preset JSON 如下，请在此基础上修正并返回完整新对象：\n"
-            f"{json.dumps(preset_content, ensure_ascii=False, indent=2)}"
-        )
-
-    @staticmethod
-    def _format_preset_validation_report(validation: Mapping[str, Any]) -> str:
-        lines = ["Preset validation failed."]
-        for issue in validation.get("issues", []):
-            if not isinstance(issue, Mapping):
-                continue
-            severity = str(issue.get("severity") or "error").strip() or "error"
-            path = str(issue.get("path") or "preset").strip() or "preset"
-            message = str(issue.get("message") or "").strip() or "unknown validation error"
-            lines.append(f"[{severity}] {path}: {message}")
-        if len(lines) == 1:
-            lines.append("No structured issues were returned.")
-        return "\n".join(lines)
-
-    async def _execute_create_workflow_from_preset(self, run: AgentActionRun, session: AgentChatSession) -> None:
-        preset_artifact = self._latest_artifact(session, "preset_yaml")
-        preset_content = preset_artifact.content if preset_artifact is not None else None
-        preset_content_type = "yaml"
-        if preset_artifact is not None:
-            preset_content_type = str(preset_artifact.metadata.get("contentType") or "yaml").strip().lower() or "yaml"
-        if isinstance(preset_content, str):
-            if not preset_content.strip():
-                raise RuntimeError("preset yaml artifact is missing")
-        elif not isinstance(preset_content, Mapping):
-            raise RuntimeError("preset yaml artifact is missing")
-        await self._update_run_state(
-            self._run_store.get_run(run.run_id),
-            status="running",
-            progress=45,
-            step_index=min(1, len(run.steps) - 1),
-            step_status="running",
-            event_kind="agent.preset.import.requested",
-            event_message="Importing preset into Strategy Studio",
-        )
-        imported = await self._import_preset_content(preset_content, content_type=preset_content_type)
-        preset = imported.get("preset")
-        if not isinstance(preset, Mapping):
-            raise RuntimeError("preset import response is invalid")
-        preset_id = str(preset.get("presetId") or preset.get("preset_id") or "").strip()
-        if not preset_id:
-            raise RuntimeError("preset import did not return preset id")
-        await self._update_run_state(
-            self._run_store.get_run(run.run_id),
-            status="running",
-            progress=75,
-            step_index=len(run.steps) - 1,
-            step_status="running",
-            event_kind="agent.workflow.create.requested",
-            event_message="Creating workflow from imported preset",
-        )
-        workflow_response = await self._install_preset(preset_id)
-        updated_session = await self._save_artifact(
-            session,
-            AgentArtifact(
-                artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="workflow_summary",
-                title="Workflow Summary",
-                content=workflow_response,
-                metadata={"runId": run.run_id, "presetId": preset_id},
-                createdAt=_now(),
-            ),
-            state="workflow_ready",
-        )
-        await self._update_run_state(
-            self._run_store.get_run(run.run_id),
-            status="completed",
-            progress=100,
-            step_index=len(run.steps) - 1,
-            step_status="completed",
-            event_kind="agent.workflow.created",
-            event_message="Workflow created from preset",
-        )
-        workflow = workflow_response.get("workflow")
-        workflow_name = ""
-        if isinstance(workflow, Mapping):
-            workflow_name = str(workflow.get("name") or workflow.get("workflowId") or "").strip()
-        await self._append_assistant_message(
-            updated_session,
-            content=f"已在 Strategy Studio 中创建 Workflow{f'：{workflow_name}' if workflow_name else ''}。",
+            content="已生成 `Strategy Intent`。",
             actions=[self._make_action("artifacts", "查看结果", "/artifacts")],
-            state="workflow_ready",
-        )
-
-    async def _execute_modify_preset(self, run: AgentActionRun, session: AgentChatSession) -> None:
-        target = self._extract_target_context(session, "preset")
-        preset_id = str(target.get("presetId") or target.get("preset_id") or "").strip()
-        if not preset_id:
-            raise RuntimeError("modify_preset requires current preset context with presetId")
-        preset_detail = await self._fetch_preset_detail(preset_id)
-        current_preset = preset_detail.get("preset")
-        if not isinstance(current_preset, Mapping):
-            raise RuntimeError("current preset detail is invalid")
-        await self._update_run_state(
-            self._run_store.get_run(run.run_id),
-            status="running",
-            progress=40,
-            step_index=min(1, len(run.steps) - 1),
-            step_status="running",
-            event_kind="llm.requested",
-            event_message="Generating preset revision",
-        )
-        node_registry = await self._fetch_strategy_studio_node_registry()
-        llm_variables = self._build_preset_revision_llm_variables(
-            session,
-            current_preset=current_preset,
-            preset_id=preset_id,
-            node_registry=node_registry,
-        )
-        prompt_result = await self._llm_service.run(
-            module=_STRATEGY_STUDIO_V2_PRESET_REVISION_MODULE,
-            variables=llm_variables,
-            request_id=f"{run.run_id}-preset-revision",
-            max_attempts=1,
-        )
-        if not prompt_result.ok:
-            raise RuntimeError(prompt_result.error or "preset revision generation failed")
-        revised_preset, validation = await self._extract_and_validate_preset_response(prompt_result)
-        revised_preset = self._with_preset_workflow_description_note(
-            revised_preset,
-            self._build_workflow_revision_description_note(session),
-        )
-        validation = await self._validate_preset_content(revised_preset, content_type="json")
-        if not bool(validation.get("ok")):
-            raise RuntimeError(f"preset revision validation failed after description update: {validation.get('issues')}")
-        normalized_preset = validation.get("normalizedPreset")
-        if isinstance(normalized_preset, Mapping):
-            revised_preset = normalized_preset
-        diff_summary = self._build_revision_diff_summary(current_preset, revised_preset)
-        updated_session = self._session_store.get_session(session.session_id)
-        updated_session = await self._save_artifact(
-            updated_session,
-            AgentArtifact(
-                artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="preset_revision",
-                title="Preset Revision",
-                content=revised_preset,
-                metadata={"runId": run.run_id, "presetId": preset_id, "contentType": "json", "model": prompt_result.model or ""},
-                createdAt=_now(),
-            ),
-            state="preset_revision_ready",
-        )
-        updated_session = await self._save_artifact(
-            updated_session,
-            AgentArtifact(
-                artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="preset_revision_diff",
-                title="Preset Revision Diff",
-                content=diff_summary,
-                metadata={"runId": run.run_id, "presetId": preset_id, "contentType": "json"},
-                createdAt=_now(),
-            ),
-            state="preset_revision_ready",
-        )
-        updated_session = await self._save_artifact(
-            updated_session,
-            AgentArtifact(
-                artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="preset_validation",
-                title="Preset Revision Validation",
-                content=validation,
-                metadata={"runId": run.run_id, "presetId": preset_id, "contentType": "json"},
-                createdAt=_now(),
-            ),
-            state="preset_revision_ready",
-        )
-        await self._update_run_state(
-            self._run_store.get_run(run.run_id),
-            status="completed",
-            progress=100,
-            step_index=len(run.steps) - 1,
-            step_status="completed",
-            event_kind="agent.preset.revision_ready",
-            event_message="Preset revision generated and validated",
-        )
-        await self._append_assistant_message(
-            updated_session,
-            content="已生成并校验 Preset 修订稿。确认后可写回 Strategy Studio。",
-            actions=[
-                self._make_action("apply_preset_revision", "应用 Preset 修改", "/apply_preset_revision", variant="primary"),
-                self._make_action("artifacts", "查看修订稿", "/artifacts"),
-            ],
-            state="preset_revision_ready",
-        )
-
-    async def _execute_apply_preset_revision(self, run: AgentActionRun, session: AgentChatSession) -> None:
-        revision_artifact = self._latest_artifact(session, "preset_revision")
-        if revision_artifact is None or not isinstance(revision_artifact.content, Mapping):
-            raise RuntimeError("preset revision artifact is missing")
-        preset_id = str(revision_artifact.metadata.get("presetId") or "").strip()
-        if not preset_id:
-            raise RuntimeError("preset revision target presetId is missing")
-        await self._update_run_state(
-            self._run_store.get_run(run.run_id),
-            status="running",
-            progress=65,
-            step_index=len(run.steps) - 1,
-            step_status="running",
-            event_kind="agent.preset.apply.requested",
-            event_message="Applying preset revision to Strategy Studio",
-        )
-        updated = await self._update_preset_content(preset_id, revision_artifact.content, content_type="json")
-        updated_session = await self._save_artifact(
-            self._session_store.get_session(session.session_id),
-            AgentArtifact(
-                artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="preset_apply_result",
-                title="Preset Apply Result",
-                content=updated,
-                metadata={"runId": run.run_id, "presetId": preset_id},
-                createdAt=_now(),
-            ),
-            state="preset_applied",
-        )
-        await self._update_run_state(
-            self._run_store.get_run(run.run_id),
-            status="completed",
-            progress=100,
-            step_index=len(run.steps) - 1,
-            step_status="completed",
-            event_kind="agent.preset.applied",
-            event_message="Preset revision applied",
-        )
-        await self._append_assistant_message(
-            updated_session,
-            content=f"已将 Preset 修订稿写回 Strategy Studio：{preset_id}。",
-            actions=[self._make_action("artifacts", "查看结果", "/artifacts")],
-            state="preset_applied",
+            state="intent_ready",
         )
 
     async def _execute_modify_workflow(self, run: AgentActionRun, session: AgentChatSession) -> None:
@@ -1224,7 +728,7 @@ class AgentsService:
             updated_session,
             content=(
                 "已生成 Workflow 评估结论，并准备好只追加 `description` 的修订稿。"
-                "确认后可写回 Strategy Studio，再使用 sync to preset 同步到 Preset 描述。"
+                "确认后可写回 Strategy Studio。"
             ),
             actions=[
                 self._make_action("apply_workflow_revision", "应用评估结论", "/apply_workflow_revision", variant="primary"),
@@ -1400,24 +904,6 @@ class AgentsService:
 
     def _build_contextual_actions(self, session: AgentChatSession) -> list[AgentUiAction]:
         actions: list[AgentUiAction] = []
-        if self._latest_artifact(session, "preset_yaml") is not None:
-            actions.append(
-                self._make_action(
-                    "create_workflow_from_preset",
-                    "创建 Workflow",
-                    "/create_workflow_from_preset",
-                    variant="primary",
-                ),
-            )
-        if self._latest_artifact(session, "preset_revision") is not None:
-            actions.append(
-                self._make_action(
-                    "apply_preset_revision",
-                    "应用 Preset 修改",
-                    "/apply_preset_revision",
-                    variant="primary",
-                ),
-            )
         if self._latest_artifact(session, "workflow_revision") is not None:
             actions.append(
                 self._make_action(
@@ -1430,29 +916,14 @@ class AgentsService:
         if session.artifacts:
             actions.append(self._make_action("artifacts", "查看 Artifacts", "/artifacts"))
         if session.state == "failed":
-            if self._latest_artifact(session, "strategy_intent") is not None:
-                actions.extend(
-                    [
-                        self._make_action("generate_preset_yaml", "生成 Preset", "/generate_preset_yaml", variant="primary"),
-                        self._make_action("generate_strategy_intent", "重新生成 Strategy Intent", "/generate_strategy_intent", variant="secondary"),
-                    ]
-                )
-            else:
-                actions.append(
-                    self._make_action("generate_strategy_intent", "生成 Strategy Intent", "/generate_strategy_intent", variant="primary")
-                )
+            actions.append(
+                self._make_action("generate_strategy_intent", "生成 Strategy Intent", "/generate_strategy_intent", variant="primary")
+            )
         if session.state == "awaiting_manual_strategy_intent":
             actions.extend(
                 [
                     self._make_action("generate_strategy_intent", "重新生成 Strategy Intent", "/generate_strategy_intent", variant="primary"),
                     self._make_action("examples", "查看示例", "/examples"),
-                ]
-            )
-        if session.state == "awaiting_manual_preset_yaml":
-            actions.extend(
-                [
-                    self._make_action("generate_preset_yaml", "重新生成 Preset", "/generate_preset_yaml", variant="primary"),
-                    self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
                 ]
             )
         if session.state == "awaiting_manual_workflow_revision":
@@ -1502,20 +973,18 @@ class AgentsService:
         raw_mode = session.context.get("agentMode")
         if isinstance(raw_mode, str):
             normalized = raw_mode.strip().lower().replace("_", "-")
-            if normalized in {"generate", "modify-preset", "modify-workflow"}:
+            if normalized in {"generate", "modify-workflow"}:
                 return normalized
         latest_request = session.messages[0].content if session.messages else ""
         if latest_request:
-            match = re.search(r"\bMode:\s*(generate|modify[-_]preset|modify[-_]workflow)\b", latest_request, re.IGNORECASE)
+            match = re.search(r"\bMode:\s*(generate|modify[-_]workflow)\b", latest_request, re.IGNORECASE)
             if match:
                 normalized = match.group(1).strip().lower().replace("_", "-")
-                if normalized in {"generate", "modify-preset", "modify-workflow"}:
+                if normalized in {"generate", "modify-workflow"}:
                     return normalized
         title = (session.title or "").strip().lower()
         if "workflow" in title and "revision" in title:
             return "modify-workflow"
-        if "preset" in title and "revision" in title:
-            return "modify-preset"
         return None
 
     @staticmethod
@@ -1527,14 +996,9 @@ class AgentsService:
                 "或粘贴 Workflow Evaluation JSON / 完整 Workflow JSON；"
                 "系统会识别、校验并生成可应用的修订稿。"
             )
-        if mode == "modify-preset":
-            return (
-                "已创建 Preset 修改会话。你可以描述修改需求，系统会生成 `Preset` 修订稿；"
-                "也可以使用 `/help`、`/examples`。"
-            )
         return (
             "已创建 Agents 会话。你可以直接描述策略需求；"
-            "Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。"
+            "Strategy Studio 需求会自动开始生成 `Strategy Intent`。"
             "也可以使用 `/help`、`/examples`。"
         )
 
@@ -1600,139 +1064,6 @@ class AgentsService:
             "files": files,
         }
 
-    def _build_preset_llm_variables(self, session: AgentChatSession) -> dict[str, Any]:
-        variables: dict[str, Any] = {
-            "preset_generation_hint": (
-                "请依据附件 `strategy_intent.json`、`preset_schema.md`、"
-                "`preset_authoring_guide.md`、`ai_preset_generation_guide.md`、`risk_ee_v2_operation_guide.md` 和 `node_registry.json` 生成 Strategy Studio SPEC V2 Preset；"
-                "不要沿用任何 V1 workflow / V1 strategy 语义；"
-                "严格遵循 node_registry 里的 `outputContract` / `inputContracts` 约定来选择 edge 的 `fromPath`；"
-                "只有 inputContracts 显式标记 allowMultiple=true 或 maxConnections>1 的输入才允许多条边连接到同一个 toInputKey；"
-                "必须生成完整 runtimeSpecs.riskSpec / runtimeSpecs.eeSpec / runtimeSpecs.orderSpec；"
-                "riskSpec 必须显式声明 fallbackPolicy.whenStrategyRiskMissing；"
-                "eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec，legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee；"
-                " workflow.description 必须包含简短 Agent 结论：策略主要劣势、推荐风控类型、建议退出规则和人工复核点；"
-                "不要复述历史对话，也不要把原始策略描述再次展开到正文中。"
-            ),
-            "files": [],
-        }
-        strategy_intent = self._artifact_content(session, "strategy_intent")
-        files = list(variables["files"])
-        if isinstance(strategy_intent, Mapping):
-            files.append(
-                {
-                    "name": "strategy_intent.json",
-                    "content": json.dumps(strategy_intent, ensure_ascii=False, indent=2),
-                    "mime_type": "application/json",
-                }
-            )
-        if self._preset_schema_doc.strip():
-            files.append(
-                {
-                    "name": "preset_schema.md",
-                    "content": self._preset_schema_doc,
-                    "mime_type": "text/markdown",
-                }
-            )
-        if self._preset_authoring_guide.strip():
-            files.append(
-                {
-                    "name": "preset_authoring_guide.md",
-                    "content": self._preset_authoring_guide,
-                    "mime_type": "text/markdown",
-                }
-            )
-        if self._ai_preset_generation_guide.strip():
-            files.append(
-                {
-                    "name": "ai_preset_generation_guide.md",
-                    "content": self._ai_preset_generation_guide,
-                    "mime_type": "text/markdown",
-                }
-            )
-        if self._risk_ee_operation_guide.strip():
-            files.append(
-                {
-                    "name": "risk_ee_v2_operation_guide.md",
-                    "content": self._risk_ee_operation_guide,
-                    "mime_type": "text/markdown",
-                }
-            )
-        variables["files"] = files
-        variables["attachment_context_hint"] = _build_attachment_context_hint(files)
-        return variables
-
-    def _build_preset_llm_variables_with_registry(
-        self,
-        session: AgentChatSession,
-        node_registry: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        variables = self._build_preset_llm_variables(session)
-        files = list(variables["files"])
-        files.append(
-            {
-                "name": "node_registry.json",
-                "content": json.dumps(node_registry, ensure_ascii=False, indent=2),
-                "mime_type": "application/json",
-            }
-        )
-        variables["files"] = files
-        variables["attachment_context_hint"] = _build_attachment_context_hint(files)
-        return variables
-
-    def _build_preset_revision_llm_variables(
-        self,
-        session: AgentChatSession,
-        *,
-        current_preset: Mapping[str, Any],
-        preset_id: str,
-        node_registry: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        variables = self._build_llm_variables(session)
-        files = list(variables.get("files") or [])
-        files.append(
-            {
-                "name": "current_preset.json",
-                "content": json.dumps(current_preset, ensure_ascii=False, indent=2),
-                "mime_type": "application/json",
-            }
-        )
-        files.append(
-            {
-                "name": "node_registry.json",
-                "content": json.dumps(node_registry, ensure_ascii=False, indent=2),
-                "mime_type": "application/json",
-            }
-        )
-        if self._preset_schema_doc.strip():
-            files.append({"name": "preset_schema.md", "content": self._preset_schema_doc, "mime_type": "text/markdown"})
-        if self._preset_authoring_guide.strip():
-            files.append({"name": "preset_authoring_guide.md", "content": self._preset_authoring_guide, "mime_type": "text/markdown"})
-        if self._ai_preset_generation_guide.strip():
-            files.append({"name": "ai_preset_generation_guide.md", "content": self._ai_preset_generation_guide, "mime_type": "text/markdown"})
-        if self._risk_ee_operation_guide.strip():
-            files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
-        if self._upgrade3_doc.strip():
-            files.append({"name": "strategy_studio_upgrade3.md", "content": self._upgrade3_doc, "mime_type": "text/markdown"})
-        attachment_context_hint = _build_attachment_context_hint(files)
-        return {
-            **variables,
-            "target_preset_id": preset_id,
-            "files": files,
-            "request_context_hint": attachment_context_hint,
-            "attachment_context_hint": attachment_context_hint,
-            "revision_generation_hint": (
-                "这是对现有 SPEC V2 preset 的定向修改，不是从零生成。"
-                " 必须保留未被用户明确修改的结构与字段，不能切回 V1 语义。"
-                " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
-                " riskSpec 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
-                " eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec；legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee。"
-                " 所有新增或修改的 edge 必须严格遵循 node_registry 中 outputContract/inputContracts；只有 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多边连接。"
-                " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
-                " 输出完整修订后的 preset JSON 对象。"
-            ),
-        }
-
     def _build_workflow_revision_llm_variables(
         self,
         session: AgentChatSession,
@@ -1757,12 +1088,6 @@ class AgentsService:
                 "mime_type": "application/json",
             }
         )
-        if self._preset_schema_doc.strip():
-            files.append({"name": "preset_schema.md", "content": self._preset_schema_doc, "mime_type": "text/markdown"})
-        if self._preset_authoring_guide.strip():
-            files.append({"name": "preset_authoring_guide.md", "content": self._preset_authoring_guide, "mime_type": "text/markdown"})
-        if self._ai_preset_generation_guide.strip():
-            files.append({"name": "ai_preset_generation_guide.md", "content": self._ai_preset_generation_guide, "mime_type": "text/markdown"})
         if self._risk_ee_operation_guide.strip():
             files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
         if self._upgrade3_doc.strip():
@@ -1883,7 +1208,7 @@ class AgentsService:
             f"Agent conclusion ({_now()}): {summary} "
             f"Recommended risk controls: {risk_text} "
             f"Suggested exit rules: {exit_text} "
-            "Review market regime fit, slippage assumptions, and live-order permissions before syncing this workflow to a preset."
+            "Review market regime fit, slippage assumptions, and live-order permissions before live deployment."
         )
 
     def _build_workflow_revision_description_note(self, session: AgentChatSession) -> str:
@@ -1895,7 +1220,7 @@ class AgentsService:
             request = request[:359].rstrip() + "…"
         return (
             f"Agent conclusion ({_now()}): {request} "
-            "The revision should be reviewed for strategy weaknesses, risk policy fit, exit-rule coverage, order safety, and simulation assumptions before live deployment or preset sync."
+            "The revision should be reviewed for strategy weaknesses, risk policy fit, exit-rule coverage, order safety, and simulation assumptions before live deployment."
         )
 
     def _normalize_workflow_evaluation_payload(self, payload: Any) -> dict[str, Any]:
@@ -2034,398 +1359,6 @@ class AgentsService:
         updated["description"] = self._append_description_note(updated.get("description"), note)
         return updated
 
-    def _with_preset_workflow_description_note(
-        self,
-        preset: Mapping[str, Any],
-        note: str,
-    ) -> dict[str, Any]:
-        updated = copy.deepcopy(dict(preset))
-        workflow = updated.get("workflow")
-        if isinstance(workflow, Mapping):
-            workflow_dict = copy.deepcopy(dict(workflow))
-            workflow_dict["description"] = self._append_description_note(workflow_dict.get("description"), note)
-            updated["workflow"] = workflow_dict
-        return updated
-
-    def _build_preset_content(
-        self,
-        strategy_intent: Mapping[str, Any],
-        node_registry: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        available_types = {
-            str(item.get("nodeType") or "").strip()
-            for item in node_registry
-            if isinstance(item, Mapping)
-        }
-        symbol = self._resolve_preset_symbol(strategy_intent)
-        timeframe = self._normalize_preset_timeframe(
-            strategy_intent.get("strategy", {}).get("timeframe")
-            if isinstance(strategy_intent.get("strategy"), Mapping)
-            else None
-        )
-        summary = self._string_list_join([strategy_intent.get("summary")], fallback="Agent Generated Preset")
-        direction = self._string_value(
-            strategy_intent.get("strategy", {}).get("direction")
-            if isinstance(strategy_intent.get("strategy"), Mapping)
-            else None,
-            fallback="long_only",
-        )
-        style = self._string_value(
-            strategy_intent.get("strategy", {}).get("style")
-            if isinstance(strategy_intent.get("strategy"), Mapping)
-            else None,
-            fallback="strategy",
-        )
-        instrument = self._normalize_instrument(
-            strategy_intent.get("market", {}).get("instrument")
-            if isinstance(strategy_intent.get("market"), Mapping)
-            else None
-        )
-        preset_id = self._slugify_identifier(f"{style}_{instrument}_{timeframe}_research")
-        preset_name = self._titleize_preset_name(summary)
-        description = self._string_list_join(
-            [strategy_intent.get("summary"), *self._collect_rule_sentences(strategy_intent)],
-            fallback="Draft research preset generated from strategy intent.",
-            limit=360,
-        )
-        entry_rules = self._collect_rule_items(strategy_intent, "entry")
-        exit_rules = self._collect_rule_items(strategy_intent, "exit")
-        risk_rules = self._collect_rule_items(strategy_intent, "risk")
-        risk_spec = build_minimal_risk_management_spec(
-            workflow_id=preset_id,
-            strategy_id=preset_id,
-            symbols=[symbol],
-            asset_class=instrument,
-        )
-        ee_spec = build_strategy_exit_engine_spec(
-            workflow_id=preset_id,
-            strategy_id=preset_id,
-            symbols=[symbol],
-            timeframe=timeframe,
-            hard_stop_points=10,
-            take_profit_rr=2.0,
-        ).model_dump(by_alias=True, exclude_none=True, mode="json")
-        order_spec = build_default_order_spec()
-
-        def has(node_type: str) -> bool:
-            return node_type in available_types
-
-        nodes: list[dict[str, Any]] = []
-        edges: list[dict[str, Any]] = []
-        output_node_id = "decision_engine"
-
-        if has("source.market_bars"):
-            nodes.append(
-                {
-                    "nodeId": "market_bars",
-                    "type": "source.market_bars",
-                    "title": "Market Bars",
-                    "config": {
-                        "symbol": "{{symbol}}",
-                        "timeframe": "{{timeframe}}",
-                        "lookbackBars": "{{lookback_bars}}",
-                    },
-                }
-            )
-        if has("source.market_quote"):
-            nodes.append(
-                {
-                    "nodeId": "market_quote",
-                    "type": "source.market_quote",
-                    "title": "Market Quote",
-                    "config": {"symbol": "{{symbol}}"},
-                }
-            )
-        if has("source.account_positions"):
-            nodes.append(
-                {
-                    "nodeId": "account_positions",
-                    "type": "source.account_positions",
-                    "title": "Account Positions",
-                    "config": {},
-                }
-            )
-        if has("feature.indicator_pack"):
-            nodes.append(
-                {
-                    "nodeId": "indicator_pack",
-                    "type": "feature.indicator_pack",
-                    "title": "Indicator Pack",
-                    "config": {
-                        "hmaLen": 21,
-                        "rsiLen": 14,
-                        "adxLen": 14,
-                        "adxSmooth": 14,
-                    },
-                }
-            )
-        decision_node_type = (
-            "decision.signal_rule_engine"
-            if has("decision.signal_rule_engine")
-            else "decision.coded_signal"
-            if has("decision.coded_signal")
-            else None
-        )
-        if decision_node_type is not None:
-            nodes.append(
-                {
-                    "nodeId": "decision_engine",
-                    "type": decision_node_type,
-                    "title": "Decision Engine",
-                    "config": {
-                        "direction": direction,
-                        "mode": "{{execution_mode}}",
-                        "summary": summary,
-                        "entryRules": entry_rules,
-                        "exitRules": exit_rules,
-                        "riskRules": risk_rules,
-                    },
-                }
-            )
-        if has("risk.signal_guardrails"):
-            nodes.append(
-                {
-                    "nodeId": "guardrails",
-                    "type": "risk.signal_guardrails",
-                    "title": "Signal Guardrails",
-                    "config": {
-                        "mode": "{{execution_mode}}",
-                        "maxPositions": "{{max_positions}}",
-                        "allowLiveOrders": False,
-                        "requiresHumanReview": True,
-                    },
-                }
-            )
-            output_node_id = "guardrails"
-        if has("execution.trade_signal_batch"):
-            nodes.append(
-                {
-                    "nodeId": "signal_batch",
-                    "type": "execution.trade_signal_batch",
-                    "title": "Trade Signal Batch",
-                    "config": {
-                        "mode": "{{execution_mode}}",
-                        "publish": False,
-                        "requireReview": True,
-                    },
-                }
-            )
-            output_node_id = "signal_batch"
-        if has("signal.trade_plan"):
-            nodes.append(
-                {
-                    "nodeId": "trade_plan",
-                    "type": "signal.trade_plan",
-                    "title": "Trade Plan",
-                    "config": {
-                        "includeRiskSummary": True,
-                        "includeExitPlan": True,
-                        "publishable": False,
-                    },
-                }
-            )
-            output_node_id = "trade_plan"
-
-        node_ids = {node["nodeId"] for node in nodes}
-
-        def add_edge(from_node: str, to_node: str, to_key: str, from_path: str = "$") -> None:
-            if from_node not in node_ids or to_node not in node_ids:
-                return
-            edges.append(
-                {
-                    "fromNodeId": from_node,
-                    "toNodeId": to_node,
-                    "toInputKey": to_key,
-                    "fromPath": from_path,
-                }
-            )
-
-        add_edge("market_bars", "indicator_pack", "bars", "$.data.bars")
-        add_edge("indicator_pack", "decision_engine", "features")
-        add_edge("market_quote", "decision_engine", "market")
-        add_edge("account_positions", "guardrails", "account")
-        add_edge("market_quote", "guardrails", "market")
-        add_edge("decision_engine", "guardrails", "decision")
-        add_edge("guardrails", "signal_batch", "decision")
-        add_edge("signal_batch", "trade_plan", "strategy")
-
-        return {
-            "id": preset_id,
-            "version": "1.0.0",
-            "name": preset_name,
-            "category": "signal",
-            "description": description,
-            "lifecycle": {
-                "status": "draft",
-                "requires_review": True,
-                "source": "agent",
-            },
-            "source": "agent",
-            "tags": self._build_preset_tags(style=style, instrument=instrument, timeframe=timeframe, direction=direction),
-            "parameters": {
-                "fields": [
-                    {"name": "symbol", "label": "Symbol", "component": "text", "default": symbol},
-                    {"name": "timeframe", "label": "Timeframe", "component": "select", "default": timeframe, "options": [timeframe]},
-                    {"name": "lookback_bars", "label": "Lookback Bars", "component": "number", "default": 260},
-                    {"name": "execution_mode", "label": "Execution Mode", "component": "select", "default": "research", "options": ["research", "paper"]},
-                    {"name": "max_positions", "label": "Max Positions", "component": "number", "default": 1},
-                ]
-            },
-            "workflow": {
-                "workflowId": preset_id,
-                "name": preset_name,
-                "category": "signal",
-                "description": description,
-                "status": "draft",
-                "metadata": {
-                    "instrument": instrument,
-                    "direction": direction,
-                    "style": style,
-                    "summary": summary,
-                },
-                "nodes": nodes,
-                "edges": edges,
-                "outputNodeId": output_node_id if output_node_id in node_ids else None,
-                "executionProfile": {
-                    "mode": "research",
-                    "symbol": "{{symbol}}",
-                    "timeframe": "{{timeframe}}",
-                    "duration": "{{lookback_bars}} bars",
-                    "subscriptionTargets": [
-                        {
-                            "symbol": "{{symbol}}",
-                            "stream": "bars",
-                            "timeframe": "{{timeframe}}",
-                            "historyLookback": "{{lookback_bars}} bars",
-                            "realtimeRequired": True,
-                            "metadata": {"source": "execution_profile"},
-                        }
-                    ],
-                },
-                "outputContract": {
-                    "type": "trade_signal_batch",
-                    "publishable": False,
-                },
-                "runtimeSpecs": {
-                    "riskSpec": risk_spec,
-                    "eeSpec": ee_spec,
-                    "orderSpec": order_spec,
-                },
-                "simulationSpec": {"schemaVersion": "simulation.v0", "enabled": False},
-            },
-            "validationNotes": [
-                "riskSpec is explicit RiskManagementSpecV2 with draft Minimal Guardrails.",
-                "eeSpec is explicit ExitEngineSpecV2 using layered fixed-points hard stop and RR take profit.",
-                "orderSpec disables live orders and requires human review.",
-            ],
-        }
-
-    @staticmethod
-    def _string_value(value: Any, *, fallback: str) -> str:
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-        return fallback
-
-    @staticmethod
-    def _string_list_join(values: list[Any], *, fallback: str, limit: int | None = None) -> str:
-        parts = [str(item).strip() for item in values if isinstance(item, str) and item.strip()]
-        text = " ".join(parts) if parts else fallback
-        if limit is not None and len(text) > limit:
-            return text[: limit - 1].rstrip() + "…"
-        return text
-
-    @staticmethod
-    def _normalize_instrument(value: Any) -> str:
-        if not isinstance(value, str):
-            return "stocks"
-        lowered = value.strip().lower()
-        if lowered in {"stock", "stocks", "equity", "equities"}:
-            return "stocks"
-        if lowered in {"future", "futures"}:
-            return "futures"
-        if lowered in {"option", "options"}:
-            return "options"
-        return lowered or "stocks"
-
-    @staticmethod
-    def _normalize_preset_timeframe(value: Any) -> str:
-        if not isinstance(value, str):
-            return "1d"
-        lowered = value.strip().lower()
-        aliases = {
-            "daily": "1d",
-            "day": "1d",
-            "1day": "1d",
-            "1 day": "1d",
-            "5m": "5m",
-            "5min": "5m",
-            "5 mins": "5m",
-            "15m": "15m",
-            "1h": "1h",
-            "hourly": "1h",
-            "weekly": "1w",
-            "1w": "1w",
-        }
-        return aliases.get(lowered, lowered or "1d")
-
-    @staticmethod
-    def _resolve_preset_symbol(strategy_intent: Mapping[str, Any]) -> str:
-        market = strategy_intent.get("market")
-        if isinstance(market, Mapping):
-            symbols = market.get("symbols")
-            if isinstance(symbols, list):
-                for item in symbols:
-                    if isinstance(item, str) and item.strip():
-                        return item.strip().upper()
-            instrument = str(market.get("instrument") or "").strip().lower()
-            if instrument in {"future", "futures"}:
-                return "MNQ"
-        return "SPY"
-
-    @staticmethod
-    def _collect_rule_items(strategy_intent: Mapping[str, Any], field: str) -> list[str]:
-        rules = strategy_intent.get("rules")
-        if not isinstance(rules, Mapping):
-            return []
-        value = rules.get(field)
-        if not isinstance(value, list):
-            return []
-        items = [str(item).strip() for item in value if isinstance(item, str) and item.strip()]
-        return items[:6]
-
-    def _collect_rule_sentences(self, strategy_intent: Mapping[str, Any]) -> list[str]:
-        return [
-            *self._collect_rule_items(strategy_intent, "entry")[:2],
-            *self._collect_rule_items(strategy_intent, "exit")[:2],
-            *self._collect_rule_items(strategy_intent, "risk")[:2],
-        ]
-
-    @staticmethod
-    def _slugify_identifier(value: str) -> str:
-        normalized = re.sub(r"[^a-zA-Z0-9]+", "_", str(value or "").strip().lower())
-        normalized = normalized.strip("_")
-        return normalized or f"preset_{uuid4().hex[:8]}"
-
-    @staticmethod
-    def _titleize_preset_name(value: str) -> str:
-        words = [part for part in re.split(r"[\s_\-]+", value.strip()) if part]
-        if not words:
-            return "Agent Generated Preset"
-        return " ".join(word[:1].upper() + word[1:] for word in words[:8])
-
-    @staticmethod
-    def _build_preset_tags(*, style: str, instrument: str, timeframe: str, direction: str) -> list[str]:
-        tags = [style, instrument, timeframe, direction, "research"]
-        deduped: list[str] = []
-        seen: set[str] = set()
-        for item in tags:
-            normalized = re.sub(r"[^a-z0-9]+", "-", item.strip().lower()).strip("-")
-            if not normalized or normalized in seen:
-                continue
-            seen.add(normalized)
-            deduped.append(normalized)
-        return deduped
-
     @staticmethod
     def _should_attach_request(content: str) -> bool:
         return len([line for line in content.splitlines() if line.strip()]) > 1
@@ -2434,10 +1367,6 @@ class AgentsService:
     def _estimate_duration_ms(action_id: str) -> int:
         estimates = {
             "generate_strategy_intent": 12_000,
-            "generate_preset_yaml": 28_000,
-            "create_workflow_from_preset": 20_000,
-            "modify_preset": 24_000,
-            "apply_preset_revision": 12_000,
             "modify_workflow": 24_000,
             "evaluate_workflow": 8_000,
             "apply_workflow_revision": 12_000,
@@ -2464,8 +1393,6 @@ class AgentsService:
             return None
         if session.state == "awaiting_manual_strategy_intent":
             return await self._apply_manual_strategy_intent(session, normalized)
-        if session.state == "awaiting_manual_preset_yaml":
-            return await self._apply_manual_preset(session, normalized)
         parsed_payload = self._parse_manual_json_object(normalized)
         if session.state == "awaiting_manual_workflow_evaluation":
             evaluation_payload = parsed_payload
@@ -2521,89 +1448,10 @@ class AgentsService:
         )
         updated_session = await self._append_assistant_message(
             updated_session,
-            content="已采纳你手工输入的 `Strategy Intent`，开始生成 `Preset`。",
-            state="running",
+            content="已采纳你手工输入的 `Strategy Intent`。",
+            state="intent_ready",
         )
-        next_run = await self._queue_action_run(
-            self._session_store.get_session(updated_session.session_id),
-            "generate_preset_yaml",
-        )
-        asyncio.create_task(self._execute_action_run(next_run.run_id))
         return self._session_store.get_session(updated_session.session_id)
-
-    async def _apply_manual_preset(
-        self,
-        session: AgentChatSession,
-        raw_content: str,
-    ) -> AgentChatSession:
-        content_type = self._detect_preset_content_type(raw_content)
-        preset_content: str | dict[str, Any]
-        if content_type == "json":
-            try:
-                parsed_json = json.loads(raw_content)
-            except json.JSONDecodeError as exc:
-                return await self._append_assistant_message(
-                    session,
-                    content=f"手工 `Preset` 解析失败：JSON 不合法，错误：{exc.msg}。",
-                    actions=self._build_contextual_actions(session),
-                    state="awaiting_manual_preset_yaml",
-                )
-            if not isinstance(parsed_json, Mapping):
-                return await self._append_assistant_message(
-                    session,
-                    content="手工 `Preset` 校验失败：JSON 顶层必须是对象。",
-                    actions=self._build_contextual_actions(session),
-                    state="awaiting_manual_preset_yaml",
-                )
-            preset_content = dict(parsed_json)
-        else:
-            preset_content = self._extract_yaml_text(raw_content, None)
-            if not preset_content.strip():
-                return await self._append_assistant_message(
-                    session,
-                    content="手工 `Preset YAML` 不能为空，请直接发送完整 YAML。",
-                    actions=self._build_contextual_actions(session),
-                    state="awaiting_manual_preset_yaml",
-                )
-        validation = await self._validate_preset_content(preset_content, content_type=content_type)
-        if not bool(validation.get("ok")):
-            issues = validation.get("issues")
-            return await self._append_assistant_message(
-                session,
-                content=f"手工 `Preset` 校验失败：{issues}。请修正后重新发送。",
-                actions=self._build_contextual_actions(session),
-                state="awaiting_manual_preset_yaml",
-            )
-        artifacts = [
-            AgentArtifact(
-                artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="preset_yaml",
-                title="Preset YAML" if content_type == "yaml" else "Preset JSON",
-                content=preset_content,
-                metadata={"source": "manual_user_input", "contentType": content_type},
-                createdAt=_now(),
-            ),
-            AgentArtifact(
-                artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="preset_validation",
-                title="Preset Validation",
-                content=validation,
-                metadata={"source": "manual_user_input", "contentType": content_type},
-                createdAt=_now(),
-            ),
-        ]
-        updated_session = self._session_store.get_session(session.session_id)
-        for artifact in artifacts:
-            updated_session = await self._save_artifact(updated_session, artifact, state="preset_ready")
-        return await self._append_assistant_message(
-            updated_session,
-            content="已采纳你手工输入的 `Preset`，并通过校验。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
-            actions=[
-                self._make_action("create_workflow_from_preset", "创建 Workflow", "/create_workflow_from_preset", variant="primary"),
-                self._make_action("artifacts", "查看 YAML", "/artifacts"),
-            ],
-            state="preset_ready",
-        )
 
     async def _apply_manual_workflow_revision(
         self,
@@ -2830,24 +1678,6 @@ class AgentsService:
         return None
 
     @staticmethod
-    def _extract_preset_content(payload: Any) -> Mapping[str, Any] | None:
-        if not isinstance(payload, Mapping):
-            return None
-        preset = payload.get("preset")
-        if isinstance(preset, Mapping):
-            return preset
-        if isinstance(payload.get("workflow"), Mapping):
-            return payload
-        return None
-
-    @staticmethod
-    def _detect_preset_content_type(raw_content: str) -> str:
-        normalized = raw_content.strip()
-        if normalized.startswith("{"):
-            return "json"
-        return "yaml"
-
-    @staticmethod
     def _parse_manual_json_object(raw_content: str) -> Mapping[str, Any] | None:
         normalized = raw_content.strip()
         if not normalized:
@@ -2871,7 +1701,7 @@ class AgentsService:
         if isinstance(session_context, Mapping):
             return session_context
         latest_request = self._latest_user_request(session)
-        marker = "Current preset context:" if target == "preset" else "Current workflow context:"
+        marker = "Current workflow context:"
         if marker not in latest_request:
             raise RuntimeError(f"{target} context marker is missing from latest request")
         raw_context = latest_request.split(marker, 1)[1].strip()
@@ -2960,7 +1790,7 @@ class AgentsService:
     @staticmethod
     def _extract_yaml_text(text: str | None, payload: Any) -> str:
         if isinstance(payload, Mapping):
-            for key in ("preset_yaml", "yaml", "content", "text"):
+            for key in ("yaml", "content", "text"):
                 value = payload.get(key)
                 if isinstance(value, str) and value.strip():
                     return value.strip()
@@ -2978,59 +1808,6 @@ class AgentsService:
         if isinstance(items, list):
             return [item for item in items if isinstance(item, Mapping)]
         return []
-
-    async def _validate_preset_yaml(self, yaml_text: str) -> dict[str, Any]:
-        return await self._validate_preset_content(yaml_text, content_type="yaml")
-
-    async def _validate_preset_content(
-        self,
-        content: str | Mapping[str, Any],
-        *,
-        content_type: str,
-    ) -> dict[str, Any]:
-        return await self._strategy_studio_request(
-            "POST",
-            "/strategy-studio/presets/validate",
-            json_payload={"contentType": content_type, "content": content},
-        )
-
-    async def _import_preset_yaml(self, yaml_text: str) -> dict[str, Any]:
-        return await self._import_preset_content(yaml_text, content_type="yaml")
-
-    async def _import_preset_content(
-        self,
-        content: str | Mapping[str, Any],
-        *,
-        content_type: str,
-    ) -> dict[str, Any]:
-        return await self._strategy_studio_request(
-            "POST",
-            "/strategy-studio/presets/import",
-            json_payload={"contentType": content_type, "content": content, "conflictPolicy": "overwrite"},
-        )
-
-    async def _install_preset(self, preset_id: str) -> dict[str, Any]:
-        return await self._strategy_studio_request(
-            "POST",
-            f"/strategy-studio/presets/{preset_id}/install",
-            json_payload={},
-        )
-
-    async def _fetch_preset_detail(self, preset_id: str) -> dict[str, Any]:
-        return await self._strategy_studio_request("GET", f"/strategy-studio/presets/{preset_id}")
-
-    async def _update_preset_content(
-        self,
-        preset_id: str,
-        content: str | Mapping[str, Any],
-        *,
-        content_type: str,
-    ) -> dict[str, Any]:
-        return await self._strategy_studio_request(
-            "PUT",
-            f"/strategy-studio/presets/{preset_id}",
-            json_payload={"contentType": content_type, "content": content, "conflictPolicy": "overwrite"},
-        )
 
     async def _fetch_workflow_detail(self, workflow_id: str) -> dict[str, Any]:
         return await self._strategy_studio_request("GET", f"/strategy-studio/workflows/{workflow_id}")
@@ -3111,17 +1888,6 @@ class AgentsService:
             return (
                 f"`{action_id}` 执行失败：{normalized_error}\n"
                 "你可以直接在对话框里发送符合预期结构的 JSON，系统会把它当作 `Strategy Intent` 结果继续往下执行。"
-            )
-        if action_id == "generate_preset_yaml":
-            return (
-                f"`{action_id}` 执行失败：{normalized_error}\n"
-                "你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；"
-                "系统会先校验，通过后直接作为 `Preset` 结果使用。"
-            )
-        if action_id == "modify_preset":
-            return (
-                f"`{action_id}` 执行失败：{normalized_error}\n"
-                "请确认请求中包含 `Current preset context:` 后跟完整 JSON，并且目标对象是 SPEC V2 preset。"
             )
         if action_id == "modify_workflow":
             return (

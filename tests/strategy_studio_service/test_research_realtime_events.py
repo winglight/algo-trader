@@ -156,7 +156,6 @@ class _ResearchRepository:
         action_type: str,
         note: str | None,
         linked_workflow_id: str | None,
-        linked_preset_id: str | None,
         linked_strategy_id: str | None,
         metadata: Mapping[str, Any],
     ) -> dict[str, Any]:
@@ -168,7 +167,6 @@ class _ResearchRepository:
             "actionType": action_type,
             "note": note,
             "linkedWorkflowId": linked_workflow_id,
-            "linkedPresetId": linked_preset_id,
             "linkedStrategyId": linked_strategy_id,
             "metadata": dict(metadata),
         }

@@ -11,8 +11,6 @@ from .research_schemas import (
     StudioResearchCollectRunRequest,
     StudioResearchCollectRunResponse,
     StudioResearchEvaluationResponse,
-    StudioResearchGeneratePresetRequest,
-    StudioResearchGeneratePresetResponse,
     StudioResearchGenerateSubtitlesResponse,
     StudioResearchGenerateWorkflowRequest,
     StudioResearchGenerateWorkflowResponse,
@@ -218,26 +216,6 @@ async def generate_research_source_subtitles(source_id: str, request: Request) -
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return StudioResearchGenerateSubtitlesResponse(ok=True, status="queued", source=source)
-
-
-@router.post(
-    "/strategy-studio/research/sources/{source_id}/generate-preset",
-    response_model=StudioResearchGeneratePresetResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-async def generate_research_preset(
-    source_id: str,
-    payload: StudioResearchGeneratePresetRequest,
-    request: Request,
-) -> StudioResearchGeneratePresetResponse:
-    try:
-        return await _service(request).generate_preset(source_id, payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
 @router.post(

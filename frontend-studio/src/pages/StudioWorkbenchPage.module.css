@@ -193,6 +193,7 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  gap: 8px;
 }
 
 .workflowRailCollapsed {
@@ -304,17 +305,31 @@
   border-radius: 14px;
   overflow: hidden;
   background: #f8fafc;
+  flex: 0 0 auto;
 }
 
 .workflowAvailabilityTabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 0;
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
   font: inherit;
-  font-size: 13px;
   font-weight: 700;
-  min-height: 38px;
+  line-height: 1.2;
+  min-height: 40px;
+  min-width: 0;
+  padding: 9px 10px;
+}
+
+.workflowAvailabilityTabs button span {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .workflowAvailabilityTabs .workflowAvailabilityTabActive {
@@ -322,10 +337,71 @@
   color: #ffffff;
 }
 
+.workspaceSearchRow,
 .workflowSearchRow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 42px;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) repeat(2, 40px);
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.workspaceSearchRow input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 40px;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  background: #ffffff;
+  color: #0f172a;
+  font: inherit;
+  padding: 8px 10px;
+  outline: none;
+}
+
+.workspaceSearchRow input::placeholder {
+  color: #64748b;
+}
+
+.workspaceSearchRow input:focus {
+  border-color: rgba(96, 165, 250, 0.9);
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.16);
+}
+
+.squareIconButton {
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  min-height: 40px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 12px;
+  background: #ffffff;
+  color: #243244;
+  cursor: pointer;
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  padding: 0;
+}
+
+.squareIconButton svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.4;
+}
+
+.squareIconButton:hover,
+.squareIconButton:focus-visible {
+  border-color: rgba(96, 165, 250, 0.9);
+  color: #1d4ed8;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.14);
 }
 
 .workflowSearchButton {
@@ -389,6 +465,16 @@
   color: #2563eb !important;
 }
 
+.workspaceListMeta {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  text-align: right;
+}
+
 .workspaceBadge,
 .sectionEyebrow {
   display: inline-flex;
@@ -419,7 +505,6 @@
   justify-content: space-between;
 }
 
-.deletePresetButton,
 .deleteWorkflowButton {
   margin-left: auto;
 }
@@ -620,11 +705,6 @@
   margin-top: 10px;
   color: var(--text-secondary);
   font-size: 13px;
-}
-
-.breadcrumbPresetSource {
-  font-size: 12px;
-  color: var(--text-tertiary);
 }
 
 .tabButton,
@@ -1429,41 +1509,6 @@
   font-size: 12px;
 }
 
-.presetWorkflowGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 12px;
-}
-
-.presetWorkflowCard {
-  display: grid;
-  gap: 8px;
-  text-align: left;
-  padding: 14px;
-  border-radius: 8px;
-  border: 1px solid rgba(208, 222, 236, 0.92);
-  background: #ffffff;
-  color: inherit;
-  cursor: pointer;
-  font: inherit;
-  min-width: 0;
-}
-
-.presetWorkflowCard:hover {
-  border-color: rgba(37, 99, 235, 0.42);
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
-}
-
-.presetWorkflowCard strong {
-  color: #0f172a;
-}
-
-.presetWorkflowCard > span {
-  color: var(--text-secondary);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
 .summaryCardHeader {
   display: flex;
   justify-content: space-between;
@@ -2083,7 +2128,6 @@
     flex-direction: column;
   }
 
-  .deletePresetButton,
   .deleteWorkflowButton {
     margin-left: 0;
   }

@@ -222,6 +222,44 @@
   opacity: 0.6;
 }
 
+.searchHistoryList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.searchHistoryItem {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #ffffff;
+}
+
+.searchHistoryItem button {
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #475569;
+  padding: 5px 8px;
+}
+
+.searchHistoryItem button:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.searchHistoryRemove {
+  flex: 0 0 auto;
+  border-left: 1px solid #cbd5e1 !important;
+  color: #64748b !important;
+  font-weight: 800;
+}
+
 .sideTabs {
   display: grid;
   flex: 0 0 auto;

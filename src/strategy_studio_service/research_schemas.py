@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .schemas import StrategyStudioPreset, StrategyStudioWorkflowDefinition, StrategyStudioWorkflowValidationIssue
+from .schemas import StrategyStudioWorkflowDefinition, StrategyStudioWorkflowValidationIssue
 
 
 def default_research_source_urls() -> dict[str, list[str]]:
@@ -187,7 +187,6 @@ class StudioResearchActionRequest(BaseModel):
     duplicate_of_source_id: str | None = Field(default=None, alias="duplicateOfSourceId")
     linked_strategy_id: str | None = Field(default=None, alias="linkedStrategyId")
     linked_workflow_id: str | None = Field(default=None, alias="linkedWorkflowId")
-    linked_preset_id: str | None = Field(default=None, alias="linkedPresetId")
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -220,25 +219,6 @@ class StudioResearchGenerateSubtitlesResponse(BaseModel):
     subtitle_format: str | None = Field(default=None, alias="subtitleFormat")
     subtitle_source: str | None = Field(default=None, alias="subtitleSource")
     error: str | None = None
-
-
-class StudioResearchGeneratePresetRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    preset_id: str | None = Field(default=None, alias="presetId")
-    name: str | None = None
-    category: str = "research"
-    conflict_policy: Literal["reject", "overwrite", "version"] = Field(default="version", alias="conflictPolicy")
-
-
-class StudioResearchGeneratePresetResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    preset: StrategyStudioPreset
-    source: StudioResearchSourceSummary
-    created: bool
-    issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
-    updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
 class StudioResearchGenerateWorkflowRequest(BaseModel):

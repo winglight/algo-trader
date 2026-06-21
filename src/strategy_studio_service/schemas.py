@@ -530,13 +530,10 @@ class StrategyStudioRuntimeSpecs(BaseModel):
 class StrategyStudioWorkflowOrigin(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    source_type: Literal["manual", "preset", "agent_generated", "imported"] = Field(
+    source_type: Literal["manual", "agent_generated", "imported"] = Field(
         default="manual",
         alias="sourceType",
     )
-    preset_id: str | None = Field(default=None, alias="presetId")
-    preset_version: str | None = Field(default=None, alias="presetVersion")
-    preset_name: str | None = Field(default=None, alias="presetName")
     agent_id: str | None = Field(default=None, alias="agentId")
 
 
@@ -918,8 +915,6 @@ class StrategyStudioWorkflowDetailResponse(BaseModel):
     binding: "StrategyStudioBinding" = Field(default_factory=lambda: StrategyStudioBinding())
     workflow_runs: dict[str, StrategyStudioWorkflowRunState] = Field(default_factory=dict, alias="workflowRuns")
     version_number: int | None = Field(default=None, alias="versionNumber")
-    synced_to_preset: bool = Field(default=False, alias="syncedToPreset")
-    synced_to_preset_at: str | None = Field(default=None, alias="syncedToPresetAt")
     active_version_number: int | None = Field(default=None, alias="activeVersionNumber")
     latest_version_number: int | None = Field(default=None, alias="latestVersionNumber")
     is_active_version: bool = Field(default=True, alias="isActiveVersion")
@@ -933,8 +928,6 @@ class StrategyStudioWorkflowVersionSummary(BaseModel):
     workflow_id: str = Field(alias="workflowId")
     version: int
     change_note: str | None = Field(default=None, alias="changeNote")
-    synced_to_preset: bool = Field(default=False, alias="syncedToPreset")
-    synced_to_preset_at: str | None = Field(default=None, alias="syncedToPresetAt")
     is_active_version: bool = Field(default=False, alias="isActiveVersion")
     is_latest_version: bool = Field(default=False, alias="isLatestVersion")
     updated_at: str | None = Field(default=None, alias="updatedAt")
@@ -949,163 +942,6 @@ class StrategyStudioWorkflowVersionListResponse(BaseModel):
     total: int = 0
     items: list[StrategyStudioWorkflowVersionSummary] = Field(default_factory=list)
 
-
-class StrategyStudioPreset(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    preset_id: str = Field(alias="presetId")
-    version: str = "v1"
-    revision_number: int = Field(default=1, alias="revisionNumber")
-    base_name: str | None = Field(default=None, alias="baseName")
-    name: str
-    category: str = "general"
-    description: str | None = None
-    lifecycle: dict[str, Any] = Field(default_factory=dict)
-    tags: list[str] = Field(default_factory=list)
-    parameters: dict[str, Any] = Field(default_factory=dict)
-    workflow: StrategyStudioWorkflowDefinition
-    source: str | None = None
-    created_by: str | None = Field(default=None, alias="createdBy")
-    updated_at: str | None = Field(default=None, alias="updatedAt")
-    install_count: int = Field(default=0, alias="installCount")
-
-
-class StrategyStudioPresetSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    preset_id: str = Field(alias="presetId")
-    version: str = "v1"
-    revision_number: int = Field(default=1, alias="revisionNumber")
-    base_name: str | None = Field(default=None, alias="baseName")
-    name: str
-    category: str = "general"
-    description: str | None = None
-    source: str | None = None
-    status: str = "draft"
-    requires_review: bool = Field(default=True, alias="requiresReview")
-    tags: list[str] = Field(default_factory=list)
-    updated_at: str | None = Field(default=None, alias="updatedAt")
-    install_count: int = Field(default=0, alias="installCount")
-
-
-class StrategyStudioPresetListResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    items: list[StrategyStudioPresetSummary] = Field(default_factory=list)
-    total: int = 0
-    page: int | None = None
-    page_size: int | None = Field(default=None, alias="pageSize")
-
-
-class StrategyStudioPresetDetailResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    preset: StrategyStudioPreset
-    preset_yaml: str | None = Field(default=None, alias="presetYaml")
-    is_latest_version: bool = Field(default=True, alias="isLatestVersion")
-    updated_at: str | None = Field(default=None, alias="updatedAt")
-
-
-class StrategyStudioPresetVersionSummary(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    preset_id: str = Field(alias="presetId")
-    version: str = "v1"
-    revision_number: int = Field(default=1, alias="revisionNumber")
-    name: str
-    base_name: str | None = Field(default=None, alias="baseName")
-    is_latest_version: bool = Field(default=False, alias="isLatestVersion")
-    updated_at: str | None = Field(default=None, alias="updatedAt")
-
-
-class StrategyStudioPresetVersionListResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    preset_id: str = Field(alias="presetId")
-    page: int = 1
-    page_size: int = Field(default=10, alias="pageSize")
-    total: int = 0
-    items: list[StrategyStudioPresetVersionSummary] = Field(default_factory=list)
-
-
-class StrategyStudioPresetValidateRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    content_type: Literal["yaml", "json"] = Field(default="yaml", alias="contentType")
-    content: str | dict[str, Any]
-
-
-class StrategyStudioPresetValidateResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    ok: bool
-    preset_id: str | None = Field(default=None, alias="presetId")
-    issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
-    normalized_preset: StrategyStudioPreset | None = Field(default=None, alias="normalizedPreset")
-
-
-class StrategyStudioPresetImportRequest(StrategyStudioPresetValidateRequest):
-    model_config = ConfigDict(populate_by_name=True)
-
-    conflict_policy: Literal["reject", "overwrite", "version"] = Field(default="reject", alias="conflictPolicy")
-
-
-class StrategyStudioPresetImportResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    preset: StrategyStudioPreset
-    created: bool = True
-    updated_at: str | None = Field(default=None, alias="updatedAt")
-
-
-class StrategyStudioPresetInstallRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    version: str | None = None
-    name: str | None = None
-    parameters: dict[str, Any] = Field(default_factory=dict)
-    workspace_id: str | None = Field(default=None, alias="workspaceId")
-
-
-class StrategyStudioWorkflowFromPresetRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    preset_id: str = Field(alias="presetId")
-    version: str | None = None
-    name: str | None = None
-    parameters: dict[str, Any] = Field(default_factory=dict)
-    workspace_id: str | None = Field(default=None, alias="workspaceId")
-
-
-class StrategyStudioWorkflowFromPresetResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    preset_id: str = Field(alias="presetId")
-    workflow: StrategyStudioWorkflowDefinition
-    source_workspace_id: str = Field(alias="sourceWorkspaceId")
-    updated_at: str | None = Field(default=None, alias="updatedAt")
-
-
-class StrategyStudioWorkflowSyncPresetRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    preset_id: str | None = Field(default=None, alias="presetId")
-    sync_runtime_specs: bool = Field(default=True, alias="syncRuntimeSpecs")
-    sync_simulation_spec: bool = Field(default=True, alias="syncSimulationSpec")
-    sync_data_subscriptions: bool = Field(default=True, alias="syncDataSubscriptions")
-    sync_layout: bool = Field(default=True, alias="syncLayout")
-
-
-class StrategyStudioWorkflowSyncPresetResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    workflow_id: str = Field(alias="workflowId")
-    preset_id: str = Field(alias="presetId")
-    workflow_version: int | None = Field(default=None, alias="workflowVersion")
-    preset_updated: bool = Field(alias="presetUpdated")
-    preset_revision_number: int | None = Field(default=None, alias="presetRevisionNumber")
-    preset_version: str | None = Field(default=None, alias="presetVersion")
-    synced_at: str | None = Field(default=None, alias="syncedAt")
 
 
 class StrategyStudioSpecTemplateListResponse(BaseModel):
@@ -1150,7 +986,6 @@ class StrategyStudioSpecMigrationResponse(BaseModel):
     before_spec_hash: str | None = Field(default=None, alias="beforeSpecHash")
     after_spec_hash: str | None = Field(default=None, alias="afterSpecHash")
     workflow: StrategyStudioWorkflowDefinition | None = None
-    preset: StrategyStudioPreset | None = None
     applied: bool = False
 
 

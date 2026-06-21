@@ -11,7 +11,6 @@ import {
   fetchResearchSource,
   fetchResearchSources,
   generateResearchSubtitles,
-  generateResearchPreset,
   generateResearchWorkflow,
   saveResearchSettings,
   type StudioResearchCollectRun,
@@ -26,8 +25,7 @@ import { useTopModalDismiss } from '../utils/modalDismiss';
 import styles from './StudioResearchInboxPage.module.css';
 
 interface StudioResearchInboxPageProps {
-  onOpenAgentForIdea?: (source: StudioResearchSource, target: 'preset' | 'workflow') => void;
-  onOpenPreset?: (presetId: string) => void;
+  onOpenAgentForIdea?: (source: StudioResearchSource, target: 'workflow') => void;
   onOpenWorkflow?: (workflowId: string) => void;
 }
 
@@ -71,6 +69,8 @@ const evaluationList = (evaluation: Record<string, unknown> | null | undefined, 
 };
 const researchSourceOptions = ['github', 'youtube', 'reddit', 'tradingview'];
 const researchPageSize = 10;
+const researchSearchHistoryLimit = 8;
+const researchSearchHistoryStorageKey = 'strategy-studio.research.searchHistory';
 const statusLabels: Record<string, string> = {
   review: 'RV',
   user_review: 'RV',
@@ -105,6 +105,38 @@ const isHttpUrl = (value: string): boolean => {
   } catch {
     return false;
   }
+};
+const readResearchSearchHistory = (): string[] => {
+  if (typeof window === 'undefined') {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(researchSearchHistoryStorageKey) ?? '[]');
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .slice(0, researchSearchHistoryLimit);
+  } catch {
+    return [];
+  }
+};
+const writeResearchSearchHistory = (history: string[]) => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  window.localStorage.setItem(
+    researchSearchHistoryStorageKey,
+    JSON.stringify(history.slice(0, researchSearchHistoryLimit))
+  );
+};
+const addResearchSearchHistoryItem = (history: string[], value: string): string[] => {
+  const normalized = value.trim();
+  if (!normalized) {
+    return history;
+  }
+  return [normalized, ...history.filter((item) => item !== normalized)].slice(0, researchSearchHistoryLimit);
 };
 const scoreNumber = (evaluation: Record<string, unknown> | null | undefined, key: string): string | null => {
   const value = evaluation?.[key];
@@ -354,7 +386,6 @@ const markdownBlocks = (markdown: string): Array<{ kind: 'heading' | 'list' | 'p
 
 function StudioResearchInboxPage({
   onOpenAgentForIdea,
-  onOpenPreset,
   onOpenWorkflow
 }: StudioResearchInboxPageProps = {}) {
   const dispatch = useAppDispatch();
@@ -408,6 +439,7 @@ function StudioResearchInboxPage({
     query: ''
   });
   const [searchText, setSearchText] = useState('');
+  const [searchHistory, setSearchHistory] = useState<string[]>(() => readResearchSearchHistory());
   const [noteText, setNoteText] = useState('');
   const [duplicateOfSourceId, setDuplicateOfSourceId] = useState('');
   const listScrollRef = useRef<HTMLDivElement | null>(null);
@@ -477,6 +509,13 @@ function StudioResearchInboxPage({
       setSources((current) => append ? [...current, ...sourcePayload.items] : sourcePayload.items);
       setSourcesPage(sourcePayload.page);
       setSourcesTotal(sourcePayload.total);
+      if (!append && filters.query && sourcePayload.total > 0) {
+        setSearchHistory((current) => {
+          const nextHistory = addResearchSearchHistoryItem(current, filters.query);
+          writeResearchSearchHistory(nextHistory);
+          return nextHistory;
+        });
+      }
       setSelectedId((current) => {
         if (append) {
           return current;
@@ -498,6 +537,20 @@ function StudioResearchInboxPage({
 
   const applySearch = () => {
     setFilters((current) => ({ ...current, query: searchText.trim() }));
+  };
+
+  const applySearchHistory = (value: string) => {
+    const nextQuery = value.trim();
+    setSearchText(nextQuery);
+    setFilters((current) => ({ ...current, query: nextQuery }));
+  };
+
+  const removeSearchHistory = (value: string) => {
+    setSearchHistory((current) => {
+      const nextHistory = current.filter((item) => item !== value);
+      writeResearchSearchHistory(nextHistory);
+      return nextHistory;
+    });
   };
 
   const loadSettingsAndRuns = useCallback(async () => {
@@ -955,33 +1008,9 @@ function StudioResearchInboxPage({
     setFeedback('Duplicate link saved.');
   };
 
-  const linkedPresetId = (source: StudioResearchSource | null | undefined): string | null => {
-    const value = source?.latestAction?.linkedPresetId;
-    return typeof value === 'string' && value.trim() ? value.trim() : null;
-  };
-
   const linkedWorkflowId = (source: StudioResearchSource | null | undefined): string | null => {
     const value = source?.latestAction?.linkedWorkflowId;
     return typeof value === 'string' && value.trim() ? value.trim() : null;
-  };
-
-  const generatePreset = async (source: StudioResearchSource) => {
-    onOpenAgentForIdea?.(source, 'preset');
-    setError(null);
-    setFeedback(null);
-    try {
-      const result = await generateResearchPreset(source.sourceId, {
-        presetId: linkedPresetId(source),
-        name: source.title,
-        category: 'research',
-        conflictPolicy: 'version'
-      });
-      setFeedback(`${result.created ? 'Preset generated' : 'Preset updated'}: ${result.preset.presetId}`);
-      setSources((current) => mergeSource(current, result.source));
-      dispatch(setActiveView('workflow-market'));
-    } catch (nextError) {
-      setError(nextError instanceof Error ? nextError.message : 'Failed to generate preset.');
-    }
   };
 
   const generateWorkflow = async (source: StudioResearchSource) => {
@@ -1206,6 +1235,26 @@ function StudioResearchInboxPage({
                     <button type="button" aria-label="New manual idea" title="New manual idea" onClick={() => setManualModalOpen(true)}>+</button>
                     <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>↓</button>
                   </form>
+                  {searchHistory.length ? (
+                    <div className={styles.searchHistoryList} aria-label="Research search history">
+                      {searchHistory.map((historyItem) => (
+                        <div key={historyItem} className={styles.searchHistoryItem}>
+                          <button type="button" onClick={() => applySearchHistory(historyItem)}>
+                            {historyItem}
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.searchHistoryRemove}
+                            aria-label={`Delete search history ${historyItem}`}
+                            title="Delete history"
+                            onClick={() => removeSearchHistory(historyItem)}
+                          >
+                            x
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                   <div className={styles.filterRow}>
                     <select value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })}>
                       <option value="">All status</option>
@@ -1325,8 +1374,6 @@ function StudioResearchInboxPage({
                   <strong>{formatDateTime(selected.collectedAt)}</strong>
                   <span>Action</span>
                   <strong>{String(selected.latestAction?.actionType || 'none')}</strong>
-                  <span>Preset</span>
-                  <strong>{linkedPresetId(selected) ?? 'n/a'}</strong>
                   <span>Workflow</span>
                   <strong>{linkedWorkflowId(selected) ?? 'n/a'}</strong>
                   <span>Recommended</span>
@@ -1428,15 +1475,9 @@ function StudioResearchInboxPage({
                   ) : null}
                   <button type="button" onClick={() => setNoteModalOpen(true)}>Add Note</button>
                   <button type="button" onClick={() => setDuplicateModalOpen(true)}>Mark Duplicate</button>
-                  <button type="button" onClick={() => void generatePreset(selected)}>
-                    {linkedPresetId(selected) ? 'Update Preset' : 'Generate Preset'}
-                  </button>
                   <button type="button" onClick={() => void generateWorkflow(selected)}>
                     {linkedWorkflowId(selected) ? 'Update Workflow' : 'Generate Workflow'}
                   </button>
-                  {linkedPresetId(selected) && onOpenPreset ? (
-                    <button type="button" onClick={() => onOpenPreset(linkedPresetId(selected) ?? '')}>Open Preset</button>
-                  ) : null}
                   {linkedWorkflowId(selected) && onOpenWorkflow ? (
                     <button type="button" onClick={() => onOpenWorkflow(linkedWorkflowId(selected) ?? '')}>Open Workflow</button>
                   ) : null}

@@ -35,12 +35,9 @@ import { formatBrowserCompactTime, formatBrowserDateTime } from '../utils/time';
 import { hasOpenModal, useTopModalDismiss } from '../utils/modalDismiss';
 import {
   activateWorkflowVersion,
-  archivePreset,
   archiveWorkflow,
   createWorkflow,
-  createWorkflowFromPreset,
   deleteWorkflow,
-  deletePreset,
   debugRunNode,
   fetchBacktestRuns,
   fetchArtifactChart,
@@ -48,10 +45,6 @@ import {
   fetchArtifactPreview,
   fetchActiveWorkspace,
   fetchNodeRegistry,
-  fetchPresetDetail,
-  fetchPresetVersionDetail,
-  fetchPresetVersions,
-  fetchPresets,
   fetchStudioRiskSpecSummary,
   fetchStudioSimulationTemplates,
   fetchSpecSummary,
@@ -65,16 +58,12 @@ import {
   fetchWorkflowRuns,
   fetchWorkflows,
   fetchSimulationRuns,
-  importPreset,
   previewEffectiveRuntime,
   resolveWorkflowBindings,
   runWorkflowAsync,
   saveWorkflow,
   saveWorkflowMetadata,
-  syncWorkflowToPreset,
   startStageJob,
-  updatePreset,
-  validatePreset,
   validateRiskEeSpec,
   validateWorkflow,
   type StudioArtifactChartResponse,
@@ -82,10 +71,6 @@ import {
   type StudioArtifactPreviewResponse,
   type StudioBacktestRunSummary,
   type StudioNodeRegistryResponse,
-  type StudioPresetDetailResponse,
-  type StudioPresetSummary,
-  type StudioPresetValidateResponse,
-  type StudioPresetVersionListResponse,
   type StudioSubscriptionTargetDefinition,
   type StudioRiskEEValidateResponse,
   type StudioEffectiveRuntimePreviewResponse,
@@ -122,10 +107,8 @@ type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs' | 'backte
 type StageId = 'screener' | 'technical' | 'options' | 'signal';
 const ARTIFACT_CHART_WINDOW_SIZE = 500;
 const WORKSPACE_WORKFLOW_PAGE_SIZE = 10;
-const PRESET_PAGE_SIZE = 10;
 const SEARCH_HISTORY_LIMIT = 8;
 const WORKFLOW_SEARCH_HISTORY_STORAGE_KEY = 'strategy-studio.workspace.workflowSearchHistory';
-const PRESET_SEARCH_HISTORY_STORAGE_KEY = 'strategy-studio.workspace.presetSearchHistory';
 type FlowNodeData = {
   title: string;
   nodeType: string;
@@ -148,7 +131,7 @@ type ArtifactChartMarker = {
   price?: number | null;
 };
 type SpecEditorKind = 'risk' | 'ee' | 'order' | 'simulation';
-type AgentDialogMode = 'generate' | 'modify-preset' | 'modify-workflow' | 'research-preset' | 'research-workflow';
+type AgentDialogMode = 'generate' | 'modify-workflow' | 'research-workflow';
 type WorkflowEvaluationReport = {
   evaluation: Record<string, unknown>;
   diff: Record<string, unknown> | null;
@@ -164,13 +147,11 @@ type TemplateHoverDetail = {
 const AGENT_COMMAND_HINTS = [
   { command: '/evaluate_workflow', label: 'Evaluate Workflow', description: 'Analyze the selected workflow without extra input.', modes: ['modify-workflow'] },
   { command: '/modify_workflow', label: 'Modify Workflow', description: 'Change nodes or runtime configuration.', modes: ['modify-workflow'] },
-  { command: '/modify_preset', label: 'Modify Preset', description: 'Generate a revised preset.', modes: ['modify-preset'] },
-  { command: '/generate_strategy_intent', label: 'Strategy Intent', description: 'Generate strategy intent from the request.', modes: ['generate', 'research-preset', 'research-workflow'] },
-  { command: '/generate_preset_yaml', label: 'Preset YAML', description: 'Generate preset JSON/YAML from strategy intent.', modes: ['generate', 'research-preset'] },
+  { command: '/generate_strategy_intent', label: 'Strategy Intent', description: 'Generate strategy intent from the request.', modes: ['generate', 'research-workflow'] },
   { command: '/modify_workflow', label: 'Workflow', description: 'Generate or update a workflow from the idea.', modes: ['research-workflow'] },
-  { command: '/examples', label: 'Examples', description: 'Show sample prompts.', modes: ['generate', 'modify-preset', 'modify-workflow', 'research-preset', 'research-workflow'] },
-  { command: '/status', label: 'Status', description: 'Show session state.', modes: ['generate', 'modify-preset', 'modify-workflow', 'research-preset', 'research-workflow'] },
-  { command: '/artifacts', label: 'Artifacts', description: 'Show generated results.', modes: ['generate', 'modify-preset', 'modify-workflow', 'research-preset', 'research-workflow'] }
+  { command: '/examples', label: 'Examples', description: 'Show sample prompts.', modes: ['generate', 'modify-workflow', 'research-workflow'] },
+  { command: '/status', label: 'Status', description: 'Show session state.', modes: ['generate', 'modify-workflow', 'research-workflow'] },
+  { command: '/artifacts', label: 'Artifacts', description: 'Show generated results.', modes: ['generate', 'modify-workflow', 'research-workflow'] }
 ];
 
 const WORKFLOW_AGENT_SCOPE_HINTS = [
@@ -228,7 +209,7 @@ const titleFromAgentPrompt = (value: string, fallback: string): string => {
     return fallback;
   }
   const withoutPrefix = line
-    .replace(/^(new|create|generate|build|新增|新建|创建)\s+(preset|strategy|spec|策略|预设)[:：-]?\s*/i, '')
+    .replace(/^(new|create|generate|build|新增|新建|创建)\s+(workflow|strategy|spec|策略|工作流)[:：-]?\s*/i, '')
     .trim();
   return normalizeAgentSessionTitlePart(withoutPrefix, fallback);
 };
@@ -265,7 +246,6 @@ const getAgentActionLabel = (session: StudioAgentSession | null, action: Pick<St
 const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
   { key: 'workspace', label: 'Workspace', short: 'WS' },
   { key: 'research', label: 'Research', short: 'RS' },
-  { key: 'workflow-market', label: 'Presets', short: 'PR' },
   { key: 'agents', label: 'Agents', short: 'AG' },
   { key: 'backtests', label: 'Backtests', short: 'BT' },
   { key: 'simulations', label: 'Simulations', short: 'SIM' }
@@ -445,7 +425,7 @@ const humanizeTemplateKey = (value: string): string =>
   value
     .replace(/^ee_template\./, '')
     .replace(/^order_spec\./, '')
-    .replace(/^risk_preset\./, '')
+    .replace(/^risk_template\./, '')
     .replace(/[._-]+/g, ' ')
     .replace(/\brr\b/gi, 'RR')
     .replace(/\bee\b/gi, 'EE')
@@ -569,7 +549,7 @@ const buildRuleTemplateDetail = (ruleId: string): TemplateHoverDetail => {
 };
 
 const getRiskTemplateDetail = (templateId: string): TemplateHoverDetail => {
-  if (templateId === 'risk_preset.trend_guardrails') {
+  if (templateId === 'risk_template.trend_guardrails') {
     return {
       summary: 'Combines freshness and multi-timeframe trend filters for cleaner entry selection.',
       goal: 'Block low-quality trades when market structure or feed quality is not supportive.',
@@ -577,7 +557,7 @@ const getRiskTemplateDetail = (templateId: string): TemplateHoverDetail => {
       strategyTypes: 'Trend following, breakout continuation, directional intraday futures.'
     };
   }
-  if (templateId === 'risk_preset.position_loss_controls') {
+  if (templateId === 'risk_template.position_loss_controls') {
     return {
       summary: 'Adds unrealized loss and holding-time controls around open positions.',
       goal: 'Keep losing trades from expanding in size or lingering too long.',
@@ -719,7 +699,7 @@ const getEeTemplateDetail = (templateId: string): TemplateHoverDetail => {
     default:
       return {
         summary: `${humanizeTemplateKey(templateId)} exit template.`,
-        goal: 'Package a reusable combination of risk and profit rules into one EE preset.',
+        goal: 'Package a reusable combination of risk and profit rules into one EE template.',
         usage: 'Use when you want to apply a tested exit structure instead of assembling rules manually.',
         strategyTypes: 'Reusable across most systematic strategy families.'
       };
@@ -1002,7 +982,7 @@ const getSimulationTemplateDetail = (
   const profiles = asArray(config?.profiles);
   const firstProfile = profiles[0] ?? {};
   const simulationType = asString(firstProfile.simulationType) ?? asString(config?.simulationType);
-  if (templateId === 'simulation_preset.historical_replay') {
+  if (templateId === 'simulation_template.historical_replay') {
     return {
       summary: 'Builds a historical replay profile tied to the workflow subscriptions.',
       goal: 'Validate the workflow on past market data with consistent execution assumptions.',
@@ -1010,7 +990,7 @@ const getSimulationTemplateDetail = (
       strategyTypes: simulationTypeStrategyTypes('HISTORICAL_REPLAY')
     };
   }
-  if (templateId === 'simulation_preset.shadow_live') {
+  if (templateId === 'simulation_template.shadow_live') {
     return {
       summary: 'Creates a dry-run shadow profile that listens to live feeds without sending real orders.',
       goal: 'Measure live behavior and decision quality safely before enabling production trading.',
@@ -1018,7 +998,7 @@ const getSimulationTemplateDetail = (
       strategyTypes: simulationTypeStrategyTypes('DRY_RUN_SHADOW')
     };
   }
-  if (templateId === 'simulation_preset.counterfactual') {
+  if (templateId === 'simulation_template.counterfactual') {
     return {
       summary: 'Creates a counterfactual batch profile for parameter and outcome comparisons.',
       goal: 'Evaluate alternative assumptions and sensitivity across historical scenarios.',
@@ -1434,7 +1414,7 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
       summary: 'Template identifier used to seed or track this simulation configuration.',
       goal: 'Makes it clear which reusable simulation profile family produced the current settings.',
       usage: 'Keep it aligned with the template button used, or set a descriptive custom id.',
-      strategyTypes: 'Example: simulation_preset.historical_replay, simulation_preset.shadow_live.'
+      strategyTypes: 'Example: simulation_template.historical_replay, simulation_template.shadow_live.'
     },
     'simulation.profileId': {
       summary: 'Stable id for the editable simulation profile.',
@@ -2241,42 +2221,6 @@ const buildEeSpecFromTemplate = (
   };
 };
 
-const getWorkflowPresetId = (workflow?: StudioWorkflowDefinition | null): string | null => {
-  const originPresetId = workflow?.origin?.presetId;
-  if (typeof originPresetId === 'string' && originPresetId.trim()) {
-    return originPresetId.trim();
-  }
-  const metadataPresetId = workflow?.metadata?.presetId;
-  if (typeof metadataPresetId === 'string' && metadataPresetId.trim()) {
-    return metadataPresetId.trim();
-  }
-  return null;
-};
-
-const getWorkflowSummaryPresetId = (workflow?: StudioWorkflowSummary | null): string | null => {
-  const originPresetId = workflow?.origin?.presetId;
-  if (typeof originPresetId === 'string' && originPresetId.trim()) {
-    return originPresetId.trim();
-  }
-  const metadataPresetId = workflow?.metadata?.presetId;
-  if (typeof metadataPresetId === 'string' && metadataPresetId.trim()) {
-    return metadataPresetId.trim();
-  }
-  return null;
-};
-
-const getWorkflowPresetName = (workflow?: StudioWorkflowDefinition | null): string | null => {
-  const originPresetName = workflow?.origin?.presetName;
-  if (typeof originPresetName === 'string' && originPresetName.trim()) {
-    return originPresetName.trim();
-  }
-  const metadataPresetName = workflow?.metadata?.presetName;
-  if (typeof metadataPresetName === 'string' && metadataPresetName.trim()) {
-    return metadataPresetName.trim();
-  }
-  return null;
-};
-
 const pickFirstNonEmpty = (...values: Array<string | null | undefined>): string | null => {
   for (const value of values) {
     if (typeof value === 'string' && value.trim()) {
@@ -2293,17 +2237,6 @@ const parseWorkflowEditorInput = (value: string, format: 'json' | 'yaml'): Recor
   const parsed = format === 'json' ? JSON.parse(value) as unknown : loadYaml(value);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Workflow source must be an object.');
-  }
-  return parsed as Record<string, unknown>;
-};
-
-const parsePresetEditorInput = (value: string, format: 'json' | 'yaml'): Record<string, unknown> => {
-  if (!value.trim()) {
-    throw new Error('Preset source is required.');
-  }
-  const parsed = format === 'json' ? JSON.parse(value) as unknown : loadYaml(value);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Preset source must be an object.');
   }
   return parsed as Record<string, unknown>;
 };
@@ -3205,34 +3138,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [simulationWorkflowId, setSimulationWorkflowId] = useState<string | null>(null);
   const [simulationRunId, setSimulationRunId] = useState<string | null>(null);
   const [simulationCreateNonce, setSimulationCreateNonce] = useState(0);
-
-  const [presets, setPresets] = useState<StudioPresetSummary[]>([]);
-  const [presetPage, setPresetPage] = useState(1);
-  const [presetTotal, setPresetTotal] = useState(0);
-  const [loadingPresets, setLoadingPresets] = useState(false);
-  const [loadingMorePresets, setLoadingMorePresets] = useState(false);
-  const [presetAvailability, setPresetAvailability] = useState<'available' | 'all'>('available');
-  const [presetSearchText, setPresetSearchText] = useState('');
-  const [presetQuery, setPresetQuery] = useState('');
-  const [presetSearchHistory, setPresetSearchHistory] = useState<string[]>(() =>
-    readSearchHistory(PRESET_SEARCH_HISTORY_STORAGE_KEY)
-  );
-  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
-  const [presetDetail, setPresetDetail] = useState<StudioPresetDetailResponse | null>(null);
-  const [presetYamlText, setPresetYamlText] = useState('');
-  const [presetValidation, setPresetValidation] = useState<StudioPresetValidateResponse | null>(null);
-  const [isPresetSourceModalOpen, setIsPresetSourceModalOpen] = useState(false);
-  const [presetSourceMode, setPresetSourceMode] = useState<'create' | 'edit'>('edit');
-  const [presetSourceText, setPresetSourceText] = useState('');
-  const [presetSourceFormat, setPresetSourceFormat] = useState<'json' | 'yaml'>('yaml');
-  const [presetSourceError, setPresetSourceError] = useState<string | null>(null);
-  const [presetSourceIssues, setPresetSourceIssues] = useState<StudioWorkflowValidationIssue[]>([]);
-  const [isPresetVersionsModalOpen, setIsPresetVersionsModalOpen] = useState(false);
-  const [presetVersionPage, setPresetVersionPage] = useState(1);
-  const [presetVersions, setPresetVersions] = useState<StudioPresetVersionListResponse | null>(null);
-  const [loadingPresetVersions, setLoadingPresetVersions] = useState(false);
-  const [loadingPresetRevisionNumber, setLoadingPresetRevisionNumber] = useState<number | null>(null);
-
   const [specSummary, setSpecSummary] = useState<StudioSpecSummaryResponse | null>(null);
   const [riskSpecSummary, setRiskSpecSummary] = useState<StudioRiskSpecSummaryResponse | null>(null);
   const [simulationTemplates, setSimulationTemplates] = useState<StudioSimulationTemplate[]>([]);
@@ -3329,18 +3234,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [refreshingWorkflowSource, setRefreshingWorkflowSource] = useState(false);
   const [runningWorkflow, setRunningWorkflow] = useState(false);
   const [debuggingNode, setDebuggingNode] = useState(false);
-  const [installingPresetId, setInstallingPresetId] = useState<string | null>(null);
-  const [validatingPreset, setValidatingPreset] = useState(false);
-  const [savingPreset, setSavingPreset] = useState(false);
-  const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
-  const [archivingPresetId, setArchivingPresetId] = useState<string | null>(null);
-  const [presetDeleteConfirm, setPresetDeleteConfirm] = useState<{ presetId: string; name: string } | null>(null);
   const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
   const [archivingWorkflowId, setArchivingWorkflowId] = useState<string | null>(null);
   const [workflowDeleteConfirm, setWorkflowDeleteConfirm] = useState<{ workflowId: string; name: string } | null>(null);
   const [runningStageKey, setRunningStageKey] = useState<string | null>(null);
-  const [syncingPreset, setSyncingPreset] = useState(false);
-  const [syncingPresetVersion, setSyncingPresetVersion] = useState<number | null>(null);
   const [agentBusy, setAgentBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
@@ -3392,14 +3289,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     };
   }, [isDesignerFullscreen]);
 
-  const selectedPreset = useMemo(
-    () => presets.find((item) => item.presetId === selectedPresetId) ?? presets[0] ?? null,
-    [presets, selectedPresetId]
-  );
-  const relatedPresetWorkflows = useMemo(
-    () => workflows.filter((item) => selectedPreset && getWorkflowSummaryPresetId(item) === selectedPreset.presetId),
-    [selectedPreset, workflows]
-  );
   const selectedAgentHistorySession = useMemo(
     () => agentSessions.find((item) => item.sessionId === selectedAgentHistorySessionId) ?? null,
     [agentSessions, selectedAgentHistorySessionId]
@@ -3427,9 +3316,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     if (agentDialogMode) {
       context.agentMode = agentDialogMode;
     }
-    if (agentDialogMode === 'modify-preset' && selectedPreset) {
-      context.preset = presetDetail?.preset ?? selectedPreset;
-    }
     if (agentDialogMode === 'modify-workflow' && workflowDraft) {
       context.workflow = {
         ...workflowDraft,
@@ -3442,7 +3328,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         simulationSpec: workflowDraft.simulationSpec ?? null
       };
     }
-    if ((agentDialogMode === 'research-preset' || agentDialogMode === 'research-workflow') && agentResearchSource) {
+    if (agentDialogMode === 'research-workflow' && agentResearchSource) {
       context.researchSource = agentResearchSource;
       context.researchIdea = {
         sourceId: agentResearchSource.sourceId,
@@ -3453,50 +3339,34 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         latestAction: agentResearchSource.latestAction ?? null,
         source: agentResearchSource.source
       };
-      context.targetArtifact = agentDialogMode === 'research-preset' ? 'preset' : 'workflow';
+      context.targetArtifact = 'workflow';
     }
     return context;
-  }, [agentDialogMode, agentResearchSource, presetDetail?.preset, selectedPreset, workflowDetail?.sourceWorkspaceId, workflowDraft]);
+  }, [agentDialogMode, agentResearchSource, workflowDetail?.sourceWorkspaceId, workflowDraft]);
   const agentDialogTitle = useMemo(() => {
-    if (agentDialogMode === 'research-preset') {
-      return agentResearchSource ? `Idea Agent: ${agentResearchSource.title}` : 'Idea Preset Agent';
-    }
     if (agentDialogMode === 'research-workflow') {
       return agentResearchSource ? `Idea Workflow Agent: ${agentResearchSource.title}` : 'Idea Workflow Agent';
-    }
-    if (agentDialogMode === 'modify-preset') {
-      return selectedPreset ? `Preset Agent: ${selectedPreset.name}` : 'Preset Agent';
     }
     if (agentDialogMode === 'modify-workflow') {
       return workflowDraft ? `Workflow Agent: ${workflowDraft.name}` : 'Workflow Agent';
     }
     return 'Strategy Studio V2 Agent';
-  }, [agentDialogMode, agentResearchSource, selectedPreset, workflowDraft]);
+  }, [agentDialogMode, agentResearchSource, workflowDraft]);
   const agentPrimaryActionLabel =
-    agentDialogMode === 'research-preset'
-      ? 'Generate Preset'
-      : agentDialogMode === 'research-workflow'
+    agentDialogMode === 'research-workflow'
         ? 'Generate Workflow'
-        : agentDialogMode === 'modify-preset'
-          ? 'Generate Preset Revision'
-          : agentDialogMode === 'modify-workflow'
+        : agentDialogMode === 'modify-workflow'
             ? 'Evaluate Workflow'
-            : 'Generate Preset';
+            : 'Generate Strategy Intent';
   const buildAgentSessionTitle = useCallback((mode: AgentDialogMode, prompt = ''): string => {
-    if (mode === 'research-preset') {
-      return `Idea Preset: ${normalizeAgentSessionTitlePart(agentResearchSource?.title, 'Research Idea')}`;
-    }
     if (mode === 'research-workflow') {
       return `Idea Workflow: ${normalizeAgentSessionTitlePart(agentResearchSource?.title, 'Research Idea')}`;
     }
     if (mode === 'modify-workflow') {
       return `Revision: ${normalizeAgentSessionTitlePart(workflowDraft?.name, 'Workflow')}`;
     }
-    if (mode === 'modify-preset') {
-      return `Revision: ${normalizeAgentSessionTitlePart(selectedPreset?.name, 'Preset')}`;
-    }
-    return `New Preset: ${titleFromAgentPrompt(prompt, 'Untitled Preset')}`;
-  }, [agentResearchSource?.title, selectedPreset?.name, workflowDraft?.name]);
+    return `New Workflow: ${titleFromAgentPrompt(prompt, 'Untitled Workflow')}`;
+  }, [agentResearchSource?.title, workflowDraft?.name]);
   const selectedEditorNode = useMemo(
     () => workflowDraft?.nodes.find((item) => item.nodeId === selectedEditorNodeId) ?? null,
     [selectedEditorNodeId, workflowDraft]
@@ -3541,18 +3411,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const currentEeSpec = (workflowDraft?.runtimeSpecs?.eeSpec ?? DEFAULT_EE_SPEC) as Record<string, unknown>;
   const currentOrderSpec = mergeOrderSpecDefaults(workflowDraft?.runtimeSpecs?.orderSpec as Record<string, unknown> | undefined);
   const currentSimulationSpec = (workflowDraft?.simulationSpec ?? DEFAULT_SIMULATION_SPEC) as Record<string, unknown>;
-  const presetRuntimeCompleteness = useMemo(() => {
-    const runtimeSpecs = presetDetail?.preset.workflow.runtimeSpecs;
-    const riskSpec = asRecord(runtimeSpecs?.riskSpec);
-    const eeSpec = asRecord(runtimeSpecs?.eeSpec);
-    return {
-      risk: riskSpec.schemaVersion === 'risk.v2' && !!riskSpec.fallbackPolicy,
-      ee: eeSpec.schemaVersion === 'ee.v2' && (!!eeSpec.strategyEESpec || !!eeSpec.legacyAssetEESpec),
-      order: !!runtimeSpecs?.orderSpec,
-      simulation: !!presetDetail?.preset.workflow.simulationSpec
-    };
-  }, [presetDetail?.preset.workflow.runtimeSpecs, presetDetail?.preset.workflow.simulationSpec]);
-
   const openSpecEditor = useCallback(
     (kind: SpecEditorKind) => {
       const nextDraft =
@@ -3594,20 +3452,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setSelectedWorkflowId((current) => (current === workflowId ? current : workflowId));
     },
     [isWorkflowDesignerDirty, selectedWorkflowId]
-  );
-
-  const handleOpenPresetWorkflow = useCallback(
-    (workflowId: string) => {
-      if (workflowId !== selectedWorkflowId && isWorkflowDesignerDirty && !window.confirm('Workflow Designer has unsaved changes. Leave without saving the workflow?')) {
-        return;
-      }
-      setSelectedWorkflowId(workflowId);
-      setDetailTab('designer');
-      startTransition(() => {
-        dispatch(setActiveView('workspace'));
-      });
-    },
-    [dispatch, isWorkflowDesignerDirty, selectedWorkflowId]
   );
 
   const handleApplySimulationRecommendationPatch = useCallback(
@@ -3702,40 +3546,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
   }, [workspaceWorkflowAvailability, workspaceWorkflowQuery]);
 
-  const loadPresetPage = useCallback(async (page = 1, append = false) => {
-    if (append) {
-      setLoadingMorePresets(true);
-    } else {
-      setLoadingPresets(true);
-    }
-    try {
-      const response = await fetchPresets({
-        availability: presetAvailability,
-        query: presetQuery || undefined,
-        page,
-        pageSize: PRESET_PAGE_SIZE
-      });
-      setPresets((current) => append ? [...current, ...response.items] : response.items);
-      setPresetPage(response.page ?? page);
-      setPresetTotal(response.total);
-      return response;
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Failed to load presets.');
-      throw loadError;
-    } finally {
-      if (append) {
-        setLoadingMorePresets(false);
-      } else {
-        setLoadingPresets(false);
-      }
-    }
-  }, [presetAvailability, presetQuery]);
-
   const refreshBase = useCallback(async (preferredWorkflowId?: string | null) => {
     const workspaceResponse = await fetchActiveWorkspace();
     const effectiveWorkspace = workspaceResponse.workspace;
     const workspaceId = effectiveWorkspace.workspaceId || DEFAULT_WORKSPACE_ID;
-    const [workflowResponse, workflowListResponse, presetResponse, registryResponse] = await Promise.all([
+    const [workflowResponse, workflowListResponse, registryResponse] = await Promise.all([
       fetchWorkflows(),
       fetchWorkflows({
         sourceWorkspaceId: workspaceId,
@@ -3743,12 +3558,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         query: workspaceWorkflowQuery || undefined,
         page: 1,
         pageSize: WORKSPACE_WORKFLOW_PAGE_SIZE
-      }),
-      fetchPresets({
-        availability: presetAvailability,
-        query: presetQuery || undefined,
-        page: 1,
-        pageSize: PRESET_PAGE_SIZE
       }),
       fetchNodeRegistry()
     ]);
@@ -3767,9 +3576,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setWorkspaceWorkflowItems(workflowListResponse.items);
     setWorkspaceWorkflowPage(workflowListResponse.page ?? 1);
     setWorkspaceWorkflowTotal(workflowListResponse.total);
-    setPresets(presetResponse.items);
-    setPresetPage(presetResponse.page ?? 1);
-    setPresetTotal(presetResponse.total);
     if (workspaceWorkflowQuery && workflowListResponse.total > 0) {
       setWorkspaceWorkflowSearchHistory((current) => {
         const nextHistory = addSearchHistoryItem(current, workspaceWorkflowQuery);
@@ -3777,21 +3583,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         return nextHistory;
       });
     }
-    if (presetQuery && presetResponse.total > 0) {
-      setPresetSearchHistory((current) => {
-        const nextHistory = addSearchHistoryItem(current, presetQuery);
-        writeSearchHistory(PRESET_SEARCH_HISTORY_STORAGE_KEY, nextHistory);
-        return nextHistory;
-      });
-    }
     setNodeRegistry(registryResponse.items);
     nodeRegistryRef.current = registryResponse.items;
-    setSelectedPresetId((previous) => {
-      if (presetResponse.items.some((item) => item.presetId === previous)) {
-        return previous;
-      }
-      return presetResponse.items[0]?.presetId ?? null;
-    });
     setSelectedWorkflowId((previous) => {
       if (preferredExistingWorkflowId) {
         return preferredExistingWorkflowId;
@@ -3801,7 +3594,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       }
       return workflowListResponse.items[0]?.workflowId ?? null;
     });
-  }, [presetAvailability, presetQuery, workspaceWorkflowAvailability, workspaceWorkflowQuery]);
+  }, [workspaceWorkflowAvailability, workspaceWorkflowQuery]);
 
   const handleWorkspaceWorkflowScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     const workspaceId = workspace?.workspaceId || DEFAULT_WORKSPACE_ID;
@@ -3827,28 +3620,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     workspaceWorkflowTotal
   ]);
 
-  const handlePresetListScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
-    const element = event.currentTarget;
-    if (
-      loadingPresets ||
-      loadingMorePresets ||
-      presets.length >= presetTotal
-    ) {
-      return;
-    }
-    const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
-    if (remaining < 80) {
-      void loadPresetPage(presetPage + 1, true).catch(() => undefined);
-    }
-  }, [
-    loadPresetPage,
-    loadingMorePresets,
-    loadingPresets,
-    presetPage,
-    presetTotal,
-    presets.length
-  ]);
-
   const applyWorkspaceWorkflowSearch = useCallback((rawValue?: string) => {
     const nextQuery = (rawValue ?? workspaceWorkflowSearchText).trim();
     setWorkspaceWorkflowSearchText(nextQuery);
@@ -3859,20 +3630,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setWorkspaceWorkflowSearchHistory((current) => {
       const nextHistory = current.filter((item) => item !== value);
       writeSearchHistory(WORKFLOW_SEARCH_HISTORY_STORAGE_KEY, nextHistory);
-      return nextHistory;
-    });
-  }, []);
-
-  const applyPresetSearch = useCallback((rawValue?: string) => {
-    const nextQuery = (rawValue ?? presetSearchText).trim();
-    setPresetSearchText(nextQuery);
-    setPresetQuery(nextQuery);
-  }, [presetSearchText]);
-
-  const removePresetSearchHistory = useCallback((value: string) => {
-    setPresetSearchHistory((current) => {
-      const nextHistory = current.filter((item) => item !== value);
-      writeSearchHistory(PRESET_SEARCH_HISTORY_STORAGE_KEY, nextHistory);
       return nextHistory;
     });
   }, []);
@@ -4109,8 +3866,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       try {
         const response = await fetchWorkflowVersions(selectedWorkflowId, {
           page: workflowVersionPage,
-          pageSize: 10,
-          excludeSynced: false
+          pageSize: 10
         });
         if (!cancelled) {
           setWorkflowVersions(response);
@@ -4164,75 +3920,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       cancelled = true;
     };
   }, [activeView, specEditorKind, workflowDraft?.workflowId, workflowDraft?.executionProfile.symbol]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadPresetDetail = async () => {
-      if (activeView !== 'workflow-market') {
-        return;
-      }
-      if (!selectedPresetId) {
-        setPresetDetail(null);
-        setPresetYamlText('');
-        setPresetValidation(null);
-        setPresetVersions(null);
-        return;
-      }
-      try {
-        const response = await fetchPresetDetail(selectedPresetId);
-        if (cancelled) {
-          return;
-        }
-        setPresetDetail(response);
-        setPresetYamlText(response.presetYaml ?? '');
-        setPresetValidation(null);
-      } catch (loadError) {
-        if (!cancelled) {
-          setError(loadError instanceof Error ? loadError.message : 'Failed to load preset detail');
-        }
-      }
-    };
-    void loadPresetDetail();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeView, selectedPresetId]);
-
-  useEffect(() => {
-    if (!selectedPresetId) {
-      setPresetVersionPage(1);
-      setPresetVersions(null);
-      setIsPresetVersionsModalOpen(false);
-    }
-  }, [selectedPresetId]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadPresetVersions = async () => {
-      if (!isPresetVersionsModalOpen || !selectedPresetId) {
-        return;
-      }
-      setLoadingPresetVersions(true);
-      try {
-        const response = await fetchPresetVersions(selectedPresetId, { page: presetVersionPage, pageSize: 10 });
-        if (!cancelled) {
-          setPresetVersions(response);
-        }
-      } catch (loadError) {
-        if (!cancelled) {
-          setError(loadError instanceof Error ? loadError.message : 'Failed to load preset versions');
-        }
-      } finally {
-        if (!cancelled) {
-          setLoadingPresetVersions(false);
-        }
-      }
-    };
-    void loadPresetVersions();
-    return () => {
-      cancelled = true;
-    };
-  }, [isPresetVersionsModalOpen, presetVersionPage, selectedPresetId]);
 
   useEffect(() => {
     if (!selectedEditorNode) {
@@ -4578,38 +4265,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     },
     [confirmDiscardWorkflowDesignerChanges, dispatch, selectedWorkflowId]
   );
-
-  const openPresetFromResearch = useCallback((presetId: string) => {
-    if (!presetId) {
-      return;
-    }
-    setSelectedPresetId(presetId);
-    void fetchPresetDetail(presetId).then((response) => {
-      setPresetDetail(response);
-      const preset = response.preset;
-      const summary: StudioPresetSummary = {
-        presetId: preset.presetId,
-        version: preset.version,
-        revisionNumber: preset.revisionNumber,
-        baseName: preset.baseName,
-        name: preset.name,
-        category: preset.category,
-        description: preset.description,
-        source: preset.source,
-        status: String(preset.lifecycle?.status ?? 'draft'),
-        requiresReview: Boolean(preset.lifecycle?.requires_review ?? preset.lifecycle?.requiresReview ?? false),
-        tags: preset.tags ?? [],
-        updatedAt: response.updatedAt ?? null,
-        installCount: preset.installCount ?? 0
-      };
-      setPresets((current) => [summary, ...current.filter((item) => item.presetId !== presetId)]);
-    }).catch((loadError: unknown) => {
-      setError(loadError instanceof Error ? loadError.message : 'Failed to load preset detail');
-    });
-    startTransition(() => {
-      dispatch(setActiveView('workflow-market'));
-    });
-  }, [dispatch]);
 
   const openBacktestRunDetail = useCallback(
     (run: StudioBacktestRunSummary) => {
@@ -5484,283 +5139,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
   };
 
-  const handleInstallPreset = async (presetId: string) => {
-    setInstallingPresetId(presetId);
-    setError(null);
-    try {
-      const response = await createWorkflowFromPreset({
-        presetId,
-        workspaceId: workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID
-      });
-      await refreshBase(response.workflow.workflowId);
-    } catch (installError) {
-      setError(installError instanceof Error ? installError.message : 'Failed to install preset');
-    } finally {
-      setInstallingPresetId(null);
-    }
-  };
-
-  const openPresetVersionsModal = useCallback(() => {
-    setPresetVersionPage(1);
-    setPresetVersions(null);
-    setIsPresetVersionsModalOpen(true);
-  }, []);
-
-  const closePresetVersionsModal = useCallback(() => {
-    setIsPresetVersionsModalOpen(false);
-  }, []);
-
-  const openPresetSourceModal = useCallback(() => {
-    if (!selectedPresetId) {
-      return;
-    }
-    setPresetSourceMode('edit');
-    setPresetSourceFormat('yaml');
-    setPresetSourceText(presetYamlText || (presetDetail?.preset ? formatYaml(presetDetail.preset) : ''));
-    setPresetSourceError(null);
-    setPresetSourceIssues([]);
-    setIsPresetSourceModalOpen(true);
-  }, [presetDetail?.preset, presetYamlText, selectedPresetId]);
-
-  const openNewPresetSourceModal = useCallback(() => {
-    setPresetSourceMode('create');
-    setPresetSourceFormat('yaml');
-    setPresetSourceText('');
-    setPresetSourceError(null);
-    setPresetSourceIssues([]);
-    setPresetValidation(null);
-    setIsPresetSourceModalOpen(true);
-  }, []);
-
-  const closePresetSourceModal = useCallback(() => {
-    if (savingPreset || validatingPreset) {
-      return;
-    }
-    setIsPresetSourceModalOpen(false);
-    setPresetSourceMode('edit');
-    setPresetSourceError(null);
-    setPresetSourceIssues([]);
-  }, [savingPreset, validatingPreset]);
-
-  const handlePresetSourceFormatChange = useCallback(
-    (nextFormat: 'json' | 'yaml') => {
-      if (nextFormat === presetSourceFormat) {
-        return;
-      }
-      try {
-        const parsed = parsePresetEditorInput(presetSourceText, presetSourceFormat);
-        setPresetSourceText(nextFormat === 'yaml' ? formatYaml(parsed) : formatJson(parsed));
-        setPresetSourceFormat(nextFormat);
-        setPresetSourceError(null);
-        setPresetSourceIssues([]);
-      } catch (error) {
-        setPresetSourceError(error instanceof Error ? error.message : 'Failed to switch preset source format.');
-      }
-    },
-    [presetSourceFormat, presetSourceText]
-  );
-
-  const handleLoadPresetVersion = useCallback(
-    async (revisionNumber: number) => {
-      if (!selectedPresetId) {
-        return;
-      }
-      setLoadingPresetRevisionNumber(revisionNumber);
-      setError(null);
-      try {
-        const response = await fetchPresetVersionDetail(selectedPresetId, revisionNumber);
-        setPresetDetail(response);
-        setPresetYamlText(response.presetYaml ?? '');
-        setPresetValidation(null);
-        setIsPresetVersionsModalOpen(false);
-      } catch (loadError) {
-        setError(loadError instanceof Error ? loadError.message : 'Failed to load preset version');
-      } finally {
-        setLoadingPresetRevisionNumber(null);
-      }
-    },
-    [selectedPresetId]
-  );
-
-  const handleSavePresetSource = async () => {
-    if (presetSourceMode === 'edit' && !selectedPresetId) {
-      return;
-    }
-    if (!presetSourceText.trim()) {
-      setPresetSourceError('Preset source is empty');
-      return;
-    }
-    setValidatingPreset(true);
-    setSavingPreset(true);
-    setPresetSourceError(null);
-    setPresetSourceIssues([]);
-    setError(null);
-    try {
-      const validation = await validatePreset({
-        contentType: presetSourceFormat,
-        content: presetSourceText
-      });
-      setPresetValidation(validation);
-      setPresetSourceIssues(validation.issues ?? []);
-      if (!validation.ok || validation.issues.some((issue) => issue.severity === 'error')) {
-        setPresetSourceError('Validation failed. Fix the preset source and try again.');
-        return;
-      }
-      const imported = presetSourceMode === 'create'
-        ? await importPreset({
-            contentType: presetSourceFormat,
-            content: presetSourceText,
-            conflictPolicy: 'reject'
-          })
-        : await updatePreset(selectedPresetId as string, {
-            contentType: presetSourceFormat,
-            content: presetSourceText,
-            conflictPolicy: 'overwrite'
-          });
-      await refreshBase();
-      const nextPresetId = imported.preset.presetId;
-      setSelectedPresetId(nextPresetId);
-      const detailResponse = await fetchPresetDetail(nextPresetId);
-      setPresetDetail(detailResponse);
-      setPresetYamlText(detailResponse.presetYaml ?? '');
-      setPresetSourceText(
-        presetSourceFormat === 'yaml'
-          ? detailResponse.presetYaml ?? formatYaml(detailResponse.preset)
-          : formatJson(detailResponse.preset)
-      );
-      setIsPresetSourceModalOpen(false);
-      setPresetSourceMode('edit');
-      setStatus(presetSourceMode === 'create' ? 'Preset source validated and created.' : 'Preset source validated and saved.');
-    } catch (updateError) {
-      setPresetSourceError(updateError instanceof Error ? updateError.message : 'Failed to save preset source');
-    } finally {
-      setValidatingPreset(false);
-      setSavingPreset(false);
-    }
-  };
-
-  const openPresetDeleteConfirm = useCallback(() => {
-    if (!selectedPreset) {
-      return;
-    }
-    setPresetDeleteConfirm({ presetId: selectedPreset.presetId, name: selectedPreset.name || selectedPreset.presetId });
-  }, [selectedPreset]);
-
-  const closePresetDeleteConfirm = useCallback(() => {
-    if (deletingPresetId) {
-      return;
-    }
-    setPresetDeleteConfirm(null);
-  }, [deletingPresetId]);
-
-  const handleDeletePreset = async () => {
-    if (!presetDeleteConfirm) {
-      return;
-    }
-    const { presetId, name } = presetDeleteConfirm;
-    setDeletingPresetId(presetId);
-    setError(null);
-    try {
-      await deletePreset(presetId);
-      await refreshBase();
-      setSelectedPresetId((previous) => (previous === presetId ? null : previous));
-      setPresetDetail(null);
-      setPresetYamlText('');
-      setPresetValidation(null);
-      setPresetDeleteConfirm(null);
-      setStatus(`Preset "${name}" deleted.`);
-    } catch (deleteError) {
-      setError(deleteError instanceof Error ? deleteError.message : 'Failed to delete preset');
-    } finally {
-      setDeletingPresetId(null);
-    }
-  };
-
-  const handleArchivePreset = async (preset: StudioPresetSummary) => {
-    if (archivingPresetId) {
-      return;
-    }
-    const confirmed = window.confirm(`Archive preset "${preset.name}"?`);
-    if (!confirmed) {
-      return;
-    }
-    setArchivingPresetId(preset.presetId);
-    setError(null);
-    setStatus(null);
-    try {
-      await archivePreset(preset.presetId);
-      if (selectedPresetId === preset.presetId) {
-        setSelectedPresetId(null);
-        setPresetDetail(null);
-        setPresetYamlText('');
-        setPresetValidation(null);
-      }
-      await refreshBase();
-      setStatus(`Preset "${preset.name}" archived.`);
-    } catch (archiveError) {
-      setError(archiveError instanceof Error ? archiveError.message : 'Failed to archive preset');
-    } finally {
-      setArchivingPresetId(null);
-    }
-  };
-
-  const handleSyncWorkflowToPreset = async () => {
-    const presetId = pickFirstNonEmpty(
-      getWorkflowPresetId(workflowDraft),
-      getWorkflowPresetId(workflowDetail?.workflow)
-    );
-    if (!selectedWorkflowId) {
-      return;
-    }
-    if (!presetId) {
-      setError('This workflow is not linked to a preset. Link it to a preset before syncing.');
-      return;
-    }
-    const workflowId = selectedWorkflowId;
-    setSyncingPreset(true);
-    setSyncingPresetVersion(workflowDetail?.versionNumber ?? null);
-    setError(null);
-    try {
-      const response = await syncWorkflowToPreset(workflowId, { presetId });
-      if (!response.presetUpdated) {
-        throw new Error('Preset sync finished, but the preset revision was not updated.');
-      }
-      const [refreshedWorkflowDetail, refreshedPresetDetail, refreshedWorkflowVersions] = await Promise.all([
-        fetchWorkflowDetail(workflowId),
-        fetchPresetDetail(response.presetId),
-        isWorkflowVersionsModalOpen
-          ? fetchWorkflowVersions(workflowId, {
-              page: workflowVersionPage,
-              pageSize: 10,
-              excludeSynced: false
-            })
-          : Promise.resolve(null)
-      ]);
-      await refreshBase(workflowId);
-      setSelectedPresetId(response.presetId);
-      setWorkflowDetail(refreshedWorkflowDetail);
-      setWorkflowDraft(refreshedWorkflowDetail.workflow);
-      setPresetDetail(refreshedPresetDetail);
-      if (refreshedWorkflowVersions) {
-        setWorkflowVersions(refreshedWorkflowVersions);
-      }
-      const versionLabel = response.presetVersion ? ` ${response.presetVersion}` : '';
-      setStatus(`Preset${versionLabel} synced from workflow version ${response.workflowVersion ?? refreshedWorkflowDetail.versionNumber}.`);
-    } catch (syncError) {
-      setError(syncError instanceof Error ? syncError.message : 'Failed to sync workflow to preset');
-    } finally {
-      setSyncingPreset(false);
-      setSyncingPresetVersion(null);
-    }
-  };
-
-  const handleSyncWorkflowVersionToPreset = async (version: number) => {
-    if (!workflowDetail?.versionNumber || version !== workflowDetail.versionNumber) {
-      return;
-    }
-    await handleSyncWorkflowToPreset();
-  };
-
   const openAgentDialog = (mode: AgentDialogMode) => {
     setAgentDialogMode(mode);
     setAgentResearchSource(null);
@@ -5769,15 +5147,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setAgentDialogError(null);
   };
 
-  const openResearchAgentDialog = useCallback((source: StudioResearchSource, target: 'preset' | 'workflow') => {
-    const mode: AgentDialogMode = target === 'preset' ? 'research-preset' : 'research-workflow';
+  const openResearchAgentDialog = useCallback((source: StudioResearchSource) => {
+    const mode: AgentDialogMode = 'research-workflow';
     setAgentDialogMode(mode);
     setAgentResearchSource(source);
-    setAgentPrompt(
-      target === 'preset'
-        ? `/generate_preset_yaml\nGenerate or update the one-to-one preset for research idea ${source.sourceId}: ${source.title}`
-        : `/modify_workflow\nGenerate or update the one-to-one workflow for research idea ${source.sourceId}: ${source.title}`
-    );
+    setAgentPrompt(`/modify_workflow\nGenerate or update the one-to-one workflow for research idea ${source.sourceId}: ${source.title}`);
     setAgentSession(null);
     setAgentDialogError(null);
   }, []);
@@ -5831,11 +5205,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const workflowMetadataModalDismiss = useTopModalDismiss(isWorkflowMetadataModalOpen, closeWorkflowMetadataModal);
   const runtimeRulesFixModalDismiss = useTopModalDismiss(Boolean(runtimeRulesFixModal), () => setRuntimeRulesFixModal(null));
   const specEditorModalDismiss = useTopModalDismiss(specEditorKind !== null, closeSpecEditor);
-  const presetSourceModalDismiss = useTopModalDismiss(isPresetSourceModalOpen, closePresetSourceModal);
   const workflowSourceModalDismiss = useTopModalDismiss(isWorkflowSourceModalOpen, closeWorkflowSourceModal);
   const workflowVersionsModalDismiss = useTopModalDismiss(isWorkflowVersionsModalOpen, closeWorkflowVersionsModal);
-  const presetVersionsModalDismiss = useTopModalDismiss(isPresetVersionsModalOpen, closePresetVersionsModal);
-  const presetDeleteConfirmModalDismiss = useTopModalDismiss(Boolean(presetDeleteConfirm), closePresetDeleteConfirm);
   const workflowDeleteConfirmModalDismiss = useTopModalDismiss(Boolean(workflowDeleteConfirm), closeWorkflowDeleteConfirm);
   const workflowEvaluationReportDismiss = useTopModalDismiss(workflowEvaluationReport !== null, () => setWorkflowEvaluationReport(null));
   const agentHistoryDeleteConfirmDismiss = useTopModalDismiss(Boolean(agentHistoryDeleteConfirm), () => {
@@ -6435,13 +5806,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     placeholder={
                       agentDialogMode === 'modify-workflow'
                         ? 'Examples: evaluate this workflow; tighten Risk Policy max loss; enable Simulation profile; change Exit Engine hard stop and take profit; update Order Spec slippage guards.'
-                        : agentDialogMode === 'modify-preset'
-                          ? 'Describe how the selected preset should change.'
-                          : agentDialogMode === 'research-preset'
-                            ? 'Generate or update the one-to-one preset for this research idea.'
-                            : agentDialogMode === 'research-workflow'
-                              ? 'Generate or update the one-to-one workflow for this research idea.'
-                          : 'Describe a new SPEC V2 preset to generate.'
+                        : agentDialogMode === 'research-workflow'
+                          ? 'Generate or update the one-to-one workflow for this research idea.'
+                          : 'Describe a new SPEC V2 workflow to generate.'
                     }
                     spellCheck={false}
                   />
@@ -6904,7 +6271,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 >
                   Minimal Guardrails
                 </button>
-                <TemplateInfoWrap label="Trend Guardrails" detail={getRiskTemplateDetail('risk_preset.trend_guardrails')}>
+                <TemplateInfoWrap label="Trend Guardrails" detail={getRiskTemplateDetail('risk_template.trend_guardrails')}>
                   <button
                     type="button"
                     className={styles.secondaryButton}
@@ -6928,7 +6295,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     Trend Guardrails
                   </button>
                 </TemplateInfoWrap>
-                <TemplateInfoWrap label="Position Loss Controls" detail={getRiskTemplateDetail('risk_preset.position_loss_controls')}>
+                <TemplateInfoWrap label="Position Loss Controls" detail={getRiskTemplateDetail('risk_template.position_loss_controls')}>
                   <button
                     type="button"
                     className={styles.secondaryButton}
@@ -7516,7 +6883,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 ))}
                 <TemplateInfoWrap
                   label="Historical Replay"
-                  detail={getSimulationTemplateDetail('simulation_preset.historical_replay', 'Historical Replay')}
+                  detail={getSimulationTemplateDetail('simulation_template.historical_replay', 'Historical Replay')}
                 >
                   <button
                     type="button"
@@ -7547,7 +6914,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 </TemplateInfoWrap>
                 <TemplateInfoWrap
                   label="Shadow / Dry Run"
-                  detail={getSimulationTemplateDetail('simulation_preset.shadow_live', 'Shadow / Dry Run')}
+                  detail={getSimulationTemplateDetail('simulation_template.shadow_live', 'Shadow / Dry Run')}
                 >
                   <button
                     type="button"
@@ -7578,7 +6945,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 </TemplateInfoWrap>
                 <TemplateInfoWrap
                   label="Counterfactual"
-                  detail={getSimulationTemplateDetail('simulation_preset.counterfactual', 'Counterfactual')}
+                  detail={getSimulationTemplateDetail('simulation_template.counterfactual', 'Counterfactual')}
                 >
                   <button
                     type="button"
@@ -7625,7 +6992,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         className={styles.formInput}
                         value={String(specEditorDraft.templateId ?? '')}
                         onChange={(event) => setSpecEditorDraft((current) => ({ ...current, templateId: event.target.value }))}
-                        placeholder="simulation_preset.historical_replay"
+                        placeholder="simulation_template.historical_replay"
                       />
                     </FieldInfoWrap>
                     <FieldInfoWrap label="Default profile id" detail={getSpecFieldDetail('simulation.defaultProfileId')}>
@@ -7834,67 +7201,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       </div>
     );
 
-  const presetSourceModal =
-    !isPresetSourceModalOpen ? null : (
-      <div className={styles.modalOverlay} role="presentation" onClick={presetSourceModalDismiss.handleBackdropClick}>
-        <div className={clsx(styles.modalCard, styles.workflowSourceModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
-          <div className={styles.sectionHeader}>
-            <div>
-              <div className={styles.sectionEyebrow}>{presetSourceMode === 'create' ? 'New Preset' : 'Preset Source'}</div>
-              <h3 className={styles.sectionTitle}>
-                {presetSourceMode === 'create' ? 'Import JSON / YAML' : 'Edit Preset Source'}
-              </h3>
-            </div>
-            <button type="button" className={styles.linkButton} onClick={closePresetSourceModal} disabled={savingPreset || validatingPreset}>
-              Close
-            </button>
-          </div>
-          <div className={styles.cardActions}>
-            <button
-              type="button"
-              className={presetSourceFormat === 'json' ? styles.primaryButton : styles.secondaryButton}
-              onClick={() => handlePresetSourceFormatChange('json')}
-              disabled={savingPreset || validatingPreset}
-            >
-              JSON
-            </button>
-            <button
-              type="button"
-              className={presetSourceFormat === 'yaml' ? styles.primaryButton : styles.secondaryButton}
-              onClick={() => handlePresetSourceFormatChange('yaml')}
-              disabled={savingPreset || validatingPreset}
-            >
-              YAML
-            </button>
-          </div>
-          <div className={styles.verificationWarning}>
-            Save validates the preset first. Only a valid SPEC V2 preset is written.
-          </div>
-          <textarea
-            className={styles.configEditor}
-            value={presetSourceText}
-            onChange={(event) => setPresetSourceText(event.target.value)}
-            placeholder={presetSourceFormat === 'yaml' ? 'preset:\n  presetId: example\n...' : '{\n  "preset": {\n    "presetId": "example"\n  }\n}'}
-            spellCheck={false}
-          />
-          {presetSourceError ? <div className={styles.errorBanner}>{presetSourceError}</div> : null}
-          {presetSourceIssues.length ? (
-            <div className={styles.previewBlock}>
-              <pre>{presetSourceIssues.map((issue) => `[${issue.severity.toUpperCase()}] ${issue.path}: ${issue.message}`).join('\n')}</pre>
-            </div>
-          ) : null}
-          <div className={styles.cardActions}>
-            <button type="button" className={styles.secondaryButton} onClick={closePresetSourceModal} disabled={savingPreset || validatingPreset}>
-              Cancel
-            </button>
-            <button type="button" className={styles.primaryButton} onClick={() => void handleSavePresetSource()} disabled={savingPreset || validatingPreset}>
-              {savingPreset || validatingPreset ? 'Saving...' : presetSourceMode === 'create' ? 'Create Preset' : 'Save Preset'}
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-
   const workflowSourceModal =
     !isWorkflowSourceModalOpen || !workflowDraft ? null : (
       <div className={styles.modalOverlay} role="presentation" onClick={workflowSourceModalDismiss.handleBackdropClick}>
@@ -7985,39 +7291,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     <strong>Version {item.version}</strong>
                     <span>{formatTime(item.updatedAt)}</span>
                     <span>{item.changeNote?.trim() || 'No release notes'}</span>
-                    <span>{item.syncedToPreset ? 'Synced to preset' : 'Not synced to preset'}</span>
                     <span>
-                      {item.syncedToPresetAt
-                        ? `Synced at ${formatTime(item.syncedToPresetAt)}`
-                        : item.isActiveVersion
-                          ? 'Active'
-                          : 'Activate and load'}
+                      {item.isActiveVersion ? 'Active' : 'Activate and load'}
                       {item.isLatestVersion && !item.isActiveVersion ? ' / Latest' : ''}
                     </span>
                   </button>
-                  {!item.syncedToPreset ? (
-                    <div className={styles.workflowVersionActions}>
-                      <button
-                        type="button"
-                        className={styles.secondaryButton}
-                        onClick={() => void handleSyncWorkflowVersionToPreset(item.version)}
-                        disabled={
-                          syncingPreset ||
-                          !item.isLatestVersion ||
-                          !item.isActiveVersion ||
-                          !pickFirstNonEmpty(
-                            getWorkflowPresetId(workflowDetail?.workflow),
-                            getWorkflowPresetId(workflowDraft)
-                          )
-                        }
-                      >
-                        {syncingPreset && syncingPresetVersion === item.version ? 'Syncing...' : 'Sync To Preset'}
-                      </button>
-                      {!item.isLatestVersion || !item.isActiveVersion ? (
-                        <span className={styles.workflowVersionHint}>Only the active latest version can sync directly.</span>
-                      ) : null}
-                    </div>
-                  ) : null}
                 </div>
               ))}
             </div>
@@ -8051,105 +7329,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         </div>
       </div>
     );
-
-  const presetVersionsModal =
-    !isPresetVersionsModalOpen || !selectedPresetId ? null : (
-      <div className={styles.modalOverlay} role="presentation" onClick={presetVersionsModalDismiss.handleBackdropClick}>
-        <div className={clsx(styles.modalCard, styles.workflowVersionsModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
-          <div className={styles.sectionHeader}>
-            <div>
-              <div className={styles.sectionEyebrow}>Preset Versions</div>
-              <h3 className={styles.sectionTitle}>Preset History</h3>
-            </div>
-            <button type="button" className={styles.linkButton} onClick={closePresetVersionsModal}>
-              Close
-            </button>
-          </div>
-          {loadingPresetVersions ? (
-            <div className={styles.loadingState}>Loading versions...</div>
-          ) : presetVersions?.items.length ? (
-            <div className={styles.workflowList}>
-              {presetVersions.items.map((item) => (
-                <button
-                  key={`${item.presetId}-${item.revisionNumber}`}
-                  type="button"
-                  className={clsx(styles.workflowItem, presetDetail?.preset.revisionNumber === item.revisionNumber && styles.workflowItemActive)}
-                  onClick={() => void handleLoadPresetVersion(item.revisionNumber)}
-                  disabled={loadingPresetRevisionNumber === item.revisionNumber}
-                >
-                  <strong>{item.name}</strong>
-                  <span>{item.version}</span>
-                  <span>{formatTime(item.updatedAt)}</span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className={styles.empty}>No preset versions.</div>
-          )}
-          <div className={styles.versionPager}>
-            <button
-              type="button"
-              className={styles.secondaryButton}
-              onClick={() => setPresetVersionPage((current) => Math.max(1, current - 1))}
-              disabled={loadingPresetVersions || presetVersionPage <= 1}
-            >
-              Previous
-            </button>
-            <span>
-              Page {presetVersions?.page ?? presetVersionPage} / {Math.max(1, Math.ceil((presetVersions?.total ?? 0) / (presetVersions?.pageSize ?? 10)))}
-            </span>
-            <button
-              type="button"
-              className={styles.secondaryButton}
-              onClick={() => setPresetVersionPage((current) => current + 1)}
-              disabled={
-                loadingPresetVersions ||
-                ((presetVersions?.page ?? presetVersionPage) * (presetVersions?.pageSize ?? 10) >= (presetVersions?.total ?? 0))
-              }
-            >
-              Next
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-
-  const presetDeleteConfirmModal = !presetDeleteConfirm ? null : (
-    <div className={styles.modalOverlay} role="presentation" onClick={presetDeleteConfirmModalDismiss.handleBackdropClick}>
-      <div
-        className={clsx(styles.modalCard, styles.confirmModalCard)}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="preset-delete-confirm-title"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className={styles.sectionHeader}>
-          <div>
-            <div className={styles.sectionEyebrow}>Delete Preset</div>
-            <h3 id="preset-delete-confirm-title" className={styles.sectionTitle}>
-              Confirm preset deletion
-            </h3>
-          </div>
-        </div>
-        <p className={styles.confirmText}>
-          Delete preset <strong>{presetDeleteConfirm.name}</strong>? This action cannot be undone.
-        </p>
-        <div className={styles.cardActions}>
-          <button type="button" className={styles.secondaryButton} onClick={closePresetDeleteConfirm} disabled={deletingPresetId === presetDeleteConfirm.presetId}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className={clsx(styles.primaryButton, styles.dangerButton)}
-            onClick={() => void handleDeletePreset()}
-            disabled={deletingPresetId === presetDeleteConfirm.presetId}
-          >
-            {deletingPresetId === presetDeleteConfirm.presetId ? 'Deleting...' : 'Delete Preset'}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
 
   const workflowDeleteConfirmModal = !workflowDeleteConfirm ? null : (
     <div className={styles.modalOverlay} role="presentation" onClick={workflowDeleteConfirmModalDismiss.handleBackdropClick}>
@@ -8276,7 +7455,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             {workflowDetail?.latestVersionNumber && workflowDetail.latestVersionNumber !== workflowDetail.versionNumber ? (
               <span>Latest V{workflowDetail.latestVersionNumber}</span>
             ) : null}
-            <span className={styles.badge}>{workflowDetail?.syncedToPreset ? 'synced' : 'unsynced'}</span>
             <span>{formatTime(workflowDetail?.updatedAt)}</span>
           </div>
           <button type="button" className={styles.secondaryButton} onClick={openWorkflowSourceModal}>
@@ -8611,14 +7789,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             <span>{workflowDraft?.name ?? 'workflow'}</span>
             <span>/</span>
             <span>{detailTab}</span>
-            {getWorkflowPresetName(workflowDraft) ?? getWorkflowPresetId(workflowDraft) ? (
-              <>
-                <span>/</span>
-                <span className={styles.breadcrumbPresetSource}>
-                  from {getWorkflowPresetName(workflowDraft) ?? getWorkflowPresetId(workflowDraft)}
-                </span>
-              </>
-            ) : null}
           </div>
         </div>
         <div className={styles.tabRow}>
@@ -9265,398 +8435,114 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const workspaceWorkflowCountLabel = loadingWorkspaceWorkflows && !workspaceWorkflowItems.length
     ? '...'
     : `(${workspaceWorkflowItems.length}/${workspaceWorkflowTotal})`;
-  const presetCountLabel = loadingPresets && !presets.length
-    ? '...'
-    : `(${presets.length}/${presetTotal})`;
-
   const workspaceView = (
-    <section className={clsx(styles.contentLayout, isPrimaryRailCollapsed && styles.contentLayoutRailCollapsed)}>
-      <aside className={clsx(styles.workflowRail, isPrimaryRailCollapsed && styles.workflowRailCollapsed)}>
-        <div className={styles.panelHeader}>
-          {!isPrimaryRailCollapsed ? (
-            <div className={styles.workspaceBadge}>Workspace {workspaceWorkflowCountLabel}</div>
-          ) : null}
-          <button
-            type="button"
-            className={styles.panelToggle}
-            onClick={() => setIsPrimaryRailCollapsed((current) => !current)}
-          >
-            {isPrimaryRailCollapsed ? '>>' : '<<'}
-          </button>
-        </div>
-        {!isPrimaryRailCollapsed ? (
-          <>
-            <div className={styles.workspaceFilters}>
-              <div className={styles.workflowAvailabilityTabs}>
-                <button
-                  type="button"
-                  className={workspaceWorkflowAvailability === 'available' ? styles.workflowAvailabilityTabActive : undefined}
-                  onClick={() => setWorkspaceWorkflowAvailability('available')}
-                >
-                  Available
-                </button>
-                <button
-                  type="button"
-                  className={workspaceWorkflowAvailability === 'all' ? styles.workflowAvailabilityTabActive : undefined}
-                  onClick={() => setWorkspaceWorkflowAvailability('all')}
-                >
-                  All
-                </button>
-              </div>
-              <div className={styles.workflowSearchRow}>
-                <input
-                  value={workspaceWorkflowSearchText}
-                  onChange={(event) => setWorkspaceWorkflowSearchText(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      applyWorkspaceWorkflowSearch();
-                    }
-                  }}
-                  className={styles.formInput}
-                  placeholder="Search workflows"
-                />
-                <button
-                  type="button"
-                  className={styles.workflowSearchButton}
-                  aria-label="Search workflows"
-                  onClick={() => applyWorkspaceWorkflowSearch()}
-                >
-                  &#128269;
-                </button>
-              </div>
-              {workspaceWorkflowSearchHistory.length ? (
-                <div className={styles.searchHistoryList} aria-label="Workflow search history">
-                  {workspaceWorkflowSearchHistory.map((historyItem) => (
-                    <div key={historyItem} className={styles.searchHistoryItem}>
-                      <button type="button" onClick={() => applyWorkspaceWorkflowSearch(historyItem)}>
-                        {historyItem}
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.searchHistoryRemove}
-                        aria-label={`Delete search history ${historyItem}`}
-                        title="Delete history"
-                        onClick={() => removeWorkspaceWorkflowSearchHistory(historyItem)}
-                      >
-                        x
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-            <div className={styles.cardActions}>
-              <button
-                type="button"
-                className={styles.primaryButton}
-                onClick={() => setIsCreateWorkflowOpen((current) => !current)}
-              >
-                {isCreateWorkflowOpen ? 'Hide New Workflow' : 'New Workflow'}
-              </button>
-            </div>
-            {isCreateWorkflowOpen ? (
-              <div className={styles.inlineForm}>
-                <input
-                  value={newWorkflowName}
-                  onChange={(event) => setNewWorkflowName(event.target.value)}
-                  className={styles.formInput}
-                  placeholder="New workflow name"
-                />
-                <input
-                  value={newWorkflowDescription}
-                  onChange={(event) => setNewWorkflowDescription(event.target.value)}
-                  className={styles.formInput}
-                  placeholder="Short description"
-                />
-                <button type="button" className={styles.primaryButton} onClick={handleCreateWorkflow} disabled={creatingWorkflow}>
-                  {creatingWorkflow ? 'Creating...' : 'Create Workflow'}
-                </button>
-              </div>
-            ) : null}
-            <div className={clsx(styles.workflowList, styles.workspaceWorkflowList)} onScroll={handleWorkspaceWorkflowScroll}>
-              {loadingWorkspaceWorkflows && !workspaceWorkflowItems.length ? (
-                <div className={styles.empty}>Loading workflows...</div>
-              ) : null}
-              {workspaceWorkflowItems.map((item) => (
-                <div
-                  key={item.workflowId}
-                  role="button"
-                  tabIndex={0}
-                  className={clsx(styles.workflowItem, item.workflowId === selectedWorkflowId && styles.workflowItemActive)}
-                  onClick={() => handleSelectWorkflow(item.workflowId)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      handleSelectWorkflow(item.workflowId);
-                    }
-                  }}
-                >
-                  <strong>{item.name}</strong>
-                  <span className={styles.workflowDescriptionClamp} title={item.description || item.category || 'general'}>
-                    {item.description || item.category || 'general'}
-                  </span>
-                  <span>{item.status === 'archived' ? 'archived' : item.publishable ? 'publishable' : 'draft'}</span>
-                  <button
-                    type="button"
-                    className={styles.workflowArchiveButton}
-                    aria-label={`Archive ${item.name}`}
-                    title="Archive workflow"
-                    disabled={archivingWorkflowId === item.workflowId || item.status === 'archived'}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void handleArchiveWorkflow(item);
-                    }}
-                  >
-                    x
-                  </button>
-                </div>
-              ))}
-              {!loadingWorkspaceWorkflows && !workspaceWorkflowItems.length ? <div className={styles.empty}>No workflow in the default workspace.</div> : null}
-              {loadingMoreWorkspaceWorkflows ? <div className={styles.listStatus}>Loading more...</div> : null}
-              {!loadingWorkspaceWorkflows && !loadingMoreWorkspaceWorkflows && workspaceWorkflowItems.length > 0 && workspaceWorkflowItems.length >= workspaceWorkflowTotal ? (
-                <div className={styles.listStatus}>All workflows loaded.</div>
-              ) : null}
-            </div>
-          </>
-        ) : null}
-      </aside>
-      {workflowDetailView}
-    </section>
-  );
-
-  const presetView = (
     <section className={styles.contentLayout}>
       <aside className={styles.workflowRail}>
-        <div className={styles.panelHeader}>
-          <div className={styles.workspaceBadge}>Preset Catalog {presetCountLabel}</div>
+        <div className={styles.workflowAvailabilityTabs}>
+          <button
+            type="button"
+            className={workspaceWorkflowAvailability === 'available' ? styles.workflowAvailabilityTabActive : undefined}
+            onClick={() => setWorkspaceWorkflowAvailability('available')}
+          >
+            <span>Workflows</span>
+          </button>
+          <button
+            type="button"
+            className={workspaceWorkflowAvailability === 'all' ? styles.workflowAvailabilityTabActive : undefined}
+            onClick={() => setWorkspaceWorkflowAvailability('all')}
+          >
+            <span>All</span>
+          </button>
         </div>
-        <div className={styles.workspaceFilters}>
-          <div className={styles.workflowAvailabilityTabs}>
-            <button
-              type="button"
-              className={presetAvailability === 'available' ? styles.workflowAvailabilityTabActive : undefined}
-              onClick={() => setPresetAvailability('available')}
-            >
-              Available
-            </button>
-            <button
-              type="button"
-              className={presetAvailability === 'all' ? styles.workflowAvailabilityTabActive : undefined}
-              onClick={() => setPresetAvailability('all')}
-            >
-              All
-            </button>
-          </div>
-          <div className={styles.workflowSearchRow}>
-            <input
-              value={presetSearchText}
-              onChange={(event) => setPresetSearchText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  applyPresetSearch();
-                }
-              }}
-              className={styles.formInput}
-              placeholder="Search presets"
-            />
-            <button
-              type="button"
-              className={styles.workflowSearchButton}
-              aria-label="Search presets"
-              onClick={() => applyPresetSearch()}
-            >
-              &#128269;
-            </button>
-          </div>
-          {presetSearchHistory.length ? (
-            <div className={styles.searchHistoryList} aria-label="Preset search history">
-              {presetSearchHistory.map((historyItem) => (
-                <div key={historyItem} className={styles.searchHistoryItem}>
-                  <button type="button" onClick={() => applyPresetSearch(historyItem)}>
-                    {historyItem}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.searchHistoryRemove}
-                    aria-label={`Delete search history ${historyItem}`}
-                    title="Delete history"
-                    onClick={() => removePresetSearchHistory(historyItem)}
-                  >
-                    x
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-          <div className={styles.cardActions}>
-            <button type="button" className={styles.primaryButton} onClick={() => openAgentDialog('generate')} disabled={agentBusy}>
-              new in agent
-            </button>
-            <button type="button" className={styles.secondaryButton} onClick={openNewPresetSourceModal} disabled={savingPreset || validatingPreset}>
-              new
-            </button>
-          </div>
+        <div className={styles.workspaceSearchRow}>
+          <input
+            value={workspaceWorkflowSearchText}
+            onChange={(event) => setWorkspaceWorkflowSearchText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                applyWorkspaceWorkflowSearch();
+              }
+            }}
+            placeholder="Search workflows"
+            aria-label="Search workflows"
+          />
+          <button
+            type="button"
+            className={styles.squareIconButton}
+            onClick={() => applyWorkspaceWorkflowSearch()}
+            aria-label="Search workflows"
+            title="Search workflows"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <circle cx="11" cy="11" r="6" />
+              <path d="m16 16 4 4" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={styles.squareIconButton}
+            onClick={() => setIsCreateWorkflowOpen(true)}
+            aria-label="Create workflow"
+            title="Create workflow"
+          >
+            <span aria-hidden="true">+</span>
+          </button>
         </div>
-        <div className={clsx(styles.workflowList, styles.workspaceWorkflowList)} onScroll={handlePresetListScroll}>
-          {loadingPresets && !presets.length ? (
-            <div className={styles.empty}>Loading presets...</div>
+        {workspaceWorkflowSearchHistory.length ? (
+          <div className={styles.searchHistoryList} aria-label="Workflow search history">
+            {workspaceWorkflowSearchHistory.map((historyItem) => (
+              <span key={historyItem} className={styles.searchHistoryItem}>
+                <button type="button" onClick={() => applyWorkspaceWorkflowSearch(historyItem)}>
+                  {historyItem}
+                </button>
+                <button
+                  type="button"
+                  className={styles.searchHistoryRemove}
+                  onClick={() => removeWorkspaceWorkflowSearchHistory(historyItem)}
+                  aria-label={`Remove ${historyItem}`}
+                >
+                  x
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        <div className={styles.workspaceListMeta} aria-label="Workflow list count">
+          {workspaceWorkflowCountLabel}
+        </div>
+        <div className={clsx(styles.workflowList, styles.workspaceWorkflowList)} onScroll={handleWorkspaceWorkflowScroll}>
+          {loadingWorkspaceWorkflows && !workspaceWorkflowItems.length ? (
+            <div className={styles.empty}>Loading workflows...</div>
           ) : null}
-          {presets.map((item) => (
+          {workspaceWorkflowItems.map((item) => (
             <div
-              key={item.presetId}
+              key={item.workflowId}
               role="button"
               tabIndex={0}
-              className={clsx(styles.workflowItem, item.presetId === selectedPreset?.presetId && styles.workflowItemActive)}
-              onClick={() => setSelectedPresetId(item.presetId)}
+              className={clsx(styles.workflowItem, item.workflowId === selectedWorkflowId && styles.workflowItemActive)}
+              onClick={() => handleSelectWorkflow(item.workflowId)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault();
-                  setSelectedPresetId(item.presetId);
+                  handleSelectWorkflow(item.workflowId);
                 }
               }}
             >
               <strong>{item.name}</strong>
               <span>{item.category ?? 'general'}</span>
-              <span>{item.status === 'archived' ? 'archived' : item.version}</span>
-              <button
-                type="button"
-                className={styles.workflowArchiveButton}
-                aria-label={`Archive ${item.name}`}
-                title="Archive preset"
-                disabled={archivingPresetId === item.presetId || item.status === 'archived'}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void handleArchivePreset(item);
-                }}
-              >
-                x
-              </button>
+              <span>{item.status ?? 'draft'} / {formatTime(item.updatedAt)}</span>
             </div>
           ))}
-          {!loadingPresets && !presets.length ? <div className={styles.empty}>No preset available.</div> : null}
-          {loadingMorePresets ? <div className={styles.listStatus}>Loading more...</div> : null}
-          {!loadingPresets && !loadingMorePresets && presets.length > 0 && presets.length >= presetTotal ? (
-            <div className={styles.listStatus}>All presets loaded.</div>
+          {!loadingWorkspaceWorkflows && !workspaceWorkflowItems.length ? <div className={styles.empty}>No workflow available.</div> : null}
+          {loadingMoreWorkspaceWorkflows ? <div className={styles.listStatus}>Loading more...</div> : null}
+          {!loadingWorkspaceWorkflows && !loadingMoreWorkspaceWorkflows && workspaceWorkflowItems.length > 0 && workspaceWorkflowItems.length >= workspaceWorkflowTotal ? (
+            <div className={styles.listStatus}>All workflows loaded.</div>
           ) : null}
         </div>
       </aside>
-      <section className={styles.detailPane}>
-        <div className={styles.detailHeader}>
-          <div>
-            <div className={styles.sectionEyebrow}>Preset Detail</div>
-            <h2 className={styles.detailTitle}>{selectedPreset?.name ?? 'Preset'}</h2>
-          </div>
-        </div>
-        {selectedPreset ? (
-          <div className={styles.detailGrid}>
-            <div className={clsx(styles.card, styles.fullWidthCard)}>
-              <div className={styles.cardActions}>
-                <button type="button" className={styles.secondaryButton} onClick={openPresetVersionsModal}>
-                  Versions
-                </button>
-                <div className={styles.versionStatus}>
-                  <strong>{presetDetail?.preset.version ?? selectedPreset.version}</strong>
-                  <span>{formatTime(presetDetail?.updatedAt ?? selectedPreset.updatedAt)}</span>
-                </div>
-              </div>
-              <div className={styles.compactMetaStack}>
-                <div className={styles.compactMetaLine}>
-                  <span className={styles.compactMetaLabel}>Preset ID</span>
-                  <strong className={styles.compactMetaValue}>{selectedPreset.presetId}</strong>
-                  <span className={styles.compactMetaLabel}>Version</span>
-                  <strong className={styles.compactMetaValue}>{presetDetail?.preset.version ?? selectedPreset.version}</strong>
-                  <span className={styles.compactMetaLabel}>Status</span>
-                  <strong className={styles.compactMetaValue}>{selectedPreset.status}</strong>
-                </div>
-                <div className={styles.compactMetaLine}>
-                  <span className={styles.compactMetaLabel}>Updated</span>
-                  <strong className={styles.compactMetaValue}>{formatTime(presetDetail?.updatedAt ?? selectedPreset.updatedAt)}</strong>
-                  <span className={styles.compactMetaLabel}>Risk / EE</span>
-                  <strong className={styles.compactMetaValue}>{presetRuntimeCompleteness.risk ? 'risk.v2' : 'risk missing'} / {presetRuntimeCompleteness.ee ? 'ee.v2' : 'ee missing'}</strong>
-                  <span className={styles.compactMetaLabel}>Order / Simulation</span>
-                  <strong className={styles.compactMetaValue}>{presetRuntimeCompleteness.order ? 'order set' : 'order missing'} / {presetRuntimeCompleteness.simulation ? 'simulation set' : 'simulation missing'}</strong>
-                </div>
-                <div className={styles.compactMetaLine}>
-                  <span className={styles.compactMetaLabel}>Description</span>
-                  <strong className={clsx(styles.compactMetaValue, styles.compactMetaDescription)}>
-                    {presetDetail?.preset.description || selectedPreset.description || 'No preset description provided.'}
-                  </strong>
-                </div>
-              </div>
-              <div className={styles.cardActions}>
-                <button
-                  type="button"
-                  className={styles.primaryButton}
-                  onClick={() => void handleInstallPreset(selectedPreset.presetId)}
-                  disabled={installingPresetId === selectedPreset.presetId}
-                >
-                  {installingPresetId === selectedPreset.presetId ? 'Generating...' : 'Generate Workflow'}
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={openPresetSourceModal}
-                  disabled={savingPreset || validatingPreset || !selectedPresetId}
-                >
-                  Edit
-                </button>
-                <button type="button" className={styles.secondaryButton} onClick={() => openAgentDialog('modify-preset')} disabled={agentBusy || !selectedPreset}>
-                  Modify in Agent
-                </button>
-                <button
-                  type="button"
-                  className={clsx(styles.secondaryButton, styles.deletePresetButton)}
-                  onClick={openPresetDeleteConfirm}
-                  disabled={deletingPresetId === selectedPreset.presetId}
-                >
-                  {deletingPresetId === selectedPreset.presetId ? 'Deleting...' : 'Delete Preset'}
-                </button>
-              </div>
-            </div>
-            <div className={clsx(styles.card, styles.fullWidthCard)}>
-              <div className={styles.sectionHeader}>
-                <div>
-                  <div className={styles.sectionEyebrow}>Workflows</div>
-                  <h3 className={styles.sectionTitle}>Created From This Preset</h3>
-                </div>
-                <span className={styles.badge}>{relatedPresetWorkflows.length} workflow{relatedPresetWorkflows.length === 1 ? '' : 's'}</span>
-              </div>
-              {relatedPresetWorkflows.length ? (
-                <div className={styles.presetWorkflowGrid}>
-                  {relatedPresetWorkflows.map((item) => (
-                    <button
-                      key={item.workflowId}
-                      type="button"
-                      className={styles.presetWorkflowCard}
-                      onClick={() => handleOpenPresetWorkflow(item.workflowId)}
-                    >
-                      <strong>{item.name}</strong>
-                      <span>{item.description || item.category || 'general'}</span>
-                      <div className={styles.metaRow}>
-                        <span>{item.status ?? 'draft'}</span>
-                        <span>{item.publishable ? 'publishable' : 'not publishable'}</span>
-                        <span>{item.online ? 'online' : 'offline'}</span>
-                        <span>{formatTime(item.updatedAt)}</span>
-                      </div>
-                      <div className={styles.metaRow}>
-                        <span>{item.workflowId}</span>
-                        <span>{item.sourceWorkspaceId}</span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className={styles.empty}>No workflow has been created from this preset yet.</div>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className={styles.empty}>No preset available.</div>
-        )}
-      </section>
+      {workflowDetailView}
     </section>
   );
-
   const agentsView = (
     <section className={styles.contentLayout}>
       <aside className={clsx(styles.workflowRail, styles.agentHistoryRail)}>
@@ -9887,11 +8773,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         {!loading && activeView === 'research' ? (
           <StudioResearchInboxPage
             onOpenAgentForIdea={openResearchAgentDialog}
-            onOpenPreset={openPresetFromResearch}
             onOpenWorkflow={openWorkflowFromRun}
           />
         ) : null}
-        {!loading && activeView === 'workflow-market' ? presetView : null}
         {!loading && activeView === 'agents' ? agentsView : null}
         {!loading && activeView === 'backtests' ? (
           <StudioBacktestsPage
@@ -9917,12 +8801,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           />
         ) : null}
       </main>
-      {presetSourceModal}
       {workflowSourceModal}
       {workflowVersionsModal}
       {workflowSaveNotesModal}
-      {presetVersionsModal}
-      {presetDeleteConfirmModal}
       {workflowDeleteConfirmModal}
       {agentDialogModal}
       {workflowEvaluationReportModal}

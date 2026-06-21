@@ -82,8 +82,6 @@ CREATE TABLE IF NOT EXISTS studio_workflow_versions (
     version INT NOT NULL,
     workflow_json LONGTEXT NOT NULL,
     change_note TEXT NULL,
-    synced_to_preset TINYINT(1) NOT NULL DEFAULT 0,
-    synced_to_preset_at DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_by VARCHAR(191) NULL,
@@ -154,30 +152,6 @@ CREATE TABLE IF NOT EXISTS studio_workspace (
     CONSTRAINT uq_studio_workspace_workspace_id UNIQUE KEY (workspace_id),
     KEY idx_studio_workspace_selected (is_selected),
     KEY idx_studio_workspace_updated_at (updated_at)
-);
-
-CREATE TABLE IF NOT EXISTS studio_preset (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    preset_id VARCHAR(191) NOT NULL,
-    version_label VARCHAR(64) NOT NULL DEFAULT 'v1',
-    revision_number INT NOT NULL,
-    base_name VARCHAR(255) NULL,
-    name VARCHAR(255) NOT NULL,
-    category VARCHAR(64) NOT NULL DEFAULT 'general',
-    description TEXT NULL,
-    lifecycle_json LONGTEXT NULL,
-    tags_json LONGTEXT NULL,
-    parameters_json LONGTEXT NULL,
-    workflow_json LONGTEXT NOT NULL,
-    source VARCHAR(191) NULL,
-    created_by VARCHAR(191) NULL,
-    install_count INT NOT NULL DEFAULT 0,
-    is_latest TINYINT(1) NOT NULL DEFAULT 0,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_studio_preset_revision UNIQUE KEY (preset_id, revision_number),
-    KEY idx_studio_preset_latest (preset_id, is_latest),
-    KEY idx_studio_preset_updated_at (updated_at)
 );
 
 CREATE TABLE IF NOT EXISTS studio_artifacts (
@@ -1447,7 +1421,7 @@ DEALLOCATE PREPARE stmt;
 -- - platform: users, tenants, memberships, roles, role bindings, sessions,
 --   subscriptions, entitlement overrides, local environments, audit events,
 --   admin revisions, billing/webhook state, and cloud admin state.
--- - studio: cloud Studio workspaces, workflows, presets, packages,
+-- - studio: cloud Studio workspaces, workflows, packages,
 --   deployments, runtime runs, and Studio audit events.
 -- - agents: cloud Agents configuration, providers, prompt templates,
 --   revisions, sessions, runs, and Agents audit events.
@@ -1511,7 +1485,6 @@ CREATE TABLE IF NOT EXISTS studio_strategy_idea_actions (
     action_type VARCHAR(64) NOT NULL,
     note TEXT NULL,
     linked_workflow_id VARCHAR(191) NULL,
-    linked_preset_id VARCHAR(191) NULL,
     linked_strategy_id VARCHAR(191) NULL,
     metadata_json LONGTEXT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

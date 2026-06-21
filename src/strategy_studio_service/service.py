@@ -13,7 +13,6 @@ from typing import Any, Literal, Mapping, Sequence
 from uuid import uuid4
 
 import httpx
-import yaml
 
 from src.common.audit import AuditEventReporter
 from src.common.schemas import (
@@ -52,11 +51,9 @@ from src.llm import LlmService
 
 from .repository import (
     StrategyStudioBindingStore,
-    StrategyStudioPresetStore,
     StrategyStudioWorkflowDefinitionStore,
     StrategyStudioWorkflowRunStore,
     StrategyStudioWorkspaceStore,
-    _preset_from_payload,
 )
 from .schemas import (
     STRATEGY_STUDIO_SPEC_TEMPLATE_ID,
@@ -95,21 +92,6 @@ from .schemas import (
     StrategyStudioWorkflowVersionListResponse,
     StrategyStudioWorkflowVersionSummary,
     StrategyStudioWorkflowBindingResolutionResponse,
-    StrategyStudioPreset,
-    StrategyStudioPresetDetailResponse,
-    StrategyStudioPresetImportRequest,
-    StrategyStudioPresetImportResponse,
-    StrategyStudioPresetInstallRequest,
-    StrategyStudioPresetListResponse,
-    StrategyStudioPresetSummary,
-    StrategyStudioPresetVersionListResponse,
-    StrategyStudioPresetVersionSummary,
-    StrategyStudioPresetValidateRequest,
-    StrategyStudioPresetValidateResponse,
-    StrategyStudioWorkflowFromPresetRequest,
-    StrategyStudioWorkflowFromPresetResponse,
-    StrategyStudioWorkflowSyncPresetRequest,
-    StrategyStudioWorkflowSyncPresetResponse,
     StrategyStudioEffectiveRuntimePreviewRequest,
     StrategyStudioEffectiveRuntimePreviewResponse,
     StrategyStudioRiskEEValidateRequest,
@@ -208,19 +190,6 @@ def _workflow_version_payload(workflow: StrategyStudioWorkflowDefinition) -> dic
         "layout": workflow.layout,
         "uiLayout": workflow.ui_layout,
         "settings": workflow.settings,
-    }
-
-
-def _preset_version_payload(preset: StrategyStudioPreset) -> dict[str, Any]:
-    return {
-        "baseName": preset.base_name,
-        "category": preset.category,
-        "description": preset.description,
-        "lifecycle": preset.lifecycle,
-        "tags": preset.tags,
-        "parameters": preset.parameters,
-        "workflow": preset.workflow.model_dump(by_alias=True, mode="json"),
-        "source": preset.source,
     }
 
 
@@ -502,26 +471,6 @@ def _collect_changed_paths(left: Any, right: Any, *, prefix: str = "") -> list[s
     return [] if left == right else [prefix or "$"]
 
 
-def _merge_preset_default_parameters(
-    preset: StrategyStudioPreset,
-    overrides: Mapping[str, Any] | None,
-) -> dict[str, Any]:
-    merged: dict[str, Any] = {}
-    fields = preset.parameters.get("fields")
-    if isinstance(fields, Sequence) and not isinstance(fields, (str, bytes, bytearray)):
-        for field in fields:
-            if not isinstance(field, Mapping):
-                continue
-            name = str(field.get("name") or "").strip()
-            if not name or field.get("default") is None:
-                continue
-            merged[name] = field.get("default")
-    if isinstance(overrides, Mapping):
-        for key, value in overrides.items():
-            merged[str(key)] = value
-    return merged
-
-
 def _increment_semver_patch(version: str | None) -> str:
     token = str(version or "1.0.0").strip() or "1.0.0"
     parts = token.split(".")
@@ -529,28 +478,6 @@ def _increment_semver_patch(version: str | None) -> str:
         return "1.0.1"
     major, minor, patch = [int(part) for part in parts]
     return f"{major}.{minor}.{patch + 1}"
-
-
-def _preset_version_label(revision_number: int) -> str:
-    return f"v{max(1, int(revision_number))}"
-
-
-def _strip_preset_version_suffix(name: str | None) -> str:
-    text = str(name or "").strip()
-    if not text:
-        return ""
-    for marker in (" [v", " [V"):
-        index = text.rfind(marker)
-        if index > 0 and text.endswith("]"):
-            candidate = text[index + 3 : -1]
-            if candidate.isdigit():
-                return text[:index].strip()
-    return text
-
-
-def _preset_display_name(base_name: str, revision_number: int) -> str:
-    normalized_base = _strip_preset_version_suffix(base_name) or "Preset"
-    return f"{normalized_base} [{_preset_version_label(revision_number)}]"
 
 
 def _default_scanner_scan_code(instrument: str) -> str:
@@ -807,7 +734,6 @@ class StrategyStudioService:
         workflow_store: StrategyStudioWorkflowDefinitionStore | None = None,
         binding_store: StrategyStudioBindingStore | None = None,
         run_store: StrategyStudioWorkflowRunStore | None = None,
-        preset_store: StrategyStudioPresetStore | None = None,
         signal_channel: str,
         stage_job_channel: str,
         workflow_run_channel: str = _WORKFLOW_RUN_TOPIC,
@@ -824,7 +750,6 @@ class StrategyStudioService:
         self._workflow_store = workflow_store
         self._binding_store = binding_store
         self._run_store = run_store
-        self._preset_store = preset_store
         self._signal_channel = signal_channel.strip() or "strategy_studio.trade_signals"
         self._stage_job_channel = stage_job_channel.strip() or _STAGE_JOB_TOPIC
         self._workflow_run_channel = workflow_run_channel.strip() or _WORKFLOW_RUN_TOPIC
@@ -1009,13 +934,11 @@ class StrategyStudioService:
         detail = self.get_workflow(workflow_id, include_runs=include_runs)
         if self._workflow_store is None:
             return detail
-        version_number, updated_at, synced_to_preset, synced_to_preset_at = await self._workflow_store.get_current_version_state(workflow_id)
+        version_number, updated_at = await self._workflow_store.get_current_version_state(workflow_id)
         latest_version = await self._workflow_store.get_latest_workflow_version_number(workflow_id)
         return detail.model_copy(
             update={
                 "version_number": version_number,
-                "synced_to_preset": synced_to_preset,
-                "synced_to_preset_at": synced_to_preset_at,
                 "active_version_number": version_number,
                 "latest_version_number": latest_version or version_number,
                 "is_active_version": True,
@@ -1034,17 +957,15 @@ class StrategyStudioService:
             if version != 1:
                 raise KeyError(workflow_id)
             return current_detail.model_copy(
-                update={"version_number": 1, "synced_to_preset": False, "synced_to_preset_at": None, "is_latest_version": True}
+                update={"version_number": 1, "is_latest_version": True}
             )
-        workflow, updated_at, synced_to_preset, synced_to_preset_at = await self._workflow_store.get_workflow_version(workflow_id, version)
-        current_version, _, _, _ = await self._workflow_store.get_current_version_state(workflow_id)
+        workflow, updated_at = await self._workflow_store.get_workflow_version(workflow_id, version)
+        current_version, _ = await self._workflow_store.get_current_version_state(workflow_id)
         latest_version = await self._workflow_store.get_latest_workflow_version_number(workflow_id)
         return current_detail.model_copy(
             update={
                 "workflow": workflow,
                 "version_number": version,
-                "synced_to_preset": synced_to_preset,
-                "synced_to_preset_at": synced_to_preset_at,
                 "active_version_number": current_version,
                 "latest_version_number": latest_version or current_version,
                 "is_active_version": current_version == version,
@@ -1070,7 +991,7 @@ class StrategyStudioService:
                     "is_latest_version": True,
                 }
             )
-        workflow, updated_at, synced_to_preset, synced_to_preset_at = await self._workflow_store.activate_workflow_version(workflow_id, version)
+        workflow, updated_at = await self._workflow_store.activate_workflow_version(workflow_id, version)
         current_detail = self.get_workflow(workflow_id)
         latest_version = await self._workflow_store.get_latest_workflow_version_number(workflow_id)
         self._emit_audit_event(
@@ -1082,8 +1003,6 @@ class StrategyStudioService:
             update={
                 "workflow": workflow,
                 "version_number": version,
-                "synced_to_preset": synced_to_preset,
-                "synced_to_preset_at": synced_to_preset_at,
                 "active_version_number": version,
                 "latest_version_number": latest_version or version,
                 "is_active_version": True,
@@ -1098,7 +1017,6 @@ class StrategyStudioService:
         *,
         page: int = 1,
         page_size: int = 10,
-        exclude_synced: bool = True,
     ) -> StrategyStudioWorkflowVersionListResponse:
         self._find_workflow(workflow_id)
         if self._workflow_store is None:
@@ -1107,9 +1025,8 @@ class StrategyStudioService:
             workflow_id,
             page=page,
             page_size=page_size,
-            exclude_synced=exclude_synced,
         )
-        current_version, _, _, _ = await self._workflow_store.get_current_version_state(workflow_id)
+        current_version, _ = await self._workflow_store.get_current_version_state(workflow_id)
         latest_version = await self._workflow_store.get_latest_workflow_version_number(workflow_id)
         normalized_items = [
             StrategyStudioWorkflowVersionSummary.model_validate(
@@ -1132,535 +1049,6 @@ class StrategyStudioService:
 
     def get_workflow_binding(self, workflow_id: str) -> StrategyStudioWorkflowDetailResponse:
         return self.get_workflow(workflow_id)
-
-    @staticmethod
-    def _normalize_preset_identity(
-        preset: StrategyStudioPreset,
-        *,
-        existing: StrategyStudioPreset | None = None,
-        force_new_version: bool = False,
-    ) -> StrategyStudioPreset:
-        normalized = preset.model_copy(deep=True)
-        existing_base_name = _strip_preset_version_suffix(existing.base_name if existing is not None else None)
-        requested_base_name = _strip_preset_version_suffix(normalized.base_name or normalized.name or normalized.preset_id)
-        base_name = requested_base_name or existing_base_name or normalized.preset_id or "Preset"
-        if existing is None:
-            revision_number = max(1, int(normalized.revision_number or 1))
-        elif force_new_version:
-            revision_number = max(1, int(existing.revision_number) + 1)
-        else:
-            revision_number = max(1, int(normalized.revision_number or existing.revision_number))
-        normalized.base_name = base_name
-        normalized.revision_number = revision_number
-        normalized.version = _preset_version_label(revision_number)
-        normalized.name = _preset_display_name(base_name, revision_number)
-        normalized.workflow.origin.preset_id = normalized.preset_id
-        normalized.workflow.origin.preset_version = normalized.version
-        normalized.workflow.origin.preset_name = normalized.name
-        normalized.workflow.metadata = {
-            **(normalized.workflow.metadata or {}),
-            "presetId": normalized.preset_id,
-            "presetVersion": normalized.version,
-            "presetRevisionNumber": normalized.revision_number,
-            "presetName": normalized.name,
-            "presetBaseName": normalized.base_name,
-        }
-        return normalized
-
-    def list_presets(
-        self,
-        *,
-        availability: str | None = None,
-        query: str | None = None,
-        page: int | None = None,
-        page_size: int | None = None,
-    ) -> StrategyStudioPresetListResponse:
-        if self._preset_store is None:
-            return StrategyStudioPresetListResponse(items=[], total=0, page=page, pageSize=page_size)
-        items = [
-            StrategyStudioPresetSummary(
-                presetId=preset.preset_id,
-                version=preset.version,
-                revisionNumber=preset.revision_number,
-                baseName=preset.base_name,
-                name=preset.name,
-                category=preset.category,
-                description=preset.description,
-                source=preset.source,
-                status=str((preset.lifecycle or {}).get("status") or "draft"),
-                requiresReview=bool((preset.lifecycle or {}).get("requires_review", True)),
-                tags=preset.tags,
-                updatedAt=preset.updated_at,
-                installCount=preset.install_count,
-            )
-            for preset in self._preset_store.list_presets()
-        ]
-        items.sort(key=lambda item: (item.category.lower(), item.name.lower(), item.version))
-        items = self._filter_preset_summaries(items, availability=availability, query=query)
-        return self._preset_list_response(items, page=page, page_size=page_size)
-
-    @staticmethod
-    def _filter_preset_summaries(
-        items: list[StrategyStudioPresetSummary],
-        *,
-        availability: str | None = None,
-        query: str | None = None,
-    ) -> list[StrategyStudioPresetSummary]:
-        filtered = items
-        normalized_availability = str(availability or "").strip().lower()
-        if normalized_availability in {"available", "active"}:
-            filtered = [item for item in filtered if item.status != "archived"]
-        elif normalized_availability == "archived":
-            filtered = [item for item in filtered if item.status == "archived"]
-        normalized_query = str(query or "").strip().lower()
-        if normalized_query:
-            filtered = [item for item in filtered if normalized_query in item.name.lower()]
-        return filtered
-
-    @staticmethod
-    def _preset_list_response(
-        items: list[StrategyStudioPresetSummary],
-        *,
-        page: int | None = None,
-        page_size: int | None = None,
-    ) -> StrategyStudioPresetListResponse:
-        total = len(items)
-        if page is None and page_size is None:
-            return StrategyStudioPresetListResponse(items=items, total=total)
-        normalized_page = max(int(page or 1), 1)
-        normalized_page_size = min(max(int(page_size or 10), 1), 100)
-        start = (normalized_page - 1) * normalized_page_size
-        return StrategyStudioPresetListResponse(
-            items=items[start:start + normalized_page_size],
-            total=total,
-            page=normalized_page,
-            pageSize=normalized_page_size,
-        )
-
-    def get_preset(self, preset_id: str) -> StrategyStudioPresetDetailResponse:
-        if self._preset_store is None:
-            raise KeyError(preset_id)
-        preset = self._preset_store.get_preset(preset_id)
-        return StrategyStudioPresetDetailResponse(
-            preset=preset,
-            presetYaml=self._serialize_preset_yaml(preset),
-            isLatestVersion=True,
-            updatedAt=self._preset_store.updated_at,
-        )
-
-    def get_preset_version(self, preset_id: str, revision_number: int) -> StrategyStudioPresetDetailResponse:
-        if self._preset_store is None:
-            raise KeyError(preset_id)
-        preset = self._preset_store.get_preset_version(preset_id, revision_number)
-        latest = self._preset_store.get_preset(preset_id)
-        return StrategyStudioPresetDetailResponse(
-            preset=preset,
-            presetYaml=self._serialize_preset_yaml(preset),
-            isLatestVersion=latest.revision_number == preset.revision_number,
-            updatedAt=preset.updated_at,
-        )
-
-    def list_preset_versions(
-        self,
-        preset_id: str,
-        *,
-        page: int = 1,
-        page_size: int = 10,
-    ) -> StrategyStudioPresetVersionListResponse:
-        if self._preset_store is None:
-            raise KeyError(preset_id)
-        latest = self._preset_store.get_preset(preset_id)
-        items = self._preset_store.list_preset_versions(preset_id)
-        total = len(items)
-        start = max(page - 1, 0) * page_size
-        window = items[start : start + page_size]
-        return StrategyStudioPresetVersionListResponse(
-            presetId=preset_id,
-            page=page,
-            pageSize=page_size,
-            total=total,
-            items=[
-                StrategyStudioPresetVersionSummary(
-                    presetId=item.preset_id,
-                    version=item.version,
-                    revisionNumber=item.revision_number,
-                    name=item.name,
-                    baseName=item.base_name,
-                    isLatestVersion=item.revision_number == latest.revision_number,
-                    updatedAt=item.updated_at,
-                )
-                for item in window
-            ],
-        )
-
-    def validate_preset(self, request: StrategyStudioPresetValidateRequest) -> StrategyStudioPresetValidateResponse:
-        try:
-            preset = self._normalize_preset_identity(self._parse_preset_request(request))
-        except Exception as exc:
-            return StrategyStudioPresetValidateResponse(
-                ok=False,
-                issues=[StrategyStudioWorkflowValidationIssue(severity="error", message=str(exc), path="preset")],
-            )
-        preset.workflow, migration_paths, migration_warnings, requires_review = self._migrate_workflow_runtime_specs(preset.workflow)
-        if requires_review:
-            preset.lifecycle = {**(preset.lifecycle or {}), "requires_review": True}
-        issues = self.validate_workflow(
-            StrategyStudioWorkflowValidateRequest(workflow=preset.workflow)
-        ).issues
-        issues.extend(
-            StrategyStudioWorkflowValidationIssue(
-                severity="warning",
-                path=path,
-                message="Preset runtime spec was normalized to SPEC V2.",
-            )
-            for path in migration_paths
-        )
-        issues.extend(
-            StrategyStudioWorkflowValidationIssue(
-                severity="warning",
-                path="workflow.runtimeSpecs",
-                message=message,
-            )
-            for message in migration_warnings
-        )
-        return StrategyStudioPresetValidateResponse(
-            ok=not any(item.severity == "error" for item in issues),
-            presetId=preset.preset_id,
-            issues=issues,
-            normalizedPreset=preset,
-        )
-
-    async def import_preset(self, request: StrategyStudioPresetImportRequest) -> StrategyStudioPresetImportResponse:
-        if self._preset_store is None:
-            raise RuntimeError("preset store unavailable")
-        validation = self.validate_preset(request)
-        if not validation.ok or validation.normalized_preset is None:
-            raise ValueError("preset validation failed")
-        preset = validation.normalized_preset
-        created = True
-        existing: StrategyStudioPreset | None = None
-        if request.conflict_policy == "reject":
-            try:
-                self._preset_store.get_preset(preset.preset_id)
-            except KeyError:
-                pass
-            else:
-                raise ValueError(f"preset already exists: {preset.preset_id}")
-        else:
-            try:
-                existing = self._preset_store.get_preset(preset.preset_id)
-            except KeyError:
-                created = True
-            else:
-                created = False
-        force_new_version = request.conflict_policy == "version"
-        preset = self._normalize_preset_identity(preset, existing=existing, force_new_version=force_new_version)
-        updated_at = await self._preset_store.save_preset(preset, force_new_version=force_new_version)
-        return StrategyStudioPresetImportResponse(
-            preset=preset,
-            created=created,
-            updatedAt=updated_at,
-        )
-
-    async def delete_preset(self, preset_id: str) -> bool:
-        if self._preset_store is None:
-            return False
-        return await self._preset_store.delete_preset(preset_id)
-
-    async def archive_preset(self, preset_id: str) -> StrategyStudioPresetDetailResponse:
-        if self._preset_store is None:
-            raise KeyError(preset_id)
-        preset = self._preset_store.get_preset(preset_id)
-        archived = preset.model_copy(deep=True)
-        archived.lifecycle = {**dict(archived.lifecycle or {}), "status": "archived"}
-        updated_at = await self._preset_store.save_preset(archived, force_new_version=False)
-        return StrategyStudioPresetDetailResponse(
-            preset=archived,
-            presetYaml=self._serialize_preset_yaml(archived),
-            isLatestVersion=True,
-            updatedAt=updated_at,
-        )
-
-    async def update_preset(
-        self,
-        preset_id: str,
-        request: StrategyStudioPresetImportRequest,
-    ) -> StrategyStudioPresetImportResponse:
-        if self._preset_store is None:
-            raise RuntimeError("preset store unavailable")
-        validation = self.validate_preset(request)
-        if not validation.ok or validation.normalized_preset is None:
-            raise ValueError("preset validation failed")
-        preset = validation.normalized_preset
-        if preset.preset_id != preset_id:
-            raise ValueError("preset id mismatch")
-        try:
-            existing = self._preset_store.get_preset(preset_id)
-        except KeyError as exc:
-            raise KeyError(preset_id) from exc
-        if not preset.created_by:
-            preset.created_by = existing.created_by
-        next_preset = self._normalize_preset_identity(
-            preset,
-            existing=existing,
-            force_new_version=_preset_version_payload(existing) != _preset_version_payload(preset),
-        )
-        updated_at = await self._preset_store.save_preset(
-            next_preset,
-            force_new_version=_preset_version_payload(existing) != _preset_version_payload(preset),
-        )
-        return StrategyStudioPresetImportResponse(
-            preset=next_preset,
-            created=False,
-            updatedAt=updated_at,
-        )
-
-    async def install_preset(
-        self,
-        preset_id: str,
-        request: StrategyStudioPresetInstallRequest,
-    ) -> StrategyStudioWorkflowFromPresetResponse:
-        return await self.create_workflow_from_preset(
-            StrategyStudioWorkflowFromPresetRequest(
-                presetId=preset_id,
-                version=request.version,
-                name=request.name,
-                parameters=request.parameters,
-                workspaceId=request.workspace_id,
-            )
-        )
-
-    async def create_workflow_from_preset(
-        self,
-        request: StrategyStudioWorkflowFromPresetRequest,
-    ) -> StrategyStudioWorkflowFromPresetResponse:
-        if self._preset_store is None:
-            raise KeyError(request.preset_id)
-        preset = (
-            self._preset_store.get_preset_version(request.preset_id, int(str(request.version or "0").lstrip("vV") or "0"))
-            if request.version
-            else self._preset_store.get_preset(request.preset_id)
-        )
-        resolved_parameters = _merge_preset_default_parameters(
-            preset,
-            request.parameters,
-        )
-        workflow_payload = _deep_apply_template_parameters(
-            preset.workflow.model_dump(by_alias=True),
-            resolved_parameters,
-        )
-        workflow = StrategyStudioWorkflowDefinition.model_validate(workflow_payload)
-        requested_name = request.name.strip() if isinstance(request.name, str) and request.name.strip() else None
-        workflow_name = self._workflow_name_from_preset_install(
-            requested_name or getattr(preset, "base_name", None) or getattr(preset, "name", None) or workflow.name
-        )
-        workflow.origin.source_type = "preset"
-        workflow.origin.preset_id = preset.preset_id
-        workflow.origin.preset_version = preset.version
-        workflow.origin.preset_name = preset.name
-        workflow.metadata = {
-            **(workflow.metadata or {}),
-            "presetId": preset.preset_id,
-            "presetVersion": preset.version,
-            "presetRevisionNumber": preset.revision_number,
-            "presetName": preset.name,
-            "presetBaseName": preset.base_name,
-        }
-        self._sync_execution_profile_from_preset_parameters(workflow, resolved_parameters)
-        workspace_id = request.workspace_id or self._workspace_store.selected_workspace_id
-        workspace = self._workspace_store.get_workspace(workspace_id)
-        source_workspace_id = workspace.workspace_id
-        existing_workflow = self._find_existing_workflow_for_preset_install(
-            source_workspace_id=source_workspace_id,
-            preset=preset,
-            workflow_name=workflow_name,
-        )
-        if existing_workflow is not None:
-            workflow.workflow_id = existing_workflow.workflow_id
-        else:
-            workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
-        workflow.name = workflow_name
-        saved = await self.save_workflow(workflow, source_workspace_id=source_workspace_id)
-        await self._preset_store.increment_install_count(request.preset_id)
-        return StrategyStudioWorkflowFromPresetResponse(
-            presetId=request.preset_id,
-            workflow=saved.workflow,
-            sourceWorkspaceId=saved.source_workspace_id,
-            updatedAt=saved.updated_at,
-        )
-
-    @classmethod
-    def _workflow_name_from_preset_install(cls, value: Any) -> str:
-        text = str(value or "").strip() or "Strategy Workflow"
-        text = re.sub(r"\s+", " ", text)
-        text = re.sub(r"\s+(?:coded\s+)?v(?:ersion)?\s*\d+\s*$", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"\s+\(v(?:ersion)?\s*\d+\)\s*$", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"\s+coded\s*$", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"\s+workflow\s*$", "", text, flags=re.IGNORECASE)
-        return text.strip() or "Strategy Workflow"
-
-    @classmethod
-    def _workflow_install_identity(cls, value: Any) -> str:
-        text = cls._workflow_name_from_preset_install(value).lower()
-        text = re.sub(r"[^a-z0-9]+", " ", text)
-        return re.sub(r"\s+", " ", text).strip()
-
-    def _find_existing_workflow_for_preset_install(
-        self,
-        *,
-        source_workspace_id: str,
-        preset: Any,
-        workflow_name: str,
-    ) -> StrategyStudioWorkflowDefinition | None:
-        target_preset_id = str(getattr(preset, "preset_id", "") or "").strip()
-        target_base_name = self._workflow_install_identity(getattr(preset, "base_name", None) or getattr(preset, "name", None))
-        target_name = self._workflow_install_identity(workflow_name)
-        candidates = [
-            item
-            for item in self.list_workflows(source_workspace_id=source_workspace_id, availability="available").items
-            if item.source_workspace_id == source_workspace_id
-        ]
-        for summary in candidates:
-            try:
-                _, workflow = self._find_workflow(summary.workflow_id)
-            except KeyError:
-                continue
-            if target_preset_id and workflow.origin.preset_id == target_preset_id:
-                return workflow
-            metadata = workflow.metadata if isinstance(workflow.metadata, Mapping) else {}
-            metadata_preset_id = str(metadata.get("presetId") or "").strip()
-            if target_preset_id and metadata_preset_id == target_preset_id:
-                return workflow
-            existing_base = self._workflow_install_identity(
-                metadata.get("presetBaseName") or workflow.origin.preset_name or workflow.name
-            )
-            existing_name = self._workflow_install_identity(workflow.name)
-            if target_base_name and existing_base == target_base_name:
-                return workflow
-            if target_name and existing_name == target_name:
-                return workflow
-        return None
-
-    async def sync_workflow_to_preset(
-        self,
-        workflow_id: str,
-        request: StrategyStudioWorkflowSyncPresetRequest,
-    ) -> StrategyStudioWorkflowSyncPresetResponse:
-        if self._preset_store is None:
-            raise RuntimeError("preset store unavailable")
-        workflow_detail = self.get_workflow(workflow_id)
-        workflow = workflow_detail.workflow
-        linked_preset_id = workflow.origin.preset_id
-        if not linked_preset_id:
-            raise ValueError("workflow is not linked to a preset")
-        preset_id = request.preset_id or linked_preset_id
-        if preset_id != linked_preset_id:
-            raise ValueError("workflow is linked to a different preset")
-        try:
-            preset = self._preset_store.get_preset(preset_id)
-        except KeyError as exc:
-            raise KeyError(preset_id) from exc
-        expected_revision_number = int(preset.revision_number) + 1
-        updated_preset = preset.model_copy(deep=True)
-        updated_workflow = updated_preset.workflow.model_copy(deep=True)
-
-        updated_workflow.nodes = [item.model_copy(deep=True) for item in workflow.nodes]
-        updated_workflow.edges = [item.model_copy(deep=True) for item in workflow.edges]
-        updated_workflow.output_node_id = workflow.output_node_id
-        updated_workflow.settings = dict(workflow.settings)
-
-        synced_sections = ["nodes", "edges", "outputNodeId", "settings"]
-        skipped_sections = ["metadata", "workflowConfig", "universeSpec", "name", "description", "tags", "category"]
-
-        if request.sync_layout:
-            updated_workflow.layout = dict(workflow.layout)
-            updated_workflow.ui_layout = dict(workflow.ui_layout)
-            synced_sections.extend(["layout", "uiLayout"])
-        else:
-            skipped_sections.extend(["layout", "uiLayout"])
-
-        if request.sync_data_subscriptions:
-            updated_workflow.data_subscription_spec = workflow.data_subscription_spec.model_copy(deep=True)
-            updated_workflow.execution_profile.subscription_targets = [
-                item.model_copy(deep=True) for item in workflow.execution_profile.subscription_targets
-            ]
-            synced_sections.append("dataSubscriptionSpec")
-        else:
-            skipped_sections.append("dataSubscriptionSpec")
-
-        if request.sync_runtime_specs:
-            updated_workflow.runtime_specs = workflow.runtime_specs.model_copy(deep=True)
-            synced_sections.append("runtimeSpecs")
-        else:
-            skipped_sections.append("runtimeSpecs")
-
-        if request.sync_simulation_spec:
-            updated_workflow.simulation_spec = dict(workflow.simulation_spec)
-            synced_sections.append("simulationSpec")
-        else:
-            skipped_sections.append("simulationSpec")
-
-        updated_workflow.origin.preset_id = preset_id
-        updated_preset = self._normalize_preset_identity(updated_preset, existing=preset, force_new_version=True)
-        updated_workflow.origin.preset_version = updated_preset.version
-        updated_workflow.origin.preset_name = updated_preset.name
-        updated_workflow.metadata = {
-            **(updated_workflow.metadata or {}),
-            "presetId": updated_preset.preset_id,
-            "presetVersion": updated_preset.version,
-            "presetRevisionNumber": updated_preset.revision_number,
-            "presetName": updated_preset.name,
-            "presetBaseName": updated_preset.base_name,
-            "sourceWorkflowId": workflow.workflow_id,
-            "sourceWorkflowVersion": workflow_detail.version_number,
-        }
-        updated_preset.workflow = self._normalize_workflow_definition(updated_workflow)
-        updated_preset.updated_at = datetime.now(UTC).isoformat()
-        updated_at = await self._preset_store.save_preset(updated_preset, force_new_version=True)
-        saved_preset = self._preset_store.get_preset(preset_id)
-        preset_updated = (
-            int(saved_preset.revision_number) == expected_revision_number
-            and saved_preset.workflow.metadata.get("sourceWorkflowId") == workflow.workflow_id
-            and saved_preset.workflow.metadata.get("sourceWorkflowVersion") == workflow_detail.version_number
-        )
-        if self._workflow_store is not None:
-            current_version, _, _, _ = await self._workflow_store.get_current_version_state(workflow_id)
-            if current_version is not None:
-                await self._workflow_store.mark_workflow_version_synced(workflow_id, current_version)
-        self._emit_audit_event(
-            "strategy_studio.workflow.synced_to_preset",
-            strategy_id=workflow_id,
-            params={"workflow_id": workflow_id, "preset_id": preset_id, "synced_sections": synced_sections},
-        )
-        return StrategyStudioWorkflowSyncPresetResponse(
-            workflowId=workflow_id,
-            presetId=preset_id,
-            workflowVersion=workflow_detail.version_number,
-            presetUpdated=preset_updated,
-            presetRevisionNumber=saved_preset.revision_number,
-            presetVersion=saved_preset.version,
-            syncedAt=updated_at,
-        )
-
-    def _parse_preset_request(self, request: StrategyStudioPresetValidateRequest) -> StrategyStudioPreset:
-        if request.content_type == "json":
-            if not isinstance(request.content, Mapping):
-                raise ValueError("preset json payload must be an object")
-            return _preset_from_payload(request.content)
-        if not isinstance(request.content, str):
-            raise ValueError("preset yaml payload must be text")
-        try:
-            payload = yaml.safe_load(request.content) or {}
-        except Exception as exc:
-            raise ValueError(f"invalid preset yaml: {exc}") from exc
-        if not isinstance(payload, Mapping):
-            raise ValueError("preset yaml must decode to an object")
-        return _preset_from_payload(payload)
-
-    @staticmethod
-    def _serialize_preset_yaml(preset: StrategyStudioPreset) -> str:
-        payload = {"preset": preset.model_dump(by_alias=True, exclude_none=True)}
-        return yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
 
     @staticmethod
     def _workflow_runtime_symbols(workflow: StrategyStudioWorkflowDefinition) -> list[str]:
@@ -1785,54 +1173,6 @@ class StrategyStudioService:
         }
         return self._normalize_workflow_definition(migrated), changed_paths, warnings, requires_review
 
-    @staticmethod
-    def _sync_execution_profile_from_preset_parameters(
-        workflow: StrategyStudioWorkflowDefinition,
-        parameters: Mapping[str, Any],
-    ) -> None:
-        if isinstance(parameters.get("symbol"), str):
-            workflow.execution_profile.symbol = str(parameters["symbol"]).strip() or None
-        if isinstance(parameters.get("timeframe"), str):
-            workflow.execution_profile.timeframe = str(parameters["timeframe"]).strip() or None
-        if isinstance(parameters.get("duration"), str):
-            workflow.execution_profile.duration = str(parameters["duration"]).strip() or None
-        if workflow.execution_profile.symbol:
-            workflow.universe_spec.symbols = [workflow.execution_profile.symbol]
-        if workflow.execution_profile.timeframe:
-            workflow.universe_spec.primary_timeframe = workflow.execution_profile.timeframe
-        workflow.workflow_config.runtime_mode = workflow.execution_profile.mode
-        workflow.workflow_config.timezone = workflow.execution_profile.timezone or workflow.workflow_config.timezone
-        if workflow.execution_profile.symbol and workflow.execution_profile.timeframe:
-            subscription_target = StrategyStudioSubscriptionTarget(
-                subscriptionId=build_subscription_item_id(
-                    "bars",
-                    workflow.execution_profile.symbol,
-                    workflow.execution_profile.timeframe,
-                ),
-                symbol=workflow.execution_profile.symbol,
-                stream="bars",
-                timeframe=workflow.execution_profile.timeframe,
-                historyLookback=workflow.execution_profile.duration,
-                realtimeRequired=True,
-                metadata={"source": "execution_profile"},
-            )
-            workflow.execution_profile.subscription_targets = [subscription_target]
-            workflow.data_subscription_spec.subscriptions = [
-                StrategyStudioSubscriptionTarget(
-                    subscriptionId=build_subscription_item_id(
-                        "bars",
-                        workflow.execution_profile.symbol,
-                        workflow.execution_profile.timeframe,
-                    ),
-                    symbol=workflow.execution_profile.symbol,
-                    stream="bars",
-                    timeframe=workflow.execution_profile.timeframe,
-                    historyLookback=workflow.execution_profile.duration,
-                    realtimeRequired=True,
-                    metadata={"source": "execution_profile"},
-                )
-            ]
-
     def get_workspace(self, workspace_id: str | None = None) -> StrategyStudioWorkspaceResponse:
         workspace = self._hydrate_workspace_strategy_spec(self._workspace_store.get_workspace(workspace_id))
         return StrategyStudioWorkspaceResponse(
@@ -1888,9 +1228,6 @@ class StrategyStudioService:
             base_workflow.settings = {}
             base_workflow.ui_layout = {}
             base_workflow.origin.source_type = "manual"
-            base_workflow.origin.preset_id = None
-            base_workflow.origin.preset_version = None
-            base_workflow.origin.preset_name = None
         if isinstance(name, str) and name.strip():
             base_workflow.name = name.strip()
         if description is not None:
@@ -2667,21 +2004,10 @@ class StrategyStudioService:
         strategy_spec = StrategySpecDocument(
             metadata=StrategySpecMetadata(
                 workflowId=workflow.workflow_id,
-                name=(
-                    workflow.name
-                    if not workflow.origin.preset_version or workflow.origin.preset_version in workflow.name
-                    else f"{workflow.name} [{workflow.origin.preset_version}]"
-                ),
+                name=workflow.name,
                 sourceWorkspaceId=workspace.workspace_id,
                 owner="strategy_studio",
-                tags=[
-                    *workflow.tags,
-                    *(
-                        [f"preset:{workflow.origin.preset_id}", f"preset-version:{workflow.origin.preset_version}"]
-                        if workflow.origin.preset_id and workflow.origin.preset_version
-                        else []
-                    ),
-                ],
+                tags=list(workflow.tags),
                 generatedAt=datetime.now(UTC).isoformat(),
             ),
             dataSubscriptionSpec=DataSubscriptionSpec(subscriptions=subscriptions),
@@ -3161,50 +2487,6 @@ class StrategyStudioService:
             beforeSpecHash=before_spec.spec_hash,
             afterSpecHash=after_spec.spec_hash,
             workflow=migrated,
-            applied=applied,
-        )
-
-    async def migrate_preset_spec_v2(
-        self,
-        preset_id: str,
-        request: StrategyStudioSpecMigrationRequest,
-    ) -> StrategyStudioSpecMigrationResponse:
-        if self._preset_store is None:
-            raise KeyError(preset_id)
-        preset = self._preset_store.get_preset(preset_id)
-        before_workspace = self._workspace_store.get_workspace().model_copy(deep=True)
-        before_workspace.workflow_definitions = [preset.workflow]
-        before_workspace.selected_workflow_id = preset.workflow.workflow_id
-        before_spec = self._build_strategy_spec(before_workspace)
-        migrated_workflow, changed_paths, warnings, requires_review = self._migrate_workflow_runtime_specs(preset.workflow)
-        migrated_preset = preset.model_copy(deep=True)
-        migrated_preset.workflow = migrated_workflow
-        migrated_preset.lifecycle = {
-            **(migrated_preset.lifecycle or {}),
-            "requires_review": True if requires_review else bool((migrated_preset.lifecycle or {}).get("requires_review", True)),
-        }
-        migrated_preset = self._normalize_preset_identity(
-            migrated_preset,
-            existing=preset,
-            force_new_version=bool(changed_paths),
-        )
-        after_workspace = before_workspace.model_copy(deep=True)
-        after_workspace.workflow_definitions = [migrated_workflow]
-        after_spec = self._build_strategy_spec(after_workspace)
-        applied = False
-        if request.apply and changed_paths:
-            await self._preset_store.save_preset(migrated_preset, force_new_version=True)
-            applied = True
-        return StrategyStudioSpecMigrationResponse(
-            migrationId=f"risk-ee-v2-{uuid4().hex[:12]}",
-            sourceVersion=str(preset.workflow.metadata.get("strategy_studio_spec_migration") or "legacy") if isinstance(preset.workflow.metadata, Mapping) else "legacy",
-            targetVersion="risk_ee_v2",
-            changedPaths=[f"workflow.{path}" for path in changed_paths],
-            warnings=warnings,
-            requiresReview=requires_review,
-            beforeSpecHash=before_spec.spec_hash,
-            afterSpecHash=after_spec.spec_hash,
-            preset=migrated_preset,
             applied=applied,
         )
 

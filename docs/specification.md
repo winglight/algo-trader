@@ -30,7 +30,7 @@
   - 功能开关：`ENABLE_NOTIFICATIONS`、`ENABLE_WEBSOCKET_PUSH`。
   - 队列管理：`QUEUE_VISIBILITY_TIMEOUT`（秒）、`QUEUE_MAX_ATTEMPTS`、`QUEUE_BASE_DELAY`、`QUEUE_BACKOFF_MULTIPLIER`、`QUEUE_MAX_DELAY`，用于统一调整任务重试与可见性超时策略。
 - 后续新增服务需同步在规范中登记新的环境变量含义与默认值建议。
-- Strategy Studio 服务提供 `scripts/env/generate_strategy_studio_service_env.py` 与 `config/strategy_studio_service.env.example`，用于生成独立工作台服务环境；运行时不得加载根目录 `.env`，必须在 `config/strategy_studio_service.env` 或进程环境中显式提供 `REDIS_URL` 与 `MARIADB_URL`。工作区、workflow、binding、run 与 preset 数据均存储在 MariaDB，不再读取 `STRATEGY_STUDIO_WORKSPACE_PATH`、`STRATEGY_STUDIO_TEMPLATE_PATH` 或 `STRATEGY_STUDIO_PRESET_PATH`。市场数据地址通过 Redis 服务发现解析，关键变量包括 `STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT`、`STRATEGY_STUDIO_SIGNAL_CHANNEL` 与服务注册/发现配置。
+- Strategy Studio 服务提供 `scripts/env/generate_strategy_studio_service_env.py` 与 `config/strategy_studio_service.env.example`，用于生成独立工作台服务环境；运行时不得加载根目录 `.env`，必须在 `config/strategy_studio_service.env` 或进程环境中显式提供 `REDIS_URL` 与 `MARIADB_URL`。工作区、workflow、binding 与 run 数据均存储在 MariaDB，不再读取 `STRATEGY_STUDIO_WORKSPACE_PATH` 或 `STRATEGY_STUDIO_TEMPLATE_PATH`。市场数据地址通过 Redis 服务发现解析，关键变量包括 `STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT`、`STRATEGY_STUDIO_SIGNAL_CHANNEL` 与服务注册/发现配置。
 - Strategy Spec 服务的 `/spec-runtime` 云端 workflow 导入必须通过 `STRATEGY_SPEC_STUDIO_BASE_URL` 显式配置云端 Studio 地址；不得通过 Redis 服务发现或本地 compose 服务注册自动推断 Studio 地址。旧 `STRATEGY_SPEC_CLOUD_BASE_URL` 仅保留为兼容读取，不再写入 env 模板。
 - Orders 服务提供 `scripts/env/generate_orders_env.py` 脚本与 `config/orders_service.env.example` 模板，涵盖 `ORDERS_*`、`REDIS_URL`、`ORDERS_DATABASE_DSN` 及 `IB_*` 等变量，部署前应基于模板复制并调整。
 - Risk 服务依赖以下环境变量：`RISK_APP_NAME`、`RISK_APP_VERSION`、`RISK_APP_DEBUG`、`RISK_DOCS_URL`、`RISK_REDOC_URL`、`RISK_OPENAPI_URL`、`RISK_CORS_ENABLED`、`RISK_CORS_ALLOW_ORIGINS`、`RISK_CORS_ALLOW_METHODS`、`RISK_CORS_ALLOW_HEADERS`、`RISK_REQUEST_ID_HEADER`、`RISK_ALERTS_CHANNEL`、`RISK_METRICS_CHANNEL`、`RISK_PUBLISH_METRICS`、`RISK_EVENT_HISTORY_LIMIT`、`RISK_PERFORMANCE_METRICS`；如需定制风控事件发布或统计维度，可在部署环境中覆盖这些变量。
@@ -337,8 +337,8 @@
   - 数据库：`src/database`
   - Redis：`src/redis_client`
 - 工作台配置必须写入独立表 `studio_workspace`；`config` 表中的 `strategy_studio.workspace` 与 `strategy_studio.workflow_selected` 仅作为历史迁移来源，不再作为运行时存储。
-- Strategy Studio preset 必须写入独立表 `studio_preset`；不得继续存入 `config` 表的大 JSON blob。
-- 当前未实现多用户和授权时，Strategy Studio 运行在单用户模式：系统固定使用 `guest` 用户与 `guest-default-workspace`，该 workspace 是用户级容器，内部可包含多个 `workflow`、多个 `preset` 和多个已发布 `package/version` 产物。
+- Strategy Studio 不再提供 preset 数据模型、preset API 或 preset -> workflow 生成链路；复用与变体维护统一通过 workflow version 管理。
+- 当前未实现多用户和授权时，Strategy Studio 运行在单用户模式：系统固定使用 `guest` 用户与 `guest-default-workspace`，该 workspace 是用户级容器，内部可包含多个 `workflow` 和多个已发布 `package/version` 产物。
 - 为未来 SaaS 化预留的数据模型必须保留 `ownerUserId / tenantId` 维度；后续扩展为多用户时，应切换为“一用户一个 workspace”，而不是重新引入“一个 workflow 一个 workspace”的模型。
 - Strategy Studio 的异步阶段任务必须通过 Redis -> 主程序 WebSocket 网关 -> 前端订阅链路推送状态，禁止前端对 `stages/jobs/{job_id}` 做轮询刷新；当前推送主题为 `strategy_studio.job`。
 - 当前首个 workflow 的阶段拆分为：
@@ -365,7 +365,7 @@
 - `binding` 用于记录绑定到 `strategy_service` 的执行策略与是否已上线。
 - `stageRuns` 用于记录每一步最近一次 `dataContext`、输出、`logId`、`auditEventId`、错误信息和耗时。
 - 前端允许通过 CRUD 与排序组合这些节点，以支持不同策略 setup workflow 的复用。
-- 前端信息架构必须遵循逐级导航原则：`workspace -> workflow list -> workflow detail -> node detail / preset detail / package detail`；不同层级对象不得长期以同层平铺面板方式展示。
+- 前端信息架构必须遵循逐级导航原则：`workspace -> workflow list -> workflow detail -> node detail / package detail`；不同层级对象不得长期以同层平铺面板方式展示。
 - 当前默认周期约束为：
   - `primary_interval=1d`
   - `execution_interval=1h`

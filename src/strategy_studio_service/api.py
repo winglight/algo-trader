@@ -48,18 +48,6 @@ from .schemas import (
     StrategyStudioWorkflowUpdateRequest,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidateResponse,
-    StrategyStudioPresetDetailResponse,
-    StrategyStudioPresetImportRequest,
-    StrategyStudioPresetImportResponse,
-    StrategyStudioPresetInstallRequest,
-    StrategyStudioPresetListResponse,
-    StrategyStudioPresetVersionListResponse,
-    StrategyStudioPresetValidateRequest,
-    StrategyStudioPresetValidateResponse,
-    StrategyStudioWorkflowFromPresetRequest,
-    StrategyStudioWorkflowFromPresetResponse,
-    StrategyStudioWorkflowSyncPresetRequest,
-    StrategyStudioWorkflowSyncPresetResponse,
     StrategyStudioEffectiveRuntimePreviewRequest,
     StrategyStudioEffectiveRuntimePreviewResponse,
     StrategyStudioRiskEEValidateRequest,
@@ -265,14 +253,12 @@ async def list_workflow_versions(
     request: Request,
     page: int = 1,
     page_size: int = 10,
-    exclude_synced: bool = True,
 ) -> StrategyStudioWorkflowVersionListResponse:
     try:
         return await _get_service(request).list_workflow_versions(
             workflow_id,
             page=page,
             page_size=page_size,
-            exclude_synced=exclude_synced,
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
@@ -925,176 +911,6 @@ async def list_workflow_run_events(
     return _get_service(request).list_workflow_run_events(run_id)
 
 
-@router.get(
-    "/strategy-studio/presets",
-    response_model=StrategyStudioPresetListResponse,
-)
-async def list_presets(request: Request) -> StrategyStudioPresetListResponse:
-    query = request.query_params
-    return _get_service(request).list_presets(
-        availability=query.get("availability"),
-        query=query.get("query"),
-        page=int(query["page"]) if "page" in query else None,
-        page_size=int(query["page_size"]) if "page_size" in query else None,
-    )
-
-
-@router.get(
-    "/strategy-studio/presets/{preset_id}",
-    response_model=StrategyStudioPresetDetailResponse,
-)
-async def get_preset(
-    preset_id: str,
-    request: Request,
-) -> StrategyStudioPresetDetailResponse:
-    try:
-        return _get_service(request).get_preset(preset_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
-
-
-@router.get(
-    "/strategy-studio/presets/{preset_id}/versions",
-    response_model=StrategyStudioPresetVersionListResponse,
-)
-async def list_preset_versions(
-    preset_id: str,
-    request: Request,
-    page: int = 1,
-    page_size: int = 10,
-) -> StrategyStudioPresetVersionListResponse:
-    try:
-        return _get_service(request).list_preset_versions(preset_id, page=page, page_size=page_size)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
-
-
-@router.get(
-    "/strategy-studio/presets/{preset_id}/versions/{revision_number}",
-    response_model=StrategyStudioPresetDetailResponse,
-)
-async def get_preset_version(
-    preset_id: str,
-    revision_number: int,
-    request: Request,
-) -> StrategyStudioPresetDetailResponse:
-    try:
-        return _get_service(request).get_preset_version(preset_id, revision_number)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset version not found") from exc
-
-
-@router.post(
-    "/strategy-studio/presets/validate",
-    response_model=StrategyStudioPresetValidateResponse,
-)
-async def validate_preset(
-    request: Request,
-    payload: StrategyStudioPresetValidateRequest,
-) -> StrategyStudioPresetValidateResponse:
-    return _get_service(request).validate_preset(payload)
-
-
-@router.post(
-    "/strategy-studio/presets/import",
-    response_model=StrategyStudioPresetImportResponse,
-)
-async def import_preset(
-    request: Request,
-    payload: StrategyStudioPresetImportRequest,
-) -> StrategyStudioPresetImportResponse:
-    try:
-        return await _get_service(request).import_preset(payload)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-@router.delete("/strategy-studio/presets/{preset_id}")
-async def delete_preset(
-    preset_id: str,
-    request: Request,
-) -> dict[str, bool]:
-    deleted = await _get_service(request).delete_preset(preset_id)
-    return {"deleted": deleted}
-
-
-@router.post(
-    "/strategy-studio/presets/{preset_id}/archive",
-    response_model=StrategyStudioPresetDetailResponse,
-)
-async def archive_preset(
-    preset_id: str,
-    request: Request,
-) -> StrategyStudioPresetDetailResponse:
-    try:
-        return await _get_service(request).archive_preset(preset_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
-
-
-@router.put(
-    "/strategy-studio/presets/{preset_id}",
-    response_model=StrategyStudioPresetImportResponse,
-)
-async def update_preset(
-    preset_id: str,
-    request: Request,
-    payload: StrategyStudioPresetImportRequest,
-) -> StrategyStudioPresetImportResponse:
-    try:
-        return await _get_service(request).update_preset(preset_id, payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-@router.post(
-    "/strategy-studio/presets/{preset_id}/install",
-    response_model=StrategyStudioWorkflowFromPresetResponse,
-)
-async def install_preset(
-    preset_id: str,
-    request: Request,
-    payload: StrategyStudioPresetInstallRequest,
-) -> StrategyStudioWorkflowFromPresetResponse:
-    try:
-        return await _get_service(request).install_preset(preset_id, payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
-
-
-@router.post(
-    "/strategy-studio/workflows/from-preset",
-    response_model=StrategyStudioWorkflowFromPresetResponse,
-)
-async def create_workflow_from_preset(
-    request: Request,
-    payload: StrategyStudioWorkflowFromPresetRequest,
-) -> StrategyStudioWorkflowFromPresetResponse:
-    try:
-        return await _get_service(request).create_workflow_from_preset(payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
-
-
-@router.post(
-    "/strategy-studio/workflows/{workflow_id}/sync-to-preset",
-    response_model=StrategyStudioWorkflowSyncPresetResponse,
-)
-async def sync_workflow_to_preset(
-    workflow_id: str,
-    request: Request,
-    payload: StrategyStudioWorkflowSyncPresetRequest,
-) -> StrategyStudioWorkflowSyncPresetResponse:
-    try:
-        return await _get_service(request).sync_workflow_to_preset(workflow_id, payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset or workflow not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
 @router.post(
     "/strategy-studio/workflows/{workflow_id}/migrate-spec-v2",
     response_model=StrategyStudioSpecMigrationResponse,
@@ -1108,23 +924,6 @@ async def migrate_workflow_spec_v2(
         return await _get_service(request).migrate_workflow_spec_v2(workflow_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-@router.post(
-    "/strategy-studio/presets/{preset_id}/migrate-spec-v2",
-    response_model=StrategyStudioSpecMigrationResponse,
-)
-async def migrate_preset_spec_v2(
-    preset_id: str,
-    request: Request,
-    payload: StrategyStudioSpecMigrationRequest,
-) -> StrategyStudioSpecMigrationResponse:
-    try:
-        return await _get_service(request).migrate_preset_spec_v2(preset_id, payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

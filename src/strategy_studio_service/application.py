@@ -76,8 +76,6 @@ from .monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
 from .repository import (
     StrategyStudioBindingStore,
     StrategyStudioBindingRepository,
-    StrategyStudioPresetStore,
-    StrategyStudioPresetRepository,
     StrategyStudioWorkflowDefinitionStore,
     StrategyStudioWorkflowDefinitionRepository,
     StrategyStudioWorkflowRunStore,
@@ -251,13 +249,11 @@ def create_app(
         workflow_repository: StrategyStudioWorkflowDefinitionRepository | None = None
         binding_repository: StrategyStudioBindingRepository | None = None
         run_repository: StrategyStudioWorkflowRunRepository | None = None
-        preset_repository: StrategyStudioPresetRepository | None = None
         research_repository: StudioResearchRepository | None = None
         workspace_store: StrategyStudioWorkspaceStore | None = None
         workflow_store: StrategyStudioWorkflowDefinitionStore | None = None
         binding_store: StrategyStudioBindingStore | None = None
         run_store: StrategyStudioWorkflowRunStore | None = None
-        preset_store: StrategyStudioPresetStore | None = None
         redis_manager: RedisClientManager | None = None
         publisher: PubSubChannel | None = None
         llm_service: LlmService | None = None
@@ -282,9 +278,6 @@ def create_app(
                 database_engine.session_factory()
             )
             run_repository = StrategyStudioWorkflowRunRepository(
-                database_engine.session_factory()
-            )
-            preset_repository = StrategyStudioPresetRepository(
                 database_engine.session_factory()
             )
             research_repository = StudioResearchRepository(database_engine.session_factory())
@@ -327,11 +320,6 @@ def create_app(
                 workspace_store=workspace_store,
             )
             await run_store.initialize()
-            preset_store = StrategyStudioPresetStore(
-                repository=preset_repository,
-            )
-            await preset_store.initialize()
-
             try:
                 llm_config_repository = (
                     LlmProviderConfigRepository(workspace_repository.session_factory)
@@ -445,7 +433,6 @@ def create_app(
                 workflow_store=workflow_store,
                 binding_store=binding_store,
                 run_store=run_store,
-                preset_store=preset_store,
                 signal_channel=settings.signal_channel,
                 stage_job_channel=settings.stage_job_channel,
                 workflow_run_channel=settings.workflow_run_channel,

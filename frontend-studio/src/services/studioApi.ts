@@ -92,10 +92,7 @@ export interface StudioRuntimeSpecsDefinition {
 }
 
 export interface StudioWorkflowOriginDefinition {
-  sourceType?: 'manual' | 'preset' | 'agent_generated' | 'imported';
-  presetId?: string | null;
-  presetVersion?: string | null;
-  presetName?: string | null;
+  sourceType?: 'manual' | 'agent_generated' | 'imported';
   agentId?: string | null;
 }
 
@@ -145,8 +142,6 @@ export interface StudioWorkflowDetailResponse {
   workflow: StudioWorkflowDefinition;
   sourceWorkspaceId: string;
   versionNumber?: number | null;
-  syncedToPreset?: boolean;
-  syncedToPresetAt?: string | null;
   activeVersionNumber?: number | null;
   latestVersionNumber?: number | null;
   isActiveVersion?: boolean;
@@ -158,8 +153,6 @@ export interface StudioWorkflowVersionSummary {
   workflowId: string;
   version: number;
   changeNote?: string | null;
-  syncedToPreset: boolean;
-  syncedToPresetAt?: string | null;
   isActiveVersion: boolean;
   isLatestVersion: boolean;
   updatedAt?: string | null;
@@ -787,112 +780,6 @@ export interface StudioArtifactChartResponse {
   chart: Record<string, unknown>;
 }
 
-export interface StudioPresetSummary {
-  presetId: string;
-  version: string;
-  revisionNumber: number;
-  baseName?: string | null;
-  name: string;
-  category?: string;
-  description?: string | null;
-  source?: string | null;
-  status: string;
-  requiresReview: boolean;
-  tags: string[];
-  updatedAt?: string | null;
-  installCount: number;
-}
-
-export interface StudioPresetListResponse {
-  items: StudioPresetSummary[];
-  total: number;
-  page?: number | null;
-  pageSize?: number | null;
-}
-
-export interface StudioPresetDefinition {
-  presetId: string;
-  version: string;
-  revisionNumber: number;
-  baseName?: string | null;
-  name: string;
-  category: string;
-  description?: string | null;
-  lifecycle: Record<string, unknown>;
-  tags: string[];
-  parameters: Record<string, unknown>;
-  workflow: StudioWorkflowDefinition;
-  source?: string | null;
-  createdBy?: string | null;
-  updatedAt?: string | null;
-  installCount: number;
-}
-
-export interface StudioPresetDetailResponse {
-  preset: StudioPresetDefinition;
-  presetYaml?: string | null;
-  isLatestVersion?: boolean;
-  updatedAt?: string | null;
-}
-
-export interface StudioPresetVersionSummary {
-  presetId: string;
-  version: string;
-  revisionNumber: number;
-  name: string;
-  baseName?: string | null;
-  isLatestVersion: boolean;
-  updatedAt?: string | null;
-}
-
-export interface StudioPresetVersionListResponse {
-  presetId: string;
-  page: number;
-  pageSize: number;
-  total: number;
-  items: StudioPresetVersionSummary[];
-}
-
-export interface StudioPresetValidateIssue {
-  severity: 'error' | 'warning';
-  path: string;
-  message: string;
-}
-
-export interface StudioPresetValidateResponse {
-  ok: boolean;
-  presetId?: string | null;
-  issues: StudioPresetValidateIssue[];
-  normalizedPreset?: StudioPresetDefinition | null;
-}
-
-export interface StudioPresetImportResponse {
-  preset: StudioPresetDefinition;
-  created: boolean;
-  updatedAt?: string | null;
-}
-
-export interface StudioWorkflowFromPresetResponse {
-  presetId: string;
-  workflow: {
-    workflowId: string;
-    name: string;
-    category?: string;
-  };
-  sourceWorkspaceId: string;
-  updatedAt?: string | null;
-}
-
-export interface StudioWorkflowSyncPresetResponse {
-  workflowId: string;
-  presetId: string;
-  workflowVersion?: number | null;
-  presetUpdated: boolean;
-  presetRevisionNumber?: number | null;
-  presetVersion?: string | null;
-  syncedAt?: string | null;
-}
-
 class StudioApiError extends Error {
   constructor(message: string, public readonly status?: number) {
     super(message);
@@ -1052,13 +939,12 @@ export function fetchWorkflowDetail(workflowId: string) {
 
 export function fetchWorkflowVersions(
   workflowId: string,
-  params: { page?: number; pageSize?: number; excludeSynced?: boolean } = {}
+  params: { page?: number; pageSize?: number } = {}
 ) {
   return requestJson<StudioWorkflowVersionListResponse>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/versions${buildQuery({
       page: String(params.page ?? 1),
-      page_size: String(params.pageSize ?? 10),
-      exclude_synced: String(params.excludeSynced ?? true)
+      page_size: String(params.pageSize ?? 10)
     })}`
   );
 }
@@ -1186,120 +1072,6 @@ export function fetchSpecSummary(params: { workspaceId?: string | null; workflow
       workspace_id: params.workspaceId,
       workflow_id: params.workflowId
     })}`
-  );
-}
-
-export function fetchPresets(params: {
-  availability?: 'available' | 'all' | 'archived' | null;
-  query?: string | null;
-  page?: number;
-  pageSize?: number;
-} = {}) {
-  return requestJson<StudioPresetListResponse>(
-    `/strategy-studio/presets${buildQuery({
-      availability: params.availability,
-      query: params.query,
-      page: params.page == null ? undefined : String(params.page),
-      page_size: params.pageSize == null ? undefined : String(params.pageSize)
-    })}`
-  );
-}
-
-export function fetchPresetDetail(presetId: string) {
-  return requestJson<StudioPresetDetailResponse>(`/strategy-studio/presets/${encodeURIComponent(presetId)}`);
-}
-
-export function fetchPresetVersions(presetId: string, params: { page?: number; pageSize?: number } = {}) {
-  return requestJson<StudioPresetVersionListResponse>(
-    `/strategy-studio/presets/${encodeURIComponent(presetId)}/versions${buildQuery({
-      page: String(params.page ?? 1),
-      page_size: String(params.pageSize ?? 10)
-    })}`
-  );
-}
-
-export function fetchPresetVersionDetail(presetId: string, revisionNumber: number) {
-  return requestJson<StudioPresetDetailResponse>(
-    `/strategy-studio/presets/${encodeURIComponent(presetId)}/versions/${encodeURIComponent(String(revisionNumber))}`
-  );
-}
-
-export function validatePreset(payload: {
-  contentType: 'yaml' | 'json';
-  content: string | Record<string, unknown>;
-}) {
-  return requestJson<StudioPresetValidateResponse>('/strategy-studio/presets/validate', {
-    method: 'POST',
-    body: JSON.stringify(payload)
-  });
-}
-
-export function importPreset(payload: {
-  contentType: 'yaml' | 'json';
-  content: string | Record<string, unknown>;
-  conflictPolicy?: 'reject' | 'overwrite' | 'version';
-}) {
-  return requestJson<StudioPresetImportResponse>('/strategy-studio/presets/import', {
-    method: 'POST',
-    body: JSON.stringify(payload)
-  });
-}
-
-export function updatePreset(
-  presetId: string,
-  payload: {
-    contentType: 'yaml' | 'json';
-    content: string | Record<string, unknown>;
-    conflictPolicy?: 'reject' | 'overwrite' | 'version';
-  }
-) {
-  return requestJson<StudioPresetImportResponse>(`/strategy-studio/presets/${encodeURIComponent(presetId)}`, {
-    method: 'PUT',
-    body: JSON.stringify(payload)
-  });
-}
-
-export function deletePreset(presetId: string) {
-  return requestJson<{ deleted: boolean }>(`/strategy-studio/presets/${encodeURIComponent(presetId)}`, {
-    method: 'DELETE'
-  });
-}
-
-export function archivePreset(presetId: string) {
-  return requestJson<StudioPresetDetailResponse>(
-    `/strategy-studio/presets/${encodeURIComponent(presetId)}/archive`,
-    { method: 'POST' }
-  );
-}
-
-export function createWorkflowFromPreset(payload: {
-  presetId: string;
-  workspaceId?: string | null;
-  name?: string | null;
-  parameters?: Record<string, unknown>;
-}) {
-  return requestJson<StudioWorkflowFromPresetResponse>('/strategy-studio/workflows/from-preset', {
-    method: 'POST',
-    body: JSON.stringify(payload)
-  });
-}
-
-export function syncWorkflowToPreset(
-  workflowId: string,
-  payload: {
-    presetId?: string | null;
-    syncRuntimeSpecs?: boolean;
-    syncSimulationSpec?: boolean;
-    syncDataSubscriptions?: boolean;
-    syncLayout?: boolean;
-  } = {}
-) {
-  return requestJson<StudioWorkflowSyncPresetResponse>(
-    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/sync-to-preset`,
-    {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    }
   );
 }
 
@@ -1889,7 +1661,6 @@ export function applyResearchSourceAction(
     actionType: 'reject' | 'watch' | 'unwatch' | 'review' | 'mark_duplicate' | 'link_strategy' | 'add_note' | 'manual_input';
     note?: string | null;
     duplicateOfSourceId?: string | null;
-    linkedPresetId?: string | null;
     linkedWorkflowId?: string | null;
     linkedStrategyId?: string | null;
     metadata?: Record<string, unknown>;
@@ -1897,16 +1668,6 @@ export function applyResearchSourceAction(
 ) {
   return requestJson<{ action: Record<string, unknown>; source: StudioResearchSource }>(
     `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/actions`,
-    { method: 'POST', body: JSON.stringify(payload) }
-  );
-}
-
-export function generateResearchPreset(
-  sourceId: string,
-  payload: { presetId?: string | null; name?: string | null; category?: string; conflictPolicy?: 'reject' | 'overwrite' | 'version' } = {}
-) {
-  return requestJson<{ preset: StudioPresetDefinition; source: StudioResearchSource; created: boolean; issues: StudioWorkflowValidationIssue[]; updatedAt?: string | null }>(
-    `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/generate-preset`,
     { method: 'POST', body: JSON.stringify(payload) }
   );
 }

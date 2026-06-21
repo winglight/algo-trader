@@ -66,8 +66,6 @@ def test_strategy_research_evaluation_template_uses_multiline_description_and_at
 
 def test_strategy_studio_v2_generation_templates_require_order_runner_exit_protection() -> None:
     for module in (
-        "agents_strategy_studio_v2_preset",
-        "agents_strategy_studio_v2_preset_revision",
         "agents_strategy_studio_v2_workflow_revision",
     ):
         template = _template(module)

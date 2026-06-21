@@ -13,7 +13,6 @@ from src.database import BaseRepository
 
 from .schemas import (
     StrategyStudioBinding,
-    StrategyStudioPreset,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowRunState,
     StrategyStudioWorkflowNodeRun,
@@ -34,10 +33,7 @@ _DB_BINDING_CONFIG_KEY = "strategy_studio.publish_bindings"
 _DB_BINDING_DESCRIPTION = "Strategy Studio publish bindings"
 _DB_RUN_CONFIG_KEY = "strategy_studio.workflow_runs"
 _DB_RUN_DESCRIPTION = "Strategy Studio workflow runs"
-_DB_PRESET_CONFIG_KEY = "strategy_studio.workflow_presets"
-_DB_PRESET_DESCRIPTION = "Strategy Studio workflow presets"
 _STUDIO_WORKSPACE_TABLE = "studio_workspace"
-_STUDIO_PRESET_TABLE = "studio_preset"
 
 
 class StrategyStudioWorkspaceRepository(BaseRepository):
@@ -219,18 +215,6 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         await self.execute(
             """
             ALTER TABLE studio_workflow_versions
-            ADD COLUMN IF NOT EXISTS synced_to_preset TINYINT(1) NOT NULL DEFAULT 0
-            """
-        )
-        await self.execute(
-            """
-            ALTER TABLE studio_workflow_versions
-            ADD COLUMN IF NOT EXISTS synced_to_preset_at DATETIME NULL
-            """
-        )
-        await self.execute(
-            """
-            ALTER TABLE studio_workflow_versions
             ADD COLUMN IF NOT EXISTS updated_at DATETIME NULL
             """
         )
@@ -348,8 +332,8 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     INSERT INTO studio_workflow_versions
-                    (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at, updated_at)
-                    VALUES (?, ?, ?, ?, NULL, 0, NULL, UTC_TIMESTAMP())
+                    (workflow_id, version, workflow_json, change_note, created_by, updated_at)
+                    VALUES (?, ?, ?, ?, NULL, UTC_TIMESTAMP())
                     """,
                     (
                         workflow.workflow_id,
@@ -362,8 +346,8 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             await self.execute(
                 """
                 INSERT INTO studio_workflow_versions
-                (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at, updated_at)
-                VALUES (?, ?, ?, ?, NULL, 0, NULL, UTC_TIMESTAMP())
+                (workflow_id, version, workflow_json, change_note, created_by, updated_at)
+                VALUES (?, ?, ?, ?, NULL, UTC_TIMESTAMP())
                 """,
                 (
                     workflow.workflow_id,
@@ -381,8 +365,8 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     INSERT INTO studio_workflow_versions
-                    (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at, updated_at)
-                    VALUES (?, ?, ?, ?, NULL, 0, NULL, UTC_TIMESTAMP())
+                    (workflow_id, version, workflow_json, change_note, created_by, updated_at)
+                    VALUES (?, ?, ?, ?, NULL, UTC_TIMESTAMP())
                     """,
                     (
                         workflow.workflow_id,
@@ -437,11 +421,11 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
     async def get_current_version_state(
         self,
         workflow_id: str,
-    ) -> tuple[int | None, str | None, bool, str | None]:
+    ) -> tuple[int | None, str | None]:
         await self._ensure_workflow_version_schema()
         row = await self.fetch_one(
             """
-            SELECT d.current_version, v.updated_at, v.synced_to_preset, v.synced_to_preset_at
+            SELECT d.current_version, v.updated_at
             FROM studio_workflow_definitions d
             LEFT JOIN studio_workflow_versions v
               ON v.workflow_id = d.workflow_id AND v.version = d.current_version
@@ -450,23 +434,21 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             (workflow_id,),
         )
         if row is None:
-            return None, None, False, None
+            return None, None
         return (
             int(row.get("current_version")) if row.get("current_version") is not None else None,
             _normalize_timestamp(row.get("updated_at")),
-            bool(row.get("synced_to_preset")),
-            _normalize_timestamp(row.get("synced_to_preset_at")),
         )
 
     async def get_workflow_version(
         self,
         workflow_id: str,
         version: int,
-    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None]:
         await self._ensure_workflow_version_schema()
         row = await self.fetch_one(
             """
-            SELECT workflow_json, updated_at, synced_to_preset, synced_to_preset_at
+            SELECT workflow_json, updated_at
             FROM studio_workflow_versions
             WHERE workflow_id = ? AND version = ?
             """,
@@ -479,16 +461,14 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         return (
             workflow,
             _normalize_timestamp(row.get("updated_at")),
-            bool(row.get("synced_to_preset")),
-            _normalize_timestamp(row.get("synced_to_preset_at")),
         )
 
     async def activate_workflow_version(
         self,
         workflow_id: str,
         version: int,
-    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
-        workflow, version_updated_at, synced_to_preset, synced_to_preset_at = await self.get_workflow_version(workflow_id, version)
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None]:
+        workflow, version_updated_at = await self.get_workflow_version(workflow_id, version)
         workflow_json = json.dumps(workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":"))
         layout_json = json.dumps(workflow.layout, ensure_ascii=False, separators=(",", ":"))
         settings_json = json.dumps(workflow.settings, ensure_ascii=False, separators=(",", ":"))
@@ -517,8 +497,6 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         return (
             workflow,
             version_updated_at,
-            synced_to_preset,
-            synced_to_preset_at,
         )
 
     async def list_workflow_versions(
@@ -527,13 +505,10 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         *,
         page: int,
         page_size: int,
-        exclude_synced: bool,
     ) -> tuple[list[dict[str, Any]], int]:
         await self._ensure_workflow_version_schema()
         filters = ["workflow_id = ?"]
         params: list[Any] = [workflow_id]
-        if exclude_synced:
-            filters.append("COALESCE(synced_to_preset, 0) = 0")
         where_clause = " AND ".join(filters)
         count_row = await self.fetch_one(
             f"SELECT COUNT(*) AS total FROM studio_workflow_versions WHERE {where_clause}",
@@ -543,7 +518,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         offset = max(page - 1, 0) * page_size
         rows = await self.fetch_all(
             f"""
-            SELECT version, change_note, updated_at, synced_to_preset, synced_to_preset_at
+            SELECT version, change_note, updated_at
             FROM studio_workflow_versions
             WHERE {where_clause}
             ORDER BY version DESC
@@ -556,23 +531,10 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 "version": int(row.get("version") or 0),
                 "changeNote": str(row.get("change_note") or "").strip() or None,
                 "updatedAt": _normalize_timestamp(row.get("updated_at")),
-                "syncedToPreset": bool(row.get("synced_to_preset")),
-                "syncedToPresetAt": _normalize_timestamp(row.get("synced_to_preset_at")),
             }
             for row in rows
         ]
         return items, total
-
-    async def mark_workflow_version_synced(self, workflow_id: str, version: int) -> None:
-        await self._ensure_workflow_version_schema()
-        await self.execute(
-            """
-            UPDATE studio_workflow_versions
-            SET synced_to_preset = 1, synced_to_preset_at = UTC_TIMESTAMP()
-            WHERE workflow_id = ? AND version = ?
-            """,
-            (workflow_id, version),
-        )
 
     async def delete_workflow(self, workflow_id: str) -> bool:
         result = await self.execute(
@@ -655,203 +617,6 @@ class StrategyStudioBindingRepository(BaseRepository):
             (workflow_id,),
         )
         return bool(getattr(result, "rowcount", 0))
-
-
-class StrategyStudioPresetRepository(BaseRepository):
-    async def ensure_schema(self) -> None:
-        await self.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS {_STUDIO_PRESET_TABLE} (
-                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                preset_id VARCHAR(191) NOT NULL,
-                version_label VARCHAR(64) NOT NULL DEFAULT 'v1',
-                revision_number INT NOT NULL,
-                base_name VARCHAR(255) NULL,
-                name VARCHAR(255) NOT NULL,
-                category VARCHAR(64) NOT NULL DEFAULT 'general',
-                description TEXT NULL,
-                lifecycle_json LONGTEXT NULL,
-                tags_json LONGTEXT NULL,
-                parameters_json LONGTEXT NULL,
-                workflow_json LONGTEXT NOT NULL,
-                source VARCHAR(191) NULL,
-                created_by VARCHAR(191) NULL,
-                install_count INT NOT NULL DEFAULT 0,
-                is_latest TINYINT(1) NOT NULL DEFAULT 0,
-                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                CONSTRAINT uq_studio_preset_revision UNIQUE KEY (preset_id, revision_number),
-                KEY idx_studio_preset_latest (preset_id, is_latest),
-                KEY idx_studio_preset_updated_at (updated_at)
-            )
-            """
-        )
-        count_row = await self.fetch_one(
-            f"SELECT COUNT(*) AS total FROM {_STUDIO_PRESET_TABLE}"
-        )
-        if int((count_row or {}).get("total") or 0) > 0:
-            return
-        legacy_row = await self.fetch_one(
-            "SELECT config_value FROM config WHERE config_key = ?",
-            (_DB_PRESET_CONFIG_KEY,),
-        )
-        if legacy_row is None:
-            return
-        payload = _parse_config_value(legacy_row.get("config_value"))
-        if payload:
-            await self.save(payload)
-
-    async def load(self) -> tuple[Mapping[str, Any], str | None] | None:
-        rows = await self.fetch_all(
-            f"""
-            SELECT preset_id, version_label, revision_number, base_name, name, category, description,
-                   lifecycle_json, tags_json, parameters_json, workflow_json, source, created_by,
-                   install_count, is_latest, updated_at
-            FROM {_STUDIO_PRESET_TABLE}
-            ORDER BY preset_id ASC, revision_number DESC
-            """
-        )
-        if not rows:
-            return None
-        latest_by_preset: dict[str, StrategyStudioPreset] = {}
-        latest_marked_preset_ids: set[str] = set()
-        version_items: list[dict[str, Any]] = []
-        updated_at: str | None = None
-        for row in rows:
-            preset = self._preset_from_row(row)
-            version_items.append(preset.model_dump(by_alias=True))
-            row_updated_at = _normalize_timestamp(row.get("updated_at"))
-            if row_updated_at and (updated_at is None or row_updated_at > updated_at):
-                updated_at = row_updated_at
-            if bool(row.get("is_latest")):
-                if preset.preset_id not in latest_marked_preset_ids:
-                    latest_by_preset[preset.preset_id] = preset
-                    latest_marked_preset_ids.add(preset.preset_id)
-                continue
-            if preset.preset_id not in latest_by_preset:
-                latest_by_preset[preset.preset_id] = preset
-        payload = {
-            "items": [preset.model_dump(by_alias=True) for preset in latest_by_preset.values()],
-            "versionItems": version_items,
-            "updatedAt": updated_at,
-        }
-        return payload, updated_at
-
-    async def save(self, payload: Mapping[str, Any]) -> str:
-        desired_versions: dict[tuple[str, int], StrategyStudioPreset] = {}
-        latest_revisions: dict[str, int] = {}
-        items = payload.get("items")
-        if isinstance(items, list):
-            for item in items:
-                if not isinstance(item, Mapping):
-                    continue
-                preset = _preset_from_payload(item)
-                desired_versions[(preset.preset_id, preset.revision_number)] = preset
-                latest_revisions[preset.preset_id] = preset.revision_number
-        version_items = payload.get("versionItems")
-        if isinstance(version_items, list):
-            for item in version_items:
-                if not isinstance(item, Mapping):
-                    continue
-                preset = _preset_from_payload(item)
-                desired_versions[(preset.preset_id, preset.revision_number)] = preset
-        if not desired_versions:
-            return datetime.now(UTC).isoformat()
-        for preset_id in {preset_id for preset_id, _ in desired_versions}:
-            if preset_id not in latest_revisions:
-                latest_revisions[preset_id] = max(
-                    revision_number
-                    for candidate_id, revision_number in desired_versions
-                    if candidate_id == preset_id
-                )
-        existing_rows = await self.fetch_all(
-            f"SELECT preset_id, revision_number FROM {_STUDIO_PRESET_TABLE}"
-        )
-        existing_keys = {
-            (str(row.get("preset_id") or ""), int(row.get("revision_number") or 0))
-            for row in existing_rows
-        }
-        desired_keys = set(desired_versions)
-        for preset_id, revision_number in desired_keys:
-            preset = desired_versions[(preset_id, revision_number)]
-            await self.execute(
-                f"""
-                INSERT INTO {_STUDIO_PRESET_TABLE}
-                (preset_id, version_label, revision_number, base_name, name, category, description,
-                 lifecycle_json, tags_json, parameters_json, workflow_json, source, created_by,
-                 install_count, is_latest, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())
-                ON DUPLICATE KEY UPDATE
-                    version_label = VALUES(version_label),
-                    base_name = VALUES(base_name),
-                    name = VALUES(name),
-                    category = VALUES(category),
-                    description = VALUES(description),
-                    lifecycle_json = VALUES(lifecycle_json),
-                    tags_json = VALUES(tags_json),
-                    parameters_json = VALUES(parameters_json),
-                    workflow_json = VALUES(workflow_json),
-                    source = VALUES(source),
-                    created_by = VALUES(created_by),
-                    install_count = VALUES(install_count),
-                    is_latest = VALUES(is_latest),
-                    updated_at = UTC_TIMESTAMP()
-                """,
-                (
-                    preset.preset_id,
-                    preset.version,
-                    preset.revision_number,
-                    preset.base_name,
-                    preset.name,
-                    preset.category,
-                    preset.description,
-                    json.dumps(preset.lifecycle, ensure_ascii=False, separators=(",", ":")),
-                    json.dumps(preset.tags, ensure_ascii=False, separators=(",", ":")),
-                    json.dumps(preset.parameters, ensure_ascii=False, separators=(",", ":")),
-                    json.dumps(preset.workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":")),
-                    preset.source,
-                    preset.created_by,
-                    preset.install_count,
-                    1 if latest_revisions.get(preset.preset_id) == preset.revision_number else 0,
-                ),
-            )
-        for preset_id, revision_number in existing_keys - desired_keys:
-            await self.execute(
-                f"DELETE FROM {_STUDIO_PRESET_TABLE} WHERE preset_id = ? AND revision_number = ?",
-                (preset_id, revision_number),
-            )
-        row = await self.fetch_one(
-            f"SELECT MAX(updated_at) AS updated_at FROM {_STUDIO_PRESET_TABLE}"
-        )
-        return _normalize_timestamp((row or {}).get("updated_at")) or datetime.now(UTC).isoformat()
-
-    async def delete_preset(self, preset_id: str) -> bool:
-        result = await self.execute(
-            f"DELETE FROM {_STUDIO_PRESET_TABLE} WHERE preset_id = ?",
-            (preset_id,),
-        )
-        return bool(getattr(result, "rowcount", 0))
-
-    @staticmethod
-    def _preset_from_row(row: Mapping[str, Any]) -> StrategyStudioPreset:
-        payload = {
-            "presetId": row.get("preset_id"),
-            "version": row.get("version_label") or "v1",
-            "revisionNumber": int(row.get("revision_number") or 1),
-            "baseName": row.get("base_name"),
-            "name": row.get("name") or row.get("preset_id") or "Preset",
-            "category": row.get("category") or "general",
-            "description": row.get("description"),
-            "lifecycle": _parse_config_value(row.get("lifecycle_json")),
-            "tags": _parse_json_value(row.get("tags_json")) or [],
-            "parameters": _parse_config_value(row.get("parameters_json")),
-            "workflow": _parse_config_value(row.get("workflow_json")),
-            "source": row.get("source"),
-            "createdBy": row.get("created_by"),
-            "updatedAt": _normalize_timestamp(row.get("updated_at")),
-            "installCount": int(row.get("install_count") or 0),
-        }
-        return _preset_from_payload(payload)
 
 
 class StrategyStudioWorkflowRunRepository(BaseRepository):
@@ -1344,12 +1109,12 @@ class StrategyStudioWorkflowDefinitionStore:
     async def get_current_version_state(
         self,
         workflow_id: str,
-    ) -> tuple[int | None, str | None, bool, str | None]:
+    ) -> tuple[int | None, str | None]:
         if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
             return await self._repository.get_current_version_state(workflow_id)
         if workflow_id not in self._items:
             raise KeyError(workflow_id)
-        return 1, self._updated_at, False, None
+        return 1, self._updated_at
 
     async def get_latest_workflow_version_number(self, workflow_id: str) -> int:
         if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
@@ -1362,31 +1127,31 @@ class StrategyStudioWorkflowDefinitionStore:
         self,
         workflow_id: str,
         version: int,
-    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None]:
         if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
             return await self._repository.get_workflow_version(workflow_id, version)
         workflow, _ = self.get_workflow(workflow_id)
         if version != 1:
             raise KeyError(workflow_id)
-        return workflow, self._updated_at, False, None
+        return workflow, self._updated_at
 
     async def activate_workflow_version(
         self,
         workflow_id: str,
         version: int,
-    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None]:
         if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
-            workflow, updated_at, synced_to_preset, synced_to_preset_at = await self._repository.activate_workflow_version(workflow_id, version)
+            workflow, updated_at = await self._repository.activate_workflow_version(workflow_id, version)
             _, source_workspace_id = self.get_workflow(workflow_id)
             self._items[workflow_id] = (workflow.model_copy(deep=True), source_workspace_id)
             self._updated_at = updated_at or datetime.now(UTC).isoformat()
             self._item_updated_at[workflow_id] = self._updated_at
-            return workflow, self._updated_at, synced_to_preset, synced_to_preset_at
-        workflow, updated_at, synced_to_preset, synced_to_preset_at = await self.get_workflow_version(workflow_id, version)
+            return workflow, self._updated_at
+        workflow, updated_at = await self.get_workflow_version(workflow_id, version)
         self._items[workflow_id] = (workflow.model_copy(deep=True), self._items[workflow_id][1])
         self._updated_at = updated_at or self._updated_at
         self._item_updated_at[workflow_id] = self._updated_at
-        return workflow, self._updated_at, synced_to_preset, synced_to_preset_at
+        return workflow, self._updated_at
 
     async def list_workflow_versions(
         self,
@@ -1394,24 +1159,16 @@ class StrategyStudioWorkflowDefinitionStore:
         *,
         page: int,
         page_size: int,
-        exclude_synced: bool,
     ) -> tuple[list[dict[str, Any]], int]:
         if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
             return await self._repository.list_workflow_versions(
                 workflow_id,
                 page=page,
                 page_size=page_size,
-                exclude_synced=exclude_synced,
             )
         if workflow_id not in self._items:
             raise KeyError(workflow_id)
-        if exclude_synced:
-            return ([{"version": 1, "updatedAt": self._updated_at, "syncedToPreset": False, "syncedToPresetAt": None}] if page == 1 else [], 1)
-        return ([{"version": 1, "updatedAt": self._updated_at, "syncedToPreset": False, "syncedToPresetAt": None}] if page == 1 else [], 1)
-
-    async def mark_workflow_version_synced(self, workflow_id: str, version: int) -> None:
-        if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
-            await self._repository.mark_workflow_version_synced(workflow_id, version)
+        return ([{"version": 1, "updatedAt": self._updated_at}] if page == 1 else [], 1)
 
     def _ensure_selected_workflow(self) -> None:
         if self._selected_workflow_id in self._items:
@@ -1643,147 +1400,6 @@ class StrategyStudioWorkflowRunStore:
         return self._updated_at
 
 
-class StrategyStudioPresetStore:
-    def __init__(
-        self,
-        path: Path | None = None,
-        *,
-        repository: _StrategyStudioJsonConfigRepository | None = None,
-    ) -> None:
-        self._path = path
-        self._repository = repository
-        self._presets: dict[str, StrategyStudioPreset] = {}
-        self._preset_versions: dict[str, dict[int, StrategyStudioPreset]] = {}
-        self._updated_at: str | None = None
-
-    @property
-    def updated_at(self) -> str | None:
-        return self._updated_at
-
-    async def initialize(self) -> None:
-        loaded = None
-        if self._repository is not None:
-            if isinstance(self._repository, StrategyStudioPresetRepository):
-                await self._repository.ensure_schema()
-            loaded = await self._repository.load()
-            if loaded is not None:
-                payload, updated_at = loaded
-                self._decode_payload(payload)
-                self._updated_at = updated_at
-        elif self._path is not None and self._path.exists():
-            try:
-                payload = _parse_config_value(self._path.read_text(encoding="utf-8"))
-            except OSError:
-                payload = {}
-            self._decode_payload(payload)
-            self._updated_at = str(payload.get("updatedAt") or datetime.now(UTC).isoformat())
-        if loaded is None and self._presets:
-            await self._persist()
-
-    def list_presets(self) -> list[StrategyStudioPreset]:
-        return [item.model_copy(deep=True) for item in self._presets.values()]
-
-    def get_preset(self, preset_id: str) -> StrategyStudioPreset:
-        if preset_id not in self._presets:
-            raise KeyError(preset_id)
-        return self._presets[preset_id].model_copy(deep=True)
-
-    def get_preset_version(self, preset_id: str, revision_number: int) -> StrategyStudioPreset:
-        versions = self._preset_versions.get(preset_id) or {}
-        if revision_number not in versions:
-            raise KeyError(preset_id)
-        return versions[revision_number].model_copy(deep=True)
-
-    def list_preset_versions(self, preset_id: str) -> list[StrategyStudioPreset]:
-        versions = self._preset_versions.get(preset_id) or {}
-        return [versions[key].model_copy(deep=True) for key in sorted(versions.keys(), reverse=True)]
-
-    async def save_preset(
-        self,
-        preset: StrategyStudioPreset,
-        *,
-        force_new_version: bool = False,
-    ) -> str:
-        preset.updated_at = datetime.now(UTC).isoformat()
-        existing = self._presets.get(preset.preset_id)
-        existing_versions = self._preset_versions.setdefault(preset.preset_id, {})
-        if existing is None:
-            revision_number = max(1, int(getattr(preset, "revision_number", 1) or 1))
-        else:
-            revision_number = existing.revision_number + 1 if force_new_version else max(existing.revision_number, int(getattr(preset, "revision_number", existing.revision_number) or existing.revision_number))
-            if existing.revision_number not in existing_versions:
-                existing_versions[existing.revision_number] = existing.model_copy(deep=True)
-        preset.revision_number = revision_number
-        existing_versions[revision_number] = preset.model_copy(deep=True)
-        self._presets[preset.preset_id] = preset.model_copy(deep=True)
-        return await self._persist()
-
-    async def delete_preset(self, preset_id: str) -> bool:
-        if preset_id not in self._presets:
-            return False
-        self._presets.pop(preset_id, None)
-        self._preset_versions.pop(preset_id, None)
-        if isinstance(self._repository, StrategyStudioPresetRepository):
-            await self._repository.delete_preset(preset_id)
-        await self._persist()
-        return True
-
-    async def increment_install_count(self, preset_id: str) -> None:
-        preset = self.get_preset(preset_id)
-        preset.install_count += 1
-        preset.updated_at = datetime.now(UTC).isoformat()
-        self._presets[preset_id] = preset
-        await self._persist()
-
-    def _decode_payload(self, payload: Mapping[str, Any]) -> None:
-        self._presets = {}
-        self._preset_versions = {}
-        items = payload.get("items")
-        if not isinstance(items, list):
-            items = []
-        for item in items:
-            if not isinstance(item, Mapping):
-                continue
-            try:
-                preset = _preset_from_payload(item)
-            except Exception:
-                continue
-            self._presets[preset.preset_id] = preset
-            self._preset_versions.setdefault(preset.preset_id, {})[preset.revision_number] = preset.model_copy(deep=True)
-        version_items = payload.get("versionItems")
-        if isinstance(version_items, list):
-            for item in version_items:
-                if not isinstance(item, Mapping):
-                    continue
-                try:
-                    preset = _preset_from_payload(item)
-                except Exception:
-                    continue
-                self._preset_versions.setdefault(preset.preset_id, {})[preset.revision_number] = preset.model_copy(deep=True)
-
-    async def _persist(self) -> str:
-        self._updated_at = datetime.now(UTC).isoformat()
-        payload = {
-            "items": [item.model_dump(by_alias=True) for item in self._presets.values()],
-            "versionItems": [
-                preset.model_dump(by_alias=True)
-                for versions in self._preset_versions.values()
-                for _, preset in sorted(versions.items(), key=lambda item: item[0], reverse=True)
-            ],
-            "updatedAt": self._updated_at,
-        }
-        if self._repository is None:
-            if self._path is not None:
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-                self._path.write_text(
-                    json.dumps(payload, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
-            return self._updated_at
-        self._updated_at = await self._repository.save(payload)
-        return self._updated_at
-
-
 def resolve_strategy_studio_workspace_path(path_value: str | None = None) -> Path:
     candidate = path_value or "data/strategy_studio/workspace.json"
     path = Path(candidate)
@@ -1816,13 +1432,6 @@ def resolve_strategy_studio_run_path(path_value: str | None = None) -> Path:
     return path
 
 
-def resolve_strategy_studio_preset_path(path_value: str | None = None) -> Path:
-    candidate = path_value or "data/strategy_studio/presets.json"
-    path = Path(candidate)
-    if not path.is_absolute():
-        path = Path(__file__).resolve().parents[2] / path
-    return path
-
 
 def _parse_config_value(value: Any) -> Mapping[str, Any]:
     if isinstance(value, Mapping):
@@ -1853,50 +1462,6 @@ def _parse_json_value(value: Any) -> Any:
             return text
     return value
 
-
-def _preset_from_payload(payload: Mapping[str, Any]) -> StrategyStudioPreset:
-    candidate = payload.get("preset") if isinstance(payload.get("preset"), Mapping) else payload
-    if not isinstance(candidate, Mapping):
-        raise ValueError("invalid preset payload")
-    lifecycle = candidate.get("lifecycle")
-    normalized = dict(candidate)
-    if not isinstance(lifecycle, Mapping):
-        normalized["lifecycle"] = {}
-    workflow = normalized.get("workflow")
-    if isinstance(workflow, Mapping) and "workflowId" not in workflow and "workflow_id" not in workflow:
-        preset_id = str(normalized.get("presetId") or normalized.get("preset_id") or normalized.get("id") or "").strip()
-        workflow_name = str(normalized.get("name") or preset_id or "Preset Workflow").strip() or "Preset Workflow"
-        normalized["workflow"] = {
-            **dict(workflow),
-            "workflowId": preset_id or f"preset-{uuid4().hex[:8]}",
-            "name": workflow_name,
-        }
-    if "presetId" not in normalized and "preset_id" not in normalized:
-        raw_id = normalized.get("id")
-        if raw_id is not None:
-            normalized["presetId"] = raw_id
-    base_name = str(normalized.get("baseName") or "").strip()
-    version = str(normalized.get("version") or "").strip()
-    revision_number = normalized.get("revisionNumber")
-    if not isinstance(revision_number, int):
-        if version.lower().startswith("v") and version[1:].isdigit():
-            revision_number = int(version[1:])
-        else:
-            revision_number = 1
-        normalized["revisionNumber"] = revision_number
-    if not base_name:
-        name = str(normalized.get("name") or normalized.get("presetId") or "Preset").strip()
-        if name.endswith("]") and " [v" in name.lower():
-            marker = name.lower().rfind(" [v")
-            candidate = name[marker + 3 : -1]
-            if candidate.isdigit():
-                base_name = name[:marker].strip()
-        if not base_name:
-            base_name = name
-        normalized["baseName"] = base_name
-    if not version:
-        normalized["version"] = f"v{revision_number}"
-    return StrategyStudioPreset.model_validate(normalized)
 
 
 def _coerce_float(value: Any) -> float | None:
