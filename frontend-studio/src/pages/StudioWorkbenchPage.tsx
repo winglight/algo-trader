@@ -3754,7 +3754,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     ]);
 
     const scopedWorkflows = workflowResponse.items.filter((item) => item.sourceWorkspaceId === workspaceId);
-    const preferredExistingWorkflowId = workflowListResponse.items.find((item) => item.workflowId === preferredWorkflowId)?.workflowId ?? null;
+    const scopedWorkflowIds = new Set(scopedWorkflows.map((item) => item.workflowId));
+    const preferredExistingWorkflowId =
+      preferredWorkflowId && scopedWorkflowIds.has(preferredWorkflowId) ? preferredWorkflowId : null;
 
     setWorkspace({
       ...effectiveWorkspace,
@@ -3794,7 +3796,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       if (preferredExistingWorkflowId) {
         return preferredExistingWorkflowId;
       }
-      if (workflowListResponse.items.some((item) => item.workflowId === previous)) {
+      if (previous && scopedWorkflowIds.has(previous)) {
         return previous;
       }
       return workflowListResponse.items[0]?.workflowId ?? null;
@@ -5032,7 +5034,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setWorkflowMetadataDraft(null);
       setIsWorkflowMetadataModalOpen(false);
       setStatus('Workflow details saved.');
-      await refreshBase();
+      await refreshBase(response.workflow.workflowId);
       return true;
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Failed to save workflow details');
@@ -5130,7 +5132,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
       setPendingWorkflowSaveChangeNote(null);
       setStatus('Workflow saved with explicit Runtime Rules.');
-      await refreshBase();
+      await refreshBase(response.workflow.workflowId);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Failed to save workflow with Runtime Rules');
     } finally {

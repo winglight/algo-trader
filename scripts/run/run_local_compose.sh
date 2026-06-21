@@ -13,6 +13,7 @@ LOCAL_CONFIG_DIR="${TMP_DIR}/config"
 DO_BUILD=1
 DO_PULL=0
 FORCE_RECREATE=1
+WITH_AGENTS=0
 
 usage() {
   cat <<EOF
@@ -24,6 +25,7 @@ Options:
   --pull             Pull base layers when building
   --force-recreate   Force recreate containers (default)
   --no-recreate      Do not force recreate containers
+  --with-agents      Include the optional agents service profile
   -h, --help         Show this help
 EOF
 }
@@ -35,9 +37,18 @@ for arg in "$@"; do
     --pull) DO_PULL=1 ;;
     --no-recreate) FORCE_RECREATE=0 ;;
     --force-recreate) FORCE_RECREATE=1 ;;
+    --with-agents) WITH_AGENTS=1 ;;
     -h|--help) usage; exit 0 ;;
   esac
 done
+
+compose_cmd() {
+  if [ "$WITH_AGENTS" -eq 1 ]; then
+    docker compose --profile agents -f "$COMPOSE_BASE" "$@"
+  else
+    docker compose -f "$COMPOSE_BASE" "$@"
+  fi
+}
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -59,9 +70,9 @@ build_images() {
   if [ "$DO_BUILD" -eq 1 ]; then
     echo "Building images (pull=$DO_PULL)"
     if [ "$DO_PULL" -eq 1 ]; then
-      docker compose -f "$COMPOSE_BASE" build --pull
+      compose_cmd build --pull
     else
-      docker compose -f "$COMPOSE_BASE" build
+      compose_cmd build
     fi
   else
     echo "Skip image build (--no-build)"
@@ -138,9 +149,9 @@ generate_service_envs
 
 echo "Creating/Recreating stack containers"
 if [ "$FORCE_RECREATE" -eq 1 ]; then
-  docker compose -f "$COMPOSE_BASE" up -d --no-start --force-recreate
+  compose_cmd up -d --no-start --force-recreate
 else
-  docker compose -f "$COMPOSE_BASE" up -d --no-start
+  compose_cmd up -d --no-start
 fi
 
 copy_or_warn() {
@@ -210,11 +221,13 @@ copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_studio_service.env" "algo-trader-stra
 wait_container "algo-trader-strategy-spec" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy-spec" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_spec_service.env" "algo-trader-strategy-spec" "/app/config/strategy_spec_service.env"
-wait_container "algo-trader-agents" || true
-copy_or_warn "${LOCAL_ENV}" "algo-trader-agents" "/app/.env"
-copy_or_warn "${LOCAL_CONFIG_DIR}/agents_service.env" "algo-trader-agents" "/app/config/agents_service.env"
+if [ "$WITH_AGENTS" -eq 1 ]; then
+  wait_container "algo-trader-agents" || true
+  copy_or_warn "${LOCAL_ENV}" "algo-trader-agents" "/app/.env"
+  copy_or_warn "${LOCAL_CONFIG_DIR}/agents_service.env" "algo-trader-agents" "/app/config/agents_service.env"
+fi
 
 echo "Starting containers"
-docker compose -f "$COMPOSE_BASE" start
+compose_cmd start
 
 echo "Done"

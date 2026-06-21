@@ -193,6 +193,7 @@ services:
     restart: unless-stopped
 
   agents-service:
+    profiles: ["agents"]
     build:
       context: ..
       dockerfile: docker/Dockerfile.agents-service
