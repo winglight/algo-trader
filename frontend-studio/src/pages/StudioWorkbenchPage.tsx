@@ -148,7 +148,6 @@ const AGENT_COMMAND_HINTS = [
   { command: '/evaluate_workflow', label: 'Evaluate Workflow', description: 'Analyze the selected workflow without extra input.', modes: ['modify-workflow'] },
   { command: '/modify_workflow', label: 'Modify Workflow', description: 'Change nodes or runtime configuration.', modes: ['modify-workflow'] },
   { command: '/generate_strategy_intent', label: 'Strategy Intent', description: 'Generate strategy intent from the request.', modes: ['generate', 'research-workflow'] },
-  { command: '/modify_workflow', label: 'Workflow', description: 'Generate or update a workflow from the idea.', modes: ['research-workflow'] },
   { command: '/examples', label: 'Examples', description: 'Show sample prompts.', modes: ['generate', 'modify-workflow', 'research-workflow'] },
   { command: '/status', label: 'Status', description: 'Show session state.', modes: ['generate', 'modify-workflow', 'research-workflow'] },
   { command: '/artifacts', label: 'Artifacts', description: 'Show generated results.', modes: ['generate', 'modify-workflow', 'research-workflow'] }
@@ -172,6 +171,39 @@ const stringListValue = (value: unknown): string[] => (
     ? value.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
     : []
 );
+
+const researchSourceField = (source: StudioResearchSource | null, key: string): string => {
+  const rawSource = asPlainRecord(source?.source);
+  return stringValue(rawSource?.[key]);
+};
+
+const researchLinkedWorkflowId = (source: StudioResearchSource | null): string => {
+  const latestAction = asPlainRecord(source?.latestAction);
+  return stringValue(latestAction?.linkedWorkflowId);
+};
+
+const buildResearchWorkflowPrompt = (source: StudioResearchSource): string => {
+  const description = researchSourceField(source, 'description') || source.title;
+  const pinescript = researchSourceField(source, 'pinescript');
+  const linkedWorkflowId = researchLinkedWorkflowId(source);
+  const modeLine = linkedWorkflowId
+    ? `目标：修改已有 workflow ${linkedWorkflowId}，基于 research idea 和 PineScript 生成 workflow revision。`
+    : '目标：基于 research idea 和 PineScript 生成新的 workflow draft。';
+  const lines = [
+    modeLine,
+    '',
+    `Research source ID: ${source.sourceId}`,
+    `Title: ${source.title}`,
+    source.url ? `URL: ${source.url}` : '',
+    '',
+    'Strategy description:',
+    description || 'n/a'
+  ].filter((line) => line !== '');
+  if (pinescript) {
+    lines.push('', 'Attachment: pinescript.pine', '```pine', pinescript, '```');
+  }
+  return lines.join('\n');
+};
 
 const getAgentSessionArtifacts = (session: StudioAgentSession | null): StudioAgentArtifact[] => (
   Array.isArray(session?.artifacts) ? session.artifacts : []
@@ -3329,6 +3361,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       };
     }
     if (agentDialogMode === 'research-workflow' && agentResearchSource) {
+      const linkedWorkflowId = researchLinkedWorkflowId(agentResearchSource);
+      const pinescript = researchSourceField(agentResearchSource, 'pinescript');
       context.researchSource = agentResearchSource;
       context.researchIdea = {
         sourceId: agentResearchSource.sourceId,
@@ -3339,6 +3373,20 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         latestAction: agentResearchSource.latestAction ?? null,
         source: agentResearchSource.source
       };
+      if (linkedWorkflowId) {
+        context.workflow = {
+          workflowId: linkedWorkflowId
+        };
+      }
+      if (pinescript) {
+        context.files = [
+          {
+            name: 'pinescript.pine',
+            content: pinescript,
+            mimeType: 'text/x-pinescript'
+          }
+        ];
+      }
       context.targetArtifact = 'workflow';
     }
     return context;
@@ -5151,7 +5199,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     const mode: AgentDialogMode = 'research-workflow';
     setAgentDialogMode(mode);
     setAgentResearchSource(source);
-    setAgentPrompt(`/modify_workflow\nGenerate or update the one-to-one workflow for research idea ${source.sourceId}: ${source.title}`);
+    setAgentPrompt(buildResearchWorkflowPrompt(source));
     setAgentSession(null);
     setAgentDialogError(null);
   }, []);
@@ -5225,12 +5273,16 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setAgentDialogError(null);
     try {
       const session = await createStrategyStudioAgentSession(
-        '',
+        mode === 'research-workflow' ? prompt : '',
         buildAgentSessionTitle(mode, prompt),
         agentDialogContext
       );
       setAgentPrompt('');
-      const updated = await appendAgentSessionMessage(session.sessionId, prompt);
+      const researchWorkflowId = mode === 'research-workflow' ? researchLinkedWorkflowId(agentResearchSource) : '';
+      const command = mode === 'research-workflow'
+        ? (researchWorkflowId ? '/modify_workflow' : '/generate_strategy_intent')
+        : prompt;
+      const updated = await appendAgentSessionMessage(session.sessionId, command);
       setAgentSession(updated);
     } catch (agentError) {
       setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to start agent session');

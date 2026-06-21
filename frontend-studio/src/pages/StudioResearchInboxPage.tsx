@@ -10,8 +10,8 @@ import {
   fetchResearchSettings,
   fetchResearchSource,
   fetchResearchSources,
+  fetchWorkflowDetail,
   generateResearchSubtitles,
-  generateResearchWorkflow,
   saveResearchSettings,
   type StudioResearchCollectRun,
   type StudioResearchSettings,
@@ -19,7 +19,6 @@ import {
 } from '@services/studioApi';
 import { subscribeWebSocket } from '@services/websocketHub';
 import { useAppDispatch } from '@store/hooks';
-import { setActiveView } from '@store/studioShellSlice';
 import { addToast } from '@store/toastSlice';
 import { useTopModalDismiss } from '../utils/modalDismiss';
 import styles from './StudioResearchInboxPage.module.css';
@@ -440,6 +439,7 @@ function StudioResearchInboxPage({
   });
   const [searchText, setSearchText] = useState('');
   const [searchHistory, setSearchHistory] = useState<string[]>(() => readResearchSearchHistory());
+  const [missingWorkflowIds, setMissingWorkflowIds] = useState<Set<string>>(() => new Set());
   const [noteText, setNoteText] = useState('');
   const [duplicateOfSourceId, setDuplicateOfSourceId] = useState('');
   const listScrollRef = useRef<HTMLDivElement | null>(null);
@@ -1010,23 +1010,69 @@ function StudioResearchInboxPage({
 
   const linkedWorkflowId = (source: StudioResearchSource | null | undefined): string | null => {
     const value = source?.latestAction?.linkedWorkflowId;
-    return typeof value === 'string' && value.trim() ? value.trim() : null;
+    const workflowId = typeof value === 'string' && value.trim() ? value.trim() : null;
+    return workflowId && !missingWorkflowIds.has(workflowId) ? workflowId : null;
   };
 
-  const generateWorkflow = async (source: StudioResearchSource) => {
-    onOpenAgentForIdea?.(source, 'workflow');
+  useEffect(() => {
+    const workflowId = linkedWorkflowId(selected);
+    if (!workflowId) {
+      return;
+    }
+    let cancelled = false;
+    fetchWorkflowDetail(workflowId)
+      .then(() => {
+        if (!cancelled) {
+          setMissingWorkflowIds((current) => {
+            if (!current.has(workflowId)) {
+              return current;
+            }
+            const next = new Set(current);
+            next.delete(workflowId);
+            return next;
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMissingWorkflowIds((current) => new Set(current).add(workflowId));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [missingWorkflowIds, selected]);
+
+  const sourceWithEffectiveWorkflowLink = (source: StudioResearchSource): StudioResearchSource => {
+    const workflowId = linkedWorkflowId(source);
+    if (workflowId) {
+      return source;
+    }
+    const latestAction = source.latestAction && typeof source.latestAction === 'object'
+      ? { ...source.latestAction, linkedWorkflowId: null }
+      : source.latestAction;
+    return { ...source, latestAction };
+  };
+
+  const generateWorkflow = (source: StudioResearchSource) => {
+    onOpenAgentForIdea?.(sourceWithEffectiveWorkflowLink(source), 'workflow');
     setError(null);
     setFeedback(null);
+  };
+
+  const openLinkedWorkflow = async (source: StudioResearchSource) => {
+    const workflowId = linkedWorkflowId(source);
+    if (!workflowId || !onOpenWorkflow) {
+      return;
+    }
+    setError(null);
     try {
-      const result = await generateResearchWorkflow(source.sourceId, {
-        workflowId: linkedWorkflowId(source),
-        name: source.title
-      });
-      setFeedback(`${result.created ? 'Workflow generated' : 'Workflow updated'}: ${result.workflow.workflowId}`);
-      setSources((current) => mergeSource(current, result.source));
-      dispatch(setActiveView('workspace'));
-    } catch (nextError) {
-      setError(nextError instanceof Error ? nextError.message : 'Failed to generate workflow.');
+      await fetchWorkflowDetail(workflowId);
+      onOpenWorkflow(workflowId);
+    } catch {
+      setMissingWorkflowIds((current) => new Set(current).add(workflowId));
+      setFeedback(null);
+      setError('Linked workflow no longer exists. Use Generate Workflow to create a new one.');
     }
   };
 
@@ -1385,48 +1431,6 @@ function StudioResearchInboxPage({
                   <div><span>Clarity</span><strong>{scoreValue(selected.latestEvaluation, 'clarityScore')}</strong></div>
                   <div><span>Risk</span><strong>{scoreValue(selected.latestEvaluation, 'riskScore')}</strong></div>
                 </div>
-                {selected.latestEvaluation ? (
-                  <div className={styles.evaluationPanel}>
-                    <div>
-                      <span>Strategy summary</span>
-                      <p>{evaluationText(selected.latestEvaluation, 'strategySummary')}</p>
-                    </div>
-                    <div>
-                      <span>Reasoning</span>
-                      <p>{evaluationText(selected.latestEvaluation, 'reasoningSummary')}</p>
-                    </div>
-                    <div>
-                      <span>Key logic</span>
-                      {evaluationList(selected.latestEvaluation, 'keyLogic').length ? (
-                        <ul>
-                          {evaluationList(selected.latestEvaluation, 'keyLogic').map((item) => <li key={item}>{item}</li>)}
-                        </ul>
-                      ) : (
-                        <p>n/a</p>
-                      )}
-                    </div>
-                    <div>
-                      <span>Missing information</span>
-                      {evaluationList(selected.latestEvaluation, 'missingInformation').length ? (
-                        <ul>
-                          {evaluationList(selected.latestEvaluation, 'missingInformation').map((item) => <li key={item}>{item}</li>)}
-                        </ul>
-                      ) : (
-                        <p>n/a</p>
-                      )}
-                    </div>
-                    <div>
-                      <span>Risk warnings</span>
-                      {evaluationList(selected.latestEvaluation, 'riskWarnings').length ? (
-                        <ul>
-                          {evaluationList(selected.latestEvaluation, 'riskWarnings').map((item) => <li key={item}>{item}</li>)}
-                        </ul>
-                      ) : (
-                        <p>n/a</p>
-                      )}
-                    </div>
-                  </div>
-                ) : null}
                 <div className={styles.tags}>
                   {selected.symbolsMentioned.map((item) => <span key={item}>{item}</span>)}
                   {selected.timeframesMentioned.map((item) => <span key={item}>{item}</span>)}
@@ -1479,9 +1483,51 @@ function StudioResearchInboxPage({
                     {linkedWorkflowId(selected) ? 'Update Workflow' : 'Generate Workflow'}
                   </button>
                   {linkedWorkflowId(selected) && onOpenWorkflow ? (
-                    <button type="button" onClick={() => onOpenWorkflow(linkedWorkflowId(selected) ?? '')}>Open Workflow</button>
+                    <button type="button" onClick={() => void openLinkedWorkflow(selected)}>Open Workflow</button>
                   ) : null}
                 </div>
+                {selected.latestEvaluation ? (
+                  <div className={styles.evaluationPanel}>
+                    <div>
+                      <span>Strategy summary</span>
+                      <p>{evaluationText(selected.latestEvaluation, 'strategySummary')}</p>
+                    </div>
+                    <div>
+                      <span>Reasoning</span>
+                      <p>{evaluationText(selected.latestEvaluation, 'reasoningSummary')}</p>
+                    </div>
+                    <div>
+                      <span>Key logic</span>
+                      {evaluationList(selected.latestEvaluation, 'keyLogic').length ? (
+                        <ul>
+                          {evaluationList(selected.latestEvaluation, 'keyLogic').map((item) => <li key={item}>{item}</li>)}
+                        </ul>
+                      ) : (
+                        <p>n/a</p>
+                      )}
+                    </div>
+                    <div>
+                      <span>Missing information</span>
+                      {evaluationList(selected.latestEvaluation, 'missingInformation').length ? (
+                        <ul>
+                          {evaluationList(selected.latestEvaluation, 'missingInformation').map((item) => <li key={item}>{item}</li>)}
+                        </ul>
+                      ) : (
+                        <p>n/a</p>
+                      )}
+                    </div>
+                    <div>
+                      <span>Risk warnings</span>
+                      {evaluationList(selected.latestEvaluation, 'riskWarnings').length ? (
+                        <ul>
+                          {evaluationList(selected.latestEvaluation, 'riskWarnings').map((item) => <li key={item}>{item}</li>)}
+                        </ul>
+                      ) : (
+                        <p>n/a</p>
+                      )}
+                    </div>
+                  </div>
+                ) : null}
                 {selected.sourceType === 'github' ? (
                   <div className={styles.readmePanel}>
                     <h4>README</h4>

@@ -1045,6 +1045,22 @@ class AgentsService:
     def _build_llm_variables(self, session: AgentChatSession) -> dict[str, Any]:
         latest_request = self._latest_user_request(session)
         files: list[dict[str, Any]] = []
+        context_files = session.context.get("files")
+        if isinstance(context_files, list):
+            for entry in context_files:
+                if not isinstance(entry, Mapping):
+                    continue
+                name = str(entry.get("name") or "").strip()
+                content = str(entry.get("content") or "")
+                if not name or not content:
+                    continue
+                files.append(
+                    {
+                        "name": name,
+                        "content": content,
+                        "mime_type": str(entry.get("mime_type") or entry.get("mimeType") or "text/plain"),
+                    }
+                )
         latest_request_summary = latest_request
         if self._should_attach_request(latest_request):
             files.append(

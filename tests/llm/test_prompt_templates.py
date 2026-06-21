@@ -62,6 +62,9 @@ def test_strategy_research_evaluation_template_uses_multiline_description_and_at
     assert "pinescript.pine" in rendered
     assert "输出 JSON 结构必须包含:\n{" in rendered
     assert '"overallScore": 0,\n' in rendered
+    assert "research workflow draft" in rendered
+    assert "workflow version" in rendered
+    assert "preset" not in rendered.lower()
 
 
 def test_strategy_studio_v2_generation_templates_require_order_runner_exit_protection() -> None:
