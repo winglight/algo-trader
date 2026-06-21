@@ -6,7 +6,6 @@ import pytest
 from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
 from src.strategy_studio_service.schemas import (
     StrategyStudioEffectiveRuntimePreviewRequest,
-    StrategyStudioPresetValidateRequest,
     StrategyStudioRiskEEValidateRequest,
     StrategyStudioSpecMigrationRequest,
     StrategyStudioWorkflowDefinition,
@@ -110,7 +109,6 @@ class _WorkflowVersionUpdatedAtStore:
         *,
         page: int,
         page_size: int,
-        exclude_synced: bool,
     ) -> tuple[list[dict[str, object]], int]:
         if workflow_id != self._workflow.workflow_id:
             raise KeyError(workflow_id)
@@ -119,8 +117,6 @@ class _WorkflowVersionUpdatedAtStore:
                 {
                     "version": 3,
                     "updatedAt": self._version_updated_at,
-                    "syncedToPreset": False,
-                    "syncedToPresetAt": None,
                 }
             ],
             1,
@@ -190,32 +186,6 @@ def test_phase2_spec_template_api_service_methods(tmp_path) -> None:
     assert any(item["templateId"] == "ee_template.scalping_fixed_rr" for item in ee.items)
 
 
-def test_phase2_preset_validation_normalizes_legacy_runtime_specs(tmp_path) -> None:
-    service = _service(tmp_path)
-    payload = {
-        "preset": {
-            "id": "phase2_legacy",
-            "version": "1.0.0",
-            "name": "Phase2 Legacy",
-            "lifecycle": {"status": "draft", "requires_review": True},
-            "workflow": _legacy_workflow().model_dump(by_alias=True),
-        }
-    }
-
-    response = service.validate_preset(
-        StrategyStudioPresetValidateRequest(contentType="yaml", content=yaml.safe_dump(payload, sort_keys=False))
-    )
-
-    assert response.ok is True
-    assert response.normalized_preset is not None
-    runtime_specs = response.normalized_preset.workflow.runtime_specs
-    assert runtime_specs.risk_spec["schemaVersion"] == "risk.v2"
-    assert runtime_specs.ee_spec["schemaVersion"] == "ee.v2"
-    assert runtime_specs.order_spec["schemaVersion"] == "order.v2"
-    assert any(issue.path == "runtimeSpecs.eeSpec" for issue in response.issues)
-
-
-@pytest.mark.asyncio
 async def test_phase2_workflow_migration_returns_reviewable_diff(tmp_path) -> None:
     service = _service(tmp_path)
     workspace = service._workspace_store.get_workspace().model_copy(deep=True)
@@ -287,7 +257,7 @@ async def test_workflow_detail_uses_active_version_updated_at(tmp_path) -> None:
     )
 
     detail = await service.get_workflow_detail(workflow.workflow_id)
-    versions = await service.list_workflow_versions(workflow.workflow_id, exclude_synced=False)
+    versions = await service.list_workflow_versions(workflow.workflow_id)
     activated = await service.activate_workflow_version(workflow.workflow_id, 3)
 
     assert detail.updated_at == "2026-06-01T07:18:11+00:00"

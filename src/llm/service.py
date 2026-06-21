@@ -436,8 +436,6 @@ class LlmProviderConfigStore:
 
 
 _STALE_ATTACHMENT_TEMPLATE_MARKERS = (
-    "生成 Preset 时只依据附件 `strategy_intent.json`、`preset_schema.md`、",
-    "请只依据附件 `current_preset.json`、`node_registry.json`、`preset_schema.md`、`preset_authoring_guide.md`、`strategy_studio_upgrade3.md` 和需求描述工作。",
     "请只依据附件 `current_workflow.json`、`node_registry.json`、`strategy_studio_upgrade3.md` 和需求描述工作。",
     "请只依据附件 `current_workflow.json`、`risk_ee_v2_operation_guide.md` 和 `strategy_studio_upgrade3.md` 工作。",
 )
@@ -1050,7 +1048,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             module="agents_strategy_studio_v2_intent",
             group="agents",
             name="Agents Strategy Studio V2 Intent",
-            description="从 Agents 对话中提取面向 SPEC V2 / Preset V2 的结构化策略意图 JSON",
+            description="从 Agents 对话中提取面向 SPEC V2 Workflow 的结构化策略意图 JSON",
             template=(
                 "你是 Strategy Studio SPEC V2 Agent 的意图分析器。请严格输出 JSON，不要输出额外解释。\n"
                 "只为 Strategy Studio Upgrade3 / SPEC V2 工作，不兼容 V1 workflow 语义。\n"
@@ -1065,55 +1063,6 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "\"notes\":[\"\"]}"
             ),
             output_schema_hint="Agents Strategy Intent JSON",
-            enabled=True,
-            updated_at=now,
-        ),
-        LlmPromptTemplate(
-            id="agents-strategy-studio-v2-preset-default",
-            module="agents_strategy_studio_v2_preset",
-            group="agents",
-            name="Agents Strategy Studio V2 Preset JSON",
-            description="根据 Agents 对话和策略意图生成可校验的 Strategy Studio SPEC V2 Preset JSON",
-            template=(
-                "你是 Strategy Studio SPEC V2 Preset 生成器。\n"
-                "你只服务 Strategy Studio Upgrade3 / SPEC V2，不得沿用任何 V1 workflow、V1 strategy、V1 compatibility 语义。\n"
-                "不要返回 YAML，也不要输出 Markdown。\n"
-                "你必须严格输出一个 JSON 对象，格式如下："
-                "{\"preset\": {\"id\":\"\",\"version\":\"1.0.0\",\"name\":\"\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true},\"workflow\":{}},\"summary\":\"<一句话说明>\"}\n"
-                "附件说明: {{attachment_context_hint}}\n"
-                "生成 Preset 时只依据附件说明中列出的附件与补充要求工作；不要复述之前的对话内容，"
-                "也不要把原始策略描述或 strategy intent JSON 再次内嵌到正文，不要输出与附件说明矛盾的上下文描述。\n"
-                "补充要求: {{preset_generation_hint}}\n"
-                "生成要求:\n"
-                "1. 顶层必须是 preset:\n"
-                "2. preset.lifecycle.status 必须是 draft\n"
-                "3. preset.lifecycle.requires_review 必须是 true\n"
-                "4. workflow 只能使用 node_registry 中存在的 nodeType\n"
-                "5. workflow 需要可通过 Strategy Studio validate\n"
-                "6. 同一个策略只能对应一个 workflow；后续修改必须使用 workflow/preset version 管理，不得通过名称追加 V1/V2/V3/coded v1 创建克隆\n"
-                "7. 可发布或用于 backtest/simulation 的交易策略 workflow 必须以 execution.trade_signal_batch 作为最终输出节点，outputNodeId 必须指向该节点，outputContract.type 必须是 trade_signal_batch 且 publishable=true\n"
-                "8. decision.coded_signal 或 decision.signal_rule_engine 只是决策节点，不能作为可发布策略的最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry 允许的 fromPath\n"
-                "9. 不允许 live 默认值，优先 research 或 paper\n"
-                "10. 必须显式设置 edges[].fromPath\n"
-                "11. edges[].fromPath 必须严格遵循 node_registry 中 source node 的 outputContract 和 target input 的 inputContracts\n"
-                "12. 只有 inputContracts 标记 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多条边\n"
-                "13. workflow 必须优先输出 V2 字段：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec\n"
-                "14. executionProfile.subscriptionTargets 要与 source 节点匹配，并与 dataSubscriptionSpec 保持一致\n"
-                "15. runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须预留\n"
-                "16. riskSpec.schemaVersion 必须是 risk.v2，eeSpec.schemaVersion 必须是 ee.v2\n"
-                "14. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；没有策略级风控时只能显式使用 use_legacy_asset_risk 或生成 minimal guardrails\n"
-                "15. eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec；缺少策略级 EE 时必须设置 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee\n"
-                "14. orderSpec.schemaVersion 必须是 order.v2；capabilities.allowedOrderTypes 只能包含 MKT/LMT，必须声明 brokerSupportsStopOrders=false、brokerSupportsTakeProfitOrders=false\n"
-                "15. orderSpec 必须包含 exitProtection.enabled、trigger、execution；退出保护默认使用 LMT marketable_limit、preExitTicks、maxInitialSlippageTicks、retry.maxAttempts、retry.widenTicksPerAttempt，marketFallback.enabled 默认 false；若启用 fallback，必须视为部署前预授权，止损触发后不得等待人工审批\n"
-                "16. 不得生成 broker stop/take-profit/bracket 订单作为真实订单类型；止盈止损只能表达为 EE 语义，由通用 Order Runner 转换为 MKT/LMT\n"
-                "17. eeSpec.strategyEESpec.layers 中退出触发必须显式表达 triggerMode；默认 realtime_price。hard_stop/take_profit 使用 realtime_price；break_even.after_rr 与 trailing_stop.atr 默认 bar_close_confirmed，并设置 monitorTimeframe=workflow primary timeframe；trailing stop 被更新后，stop 穿越执行仍是 realtime_price；reverse_signal/trend_invalidation 使用 bar_close_confirmed；time_stop 使用 bar_count 或 fixed_time。\n"
-                "18. 不得依赖本地 Risk、Simulation 或 Exit Engine API 来补全 SPEC\n"
-                "19. Profit-layer exit rules 只能收紧风险，不得放宽已有 stop；ATR/timeframe/monitorTimeframe 必须匹配真实订阅\n"
-                "20. 输出必须包含 validation notes / migration diff 字段，说明 risk/EE/order 是否完整\n"
-                "21. 如用户需求不完整，补齐为最小可运行 preset，但不要虚构高风险生产配置\n"
-                "22. `preset` 字段必须是完整、可解析的 JSON 对象\n"
-            ),
-            output_schema_hint='{"preset":{"id":"","version":"1.0.0","name":"","workflow":{}},"summary":"<string>"}',
             enabled=True,
             updated_at=now,
         ),
@@ -1364,45 +1313,6 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
-            id="agents-strategy-studio-v2-preset-revision-default",
-            module="agents_strategy_studio_v2_preset_revision",
-            group="agents",
-            name="Agents Strategy Studio V2 Preset Revision",
-            description="根据用户修改要求和当前 preset 上下文生成完整修订后的 SPEC V2 preset JSON",
-            template=(
-                "你是 Strategy Studio SPEC V2 Preset 修订器。\n"
-                "你只服务 Strategy Studio Upgrade3 / SPEC V2，不得沿用任何 V1 workflow、V1 strategy、V1 compatibility 语义。\n"
-                "不要返回 YAML，也不要输出 Markdown。\n"
-                "目标 preset: {{target_preset_id}}\n"
-                "最近一轮用户修改需求: {{latest_user_request}}\n"
-                "附件说明: {{attachment_context_hint}}\n"
-                "补充要求: {{revision_generation_hint}}\n"
-                "请只依据附件说明中列出的附件和需求描述工作，不要引用未列出的附件，不要输出与附件说明矛盾的上下文描述。\n"
-                "输出必须是一个 JSON 对象，格式如下："
-                "{\"preset\": { ...完整修订后的 preset 对象... },\"summary\":\"<一句话说明修改内容>\",\"changeSummary\":[\"<变更1>\",\"<变更2>\"]}\n"
-                "要求:\n"
-                "1. 返回完整 preset 对象，不是 patch。\n"
-                "2. 保留未被用户明确要求修改的字段与结构。\n"
-                "3. workflow 只能使用 node_registry 中存在的 nodeType。\n"
-                "4. 不得通过修改 preset/workflow 名称追加 V1/V2/V3/coded v1 来表达版本；修订必须依赖 preset/workflow version 管理。\n"
-                "5. 可发布或用于 backtest/simulation 的交易策略 workflow 必须以 execution.trade_signal_batch 作为最终输出节点，outputNodeId 必须指向该节点，outputContract.type 必须是 trade_signal_batch 且 publishable=true。\n"
-                "6. decision.coded_signal 或 decision.signal_rule_engine 只是决策节点，不能作为可发布策略的最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry 允许的 fromPath。\n"
-                "7. 保持 SPEC V2 字段优先：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
-                "8. runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec，且 riskSpec.schemaVersion=risk.v2、eeSpec.schemaVersion=ee.v2。\n"
-                "9. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec。\n"
-                "10. orderSpec.schemaVersion 必须是 order.v2；必须保留或补齐 exitProtection.trigger / execution；allowedOrderTypes 只能是 MKT/LMT，broker stop/take-profit 支持必须为 false。\n"
-                "11. 不得生成 broker stop/take-profit/bracket 真实订单；止盈止损只能作为 EE 语义，由 Order Runner 转成 MKT/LMT。\n"
-                "12. eeSpec.strategyEESpec.layers 中退出触发必须显式表达 triggerMode；默认 realtime_price。hard_stop/take_profit 使用 realtime_price；break_even.after_rr 与 trailing_stop.atr 默认 bar_close_confirmed，并设置 monitorTimeframe=workflow primary timeframe；trailing stop 被更新后，stop 穿越执行仍是 realtime_price；reverse_signal/trend_invalidation 使用 bar_close_confirmed；time_stop 使用 bar_count 或 fixed_time。\n"
-                "13. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
-                "14. symbol/timeframe 变化时必须同步调整 risk/EE/order 参数，并输出 migrationDiff。\n"
-                "15. 默认不要引入 live 高风险配置；marketFallback.enabled 默认 false；若启用 fallback，必须视为部署前预授权，止损触发后不得等待人工审批。\n"
-                "16. 必须保持结果可通过 Strategy Studio preset validate 和 Risk/EE validate。\n"
-            ),
-            output_schema_hint='{"preset":{...},"summary":"<string>","changeSummary":["<string>"],"migrationDiff":{"changedPaths":["<string>"],"warnings":["<string>"],"requiresReview":true}}',
-            enabled=True,
-            updated_at=now,
-        ),
-        LlmPromptTemplate(
             id="agents-strategy-studio-v2-workflow-revision-default",
             module="agents_strategy_studio_v2_workflow_revision",
             group="agents",
@@ -1600,7 +1510,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "{{thresholds}}\n"
                 "\n"
                 "要求:\n"
-                "1. 评估该策略 idea 是否值得进入 Preset / Workflow / Backtest 流程。\n"
+                "1. 评估该策略 idea 是否值得进入 Workflow / Backtest 流程。\n"
                 "2. 重点判断逻辑清晰度、可实现性、过拟合风险、来源可信度和 Studio 兼容性。\n"
                 "3. 如果正文信息不足，请基于附件中的 idea.json 补充判断，但不要编造缺失细节。\n"
                 "4. 如果存在 subtitle.txt，请把它作为视频转写内容证据；如果存在 pinescript.pine，请把它作为实现细节证据。\n"

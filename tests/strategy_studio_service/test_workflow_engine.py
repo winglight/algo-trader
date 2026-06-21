@@ -12,7 +12,6 @@ from src.common.strategy_semantics import emit_trendtracker_state_machine_signal
 from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
 from src.strategy_studio_service.repository import (
     StrategyStudioBindingStore,
-    StrategyStudioPresetStore,
     StrategyStudioWorkflowDefinitionStore,
     StrategyStudioWorkflowRunStore,
 )
@@ -25,14 +24,10 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowEdge,
     StrategyStudioWorkflowExecutionProfile,
-    StrategyStudioWorkflowFromPresetRequest,
     StrategyStudioWorkflowSummary,
     StrategyStudioWorkflowNode,
     StrategyStudioWorkflowOutputContract,
     StrategyStudioWorkflowRunRequest,
-    StrategyStudioPresetImportRequest,
-    StrategyStudioPresetValidateRequest,
-    StrategyStudioPreset,
     StrategyStudioSpecDeploymentRecord,
     StrategyStudioWorkflowValidateRequest,
 )
@@ -43,19 +38,6 @@ from src.strategy_studio_service.workflow_engine import (
     _atr_series,
     _extract_runtime_signal_rows,
 )
-
-
-def test_workflow_summary_preserves_preset_metadata() -> None:
-    summary = StrategyStudioWorkflowSummary(
-        workflowId="wf-from-preset",
-        name="Generated Workflow",
-        tags=[],
-        sourceWorkspaceId="guest",
-        metadata={"presetId": "trend_coded"},
-    )
-
-    assert summary.metadata["presetId"] == "trend_coded"
-    assert summary.model_dump(by_alias=True)["metadata"]["presetId"] == "trend_coded"
 
 
 def test_workflow_list_response_paginates_with_total_metadata() -> None:
@@ -157,45 +139,6 @@ def test_workflow_summary_filters_availability_and_name_query() -> None:
 
     assert [item.workflow_id for item in available] == ["wf-active-bollinger"]
     assert [item.workflow_id for item in all_matches] == ["wf-active-bollinger", "wf-archived-bollinger"]
-
-
-def test_preset_summary_filters_availability_and_name_query() -> None:
-    from src.strategy_studio_service.schemas import StrategyStudioPresetSummary
-
-    items = [
-        StrategyStudioPresetSummary(
-            presetId="preset-active-bollinger",
-            name="Bollinger squeeze preset",
-            status="active",
-            tags=[],
-        ),
-        StrategyStudioPresetSummary(
-            presetId="preset-archived-bollinger",
-            name="Archived Bollinger preset",
-            status="archived",
-            tags=[],
-        ),
-        StrategyStudioPresetSummary(
-            presetId="preset-active-trend",
-            name="Trend tracker preset",
-            status="active",
-            tags=[],
-        ),
-    ]
-
-    available = StrategyStudioService._filter_preset_summaries(
-        items,
-        availability="available",
-        query="bollinger",
-    )
-    all_matches = StrategyStudioService._filter_preset_summaries(
-        items,
-        availability="all",
-        query="bollinger",
-    )
-
-    assert [item.preset_id for item in available] == ["preset-active-bollinger"]
-    assert [item.preset_id for item in all_matches] == ["preset-active-bollinger", "preset-archived-bollinger"]
 
 
 def test_publishable_workflow_must_output_trade_signal_batch() -> None:
@@ -1371,19 +1314,6 @@ def test_workflow_edge_paths_preserve_compatible_node_contract_paths() -> None:
 
 
 @pytest.mark.asyncio
-async def test_preset_store_uses_json_catalog_as_single_default_source(tmp_path) -> None:
-    preset_store = StrategyStudioPresetStore(tmp_path / "presets-runtime.json")
-    await preset_store.initialize()
-
-    preset = preset_store.get_preset("trend_coded")
-
-    assert preset.version == "1.1.0"
-    node_ids = {node.node_id for node in preset.workflow.nodes}
-    assert "bars-source-execution" in node_ids
-    assert "bars-source-trend" in node_ids
-
-
-@pytest.mark.asyncio
 async def test_spec_deployments_are_versioned_per_workflow(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
@@ -2309,9 +2239,6 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
         tmp_path / "workflows.json",
         workspace_store=store,
     )
-    preset_store = StrategyStudioPresetStore(
-        tmp_path / "presets.json",
-    )
     binding_store = StrategyStudioBindingStore(
         tmp_path / "bindings.json",
         workspace_store=store,
@@ -2321,75 +2248,6 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
         workspace_store=store,
     )
     await workflow_store.initialize()
-    await preset_store.initialize()
-    await preset_store.save_preset(
-        StrategyStudioPreset(
-            presetId="trend_coded",
-            version="1.1.0",
-            name="Installed Trend Tracker",
-            baseName="Installed Trend Tracker",
-            workflow=StrategyStudioWorkflowDefinition(
-                workflowId="trend-coded-template",
-                name="Installed Trend Tracker",
-                category="signal",
-                nodes=[
-                    StrategyStudioWorkflowNode(
-                        nodeId="bars-source-execution",
-                        type="input.market_bars",
-                        title="Execution Bars",
-                        config={"symbol": "{{symbol}}", "timeframe": "{{timeframe}}", "lookbackBars": 720},
-                    ),
-                    StrategyStudioWorkflowNode(
-                        nodeId="bars-source-trend",
-                        type="input.market_bars",
-                        title="Trend Bars",
-                        config={"symbol": "{{symbol}}", "timeframe": "{{timeframe}}", "lookbackBars": 720},
-                    ),
-                    StrategyStudioWorkflowNode(
-                        nodeId="coded-signal",
-                        type="decision.coded_signal",
-                        title="Coded Signal",
-                        config={
-                            "sourceCode": (
-                                "def generate_signals(context):\n"
-                                "    executionFeatures = context.get('executionFeatures')\n"
-                                "    trendFeatures = context.get('trendFeatures')\n"
-                                "    return []\n"
-                            )
-                        },
-                    ),
-                    StrategyStudioWorkflowNode(
-                        nodeId="trade-signal-batch",
-                        type="execution.trade_signal_batch",
-                        title="Trade Signal Batch",
-                        config={},
-                    ),
-                ],
-                edges=[
-                    StrategyStudioWorkflowEdge(
-                        fromNodeId="bars-source-execution",
-                        toNodeId="coded-signal",
-                        toInputKey="bars",
-                        fromPath="$.data.bars",
-                    ),
-                    StrategyStudioWorkflowEdge(
-                        fromNodeId="coded-signal",
-                        toNodeId="trade-signal-batch",
-                        toInputKey="decision",
-                        fromPath="$",
-                    ),
-                ],
-                outputNodeId="trade-signal-batch",
-            ),
-            parameters={
-                "fields": [
-                    {"name": "symbol", "default": "MNQ"},
-                    {"name": "timeframe", "default": "5m"},
-                    {"name": "duration", "default": "10d"},
-                ]
-            },
-        )
-    )
     await binding_store.initialize(workflow_store)
     await run_store.initialize()
     service = StrategyStudioService(
@@ -2397,7 +2255,6 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
         workflow_store=workflow_store,
         binding_store=binding_store,
         run_store=run_store,
-        preset_store=preset_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2440,48 +2297,6 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     with pytest.raises(KeyError):
         service.get_workflow(created.workflow.workflow_id)
 
-    preset_list = service.list_presets()
-    assert preset_list.items
-    installed = await service.create_workflow_from_preset(
-        StrategyStudioWorkflowFromPresetRequest(
-            presetId="trend_coded",
-            name="Installed Trend Tracker v1",
-            parameters={"symbol": "ES", "timeframe": "15m", "duration": "20d"},
-        )
-    )
-    assert installed.workflow.name == "Installed Trend Tracker"
-    assert installed.workflow.execution_profile.symbol == "ES"
-    installed_node_ids = {node.node_id for node in installed.workflow.nodes}
-    assert "bars-source-execution" in installed_node_ids
-    assert "bars-source-trend" in installed_node_ids
-    coded_signal = next(node for node in installed.workflow.nodes if node.node_id == "coded-signal")
-    assert "executionFeatures" in str(coded_signal.config.get("sourceCode") or "")
-    assert "trendFeatures" in str(coded_signal.config.get("sourceCode") or "")
-    workflow_summaries = service.list_workflows().items
-    installed_summary = next(item for item in workflow_summaries if item.workflow_id == installed.workflow.workflow_id)
-    assert installed_summary.origin.preset_id == "trend_coded"
-    assert installed_summary.metadata["presetId"] == "trend_coded"
-
-    installed_with_defaults = await service.create_workflow_from_preset(
-        StrategyStudioWorkflowFromPresetRequest(
-            presetId="trend_coded",
-            name="Installed Trend Tracker v2",
-        )
-    )
-    assert installed_with_defaults.workflow.workflow_id == installed.workflow.workflow_id
-    assert installed_with_defaults.workflow.name == "Installed Trend Tracker"
-    assert installed_with_defaults.workflow.execution_profile.symbol == "MNQ"
-    assert installed_with_defaults.workflow.execution_profile.timeframe == "5m"
-    assert "{{symbol}}" not in json.dumps(
-        installed_with_defaults.workflow.model_dump(by_alias=True),
-        ensure_ascii=False,
-    )
-    installed_matches = [
-        item.workflow_id
-        for item in service.list_workflows().items
-        if item.origin.preset_id == "trend_coded"
-    ]
-    assert installed_matches == [installed.workflow.workflow_id]
 
 
 @pytest.mark.asyncio
@@ -2515,88 +2330,6 @@ async def test_build_strategy_draft_prefers_selected_workflow_symbol(tmp_path) -
     }
     assert params["workflow_id"] == workflow.workflow_id
     assert params["strategy_spec"]["stageGraphSpec"]["nodes"]
-
-
-@pytest.mark.asyncio
-async def test_preset_validate_and_import_round_trip(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
-    preset_store = StrategyStudioPresetStore(tmp_path / "presets.json")
-    await preset_store.initialize()
-    service = StrategyStudioService(
-        workspace_store=store,
-        preset_store=preset_store,
-        signal_channel="strategy_studio.trade_signals",
-        stage_job_channel="strategy_studio.job",
-        market_data_service_url=None,
-        market_data_request_timeout=5.0,
-    )
-
-    yaml_payload = """
-preset:
-  id: test_preset_import
-  version: 1.0.0
-  name: Test Preset Import
-  category: signal
-  lifecycle:
-    status: draft
-    requires_review: true
-  workflow:
-    name: Test Preset Import
-    category: signal
-    executionProfile:
-      mode: research
-      symbol: MNQ
-      timeframe: 5m
-      duration: 10d
-    outputContract:
-      type: trade_signal_batch
-      publishable: true
-    nodes:
-      - nodeId: bars-source
-        type: source.market_bars
-        title: Market Bars
-        config:
-          symbol: MNQ
-          timeframe: 5m
-          lookbackBars: 200
-      - nodeId: coded-signal
-        type: decision.coded_signal
-        title: Coded Signal
-        config:
-          entryFunction: generate_signal
-          sourceCode: |
-            def generate_signal(inputs, config, helpers):
-                return {"action": "BUY", "symbol": "MNQ", "confidence": 0.5, "reason": "test"}
-      - nodeId: trade-signal-batch
-        type: execution.trade_signal_batch
-        title: Trade Signal Batch
-        config: {}
-    edges:
-      - fromNodeId: bars-source
-        toNodeId: coded-signal
-        toInputKey: bars
-        fromPath: $.data.bars
-      - fromNodeId: coded-signal
-        toNodeId: trade-signal-batch
-        toInputKey: decision
-        fromPath: $
-    outputNodeId: trade-signal-batch
-"""
-    validation = service.validate_preset(
-        StrategyStudioPresetValidateRequest(contentType="yaml", content=yaml_payload)
-    )
-    assert validation.ok is True
-    assert validation.normalized_preset is not None
-
-    imported = await service.import_preset(
-        StrategyStudioPresetImportRequest(
-            contentType="yaml",
-            content=yaml_payload,
-            conflictPolicy="overwrite",
-        )
-    )
-    assert imported.preset.preset_id == "test_preset_import"
-    assert service.get_preset("test_preset_import").preset.name == "Test Preset Import"
 
 
 @pytest.mark.asyncio
@@ -2671,9 +2404,6 @@ async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_p
         tmp_path / "workflows.json",
         workspace_store=store,
     )
-    preset_store = StrategyStudioPresetStore(
-        tmp_path / "presets.json",
-    )
     binding_store = StrategyStudioBindingStore(
         tmp_path / "bindings.json",
         workspace_store=store,
@@ -2683,7 +2413,6 @@ async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_p
         workspace_store=store,
     )
     await workflow_store.initialize()
-    await preset_store.initialize()
     await binding_store.initialize(workflow_store)
     await run_store.initialize()
     service = StrategyStudioService(
@@ -2691,7 +2420,6 @@ async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_p
         workflow_store=workflow_store,
         binding_store=binding_store,
         run_store=run_store,
-        preset_store=preset_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -3564,63 +3292,6 @@ async def test_validate_workflow_rejects_non_data_root_from_source_nodes(tmp_pat
         issue.path == "edges[0].toInputKey" and "expects feature_set" in issue.message and "market_bars" in issue.message
         for issue in validation.issues
     )
-
-
-@pytest.mark.asyncio
-async def test_validate_preset_normalizes_legacy_source_binding_shorthand(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
-    service = StrategyStudioService(
-        workspace_store=store,
-        signal_channel="strategy_studio.trade_signals",
-        stage_job_channel="strategy_studio.job",
-        market_data_service_url=None,
-        market_data_request_timeout=5.0,
-    )
-    yaml_payload = """
-presetId: invalid_source_binding
-name: Invalid Source Binding
-workflow:
-  workflowId: wf-invalid-source-binding
-  name: Invalid Source Binding
-  nodes:
-    - nodeId: bars
-      type: source.market_bars
-      title: Bars
-      config:
-        symbol: MNQ
-        timeframe: 5m
-        lookbackBars: 200
-    - nodeId: decision
-      type: decision.coded_signal
-      title: Decision
-      config:
-        entryFunction: generate_signal
-        sourceCode: |
-          def generate_signal(inputs, config, helpers):
-              return {"action": "BUY", "symbol": "MNQ", "confidence": 0.5, "reason": "test"}
-    - nodeId: signals
-      type: execution.trade_signal_batch
-      title: Signals
-      config: {}
-  edges:
-    - fromNodeId: bars
-      toNodeId: decision
-      toInputKey: bars
-      fromPath: data
-    - fromNodeId: decision
-      toNodeId: signals
-      toInputKey: decision
-      fromPath: $
-  outputNodeId: signals
-"""
-
-    validation = service.validate_preset(
-        StrategyStudioPresetValidateRequest(contentType="yaml", content=yaml_payload)
-    )
-
-    assert validation.ok is True
-    assert validation.normalized_preset is not None
-    assert validation.normalized_preset.workflow.edges[0].from_path == "$.data.bars"
 
 
 @pytest.mark.asyncio

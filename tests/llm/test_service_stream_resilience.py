@@ -226,11 +226,11 @@ class _MockChunkedFullContentResponse:
     async def aiter_bytes(self):
         content = json.dumps(
             {
-                "preset": {
-                    "id": "stock_swing_trend_breakout_research",
-                    "version": "1.0.0",
+                "workflow": {
+                    "workflowId": "stock_swing_trend_breakout_research",
                     "name": "Stock Swing Trend Breakout Research",
-                    "workflow": {"workflowId": "stock_swing_trend_breakout_research", "nodes": [], "edges": []},
+                    "nodes": [],
+                    "edges": [],
                 },
                 "summary": "ok",
             },
@@ -299,7 +299,7 @@ async def test_request_chat_completion_prefers_gzip_chunked_full_content_event(
     )
 
     payload = json.loads(result)
-    assert payload["preset"]["id"] == "stock_swing_trend_breakout_research"
+    assert payload["workflow"]["workflowId"] == "stock_swing_trend_breakout_research"
     assert payload["summary"] == "ok"
 
 
