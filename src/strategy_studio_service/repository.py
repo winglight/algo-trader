@@ -243,7 +243,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         )
         self._version_schema_ready = True
 
-    async def load(self) -> tuple[list[tuple[StrategyStudioWorkflowDefinition, str]], str | None, str | None] | None:
+    async def load(self) -> tuple[list[tuple[StrategyStudioWorkflowDefinition, str, str | None]], str | None, str | None] | None:
         rows = await self.fetch_all(
             """
             SELECT workflow_id, workflow_json, source_workspace_id, updated_at
@@ -253,7 +253,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         )
         if not rows:
             return None
-        items: list[tuple[StrategyStudioWorkflowDefinition, str]] = []
+        items: list[tuple[StrategyStudioWorkflowDefinition, str, str | None]] = []
         updated_at: str | None = None
         for row in rows:
             raw_json = row.get("workflow_json")
@@ -265,9 +265,10 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 workflow = StrategyStudioWorkflowDefinition.model_validate(payload)
             except Exception:
                 continue
-            items.append((workflow, source_workspace_id))
+            row_updated_at = _normalize_timestamp(row.get("updated_at"))
+            items.append((workflow, source_workspace_id, row_updated_at))
             if updated_at is None:
-                updated_at = _normalize_timestamp(row.get("updated_at"))
+                updated_at = row_updated_at
         if not items:
             return None
         return items, None, updated_at
@@ -1222,6 +1223,7 @@ class StrategyStudioWorkflowDefinitionStore:
         self._repository = repository
         self._workspace_store = workspace_store
         self._items: dict[str, tuple[StrategyStudioWorkflowDefinition, str]] = {}
+        self._item_updated_at: dict[str, str | None] = {}
         self._selected_workflow_id: str | None = None
         self._updated_at: str | None = None
 
@@ -1241,7 +1243,11 @@ class StrategyStudioWorkflowDefinitionStore:
                     items, selected_workflow_id, updated_at = loaded
                     self._items = {
                         workflow.workflow_id: (workflow, source_workspace_id)
-                        for workflow, source_workspace_id in items
+                        for workflow, source_workspace_id, _ in items
+                    }
+                    self._item_updated_at = {
+                        workflow.workflow_id: updated_at
+                        for workflow, _, updated_at in items
                     }
                     self._selected_workflow_id = selected_workflow_id
                     self._updated_at = updated_at
@@ -1260,18 +1266,26 @@ class StrategyStudioWorkflowDefinitionStore:
             for workspace in self._workspace_store.list_workspace_models():
                 for workflow in workspace.workflow_definitions:
                     self._items[workflow.workflow_id] = (workflow, workspace.workspace_id)
+                    self._item_updated_at[workflow.workflow_id] = self._workspace_store.updated_at
                 if workspace.selected_workflow_id:
                     self._selected_workflow_id = workspace.selected_workflow_id
         if not self._items:
             default_workspace = self._workspace_store.get_workspace() if self._workspace_store is not None else StrategyStudioWorkspace()
             for workflow in default_workspace.workflow_definitions:
                 self._items[workflow.workflow_id] = (workflow, default_workspace.workspace_id)
+                self._item_updated_at[workflow.workflow_id] = self._workspace_store.updated_at if self._workspace_store is not None else None
             self._selected_workflow_id = default_workspace.selected_workflow_id
         self._ensure_selected_workflow()
         await self._persist()
 
     def list_items(self) -> list[tuple[StrategyStudioWorkflowDefinition, str]]:
         return [(workflow.model_copy(deep=True), source_workspace_id) for workflow, source_workspace_id in self._items.values()]
+
+    def list_item_records(self) -> list[tuple[StrategyStudioWorkflowDefinition, str, str | None]]:
+        return [
+            (workflow.model_copy(deep=True), source_workspace_id, self._item_updated_at.get(workflow.workflow_id))
+            for workflow, source_workspace_id in self._items.values()
+        ]
 
     def get_workflow(self, workflow_id: str | None = None) -> tuple[StrategyStudioWorkflowDefinition, str]:
         if workflow_id is not None:
@@ -1306,8 +1320,11 @@ class StrategyStudioWorkflowDefinitionStore:
                 record_version=record_version,
                 change_note=change_note,
             )
+            self._item_updated_at[workflow.workflow_id] = self._updated_at
             return self._updated_at
-        return await self._persist()
+        updated_at = await self._persist()
+        self._item_updated_at[workflow.workflow_id] = updated_at
+        return updated_at
 
     async def delete_workflow(self, workflow_id: str) -> bool:
         if workflow_id not in self._items:
@@ -1315,9 +1332,11 @@ class StrategyStudioWorkflowDefinitionStore:
         del self._items[workflow_id]
         if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
             await self._repository.delete_workflow(workflow_id)
+            self._item_updated_at.pop(workflow_id, None)
             self._ensure_selected_workflow()
             self._updated_at = datetime.now(UTC).isoformat()
             return True
+        self._item_updated_at.pop(workflow_id, None)
         self._ensure_selected_workflow()
         await self._persist()
         return True
@@ -1361,10 +1380,12 @@ class StrategyStudioWorkflowDefinitionStore:
             _, source_workspace_id = self.get_workflow(workflow_id)
             self._items[workflow_id] = (workflow.model_copy(deep=True), source_workspace_id)
             self._updated_at = updated_at or datetime.now(UTC).isoformat()
+            self._item_updated_at[workflow_id] = self._updated_at
             return workflow, self._updated_at, synced_to_preset, synced_to_preset_at
         workflow, updated_at, synced_to_preset, synced_to_preset_at = await self.get_workflow_version(workflow_id, version)
         self._items[workflow_id] = (workflow.model_copy(deep=True), self._items[workflow_id][1])
         self._updated_at = updated_at or self._updated_at
+        self._item_updated_at[workflow_id] = self._updated_at
         return workflow, self._updated_at, synced_to_preset, synced_to_preset_at
 
     async def list_workflow_versions(

@@ -293,7 +293,7 @@ class StudioResearchRepository(BaseRepository):
             f"""
             SELECT * FROM {_SOURCE_TABLE}
             {where_sql}
-            ORDER BY collected_at DESC, id DESC
+            ORDER BY updated_at DESC, id DESC
             LIMIT ? OFFSET ?
             """,
             (*params, page_size, offset),

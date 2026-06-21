@@ -868,14 +868,12 @@ class StrategyStudioService:
     ) -> StrategyStudioWorkflowListResponse:
         if self._workflow_store is not None:
             items: list[StrategyStudioWorkflowSummary] = []
-            for workflow, workflow_source_workspace_id in self._workflow_store.list_items():
+            for workflow, workflow_source_workspace_id, workflow_updated_at in self._workflow_store.list_item_records():
                 try:
                     workspace = self._workspace_store.get_workspace(workflow_source_workspace_id)
                     fallback_binding = workspace.binding
-                    updated_at = self._workflow_store.updated_at
                 except KeyError:
                     fallback_binding = StrategyStudioBinding()
-                    updated_at = self._workflow_store.updated_at
                 binding = (
                     self._binding_store.get_binding(workflow.workflow_id)
                     if self._binding_store is not None
@@ -896,10 +894,11 @@ class StrategyStudioService:
                         online=bool(binding.online),
                         origin=workflow.origin,
                         metadata=workflow.metadata or {},
-                        updatedAt=updated_at,
+                        updatedAt=workflow_updated_at or self._workflow_store.updated_at,
                     )
                 )
-            items.sort(key=lambda item: item.name.lower())
+            items.sort(key=lambda item: item.workflow_id)
+            items.sort(key=lambda item: item.updated_at or "", reverse=True)
             items = self._filter_workflow_summaries(
                 items,
                 source_workspace_id=source_workspace_id,
@@ -937,7 +936,8 @@ class StrategyStudioService:
                         updatedAt=self._workspace_store.updated_at,
                     )
                 )
-        items.sort(key=lambda item: item.name.lower())
+        items.sort(key=lambda item: item.workflow_id)
+        items.sort(key=lambda item: item.updated_at or "", reverse=True)
         items = self._filter_workflow_summaries(
             items,
             source_workspace_id=None,

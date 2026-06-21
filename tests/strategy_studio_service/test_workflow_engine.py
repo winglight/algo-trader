@@ -77,6 +77,46 @@ def test_workflow_list_response_paginates_with_total_metadata() -> None:
     assert [item.workflow_id for item in response.items] == ["wf-2", "wf-3"]
 
 
+def test_workflow_list_defaults_to_updated_at_descending(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    older = StrategyStudioWorkflowDefinition(
+        workflowId="wf-a-older",
+        name="A Older",
+        nodes=[],
+        edges=[],
+    )
+    newer = StrategyStudioWorkflowDefinition(
+        workflowId="wf-z-newer",
+        name="Z Newer",
+        nodes=[],
+        edges=[],
+    )
+    workflow_store._items = {
+        older.workflow_id: (older, "guest"),
+        newer.workflow_id: (newer, "guest"),
+    }
+    workflow_store._item_updated_at = {
+        older.workflow_id: "2026-06-20T12:00:00+00:00",
+        newer.workflow_id: "2026-06-21T12:00:00+00:00",
+    }
+
+    response = service.list_workflows(source_workspace_id="guest")
+
+    assert [item.workflow_id for item in response.items] == ["wf-z-newer", "wf-a-older"]
+
+
 def test_workflow_summary_filters_availability_and_name_query() -> None:
     items = [
         StrategyStudioWorkflowSummary(
