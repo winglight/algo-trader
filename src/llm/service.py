@@ -1515,6 +1515,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "3. 如果正文信息不足，请基于附件中的 idea.json 补充判断，但不要编造缺失细节。\n"
                 "4. 如果存在 subtitle.txt，请把它作为视频转写内容证据；如果存在 pinescript.pine，请把它作为实现细节证据。\n"
                 "5. recommendedAction 只能使用 reject、watch 或 review。\n"
+                "6. review 区间的建议应表述为先生成 research workflow draft 或 workflow version，补齐 strategy backtest、执行模型和风控约束后，再决定是否进入正式 Workflow/Backtest；不要使用已移除的模板化方案相关概念。\n"
                 "\n"
                 "输出 JSON 结构必须包含:\n"
                 "{\n"
