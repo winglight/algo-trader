@@ -439,6 +439,7 @@ _STALE_ATTACHMENT_TEMPLATE_MARKERS = (
     "请只依据附件 `current_workflow.json`、`node_registry.json`、`strategy_studio_upgrade3.md` 和需求描述工作。",
     "请只依据附件 `current_workflow.json`、`risk_ee_v2_operation_guide.md` 和 `strategy_studio_upgrade3.md` 工作。",
     "Strategy Intent JSON: {{strategy_intent_json}}",
+    "附件职责：\n- `strategy_intent.json`",
 )
 
 
@@ -1354,12 +1355,8 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "目标 workflowId: {{target_workflow_id}}\n"
                 "目标 workflow 名称: {{target_workflow_name}}\n"
                 "附件说明: {{attachment_context_hint}}\n"
+                "附件用途:\n{{workflow_generation_attachment_purpose}}\n"
                 "补充要求: {{workflow_generation_hint}}\n"
-                "附件职责：\n"
-                "- `strategy_intent.json`：本次 workflow draft 的权威策略需求来源。\n"
-                "- `related_workflow.json`：如存在，仅作为相关 workflow 上下文参考。\n"
-                "- `node_registry.json`：可用节点、inputContracts、outputContract、fromPath/toInputKey 约束。\n"
-                "- `workflow_spec_summary.json`：SPEC V2 workflow 顶层字段、运行规格、安全与版本约束。\n"
                 "请只依据附件说明中列出的附件和 Strategy Studio SPEC V2 约束工作，不要引用未列出的附件，不要在回答中复述附件全文。\n"
                 "输出必须是一个 JSON 对象，格式如下："
                 "{\"workflow\": { ...完整 workflow 对象... },\"summary\":\"<一句话说明生成内容>\",\"changeSummary\":[\"<要点1>\",\"<要点2>\"]}\n"
