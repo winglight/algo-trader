@@ -81,6 +81,31 @@ async def test_orders_schedules_broker_sync_after_ib_1102_restore() -> None:
 
 
 @pytest.mark.asyncio
+async def test_orders_schedules_broker_sync_after_stale_connection_restore() -> None:
+    service = OrderExecutionService(
+        repository=object(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    scheduled: list[tuple[str, str | None]] = []
+
+    async def _start_sync(**kwargs):
+        scheduled.append((kwargs["trigger"], kwargs.get("request_id")))
+        return "job-1", True
+
+    service.start_manual_sync_with_broker = _start_sync  # type: ignore[method-assign]
+
+    service._handle_ib_connection_state(
+        "restored",
+        {
+            "reconnect_reason": "stale_connection",
+        },
+    )
+    await asyncio.sleep(0)
+
+    assert scheduled == [("ib_connectivity_restored", "stale_connection")]
+
+
+@pytest.mark.asyncio
 async def test_orders_connection_state_failure_enters_gateway_recovery() -> None:
     service = OrderExecutionService(
         repository=object(),  # type: ignore[arg-type]
