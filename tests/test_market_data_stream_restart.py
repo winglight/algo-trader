@@ -1328,6 +1328,81 @@ async def test_list_active_exposes_stream_restart_diagnostics() -> None:
 
 
 @pytest.mark.asyncio
+async def test_watchdog_expires_stale_websocket_latest_price_owner() -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(websocket_owner_ttl_seconds=30.0)
+    )
+    subscription_id = "MNQ"
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_latest_price=True,
+        enable_bars=False,
+    )
+    stop = AsyncMock()
+    handle = SimpleNamespace(config=config, stop=stop)
+    owner_state = SubscriptionFeatureState()
+    owner_state.add_reference("ws:client-1", config)
+    owner_state.latest_attachment.last_seen_at = datetime.now(timezone.utc) - timedelta(
+        seconds=45
+    )
+    owner_state.record_activity(
+        "latest_price",
+        timestamp=datetime.now(timezone.utc),
+    )
+    service._subscriptions[subscription_id] = handle
+    service._subscription_owners[subscription_id] = {"ws:client-1": owner_state}
+    service._latest_price[subscription_id] = {
+        "subscription_id": subscription_id,
+        "symbol": "MNQ",
+        "price": 21001.25,
+    }
+
+    await service._cleanup_expired_websocket_owners()
+
+    stop.assert_awaited_once()
+    assert "websocket_owner_ttl:ws:client-1" in stop.await_args.kwargs["reason"]
+    assert subscription_id not in service._subscriptions
+    assert subscription_id not in service._subscription_owners
+    assert subscription_id not in service._latest_price
+
+
+@pytest.mark.asyncio
+async def test_watchdog_keeps_non_websocket_owner_past_websocket_ttl() -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(websocket_owner_ttl_seconds=30.0)
+    )
+    subscription_id = "MNQ"
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_latest_price=True,
+        enable_bars=False,
+    )
+    stop = AsyncMock()
+    handle = SimpleNamespace(config=config, stop=stop)
+    owner_state = SubscriptionFeatureState()
+    owner_state.add_reference("strategy-service", config)
+    owner_state.latest_attachment.last_seen_at = datetime.now(timezone.utc) - timedelta(
+        seconds=45
+    )
+    service._subscriptions[subscription_id] = handle
+    service._subscription_owners[subscription_id] = {"strategy-service": owner_state}
+
+    await service._cleanup_expired_websocket_owners()
+
+    stop.assert_not_awaited()
+    assert subscription_id in service._subscriptions
+    assert service._subscription_owners[subscription_id]["strategy-service"].latest_price == 1
+
+
+@pytest.mark.asyncio
 async def test_list_active_repairs_missing_bar_timeframe_from_active_key() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     subscription_id = "MNQ|bar_5m"

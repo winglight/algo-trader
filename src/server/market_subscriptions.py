@@ -1140,6 +1140,49 @@ class MarketSubscriptionCoordinator:
 
         await self._stop_subscriptions(to_release)
 
+    async def refresh_client_lease(self, client_id: str) -> None:
+        """Refresh downstream owner leases for a still-connected WebSocket client."""
+
+        owner_id = self._owner_id(client_id)
+        requests: list[MarketDataSubscriptionStartRequest] = []
+        async with self._lock:
+            for key in list(self._client_keys.get(client_id, set())):
+                record = self._records.get(key)
+                if record is None:
+                    continue
+                owner_state = record.owners.get(owner_id)
+                if owner_state is None or owner_state.reference_count <= 0:
+                    continue
+                metadata = dict(record.metadata)
+                if record.timeframe:
+                    metadata.setdefault("timeframe", record.timeframe)
+                    metadata.setdefault("bar_timeframe", record.timeframe)
+                requests.append(
+                    MarketDataSubscriptionStartRequest(
+                        subscription_id=record.subscription_id,
+                        owner_id=owner_id,
+                        source=owner_id,
+                        symbol=record.symbol,
+                        enable_dom=owner_state.dom > 0,
+                        enable_ticker=owner_state.ticker > 0,
+                        enable_latest_price=owner_state.latest_price > 0,
+                        enable_bars=owner_state.bars > 0,
+                        bar_timeframe=record.timeframe,
+                        metadata=metadata or None,
+                    )
+                )
+
+        for request in requests:
+            try:
+                await self._client.start_subscription(request)
+            except MarketDataServiceError as exc:
+                LOGGER.warning(
+                    "Failed to refresh market data WebSocket lease for %s (%s): %s",
+                    owner_id,
+                    request.subscription_id or request.symbol,
+                    exc,
+                )
+
     async def get_subscription_record(
         self, subscription_id: str
     ) -> SubscriptionRecord | None:

@@ -958,7 +958,84 @@ async def test_apply_trade_update_backfills_existing_fill_metrics_from_commissio
     assert updated.pnl == pytest.approx(83.75)
 
 
-def test_extract_execution_fill_ignores_empty_zero_commission_report_placeholder() -> None:
+@pytest.mark.asyncio
+async def test_exit_order_zero_realized_report_does_not_overwrite_existing_pnl() -> None:
+    order = OrderRecord(
+        id=9023,
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.FILLED,
+        quantity=1.0,
+        filled_quantity=1.0,
+        remaining_quantity=0.0,
+        avg_fill_price=30800.75,
+        realized_pnl=-109.24,
+        pnl=-109.24,
+        commission=None,
+        position_effect="CLOSE",
+        ib_open_close="C",
+    )
+    fill = OrderFillRecord(
+        id=78,
+        order_id=9023,
+        exec_id="exec-zero-realized-close",
+        fill_time=datetime.now(timezone.utc),
+        quantity=1.0,
+        price=30800.75,
+        commission=None,
+        realized_pnl=None,
+        currency=None,
+        commission_currency=None,
+        pnl_currency=None,
+        price_multiplier=2.0,
+        source_hash="hash-78",
+        created_at=datetime.now(timezone.utc),
+    )
+    aggregated = {
+        "filled_quantity": 1.0,
+        "avg_price": 30800.75,
+        "costs_total": 0.62,
+        "realized_pnl": 0.0,
+        "last_fill_time": fill.fill_time,
+        "last_fill_price": 30800.75,
+    }
+    repository = _ExistingCommissionBackfillRepository(order, fill, aggregated)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+    service._refresh_trade_attribution_if_needed = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
+    service._refresh_order_display_labels = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
+
+    update = TradeUpdate(
+        ib_order_id="9023",
+        status="Filled",
+        event_time=datetime.now(timezone.utc),
+        realized_pnl=0.0,
+        message={
+            "commissionReport": {
+                "execId": "exec-zero-realized-close",
+                "commission": 0.62,
+                "realizedPNL": 0.0,
+                "currency": "USD",
+            }
+        },
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert repository.updated_fill_payloads == [
+        {"commission": 0.62, "currency": "USD", "commission_currency": "USD"}
+    ]
+    assert updated.commission == pytest.approx(0.62)
+    assert updated.realized_pnl == pytest.approx(-109.24)
+    assert updated.pnl == pytest.approx(-109.24)
+
+
+def test_extract_execution_fill_ignores_zero_commission_report_values() -> None:
     service = OrderExecutionService(
         repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),
@@ -995,7 +1072,41 @@ def test_extract_execution_fill_ignores_empty_zero_commission_report_placeholder
     assert fill.currency is None
 
 
-def test_extract_execution_fill_keeps_commission_but_ignores_zero_realized_placeholder() -> None:
+def test_extract_execution_fill_ignores_zero_commission_when_bound_to_execution() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    update = TradeUpdate(
+        ib_order_id="211",
+        status="Filled",
+        message={
+            "execution": {
+                "execId": "0000e1a7.6a4b927b.01.01",
+                "time": "2026-06-22 13:05:08+00:00",
+                "shares": 1,
+                "price": 30854.75,
+                "permId": "848900867",
+                "symbol": "MNQ",
+            },
+            "commissionReport": {
+                "commission": 0.0,
+                "realizedPNL": 0.0,
+                "yield": 0.0,
+                "yieldRedemptionDate": 0,
+            },
+        },
+    )
+
+    fill = service._extract_execution_fill(update)  # noqa: SLF001
+
+    assert fill is not None
+    assert fill.exec_id == "0000e1a7.6a4b927b.01.01"
+    assert fill.commission is None
+    assert fill.realized_pnl is None
+
+
+def test_extract_execution_fill_keeps_commission_but_ignores_zero_realized_value() -> None:
     service = OrderExecutionService(
         repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),

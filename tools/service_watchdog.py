@@ -856,11 +856,23 @@ def _us_equity_market_open(now: datetime | None = None) -> bool:
 def _ib_gateway_restart_allowed(
     config: IBGatewayWatchdogConfig,
     *,
+    reason: str | None = None,
+    source: str | None = None,
     now: datetime | None = None,
 ) -> tuple[bool, str | None]:
     if not config.enabled:
         return False, "ib gateway watchdog disabled"
-    if config.skip_us_equity_market_hours and _us_equity_market_open(now):
+    restart_reason = (reason or "").strip()
+    restart_source = (source or "").strip()
+    maintenance_restart = (
+        restart_reason.startswith("uptime_exceeded:")
+        and (not restart_source or restart_source == "service-watchdog")
+    )
+    if (
+        config.skip_us_equity_market_hours
+        and maintenance_restart
+        and _us_equity_market_open(now)
+    ):
         return False, "us_equity_market_open"
     return True, None
 
@@ -871,7 +883,11 @@ async def _restart_ib_gateway(
     reason: str,
     source: str = "service-watchdog",
 ) -> dict[str, Any]:
-    allowed, blocked_reason = _ib_gateway_restart_allowed(config)
+    allowed, blocked_reason = _ib_gateway_restart_allowed(
+        config,
+        reason=reason,
+        source=source,
+    )
     if not allowed:
         result = {
             "container": config.container,

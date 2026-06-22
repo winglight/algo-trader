@@ -520,10 +520,39 @@ def test_ib_gateway_restart_allowed_blocks_during_us_equity_market_hours(
         skip_us_equity_market_hours=True,
     )
 
-    allowed, reason = service_watchdog._ib_gateway_restart_allowed(config)
+    allowed, reason = service_watchdog._ib_gateway_restart_allowed(
+        config,
+        reason="uptime_exceeded:50401",
+        source="service-watchdog",
+    )
 
     assert allowed is False
     assert reason == "us_equity_market_open"
+
+
+def test_ib_gateway_restart_allowed_permits_explicit_recovery_during_us_equity_market_hours(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(service_watchdog, "_us_equity_market_open", lambda now=None: True)
+    config = service_watchdog.IBGatewayWatchdogConfig(
+        enabled=True,
+        container="ib-gateway",
+        docker_host="unix:///var/run/docker.sock",
+        restart_timeout=30.0,
+        max_uptime_seconds=12 * 3600.0,
+        restart_cooldown_seconds=3600.0,
+        post_restart_grace_seconds=60.0,
+        skip_us_equity_market_hours=True,
+    )
+
+    allowed, reason = service_watchdog._ib_gateway_restart_allowed(
+        config,
+        reason="ib_market_data_recovery",
+        source="market-data:auto-recovery",
+    )
+
+    assert allowed is True
+    assert reason is None
 
 
 def test_ib_gateway_watchdog_restarts_when_uptime_exceeded(monkeypatch) -> None:
