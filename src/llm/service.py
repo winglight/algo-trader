@@ -451,6 +451,28 @@ def _should_refresh_builtin_prompt_template(
         return False
     if template.template == default.template:
         return False
+    schema_driven_workflow_modules = {
+        "agents_strategy_studio_v2_workflow_generation",
+        "agents_strategy_studio_v2_workflow_revision",
+    }
+    if template.module in schema_driven_workflow_modules:
+        required_markers = (
+            "workflow_schema.json",
+            "config.sourceCode",
+            "换行使用 \\n",
+            "不得生成 mode=research",
+            "不得生成 strategyRisk、guards、riskGuards 或 policy 字段",
+            "不得生成 templates、exits、guards、strategyExit 或 exitRules 字段",
+        )
+        for marker in required_markers:
+            if marker in default.template and marker not in template.template:
+                return True
+    if (
+        template.module == "agents_strategy_studio_v2_workflow_generation"
+        and "workflow.nodes[] 使用 nodeId/type/title/enabled/config" in default.template
+        and "workflow.nodes[] 使用 nodeId/type/title/enabled/config" not in template.template
+    ):
+        return True
     return any(marker in template.template for marker in _STALE_ATTACHMENT_TEMPLATE_MARKERS)
 
 
@@ -1358,6 +1380,19 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "附件用途:\n{{workflow_generation_attachment_purpose}}\n"
                 "补充要求: {{workflow_generation_hint}}\n"
                 "请只依据附件说明中列出的附件和 Strategy Studio SPEC V2 约束工作，不要引用未列出的附件，不要在回答中复述附件全文。\n"
+                "必须严格遵循附件 `workflow_schema.json` 的字段名和 required 字段；"
+                "workflow.nodes[] 使用 nodeId/type/title/enabled/config，不得使用 id/nodeType/name；"
+                "workflow.edges[] 使用 fromNodeId/toNodeId/toInputKey/fromPath，不得使用 source/target/sourceNodeId/targetNodeId/inputKey。\n"
+                "runtimeSpecs.riskSpec 必须严格遵循 workflow_schema.json 中的 RiskManagementSpec："
+                "mode 只能是 strategy_first、legacy_first 或 global_only；不得生成 mode=research，"
+                "不得生成 strategyRisk、guards、riskGuards 或 policy 字段；策略风险规则必须放入 rules/strategyRules/assetRules/globalRules 这些合法字段。\n"
+                "runtimeSpecs.eeSpec 必须严格遵循 workflow_schema.json 中的 ExitEngineSpec："
+                "mode 只能是 strategy_first 或 legacy_asset_only；必须包含 strategyEESpec 或 legacyAssetEESpec；"
+                "不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。\n"
+                "每个 workflow.nodes[].config 必须满足附件 `node_registry.json` 中对应 nodeType 的 configSchema.required；"
+                "使用 decision.coded_signal 时必须提供 config.sourceCode，且 sourceCode 必须是可执行 Python 策略决策代码。\n"
+                "config.sourceCode 必须编码为合法 JSON 字符串：换行使用 \\n，Python 代码中的双引号必须转义；"
+                "为减少 JSON 转义错误，sourceCode 内部字符串和 dict key 优先使用 Python 单引号。\n"
                 "输出必须是一个 JSON 对象，格式如下："
                 "{\"workflow\": { ...完整 workflow 对象... },\"summary\":\"<一句话说明生成内容>\",\"changeSummary\":[\"<要点1>\",\"<要点2>\"]}\n"
                 "要求:\n"
@@ -1365,7 +1400,8 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "2. workflow.workflowId 必须等于目标 workflowId。\n"
                 "3. workflow.name 必须使用目标 workflow 名称或其清晰等价名称，不得追加 V1/V2/V3/coded v1。\n"
                 "4. workflow.category=status 语义必须适合 research draft；不得启用 live trading。\n"
-                "5. workflow 只能使用 node_registry.json 中存在的 nodeType。\n"
+                "5. workflow.nodes[].type 只能使用 node_registry.json 中存在的 nodeType。\n"
+                "5a. 每个节点的 config 必须包含 node_registry.json 中 configSchema.required 列出的字段。\n"
                 "6. 可用于 backtest/simulation 的交易策略 workflow 必须以 execution.trade_signal_batch 作为最终输出节点，outputNodeId 必须指向该节点，outputContract.type 必须是 trade_signal_batch 且 publishable=true。\n"
                 "7. decision.coded_signal 或 decision.signal_rule_engine 只是决策节点，不能作为最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry.json 允许的 fromPath。\n"
                 "8. edges[].fromPath 必须严格遵循 node_registry.json 中 source node 的 outputContract 和 target input 的 inputContracts。\n"
@@ -1398,6 +1434,19 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "附件说明: {{attachment_context_hint}}\n"
                 "补充要求: {{revision_generation_hint}}\n"
                 "请只依据附件说明中列出的附件和需求描述工作，不要引用未列出的附件，不要输出与附件说明矛盾的上下文描述。\n"
+                "必须严格遵循附件 `workflow_schema.json` 的字段名和 required 字段；"
+                "workflow.nodes[] 使用 nodeId/type/title/enabled/config，不得使用 id/nodeType/name；"
+                "workflow.edges[] 使用 fromNodeId/toNodeId/toInputKey/fromPath，不得使用 source/target/sourceNodeId/targetNodeId/inputKey。\n"
+                "runtimeSpecs.riskSpec 必须严格遵循 workflow_schema.json 中的 RiskManagementSpec："
+                "mode 只能是 strategy_first、legacy_first 或 global_only；不得生成 mode=research，"
+                "不得生成 strategyRisk、guards、riskGuards 或 policy 字段；策略风险规则必须放入 rules/strategyRules/assetRules/globalRules 这些合法字段。\n"
+                "runtimeSpecs.eeSpec 必须严格遵循 workflow_schema.json 中的 ExitEngineSpec："
+                "mode 只能是 strategy_first 或 legacy_asset_only；必须包含 strategyEESpec 或 legacyAssetEESpec；"
+                "不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。\n"
+                "每个 workflow.nodes[].config 必须满足附件 `node_registry.json` 中对应 nodeType 的 configSchema.required；"
+                "使用 decision.coded_signal 时必须提供 config.sourceCode，且 sourceCode 必须是可执行 Python 策略决策代码；"
+                "config.sourceCode 必须编码为合法 JSON 字符串：换行使用 \\n，Python 代码中的双引号必须转义；"
+                "为减少 JSON 转义错误，sourceCode 内部字符串和 dict key 优先使用 Python 单引号。\n"
                 "输出必须是一个 JSON 对象，格式如下："
                 "{\"workflow\": { ...完整修订后的 workflow 对象... },\"summary\":\"<一句话说明修改内容>\",\"changeSummary\":[\"<变更1>\",\"<变更2>\"]}\n"
                 "要求:\n"
@@ -1412,7 +1461,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "9. 只有 inputContracts 标记 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多条边。\n"
                 "10. 保持 SPEC V2 字段优先：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
                 "11. runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec，且 riskSpec.schemaVersion=risk.v2、eeSpec.schemaVersion=ee.v2。\n"
-                "12. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec。\n"
+                "12. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec，且不得输出 workflow_schema.json 禁止的旧字段。\n"
                 "13. orderSpec.schemaVersion 必须是 order.v2；必须保留或补齐 exitProtection.trigger / execution；allowedOrderTypes 只能是 MKT/LMT，broker stop/take-profit 支持必须为 false。\n"
                 "14. 不得生成 broker stop/take-profit/bracket 真实订单；止盈止损只能作为 EE 语义，由 Order Runner 转成 MKT/LMT。\n"
                 "15. eeSpec.strategyEESpec.layers 中退出触发必须显式表达 triggerMode；默认 realtime_price。hard_stop/take_profit 使用 realtime_price；break_even.after_rr 与 trailing_stop.atr 默认 bar_close_confirmed，并设置 monitorTimeframe=workflow primary timeframe；trailing stop 被更新后，stop 穿越执行仍是 realtime_price；reverse_signal/trend_invalidation 使用 bar_close_confirmed；time_stop 使用 bar_count 或 fixed_time。\n"

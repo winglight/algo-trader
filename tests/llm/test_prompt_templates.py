@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from src.llm.service import default_prompt_templates, render_prompt
+from src.llm.service import LlmPromptTemplate, default_prompt_templates, render_prompt
+from src.llm.service import _should_refresh_builtin_prompt_template
 
 
 def _template(module: str) -> str:
@@ -78,3 +79,125 @@ def test_strategy_studio_v2_generation_templates_require_order_runner_exit_prote
         assert "exitProtection" in template
         assert "MKT/LMT" in template
         assert "broker stop/take-profit" in template
+
+
+def test_strategy_studio_v2_workflow_generation_template_requires_schema_attachment() -> None:
+    template = _template("agents_strategy_studio_v2_workflow_generation")
+
+    assert "workflow_schema.json" in template
+    assert "configSchema.required" in template
+    assert "config.sourceCode" in template
+    assert "换行使用 \\n" in template
+    assert "Python 单引号" in template
+    assert "不得生成 mode=research" in template
+    assert "不得生成 strategyRisk、guards、riskGuards 或 policy 字段" in template
+    assert "不得生成 templates、exits、guards、strategyExit 或 exitRules 字段" in template
+    assert "workflow.nodes[] 使用 nodeId/type/title/enabled/config" in template
+    assert "不得使用 id/nodeType/name" in template
+    assert "workflow.edges[] 使用 fromNodeId/toNodeId/toInputKey/fromPath" in template
+    assert "不得使用 source/target/sourceNodeId/targetNodeId/inputKey" in template
+
+
+def test_strategy_studio_v2_workflow_revision_template_matches_generation_schema_constraints() -> None:
+    template = _template("agents_strategy_studio_v2_workflow_revision")
+
+    assert "workflow_schema.json" in template
+    assert "configSchema.required" in template
+    assert "config.sourceCode" in template
+    assert "换行使用 \\n" in template
+    assert "Python 单引号" in template
+    assert "不得生成 mode=research" in template
+    assert "不得生成 strategyRisk、guards、riskGuards 或 policy 字段" in template
+    assert "不得生成 templates、exits、guards、strategyExit 或 exitRules 字段" in template
+    assert "workflow.nodes[] 使用 nodeId/type/title/enabled/config" in template
+    assert "不得使用 id/nodeType/name" in template
+    assert "workflow.edges[] 使用 fromNodeId/toNodeId/toInputKey/fromPath" in template
+    assert "不得使用 source/target/sourceNodeId/targetNodeId/inputKey" in template
+
+
+def test_stale_workflow_generation_template_without_schema_is_refreshed() -> None:
+    default = next(item for item in default_prompt_templates() if item.module == "agents_strategy_studio_v2_workflow_generation")
+    stale = LlmPromptTemplate(
+        id=default.id,
+        module=default.module,
+        group=default.group,
+        name=default.name,
+        description=default.description,
+        template=default.template.replace("workflow_schema.json", "workflow_spec_summary.json"),
+        output_schema_hint=default.output_schema_hint,
+        enabled=default.enabled,
+        updated_at=default.updated_at,
+    )
+
+    assert _should_refresh_builtin_prompt_template(stale, default) is True
+
+
+def test_stale_workflow_generation_template_without_source_code_requirement_is_refreshed() -> None:
+    default = next(item for item in default_prompt_templates() if item.module == "agents_strategy_studio_v2_workflow_generation")
+    stale = LlmPromptTemplate(
+        id=default.id,
+        module=default.module,
+        group=default.group,
+        name=default.name,
+        description=default.description,
+        template=default.template.replace("config.sourceCode", "config.rules"),
+        output_schema_hint=default.output_schema_hint,
+        enabled=default.enabled,
+        updated_at=default.updated_at,
+    )
+
+    assert _should_refresh_builtin_prompt_template(stale, default) is True
+
+
+def test_stale_workflow_generation_template_without_source_code_json_encoding_requirement_is_refreshed() -> None:
+    default = next(item for item in default_prompt_templates() if item.module == "agents_strategy_studio_v2_workflow_generation")
+    stale = LlmPromptTemplate(
+        id=default.id,
+        module=default.module,
+        group=default.group,
+        name=default.name,
+        description=default.description,
+        template=default.template.replace("换行使用 \\n", "换行直接写入"),
+        output_schema_hint=default.output_schema_hint,
+        enabled=default.enabled,
+        updated_at=default.updated_at,
+    )
+
+    assert _should_refresh_builtin_prompt_template(stale, default) is True
+
+
+def test_stale_workflow_generation_template_without_risk_spec_field_restrictions_is_refreshed() -> None:
+    default = next(item for item in default_prompt_templates() if item.module == "agents_strategy_studio_v2_workflow_generation")
+    stale = LlmPromptTemplate(
+        id=default.id,
+        module=default.module,
+        group=default.group,
+        name=default.name,
+        description=default.description,
+        template=default.template.replace("不得生成 mode=research", "不要启用 live trading"),
+        output_schema_hint=default.output_schema_hint,
+        enabled=default.enabled,
+        updated_at=default.updated_at,
+    )
+
+    assert _should_refresh_builtin_prompt_template(stale, default) is True
+
+
+def test_stale_workflow_revision_template_without_risk_and_ee_field_restrictions_is_refreshed() -> None:
+    default = next(item for item in default_prompt_templates() if item.module == "agents_strategy_studio_v2_workflow_revision")
+    stale = LlmPromptTemplate(
+        id=default.id,
+        module=default.module,
+        group=default.group,
+        name=default.name,
+        description=default.description,
+        template=default.template.replace("不得生成 mode=research", "不要启用 live trading").replace(
+            "不得生成 templates、exits、guards、strategyExit 或 exitRules 字段",
+            "不得生成 broker stop/take-profit",
+        ),
+        output_schema_hint=default.output_schema_hint,
+        enabled=default.enabled,
+        updated_at=default.updated_at,
+    )
+
+    assert _should_refresh_builtin_prompt_template(stale, default) is True

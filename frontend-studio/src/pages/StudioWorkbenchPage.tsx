@@ -1759,6 +1759,12 @@ const EE_RULE_CATALOG: Record<'risk' | 'profit' | 'state', Array<{ ruleId: strin
     { ruleId: 'emergency_exit.engine_or_order_error', label: 'Emergency exit', type: 'emergencyExit', defaultParams: { action: 'exit_position' } }
   ]
 };
+const EE_LAYER_EXECUTION_ORDER = ['state', 'risk', 'profit'] as const;
+const EE_LAYER_LABELS: Record<(typeof EE_LAYER_EXECUTION_ORDER)[number], string> = {
+  state: 'State',
+  risk: 'Risk',
+  profit: 'Profit'
+};
 
 const setEeRuleEnabled = (
   spec: Record<string, unknown>,
@@ -7040,59 +7046,56 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   />
                 </FieldInfoWrap>
               </div>
-              <div className={styles.summaryCardGrid}>
-                {(['risk', 'profit', 'state'] as const).map((layer) => (
-                  <div key={layer} className={styles.summaryCard}>
-                    <div className={styles.summaryCardHeader}>
-                      <strong>{layer.toUpperCase()} Layer</strong>
-                      <span className={styles.badge}>{visibleRuntimeLayerCount(specEditorDraft, layer)}</span>
-                    </div>
-                    <div className={styles.ruleEditorList}>
-                      {EE_RULE_CATALOG[layer].map((ruleConfig) => {
-                        const rule = findRuntimeRule(specEditorDraft, layer, ruleConfig.ruleId);
-                        const enabled = rule !== null && rule.enabled !== false;
-                        const params = { ...ruleConfig.defaultParams, ...asRecord(rule?.params) };
-                        const displayRuleId = String(rule?.ruleId ?? ruleConfig.ruleId);
-                        const displayParamEntries = visibleRuleParamEntries(displayRuleId, params);
-                        return (
-                          <div key={ruleConfig.ruleId} className={styles.ruleEditorCard}>
-                            <TemplateInfoWrap label={ruleConfig.label} detail={getEeTemplateDetail(ruleConfig.ruleId)}>
-                              <label className={styles.ruleEditorToggle}>
-                                <input
-                                  type="checkbox"
-                                  checked={enabled}
-                                  onChange={(event) => setSpecEditorDraft((current) => setEeRuleEnabled(current, layer, ruleConfig, event.target.checked))}
-                                />
-                                <span>{ruleConfig.label}</span>
-                              </label>
-                            </TemplateInfoWrap>
-                            {enabled ? (
-                              <div className={styles.ruleParamGrid}>
-                                {displayParamEntries.map(([paramKey, paramValue]) =>
-                                  renderRuleParamField(
-                                    paramKey,
-                                    paramValue,
-                                    (value) =>
-                                      setSpecEditorDraft((current) =>
-                                        updateRuntimeRuleParams(
-                                          current,
-                                          layer,
-                                          ruleConfig.ruleId,
-                                          isHardStopRuleId(displayRuleId) ? buildHardStopParamPatch(params, paramKey, value) : { [paramKey]: value }
-                                        )
-                                      ),
+              <div className={styles.eePriorityRuleList}>
+                {EE_LAYER_EXECUTION_ORDER.flatMap((layer) =>
+                  EE_RULE_CATALOG[layer].map((ruleConfig, ruleIndex) => ({ layer, ruleConfig, ruleIndex }))
+                ).map(({ layer, ruleConfig }, priorityIndex) => {
+                  const rule = findRuntimeRule(specEditorDraft, layer, ruleConfig.ruleId);
+                  const enabled = rule !== null && rule.enabled !== false;
+                  const params = { ...ruleConfig.defaultParams, ...asRecord(rule?.params) };
+                  const displayRuleId = String(rule?.ruleId ?? ruleConfig.ruleId);
+                  const displayParamEntries = visibleRuleParamEntries(displayRuleId, params);
+                  return (
+                    <div key={`${layer}:${ruleConfig.ruleId}`} className={styles.eePriorityRuleCard}>
+                      <div className={styles.eePriorityRuleHeader}>
+                        <span className={styles.badge}>#{priorityIndex + 1}</span>
+                        <span className={styles.eePriorityMeta}>{EE_LAYER_LABELS[layer]} layer</span>
+                        <span className={styles.eePriorityMeta}>{enabled ? 'enabled' : 'disabled'}</span>
+                      </div>
+                      <TemplateInfoWrap label={ruleConfig.label} detail={getEeTemplateDetail(ruleConfig.ruleId)}>
+                        <label className={styles.ruleEditorToggle}>
+                          <input
+                            type="checkbox"
+                            checked={enabled}
+                            onChange={(event) => setSpecEditorDraft((current) => setEeRuleEnabled(current, layer, ruleConfig, event.target.checked))}
+                          />
+                          <span>{ruleConfig.label}</span>
+                        </label>
+                      </TemplateInfoWrap>
+                      {enabled ? (
+                        <div className={styles.ruleParamGrid}>
+                          {displayParamEntries.map(([paramKey, paramValue]) =>
+                            renderRuleParamField(
+                              paramKey,
+                              paramValue,
+                              (value) =>
+                                setSpecEditorDraft((current) =>
+                                  updateRuntimeRuleParams(
+                                    current,
+                                    layer,
                                     ruleConfig.ruleId,
-                                    Object.fromEntries(displayParamEntries)
+                                    isHardStopRuleId(displayRuleId) ? buildHardStopParamPatch(params, paramKey, value) : { [paramKey]: value }
                                   )
-                                )}
-                              </div>
-                            ) : null}
-                          </div>
-                        );
-                      })}
+                                ),
+                              ruleConfig.ruleId,
+                              Object.fromEntries(displayParamEntries)
+                            )
+                          )}
+                        </div>
+                      ) : null}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </>
           ) : null}

@@ -1579,6 +1579,34 @@
   gap: 10px;
 }
 
+.eePriorityRuleList {
+  display: grid;
+  gap: 10px;
+}
+
+.eePriorityRuleCard {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(214, 225, 237, 0.96);
+  background: #ffffff;
+}
+
+.eePriorityRuleHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.eePriorityMeta {
+  color: var(--text-secondary);
+  font-size: 11px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .ruleEditorCard {
   display: grid;
   gap: 8px;

@@ -131,6 +131,36 @@ _PROMPT_NODE_INPUT_CONTRACTS_BY_TYPE: dict[str, dict[str, dict[str, Any]]] = {
     },
 }
 
+_PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
+    "input.market_bars": {"required": ["symbol", "timeframe"]},
+    "source.market_bars": {"required": ["symbol", "timeframe"]},
+    "source.market_quote": {"required": ["symbol"]},
+    "source.option_chain": {"required": ["symbol"]},
+    "source.realtime_subscription": {"required": ["symbol"]},
+    "content.news_fetch": {"required": []},
+    "analysis.news_sentiment": {"required": []},
+    "analysis.market_regime": {"required": []},
+    "selector.symbol_ranker": {"required": []},
+    "feature.indicator_pack": {"required": []},
+    "decision.signal_rule_engine": {"required": []},
+    "decision.coded_signal": {
+        "required": ["sourceCode"],
+        "requiredConfigPurpose": {
+            "sourceCode": "Executable Python code for the coded signal node; must implement the strategy decision logic."
+        },
+    },
+    "decision.ee_signal_engine": {"required": []},
+    "exit.ee_rule": {"required": ["ruleId", "layer", "type"]},
+    "risk.signal_guardrails": {"required": []},
+    "risk.trend_guardrails": {"required": []},
+    "risk.runtime_rule": {"required": ["scope", "type"]},
+    "risk.volatility_range_gate": {"required": []},
+    "execution.trade_signal_batch": {"required": []},
+    "strategy.trend_tracker": {"required": ["hmaLen", "rsiLen", "autoLen"]},
+    "signal.trade_plan": {"required": []},
+    "workflow.subflow": {"required": ["workflowId"]},
+}
+
 _PROMPT_NODE_OUTPUT_FROM_PATHS: dict[str, tuple[str, ...]] = {
     "market_bars": ("$.data.bars", "$.data.rows", "$.data", "$"),
     "market_snapshot": ("$.data", "$"),
@@ -187,7 +217,8 @@ def _build_workflow_generation_attachment_purpose(files: list[dict[str, Any]]) -
         "strategy_intent.json": "本次 workflow draft 的权威策略需求来源。",
         "related_workflow.json": "相关 workflow 上下文参考，不是必须保留 workflowId 的修订目标。",
         "node_registry.json": "可用节点、inputContracts、outputContract、fromPath/toInputKey 约束。",
-        "workflow_spec_summary.json": "SPEC V2 workflow 顶层字段、运行规格、安全与版本约束。",
+        "workflow_schema.json": "必须严格遵守的最新 SPEC V2 workflow JSON Schema；输出字段名以它为准。",
+        "workflow_spec_summary.json": "SPEC V2 workflow 图结构、运行规格、安全与版本语义约束。",
     }
     lines = [
         f"- `{name}`: {purposes[name]}"
@@ -238,6 +269,7 @@ class AgentsService:
             self._repo_root / "docs" / "strategy_studio" / "strategy_studio_upgrade3.md"
         )
         self._workflow_spec_summary = self._build_workflow_spec_summary()
+        self._workflow_schema = self._build_workflow_schema()
 
     def list_agents(self) -> AgentListResponse:
         return AgentListResponse(
@@ -1392,6 +1424,20 @@ class AgentsService:
                 "mime_type": "application/json",
             }
         )
+        files.append(
+            {
+                "name": "workflow_schema.json",
+                "content": json.dumps(self._workflow_schema, ensure_ascii=False, indent=2),
+                "mime_type": "application/schema+json",
+            }
+        )
+        files.append(
+            {
+                "name": "workflow_spec_summary.json",
+                "content": json.dumps(self._workflow_spec_summary, ensure_ascii=False, indent=2),
+                "mime_type": "application/json",
+            }
+        )
         if self._risk_ee_operation_guide.strip():
             files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
         if self._upgrade3_doc.strip():
@@ -1411,9 +1457,13 @@ class AgentsService:
                 " 对应字段分别是 runtimeSpecs.riskSpec、runtimeSpecs.eeSpec、runtimeSpecs.orderSpec、simulationSpec。"
                 " 如果用户只要求评估/分析/建议，则可以不改节点与 runtime 配置，但必须把评估结论追加到 workflow.description。"
                 " description 追加内容需要覆盖：策略劣势、推荐风控类型、建议退出规则、需要人工复核的风险点。"
+                " workflow JSON 字段名必须严格遵循附件 workflow_schema.json。"
                 " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
-                " riskSpec 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
-                " eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec；legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee。"
+                " riskSpec 必须严格遵循 RiskManagementSpec：mode 只能是 strategy_first、legacy_first 或 global_only；"
+                " 不得生成 mode=research、strategyRisk、guards、riskGuards 或 policy 字段；"
+                " 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
+                " eeSpec 必须严格遵循 ExitEngineSpec：mode 只能是 strategy_first 或 legacy_asset_only；"
+                " 必须显式声明 strategyEESpec 或 legacyAssetEESpec；不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
                 " 所有新增或修改的 edge 必须严格遵循 node_registry 中 outputContract/inputContracts；只有 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多边连接。"
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
@@ -1439,6 +1489,11 @@ class AgentsService:
                 "name": "node_registry.json",
                 "content": json.dumps(node_registry, ensure_ascii=False, indent=2),
                 "mime_type": "application/json",
+            },
+            {
+                "name": "workflow_schema.json",
+                "content": json.dumps(self._workflow_schema, ensure_ascii=False, indent=2),
+                "mime_type": "application/schema+json",
             },
             {
                 "name": "workflow_spec_summary.json",
@@ -1469,14 +1524,322 @@ class AgentsService:
                 " 必须以附件 strategy_intent.json 为权威需求来源；如果会话历史与该附件冲突，以 strategy_intent.json 为准。"
                 " 如果存在 related_workflow.json，只能作为相关历史/上下文参考，不得把它当作必须保留 workflowId 的修订目标。"
                 " 必须生成完整 workflow 对象并使用 target_workflow_id，不得生成 patch。"
+                " workflow JSON 字段名必须严格遵循附件 workflow_schema.json；"
+                " workflow.nodes[] 只能使用 nodeId/type/title/enabled/config/description，"
+                " 不得使用 id/nodeType/name；workflow.edges[] 只能使用 fromNodeId/toNodeId/toInputKey/fromPath，"
+                " 不得使用 source/target/sourceNodeId/targetNodeId/inputKey。"
+                " runtimeSpecs.riskSpec 必须严格遵循 workflow_schema.json 中的 RiskManagementSpec："
+                " mode 只能是 strategy_first、legacy_first 或 global_only；"
+                " 不得生成 mode=research，不得生成 strategyRisk、guards、riskGuards 或 policy 字段；"
+                " 策略风险规则必须放入 rules/strategyRules/assetRules/globalRules 这些合法字段。"
+                " runtimeSpecs.eeSpec 必须严格遵循 workflow_schema.json 中的 ExitEngineSpec："
+                " mode 只能是 strategy_first 或 legacy_asset_only；必须包含 strategyEESpec 或 legacyAssetEESpec；"
+                " 不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
+                " 每个 workflow.nodes[].config 必须满足附件 node_registry.json 中对应 nodeType 的 configSchema.required；"
+                " 如果使用 decision.coded_signal，config.sourceCode 必须存在且包含可执行 Python 策略决策代码，不能只给结构化规则说明。"
+                " config.sourceCode 本身必须是合法 JSON 字符串：换行必须使用 \\n，Python 代码里的双引号必须转义；"
+                " 为减少 JSON 转义错误，sourceCode 内部字符串和 dict key 优先使用 Python 单引号。"
                 " workflow 必须可用于 research/backtest，因此最终输出必须是 execution.trade_signal_batch，"
                 " outputContract.type=trade_signal_batch 且 publishable=true。"
                 " 如果策略算法需要自定义逻辑，使用 decision.coded_signal 承载决策代码或结构化规则，"
                 " 并连接到 execution.trade_signal_batch；不得把 source 或 decision 节点作为最终输出。"
                 " runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须显式存在。"
-                " 节点、edge、fromPath/toInputKey 必须严格遵循附件 node_registry.json 和 workflow_spec_summary.json。"
+                " 节点、configSchema、edge、fromPath/toInputKey 必须严格遵循附件 node_registry.json 和 workflow_spec_summary.json。"
                 " 默认保持 research 安全配置，不要启用 live trading，不要生成 broker bracket/stop/take-profit 真实订单。"
             ),
+        }
+
+    @staticmethod
+    def _build_workflow_schema() -> dict[str, Any]:
+        risk_rule_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["ruleId", "scope", "config"],
+            "properties": {
+                "ruleId": {"type": "string", "minLength": 1},
+                "scope": {"type": "string", "enum": ["strategy", "asset", "global"]},
+                "symbol": {"type": ["string", "null"]},
+                "config": {"type": "object"},
+            },
+        }
+        risk_spec_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["schemaVersion", "enabled", "mode", "scope", "target", "fallbackPolicy", "rules"],
+            "properties": {
+                "schemaVersion": {"type": "string", "const": "risk.v2"},
+                "riskSpecId": {"type": ["string", "null"]},
+                "enabled": {"type": "boolean"},
+                "mode": {"type": "string", "enum": ["strategy_first", "legacy_first", "global_only"]},
+                "scope": {"type": ["string", "null"], "enum": ["strategy", "asset", "global", None]},
+                "target": {"type": "object"},
+                "fallbackPolicy": {
+                    "type": "object",
+                    "required": ["whenStrategyRiskMissing"],
+                    "properties": {
+                        "whenStrategyRiskMissing": {"type": "string"},
+                        "whenSameSymbolConflicts": {"type": "string"},
+                        "whenRuleUnsupported": {"type": "string"},
+                        "emitAuditEvent": {"type": "boolean"},
+                    },
+                    "additionalProperties": True,
+                },
+                "rules": {
+                    "type": "object",
+                    "additionalProperties": {"type": "array", "items": {"type": "object"}},
+                    "description": "Runtime risk rule groups, for example preEntry/order/position/account.",
+                },
+                "arbitration": {"type": "object"},
+                "telemetry": {"type": "object"},
+                "strategyRules": {"type": "array", "items": risk_rule_schema},
+                "assetRules": {"type": "array", "items": risk_rule_schema},
+                "globalRules": {"type": "array", "items": risk_rule_schema},
+            },
+            "not": {
+                "anyOf": [
+                    {"required": ["strategyRisk"]},
+                    {"required": ["guards"]},
+                    {"required": ["riskGuards"]},
+                    {"required": ["policy"]},
+                ]
+            },
+        }
+        ee_rule_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["ruleId", "layer", "type"],
+            "properties": {
+                "ruleId": {"type": "string", "minLength": 1},
+                "layer": {"type": "string", "enum": ["risk", "profit", "state"]},
+                "type": {"type": "string", "minLength": 1},
+                "enabled": {"type": "boolean"},
+                "params": {"type": "object"},
+            },
+        }
+        ee_layers_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["risk", "profit", "state"],
+            "properties": {
+                "risk": {"type": "array", "items": ee_rule_schema},
+                "profit": {"type": "array", "items": ee_rule_schema},
+                "state": {"type": "array", "items": ee_rule_schema},
+            },
+        }
+        strategy_ee_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["scope", "target", "runtime", "layers"],
+            "properties": {
+                "templateId": {"type": ["string", "null"]},
+                "scope": {"type": "string", "enum": ["strategy_position", "asset", "strategy"]},
+                "target": {"type": "object"},
+                "runtime": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "evaluationFrequency": {"type": "string", "enum": ["on_bar_close", "on_tick", "on_price_update"]},
+                        "timeframe": {"type": ["string", "null"]},
+                        "priceSource": {"type": "string", "enum": ["last", "mid", "bid", "ask", "close"]},
+                        "allowIntrabarRiskExit": {"type": "boolean"},
+                        "allowIntrabarProfitUpdate": {"type": "boolean"},
+                    },
+                },
+                "layers": ee_layers_schema,
+                "arbitration": {"type": "object"},
+                "telemetry": {"type": "object"},
+            },
+        }
+        legacy_asset_ee_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "schemaVersion": {"type": "string", "const": "legacy_asset_ee.v1"},
+                "scope": {"type": "string", "const": "asset"},
+                "compatibilityMode": {"type": "boolean"},
+                "source": {"type": "string"},
+                "supportedModes": {"type": "array", "items": {"type": "string"}},
+                "activation": {"type": "object"},
+            },
+        }
+        ee_spec_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["schemaVersion", "enabled", "mode"],
+            "properties": {
+                "schemaVersion": {"type": "string", "const": "ee.v2"},
+                "eeSpecId": {"type": ["string", "null"]},
+                "enabled": {"type": "boolean"},
+                "mode": {"type": "string", "enum": ["strategy_first", "legacy_asset_only"]},
+                "strategyEESpec": strategy_ee_schema,
+                "legacyAssetEESpec": legacy_asset_ee_schema,
+                "fallbackPolicy": {"type": "object"},
+            },
+            "anyOf": [
+                {"required": ["strategyEESpec"]},
+                {"required": ["legacyAssetEESpec"]},
+            ],
+            "not": {
+                "anyOf": [
+                    {"required": ["templates"]},
+                    {"required": ["exits"]},
+                    {"required": ["guards"]},
+                    {"required": ["strategyExit"]},
+                    {"required": ["exitRules"]},
+                ]
+            },
+        }
+        node_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["nodeId", "type", "title", "enabled", "config"],
+            "properties": {
+                "nodeId": {"type": "string", "minLength": 1},
+                "type": {"type": "string", "minLength": 1, "description": "Must match a node_registry.json item nodeType."},
+                "title": {"type": "string", "minLength": 1},
+                "description": {"type": ["string", "null"]},
+                "enabled": {"type": "boolean"},
+                "config": {"type": "object"},
+            },
+            "not": {
+                "anyOf": [
+                    {"required": ["id"]},
+                    {"required": ["nodeType"]},
+                    {"required": ["name"]},
+                ]
+            },
+        }
+        edge_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["fromNodeId", "toNodeId", "toInputKey", "fromPath"],
+            "properties": {
+                "fromNodeId": {"type": "string", "minLength": 1},
+                "toNodeId": {"type": "string", "minLength": 1},
+                "toInputKey": {"type": "string", "minLength": 1},
+                "fromPath": {"type": "string", "minLength": 1},
+            },
+            "not": {
+                "anyOf": [
+                    {"required": ["source"]},
+                    {"required": ["target"]},
+                    {"required": ["sourceNodeId"]},
+                    {"required": ["targetNodeId"]},
+                    {"required": ["inputKey"]},
+                    {"required": ["targetInputKey"]},
+                ]
+            },
+        }
+        subscription_schema = {
+            "type": "object",
+            "required": ["symbol", "stream"],
+            "properties": {
+                "subscriptionId": {"type": ["string", "null"]},
+                "symbol": {"type": "string", "minLength": 1},
+                "stream": {"type": "string", "enum": ["bars", "ticker", "dom", "news", "calendar", "custom"]},
+                "timeframe": {"type": ["string", "null"]},
+                "historyLookback": {"type": ["string", "null"]},
+                "realtimeRequired": {"type": "boolean"},
+                "metadata": {"type": "object"},
+            },
+        }
+        return {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://strategy-studio.local/schemas/spec-v2-workflow.schema.json",
+            "title": "Strategy Studio SPEC V2 Workflow",
+            "type": "object",
+            "additionalProperties": True,
+            "required": ["workflow"],
+            "properties": {
+                "workflow": {
+                    "type": "object",
+                    "additionalProperties": True,
+                    "required": [
+                        "workflowId",
+                        "name",
+                        "category",
+                        "tags",
+                        "status",
+                        "executionProfile",
+                        "workflowConfig",
+                        "universeSpec",
+                        "dataSubscriptionSpec",
+                        "outputContract",
+                        "runtimeSpecs",
+                        "simulationSpec",
+                        "nodes",
+                        "edges",
+                        "outputNodeId",
+                    ],
+                    "properties": {
+                        "workflowId": {"type": "string", "minLength": 1},
+                        "name": {"type": "string", "minLength": 1},
+                        "category": {"type": "string", "minLength": 1},
+                        "description": {"type": ["string", "null"]},
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                        "status": {"type": "string", "enum": ["draft", "active", "archived"]},
+                        "executionProfile": {
+                            "type": "object",
+                            "required": ["mode", "timeframe", "timezone"],
+                            "properties": {
+                                "mode": {"type": "string", "enum": ["research", "backtest", "paper", "live", "replay"]},
+                                "symbol": {"type": ["string", "null"]},
+                                "timeframe": {"type": ["string", "null"]},
+                                "duration": {"type": ["string", "null"]},
+                                "timezone": {"type": ["string", "null"]},
+                                "maxConcurrency": {"type": ["number", "null"]},
+                                "subscriptionTargets": {"type": "array", "items": subscription_schema},
+                            },
+                        },
+                        "workflowConfig": {"type": "object"},
+                        "universeSpec": {
+                            "type": "object",
+                            "required": ["symbols", "primaryTimeframe"],
+                            "properties": {
+                                "symbols": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                                "instrumentType": {"type": ["string", "null"]},
+                                "exchange": {"type": ["string", "null"]},
+                                "currency": {"type": ["string", "null"]},
+                                "primaryTimeframe": {"type": ["string", "null"]},
+                            },
+                        },
+                        "dataSubscriptionSpec": {
+                            "type": "object",
+                            "required": ["subscriptions"],
+                            "properties": {"subscriptions": {"type": "array", "items": subscription_schema}},
+                        },
+                        "outputContract": {
+                            "type": "object",
+                            "required": ["type", "publishable"],
+                            "properties": {
+                                "type": {"type": "string"},
+                                "publishable": {"type": "boolean"},
+                            },
+                        },
+                        "runtimeSpecs": {
+                            "type": "object",
+                            "required": ["riskSpec", "eeSpec", "orderSpec"],
+                            "properties": {
+                                "riskSpec": risk_spec_schema,
+                                "eeSpec": ee_spec_schema,
+                                "orderSpec": {"type": "object"},
+                            },
+                        },
+                        "simulationSpec": {"type": "object"},
+                        "nodes": {"type": "array", "minItems": 1, "items": node_schema},
+                        "edges": {"type": "array", "items": edge_schema},
+                        "outputNodeId": {"type": ["string", "null"]},
+                        "layout": {"type": "object"},
+                        "uiLayout": {"type": "object"},
+                        "settings": {"type": "object"},
+                        "metadata": {"type": "object"},
+                        "origin": {"type": "object"},
+                        "packageBinding": {"type": "object"},
+                    },
+                },
+                "summary": {"type": "string"},
+                "changeSummary": {"type": "array", "items": {"type": "string"}},
+            },
         }
 
     @staticmethod
@@ -1515,12 +1878,31 @@ class AgentsService:
                 "riskSpec": {
                     "required": True,
                     "schemaVersion": "risk.v2",
+                    "allowedMode": ["strategy_first", "legacy_first", "global_only"],
+                    "allowedFields": [
+                        "schemaVersion",
+                        "riskSpecId",
+                        "enabled",
+                        "mode",
+                        "scope",
+                        "target",
+                        "fallbackPolicy",
+                        "rules",
+                        "arbitration",
+                        "telemetry",
+                        "strategyRules",
+                        "assetRules",
+                        "globalRules",
+                    ],
+                    "forbiddenFields": ["strategyRisk", "guards", "riskGuards", "policy"],
                     "mustDeclare": ["fallbackPolicy.whenStrategyRiskMissing"],
                 },
                 "eeSpec": {
                     "required": True,
                     "schemaVersion": "ee.v2",
+                    "allowedMode": ["strategy_first", "legacy_asset_only"],
                     "mustDeclareOneOf": ["strategyEESpec", "legacyAssetEESpec"],
+                    "forbiddenFields": ["templates", "exits", "guards", "strategyExit", "exitRules"],
                 },
                 "orderSpec": {
                     "required": True,
@@ -1555,6 +1937,7 @@ class AgentsService:
                 {
                     "nodeType": node_type,
                     "category": node_type.split(".", 1)[0],
+                    "configSchema": _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE.get(node_type, {"required": []}),
                     "inputContracts": input_contracts,
                     "outputContract": {
                         "objectType": output_type,
@@ -1580,6 +1963,20 @@ class AgentsService:
             {
                 "name": "current_workflow.json",
                 "content": json.dumps(current_workflow, ensure_ascii=False, indent=2),
+                "mime_type": "application/json",
+            }
+        )
+        files.append(
+            {
+                "name": "workflow_schema.json",
+                "content": json.dumps(self._workflow_schema, ensure_ascii=False, indent=2),
+                "mime_type": "application/schema+json",
+            }
+        )
+        files.append(
+            {
+                "name": "workflow_spec_summary.json",
+                "content": json.dumps(self._workflow_spec_summary, ensure_ascii=False, indent=2),
                 "mime_type": "application/json",
             }
         )
@@ -1971,6 +2368,18 @@ class AgentsService:
         workflow_payload = self._extract_workflow_content(parsed_payload) if parsed_payload is not None else None
         if isinstance(workflow_payload, Mapping) and self._is_workflow_draft_input_context(session):
             return await self._apply_manual_workflow_draft(session, workflow_payload)
+        if parsed_payload is None and self._is_workflow_draft_input_context(session) and self._looks_like_workflow_json_text(normalized):
+            return await self._append_assistant_message(
+                session,
+                content=(
+                    "手工 `Workflow` JSON 解析失败：内容看起来是 Workflow，但不是合法 JSON。"
+                    f" 错误：{self._manual_json_parse_error(normalized) or 'JSON parse failed'}。"
+                    " 请重新发送完整合法的 Workflow JSON；如果包含 decision.coded_signal.config.sourceCode，"
+                    " sourceCode 必须是合法 JSON 字符串，换行和双引号必须正确转义。"
+                ),
+                actions=self._build_contextual_actions(session),
+                state=session.state,
+            )
         if session.state == "awaiting_manual_strategy_intent":
             return await self._apply_manual_strategy_intent(session, normalized)
         if session.state == "awaiting_manual_workflow_evaluation":
@@ -2295,12 +2704,19 @@ class AgentsService:
         return None
 
     @staticmethod
-    def _parse_manual_json_object(raw_content: str) -> Mapping[str, Any] | None:
+    def _manual_json_candidate(raw_content: str) -> str | None:
         normalized = raw_content.strip()
         if not normalized:
             return None
         fence_match = re.search(r"```(?:json)?\s*([\s\S]+?)```", normalized, re.IGNORECASE)
         candidate = fence_match.group(1).strip() if fence_match else normalized
+        return candidate if candidate.startswith("{") else None
+
+    @classmethod
+    def _parse_manual_json_object(cls, raw_content: str) -> Mapping[str, Any] | None:
+        candidate = cls._manual_json_candidate(raw_content)
+        if candidate is None:
+            return None
         if not candidate.startswith("{"):
             return None
         try:
@@ -2308,6 +2724,34 @@ class AgentsService:
         except json.JSONDecodeError:
             return None
         return payload if isinstance(payload, Mapping) else None
+
+    @classmethod
+    def _manual_json_parse_error(cls, raw_content: str) -> str | None:
+        candidate = cls._manual_json_candidate(raw_content)
+        if candidate is None:
+            return None
+        try:
+            json.loads(candidate)
+        except json.JSONDecodeError as exc:
+            return f"{exc.msg} at line {exc.lineno} column {exc.colno}"
+        return None
+
+    @classmethod
+    def _looks_like_workflow_json_text(cls, raw_content: str) -> bool:
+        normalized = cls._manual_json_candidate(raw_content) or raw_content.strip()
+        if not normalized:
+            return False
+        markers = (
+            '"workflow"',
+            '"workflowId"',
+            '"nodes"',
+            '"edges"',
+            '"runtimeSpecs"',
+            '"outputContract"',
+            '"executionProfile"',
+            '"workflowConfig"',
+        )
+        return normalized.startswith("{") and sum(1 for marker in markers if marker in normalized) >= 3
 
     def _extract_target_context(
         self,
