@@ -10,6 +10,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from src.ib.market_data import HistoricalBar
 from src.common.market_data.api import MarketDataSubscriptionStartRequest
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
 from src.market_data.service import (
@@ -36,6 +37,86 @@ def test_live_bar_stream_duration_uses_small_runtime_window() -> None:
     assert _live_bar_stream_duration("bar_5m") == "86400 S"
     assert _live_bar_stream_duration("bar_1h") == "86400 S"
     assert _live_bar_stream_duration("bar_1d") == "2 W"
+
+
+@pytest.mark.asyncio
+async def test_closed_bar_confirmation_publishes_only_exact_target_bar(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+    )
+    handle = _SubscriptionHandle(service=service, config=config, contract=object())
+    service._subscriptions[config.subscription_id] = handle
+    target_close = datetime(2026, 6, 22, 2, 55, tzinfo=timezone.utc)
+    exact_bar = HistoricalBar(
+        time=target_close - timedelta(minutes=5),
+        open=1.0,
+        high=2.0,
+        low=0.5,
+        close=1.5,
+        volume=10.0,
+        wap=None,
+        count=None,
+    )
+
+    class _FakeClient:
+        async def get_historical_data(self, _contract, **_kwargs):
+            return [exact_bar]
+
+    publish = AsyncMock()
+    monkeypatch.setattr(service, "_ensure_ib_client", AsyncMock(return_value=_FakeClient()))
+    monkeypatch.setattr(service, "_live_market_data_paused", lambda **_kwargs: (False, 0.0))
+    monkeypatch.setattr(service, "_handle_bar_update", publish)
+
+    await service._confirm_closed_bar_after_close(handle, target_close)
+
+    publish.assert_awaited_once_with(handle, exact_bar)
+
+
+@pytest.mark.asyncio
+async def test_closed_bar_confirmation_rejects_non_target_bar(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+    )
+    handle = _SubscriptionHandle(service=service, config=config, contract=object())
+    service._subscriptions[config.subscription_id] = handle
+    target_close = datetime(2026, 6, 22, 2, 55, tzinfo=timezone.utc)
+    wrong_bar = HistoricalBar(
+        time=target_close,
+        open=1.0,
+        high=2.0,
+        low=0.5,
+        close=1.5,
+        volume=10.0,
+        wap=None,
+        count=None,
+    )
+
+    class _FakeClient:
+        async def get_historical_data(self, _contract, **_kwargs):
+            return [wrong_bar]
+
+    publish = AsyncMock()
+    monkeypatch.setattr(service, "_ensure_ib_client", AsyncMock(return_value=_FakeClient()))
+    monkeypatch.setattr(service, "_live_market_data_paused", lambda **_kwargs: (False, 0.0))
+    monkeypatch.setattr(service, "_handle_bar_update", publish)
+
+    await service._confirm_closed_bar_after_close(handle, target_close)
+
+    publish.assert_not_awaited()
 
 
 def test_start_subscription_request_requires_bar_timeframe_for_bars() -> None:
@@ -1536,6 +1617,12 @@ def test_serialize_bar_update_marks_closed_bars_for_strategy_consumers() -> None
     )
     assert closed_payload["is_closed"] is True
     assert closed_payload["bar"]["is_closed"] is True
+    assert closed_payload["bar"]["start"] == datetime(
+        2026, 4, 29, 11, 25, tzinfo=timezone.utc
+    )
+    assert closed_payload["bar"]["end"] == datetime(
+        2026, 4, 29, 11, 30, tzinfo=timezone.utc
+    )
 
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     open_timestamp = now.replace(minute=(now.minute // 5) * 5) + timedelta(minutes=1)
