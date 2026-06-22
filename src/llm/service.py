@@ -1602,8 +1602,6 @@ async def _request_chat_completion_once(
         "stream": True,
         "is_new_session": bool(config.is_new_session),
     }
-    if attachments:
-        request_payload["attachments"] = [dict(item) for item in attachments]
 
     timeout = httpx.Timeout(
         connect=10.0,
