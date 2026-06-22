@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, UTC
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field
 
 from src.llm import LlmPromptTemplate, LlmProviderConfig, default_prompt_templates
@@ -196,6 +196,40 @@ async def readyz(request: Request) -> dict[str, object]:
         "strategyStudioUrl": service.settings.strategy_studio_url,
         "guestAccessEnabled": service.settings.guest_access_enabled,
     }
+
+
+@router.websocket("/ws/events")
+@router.websocket("/agents/ws/events")
+async def websocket_events(websocket: WebSocket) -> None:
+    await websocket.accept()
+    subscribed_topics: set[str] = set()
+    try:
+        while True:
+            payload = await websocket.receive_json()
+            if not isinstance(payload, dict):
+                await websocket.send_json({"type": "error", "message": "Payload must be an object"})
+                continue
+            action = str(payload.get("action") or "").strip().lower()
+            topics = [
+                str(topic).strip()
+                for topic in payload.get("topics", [])
+                if isinstance(topic, str) and topic.strip()
+            ]
+            if action == "subscribe":
+                subscribed_topics.update(topics)
+                await websocket.send_json({"type": "ack", "action": "subscribe", "topics": sorted(subscribed_topics)})
+                continue
+            if action == "unsubscribe":
+                for topic in topics:
+                    subscribed_topics.discard(topic)
+                await websocket.send_json({"type": "ack", "action": "unsubscribe", "topics": sorted(subscribed_topics)})
+                continue
+            if action == "ping":
+                await websocket.send_json({"type": "pong"})
+                continue
+            await websocket.send_json({"type": "error", "message": "Unsupported action"})
+    except WebSocketDisconnect:
+        return
 
 
 @router.get("/agents", response_model=AgentListResponse, summary="List registered agents")
