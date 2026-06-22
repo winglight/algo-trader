@@ -75,4 +75,9 @@ def test_generate_workflow_action_has_steps() -> None:
 
     steps = service._build_steps("generate_workflow")  # noqa: SLF001
 
-    assert [step.step_id for step in steps] == ["load_intent", "create_workflow", "validate_workflow"]
+    assert [step.step_id for step in steps] == [
+        "load_intent",
+        "generate_workflow",
+        "validate_workflow",
+        "save_workflow",
+    ]

@@ -82,6 +82,7 @@ def _build_attachment_context_hint(files: list[dict[str, Any]]) -> str:
 
 _STRATEGY_STUDIO_V2_INTENT_MODULE = "agents_strategy_studio_v2_intent"
 _STRATEGY_STUDIO_V2_INTENT_WITH_ALGORITHM_MODULE = "agents_strategy_studio_v2_intent_with_algorithm"
+_STRATEGY_STUDIO_V2_WORKFLOW_GENERATION_MODULE = "agents_strategy_studio_v2_workflow_generation"
 _STRATEGY_STUDIO_V2_WORKFLOW_REVISION_MODULE = "agents_strategy_studio_v2_workflow_revision"
 _STRATEGY_STUDIO_V2_WORKFLOW_EVALUATION_MODULE = "agents_strategy_studio_v2_workflow_evaluation"
 
@@ -292,8 +293,9 @@ class AgentsService:
             ],
             "generate_workflow": [
                 ("load_intent", "Load strategy intent"),
-                ("create_workflow", "Create workflow draft"),
+                ("generate_workflow", "Generate workflow draft"),
                 ("validate_workflow", "Validate workflow draft"),
+                ("save_workflow", "Save workflow draft"),
             ],
             "modify_workflow": [
                 ("load_context", "Load current workflow context"),
@@ -535,14 +537,19 @@ class AgentsService:
         intent = self._artifact_content(session, "strategy_intent")
         if not isinstance(intent, Mapping):
             raise RuntimeError("strategy intent artifact is missing")
+        progress_session = await self._append_assistant_message(
+            self._session_store.get_session(session.session_id),
+            content="已采纳 `Strategy Intent`，开始向 LLM 请求生成 Workflow draft。",
+            state="running",
+        )
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
             status="running",
-            progress=35,
+            progress=25,
             step_index=0,
             step_status="completed",
-            event_kind="agent.workflow.create.requested",
-            event_message="Creating workflow draft from Strategy Intent",
+            event_kind="agent.workflow.intent.loaded",
+            event_message="Strategy Intent loaded",
         )
         base_name = self._workflow_name_from_intent(intent)
         created = await self._strategy_studio_request(
@@ -561,7 +568,34 @@ class AgentsService:
         )
         if not workflow_id:
             raise RuntimeError("Strategy Studio did not return created workflowId")
-        workflow_payload = self._build_workflow_from_strategy_intent(intent, workflow_id=workflow_id, name=base_name)
+        node_registry = await self._fetch_strategy_studio_node_registry()
+        llm_variables = self._build_workflow_generation_llm_variables(
+            progress_session,
+            strategy_intent=intent,
+            workflow_id=workflow_id,
+            workflow_name=base_name,
+            node_registry=node_registry,
+        )
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="running",
+            progress=45,
+            step_index=1,
+            step_status="running",
+            event_kind="llm.requested",
+            event_message="Generating workflow draft from Strategy Intent",
+        )
+        prompt_result = await self._llm_service.run(
+            module=_STRATEGY_STUDIO_V2_WORKFLOW_GENERATION_MODULE,
+            variables=llm_variables,
+            request_id=f"{run.run_id}-workflow-generation",
+            max_attempts=1,
+        )
+        if not prompt_result.ok:
+            raise RuntimeError(prompt_result.error or "workflow generation failed")
+        workflow_payload = self._extract_workflow_content(prompt_result.json_payload)
+        if not isinstance(workflow_payload, Mapping):
+            raise RuntimeError("workflow generation response did not return workflow object")
         validation = await self._validate_workflow_content(workflow_id, workflow_payload)
         if not bool(validation.get("ok")):
             raise RuntimeError(f"workflow validation failed: {validation.get('issues')}")
@@ -572,7 +606,7 @@ class AgentsService:
             self._run_store.get_run(run.run_id),
             status="running",
             progress=75,
-            step_index=1,
+            step_index=2,
             step_status="completed",
             event_kind="agent.workflow.validation.completed",
             event_message="Workflow draft validated",
@@ -586,7 +620,7 @@ class AgentsService:
                 type="workflow_apply_result",
                 title="Generated Workflow",
                 content=saved,
-                metadata={"runId": run.run_id, "workflowId": workflow_id, "source": "strategy_intent"},
+                metadata={"runId": run.run_id, "workflowId": workflow_id, "source": "strategy_intent", "model": prompt_result.model or ""},
                 createdAt=_now(),
             ),
             state="workflow_applied",
@@ -1252,6 +1286,58 @@ class AgentsService:
                 " eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec；legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee。"
                 " 所有新增或修改的 edge 必须严格遵循 node_registry 中 outputContract/inputContracts；只有 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多边连接。"
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
+            ),
+        }
+
+    def _build_workflow_generation_llm_variables(
+        self,
+        session: AgentChatSession,
+        *,
+        strategy_intent: Mapping[str, Any],
+        workflow_id: str,
+        workflow_name: str,
+        node_registry: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        variables = self._build_llm_variables(session)
+        files = list(variables.get("files") or [])
+        files.append(
+            {
+                "name": "strategy_intent.json",
+                "content": json.dumps(strategy_intent, ensure_ascii=False, indent=2),
+                "mime_type": "application/json",
+            }
+        )
+        files.append(
+            {
+                "name": "node_registry.json",
+                "content": json.dumps(node_registry, ensure_ascii=False, indent=2),
+                "mime_type": "application/json",
+            }
+        )
+        if self._risk_ee_operation_guide.strip():
+            files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
+        if self._upgrade3_doc.strip():
+            files.append({"name": "strategy_studio_upgrade3.md", "content": self._upgrade3_doc, "mime_type": "text/markdown"})
+        attachment_context_hint = _build_attachment_context_hint(files)
+        return {
+            **variables,
+            "target_workflow_id": workflow_id,
+            "target_workflow_name": workflow_name,
+            "strategy_intent_json": json.dumps(strategy_intent, ensure_ascii=False),
+            "files": files,
+            "request_context_hint": attachment_context_hint,
+            "attachment_context_hint": attachment_context_hint,
+            "workflow_generation_hint": (
+                "这是基于已确认 Strategy Intent 新建 SPEC V2 workflow draft，不是修改已有 workflow。"
+                " 必须以附件 strategy_intent.json 为权威需求来源；如果会话历史与该附件冲突，以 strategy_intent.json 为准。"
+                " 必须生成完整 workflow 对象并使用 target_workflow_id，不得生成 patch。"
+                " workflow 必须可用于 research/backtest，因此最终输出必须是 execution.trade_signal_batch，"
+                " outputContract.type=trade_signal_batch 且 publishable=true。"
+                " 如果策略算法需要自定义逻辑，使用 decision.coded_signal 承载决策代码或结构化规则，"
+                " 并连接到 execution.trade_signal_batch；不得把 source 或 decision 节点作为最终输出。"
+                " runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须显式存在。"
+                " 所有节点类型、edge fromPath/toInputKey 必须严格遵循 node_registry.json。"
+                " 默认保持 research 安全配置，不要启用 live trading，不要生成 broker bracket/stop/take-profit 真实订单。"
             ),
         }
 

@@ -21,6 +21,7 @@ import {
   appendAgentSessionMessage,
   createStrategyStudioAgentSession,
   deleteAgentSession,
+  fetchAgentRuns,
   fetchAgentSessions,
   fetchAgentSession,
   subscribeAgentRunEvents,
@@ -28,6 +29,7 @@ import {
   triggerAgentSessionAction,
   type StudioAgentAction,
   type StudioAgentArtifact,
+  type StudioAgentRun,
   type StudioAgentSessionListResponse,
   type StudioAgentSession
 } from '@services/agentsApi';
@@ -334,6 +336,17 @@ const DEFAULT_USER_LABEL = 'guest';
 
 const formatTime = (value?: string | null): string => {
   return formatBrowserDateTime(value, '—');
+};
+
+const formatAgentRunAction = (actionId: string): string => {
+  const labels: Record<string, string> = {
+    generate_strategy_intent: 'Generate Strategy Intent',
+    generate_workflow: 'Generate Workflow',
+    modify_workflow: 'Modify Workflow',
+    evaluate_workflow: 'Evaluate Workflow',
+    apply_workflow_revision: 'Apply Workflow Revision'
+  };
+  return labels[actionId] ?? actionId;
 };
 
 const formatCompactNumber = (value?: number | null, digits = 2): string => {
@@ -3245,6 +3258,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [agentPrompt, setAgentPrompt] = useState('');
   const [agentAttachments, setAgentAttachments] = useState<AgentAttachment[]>([]);
   const [agentSession, setAgentSession] = useState<StudioAgentSession | null>(null);
+  const [agentRuns, setAgentRuns] = useState<StudioAgentRun[]>([]);
   const [agentSessions, setAgentSessions] = useState<StudioAgentSessionListResponse['items']>([]);
   const [selectedAgentHistorySessionId, setSelectedAgentHistorySessionId] = useState<string | null>(null);
   const [agentHistoryPrompt, setAgentHistoryPrompt] = useState('');
@@ -3313,6 +3327,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const agentAttachmentInputRef = useRef<HTMLInputElement | null>(null);
   const agentHistoryArtifactsRef = useRef<HTMLDivElement | null>(null);
   const agentHistoryDeleteConfirmButtonRef = useRef<HTMLButtonElement | null>(null);
+  const visibleAgentRuns = useMemo(
+    () =>
+      agentSession
+        ? agentRuns
+            .filter((run) => run.sessionId === agentSession.sessionId)
+            .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime())
+        : [],
+    [agentRuns, agentSession]
+  );
 
   useEffect(() => {
     if (!status) {
@@ -4035,36 +4058,44 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
   useEffect(() => {
     if (!agentSession?.sessionId) {
+      setAgentRuns([]);
       return;
     }
+    let cancelled = false;
+    void fetchAgentRuns()
+      .then((result) => {
+        if (cancelled) {
+          return;
+        }
+        setAgentRuns((result.items ?? []).filter((run) => run.sessionId === agentSession.sessionId));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAgentRuns([]);
+        }
+      });
     const subscription = subscribeAgentRunEvents({
       sessionId: agentSession.sessionId,
       onSubscribed: () => {
         setAgentDialogError(null);
       },
-      onEvent: () => {
-        void fetchAgentSession(agentSession.sessionId)
-          .then((session) => {
-            setAgentSession(session);
-            setAgentSessions((current) => {
-              const index = current.findIndex((item) => item.sessionId === session.sessionId);
-              if (index < 0) {
-                return [session, ...current];
-              }
-              const next = current.slice();
-              next[index] = session;
-              return next;
-            });
-          })
-          .catch(() => {
-            // Session updates continue through the session topic; ignore one-off refresh failures.
-          });
+      onEvent: (event) => {
+        setAgentRuns((current) => {
+          const index = current.findIndex((item) => item.runId === event.runId);
+          if (index < 0) {
+            return [event.run, ...current];
+          }
+          const next = current.slice();
+          next[index] = event.run;
+          return next;
+        });
       },
       onError: (subscriptionError) => {
         setAgentDialogError(subscriptionError.message);
       }
     });
     return () => {
+      cancelled = true;
       subscription.dispose();
     };
   }, [agentSession?.sessionId]);
@@ -5891,6 +5922,29 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     <div className={styles.empty}>Describe the change below to start the conversation.</div>
                   )}
                 </div>
+                {visibleAgentRuns.length ? (
+                  <div className={styles.agentRunList}>
+                    {visibleAgentRuns.slice(0, 3).map((run) => (
+                      <div key={run.runId} className={styles.agentRunCard}>
+                        <div className={styles.agentRunHeader}>
+                          <strong>{formatAgentRunAction(run.actionId)}</strong>
+                          <span>{run.status} · {Math.round(run.progress)}%</span>
+                        </div>
+                        <div className={styles.agentRunProgressTrack}>
+                          <div className={styles.agentRunProgressFill} style={{ width: `${Math.max(0, Math.min(run.progress, 100))}%` }} />
+                        </div>
+                        <div className={styles.agentRunSteps}>
+                          {run.steps.map((step) => (
+                            <span key={step.stepId} className={clsx(styles.agentRunStep, styles[`agentRunStep_${step.status}`])}>
+                              {step.title}
+                            </span>
+                          ))}
+                        </div>
+                        {run.error ? <div className={styles.agentRunError}>{run.error}</div> : null}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 <div className={styles.agentComposer}>
                   {agentDialogError ? <div className={styles.errorBanner}>{agentDialogError}</div> : null}
                   <div className={styles.agentCommandGuide}>

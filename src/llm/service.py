@@ -1341,6 +1341,47 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
+            id="agents-strategy-studio-v2-workflow-generation-default",
+            module="agents_strategy_studio_v2_workflow_generation",
+            group="agents",
+            name="Agents Strategy Studio V2 Workflow Generation",
+            description="根据已确认的 Strategy Intent 生成新的 SPEC V2 workflow JSON",
+            template=(
+                "你是 Strategy Studio SPEC V2 Workflow 生成器。\n"
+                "你只服务 Strategy Studio Upgrade3 / SPEC V2，不得沿用任何 V1 workflow、V1 strategy、V1 compatibility 语义。\n"
+                "不要输出 Markdown，不要输出自然语言外壳，只返回严格 JSON 对象。\n"
+                "目标 workflowId: {{target_workflow_id}}\n"
+                "目标 workflow 名称: {{target_workflow_name}}\n"
+                "Strategy Intent JSON: {{strategy_intent_json}}\n"
+                "附件说明: {{attachment_context_hint}}\n"
+                "补充要求: {{workflow_generation_hint}}\n"
+                "请只依据 Strategy Intent JSON、附件说明中列出的附件和 node_registry 工作，不要引用未列出的附件。\n"
+                "输出必须是一个 JSON 对象，格式如下："
+                "{\"workflow\": { ...完整 workflow 对象... },\"summary\":\"<一句话说明生成内容>\",\"changeSummary\":[\"<要点1>\",\"<要点2>\"]}\n"
+                "要求:\n"
+                "1. 返回完整 workflow 对象，不是 patch。\n"
+                "2. workflow.workflowId 必须等于目标 workflowId。\n"
+                "3. workflow.name 必须使用目标 workflow 名称或其清晰等价名称，不得追加 V1/V2/V3/coded v1。\n"
+                "4. workflow.category=status 语义必须适合 research draft；不得启用 live trading。\n"
+                "5. workflow 只能使用 node_registry 中存在的 nodeType。\n"
+                "6. 可用于 backtest/simulation 的交易策略 workflow 必须以 execution.trade_signal_batch 作为最终输出节点，outputNodeId 必须指向该节点，outputContract.type 必须是 trade_signal_batch 且 publishable=true。\n"
+                "7. decision.coded_signal 或 decision.signal_rule_engine 只是决策节点，不能作为最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry 允许的 fromPath。\n"
+                "8. edges[].fromPath 必须严格遵循 node_registry 中 source node 的 outputContract 和 target input 的 inputContracts。\n"
+                "9. 只有 inputContracts 标记 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多条边。\n"
+                "10. 必须包含 SPEC V2 字段：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
+                "11. runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec，且 riskSpec.schemaVersion=risk.v2、eeSpec.schemaVersion=ee.v2、orderSpec.schemaVersion=order.v2。\n"
+                "12. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec。\n"
+                "13. orderSpec 必须保留或补齐 exitProtection.trigger / execution；allowedOrderTypes 只能是 MKT/LMT，broker stop/take-profit 支持必须为 false。\n"
+                "14. 不得生成 broker stop/take-profit/bracket 真实订单；止盈止损只能作为 EE 语义，由 Order Runner 转成 MKT/LMT。\n"
+                "15. eeSpec.strategyEESpec.layers 中退出触发必须显式表达 triggerMode；默认 realtime_price。hard_stop/take_profit 使用 realtime_price；break_even.after_rr 与 trailing_stop.atr 默认 bar_close_confirmed，并设置 monitorTimeframe=workflow primary timeframe；reverse_signal/trend_invalidation 使用 bar_close_confirmed；time_stop 使用 bar_count 或 fixed_time。\n"
+                "16. simulationSpec 必须显式存在并适合 research/backtest 初筛；不要省略。\n"
+                "17. 必须保持结果可通过 Strategy Studio workflow validate 和 Risk/EE validate。\n"
+            ),
+            output_schema_hint='{"workflow":{...},"summary":"<string>","changeSummary":["<string>"]}',
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
             id="agents-strategy-studio-v2-workflow-revision-default",
             module="agents_strategy_studio_v2_workflow_revision",
             group="agents",
