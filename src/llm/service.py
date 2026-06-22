@@ -1067,6 +1067,34 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
+            id="agents-strategy-studio-v2-intent-with-algorithm-default",
+            module="agents_strategy_studio_v2_intent_with_algorithm",
+            group="agents",
+            name="Agents Strategy Studio V2 Intent With Algorithm Attachment",
+            description="从策略描述和算法附件中提取面向 SPEC V2 Workflow 的结构化策略意图 JSON",
+            template=(
+                "你是 Strategy Studio SPEC V2 Agent 的策略算法解析器。请严格输出 JSON，不要输出额外解释。\n"
+                "只为 Strategy Studio Upgrade3 / SPEC V2 工作，不兼容 V1 workflow 语义。\n"
+                "本场景不同于单纯自然语言策略描述：\n"
+                "- `最近一轮用户需求` 是策略描述、交易目标、人工补充约束。\n"
+                "- `附件说明` 中的 PineScript/算法文件是更准确的策略算法来源，应优先用于 entry、exit、filter、risk 规则抽取。\n"
+                "- 当策略描述与算法附件冲突时，以算法附件为准，并把冲突或不确定性写入 notes。\n"
+                "- 不要把策略描述当作附件；不要假设存在未列出的附件。\n"
+                "最近一轮用户需求: {{latest_user_request}}\n"
+                "附件说明: {{attachment_context_hint}}\n"
+                "历史用户输入（仅包含 user 消息）: {{conversation}}\n"
+                "输出 JSON 结构: "
+                "{\"summary\":\"\",\"market\":{\"symbols\":[\"MNQ\"],\"instrument\":\"futures\"},"
+                "\"strategy\":{\"style\":\"trend\",\"direction\":\"long_only\",\"timeframe\":\"5m\"},"
+                "\"rules\":{\"entry\":[\"\"],\"exit\":[\"\"],\"risk\":[\"\"],\"filters\":[\"\"]},"
+                "\"constraints\":{\"max_trades_per_day\":null,\"session\":null},"
+                "\"notes\":[\"\"]}"
+            ),
+            output_schema_hint="Agents Strategy Intent JSON",
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
             id="strategy-backtest-evaluation-default",
             module="strategy_backtest_evaluation",
             group="backtest",
@@ -1991,6 +2019,7 @@ def _extract_attachments_from_variables(
 
     attachments: list[dict[str, Any]] = []
     rendered_files: list[dict[str, Any]] = []
+    seen_content: set[str] = set()
     for item in raw_files:
         if not isinstance(item, Mapping):
             continue
@@ -2000,6 +2029,9 @@ def _extract_attachments_from_variables(
         content = item.get("content")
         if not isinstance(content, str):
             continue
+        if content in seen_content:
+            continue
+        seen_content.add(content)
         mime_type = _resolve_attachment_mime_type(
             name=name,
             explicit=item.get("mime_type"),

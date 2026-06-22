@@ -81,6 +81,7 @@ def _build_attachment_context_hint(files: list[dict[str, Any]]) -> str:
 
 
 _STRATEGY_STUDIO_V2_INTENT_MODULE = "agents_strategy_studio_v2_intent"
+_STRATEGY_STUDIO_V2_INTENT_WITH_ALGORITHM_MODULE = "agents_strategy_studio_v2_intent_with_algorithm"
 _STRATEGY_STUDIO_V2_WORKFLOW_REVISION_MODULE = "agents_strategy_studio_v2_workflow_revision"
 _STRATEGY_STUDIO_V2_WORKFLOW_EVALUATION_MODULE = "agents_strategy_studio_v2_workflow_evaluation"
 
@@ -474,8 +475,13 @@ class AgentsService:
             state="running",
         )
         llm_variables = self._build_llm_variables(session)
+        module = (
+            _STRATEGY_STUDIO_V2_INTENT_WITH_ALGORITHM_MODULE
+            if self._has_algorithm_attachment(llm_variables)
+            else _STRATEGY_STUDIO_V2_INTENT_MODULE
+        )
         prompt_result = await self._llm_service.run(
-            module=_STRATEGY_STUDIO_V2_INTENT_MODULE,
+            module=module,
             variables={
                 **llm_variables,
                 "examples": self._registry_store.get_agent(session.agent_id).examples,
@@ -1052,22 +1058,6 @@ class AgentsService:
     def _build_llm_variables(self, session: AgentChatSession) -> dict[str, Any]:
         latest_request = self._latest_user_request(session)
         files: list[dict[str, Any]] = []
-        context_files = session.context.get("files")
-        if isinstance(context_files, list):
-            for entry in context_files:
-                if not isinstance(entry, Mapping):
-                    continue
-                name = str(entry.get("name") or "").strip()
-                content = str(entry.get("content") or "")
-                if not name or not content:
-                    continue
-                files.append(
-                    {
-                        "name": name,
-                        "content": content,
-                        "mime_type": str(entry.get("mime_type") or entry.get("mimeType") or "text/plain"),
-                    }
-                )
         for entry in self._latest_user_request_attachments(session):
             if not isinstance(entry, Mapping):
                 continue
@@ -1082,24 +1072,37 @@ class AgentsService:
                     "mime_type": str(entry.get("mime_type") or entry.get("mimeType") or "text/plain"),
                 }
             )
-        latest_request_summary = latest_request
-        if self._should_attach_request(latest_request):
-            files.append(
-                {
-                    "name": "strategy_request.md",
-                    "content": latest_request,
-                    "mime_type": "text/markdown",
-                }
-            )
-            latest_request_summary = "完整需求见附件 `strategy_request.md`。"
+        deduped_files: list[dict[str, Any]] = []
+        seen_file_contents: set[str] = set()
+        for item in files:
+            content_key = str(item.get("content") or "")
+            if content_key in seen_file_contents:
+                continue
+            seen_file_contents.add(content_key)
+            deduped_files.append(item)
+        files = deduped_files
         request_context_hint = _build_attachment_context_hint(files)
         return {
-            "latest_user_request": latest_request_summary,
+            "latest_user_request": latest_request,
             "conversation": self._render_conversation(session),
             "request_context_hint": request_context_hint,
             "attachment_context_hint": request_context_hint,
             "files": files,
         }
+
+    @staticmethod
+    def _has_algorithm_attachment(variables: Mapping[str, Any]) -> bool:
+        files = variables.get("files")
+        if not isinstance(files, list):
+            return False
+        for item in files:
+            if not isinstance(item, Mapping):
+                continue
+            name = str(item.get("name") or "").strip().lower()
+            mime_type = str(item.get("mime_type") or item.get("mimeType") or "").strip().lower()
+            if name.endswith(".pine") or "pinescript" in name or "pine" in mime_type:
+                return True
+        return False
 
     def _build_workflow_revision_llm_variables(
         self,

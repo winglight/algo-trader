@@ -63,6 +63,7 @@ import {
   runWorkflowAsync,
   saveWorkflow,
   saveWorkflowMetadata,
+  selectWorkspace,
   startStageJob,
   validateRiskEeSpec,
   validateWorkflow,
@@ -217,12 +218,18 @@ const buildAgentAttachment = (name: string, content: string, mimeType = 'text/pl
 });
 
 const serializeAgentAttachments = (attachments: AgentAttachment[]) => (
-  attachments.map((item) => ({
-    name: item.name,
-    content: item.content,
-    mimeType: item.mimeType,
-    size: item.size
-  }))
+  attachments.reduce<Array<{ name: string; content: string; mimeType: string; size: number }>>((items, item) => {
+    if (items.some((existing) => existing.content === item.content)) {
+      return items;
+    }
+    items.push({
+      name: item.name,
+      content: item.content,
+      mimeType: item.mimeType,
+      size: item.size
+    });
+    return items;
+  }, [])
 );
 
 const getAgentSessionArtifacts = (session: StudioAgentSession | null): StudioAgentArtifact[] => (
@@ -3156,6 +3163,9 @@ interface StudioWorkbenchPageProps {
 function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageProps) {
   const dispatch = useAppDispatch();
   const activeView = useAppSelector((state) => state.studioShell.activeView);
+  const initialWorkspaceIdRef = useRef<string | null>(
+    typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('workspaceId')
+  );
 
   useEffect(() => {
     dispatch(setActiveView(initialView));
@@ -3607,7 +3617,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   }, [workspaceWorkflowAvailability, workspaceWorkflowQuery]);
 
   const refreshBase = useCallback(async (preferredWorkflowId?: string | null) => {
-    const workspaceResponse = await fetchActiveWorkspace();
+    const requestedWorkspaceId = initialWorkspaceIdRef.current;
+    initialWorkspaceIdRef.current = null;
+    const workspaceResponse = requestedWorkspaceId
+      ? await selectWorkspace(requestedWorkspaceId)
+      : await fetchActiveWorkspace();
     const effectiveWorkspace = workspaceResponse.workspace;
     const workspaceId = effectiveWorkspace.workspaceId || DEFAULT_WORKSPACE_ID;
     const [workflowResponse, workflowListResponse, registryResponse] = await Promise.all([
@@ -5379,7 +5393,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       const nextAttachments = await Promise.all(
         files.map(async (file) => buildAgentAttachment(file.name, await file.text(), file.type || 'text/plain'))
       );
-      setAgentAttachments((current) => [...current, ...nextAttachments]);
+      setAgentAttachments((current) => {
+        const existingContents = new Set(current.map((item) => item.content));
+        return [
+          ...current,
+          ...nextAttachments.filter((item) => !existingContents.has(item.content))
+        ];
+      });
     } catch (attachmentError) {
       setAgentDialogError(attachmentError instanceof Error ? attachmentError.message : 'Failed to read attachment');
     }
