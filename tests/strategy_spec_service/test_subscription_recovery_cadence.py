@@ -64,9 +64,12 @@ async def test_subscription_recovery_queue_is_throttled_by_timeframe() -> None:
         "subscription_bindings": [{"stream": "bars", "timeframe": "5m"}],
     }
 
-    assert service._queue_market_data_subscription_recovery(deployment) is True
+    assert service._queue_market_data_subscription_recovery(deployment) == "queued"
     await asyncio.sleep(0)
-    assert service._queue_market_data_subscription_recovery(deployment) is False
+    assert (
+        service._queue_market_data_subscription_recovery(deployment)
+        == "skipped_by_cooldown"
+    )
 
     assert calls == [7]
 

@@ -7545,7 +7545,20 @@ class MarketDataService:
                         "source": reason,
                     },
                 )
-                return False
+                await self._restart_ib_gateway(
+                    reason="ib_market_data_recovery",
+                    details={
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "stream": stream,
+                        "attempts": attempt_number,
+                        "source": reason,
+                        "competing_symbol": competing_session.get("symbol"),
+                        "competing_stream": competing_session.get("stream"),
+                    },
+                    reconnect_client=True,
+                )
+                return True
             details = {
                 "subscription_id": subscription_id,
                 "symbol": handle.config.symbol,
@@ -8080,6 +8093,19 @@ class MarketDataService:
                         "attempts": attempt_number,
                         "competing_symbol": competing_session.get("symbol"),
                     },
+                )
+                await self._restart_ib_gateway(
+                    reason="ib_market_data_recovery",
+                    details={
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "stream": stream,
+                        "attempts": attempt_number,
+                        "source": "stream_watchdog",
+                        "competing_symbol": competing_session.get("symbol"),
+                        "competing_stream": competing_session.get("stream"),
+                    },
+                    reconnect_client=True,
                 )
                 return
             invoked = await self._request_service_restart(

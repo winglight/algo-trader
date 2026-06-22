@@ -1016,6 +1016,79 @@ async def test_force_restart_escalates_to_ib_after_recent_service_restart(
     await service.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_force_restart_escalates_competing_live_session_to_ib_restart(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_restart_threshold=1,
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+            ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+
+    async def _fake_resolve_contract(_config):
+        return SimpleNamespace(conId=1)
+
+    async def _fake_start(self, *, start_bars: bool = True) -> None:
+        _ = start_bars
+        self.started_at = monotonic()
+
+    stop = AsyncMock(return_value=True)
+    request_restart = AsyncMock(return_value=True)
+    restart_ib = AsyncMock(return_value=True)
+
+    monkeypatch.setattr(service, "_resolve_contract", _fake_resolve_contract)
+    monkeypatch.setattr(service, "_ensure_bootstrap_task", Mock())
+    monkeypatch.setattr(service, "_request_service_restart", request_restart)
+    monkeypatch.setattr(service, "_restart_ib_gateway", restart_ib)
+    monkeypatch.setattr("src.market_data.service._SubscriptionHandle.start", _fake_start)
+    monkeypatch.setattr("src.market_data.service._SubscriptionHandle.stop", stop)
+
+    await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="bar_5m",
+        ),
+        owner_id="spec-deployment:8",
+    )
+    await service._record_competing_live_session(
+        subscription_id="MNQ",
+        symbol="MNQ",
+        stream="ticker_snapshot",
+        error_text="Error 10197: competing live session",
+    )
+    await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="5m",
+        ),
+        owner_id="spec-deployment:8",
+        force_restart=True,
+    )
+
+    request_restart.assert_not_awaited()
+    restart_ib.assert_awaited_once()
+    assert restart_ib.await_args.kwargs["reason"] == "ib_market_data_recovery"
+    assert restart_ib.await_args.kwargs["details"]["source"] == "subscription_force_restart"
+    stop.assert_not_awaited()
+    await service.shutdown()
+
+
 def test_ensure_handle_streams_starts_price_stream_for_latest_price_only() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     handle = SimpleNamespace(
@@ -1585,6 +1658,54 @@ async def test_competing_live_session_does_not_escalate_after_service_restart(
 
     request_restart.assert_not_awaited()
     restart_ib.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_restart_stream_escalates_competing_live_session_to_ib_restart(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_restart_threshold=1,
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+            ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    await service._record_competing_live_session(
+        subscription_id="MNQ",
+        symbol="MNQ",
+        stream="ticker_snapshot",
+        error_text="Error 10197: competing live session",
+    )
+
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_bars=True,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+    )
+    handle = SimpleNamespace(
+        config=config,
+        stop_bar_stream=AsyncMock(),
+    )
+    request_restart = AsyncMock(return_value=True)
+    restart_ib = AsyncMock(return_value=True)
+    monkeypatch.setattr(service, "_request_service_restart", request_restart)
+    monkeypatch.setattr(service, "_restart_ib_gateway", restart_ib)
+
+    await service._restart_stream(handle, "bars")
+
+    request_restart.assert_not_awaited()
+    restart_ib.assert_awaited_once()
+    assert restart_ib.await_args.kwargs["reason"] == "ib_market_data_recovery"
+    assert restart_ib.await_args.kwargs["details"]["source"] == "stream_watchdog"
+    handle.stop_bar_stream.assert_not_awaited()
 
 
 @pytest.mark.asyncio
