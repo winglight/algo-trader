@@ -240,7 +240,7 @@ const getAgentSessionArtifacts = (session: StudioAgentSession | null): StudioAge
 
 const getWorkflowIdFromAgentSession = (session: StudioAgentSession | null): string | null => {
   const artifacts = [...getAgentSessionArtifacts(session)].reverse();
-  for (const type of ['workflow_apply_result', 'workflow_revision']) {
+  for (const type of ['workflow_apply_result', 'workflow_revision', 'workflow_draft']) {
     const artifact = artifacts.find((item) => item.type === type);
     const metadataId = stringValue(artifact?.metadata?.workflowId);
     if (metadataId) {
@@ -2350,6 +2350,29 @@ const normalizeWorkflowEditorDraft = (
   return workflow as unknown as StudioWorkflowDefinition;
 };
 
+const normalizeGeneratedWorkflowDraft = (
+  value: Record<string, unknown>,
+  workflowId: string
+): StudioWorkflowDefinition => {
+  const workflow: Record<string, unknown> = {
+    ...unwrapWorkflowEditorInput(value),
+    workflowId
+  };
+  if (typeof workflow.name !== 'string' || !workflow.name.trim()) {
+    throw new Error('name is required.');
+  }
+  if (!workflow.executionProfile || typeof workflow.executionProfile !== 'object' || Array.isArray(workflow.executionProfile)) {
+    throw new Error('executionProfile must be an object.');
+  }
+  if (!Array.isArray(workflow.nodes)) {
+    throw new Error('nodes must be an array.');
+  }
+  if (!Array.isArray(workflow.edges)) {
+    throw new Error('edges must be an array.');
+  }
+  return workflow as unknown as StudioWorkflowDefinition;
+};
+
 const parseChartNumber = (value: unknown): number | null => {
   const next = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(next) ? next : null;
@@ -3327,13 +3350,37 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const agentAttachmentInputRef = useRef<HTMLInputElement | null>(null);
   const agentHistoryArtifactsRef = useRef<HTMLDivElement | null>(null);
   const agentHistoryDeleteConfirmButtonRef = useRef<HTMLButtonElement | null>(null);
+  const refreshAgentRunsForSession = useCallback(async (sessionId: string) => {
+    const result = await fetchAgentRuns();
+    const nextRuns = (result.items ?? []).filter((run) => run.sessionId === sessionId);
+    setAgentRuns((current) => [
+      ...nextRuns,
+      ...current.filter((run) => run.sessionId !== sessionId)
+    ]);
+  }, []);
   const visibleAgentRuns = useMemo(
-    () =>
-      agentSession
-        ? agentRuns
+    () => {
+      if (!agentSession) {
+        return [];
+      }
+      const latestUserMessageAt = Math.max(
+        0,
+        ...agentSession.messages
+          .filter((message) => message.role === 'user')
+          .map((message) => new Date(message.createdAt).getTime())
+          .filter((time) => Number.isFinite(time))
+      );
+      return agentRuns
             .filter((run) => run.sessionId === agentSession.sessionId)
+            .filter((run) => {
+              if (!latestUserMessageAt) {
+                return true;
+              }
+              const createdAt = new Date(run.createdAt).getTime();
+              return Number.isFinite(createdAt) && createdAt + 1000 >= latestUserMessageAt;
+            })
             .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime())
-        : [],
+    },
     [agentRuns, agentSession]
   );
 
@@ -4046,6 +4093,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           next[index] = event.session;
           return next;
         });
+        void refreshAgentRunsForSession(event.sessionId);
       },
       onError: (subscriptionError) => {
         setAgentDialogError(subscriptionError.message);
@@ -4054,7 +4102,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     return () => {
       subscription.dispose();
     };
-  }, [agentSession?.sessionId]);
+  }, [agentSession?.sessionId, refreshAgentRunsForSession]);
 
   useEffect(() => {
     if (!agentSession?.sessionId) {
@@ -4062,16 +4110,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       return;
     }
     let cancelled = false;
-    void fetchAgentRuns()
-      .then((result) => {
+    void refreshAgentRunsForSession(agentSession.sessionId)
+      .then(() => {
         if (cancelled) {
           return;
         }
-        setAgentRuns((result.items ?? []).filter((run) => run.sessionId === agentSession.sessionId));
       })
       .catch(() => {
         if (!cancelled) {
-          setAgentRuns([]);
+          setAgentRuns((current) => current.filter((run) => run.sessionId !== agentSession.sessionId));
         }
       });
     const subscription = subscribeAgentRunEvents({
@@ -4098,7 +4145,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       cancelled = true;
       subscription.dispose();
     };
-  }, [agentSession?.sessionId]);
+  }, [agentSession?.sessionId, refreshAgentRunsForSession]);
 
   useEffect(() => {
     if (!agentMessagesRef.current) {
@@ -5339,17 +5386,20 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         agentDialogContext
       );
       setAgentPrompt('');
-      let nextSession = session;
-      if (mode === 'research-workflow') {
-        nextSession = await appendAgentSessionMessage(session.sessionId, prompt, serializeAgentAttachments(agentAttachments));
-        setAgentAttachments([]);
-      }
       const researchWorkflowId = mode === 'research-workflow' ? researchLinkedWorkflowId(agentResearchSource) : '';
       const command = mode === 'research-workflow'
-        ? (researchWorkflowId ? '/modify_workflow' : '/generate_strategy_intent')
+        ? `${researchWorkflowId ? '/modify_workflow' : '/generate_strategy_intent'}\n\n${prompt}`
         : prompt;
-      const updated = await appendAgentSessionMessage(nextSession.sessionId, command);
+      const updated = await appendAgentSessionMessage(
+        session.sessionId,
+        command,
+        mode === 'research-workflow' ? serializeAgentAttachments(agentAttachments) : []
+      );
+      if (mode === 'research-workflow') {
+        setAgentAttachments([]);
+      }
       setAgentSession(updated);
+      void refreshAgentRunsForSession(updated.sessionId);
     } catch (agentError) {
       setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to start agent session');
     } finally {
@@ -5370,6 +5420,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         serializeAgentAttachments(agentAttachments)
       );
       setAgentSession(session);
+      void refreshAgentRunsForSession(session.sessionId);
       setAgentPrompt('');
       setAgentAttachments([]);
     } catch (agentError) {
@@ -5395,6 +5446,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         ));
       const updated = await appendAgentSessionMessage(session.sessionId, '/help');
       setAgentSession(updated);
+      void refreshAgentRunsForSession(updated.sessionId);
       setAgentPrompt('');
     } catch (agentError) {
       setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to load agent help');
@@ -5448,8 +5500,53 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       : (await triggerAgentSessionAction(sessionId, action.actionId), await fetchAgentSession(sessionId));
   };
 
+  const handleSaveGeneratedWorkflow = async (
+    session: StudioAgentSession,
+    setActionError: (message: string | null) => void = setAgentDialogError
+  ): Promise<boolean> => {
+    const draftArtifact = [...getAgentSessionArtifacts(session)].reverse().find((artifact) => artifact.type === 'workflow_draft');
+    const draftContent = asPlainRecord(draftArtifact?.content);
+    if (!draftContent) {
+      setActionError('No workflow draft artifact is available.');
+      return false;
+    }
+    setAgentBusy(true);
+    setActionError(null);
+    try {
+      const draftWorkflow = unwrapWorkflowEditorInput(draftContent);
+      const created = await createWorkflow({
+        name: stringValue(draftWorkflow.name) || 'Agent Generated Workflow',
+        description: stringValue(draftWorkflow.description) || null,
+        category: stringValue(draftWorkflow.category) || 'research'
+      });
+      const workflow = normalizeGeneratedWorkflowDraft(draftContent, created.workflow.workflowId);
+      const response = await saveWorkflow(created.workflow.workflowId, {
+        workflow,
+        sourceWorkspaceId: created.sourceWorkspaceId,
+        changeNote: 'Save agent-generated workflow draft'
+      });
+      setWorkflowDetail(response);
+      setWorkflowDraft(response.workflow);
+      setSelectedWorkflowId(response.workflow.workflowId);
+      setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
+      setStatus('Workflow saved.');
+      await refreshBase(response.workflow.workflowId);
+      closeAgentDialog();
+      return true;
+    } catch (saveError) {
+      setActionError(saveError instanceof Error ? saveError.message : 'Failed to save generated workflow');
+      return false;
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
   const handleRunAgentAction = async (action: Pick<StudioAgentAction, 'actionId' | 'command'>) => {
     if (!agentSession) {
+      return;
+    }
+    if (action.actionId === 'save_workflow') {
+      await handleSaveGeneratedWorkflow(agentSession);
       return;
     }
     if (action.command.trim() === '/artifacts') {
@@ -5483,6 +5580,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     try {
       const refreshed = await runAgentSessionAction(agentSession.sessionId, action);
       updateAgentSessionSnapshot(refreshed);
+      void refreshAgentRunsForSession(refreshed.sessionId);
       const appliedWorkflow = action.actionId === 'apply_workflow_revision'
         ? await openAppliedWorkflowInDesigner(refreshed, { closeDialog: true })
         : false;
@@ -5505,6 +5603,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     try {
       const session = await appendAgentSessionMessage(selectedAgentHistorySession.sessionId, agentHistoryPrompt.trim());
       updateAgentSessionSnapshot(session);
+      void refreshAgentRunsForSession(session.sessionId);
       setAgentHistoryPrompt('');
       await refreshBase();
     } catch (agentError) {
@@ -5516,6 +5615,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
   const handleRunAgentHistoryAction = async (action: Pick<StudioAgentAction, 'actionId' | 'command'>) => {
     if (!selectedAgentHistorySession) {
+      return;
+    }
+    if (action.actionId === 'save_workflow') {
+      await handleSaveGeneratedWorkflow(selectedAgentHistorySession, setAgentHistoryError);
       return;
     }
     if (action.command.trim() === '/artifacts') {
@@ -5554,6 +5657,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     try {
       const session = await runAgentSessionAction(selectedAgentHistorySession.sessionId, action);
       updateAgentSessionSnapshot(session);
+      void refreshAgentRunsForSession(session.sessionId);
       const appliedWorkflow = action.actionId === 'apply_workflow_revision'
         ? await openAppliedWorkflowInDesigner(session)
         : false;
