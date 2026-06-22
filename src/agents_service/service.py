@@ -667,7 +667,7 @@ class AgentsService:
         base_name = self._workflow_name_from_intent(intent)
         draft_workflow_id = f"agent-draft-{uuid4().hex[:10]}"
         node_registry = self._build_prompt_node_registry()
-        related_workflow_context = self._extract_target_context(progress_session, "workflow")
+        related_workflow_context = self._try_extract_target_context(progress_session, "workflow")
         related_workflow = related_workflow_context if related_workflow_context else None
         llm_variables = self._build_workflow_generation_llm_variables(
             progress_session,
@@ -2257,13 +2257,23 @@ class AgentsService:
         session: AgentChatSession,
         target: str,
     ) -> Mapping[str, Any]:
+        payload = self._try_extract_target_context(session, target)
+        if isinstance(payload, Mapping):
+            return payload
+        raise RuntimeError(f"{target} context marker is missing from latest request")
+
+    def _try_extract_target_context(
+        self,
+        session: AgentChatSession,
+        target: str,
+    ) -> Mapping[str, Any] | None:
         session_context = session.context.get(target)
         if isinstance(session_context, Mapping):
             return session_context
         latest_request = self._latest_user_request(session)
         marker = "Current workflow context:"
         if marker not in latest_request:
-            raise RuntimeError(f"{target} context marker is missing from latest request")
+            return None
         raw_context = latest_request.split(marker, 1)[1].strip()
         if not raw_context:
             raise RuntimeError(f"{target} context payload is empty")

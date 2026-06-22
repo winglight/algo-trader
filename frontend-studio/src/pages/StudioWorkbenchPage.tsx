@@ -3370,7 +3370,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           .map((message) => new Date(message.createdAt).getTime())
           .filter((time) => Number.isFinite(time))
       );
-      return agentRuns
+      const latestRelevantRuns = agentRuns
             .filter((run) => run.sessionId === agentSession.sessionId)
             .filter((run) => {
               if (!latestUserMessageAt) {
@@ -3379,7 +3379,23 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               const createdAt = new Date(run.createdAt).getTime();
               return Number.isFinite(createdAt) && createdAt + 1000 >= latestUserMessageAt;
             })
-            .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime())
+            .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime());
+      return latestRelevantRuns.filter((run) => {
+        if (run.status !== 'failed') {
+          return true;
+        }
+        const createdAt = new Date(run.createdAt).getTime();
+        if (!Number.isFinite(createdAt)) {
+          return true;
+        }
+        return !latestRelevantRuns.some((candidate) => {
+          if (candidate.runId === run.runId || candidate.actionId !== run.actionId || candidate.status === 'failed') {
+            return false;
+          }
+          const candidateCreatedAt = new Date(candidate.createdAt).getTime();
+          return Number.isFinite(candidateCreatedAt) && candidateCreatedAt > createdAt;
+        });
+      });
     },
     [agentRuns, agentSession]
   );
@@ -6045,6 +6061,18 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                           ))}
                         </div>
                         {run.error ? <div className={styles.agentRunError}>{run.error}</div> : null}
+                        {run.status === 'failed' && run.actionId === 'generate_workflow' ? (
+                          <div className={styles.agentRunActions}>
+                            <button
+                              type="button"
+                              className={styles.secondaryButton}
+                              onClick={() => void handleRunAgentAction({ actionId: 'generate_workflow', command: '/generate_workflow' })}
+                              disabled={agentBusy}
+                            >
+                              Regenerate Workflow
+                            </button>
+                          </div>
+                        ) : null}
                       </div>
                     ))}
                   </div>

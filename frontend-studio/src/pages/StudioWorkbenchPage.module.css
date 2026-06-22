@@ -1730,6 +1730,12 @@
   word-break: break-word;
 }
 
+.agentRunActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .agentComposer {
   margin-top: 16px;
   padding-top: 16px;

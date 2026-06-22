@@ -120,6 +120,13 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert "strategy_studio_upgrade3.md" not in variables["attachment_context_hint"]
 
 
+def test_missing_workflow_context_is_optional_for_workflow_generation() -> None:
+    service = AgentsService.__new__(AgentsService)
+    session = _session_with_pinescript_attachment()
+
+    assert service._try_extract_target_context(session, "workflow") is None  # noqa: SLF001
+
+
 def test_prompt_node_registry_is_local_and_contains_trade_signal_contract() -> None:
     registry = AgentsService._build_prompt_node_registry()  # noqa: SLF001
     by_type = {item["nodeType"]: item for item in registry}
