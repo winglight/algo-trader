@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+import logging
 from collections import Counter
+from datetime import UTC, datetime
 from typing import Any, Mapping
 from uuid import uuid4
 
@@ -17,6 +21,9 @@ from .simulation_evaluation_schemas import (
 from .simulation_runner import StudioSimulationRunner
 from .monte_carlo_repository import StudioMonteCarloRepository
 
+LOGGER = logging.getLogger(__name__)
+_ACTIVE_EVALUATION_STATUSES = {"queued", "running"}
+
 
 class StudioSimulationAiEvaluationService:
     def __init__(
@@ -26,11 +33,22 @@ class StudioSimulationAiEvaluationService:
         runner: StudioSimulationRunner,
         llm_service: LlmService | None = None,
         monte_carlo_repository: StudioMonteCarloRepository | None = None,
+        llm_timeout_seconds: float = 300.0,
     ) -> None:
         self._repository = repository
         self._runner = runner
         self._llm_service = llm_service
         self._monte_carlo_repository = monte_carlo_repository
+        self._llm_timeout_seconds = max(float(llm_timeout_seconds), 1.0)
+        self._tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
+
+    async def aclose(self) -> None:
+        tasks = list(self._tasks.values())
+        self._tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def latest(self, run_id: str) -> dict[str, Any] | None:
         await self._runner.get_run(run_id)
@@ -40,26 +58,120 @@ class StudioSimulationAiEvaluationService:
         run = await self._runner.get_run(run_id)
         if run.status != "completed":
             raise ValueError("Simulation AI evaluation requires a completed run")
-        summary = await self._build_input_summary(run_id, include_events=request.include_events)
-        if self._llm_service is None:
-            return await self._repository.save_evaluation(
+        latest = await self._repository.latest_for_run(run_id)
+        if latest is not None and str(latest.get("status") or "") in _ACTIVE_EVALUATION_STATUSES:
+            self._start_background_evaluation(run_id, request)
+            return latest
+        queued = await self._save_evaluation(
+            evaluation_id=f"sim_eval_{uuid4().hex[:16]}",
+            run_id=run_id,
+            status="queued",
+            template_id=request.template_id,
+            llm_log_id=None,
+            input_summary={
+                "runId": run_id,
+                "status": "queued",
+                "queuedAt": datetime.now(UTC).isoformat(),
+            },
+            evaluation=None,
+            error_message=None,
+        )
+        self._start_background_evaluation(run_id, request)
+        return queued
+
+    async def generate_now(self, run_id: str, request: StudioSimulationAiEvaluationGenerateRequest) -> dict[str, Any]:
+        return await self._generate_now(run_id, request)
+
+    def _start_background_evaluation(self, run_id: str, request: StudioSimulationAiEvaluationGenerateRequest) -> None:
+        existing = self._tasks.get(run_id)
+        if existing is not None and not existing.done():
+            return
+        task = asyncio.create_task(self._generate_now(run_id, request))
+        self._tasks[run_id] = task
+
+        def _discard(completed: asyncio.Task[dict[str, Any]]) -> None:
+            if self._tasks.get(run_id) is completed:
+                self._tasks.pop(run_id, None)
+            with contextlib.suppress(asyncio.CancelledError):
+                exc = completed.exception()
+                if exc is not None:
+                    LOGGER.error(
+                        "Simulation AI evaluation task failed for %s",
+                        run_id,
+                        exc_info=(type(exc), exc, exc.__traceback__),
+                    )
+
+        task.add_done_callback(_discard)
+
+    async def _generate_now(self, run_id: str, request: StudioSimulationAiEvaluationGenerateRequest) -> dict[str, Any]:
+        run = await self._runner.get_run(run_id)
+        if run.status != "completed":
+            raise ValueError("Simulation AI evaluation requires a completed run")
+        await self._save_evaluation(
+            evaluation_id=f"sim_eval_{uuid4().hex[:16]}",
+            run_id=run_id,
+            status="running",
+            template_id=request.template_id,
+            llm_log_id=None,
+            input_summary={
+                "runId": run_id,
+                "status": "running",
+                "startedAt": datetime.now(UTC).isoformat(),
+            },
+            evaluation=None,
+            error_message=None,
+        )
+        summary: dict[str, Any] = {
+            "runId": run_id,
+            "status": "running",
+        }
+        try:
+            summary = await self._build_input_summary(run_id, include_events=request.include_events)
+            if self._llm_service is None:
+                return await self._save_evaluation(
+                    evaluation_id=f"sim_eval_{uuid4().hex[:16]}",
+                    run_id=run_id,
+                    status="llm_not_configured",
+                    template_id=request.template_id,
+                    llm_log_id=None,
+                    input_summary=summary,
+                    evaluation=None,
+                    error_message="LLM service is not configured",
+                )
+            result = await asyncio.wait_for(
+                self._llm_service.run(
+                    module="strategy_simulation_evaluation",
+                    template_id=request.template_id,
+                    variables=self._llm_variables(summary),
+                    request_id=run_id,
+                ),
+                timeout=self._llm_timeout_seconds,
+            )
+        except TimeoutError:
+            return await self._save_evaluation(
                 evaluation_id=f"sim_eval_{uuid4().hex[:16]}",
                 run_id=run_id,
-                status="llm_not_configured",
+                status="llm_request_failed",
                 template_id=request.template_id,
                 llm_log_id=None,
                 input_summary=summary,
                 evaluation=None,
-                error_message="LLM service is not configured",
+                error_message=f"Simulation AI evaluation timed out after {self._llm_timeout_seconds:g} seconds",
             )
-        result = await self._llm_service.run(
-            module="strategy_simulation_evaluation",
-            template_id=request.template_id,
-            variables=self._llm_variables(summary),
-            request_id=run_id,
-        )
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("Simulation AI evaluation failed before LLM result for %s", run_id)
+            return await self._save_evaluation(
+                evaluation_id=f"sim_eval_{uuid4().hex[:16]}",
+                run_id=run_id,
+                status="llm_request_failed",
+                template_id=request.template_id,
+                llm_log_id=None,
+                input_summary=summary,
+                evaluation=None,
+                error_message=str(exc) or "LLM request failed",
+            )
         if not result.ok:
-            return await self._repository.save_evaluation(
+            return await self._save_evaluation(
                 evaluation_id=f"sim_eval_{uuid4().hex[:16]}",
                 run_id=run_id,
                 status="llm_request_failed",
@@ -70,7 +182,7 @@ class StudioSimulationAiEvaluationService:
                 error_message=result.error or "LLM request failed",
             )
         if not isinstance(result.json_payload, dict):
-            return await self._repository.save_evaluation(
+            return await self._save_evaluation(
                 evaluation_id=f"sim_eval_{uuid4().hex[:16]}",
                 run_id=run_id,
                 status="llm_parse_failed",
@@ -82,7 +194,7 @@ class StudioSimulationAiEvaluationService:
             )
         evaluation = dict(result.json_payload)
         evaluation.setdefault("runId", run_id)
-        return await self._repository.save_evaluation(
+        return await self._save_evaluation(
             evaluation_id=f"sim_eval_{uuid4().hex[:16]}",
             run_id=run_id,
             status="evaluated",
@@ -98,7 +210,7 @@ class StudioSimulationAiEvaluationService:
             raise ValueError("Manual simulation AI evaluation requires a completed run")
         evaluation = self._normalize_manual_evaluation(run_id, request.evaluation)
         summary = await self._build_input_summary(run_id, include_events=0)
-        return await self._repository.save_evaluation(
+        return await self._save_evaluation(
             evaluation_id=f"sim_eval_{uuid4().hex[:16]}",
             run_id=run_id,
             status="manual_evaluated",
@@ -107,6 +219,33 @@ class StudioSimulationAiEvaluationService:
             input_summary=summary,
             evaluation=evaluation,
         )
+
+    async def _save_evaluation(
+        self,
+        *,
+        evaluation_id: str,
+        run_id: str,
+        status: str,
+        template_id: str | None,
+        llm_log_id: str | None,
+        input_summary: Mapping[str, Any],
+        evaluation: Mapping[str, Any] | None,
+        error_message: str | None = None,
+    ) -> dict[str, Any]:
+        saved = await self._repository.save_evaluation(
+            evaluation_id=evaluation_id,
+            run_id=run_id,
+            status=status,
+            template_id=template_id,
+            llm_log_id=llm_log_id,
+            input_summary=input_summary,
+            evaluation=evaluation,
+            error_message=error_message,
+        )
+        notify = getattr(self._runner, "notify_run_updated", None)
+        if callable(notify):
+            await notify(run_id)
+        return saved
 
     async def _build_input_summary(self, run_id: str, *, include_events: int) -> dict[str, Any]:
         report = await self._runner.get_report(run_id)

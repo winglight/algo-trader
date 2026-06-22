@@ -554,6 +554,9 @@ def create_app(
                 await backtest_runner.aclose()
             if simulation_runner is not None:
                 await simulation_runner.aclose()
+            simulation_ai_evaluation_service = getattr(app.state, "strategy_studio_simulation_ai_evaluation_service", None)
+            if isinstance(simulation_ai_evaluation_service, StudioSimulationAiEvaluationService):
+                await simulation_ai_evaluation_service.aclose()
             if registrar is not None:
                 await registrar.stop()
             await stop_discovered_service_clients(client_bootstrap_task, client_bootstrap)

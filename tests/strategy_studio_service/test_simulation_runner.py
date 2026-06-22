@@ -9,6 +9,7 @@ import pytest
 import src.strategy_studio_service.simulation_runner as simulation_runner_module
 from src.sim_service.schemas import SimEstimateRequest, SimEstimateResponse
 from src.strategy_studio_service.monte_carlo_inputs import build_studio_simulation_monte_carlo_input
+from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition
 from src.strategy_studio_service.simulation_runner import _BarSubscription, _ExperimentResult, _ReplayData, StudioSimulationRunner
 from src.strategy_studio_service.simulation_schemas import (
     StudioSimulationReportResponse,
@@ -110,6 +111,18 @@ def _runner(asset_service: _CapturingAssetSimulationService) -> StudioSimulation
     runner = object.__new__(StudioSimulationRunner)
     runner._asset_simulation_service = asset_service
     return runner
+
+
+def test_workflow_definition_accepts_preset_origin_from_stored_versions() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-preset-origin",
+            "name": "Preset Origin Workflow",
+            "origin": {"sourceType": "preset"},
+        }
+    )
+
+    assert workflow.origin.source_type == "preset"
 
 
 def _reverse_signal_ee(policy: str = "close_immediately"):

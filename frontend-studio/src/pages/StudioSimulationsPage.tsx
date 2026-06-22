@@ -50,6 +50,7 @@ type SimulationStreamPayload = {
   run?: StudioSimulationRunSummary;
   recentLogs?: StudioSimulationLogEntry[];
   stages?: StudioSimulationStageResult[];
+  aiEvaluation?: StudioSimulationAiEvaluation | null;
 };
 
 const todayDate = () => new Date().toISOString().slice(0, 10);
@@ -83,6 +84,8 @@ const formatDuration = (seconds: unknown) => {
   if (hours <= 0) return `${minutes}m ${remainingSeconds}s`;
   return `${hours}h ${remainingMinutes}m`;
 };
+
+const isActiveAiEvaluationStatus = (status?: unknown) => ['queued', 'running'].includes(String(status ?? '').toLowerCase());
 
 const formatAge = (value?: string | null) => {
   if (!value) return '-';
@@ -510,6 +513,10 @@ export default function StudioSimulationsPage({
     ?? ''
   );
   const progressWindow = asRecord(currentExperimentDiagnostics.progressWindow);
+  const selectedRunTitle = selectedRun
+    ? `${selectedRun.strategyName}${selectedRun.workflowVersion != null ? ` - V${selectedRun.workflowVersion}` : ''}`
+    : '';
+  const aiEvaluationActive = aiEvaluating || isActiveAiEvaluationStatus(aiEvaluation?.status);
 
   const buildGuidedCandidates = () => {
     const candidates: Array<Record<string, unknown>> = [];
@@ -786,7 +793,10 @@ export default function StudioSimulationsPage({
   }, [selectedRunId, selectedRun?.status]);
 
   useEffect(() => {
-    if (!selectedRunId || !selectedRun || !['queued', 'running'].includes(selectedRun.status)) {
+    const shouldStream = selectedRun
+      ? ['queued', 'running'].includes(selectedRun.status) || isActiveAiEvaluationStatus(aiEvaluation?.status)
+      : false;
+    if (!selectedRunId || !selectedRun || !shouldStream) {
       return;
     }
     const runId = selectedRunId;
@@ -805,6 +815,10 @@ export default function StudioSimulationsPage({
       if (payload.stages) {
         setStages(payload.stages);
       }
+      if ('aiEvaluation' in payload) {
+        setAiEvaluation(payload.aiEvaluation ?? null);
+        setAiEvaluating(isActiveAiEvaluationStatus(payload.aiEvaluation?.status));
+      }
     };
     source.addEventListener('progress', (event) => {
       applyPayload(JSON.parse((event as MessageEvent).data) as SimulationStreamPayload);
@@ -816,7 +830,7 @@ export default function StudioSimulationsPage({
     });
     source.onerror = () => source.close();
     return () => source.close();
-  }, [selectedRunId, selectedRun?.status]);
+  }, [aiEvaluation?.status, selectedRunId, selectedRun?.status]);
 
   const submit = async () => {
     const workflowId = form.workflowId.trim();
@@ -960,12 +974,12 @@ export default function StudioSimulationsPage({
         includeEvents: 40
       });
       setAiEvaluation(response.evaluation);
+      setAiEvaluating(isActiveAiEvaluationStatus(response.evaluation?.status));
       if (!response.ok && response.error) {
         setError(response.error);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate AI evaluation');
-    } finally {
       setAiEvaluating(false);
     }
   };
@@ -1154,11 +1168,11 @@ export default function StudioSimulationsPage({
                   <h2 className={styles.cardTitle}>
                     {onOpenWorkflow ? (
                       <button type="button" className={styles.titleLinkButton} onClick={() => onOpenWorkflow(selectedRun.workflowId)}>
-                        {selectedRun.strategyName}
+                        {selectedRunTitle}
                       </button>
-                    ) : selectedRun.strategyName}
+                    ) : selectedRunTitle}
                   </h2>
-                  <p className={styles.subtitle}>V{selectedRun.workflowVersion ?? '-'} · {selectedRun.runId} · {selectedRun.statusMessage ?? selectedRun.status}</p>
+                  <p className={styles.subtitle}>{selectedRun.runId} · {selectedRun.statusMessage ?? selectedRun.status}</p>
                 </div>
                 <div className={styles.headerActions}>
                   <button
@@ -1178,11 +1192,7 @@ export default function StudioSimulationsPage({
               </div>
               <div className={styles.metricGrid}>
                 <div><span className={styles.metricLabel}>Progress</span><strong>{formatPercent(selectedRun.progress)}</strong></div>
-                <div><span className={styles.metricLabel}>Current Step</span><strong>{String(currentExperimentSummary.experimentId ?? selectedRun.status)}</strong></div>
-                <div><span className={styles.metricLabel}>Experiment</span><strong>{currentExperimentSummary.experimentIndex && currentExperimentSummary.experimentTotal ? `${currentExperimentSummary.experimentIndex}/${currentExperimentSummary.experimentTotal}` : '-'}</strong></div>
-                <div><span className={styles.metricLabel}>Step Elapsed</span><strong>{formatDuration(currentExperimentDiagnostics.elapsedSeconds)}</strong></div>
                 <div><span className={styles.metricLabel}>Last Heartbeat</span><strong>{formatActivityTime(latestHeartbeatAt, isTerminalSimulationStatus(selectedRun.status))}</strong></div>
-                <div><span className={styles.metricLabel}>Workflow Version</span><strong>V{selectedRun.workflowVersion ?? '-'}</strong></div>
                 <div><span className={styles.metricLabel}>Verdict</span><strong>{selectedRun.verdict ?? '-'}</strong></div>
                 <div><span className={styles.metricLabel}>Confidence</span><strong>{selectedRun.confidenceScore ?? '-'}</strong></div>
                 <div><span className={styles.metricLabel}>Window</span><strong>{formatTime(selectedRun.startTime)} - {formatTime(selectedRun.endTime)}</strong></div>
@@ -1251,10 +1261,10 @@ export default function StudioSimulationsPage({
                   <button
                     className={styles.secondaryButton}
                     type="button"
-                    disabled={aiEvaluating || selectedRun.status !== 'completed'}
+                    disabled={aiEvaluationActive || selectedRun.status !== 'completed'}
                     onClick={() => void runAiEvaluation()}
                   >
-                    {aiEvaluating ? 'Analyzing...' : 'Analyze with LLM'}
+                    {aiEvaluationActive ? 'Analyzing...' : 'Analyze with LLM'}
                   </button>
                   {aiEvaluation && ['llm_request_failed', 'llm_parse_failed', 'llm_not_configured'].includes(String(aiEvaluation.status)) ? (
                     <button
@@ -1477,7 +1487,7 @@ export default function StudioSimulationsPage({
                             ) : null}
                           </div>
                         ) : (
-                          <div className={styles.empty}>{aiEvaluating ? 'Loading AI evaluation...' : 'No AI evaluation generated yet.'}</div>
+                          <div className={styles.empty}>{aiEvaluationActive ? 'Loading AI evaluation...' : 'No AI evaluation generated yet.'}</div>
                         )}
                       </div>
                     </div>

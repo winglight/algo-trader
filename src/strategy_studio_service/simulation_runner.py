@@ -789,6 +789,9 @@ class StudioSimulationRunner:
             return payload
         return None
 
+    async def notify_run_updated(self, run_id: str) -> None:
+        await self._notify(run_id)
+
     async def _run(self, run_id: str) -> None:
         async with self._run_lock:
             await self._run_locked(run_id)

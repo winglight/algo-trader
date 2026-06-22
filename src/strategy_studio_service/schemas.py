@@ -530,7 +530,7 @@ class StrategyStudioRuntimeSpecs(BaseModel):
 class StrategyStudioWorkflowOrigin(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    source_type: Literal["manual", "agent_generated", "imported"] = Field(
+    source_type: Literal["manual", "agent_generated", "imported", "preset"] = Field(
         default="manual",
         alias="sourceType",
     )

@@ -145,7 +145,7 @@ async def delete_simulation_run(run_id: str, request: Request) -> Response:
 async def stream_simulation_run(run_id: str, request: Request) -> StreamingResponse:
     runner = _runner(request)
     try:
-        initial = await runner.progress_payload(run_id)
+        initial = await _simulation_stream_payload(request, runner, run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
 
@@ -153,7 +153,7 @@ async def stream_simulation_run(run_id: str, request: Request) -> StreamingRespo
         version = int(initial.get("streamVersion") or 0)
         yield f"event: progress\ndata: {json.dumps(initial, ensure_ascii=False, default=str)}\n\n"
         initial_run = initial.get("run") or {}
-        if str(initial_run.get("status") or "").lower() in {"completed", "failed", "cancelled"}:
+        if str(initial_run.get("status") or "").lower() in {"completed", "failed", "cancelled"} and not _stream_has_active_ai_evaluation(initial):
             yield f"event: done\ndata: {json.dumps(initial, ensure_ascii=False, default=str)}\n\n"
             return
         while True:
@@ -165,10 +165,11 @@ async def stream_simulation_run(run_id: str, request: Request) -> StreamingRespo
                 break
             if payload is None:
                 continue
+            payload = await _append_ai_evaluation(request, payload, run_id)
             version = int(payload.get("streamVersion") or version)
             yield f"event: progress\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
             run = payload.get("run") or {}
-            if str(run.get("status") or "").lower() in {"completed", "failed", "cancelled"}:
+            if str(run.get("status") or "").lower() in {"completed", "failed", "cancelled"} and not _stream_has_active_ai_evaluation(payload):
                 yield f"event: done\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
                 break
 
@@ -181,6 +182,35 @@ async def stream_simulation_run(run_id: str, request: Request) -> StreamingRespo
             "X-Accel-Buffering": "no",
         },
     )
+
+
+async def _simulation_stream_payload(
+    request: Request,
+    runner: StudioSimulationRunner,
+    run_id: str,
+) -> dict[str, object]:
+    payload = await runner.progress_payload(run_id)
+    return await _append_ai_evaluation(request, payload, run_id)
+
+
+async def _append_ai_evaluation(
+    request: Request,
+    payload: dict[str, object],
+    run_id: str,
+) -> dict[str, object]:
+    service = getattr(request.app.state, "strategy_studio_simulation_ai_evaluation_service", None)
+    if isinstance(service, StudioSimulationAiEvaluationService):
+        evaluation = await service.latest(run_id)
+        payload = dict(payload)
+        payload["aiEvaluation"] = evaluation
+    return payload
+
+
+def _stream_has_active_ai_evaluation(payload: dict[str, object]) -> bool:
+    evaluation = payload.get("aiEvaluation")
+    if not isinstance(evaluation, dict):
+        return False
+    return str(evaluation.get("status") or "") in {"queued", "running"}
 
 
 @router.get("/strategy-studio/simulations/runs/{run_id}/logs", response_model=StudioSimulationLogsResponse)
@@ -301,6 +331,7 @@ async def get_simulation_ai_evaluation(run_id: str, request: Request) -> StudioS
 @router.post(
     "/strategy-studio/simulations/runs/{run_id}/ai-evaluation",
     response_model=StudioSimulationAiEvaluationGenerateResponse,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def generate_simulation_ai_evaluation(
     run_id: str,
@@ -313,12 +344,11 @@ async def generate_simulation_ai_evaluation(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    ok = str(evaluation.get("status") or "") == "evaluated"
     return StudioSimulationAiEvaluationGenerateResponse(
-        ok=ok,
+        ok=True,
         runId=run_id,
         evaluation=evaluation,
-        error=None if ok else str(evaluation.get("error") or "Simulation AI evaluation failed"),
+        error=None,
     )
 
 
