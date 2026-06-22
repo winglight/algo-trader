@@ -1619,6 +1619,29 @@
   text-align: left;
 }
 
+.agentMessageAttachmentList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.agentMessageAttachment {
+  display: inline-flex;
+  align-items: center;
+  max-width: 260px;
+  padding: 4px 8px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 999px;
+  background: #f8fbff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .agentComposer {
   margin-top: 16px;
   padding-top: 16px;
@@ -1690,12 +1713,130 @@
   color: var(--text-secondary);
 }
 
-.agentPromptInput {
-  height: 132px;
-  padding: 14px;
+.agentPromptBox {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
   border-radius: 14px;
   border: 1px solid rgba(203, 216, 230, 0.96);
   background: #ffffff;
+}
+
+.agentAttachmentInput {
+  display: none;
+}
+
+.agentAttachmentList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agentAttachmentCard {
+  position: relative;
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  width: min(360px, 100%);
+  min-height: 58px;
+  padding: 8px 34px 8px 8px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 12px;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.agentAttachmentIcon {
+  width: 46px;
+  height: 46px;
+  border-radius: 8px;
+  background: #3b82f6;
+}
+
+.agentAttachmentIcon::after {
+  content: "";
+  display: block;
+  width: 24px;
+  height: 24px;
+  margin: 10px auto;
+  border: 2px solid rgba(255, 255, 255, 0.86);
+  border-radius: 999px;
+}
+
+.agentAttachmentText {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agentAttachmentText strong,
+.agentAttachmentText span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agentAttachmentText strong {
+  font-weight: 700;
+}
+
+.agentAttachmentText span {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.agentAttachmentRemove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 999px;
+  background: #111827;
+  color: #ffffff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.agentAttachmentRemove:disabled,
+.agentAttachmentAdd:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.agentPromptInputRow {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.agentAttachmentAdd {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-right: 1px solid rgba(203, 216, 230, 0.96);
+  background: transparent;
+  color: #0f172a;
+  cursor: pointer;
+  font: inherit;
+  font-size: 28px;
+  line-height: 1;
+}
+
+.agentPromptInput {
+  height: 132px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: #0f172a;
   width: 100%;
   max-width: 100%;
@@ -1703,6 +1844,7 @@
   overflow-y: auto;
   font: inherit;
   line-height: 1.5;
+  outline: none;
 }
 
 .agentLlmLogList {

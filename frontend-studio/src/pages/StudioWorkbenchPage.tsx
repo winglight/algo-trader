@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type UIEvent } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type DragEvent, type ReactNode, type UIEvent } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
@@ -132,6 +132,13 @@ type ArtifactChartMarker = {
 };
 type SpecEditorKind = 'risk' | 'ee' | 'order' | 'simulation';
 type AgentDialogMode = 'generate' | 'modify-workflow' | 'research-workflow';
+type AgentAttachment = {
+  id: string;
+  name: string;
+  mimeType: string;
+  content: string;
+  size: number;
+};
 type WorkflowEvaluationReport = {
   evaluation: Record<string, unknown>;
   diff: Record<string, unknown> | null;
@@ -184,11 +191,10 @@ const researchLinkedWorkflowId = (source: StudioResearchSource | null): string =
 
 const buildResearchWorkflowPrompt = (source: StudioResearchSource): string => {
   const description = researchSourceField(source, 'description') || source.title;
-  const pinescript = researchSourceField(source, 'pinescript');
   const linkedWorkflowId = researchLinkedWorkflowId(source);
   const modeLine = linkedWorkflowId
-    ? `目标：修改已有 workflow ${linkedWorkflowId}，基于 research idea 和 PineScript 生成 workflow revision。`
-    : '目标：基于 research idea 和 PineScript 生成新的 workflow draft。';
+    ? `目标：修改已有 workflow ${linkedWorkflowId}，基于 research idea 和已附加资料生成 workflow revision。`
+    : '目标：基于 research idea 和已附加资料生成新的 workflow draft。';
   const lines = [
     modeLine,
     '',
@@ -199,11 +205,25 @@ const buildResearchWorkflowPrompt = (source: StudioResearchSource): string => {
     'Strategy description:',
     description || 'n/a'
   ].filter((line) => line !== '');
-  if (pinescript) {
-    lines.push('', 'Attachment: pinescript.pine', '```pine', pinescript, '```');
-  }
   return lines.join('\n');
 };
+
+const buildAgentAttachment = (name: string, content: string, mimeType = 'text/plain'): AgentAttachment => ({
+  id: `attachment-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+  name,
+  mimeType,
+  content,
+  size: new Blob([content]).size
+});
+
+const serializeAgentAttachments = (attachments: AgentAttachment[]) => (
+  attachments.map((item) => ({
+    name: item.name,
+    content: item.content,
+    mimeType: item.mimeType,
+    size: item.size
+  }))
+);
 
 const getAgentSessionArtifacts = (session: StudioAgentSession | null): StudioAgentArtifact[] => (
   Array.isArray(session?.artifacts) ? session.artifacts : []
@@ -3213,6 +3233,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [agentDialogMode, setAgentDialogMode] = useState<AgentDialogMode | null>(null);
   const [agentResearchSource, setAgentResearchSource] = useState<StudioResearchSource | null>(null);
   const [agentPrompt, setAgentPrompt] = useState('');
+  const [agentAttachments, setAgentAttachments] = useState<AgentAttachment[]>([]);
   const [agentSession, setAgentSession] = useState<StudioAgentSession | null>(null);
   const [agentSessions, setAgentSessions] = useState<StudioAgentSessionListResponse['items']>([]);
   const [selectedAgentHistorySessionId, setSelectedAgentHistorySessionId] = useState<string | null>(null);
@@ -3279,6 +3300,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const flowWrapperRef = useRef<HTMLDivElement | null>(null);
   const agentMessagesRef = useRef<HTMLDivElement | null>(null);
   const agentPromptRef = useRef<HTMLTextAreaElement | null>(null);
+  const agentAttachmentInputRef = useRef<HTMLInputElement | null>(null);
   const agentHistoryArtifactsRef = useRef<HTMLDivElement | null>(null);
   const agentHistoryDeleteConfirmButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -3362,7 +3384,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
     if (agentDialogMode === 'research-workflow' && agentResearchSource) {
       const linkedWorkflowId = researchLinkedWorkflowId(agentResearchSource);
-      const pinescript = researchSourceField(agentResearchSource, 'pinescript');
       context.researchSource = agentResearchSource;
       context.researchIdea = {
         sourceId: agentResearchSource.sourceId,
@@ -3377,15 +3398,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         context.workflow = {
           workflowId: linkedWorkflowId
         };
-      }
-      if (pinescript) {
-        context.files = [
-          {
-            name: 'pinescript.pine',
-            content: pinescript,
-            mimeType: 'text/x-pinescript'
-          }
-        ];
       }
       context.targetArtifact = 'workflow';
     }
@@ -5191,15 +5203,18 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setAgentDialogMode(mode);
     setAgentResearchSource(null);
     setAgentPrompt('');
+    setAgentAttachments([]);
     setAgentSession(null);
     setAgentDialogError(null);
   };
 
   const openResearchAgentDialog = useCallback((source: StudioResearchSource) => {
     const mode: AgentDialogMode = 'research-workflow';
+    const pinescript = researchSourceField(source, 'pinescript');
     setAgentDialogMode(mode);
     setAgentResearchSource(source);
     setAgentPrompt(buildResearchWorkflowPrompt(source));
+    setAgentAttachments(pinescript ? [buildAgentAttachment('pinescript.pine', pinescript, 'text/x-pinescript')] : []);
     setAgentSession(null);
     setAgentDialogError(null);
   }, []);
@@ -5207,6 +5222,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const closeAgentDialog = useCallback(() => {
     setAgentDialogMode(null);
     setAgentResearchSource(null);
+    setAgentAttachments([]);
     setAgentBusy(false);
     setAgentDialogError(null);
   }, []);
@@ -5273,16 +5289,21 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setAgentDialogError(null);
     try {
       const session = await createStrategyStudioAgentSession(
-        mode === 'research-workflow' ? prompt : '',
+        '',
         buildAgentSessionTitle(mode, prompt),
         agentDialogContext
       );
       setAgentPrompt('');
+      let nextSession = session;
+      if (mode === 'research-workflow') {
+        nextSession = await appendAgentSessionMessage(session.sessionId, prompt, serializeAgentAttachments(agentAttachments));
+        setAgentAttachments([]);
+      }
       const researchWorkflowId = mode === 'research-workflow' ? researchLinkedWorkflowId(agentResearchSource) : '';
       const command = mode === 'research-workflow'
         ? (researchWorkflowId ? '/modify_workflow' : '/generate_strategy_intent')
         : prompt;
-      const updated = await appendAgentSessionMessage(session.sessionId, command);
+      const updated = await appendAgentSessionMessage(nextSession.sessionId, command);
       setAgentSession(updated);
     } catch (agentError) {
       setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to start agent session');
@@ -5298,9 +5319,14 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setAgentBusy(true);
     setAgentDialogError(null);
     try {
-      const session = await appendAgentSessionMessage(agentSession.sessionId, agentPrompt.trim());
+      const session = await appendAgentSessionMessage(
+        agentSession.sessionId,
+        agentPrompt.trim(),
+        serializeAgentAttachments(agentAttachments)
+      );
       setAgentSession(session);
       setAgentPrompt('');
+      setAgentAttachments([]);
     } catch (agentError) {
       setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to send agent message');
     } finally {
@@ -5341,6 +5367,26 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       return `${command} ${trimmed}`;
     });
     window.setTimeout(() => agentPromptRef.current?.focus(), 0);
+  };
+
+  const handleAgentAttachmentSelect = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (!files.length) {
+      return;
+    }
+    try {
+      const nextAttachments = await Promise.all(
+        files.map(async (file) => buildAgentAttachment(file.name, await file.text(), file.type || 'text/plain'))
+      );
+      setAgentAttachments((current) => [...current, ...nextAttachments]);
+    } catch (attachmentError) {
+      setAgentDialogError(attachmentError instanceof Error ? attachmentError.message : 'Failed to read attachment');
+    }
+  };
+
+  const removeAgentAttachment = (attachmentId: string) => {
+    setAgentAttachments((current) => current.filter((item) => item.id !== attachmentId));
   };
 
   const runAgentSessionAction = async (sessionId: string, action: Pick<StudioAgentAction, 'actionId' | 'command'>): Promise<StudioAgentSession> => {
@@ -5795,6 +5841,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                           <span>{formatTime(message.createdAt)}</span>
                         </div>
                         <div className={styles.agentMessageContent}>{message.content}</div>
+                        {message.attachments?.length ? (
+                          <div className={styles.agentMessageAttachmentList}>
+                            {message.attachments.map((attachment) => (
+                              <span key={attachment.name} className={styles.agentMessageAttachment}>
+                                {attachment.name}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
                         {message.actions.length ? (
                           <div className={styles.cardActions}>
                             {message.actions.map((action) => (
@@ -5850,20 +5905,64 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                       </div>
                     ) : null}
                   </div>
-                  <textarea
-                    ref={agentPromptRef}
-                    className={styles.agentPromptInput}
-                    value={agentPrompt}
-                    onChange={(event) => setAgentPrompt(event.target.value)}
-                    placeholder={
-                      agentDialogMode === 'modify-workflow'
-                        ? 'Examples: evaluate this workflow; tighten Risk Policy max loss; enable Simulation profile; change Exit Engine hard stop and take profit; update Order Spec slippage guards.'
-                        : agentDialogMode === 'research-workflow'
-                          ? 'Generate or update the one-to-one workflow for this research idea.'
-                          : 'Describe a new SPEC V2 workflow to generate.'
-                    }
-                    spellCheck={false}
-                  />
+                  <div className={styles.agentPromptBox}>
+                    <input
+                      ref={agentAttachmentInputRef}
+                      className={styles.agentAttachmentInput}
+                      type="file"
+                      multiple
+                      onChange={(event) => void handleAgentAttachmentSelect(event)}
+                    />
+                    {agentAttachments.length ? (
+                      <div className={styles.agentAttachmentList} aria-label="Agent attachments">
+                        {agentAttachments.map((attachment) => (
+                          <div key={attachment.id} className={styles.agentAttachmentCard}>
+                            <div className={styles.agentAttachmentIcon} aria-hidden="true" />
+                            <div className={styles.agentAttachmentText}>
+                              <strong>{attachment.name}</strong>
+                              <span>{attachment.mimeType || 'Document'}</span>
+                            </div>
+                            <button
+                              type="button"
+                              className={styles.agentAttachmentRemove}
+                              onClick={() => removeAgentAttachment(attachment.id)}
+                              aria-label={`Remove ${attachment.name}`}
+                              title="Remove attachment"
+                              disabled={agentBusy}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className={styles.agentPromptInputRow}>
+                      <button
+                        type="button"
+                        className={styles.agentAttachmentAdd}
+                        onClick={() => agentAttachmentInputRef.current?.click()}
+                        aria-label="Add attachment"
+                        title="Add attachment"
+                        disabled={agentBusy}
+                      >
+                        +
+                      </button>
+                      <textarea
+                        ref={agentPromptRef}
+                        className={styles.agentPromptInput}
+                        value={agentPrompt}
+                        onChange={(event) => setAgentPrompt(event.target.value)}
+                        placeholder={
+                          agentDialogMode === 'modify-workflow'
+                            ? 'Examples: evaluate this workflow; tighten Risk Policy max loss; enable Simulation profile; change Exit Engine hard stop and take profit; update Order Spec slippage guards.'
+                            : agentDialogMode === 'research-workflow'
+                              ? 'Generate or update the one-to-one workflow for this research idea.'
+                              : 'Describe a new SPEC V2 workflow to generate.'
+                        }
+                        spellCheck={false}
+                      />
+                    </div>
+                  </div>
                   <div className={styles.cardActions}>
                     <button
                       type="button"
