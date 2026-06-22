@@ -23,6 +23,12 @@ const isStudioProxyPath = (url: string | undefined): boolean => {
   return studioProxyPrefixes.some((prefix) => url === prefix || url.startsWith(`${prefix}/`) || url.startsWith(`${prefix}?`));
 };
 
+const isHtmlNavigationRequest = (req: IncomingMessage): boolean => {
+  const accept = String(req.headers.accept ?? '');
+  const fetchMode = String(req.headers['sec-fetch-mode'] ?? '');
+  return fetchMode === 'navigate' || accept.includes('text/html');
+};
+
 const toGatewayStudioPath = (url: string): string => {
   if (url.startsWith('/strategy-studio')) {
     return `/studio${url}`;
@@ -93,7 +99,7 @@ export default defineConfig({
       name: 'studio-gateway-first-proxy',
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
-          if (!isStudioProxyPath(req.url)) {
+          if (!isStudioProxyPath(req.url) || isHtmlNavigationRequest(req)) {
             next();
             return;
           }
