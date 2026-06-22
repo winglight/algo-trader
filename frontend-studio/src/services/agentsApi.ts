@@ -13,6 +13,13 @@ export interface StudioAgentMessage {
   messageId: string;
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  attachments: Array<{
+    name: string;
+    content: string;
+    mimeType?: string;
+    mime_type?: string;
+    size?: number;
+  }>;
   createdAt: string;
   actions: StudioAgentAction[];
 }
@@ -150,10 +157,14 @@ export function fetchAgentSessions() {
   return requestJson<StudioAgentSessionListResponse>('/agents/chat/sessions');
 }
 
-export function appendAgentSessionMessage(sessionId: string, content: string) {
+export function appendAgentSessionMessage(
+  sessionId: string,
+  content: string,
+  attachments: StudioAgentMessage['attachments'] = []
+) {
   return requestJson<StudioAgentSession>(`/agents/chat/sessions/${encodeURIComponent(sessionId)}/messages`, {
     method: 'POST',
-    body: JSON.stringify({ role: 'user', content })
+    body: JSON.stringify({ role: 'user', content, attachments })
   });
 }
 

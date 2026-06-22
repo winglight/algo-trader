@@ -32,6 +32,7 @@ class AgentMessage(BaseModel):
     message_id: str = Field(alias="messageId")
     role: Literal["system", "user", "assistant", "tool"] = "user"
     content: str
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
     created_at: str = Field(alias="createdAt")
     actions: list["AgentUiAction"] = Field(default_factory=list)
 
@@ -110,6 +111,7 @@ class AgentChatSessionMessageCreateRequest(BaseModel):
 
     role: Literal["system", "user", "assistant", "tool"] = "user"
     content: str
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AgentRunStep(BaseModel):

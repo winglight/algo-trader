@@ -218,6 +218,7 @@ class AgentsService:
             messageId=f"msg-{uuid4().hex[:10]}",
             role=payload.role,
             content=payload.content.strip(),
+            attachments=payload.attachments,
             createdAt=_now(),
         )
         session = await self._session_store.append_message(session_id, message)
@@ -1025,6 +1026,12 @@ class AgentsService:
                 return message.content.strip()
         return ""
 
+    def _latest_user_request_attachments(self, session: AgentChatSession) -> list[dict[str, Any]]:
+        for message in reversed(session.messages):
+            if message.role == "user" and not message.content.strip().startswith("/"):
+                return list(message.attachments or [])
+        return []
+
     def _render_conversation(self, session: AgentChatSession) -> str:
         lines: list[str] = []
         user_index = 1
@@ -1061,6 +1068,20 @@ class AgentsService:
                         "mime_type": str(entry.get("mime_type") or entry.get("mimeType") or "text/plain"),
                     }
                 )
+        for entry in self._latest_user_request_attachments(session):
+            if not isinstance(entry, Mapping):
+                continue
+            name = str(entry.get("name") or "").strip()
+            content = str(entry.get("content") or "")
+            if not name or not content:
+                continue
+            files.append(
+                {
+                    "name": name,
+                    "content": content,
+                    "mime_type": str(entry.get("mime_type") or entry.get("mimeType") or "text/plain"),
+                }
+            )
         latest_request_summary = latest_request
         if self._should_attach_request(latest_request):
             files.append(
