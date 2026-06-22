@@ -3799,7 +3799,6 @@ async def test_runtime_loop_keeps_running_deployment_on_market_data_error() -> N
     }
     repository = _RuntimeTriggerRepository(deployment)
     service = StrategySpecService(repository=repository)
-    service._runtime_heartbeat_interval_seconds = 0.01
 
     calls = 0
 
@@ -3811,6 +3810,7 @@ async def test_runtime_loop_keeps_running_deployment_on_market_data_error() -> N
 
     service._run_deployment_once = _run_deployment_once  # type: ignore[method-assign]
 
+    service._wake_deployment_runtime(21)  # noqa: SLF001
     await service._run_deployment_loop(21)
 
     assert calls == 1
@@ -3820,6 +3820,68 @@ async def test_runtime_loop_keeps_running_deployment_on_market_data_error() -> N
     assert any(
         event["event_name"] == "strategy_spec.runtime.recoverable_error"
         for event in repository.events
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_loop_waits_for_bar_wakeup_without_polling() -> None:
+    deployment = {
+        "deployment_id": 22,
+        "package_id": 2,
+        "version_id": 3,
+        "status": "running",
+        "run_id": "spec-deployment-22",
+        "runtime_state": {"status": "running"},
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    service = StrategySpecService(repository=repository)
+    calls = 0
+
+    async def _run_deployment_once(_deployment_id: int):
+        nonlocal calls
+        calls += 1
+        deployment["status"] = "stopped"
+
+    service._run_deployment_once = _run_deployment_once  # type: ignore[method-assign]
+    task = asyncio.create_task(service._run_deployment_loop(22))  # noqa: SLF001
+    await asyncio.sleep(0)
+
+    assert calls == 0
+
+    service._wake_deployment_runtime(22)  # noqa: SLF001
+    await asyncio.wait_for(task, timeout=0.2)
+
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_bar_payload_matches_running_deployment_subscription() -> None:
+    deployment = {
+        "deployment_id": 23,
+        "package_id": 2,
+        "version_id": 3,
+        "status": "running",
+        "run_id": "spec-deployment-23",
+        "runtime_state": {"status": "running"},
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    service = StrategySpecService(repository=repository)
+
+    assert await service._bar_payload_matches_running_deployment(  # noqa: SLF001
+        23,
+        {"symbol": "MNQ", "timeframe": "bar_5m", "bar": {"timestamp": "2026-06-22T01:25:00Z"}},
+    )
+    assert not await service._bar_payload_matches_running_deployment(  # noqa: SLF001
+        23,
+        {"symbol": "MNQ", "timeframe": "1m", "bar": {"timestamp": "2026-06-22T01:25:00Z"}},
     )
 
 

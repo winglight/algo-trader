@@ -3220,6 +3220,25 @@ class MarketDataService:
             )
 
         if plan_action == "restart" and upgrade_handle is not None:
+            restart_streams = tuple(
+                stream
+                for stream, enabled in self._active_streams_for_handle(
+                    upgrade_handle,
+                    baseline_owners,
+                ).items()
+                if enabled
+            )
+            escalated = await self._record_external_stream_restart_attempts(
+                upgrade_handle,
+                restart_streams,
+                reason="subscription_force_restart",
+            )
+            if escalated:
+                self._ensure_stream_watchdog()
+                return SubscriptionUpsertResult(
+                    subscription_id=subscription_id,
+                    created_new_stream=False,
+                )
             try:
                 await upgrade_handle.stop(reason="restart_request")
             except Exception:
@@ -7471,6 +7490,99 @@ class MarketDataService:
             and any(bool(getattr(state, "latest_price", 0)) for state in owners.values()),
         }
 
+    async def _record_external_stream_restart_attempts(
+        self,
+        handle: _SubscriptionHandle,
+        streams: Iterable[str],
+        *,
+        reason: str,
+    ) -> bool:
+        subscription_id = handle.config.subscription_id
+        threshold = max(
+            0, int(getattr(self.settings, "stream_watchdog_restart_threshold", 0) or 0)
+        )
+        normalized_streams = [
+            str(stream or "").strip().lower()
+            for stream in streams
+            if str(stream or "").strip()
+        ]
+        if not normalized_streams:
+            return False
+
+        attempts = self._stream_resubscribe_attempts.setdefault(subscription_id, {})
+        restart_counts = self._stream_restart_counts.setdefault(subscription_id, {})
+        restart_marks = self._stream_restart_marks.setdefault(subscription_id, {})
+        now = datetime.now(UTC)
+        for stream in normalized_streams:
+            attempt_number = attempts.get(stream, 0) + 1
+            attempts[stream] = attempt_number
+            restart_counts[stream] = restart_counts.get(stream, 0) + 1
+            restart_marks[stream] = now
+            LOGGER.info(
+                "market.subscription.external_stream_resubscribe",
+                extra={
+                    "event": "market.subscription.external_stream_resubscribe",
+                    "subscription_id": subscription_id,
+                    "symbol": handle.config.symbol,
+                    "stream": stream,
+                    "attempt": attempt_number,
+                    "reason": reason,
+                },
+            )
+            if not threshold or attempt_number < threshold:
+                continue
+            competing_session = self._competing_live_session_snapshot()
+            if competing_session is not None:
+                LOGGER.warning(
+                    "market.subscription.stream_restart_exhausted_competing_session",
+                    extra={
+                        "event": "market.subscription.stream_restart_exhausted_competing_session",
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "stream": stream,
+                        "attempts": attempt_number,
+                        "competing_symbol": competing_session.get("symbol"),
+                        "source": reason,
+                    },
+                )
+                await self._restart_ib_gateway(
+                    reason="ib_market_data_recovery",
+                    details={
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "stream": stream,
+                        "attempts": attempt_number,
+                        "source": reason,
+                        "competing_symbol": competing_session.get("symbol"),
+                        "competing_stream": competing_session.get("stream"),
+                    },
+                    reconnect_client=True,
+                )
+                return True
+            details = {
+                "subscription_id": subscription_id,
+                "symbol": handle.config.symbol,
+                "stream": stream,
+                "attempts": attempt_number,
+                "source": reason,
+            }
+            invoked = await self._request_service_restart(
+                reason="stream_restart_exhausted",
+                details=details,
+            )
+            if invoked:
+                return True
+            recent_service_restart = await self._has_recent_service_restart_attempt()
+            if recent_service_restart:
+                await self._handle_ib_health_alert(
+                    RuntimeError(
+                        "stale stream persisted after recent market-data service restart "
+                        f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
+                    )
+                )
+                return True
+        return False
+
     async def _probe_ib_health(self) -> None:
         try:
             client = await self._ensure_ib_client()
@@ -7981,6 +8093,19 @@ class MarketDataService:
                         "attempts": attempt_number,
                         "competing_symbol": competing_session.get("symbol"),
                     },
+                )
+                await self._restart_ib_gateway(
+                    reason="ib_market_data_recovery",
+                    details={
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "stream": stream,
+                        "attempts": attempt_number,
+                        "source": "stream_watchdog",
+                        "competing_symbol": competing_session.get("symbol"),
+                        "competing_stream": competing_session.get("stream"),
+                    },
+                    reconnect_client=True,
                 )
                 return
             invoked = await self._request_service_restart(
