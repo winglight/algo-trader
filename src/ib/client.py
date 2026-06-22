@@ -504,7 +504,14 @@ class IBAsyncClient:
                     self._connected_since = datetime.now(timezone.utc)
                     self._client_id = client_id
                     self._connected_host = host
-                    self._notify_connection_state("connected")
+                    reconnect_reason = self._pending_reconnect_reason
+                    if reconnect_reason:
+                        self._notify_connection_state(
+                            "restored",
+                            reconnect_reason=reconnect_reason,
+                        )
+                    else:
+                        self._notify_connection_state("connected")
                     self._pending_reconnect_reason = None
                     if self._trade_update_handler is not None:
                         self._install_order_listeners(ib)
@@ -583,6 +590,9 @@ class IBAsyncClient:
 
             LOGGER.warning("IB client event is set but isConnected() returned False; triggering reconnect.")
             self._connected.clear()
+            reconnect_reason = "stale_connection"
+            self._pending_reconnect_reason = reconnect_reason
+            self._notify_connection_state("reconnecting", reconnect_reason=reconnect_reason)
 
         LOGGER.debug(
             "IB gateway client is not connected; establishing connection: host=%s port=%s client_id=%s",

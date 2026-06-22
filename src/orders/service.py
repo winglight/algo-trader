@@ -9317,7 +9317,7 @@ class OrderExecutionService:
                 name=f"orders_ib_{normalized_state}_recovery",
             )
             return
-        if normalized_state != "restored" or reconnect_reason != "ib_error_1102":
+        if normalized_state != "restored" or not reconnect_reason:
             return
         asyncio.create_task(
             self._sync_after_ib_connectivity_restored(payload),
@@ -9342,7 +9342,11 @@ class OrderExecutionService:
         try:
             job_id, started = await self.start_manual_sync_with_broker(
                 trigger="ib_connectivity_restored",
-                request_id=str(payload.get("code") or "1102"),
+                request_id=str(
+                    payload.get("code")
+                    or payload.get("reconnect_reason")
+                    or "restored"
+                ),
             )
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("orders.sync.restore_schedule_failed")

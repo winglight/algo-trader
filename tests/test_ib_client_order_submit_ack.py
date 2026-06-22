@@ -50,6 +50,36 @@ class _ExecutionsIB:
         return []
 
 
+class _Event:
+    def __init__(self) -> None:
+        self.handlers = []
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def __isub__(self, handler):
+        self.handlers.remove(handler)
+        return self
+
+
+class _ConnectableIB:
+    def __init__(self, *, connected: bool = True) -> None:
+        self.connected = connected
+        self.errorEvent = _Event()
+        self.disconnect_calls = 0
+
+    async def connectAsync(self, *_args, **_kwargs):
+        self.connected = True
+
+    def isConnected(self) -> bool:
+        return self.connected
+
+    def disconnect(self) -> None:
+        self.disconnect_calls += 1
+        self.connected = False
+
+
 @pytest.mark.asyncio
 async def test_place_order_returns_after_submission_ack_without_waiting_for_fill() -> None:
     client = IBAsyncClient(IBGatewaySettings())
@@ -83,6 +113,31 @@ async def test_request_executions_formats_since_in_ib_timestamp_timezone(monkeyp
     assert execution_filter is not None
     assert execution_filter.time == "20260619 11:20:00"
     assert execution_filter.acctCode == "DU9956252"
+
+
+@pytest.mark.asyncio
+async def test_stale_connected_event_emits_restored_after_reconnect() -> None:
+    stale_ib = _ConnectableIB(connected=False)
+    fresh_ib = _ConnectableIB(connected=True)
+    client = IBAsyncClient(
+        IBGatewaySettings(host="ib-gateway", port=4004, client_id=40),
+        ib_factory=lambda: fresh_ib,
+        reconnect_cooldown=0.0,
+    )
+    client._ib = stale_ib
+    client._connected.set()
+    states: list[tuple[str, str | None]] = []
+
+    def listener(state, payload):
+        states.append((state, payload.get("reconnect_reason")))
+
+    client.add_connection_listener(listener)
+
+    connected = await client.ensure_connected()
+
+    assert connected is fresh_ib
+    assert ("reconnecting", "stale_connection") in states
+    assert ("restored", "stale_connection") in states
 
 
 def test_trade_update_does_not_treat_order_id_as_perm_id_identifier() -> None:
