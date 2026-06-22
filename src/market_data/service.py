@@ -220,6 +220,7 @@ def _collect_stream_subscribers(
                     "name": attachment.name,
                     "source": attachment.source,
                     "subscribed_at": _serialize_datetime(attachment.subscribed_at),
+                    "last_seen_at": _serialize_datetime(attachment.last_seen_at),
                     "pushed_at": _serialize_datetime(attachment.pushed_at),
                         "features": {
                             "dom": bool(attachment.enable_dom),
@@ -1148,6 +1149,7 @@ class _OwnerAttachment:
     name: str
     source: str | None
     subscribed_at: datetime
+    last_seen_at: datetime
     pushed_at: datetime | None = None
 
     def copy(self) -> "_OwnerAttachment":
@@ -1161,6 +1163,7 @@ class _OwnerAttachment:
             name=self.name,
             source=self.source,
             subscribed_at=self.subscribed_at,
+            last_seen_at=self.last_seen_at,
             pushed_at=self.pushed_at,
         )
 
@@ -1288,6 +1291,7 @@ class SubscriptionFeatureState:
                     target_index = index
                     break
         if target_index is None:
+            now = datetime.now(UTC)
             attachment = _OwnerAttachment(
                 owner_id=owner_id,
                 enable_dom=bool(config.enable_dom),
@@ -1297,7 +1301,8 @@ class SubscriptionFeatureState:
                 metadata=metadata_mapping,
                 name=name,
                 source=source,
-                subscribed_at=datetime.now(UTC),
+                subscribed_at=now,
+                last_seen_at=now,
             )
             self._references.append(attachment)
             if attachment.enable_dom:
@@ -1344,6 +1349,8 @@ class SubscriptionFeatureState:
             existing.enable_bars = new_bars
             existing.metadata = metadata_mapping
             existing.name = name
+            existing.source = source
+            existing.last_seen_at = datetime.now(UTC)
 
     def _match_reference_index(
         self,
@@ -1512,6 +1519,32 @@ class SubscriptionFeatureState:
                 attachment.pushed_at = activity_time
             elif stream_token == "bars" and attachment.enable_bars:
                 attachment.pushed_at = activity_time
+
+    def remove_expired_references(
+        self, *, owner_id: str, cutoff: datetime
+    ) -> list[_OwnerAttachment]:
+        if not self._references:
+            return []
+        removed: list[_OwnerAttachment] = []
+        retained: list[_OwnerAttachment] = []
+        for attachment in self._references:
+            if attachment.owner_id == owner_id and attachment.last_seen_at < cutoff:
+                removed.append(attachment)
+                continue
+            retained.append(attachment)
+        if not removed:
+            return []
+        self._references = retained
+        self._recount_features()
+        return removed
+
+    def _recount_features(self) -> None:
+        self.dom = sum(1 for reference in self._references if reference.enable_dom)
+        self.ticker = sum(1 for reference in self._references if reference.enable_ticker)
+        self.latest_price = sum(
+            1 for reference in self._references if reference.enable_latest_price
+        )
+        self.bars = sum(1 for reference in self._references if reference.enable_bars)
 
     def metadata_items(self) -> Iterable[Mapping[str, Any]]:
         for reference in self._references:
@@ -3588,13 +3621,24 @@ class MarketDataService:
         if handle_for_disable is None or not features_to_disable:
             return
 
-        for feature in features_to_disable:
+        await self._stop_disabled_stream_tasks(
+            handle_for_disable,
+            streams=features_to_disable,
+        )
+
+    async def _stop_disabled_stream_tasks(
+        self,
+        handle: _SubscriptionHandle,
+        *,
+        streams: Iterable[str],
+    ) -> None:
+        for feature in streams:
             if feature == "bars":
-                await handle_for_disable.stop_bar_stream()
+                await handle.stop_bar_stream()
             elif feature == "dom":
-                await handle_for_disable.stop_dom_stream()
+                await handle.stop_dom_stream()
             elif feature == "ticker":
-                await handle_for_disable.stop_ticker_stream()
+                await handle.stop_ticker_stream()
 
     async def get_latest_dom(
         self,
@@ -7486,6 +7530,7 @@ class MarketDataService:
         try:
             while True:
                 await asyncio.sleep(self._watchdog_sleep_interval(interval))
+                await self._cleanup_expired_websocket_owners()
                 await self._check_stream_activity(timeout_seconds=timeout)
                 await self._cleanup_passive_records()
         except asyncio.CancelledError:
@@ -7501,6 +7546,118 @@ class MarketDataService:
             if any(bool(getattr(state, "latest_price", 0)) for state in owners.values()):
                 return True
         return False
+
+    async def _cleanup_expired_websocket_owners(self) -> None:
+        ttl = getattr(self.settings, "websocket_owner_ttl_seconds", 90.0) or 0.0
+        try:
+            ttl_value = float(ttl)
+        except Exception:
+            ttl_value = 0.0
+        if ttl_value <= 0.0:
+            return
+        cutoff = datetime.now(UTC) - timedelta(seconds=ttl_value)
+        handles_to_stop: list[tuple[str, _SubscriptionHandle]] = []
+        handles_to_disable: list[tuple[_SubscriptionHandle, tuple[str, ...]]] = []
+        expired_count = 0
+
+        async with self._subscriptions_lock:
+            for subscription_id, owners in list(self._subscription_owners.items()):
+                handle = self._subscriptions.get(subscription_id)
+                if handle is None:
+                    continue
+                expired_owners: list[str] = []
+                for owner_id, state in list(owners.items()):
+                    if not owner_id.startswith("ws:"):
+                        continue
+                    removed = state.remove_expired_references(
+                        owner_id=owner_id,
+                        cutoff=cutoff,
+                    )
+                    if not removed:
+                        continue
+                    expired_count += len(removed)
+                    if state.is_empty:
+                        owners.pop(owner_id, None)
+                    expired_owners.append(owner_id)
+
+                if not expired_owners:
+                    continue
+
+                if not owners:
+                    self._subscriptions.pop(subscription_id, None)
+                    self._subscription_owners.pop(subscription_id, None)
+                    self._dom_processors.pop(subscription_id, None)
+                    handle.config.enable_dom = False
+                    handle.config.enable_ticker = False
+                    handle.config.enable_latest_price = False
+                    handle.config.enable_bars = False
+                    handle.config.metadata = None
+                    self._passive_configs[subscription_id] = _PassiveSubscriptionRecord(
+                        config=handle.config,
+                        owners={},
+                    )
+                    self._passive_marks[subscription_id] = datetime.now(UTC)
+                    handles_to_stop.append(
+                        (
+                            f"websocket_owner_ttl:{','.join(sorted(expired_owners))}",
+                            handle,
+                        )
+                    )
+                    continue
+
+                (
+                    dom_required,
+                    ticker_required,
+                    latest_price_required,
+                    bars_required,
+                ) = _aggregate_feature_flags(owners)
+                disable_streams: list[str] = []
+                if not bars_required and handle.config.enable_bars:
+                    disable_streams.append("bars")
+                if not dom_required and handle.config.enable_dom:
+                    disable_streams.append("dom")
+                if (
+                    not ticker_required
+                    and not latest_price_required
+                    and handle.config.enable_ticker
+                ):
+                    disable_streams.append("ticker")
+                handle.config.enable_dom = dom_required
+                handle.config.enable_ticker = ticker_required
+                handle.config.enable_latest_price = latest_price_required
+                handle.config.enable_bars = bars_required
+                handle.config.metadata = _aggregate_owner_metadata(handle, owners) or None
+                self._subscription_owners[subscription_id] = owners
+                if disable_streams:
+                    handles_to_disable.append((handle, tuple(disable_streams)))
+
+        for reason, handle in handles_to_stop:
+            subscription_id = handle.config.subscription_id
+            self._cancel_bootstrap_task(subscription_id)
+            self._cancel_bar_close_confirmation_task(subscription_id)
+            await handle.stop(reason=reason)
+            async with self._state_lock:
+                self._latest_dom.pop(subscription_id, None)
+                self._latest_ticker.pop(subscription_id, None)
+                self._latest_price.pop(subscription_id, None)
+                self._latest_bar.pop(subscription_id, None)
+                self._historical_bars.pop(subscription_id, None)
+                self._bar_closed_publish_logged = {
+                    key for key in self._bar_closed_publish_logged if key[0] != subscription_id
+                }
+                self._dom_processors.pop(subscription_id, None)
+
+        for handle, streams in handles_to_disable:
+            await self._stop_disabled_stream_tasks(handle, streams=streams)
+
+        if expired_count:
+            LOGGER.info(
+                "market.subscription.websocket_owner_ttl_cleanup",
+                extra={
+                    "event": "market.subscription.websocket_owner_ttl_cleanup",
+                    "expired_references": expired_count,
+                },
+            )
 
     async def _cleanup_passive_records(self) -> None:
         ttl = getattr(self.settings, "passive_config_ttl_seconds", 0.0) or 0.0

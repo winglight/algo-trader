@@ -4969,6 +4969,11 @@ class OrderExecutionService:
                 commission_value = self._extract_numeric_value(
                     commission.get("commission")
                 )
+                if (
+                    commission_value is not None
+                    and abs(commission_value) <= 1e-9
+                ):
+                    commission_value = None
             if realized_value is None:
                 for key in ("realizedPNL", "realized", "realizedPnl", "mktRealizedPNL"):
                     if key not in commission:
@@ -4992,11 +4997,21 @@ class OrderExecutionService:
                 commission_value = self._extract_numeric_value(
                     status_map.get("commission")
                 )
+                if (
+                    commission_value is not None
+                    and abs(commission_value) <= 1e-9
+                ):
+                    commission_value = None
             exec_map = message.get("execution")
             if isinstance(exec_map, Mapping) and commission_value is None:
                 commission_value = self._extract_numeric_value(
                     exec_map.get("commission")
                 )
+                if (
+                    commission_value is not None
+                    and abs(commission_value) <= 1e-9
+                ):
+                    commission_value = None
         if update.last_fill_quantity is not None and quantity is None:
             quantity = self._safe_float(update.last_fill_quantity)
         if update.last_fill_price is not None and price is None:
@@ -5143,14 +5158,16 @@ class OrderExecutionService:
                 existing.commission is None
                 or abs(existing.commission - fill.commission) > 1e-9
             ):
-                updates["commission"] = self._normalise_commission_value(
-                    fill.commission
-                )
+                commission_update = self._normalise_commission_value(fill.commission)
+                if commission_update is not None:
+                    updates["commission"] = commission_update
             if fill.realized_pnl is not None and (
                 existing.realized_pnl is None
                 or abs(existing.realized_pnl - fill.realized_pnl) > 1e-9
             ):
-                updates["realized_pnl"] = fill.realized_pnl
+                fill_realized = self._safe_float(fill.realized_pnl)
+                if fill_realized is not None and abs(fill_realized) > 1e-9:
+                    updates["realized_pnl"] = fill.realized_pnl
             if (
                 fill.currency
                 and (existing.currency or "").strip().upper()
@@ -5343,6 +5360,10 @@ class OrderExecutionService:
                 dt = dt.astimezone(timezone.utc)
             return dt.strftime("%Y-%m-%d %H:%M:%S")
 
+        fill_realized_pnl = self._round_currency(fill.realized_pnl)
+        if fill_realized_pnl is not None and abs(float(fill_realized_pnl)) <= 1e-9:
+            fill_realized_pnl = None
+
         source_basis = "|".join(
             [
                 "exec",
@@ -5356,7 +5377,7 @@ class OrderExecutionService:
                 "c",
                 _hash_token(fill.commission),
                 "r",
-                _hash_token(fill.realized_pnl),
+                _hash_token(fill_realized_pnl),
             ]
         )
         source_hash = hashlib.sha1(source_basis.encode("utf-8")).hexdigest()
@@ -5368,7 +5389,7 @@ class OrderExecutionService:
             quantity=fill.quantity,
             price=fill.price,
             commission=self._normalise_commission_value(fill.commission),
-            realized_pnl=self._round_currency(fill.realized_pnl),
+            realized_pnl=fill_realized_pnl,
             currency=fill.currency,
             commission_currency=fill.currency,
             pnl_currency=None,
@@ -5476,12 +5497,16 @@ class OrderExecutionService:
             existing.commission is None
             or abs(existing.commission - fill.commission) > 1e-9
         ):
-            updates["commission"] = self._normalise_commission_value(fill.commission)
+            commission_update = self._normalise_commission_value(fill.commission)
+            if commission_update is not None:
+                updates["commission"] = commission_update
         if fill.realized_pnl is not None and (
             existing.realized_pnl is None
             or abs(existing.realized_pnl - fill.realized_pnl) > 1e-9
         ):
-            updates["realized_pnl"] = fill.realized_pnl
+            fill_realized = self._safe_float(fill.realized_pnl)
+            if fill_realized is not None and abs(fill_realized) > 1e-9:
+                updates["realized_pnl"] = fill.realized_pnl
         if (
             fill.currency
             and (existing.currency or "").strip().upper()
@@ -6254,9 +6279,19 @@ class OrderExecutionService:
         realized_total = aggregated_metrics.get("realized_pnl")
         if allow_trade_metrics and realized_total is not None:
             realized_rounded = self._round_currency(realized_total)
-            if _should_apply_metric(realized_rounded, order.realized_pnl):
+            realized_value = self._safe_float(realized_rounded)
+            zero_realized_placeholder = (
+                realized_value is not None and abs(realized_value) <= tolerance
+            )
+            if (
+                not zero_realized_placeholder
+                and _should_apply_metric(realized_rounded, order.realized_pnl)
+            ):
                 updates["realized_pnl"] = realized_rounded
-            if _should_apply_metric(realized_rounded, order.pnl):
+            if (
+                not zero_realized_placeholder
+                and _should_apply_metric(realized_rounded, order.pnl)
+            ):
                 updates["pnl"] = realized_rounded
 
         agg_fill_time = aggregated_metrics.get("last_fill_time")

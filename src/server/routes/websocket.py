@@ -176,6 +176,15 @@ async def websocket_events(websocket: WebSocket) -> None:
                 LOGGER.debug("No response generated for payload from %s", client_id)
                 continue
 
+            if coordinator and action == "ping":
+                try:
+                    await coordinator.refresh_client_lease(client_id)
+                except Exception:
+                    LOGGER.exception(
+                        "Failed to refresh market data subscription leases for WebSocket client %s",
+                        client_id,
+                    )
+
             subscribed_topics: list[str] = []
             if action == "subscribe":
                 raw_topics = response.get("topics")
