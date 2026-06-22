@@ -2218,7 +2218,8 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
 @pytest.mark.asyncio
 async def test_runtime_loop_uses_cached_bar_when_processed_timestamp_is_stale() -> None:
     processed_at = datetime.now(timezone.utc) - timedelta(minutes=10)
-    cached_at = datetime.now(timezone.utc).replace(microsecond=0)
+    cached_at = (datetime.now(timezone.utc) - timedelta(minutes=5)).replace(microsecond=0)
+    cached_end = cached_at + timedelta(minutes=5)
     deployment = {
         "deployment_id": 35,
         "package_id": 3,
@@ -2253,11 +2254,13 @@ async def test_runtime_loop_uses_cached_bar_when_processed_timestamp_is_stale() 
                 {
                     "timestamp": cached_at.isoformat(),
                     "time": cached_at.isoformat(),
+                    "end": cached_end.isoformat(),
                     "open": 1,
                     "high": 1,
                     "low": 1,
                     "close": 1,
                     "volume": 1,
+                    "is_closed": True,
                 }
             ]
         }
@@ -2299,11 +2302,172 @@ async def test_runtime_loop_uses_cached_bar_when_processed_timestamp_is_stale() 
             "runtimeMode": "realtime",
             "__runtimeSignalState__": {"signals": []},
             "timeframe": "5m",
-            "eventTimestamp": cached_at.isoformat(),
+            "eventTimestamp": cached_end.isoformat(),
         }
     ]
     assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
-        "MNQ|bar_5m": cached_at.isoformat()
+        "MNQ|bar_5m": cached_end.isoformat()
+    }
+
+
+@pytest.mark.asyncio
+async def test_runtime_loop_does_not_synthesize_missing_next_bar_from_previous_bar() -> None:
+    deployment = {
+        "deployment_id": 36,
+        "package_id": 3,
+        "version_id": 3,
+        "status": "running",
+        "run_id": "spec-deployment-36",
+        "runtime_state": {
+            "status": "running",
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_5m": "2026-05-19T01:05:00+00:00",
+            },
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "30d",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    redis_manager = _FakeRedisManager(
+        {
+            history_cache_bar_key("MNQ", "bar_5m"): [
+                {
+                    "timestamp": "2026-05-19T01:05:00+00:00",
+                    "time": "2026-05-19T01:05:00+00:00",
+                    "open": 1,
+                    "high": 2,
+                    "low": 1,
+                    "close": 2,
+                    "volume": 1,
+                }
+            ]
+        }
+    )
+    service = StrategySpecService(
+        repository=repository,
+        redis_manager=redis_manager,  # type: ignore[arg-type]
+    )
+
+    async def _ensure_runtime_projection(current: dict):
+        return current
+
+    workflow_runs: list[dict] = []
+
+    async def _workflow_run(*_args, **kwargs):
+        workflow_runs.append(dict(kwargs.get("variables") or {}))
+        return SimpleNamespace(status="completed", error=None, output={"signals": []})
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+
+    await service._run_deployment_once(36)
+
+    assert workflow_runs == []
+    assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
+        "MNQ|bar_5m": "2026-05-19T01:05:00+00:00"
+    }
+
+
+@pytest.mark.asyncio
+async def test_runtime_loop_does_not_process_latest_unclosed_bar() -> None:
+    deployment = {
+        "deployment_id": 37,
+        "package_id": 3,
+        "version_id": 3,
+        "status": "running",
+        "run_id": "spec-deployment-37",
+        "runtime_state": {
+            "status": "running",
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_5m": "2026-05-19T01:05:00+00:00",
+            },
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "30d",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    redis_manager = _FakeRedisManager(
+        {
+            history_cache_bar_key("MNQ", "bar_5m"): [
+                {
+                    "timestamp": "2026-05-19T01:05:00+00:00",
+                    "time": "2026-05-19T01:05:00+00:00",
+                    "open": 1,
+                    "high": 2,
+                    "low": 1,
+                    "close": 2,
+                    "volume": 1,
+                    "is_closed": True,
+                },
+                {
+                    "timestamp": "2026-05-19T01:10:00+00:00",
+                    "time": "2026-05-19T01:10:00+00:00",
+                    "open": 2,
+                    "high": 3,
+                    "low": 2,
+                    "close": 3,
+                    "volume": 1,
+                    "is_closed": False,
+                },
+            ]
+        }
+    )
+    service = StrategySpecService(
+        repository=repository,
+        redis_manager=redis_manager,  # type: ignore[arg-type]
+    )
+
+    async def _ensure_runtime_projection(current: dict):
+        return current
+
+    workflow_runs: list[dict] = []
+
+    async def _workflow_run(*_args, **kwargs):
+        workflow_runs.append(dict(kwargs.get("variables") or {}))
+        return SimpleNamespace(status="completed", error=None, output={"signals": []})
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+
+    await service._run_deployment_once(37)
+
+    assert workflow_runs == []
+    assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
+        "MNQ|bar_5m": "2026-05-19T01:05:00+00:00"
     }
 
 
@@ -2339,11 +2503,13 @@ async def test_runtime_loop_marks_failed_bar_trigger_processed() -> None:
                 {
                     "timestamp": "2026-05-19T01:05:00+00:00",
                     "time": "2026-05-19T01:05:00+00:00",
+                    "end": "2026-05-19T01:10:00+00:00",
                     "open": 1,
                     "high": 1,
                     "low": 1,
                     "close": 1,
                     "volume": 1,
+                    "is_closed": True,
                 }
             ]
         }
@@ -2382,7 +2548,7 @@ async def test_runtime_loop_marks_failed_bar_trigger_processed() -> None:
 
     assert len(workflow_runs) == 1
     assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
-        "MNQ|bar_5m": "2026-05-19T01:05:00+00:00"
+        "MNQ|bar_5m": "2026-05-19T01:10:00+00:00"
     }
 
 
@@ -3877,11 +4043,51 @@ async def test_bar_payload_matches_running_deployment_subscription() -> None:
 
     assert await service._bar_payload_matches_running_deployment(  # noqa: SLF001
         23,
-        {"symbol": "MNQ", "timeframe": "bar_5m", "bar": {"timestamp": "2026-06-22T01:25:00Z"}},
+        {
+            "symbol": "MNQ",
+            "timeframe": "bar_5m",
+            "is_closed": True,
+            "bar": {
+                "timestamp": "2026-06-22T01:20:00Z",
+                "end": "2026-06-22T01:25:00Z",
+            },
+        },
     )
     assert not await service._bar_payload_matches_running_deployment(  # noqa: SLF001
         23,
-        {"symbol": "MNQ", "timeframe": "1m", "bar": {"timestamp": "2026-06-22T01:25:00Z"}},
+        {
+            "symbol": "MNQ",
+            "timeframe": "bar_5m",
+            "is_closed": True,
+            "bar": {
+                "timestamp": "2026-06-22T01:20:00Z",
+                "end": "2026-06-22T01:25:00Z",
+            },
+        },
+    )
+    assert not await service._bar_payload_matches_running_deployment(  # noqa: SLF001
+        23,
+        {
+            "symbol": "MNQ",
+            "timeframe": "bar_5m",
+            "is_closed": False,
+            "bar": {
+                "timestamp": "2026-06-22T01:25:00Z",
+                "end": "2026-06-22T01:30:00Z",
+            },
+        },
+    )
+    assert not await service._bar_payload_matches_running_deployment(  # noqa: SLF001
+        23,
+        {
+            "symbol": "MNQ",
+            "timeframe": "1m",
+            "is_closed": True,
+            "bar": {
+                "timestamp": "2026-06-22T01:34:00Z",
+                "end": "2026-06-22T01:35:00Z",
+            },
+        },
     )
 
 

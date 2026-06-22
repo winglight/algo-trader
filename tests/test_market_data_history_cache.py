@@ -6,7 +6,12 @@ from typing import Any
 
 import pytest
 
-from src.market_data.history_cache import HistoryCacheManager, HistoryCacheTarget, redis_bar_key
+from src.market_data.history_cache import (
+    HistoryCacheManager,
+    HistoryCacheTarget,
+    _normalise_bar,
+    redis_bar_key,
+)
 
 
 class _FakePipeline:
@@ -76,6 +81,31 @@ class _FakeRedisManager:
 class _FakeProvider:
     async def fetch_bars(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         return []
+
+
+def test_history_cache_normalise_preserves_bar_close_metadata() -> None:
+    normalised = _normalise_bar(
+        {
+            "symbol": "MNQ",
+            "timestamp": "2026-05-19T01:10:00+00:00",
+            "time": "2026-05-19T01:10:00+00:00",
+            "open": 1,
+            "high": 2,
+            "low": 1,
+            "close": 2,
+            "volume": 3,
+            "timeframe": "bar_5m",
+            "interval": "5m",
+            "start": "2026-05-19T01:05:00+00:00",
+            "end": "2026-05-19T01:10:00+00:00",
+            "is_closed": False,
+        },
+        symbol="MNQ",
+    )
+
+    assert normalised is not None
+    assert normalised["is_closed"] is False
+    assert normalised["end"] == "2026-05-19T01:10:00+00:00"
 
 
 @pytest.mark.asyncio

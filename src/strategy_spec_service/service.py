@@ -200,6 +200,9 @@ class StrategySpecService:
         self._deployment_bar_wakeup_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_wakeup_events: dict[int, asyncio.Event] = {}
         self._deployment_run_locks: dict[int, asyncio.Lock] = {}
+        self._deployment_last_bar_wakeup_keys: dict[int, set[tuple[str, str, str]]] = {}
+        self._runtime_contract_identity_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._runtime_contract_identity_ttl_seconds = 600.0
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_queued_at: dict[int, datetime] = {}
         self._subscription_recovery_states: dict[int, dict[str, Any]] = {}
@@ -225,6 +228,7 @@ class StrategySpecService:
         if market_data_client is not None:
             self._market_data_client = market_data_client
             setattr(self._workflow_engine, "_market_data_client", market_data_client)
+            self._runtime_contract_identity_cache.clear()
         if event_publisher is not None:
             self._event_publisher = event_publisher
 
@@ -263,6 +267,7 @@ class StrategySpecService:
             self._deployment_bar_wakeup_tasks.clear()
             self._deployment_wakeup_events.clear()
             self._deployment_run_locks.clear()
+            self._deployment_last_bar_wakeup_keys.clear()
         for task in bar_tasks:
             task.cancel()
         for task in bar_tasks:
@@ -347,6 +352,8 @@ class StrategySpecService:
                 snapshots=snapshots,
             )
             if not isinstance(snapshot, Mapping):
+                if self._binding_realtime_required(binding):
+                    return False
                 if self._binding_has_current_processed_bar(
                     deployment,
                     binding,
@@ -360,6 +367,8 @@ class StrategySpecService:
                 owner_id=owner_id,
             )
             if subscriber is None:
+                if self._binding_realtime_required(binding):
+                    return False
                 if self._binding_has_current_processed_bar(
                     deployment,
                     binding,
@@ -403,6 +412,8 @@ class StrategySpecService:
                 owner_id=owner_id,
             )
             if not isinstance(subscriber, Mapping):
+                if self._binding_realtime_required(binding):
+                    return False
                 if self._binding_has_current_processed_bar(
                     deployment,
                     binding,
@@ -419,6 +430,13 @@ class StrategySpecService:
             ):
                 return False
         return True
+
+    @staticmethod
+    def _binding_realtime_required(binding: Mapping[str, Any]) -> bool:
+        value = binding.get("realtimeRequired", binding.get("realtime_required", True))
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() not in {"0", "false", "no", "off"}
 
     @classmethod
     def _processed_bar_timestamp_for_binding(
@@ -1063,6 +1081,7 @@ class StrategySpecService:
             bar_task = self._deployment_bar_wakeup_tasks.pop(deployment_id, None)
             self._deployment_wakeup_events.pop(deployment_id, None)
             self._deployment_run_locks.pop(deployment_id, None)
+            self._deployment_last_bar_wakeup_keys.pop(deployment_id, None)
         if bar_task is not None:
             bar_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -1359,6 +1378,7 @@ class StrategySpecService:
                             deployment_id,
                             payload,
                         ):
+                            self._log_bar_wakeup_match(deployment_id, payload)
                             self._wake_deployment_runtime(deployment_id)
                 except asyncio.CancelledError:
                     raise
@@ -1385,6 +1405,42 @@ class StrategySpecService:
         event = self._deployment_wakeup_events.setdefault(deployment_id, asyncio.Event())
         event.set()
 
+    def _log_bar_wakeup_match(self, deployment_id: int, payload: Mapping[str, Any]) -> None:
+        payload_bar = payload.get("bar")
+        symbol = str(payload.get("symbol") or "").strip().upper()
+        timeframe = str(payload.get("timeframe") or payload.get("interval") or "").strip()
+        timestamp = payload.get("timestamp")
+        bar_end_value = None
+        is_closed = payload.get("is_closed")
+        if isinstance(payload_bar, Mapping):
+            symbol = symbol or str(payload_bar.get("symbol") or "").strip().upper()
+            timeframe = timeframe or str(
+                payload_bar.get("timeframe") or payload_bar.get("interval") or ""
+            ).strip()
+            timestamp = timestamp or payload_bar.get("timestamp")
+            bar_end_value = payload_bar.get("end")
+            if is_closed is None:
+                is_closed = payload_bar.get("is_closed")
+        bar_end = self._parse_utc_datetime(bar_end_value)
+        wake_lag_seconds = (
+            max(0.0, (datetime.now(timezone.utc) - bar_end).total_seconds())
+            if bar_end is not None
+            else None
+        )
+        LOGGER.info(
+            "Strategy spec bar wakeup matched",
+            extra={
+                "event": "strategy_spec.runtime.bar_wakeup_matched",
+                "deployment_id": deployment_id,
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "timestamp": timestamp,
+                "bar_end": bar_end_value,
+                "is_closed": is_closed,
+                "wake_lag_seconds": wake_lag_seconds,
+            },
+        )
+
     async def _bar_payload_matches_running_deployment(
         self,
         deployment_id: int,
@@ -1399,8 +1455,18 @@ class StrategySpecService:
         payload_timeframe = _normalize_runtime_timeframe(
             payload.get("timeframe") or payload.get("interval")
         )
+        payload_timestamp = self._string_or_none(payload.get("timestamp"))
+        payload_is_closed = payload.get("is_closed")
+        payload_end = payload.get("end")
+        bar = payload.get("bar")
+        if isinstance(bar, Mapping):
+            payload_timestamp = payload_timestamp or self._string_or_none(
+                bar.get("timestamp")
+            )
+            if payload_is_closed is None:
+                payload_is_closed = bar.get("is_closed")
+            payload_end = payload_end or bar.get("end")
         if not payload_symbol or payload_timeframe is None:
-            bar = payload.get("bar")
             if isinstance(bar, Mapping):
                 payload_symbol = payload_symbol or str(bar.get("symbol") or "").strip().upper()
                 payload_timeframe = payload_timeframe or _normalize_runtime_timeframe(
@@ -1408,12 +1474,35 @@ class StrategySpecService:
                 )
         if not payload_symbol or payload_timeframe is None:
             return False
+        if payload_is_closed is not True:
+            return False
+        if not payload_timestamp:
+            return False
+        payload_end_at = self._parse_utc_datetime(payload_end)
+        payload_timestamp_at = self._parse_utc_datetime(payload_timestamp)
+        if payload_end_at is None or payload_timestamp_at is None:
+            return False
+        if payload_end_at > datetime.now(timezone.utc):
+            return False
         for binding in list(deployment.get("subscription_bindings") or []):
             if str(binding.get("stream") or "").strip().lower() != "bars":
                 continue
             binding_symbol = str(binding.get("symbol") or "").strip().upper()
             binding_timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))
             if binding_symbol == payload_symbol and binding_timeframe == payload_timeframe:
+                interval = self._timeframe_interval_delta(binding_timeframe)
+                if interval is None or payload_timestamp_at + interval != payload_end_at:
+                    return False
+                wakeup_key = (payload_symbol, payload_timeframe, payload_end_at.isoformat())
+                seen_keys = self._deployment_last_bar_wakeup_keys.setdefault(
+                    deployment_id,
+                    set(),
+                )
+                if wakeup_key in seen_keys:
+                    return False
+                seen_keys.add(wakeup_key)
+                if len(seen_keys) > 64:
+                    seen_keys.pop()
                 return True
         return False
 
@@ -1522,23 +1611,55 @@ class StrategySpecService:
             )
 
     async def _run_deployment_once(self, deployment_id: int) -> None:
+        run_started_at = time_module.perf_counter()
+        last_mark = run_started_at
+        stage_durations_ms: dict[str, float] = {}
+
+        def mark_stage(name: str) -> None:
+            nonlocal last_mark
+            now = time_module.perf_counter()
+            stage_durations_ms[name] = round((now - last_mark) * 1000.0, 3)
+            last_mark = now
+
         deployment = await self.repository.get_deployment(deployment_id)
+        mark_stage("load_deployment")
         if deployment is None:
             return
         deployment = await self._ensure_runtime_projection(deployment)
+        mark_stage("ensure_projection")
         deployment = await self._ensure_market_data_subscriptions(
             deployment,
             collect_history_snapshot=False,
         )
+        mark_stage("ensure_subscriptions")
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        mark_stage("load_bundle")
         pending_triggers = await self._resolve_pending_bar_triggers(
             deployment=deployment,
             bundle=bundle,
         )
+        mark_stage("resolve_triggers")
+        trigger_count = 0 if pending_triggers is None else len(pending_triggers)
         if pending_triggers is None:
             deployment = await self._emit_runtime_signal_flow(deployment=deployment, bundle=bundle)
+            mark_stage("emit_workflow")
             await self._record_bootstrap_evaluated(deployment)
+            mark_stage("record_bootstrap")
             await self._publish_runtime_update(deployment, reason="bootstrap_evaluated")
+            mark_stage("publish_runtime_update")
+            LOGGER.info(
+                "Strategy spec runtime pass completed",
+                extra={
+                    "event": "strategy_spec.runtime.pass_completed",
+                    "deployment_id": deployment_id,
+                    "trigger_count": trigger_count,
+                    "total_duration_ms": round(
+                        (time_module.perf_counter() - run_started_at) * 1000.0,
+                        3,
+                    ),
+                    "stage_durations_ms": stage_durations_ms,
+                },
+            )
             return
         for trigger in pending_triggers:
             deployment = await self._emit_runtime_signal_flow(
@@ -1546,7 +1667,22 @@ class StrategySpecService:
                 bundle=bundle,
                 trigger=trigger,
             )
+        mark_stage("emit_workflows")
         await self._publish_runtime_update(deployment, reason="workflow_evaluated")
+        mark_stage("publish_runtime_update")
+        LOGGER.info(
+            "Strategy spec runtime pass completed",
+            extra={
+                "event": "strategy_spec.runtime.pass_completed",
+                "deployment_id": deployment_id,
+                "trigger_count": trigger_count,
+                "total_duration_ms": round(
+                    (time_module.perf_counter() - run_started_at) * 1000.0,
+                    3,
+                ),
+                "stage_durations_ms": stage_durations_ms,
+            },
+        )
 
     @staticmethod
     def _normalize_side(value: Any) -> str:
@@ -2142,9 +2278,14 @@ class StrategySpecService:
             market_data_subscription_id = (
                 self._canonical_market_data_subscription_id(binding) or subscription_id
             )
-            latest_at = await self._load_latest_cached_bar_timestamp(
+            latest_bar = await self._load_latest_closed_cached_bar(
                 symbol=symbol,
                 timeframe=str(binding.get("timeframe") or ""),
+            )
+            latest_at = (
+                self._parse_utc_datetime(latest_bar.get("timestamp"))
+                if latest_bar is not None
+                else None
             )
             if latest_at is None:
                 LOGGER.info(
@@ -2165,14 +2306,26 @@ class StrategySpecService:
                 else latest_at.astimezone(timezone.utc)
             )
             processed_at = self._parse_utc_datetime(processed_timestamps.get(subscription_id))
-            if processed_at is not None and latest_at <= processed_at:
+            latest_end_at = self._parse_utc_datetime(latest_bar.get("end"))
+            if latest_end_at is None:
+                continue
+            if processed_at is not None and latest_end_at <= processed_at:
                 continue
             pending.append(
                 {
                     "subscriptionId": subscription_id,
                     "symbol": symbol,
                     "timeframe": binding.get("timeframe"),
-                    "timestamp": latest_at.isoformat(),
+                    "timestamp": latest_end_at.isoformat(),
+                    "barTimestamp": latest_at.isoformat(),
+                    "barStart": latest_bar.get("start") if latest_bar is not None else None,
+                    "barEnd": latest_end_at.isoformat(),
+                    "isClosed": latest_bar.get("is_closed") if latest_bar is not None else None,
+                    "barSource": (
+                        latest_bar.get("source") or latest_bar.get("data_source")
+                        if latest_bar is not None
+                        else None
+                    ),
                 }
             )
         pending.sort(
@@ -2185,20 +2338,38 @@ class StrategySpecService:
             return None
         return pending
 
-    async def _load_latest_cached_bar_timestamp(
+    async def _load_latest_closed_cached_bar(
         self,
         *,
         symbol: str,
         timeframe: str,
-    ) -> datetime | None:
+    ) -> dict[str, Any] | None:
         bars = await self._history_bar_cache.read_bars(
             symbol=symbol,
             timeframe=timeframe,
-            limit=1,
+            limit=5,
         )
         if not bars:
             return None
-        return self._parse_utc_datetime(bars[-1].get("timestamp") or bars[-1].get("time"))
+        now = datetime.now(timezone.utc)
+        interval = self._timeframe_interval_delta(timeframe)
+        if interval is None:
+            return None
+        for bar in reversed(bars):
+            if not isinstance(bar, Mapping):
+                continue
+            if bar.get("is_closed") is not True:
+                continue
+            timestamp_at = self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
+            end_at = self._parse_utc_datetime(bar.get("end"))
+            if timestamp_at is None or end_at is None:
+                continue
+            if end_at > now:
+                continue
+            if timestamp_at + interval != end_at:
+                continue
+            return dict(bar)
+        return None
 
     async def _record_processed_bar_trigger(
         self,
@@ -2996,10 +3167,12 @@ class StrategySpecService:
         deployment: dict[str, Any],
         workflow_events: list[dict[str, Any]],
         run_id: str,
+        trigger: Mapping[str, Any] | None = None,
     ) -> None:
         package_id = int(deployment["package_id"])
         version_id = int(deployment["version_id"])
         deployment_id = int(deployment["deployment_id"])
+        trigger_payload = self._runtime_trigger_payload(trigger)
         for index, event in enumerate(workflow_events):
             kind = str(event.get("kind") or "").strip().lower()
             node_type = str(event.get("nodeType") or "").strip().lower()
@@ -3027,6 +3200,7 @@ class StrategySpecService:
                         "nodeId": node_id,
                         "nodeType": node_type,
                         "timestamp": timestamp,
+                        "trigger": trigger_payload,
                         "metrics": metrics,
                         "summary": summary,
                     },
@@ -3041,6 +3215,7 @@ class StrategySpecService:
                     "nodeId": node_id,
                     "nodeType": node_type,
                     "timestamp": timestamp,
+                    "trigger": trigger_payload,
                     "summary": summary,
                     "latestSignalAction": explain.get("latestSignalAction"),
                 }
@@ -3104,6 +3279,7 @@ class StrategySpecService:
                         "nodeId": node_id,
                         "nodeType": node_type,
                         "timestamp": timestamp,
+                        "trigger": trigger_payload,
                         "error": event.get("error"),
                     },
                 )
@@ -3285,6 +3461,24 @@ class StrategySpecService:
             metadata={"specHash": bundle.normalized_spec.spec_hash or bundle.release_metadata.spec_hash},
         )
 
+    @staticmethod
+    def _runtime_trigger_payload(trigger: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        if trigger is None:
+            return None
+        keys = (
+            "subscriptionId",
+            "symbol",
+            "timeframe",
+            "timestamp",
+            "barTimestamp",
+            "barStart",
+            "barEnd",
+            "isClosed",
+            "barSource",
+        )
+        payload = {key: trigger.get(key) for key in keys if key in trigger}
+        return payload or None
+
     def _resolve_signal_node_id(self, bundle: StrategyPackageBundle) -> str:
         stage_runtime = StageGraphRuntime(bundle.normalized_spec.stage_graph_spec)
         plans = stage_runtime.iter_dispatchable_nodes(StageGraphExecutionContext(mode="realtime"))
@@ -3458,6 +3652,13 @@ class StrategySpecService:
         }
         if not self._is_index_future_symbol(symbol):
             return identity
+        cached = self._runtime_contract_identity_cache.get(symbol)
+        now_mono = time_module.monotonic()
+        if cached is not None:
+            expires_at, cached_identity = cached
+            if expires_at > now_mono:
+                return dict(cached_identity)
+            self._runtime_contract_identity_cache.pop(symbol, None)
         market_data_client = await self._ensure_market_data_client()
         if market_data_client is None:
             return identity
@@ -3550,6 +3751,11 @@ class StrategySpecService:
                 if sec_type is not None:
                     identity["sec_type"] = sec_type.strip().upper()
                     identity["secType"] = sec_type.strip().upper()
+        if self._contract_identity_token(identity) is not None:
+            self._runtime_contract_identity_cache[symbol] = (
+                now_mono + self._runtime_contract_identity_ttl_seconds,
+                dict(identity),
+            )
         return identity
 
     @staticmethod
@@ -3665,6 +3871,35 @@ class StrategySpecService:
         bundle: StrategyPackageBundle,
         trigger: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        flow_started_at = time_module.perf_counter()
+        last_mark = flow_started_at
+        stage_durations_ms: dict[str, float] = {}
+
+        def mark_stage(name: str) -> None:
+            nonlocal last_mark
+            now = time_module.perf_counter()
+            stage_durations_ms[name] = round((now - last_mark) * 1000.0, 3)
+            last_mark = now
+
+        def log_flow(status: str, *, signal_count: int | None = None) -> None:
+            LOGGER.info(
+                "Strategy spec workflow flow completed",
+                extra={
+                    "event": "strategy_spec.runtime.workflow_flow_completed",
+                    "deployment_id": int(deployment["deployment_id"]),
+                    "run_id": run_id,
+                    "status": status,
+                    "trigger_timestamp": trigger.get("timestamp") if trigger is not None else None,
+                    "trigger_timeframe": trigger.get("timeframe") if trigger is not None else None,
+                    "signal_count": signal_count,
+                    "total_duration_ms": round(
+                        (time_module.perf_counter() - flow_started_at) * 1000.0,
+                        3,
+                    ),
+                    "stage_durations_ms": stage_durations_ms,
+                },
+            )
+
         run_id = str(deployment.get("run_id") or "")
         effective_spec = (
             self._effective_spec_for_deployment(bundle, deployment)
@@ -3694,6 +3929,7 @@ class StrategySpecService:
         variables["__runtimeSignalState__"] = await self._build_runtime_signal_state(
             deployment
         )
+        mark_stage("prepare_workflow")
         trigger_timeframe = str(trigger.get("timeframe") or "").strip() if trigger is not None else ""
         if trigger_timeframe:
             variables["timeframe"] = trigger_timeframe
@@ -3734,25 +3970,31 @@ class StrategySpecService:
             if self._contract_identity_token(runtime_contract_identity) is not None:
                 variables["contractIdentity"] = runtime_contract_identity
                 variables["contract"] = runtime_contract_identity
+        mark_stage("prepare_contract")
         workflow_inputs = await self._build_workflow_runtime_inputs(
             workflow=workflow,
             deployment=deployment,
             end_at=self._parse_utc_datetime(trigger_timestamp) if trigger_timestamp else None,
         )
+        mark_stage("build_inputs")
         workflow_run = await workflow_engine.run(
             workflow,
             inputs=workflow_inputs,
             variables=variables,
         )
+        mark_stage("engine_run")
         await self._record_workflow_runtime_events(
             deployment=deployment,
             workflow_events=workflow_events,
             run_id=run_id,
+            trigger=trigger,
         )
+        mark_stage("record_workflow_events")
         evaluation_payload = {
             "deploymentId": int(deployment["deployment_id"]),
             "workflowId": workflow.workflow_id,
             "status": workflow_run.status,
+            "trigger": self._runtime_trigger_payload(trigger),
             "signalCount": len(self._extract_runtime_signal_list(workflow_run.output if isinstance(workflow_run.output, Mapping) else None)),
             "error": workflow_run.error,
         }
@@ -3769,9 +4011,12 @@ class StrategySpecService:
             severity="info" if workflow_run.status == "completed" else "error",
             payload=evaluation_payload,
         )
+        mark_stage("record_evaluation_event")
         if trigger is not None:
             deployment = await self._record_processed_bar_trigger(deployment, trigger)
+            mark_stage("record_processed_trigger")
         if workflow_run.status != "completed" or not isinstance(workflow_run.output, Mapping):
+            log_flow(str(workflow_run.status or "unknown"))
             return deployment
         workflow_summary = (
             dict(workflow_run.output.get("summary"))
@@ -3784,6 +4029,7 @@ class StrategySpecService:
             else None
         )
         signals = self._extract_runtime_signal_list(workflow_run.output)
+        mark_stage("extract_signals")
         if prepared_contract_identity is not None:
             for signal in signals:
                 current_identity = self._resolve_runtime_contract_identity(
@@ -3799,6 +4045,7 @@ class StrategySpecService:
             not_generated_payload: dict[str, Any] = {
                 "deploymentId": int(deployment["deployment_id"]),
                 "workflowId": workflow.workflow_id,
+                "trigger": self._runtime_trigger_payload(trigger),
                 "summary": workflow_summary,
             }
             if workflow_trace is not None:
@@ -3824,6 +4071,8 @@ class StrategySpecService:
                 severity="info",
                 payload=not_generated_payload,
             )
+            mark_stage("record_signal_not_generated")
+            log_flow("completed", signal_count=0)
             return deployment
 
         risk_workflow_atr = self._resolve_workflow_risk_atr(

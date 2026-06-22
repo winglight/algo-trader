@@ -93,7 +93,7 @@ def _normalise_bar(record: Mapping[str, Any], *, symbol: str) -> dict[str, Any] 
     if timestamp is None:
         return None
     try:
-        return {
+        normalised = {
             "symbol": str(record.get("symbol") or symbol).strip().upper(),
             "timestamp": timestamp.isoformat(),
             "time": timestamp.isoformat(),
@@ -103,6 +103,10 @@ def _normalise_bar(record: Mapping[str, Any], *, symbol: str) -> dict[str, Any] 
             "close": float(record.get("close")),
             "volume": float(record.get("volume") or 0.0),
         }
+        for key in ("start", "end", "timeframe", "interval", "is_closed"):
+            if key in record:
+                normalised[key] = record[key]
+        return normalised
     except (TypeError, ValueError):
         return None
 
