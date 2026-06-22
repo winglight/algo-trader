@@ -13,7 +13,7 @@ import time as time_module
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
@@ -124,6 +124,7 @@ _MARKET_DATA_SUBSCRIPTION_REENSURE_INTERVAL_SECONDS = 60.0
 _MARKET_DATA_SUBSCRIPTION_RECOVERY_MIN_SECONDS = 60.0
 _MARKET_DATA_SUBSCRIPTION_RECOVERY_MAX_SECONDS = 900.0
 _MARKET_DATA_SUBSCRIPTION_RECOVERY_INTERVAL_FACTOR = 0.6
+_UNPROCESSED_LIVE_PUSH_RUNTIME_RECOVERY_COOLDOWN_SECONDS = 30.0
 _SUBSCRIPTION_RECOVERY_STATE_KEY = "subscriptionRecovery"
 _SUBSCRIPTION_RECOVERY_NONE = "none"
 _SUBSCRIPTION_RECOVERY_QUEUED = "queued"
@@ -201,6 +202,7 @@ class StrategySpecService:
         self._deployment_wakeup_events: dict[int, asyncio.Event] = {}
         self._deployment_run_locks: dict[int, asyncio.Lock] = {}
         self._deployment_last_bar_wakeup_keys: dict[int, set[tuple[str, str, str]]] = {}
+        self._deployment_unprocessed_live_push_recovery_at: dict[int, datetime] = {}
         self._runtime_contract_identity_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._runtime_contract_identity_ttl_seconds = 600.0
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
@@ -421,11 +423,12 @@ class StrategySpecService:
                 ):
                     continue
                 return False
+            processed_at = self._processed_bar_timestamp_for_binding(deployment, binding)
             pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
             subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
             if self._bar_binding_update_due(
                 binding,
-                reference_at=pushed_at or subscribed_at,
+                reference_at=processed_at if processed_at is not None else pushed_at or subscribed_at,
                 now=now,
             ):
                 return False
@@ -539,6 +542,12 @@ class StrategySpecService:
                 snapshots=snapshots,
             )
             if not isinstance(snapshot, Mapping):
+                if self._binding_has_current_processed_bar(
+                    deployment,
+                    binding,
+                    now=now,
+                ):
+                    continue
                 recoverable.append(dict(binding))
                 continue
             subscriber = self._extract_market_data_subscriber(
@@ -547,17 +556,24 @@ class StrategySpecService:
                 owner_id=owner_id,
             )
             if not isinstance(subscriber, Mapping):
+                if self._binding_has_current_processed_bar(
+                    deployment,
+                    binding,
+                    now=now,
+                ):
+                    continue
                 recoverable.append(dict(binding))
                 continue
             if stream != "bars":
                 continue
             pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
+            processed_at = self._processed_bar_timestamp_for_binding(deployment, binding)
             subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
             if self._bar_binding_update_due(
                 binding,
-                reference_at=pushed_at or subscribed_at,
+                reference_at=processed_at if processed_at is not None else pushed_at or subscribed_at,
                 now=now,
-            ):
+            ) and pushed_at is not None:
                 recoverable.append(dict(binding))
         return recoverable
 
@@ -2393,6 +2409,109 @@ class StrategySpecService:
         deployment["runtime_state"] = runtime_state
         return deployment
 
+    async def _record_processed_workflow_bars(
+        self,
+        deployment: dict[str, Any],
+        *,
+        workflow: StrategyStudioWorkflowDefinition,
+        workflow_inputs: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        bindings = [
+            binding
+            for binding in list(deployment.get("subscription_bindings") or [])
+            if isinstance(binding, Mapping)
+            and str(binding.get("stream") or "").strip().lower() == "bars"
+        ]
+        if not bindings:
+            return deployment
+        default_symbol = str(workflow.execution_profile.symbol or "").strip().upper()
+        default_timeframe = str(workflow.execution_profile.timeframe or "").strip()
+        deployment_symbol = str(
+            deployment.get("symbol_override") or deployment.get("symbol") or ""
+        ).strip().upper()
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
+        updated = False
+        for node in list(getattr(workflow, "nodes", []) or []):
+            node_type = str(node.type or "").strip().lower()
+            if node_type not in {"input.market_bars", "source.market_bars"}:
+                continue
+            config = dict(node.config or {})
+            symbol = str(config.get("symbol") or default_symbol or deployment_symbol).strip().upper()
+            timeframe = _normalize_runtime_timeframe(config.get("timeframe") or default_timeframe)
+            if not symbol or timeframe is None:
+                continue
+            latest_end_at = self._latest_closed_workflow_bar_end(
+                workflow_inputs.get(node.node_id),
+                timeframe=timeframe,
+            )
+            if latest_end_at is None:
+                continue
+            for binding in bindings:
+                binding_symbol = str(binding.get("symbol") or "").strip().upper()
+                binding_timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))
+                if binding_symbol != symbol or binding_timeframe != timeframe:
+                    continue
+                subscription_ids = []
+                for candidate in (
+                    binding.get("subscriptionId"),
+                    binding.get("requestedSubscriptionId"),
+                    self._canonical_market_data_subscription_id(binding),
+                ):
+                    text = str(candidate or "").strip()
+                    if text and text not in subscription_ids:
+                        subscription_ids.append(text)
+                if not subscription_ids:
+                    continue
+                latest_value = latest_end_at.isoformat()
+                for subscription_id in subscription_ids:
+                    previous = self._parse_utc_datetime(processed_timestamps.get(subscription_id))
+                    if previous is not None and previous >= latest_end_at:
+                        continue
+                    processed_timestamps[subscription_id] = latest_value
+                    updated = True
+        if not updated:
+            return deployment
+        runtime_state["lastProcessedBarTimestamps"] = processed_timestamps
+        persisted = await self.repository.update_deployment_runtime(
+            int(deployment["deployment_id"]),
+            runtime_state=runtime_state,
+        )
+        if persisted is not None:
+            return persisted
+        deployment["runtime_state"] = runtime_state
+        return deployment
+
+    def _latest_closed_workflow_bar_end(
+        self,
+        bars: Any,
+        *,
+        timeframe: str,
+    ) -> datetime | None:
+        if not isinstance(bars, Sequence) or isinstance(bars, (str, bytes)):
+            return None
+        interval = self._timeframe_interval_delta(timeframe)
+        if interval is None:
+            return None
+        now = datetime.now(timezone.utc)
+        latest_end_at: datetime | None = None
+        for bar in bars:
+            if not isinstance(bar, Mapping):
+                continue
+            if bar.get("is_closed") is not True:
+                continue
+            timestamp_at = self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
+            end_at = self._parse_utc_datetime(bar.get("end"))
+            if timestamp_at is None or end_at is None:
+                continue
+            if end_at > now:
+                continue
+            if timestamp_at + interval != end_at:
+                continue
+            if latest_end_at is None or end_at > latest_end_at:
+                latest_end_at = end_at
+        return latest_end_at
+
     async def _record_bootstrap_evaluated(
         self,
         deployment: dict[str, Any],
@@ -4015,6 +4134,13 @@ class StrategySpecService:
         if trigger is not None:
             deployment = await self._record_processed_bar_trigger(deployment, trigger)
             mark_stage("record_processed_trigger")
+        if workflow_run.status == "completed":
+            deployment = await self._record_processed_workflow_bars(
+                deployment,
+                workflow=workflow,
+                workflow_inputs=workflow_inputs,
+            )
+            mark_stage("record_processed_workflow_bars")
         if workflow_run.status != "completed" or not isinstance(workflow_run.output, Mapping):
             log_flow(str(workflow_run.status or "unknown"))
             return deployment
@@ -6490,7 +6616,16 @@ class StrategySpecService:
             if inferred_from_processed_bar:
                 pushed_at = processed_at
             has_live_push = pushed_at is not None
-            bar_update_due = (
+            processed_update_due = (
+                self._bar_binding_update_due(
+                    binding,
+                    reference_at=processed_at if processed_at is not None else pushed_at or subscribed_at,
+                    now=now_utc,
+                )
+                if stream == "bars"
+                else False
+            )
+            source_update_due = (
                 self._bar_binding_update_due(
                     binding,
                     reference_at=pushed_at or subscribed_at,
@@ -6499,7 +6634,14 @@ class StrategySpecService:
                 if stream == "bars"
                 else False
             )
-            occurred_at = pushed_at or last_heartbeat_at or subscribed_at or now_utc
+            staleness_seconds = (
+                round(max(0.0, (now_utc - processed_at).total_seconds()))
+                if stream == "bars" and processed_at is not None
+                else round(max(0.0, (now_utc - subscribed_at).total_seconds()))
+                if stream == "bars" and subscribed_at is not None and not has_live_push
+                else None
+            )
+            occurred_at = processed_at or pushed_at or last_heartbeat_at or subscribed_at or now_utc
             severity = "info"
             event_name = "subscription.active"
             if not snapshots_available:
@@ -6509,7 +6651,7 @@ class StrategySpecService:
                 severity = "warning"
                 event_name = "subscription.missing"
             elif stream == "bars":
-                if not bar_update_due:
+                if not processed_update_due:
                     event_name = "subscription.active"
                     severity = "info"
                 elif has_live_push:
@@ -6526,7 +6668,7 @@ class StrategySpecService:
                 else "missing"
                 if snapshot is None and not inferred_from_processed_bar
                 else "stale"
-                if stream == "bars" and bar_update_due
+                if stream == "bars" and processed_update_due
                 else "active"
                 if has_live_push
                 else "idle"
@@ -6541,9 +6683,19 @@ class StrategySpecService:
                 historical_count=historical_count,
                 has_live_push=has_live_push,
                 sibling_push_detected=bool(symbol and sibling_push_by_symbol.get(symbol)),
-                update_due=bar_update_due,
+                update_due=source_update_due or processed_update_due,
                 recovery_status=effective_recovery_status,
             )
+            if (
+                reason is None
+                and stream == "bars"
+                and processed_update_due
+                and has_live_push
+            ):
+                reason = (
+                    f"{timeframe or 'bars'} 已收到 market-data 实时 push，"
+                    "但 deployment 尚未处理到最新 bar；系统会唤醒运行循环补跑。"
+                )
             summaries.append(
                 {
                     "id": deployment_id * 1_000_000_000 + 100_000 + index,
@@ -6585,6 +6737,10 @@ class StrategySpecService:
                         ),
                         "subscribedAt": subscribed_at.isoformat() if subscribed_at else None,
                         "lastPushedAt": pushed_at.isoformat() if pushed_at else None,
+                        "lastProcessedBarAt": processed_at.isoformat() if processed_at else None,
+                        "stalenessSeconds": staleness_seconds,
+                        "sourceUpdateDue": source_update_due,
+                        "processedUpdateDue": processed_update_due,
                         "status": status,
                         "reason": reason,
                         "recoveryStatus": effective_recovery_status,
@@ -6614,6 +6770,67 @@ class StrategySpecService:
                 }
             )
         return summaries
+
+    async def _wake_runtime_for_unprocessed_live_pushes(
+        self,
+        deployment: Mapping[str, Any],
+        live_rows: Sequence[Mapping[str, Any]],
+    ) -> bool:
+        if str(deployment.get("status") or "").strip().lower() != "running":
+            return False
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return False
+        should_wake = False
+        for row in live_rows:
+            payload = row.get("payload")
+            if not isinstance(payload, Mapping):
+                continue
+            if str(payload.get("stream") or "").strip().lower() != "bars":
+                continue
+            if str(payload.get("status") or "").strip().lower() != "stale":
+                continue
+            if self._parse_datetime(payload.get("lastPushedAt")) is None:
+                continue
+            if payload.get("processedUpdateDue") is not True:
+                continue
+            should_wake = True
+            break
+        if not should_wake:
+            return False
+        now = datetime.now(timezone.utc)
+        last_recovery_at = self._deployment_unprocessed_live_push_recovery_at.get(
+            deployment_id
+        )
+        recovery_due = (
+            last_recovery_at is None
+            or (
+                now - last_recovery_at
+            ).total_seconds()
+            >= _UNPROCESSED_LIVE_PUSH_RUNTIME_RECOVERY_COOLDOWN_SECONDS
+        )
+        await self._ensure_runtime_task(deployment_id)
+        self._wake_deployment_runtime(deployment_id)
+        self._queue_market_data_subscription_recovery(deployment)
+        if not recovery_due:
+            return False
+        self._deployment_unprocessed_live_push_recovery_at[deployment_id] = now
+        run_lock = self._deployment_run_locks.setdefault(deployment_id, asyncio.Lock())
+        try:
+            async with run_lock:
+                await self._run_deployment_once(deployment_id)
+        except asyncio.CancelledError:
+            raise
+        except (MarketDataServiceResponseError, MarketDataServiceUnavailable) as exc:
+            if not self._is_recoverable_runtime_error(exc):
+                raise
+            await self._record_recoverable_runtime_error(deployment, exc)
+        except Exception:
+            LOGGER.exception(
+                "Failed to run Strategy Spec deployment %s while recovering unprocessed live push",
+                deployment_id,
+            )
+        return True
 
     @staticmethod
     def _subscription_ids_for_runtime_event(row: Mapping[str, Any]) -> set[str]:
@@ -6723,6 +6940,22 @@ class StrategySpecService:
         if self._deployment_market_data_subscriptions_present(
             deployment,
             snapshots=snapshots,
+        ):
+            return _SUBSCRIPTION_RECOVERY_NONE
+        now = datetime.now(timezone.utc)
+        bindings = [
+            binding
+            for binding in list(deployment.get("subscription_bindings") or [])
+            if isinstance(binding, Mapping)
+        ]
+        if bindings and all(
+            str(binding.get("stream") or "").strip().lower() == "bars"
+            and self._binding_has_current_processed_bar(
+                deployment,
+                binding,
+                now=now,
+            )
+            for binding in bindings
         ):
             return _SUBSCRIPTION_RECOVERY_NONE
         deployment_id = int(deployment.get("deployment_id") or 0)
@@ -7023,7 +7256,7 @@ class StrategySpecService:
                         "recoveryStatus": _SUBSCRIPTION_RECOVERY_START_FAILED,
                         "message": str(exc),
                     },
-                    occurred_at=datetime.now(timezone.utc),
+                    occurred_at=datetime.now(timezone.utc).isoformat(),
                 )
             LOGGER.exception(
                 "Failed to recover missing Strategy Spec market-data subscriptions for deployment %s",
@@ -7126,6 +7359,24 @@ class StrategySpecService:
             else []
         )
         if live_subscription_rows:
+            recovered_unprocessed_push = await self._wake_runtime_for_unprocessed_live_pushes(
+                deployment,
+                live_subscription_rows,
+            )
+            if recovered_unprocessed_push:
+                refreshed_deployment = await self.repository.get_deployment(deployment_id)
+                if refreshed_deployment is not None:
+                    deployment = refreshed_deployment
+                    live_subscription_rows = (
+                        self._build_live_subscription_summaries(
+                            deployment,
+                            snapshots=subscription_snapshots,
+                            snapshots_available=subscription_snapshots_available,
+                            history_snapshots=history_snapshots,
+                        )
+                        if str(deployment.get("status") or "") == "running"
+                        else []
+                    )
             subscription_rows = self._filter_subscription_rows_shadowed_by_live_state(
                 subscription_rows,
                 live_rows=live_subscription_rows,
