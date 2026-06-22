@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -180,6 +181,7 @@ class StrategySpecService:
         self._orders_client = orders_client
         self._risk_client = risk_client
         self._market_data_client = market_data_client
+        self._redis_manager = redis_manager
         self._history_bar_cache = RedisHistoryBarCache(redis_manager)
         self._event_publisher = event_publisher
         self._runtime_evaluation_repository = runtime_evaluation_repository
@@ -195,6 +197,9 @@ class StrategySpecService:
         self._require_bundle_signature = bool(require_bundle_signature)
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_startup_tasks: dict[int, asyncio.Task[None]] = {}
+        self._deployment_bar_wakeup_tasks: dict[int, asyncio.Task[None]] = {}
+        self._deployment_wakeup_events: dict[int, asyncio.Event] = {}
+        self._deployment_run_locks: dict[int, asyncio.Lock] = {}
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_queued_at: dict[int, datetime] = {}
         self._subscription_recovery_states: dict[int, dict[str, Any]] = {}
@@ -253,6 +258,16 @@ class StrategySpecService:
                 await task
             except asyncio.CancelledError:
                 continue
+        async with self._task_lock:
+            bar_tasks = list(self._deployment_bar_wakeup_tasks.values())
+            self._deployment_bar_wakeup_tasks.clear()
+            self._deployment_wakeup_events.clear()
+            self._deployment_run_locks.clear()
+        for task in bar_tasks:
+            task.cancel()
+        for task in bar_tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     async def resume_running_deployments(self) -> None:
         subscription_snapshots = (
@@ -1006,11 +1021,21 @@ class StrategySpecService:
     async def _ensure_runtime_task(self, deployment_id: int) -> None:
         async with self._task_lock:
             existing = self._deployment_tasks.get(deployment_id)
-            if existing is not None and not existing.done():
-                return
-            self._deployment_tasks[deployment_id] = asyncio.create_task(
-                self._run_deployment_loop(deployment_id)
-            )
+            if existing is None or existing.done():
+                self._deployment_wakeup_events.setdefault(deployment_id, asyncio.Event())
+                self._deployment_run_locks.setdefault(deployment_id, asyncio.Lock())
+                self._deployment_tasks[deployment_id] = asyncio.create_task(
+                    self._run_deployment_loop(deployment_id)
+                )
+            bar_existing = self._deployment_bar_wakeup_tasks.get(deployment_id)
+            if (
+                self._redis_manager is not None
+                and hasattr(self._redis_manager, "get_pubsub_client")
+                and (bar_existing is None or bar_existing.done())
+            ):
+                self._deployment_bar_wakeup_tasks[deployment_id] = asyncio.create_task(
+                    self._run_deployment_bar_wakeup_loop(deployment_id)
+                )
 
     async def _ensure_startup_bootstrap_task(self, deployment_id: int) -> None:
         async with self._task_lock:
@@ -1035,6 +1060,13 @@ class StrategySpecService:
     async def _cancel_runtime_task(self, deployment_id: int) -> None:
         async with self._task_lock:
             task = self._deployment_tasks.pop(deployment_id, None)
+            bar_task = self._deployment_bar_wakeup_tasks.pop(deployment_id, None)
+            self._deployment_wakeup_events.pop(deployment_id, None)
+            self._deployment_run_locks.pop(deployment_id, None)
+        if bar_task is not None:
+            bar_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await bar_task
         if task is None:
             return
         task.cancel()
@@ -1252,13 +1284,20 @@ class StrategySpecService:
 
     async def _run_deployment_loop(self, deployment_id: int) -> None:
         try:
+            wakeup = self._deployment_wakeup_events.setdefault(deployment_id, asyncio.Event())
+            run_lock = self._deployment_run_locks.setdefault(deployment_id, asyncio.Lock())
             while True:
-                await asyncio.sleep(self._runtime_heartbeat_interval_seconds)
+                await wakeup.wait()
+                wakeup.clear()
                 deployment = await self.repository.get_deployment(deployment_id)
                 if deployment is None or str(deployment.get("status") or "") != "running":
                     return
                 try:
-                    await self._run_deployment_once(deployment_id)
+                    async with run_lock:
+                        await self._run_deployment_once(deployment_id)
+                    latest = await self.repository.get_deployment(deployment_id)
+                    if latest is None or str(latest.get("status") or "") != "running":
+                        return
                 except (MarketDataServiceResponseError, MarketDataServiceUnavailable) as exc:
                     if not self._is_recoverable_runtime_error(exc):
                         raise
@@ -1266,6 +1305,9 @@ class StrategySpecService:
                         deployment,
                         exc,
                     )
+                    latest = await self.repository.get_deployment(deployment_id)
+                    if latest is None or str(latest.get("status") or "") != "running":
+                        return
                     continue
         except asyncio.CancelledError:
             raise
@@ -1302,6 +1344,78 @@ class StrategySpecService:
                 current = self._deployment_tasks.get(deployment_id)
                 if current is asyncio.current_task():
                     self._deployment_tasks.pop(deployment_id, None)
+
+    async def _run_deployment_bar_wakeup_loop(self, deployment_id: int) -> None:
+        if self._redis_manager is None:
+            return
+        channel = PubSubChannel(self._redis_manager)
+        listener = None
+        try:
+            while True:
+                try:
+                    listener = await channel.listen("market.bar-*")
+                    async for payload in listener:
+                        if await self._bar_payload_matches_running_deployment(
+                            deployment_id,
+                            payload,
+                        ):
+                            self._wake_deployment_runtime(deployment_id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception(
+                        "Strategy spec bar wakeup listener failed for deployment %s",
+                        deployment_id,
+                    )
+                    await asyncio.sleep(1.0)
+                finally:
+                    if listener is not None:
+                        with contextlib.suppress(Exception):
+                            await listener.aclose()
+                        listener = None
+        except asyncio.CancelledError:
+            raise
+        finally:
+            async with self._task_lock:
+                current = self._deployment_bar_wakeup_tasks.get(deployment_id)
+                if current is asyncio.current_task():
+                    self._deployment_bar_wakeup_tasks.pop(deployment_id, None)
+
+    def _wake_deployment_runtime(self, deployment_id: int) -> None:
+        event = self._deployment_wakeup_events.setdefault(deployment_id, asyncio.Event())
+        event.set()
+
+    async def _bar_payload_matches_running_deployment(
+        self,
+        deployment_id: int,
+        payload: Any,
+    ) -> bool:
+        if not isinstance(payload, Mapping):
+            return False
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None or str(deployment.get("status") or "") != "running":
+            return False
+        payload_symbol = str(payload.get("symbol") or "").strip().upper()
+        payload_timeframe = _normalize_runtime_timeframe(
+            payload.get("timeframe") or payload.get("interval")
+        )
+        if not payload_symbol or payload_timeframe is None:
+            bar = payload.get("bar")
+            if isinstance(bar, Mapping):
+                payload_symbol = payload_symbol or str(bar.get("symbol") or "").strip().upper()
+                payload_timeframe = payload_timeframe or _normalize_runtime_timeframe(
+                    bar.get("timeframe") or bar.get("interval")
+                )
+        if not payload_symbol or payload_timeframe is None:
+            return False
+        for binding in list(deployment.get("subscription_bindings") or []):
+            if str(binding.get("stream") or "").strip().lower() != "bars":
+                continue
+            binding_symbol = str(binding.get("symbol") or "").strip().upper()
+            binding_timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))
+            if binding_symbol == payload_symbol and binding_timeframe == payload_timeframe:
+                return True
+        return False
 
     async def _run_deployment_startup_bootstrap(self, deployment_id: int) -> None:
         try:
@@ -6541,6 +6655,7 @@ class StrategySpecService:
 
     async def _recover_missing_market_data_subscriptions(self, deployment_id: int) -> None:
         try:
+            await asyncio.sleep(0.05)
             deployment = await self.repository.get_deployment(deployment_id)
             if deployment is None:
                 return

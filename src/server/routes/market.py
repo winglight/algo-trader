@@ -1487,6 +1487,11 @@ async def get_latest_dom(
 
 
 @router.get(
+    "/price/latest",
+    response_model=MarketDataPriceResponse,
+    summary="Return a simplified latest price snapshot",
+)
+@router.get(
     "/price",
     response_model=MarketDataPriceResponse,
     summary="Return a simplified price snapshot derived from the latest ticker",
