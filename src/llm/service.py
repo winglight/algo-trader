@@ -438,6 +438,7 @@ class LlmProviderConfigStore:
 _STALE_ATTACHMENT_TEMPLATE_MARKERS = (
     "请只依据附件 `current_workflow.json`、`node_registry.json`、`strategy_studio_upgrade3.md` 和需求描述工作。",
     "请只依据附件 `current_workflow.json`、`risk_ee_v2_operation_guide.md` 和 `strategy_studio_upgrade3.md` 工作。",
+    "Strategy Intent JSON: {{strategy_intent_json}}",
 )
 
 
@@ -1352,10 +1353,14 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "不要输出 Markdown，不要输出自然语言外壳，只返回严格 JSON 对象。\n"
                 "目标 workflowId: {{target_workflow_id}}\n"
                 "目标 workflow 名称: {{target_workflow_name}}\n"
-                "Strategy Intent JSON: {{strategy_intent_json}}\n"
                 "附件说明: {{attachment_context_hint}}\n"
                 "补充要求: {{workflow_generation_hint}}\n"
-                "请只依据 Strategy Intent JSON、附件说明中列出的附件和 node_registry 工作，不要引用未列出的附件。\n"
+                "附件职责：\n"
+                "- `strategy_intent.json`：本次 workflow draft 的权威策略需求来源。\n"
+                "- `related_workflow.json`：如存在，仅作为相关 workflow 上下文参考。\n"
+                "- `node_registry.json`：可用节点、inputContracts、outputContract、fromPath/toInputKey 约束。\n"
+                "- `workflow_spec_summary.json`：SPEC V2 workflow 顶层字段、运行规格、安全与版本约束。\n"
+                "请只依据附件说明中列出的附件和 Strategy Studio SPEC V2 约束工作，不要引用未列出的附件，不要在回答中复述附件全文。\n"
                 "输出必须是一个 JSON 对象，格式如下："
                 "{\"workflow\": { ...完整 workflow 对象... },\"summary\":\"<一句话说明生成内容>\",\"changeSummary\":[\"<要点1>\",\"<要点2>\"]}\n"
                 "要求:\n"
@@ -1363,10 +1368,10 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "2. workflow.workflowId 必须等于目标 workflowId。\n"
                 "3. workflow.name 必须使用目标 workflow 名称或其清晰等价名称，不得追加 V1/V2/V3/coded v1。\n"
                 "4. workflow.category=status 语义必须适合 research draft；不得启用 live trading。\n"
-                "5. workflow 只能使用 node_registry 中存在的 nodeType。\n"
+                "5. workflow 只能使用 node_registry.json 中存在的 nodeType。\n"
                 "6. 可用于 backtest/simulation 的交易策略 workflow 必须以 execution.trade_signal_batch 作为最终输出节点，outputNodeId 必须指向该节点，outputContract.type 必须是 trade_signal_batch 且 publishable=true。\n"
-                "7. decision.coded_signal 或 decision.signal_rule_engine 只是决策节点，不能作为最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry 允许的 fromPath。\n"
-                "8. edges[].fromPath 必须严格遵循 node_registry 中 source node 的 outputContract 和 target input 的 inputContracts。\n"
+                "7. decision.coded_signal 或 decision.signal_rule_engine 只是决策节点，不能作为最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry.json 允许的 fromPath。\n"
+                "8. edges[].fromPath 必须严格遵循 node_registry.json 中 source node 的 outputContract 和 target input 的 inputContracts。\n"
                 "9. 只有 inputContracts 标记 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多条边。\n"
                 "10. 必须包含 SPEC V2 字段：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
                 "11. runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec，且 riskSpec.schemaVersion=risk.v2、eeSpec.schemaVersion=ee.v2、orderSpec.schemaVersion=order.v2。\n"
