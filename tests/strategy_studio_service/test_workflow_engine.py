@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -139,6 +140,44 @@ def test_workflow_summary_filters_availability_and_name_query() -> None:
 
     assert [item.workflow_id for item in available] == ["wf-active-bollinger"]
     assert [item.workflow_id for item in all_matches] == ["wf-active-bollinger", "wf-archived-bollinger"]
+
+
+@pytest.mark.asyncio
+async def test_workflow_versions_mark_active_version_as_latest_for_cloud_consumers() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-trendtracker",
+        name="TrendTracker 2.1 Pro",
+        nodes=[],
+        edges=[],
+    )
+
+    class _WorkflowStore:
+        async def list_workflow_versions(self, workflow_id: str, *, page: int, page_size: int):
+            assert workflow_id == "wf-trendtracker"
+            return (
+                [
+                    {"version": 36, "changeNote": "draft metadata update", "updatedAt": "2026-06-21T19:16:46+00:00"},
+                    {"version": 32, "changeNote": "active metadata update", "updatedAt": "2026-06-20T19:16:46+00:00"},
+                ],
+                2,
+            )
+
+        async def get_current_version_state(self, workflow_id: str):
+            assert workflow_id == "wf-trendtracker"
+            return 32, "2026-06-20T19:16:46+00:00"
+
+    service = StrategyStudioService.__new__(StrategyStudioService)
+    service._workflow_store = _WorkflowStore()
+    service._find_workflow = lambda workflow_id: (SimpleNamespace(workspace_id="guest"), workflow)
+
+    response = await service.list_workflow_versions("wf-trendtracker")
+
+    by_version = {item.version: item for item in response.items}
+    assert response.items[0].version == 32
+    assert by_version[32].is_active_version is True
+    assert by_version[32].is_latest_version is True
+    assert by_version[36].is_active_version is False
+    assert by_version[36].is_latest_version is False
 
 
 def test_publishable_workflow_must_output_trade_signal_batch() -> None:

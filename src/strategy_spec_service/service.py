@@ -5394,12 +5394,12 @@ class StrategySpecService:
                     or None
                 )
                 if workflow_id is not None:
-                    remote_versions = await self._fetch_remote_workflow_versions(
+                    latest_remote = await self._fetch_remote_workflow_active_version(
                         client=client,
                         cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
                         workflow_id=workflow_id,
                     )
-                    remote_error = remote_versions if isinstance(remote_versions, str) else None
+                    remote_error = latest_remote if isinstance(latest_remote, str) else None
                 if remote_error is not None:
                     items.append(
                         StrategySpecUpdateCheckItem(
@@ -5416,8 +5416,7 @@ class StrategySpecService:
                         )
                     )
                     continue
-                assert not isinstance(remote_versions, str)
-                latest_remote = self._select_remote_workflow_version(remote_versions)
+                assert not isinstance(latest_remote, str)
                 if latest_remote is None:
                     items.append(
                         StrategySpecUpdateCheckItem(
@@ -5519,7 +5518,12 @@ class StrategySpecService:
             (
                 item
                 for item in remote_versions
-                if item.get("is_latest_version") or item.get("isLatestVersion")
+                if (
+                    item.get("is_active_version")
+                    or item.get("isActiveVersion")
+                    or item.get("is_latest_version")
+                    or item.get("isLatestVersion")
+                )
             ),
             remote_versions[0] if remote_versions else None,
         )
@@ -5545,24 +5549,26 @@ class StrategySpecService:
             raise ValueError(workflow_identity)
         workflow_id, source_workspace_id, remote_package_key = workflow_identity
         async with httpx.AsyncClient(timeout=self._request_timeout) as client:
-            remote_versions = await self._fetch_remote_workflow_versions(
-                client=client,
-                cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
-                workflow_id=workflow_id,
-            )
-            if isinstance(remote_versions, str):
-                raise ValueError(remote_versions)
             target_version_number = self._parse_workflow_version_label(request.target_version_label)
-            selected_remote = self._select_remote_workflow_version(
-                remote_versions,
-                target_version_number=target_version_number,
-            )
-            if selected_remote is None:
-                if target_version_number is None:
-                    raise ValueError("remote workflow has no available versions")
-                raise ValueError(f"remote workflow version v{target_version_number} was not found")
             if target_version_number is None:
+                selected_remote = await self._fetch_remote_workflow_active_version(
+                    client=client,
+                    cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
+                    workflow_id=workflow_id,
+                )
+                if isinstance(selected_remote, str):
+                    raise ValueError(selected_remote)
+                if selected_remote is None:
+                    raise ValueError("remote workflow has no active version")
                 target_version_number = self._coerce_int(selected_remote.get("version"))
+            else:
+                selected_remote = {
+                    "version": target_version_number,
+                    "updatedAt": None,
+                    "isActiveVersion": False,
+                    "isLatestVersion": False,
+                    "changeNote": None,
+                }
             if target_version_number is None or target_version_number < 1:
                 raise ValueError("target workflow version is invalid")
             remote_version_label = self._workflow_version_label(target_version_number)
@@ -8439,12 +8445,49 @@ class StrategySpecService:
                 {
                     "version": version,
                     "updatedAt": self._string_or_none(raw_item.get("updatedAt")),
+                    "isActiveVersion": bool(raw_item.get("isActiveVersion")),
                     "isLatestVersion": bool(raw_item.get("isLatestVersion")),
                     "changeNote": self._string_or_none(raw_item.get("changeNote")),
                 }
             )
-        items.sort(key=lambda item: int(item["version"]), reverse=True)
+        items.sort(
+            key=lambda item: (
+                not (bool(item.get("isActiveVersion")) or bool(item.get("isLatestVersion"))),
+                -int(item["version"]),
+            )
+        )
         return items
+
+    async def _fetch_remote_workflow_active_version(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        cloud_base_url: str,
+        workflow_id: str,
+    ) -> dict[str, Any] | str | None:
+        base = cloud_base_url.rstrip("/")
+        try:
+            payload = await self._fetch_json(
+                client,
+                f"{base}/strategy-studio/workflows/{workflow_id}",
+                error_prefix="cloud workflow detail request failed",
+            )
+        except RuntimeError as exc:
+            return str(exc)
+        version = (
+            self._coerce_int(payload.get("activeVersionNumber"))
+            or self._coerce_int(payload.get("versionNumber"))
+            or self._coerce_int(payload.get("latestVersionNumber"))
+        )
+        if version is None:
+            return "cloud workflow detail payload is missing active version"
+        return {
+            "version": version,
+            "updatedAt": self._string_or_none(payload.get("updatedAt")),
+            "isActiveVersion": bool(payload.get("isActiveVersion", True)),
+            "isLatestVersion": bool(payload.get("isLatestVersion", True)),
+            "changeNote": self._string_or_none(payload.get("changeNote")),
+        }
 
     async def _fetch_remote_workflow_version_spec(
         self,

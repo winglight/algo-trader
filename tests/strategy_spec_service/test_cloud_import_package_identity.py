@@ -63,6 +63,21 @@ class _InstallUpdateRepository:
         }
 
 
+def test_select_remote_workflow_version_prefers_active_latest_marker_over_highest_version() -> None:
+    service = StrategySpecService(repository=SimpleNamespace(), cloud_base_url="http://cloud.test")
+
+    selected = service._select_remote_workflow_version(
+        [
+            {"version": 36, "isActiveVersion": False, "isLatestVersion": False},
+            {"version": 32, "isActiveVersion": True, "isLatestVersion": True},
+            {"version": 35, "isActiveVersion": False, "isLatestVersion": False},
+        ]
+    )
+
+    assert selected is not None
+    assert selected["version"] == 32
+
+
 @pytest.mark.asyncio
 async def test_cloud_import_allocates_new_local_package_key_for_existing_workflow() -> None:
     service = StrategySpecService(
@@ -149,15 +164,14 @@ async def test_check_updates_uses_remote_workflow_change_note_as_release_notes()
     async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
         return ("workflow-a", "workspace-a", "cloud-workflow-a")
 
-    async def _fetch_remote_workflow_versions(**kwargs):  # type: ignore[no-untyped-def]
-        return [
-            {
-                "version": 8,
-                "updatedAt": "2026-06-10T01:02:03+00:00",
-                "isLatestVersion": True,
-                "changeNote": "Adjusted TrendTracker thresholds",
-            }
-        ]
+    async def _fetch_remote_workflow_active_version(**kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "version": 8,
+            "updatedAt": "2026-06-10T01:02:03+00:00",
+            "isActiveVersion": True,
+            "isLatestVersion": True,
+            "changeNote": "Adjusted TrendTracker thresholds",
+        }
 
     async def _fetch_remote_workflow_version_spec(**kwargs):  # type: ignore[no-untyped-def]
         return (
@@ -166,7 +180,7 @@ async def test_check_updates_uses_remote_workflow_change_note_as_release_notes()
         )
 
     service._resolve_remote_workflow_identity = _resolve_remote_workflow_identity  # type: ignore[method-assign]
-    service._fetch_remote_workflow_versions = _fetch_remote_workflow_versions  # type: ignore[method-assign]
+    service._fetch_remote_workflow_active_version = _fetch_remote_workflow_active_version  # type: ignore[method-assign]
     service._fetch_remote_workflow_version_spec = _fetch_remote_workflow_version_spec  # type: ignore[method-assign]
 
     response = await service.check_updates(StrategySpecUpdateCheckRequest(packageIds=[1]))
@@ -176,7 +190,7 @@ async def test_check_updates_uses_remote_workflow_change_note_as_release_notes()
 
 
 @pytest.mark.asyncio
-async def test_install_update_uses_selected_remote_version_change_note() -> None:
+async def test_install_update_uses_active_remote_version_without_listing_all_versions() -> None:
     service = StrategySpecService(
         repository=_InstallUpdateRepository(),  # type: ignore[arg-type]
         cloud_base_url="http://cloud.test",
@@ -187,11 +201,13 @@ async def test_install_update_uses_selected_remote_version_change_note() -> None
     async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
         return ("workflow-a", "workspace-a", "cloud-workflow-a")
 
-    async def _fetch_remote_workflow_versions(**kwargs):  # type: ignore[no-untyped-def]
-        return [
-            {"version": 16, "isLatestVersion": True, "changeNote": "v16 release notes"},
-            {"version": 15, "isLatestVersion": False, "changeNote": "v15 release notes"},
-        ]
+    async def _fetch_remote_workflow_active_version(**kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "version": 16,
+            "isActiveVersion": True,
+            "isLatestVersion": True,
+            "changeNote": "v16 release notes",
+        }
 
     async def _fetch_remote_workflow_version_spec(**kwargs):  # type: ignore[no-untyped-def]
         return (
@@ -264,7 +280,7 @@ async def test_install_update_uses_selected_remote_version_change_note() -> None
         )
 
     service._resolve_remote_workflow_identity = _resolve_remote_workflow_identity  # type: ignore[method-assign]
-    service._fetch_remote_workflow_versions = _fetch_remote_workflow_versions  # type: ignore[method-assign]
+    service._fetch_remote_workflow_active_version = _fetch_remote_workflow_active_version  # type: ignore[method-assign]
     service._fetch_remote_workflow_version_spec = _fetch_remote_workflow_version_spec  # type: ignore[method-assign]
     service._fetch_remote_workflow_runtime_baseline = _fetch_remote_workflow_runtime_baseline  # type: ignore[method-assign]
     service.import_bundle = _import_bundle  # type: ignore[method-assign]
@@ -273,7 +289,6 @@ async def test_install_update_uses_selected_remote_version_change_note() -> None
     response = await service.install_update(
         7,
         StrategySpecInstallUpdateRequest(
-            targetVersionLabel="v16",
             channel="stable",
             overwriteExisting=True,
         ),
