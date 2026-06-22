@@ -142,13 +142,8 @@ def _resolve_bar_interval_metadata(
     if parsed_timestamp is None:
         return interval_token, interval_seconds, None, None
 
-    bucket_start = floor_timestamp(parsed_timestamp, interval_seconds)
-    if parsed_timestamp == bucket_start:
-        start_ts = bucket_start - timedelta(seconds=interval_seconds)
-        end_ts = bucket_start
-    else:
-        start_ts = bucket_start
-        end_ts = bucket_start + timedelta(seconds=interval_seconds)
+    start_ts = floor_timestamp(parsed_timestamp, interval_seconds)
+    end_ts = start_ts + timedelta(seconds=interval_seconds)
     return interval_token, interval_seconds, start_ts, end_ts
 
 
@@ -2504,6 +2499,9 @@ class MarketDataService:
         self._historical_bars: dict[str, deque[Mapping[str, Any]]] = {}
         self._bar_watermarks: dict[str, str] = {}
         self._bar_publish_logged: set[str] = set()
+        self._bar_closed_publish_logged: set[tuple[str, str | None]] = set()
+        self._bar_close_confirmation_tasks: dict[str, asyncio.Task[None]] = {}
+        self._bar_close_confirmation_targets: dict[str, datetime] = {}
         self._passive_configs: dict[str, _PassiveSubscriptionRecord] = {}
         self._passive_marks: dict[str, datetime] = {}
         self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
@@ -2587,6 +2585,14 @@ class MarketDataService:
         for task in bootstrap_tasks:
             task.cancel()
         for task in bootstrap_tasks:
+            with suppress(asyncio.CancelledError):
+                await task
+        confirmation_tasks = list(self._bar_close_confirmation_tasks.values())
+        self._bar_close_confirmation_tasks.clear()
+        self._bar_close_confirmation_targets.clear()
+        for task in confirmation_tasks:
+            task.cancel()
+        for task in confirmation_tasks:
             with suppress(asyncio.CancelledError):
                 await task
         if supervisor is not None:
@@ -3286,6 +3292,7 @@ class MarketDataService:
                     )
                     self._passive_configs.pop(subscription_id, None)
                     self._dom_processors.pop(subscription_id, None)
+                    self._cancel_bar_close_confirmation_task(subscription_id)
                     handle_to_start = new_handle
                     if existing_handle_to_stop is not None:
                         handles_to_stop.append((existing_handle_to_stop, existing_stop_reason))
@@ -3306,12 +3313,18 @@ class MarketDataService:
                     self._subscription_owners[subscription_id] = merged
 
         if replaced_subscription_id and replaced_subscription_id != subscription_id:
+            self._cancel_bar_close_confirmation_task(replaced_subscription_id)
             async with self._state_lock:
                 self._latest_dom.pop(replaced_subscription_id, None)
                 self._latest_ticker.pop(replaced_subscription_id, None)
                 self._latest_price.pop(replaced_subscription_id, None)
                 self._latest_bar.pop(replaced_subscription_id, None)
                 self._historical_bars.pop(replaced_subscription_id, None)
+                self._bar_closed_publish_logged = {
+                    key
+                    for key in self._bar_closed_publish_logged
+                    if key[0] != replaced_subscription_id
+                }
                 self._dom_processors.pop(replaced_subscription_id, None)
 
         if handle_to_start is not None:
@@ -3556,6 +3569,7 @@ class MarketDataService:
 
         if handle_to_stop is not None:
             self._cancel_bootstrap_task(subscription_id)
+            self._cancel_bar_close_confirmation_task(subscription_id)
             await handle_to_stop.stop(reason=stop_reason or "owner_release")
             async with self._state_lock:
                 self._latest_dom.pop(subscription_id, None)
@@ -3563,6 +3577,11 @@ class MarketDataService:
                 self._latest_price.pop(subscription_id, None)
                 self._latest_bar.pop(subscription_id, None)
                 self._historical_bars.pop(subscription_id, None)
+                self._bar_closed_publish_logged = {
+                    key
+                    for key in self._bar_closed_publish_logged
+                    if key[0] != subscription_id
+                }
                 self._dom_processors.pop(subscription_id, None)
             return
 
@@ -4441,6 +4460,190 @@ class MarketDataService:
             return
         task.cancel()
 
+    def _cancel_bar_close_confirmation_task(self, subscription_id: str) -> None:
+        task = self._bar_close_confirmation_tasks.pop(subscription_id, None)
+        self._bar_close_confirmation_targets.pop(subscription_id, None)
+        if task is not None:
+            task.cancel()
+
+    def _schedule_bar_close_confirmation(
+        self,
+        handle: _SubscriptionHandle,
+        *,
+        reference_at: datetime | None = None,
+    ) -> None:
+        if not handle.config.enable_bars:
+            return
+        timeframe = handle.config.resolved_bar_timeframe(self.settings)
+        interval = _timeframe_interval(timeframe)
+        if interval < timedelta(minutes=1) or interval > timedelta(hours=1):
+            return
+        interval_seconds = max(int(interval.total_seconds()), 1)
+        now = reference_at or datetime.now(UTC)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=UTC)
+        else:
+            now = now.astimezone(UTC)
+        target_close = floor_timestamp(now, interval_seconds) + interval
+        if target_close <= now:
+            target_close += interval
+
+        subscription_id = handle.config.subscription_id
+        existing_target = self._bar_close_confirmation_targets.get(subscription_id)
+        existing_task = self._bar_close_confirmation_tasks.get(subscription_id)
+        if (
+            existing_target == target_close
+            and existing_task is not None
+            and not existing_task.done()
+        ):
+            return
+        current_task: asyncio.Task[Any] | None = None
+        with suppress(RuntimeError):
+            current_task = asyncio.current_task()
+        if existing_task is current_task:
+            self._bar_close_confirmation_tasks.pop(subscription_id, None)
+            self._bar_close_confirmation_targets.pop(subscription_id, None)
+        else:
+            self._cancel_bar_close_confirmation_task(subscription_id)
+
+        async def _run(expected_close: datetime) -> None:
+            try:
+                guard_seconds = 1.2
+                await asyncio.sleep(
+                    max(0.0, (expected_close - datetime.now(UTC)).total_seconds())
+                    + guard_seconds
+                )
+                await self._confirm_closed_bar_after_close(handle, expected_close)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception(
+                    "Closed bar confirmation failed for %s",
+                    subscription_id,
+                    extra={
+                        "event": "market_data.bar.close_confirmation_failed",
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "timeframe": timeframe,
+                        "target_close": expected_close.isoformat(),
+                    },
+                )
+            finally:
+                with suppress(RuntimeError):
+                    current = asyncio.current_task()
+                if (
+                    "current" in locals()
+                    and self._bar_close_confirmation_tasks.get(subscription_id) is current
+                ):
+                    self._bar_close_confirmation_tasks.pop(subscription_id, None)
+                    self._bar_close_confirmation_targets.pop(subscription_id, None)
+                current_handle = self._subscriptions.get(subscription_id)
+                if current_handle is handle:
+                    next_reference = max(
+                        datetime.now(UTC),
+                        expected_close + timedelta(microseconds=1),
+                    )
+                    self._schedule_bar_close_confirmation(
+                        handle,
+                        reference_at=next_reference,
+                    )
+
+        self._bar_close_confirmation_targets[subscription_id] = target_close
+        self._bar_close_confirmation_tasks[subscription_id] = asyncio.create_task(
+            _run(target_close),
+            name=f"market-bar-close-confirm-{subscription_id}",
+        )
+
+    async def _confirm_closed_bar_after_close(
+        self,
+        handle: _SubscriptionHandle,
+        target_close: datetime,
+    ) -> None:
+        subscription_id = handle.config.subscription_id
+        if self._subscriptions.get(subscription_id) is not handle:
+            return
+        paused, _pause_seconds = self._live_market_data_paused(
+            symbol=handle.config.symbol,
+            exchange=handle.config.exchange,
+            sec_type=handle.config.sec_type,
+        )
+        if paused:
+            return
+        timeframe = handle.config.resolved_bar_timeframe(self.settings)
+        client = await self._ensure_ib_client()
+        if client is None:
+            return
+        contract = await handle.ensure_contract()
+        historical_gate = self._historical_gate
+        started_at = monotonic()
+        fetched: list[HistoricalBar] = []
+        async with self._claim_live_request(
+            stream="historical_bars",
+            symbol=handle.config.symbol,
+            timeframe=timeframe,
+        ):
+            async with _optional_historical_gate(historical_gate, priority=True):
+                fetched = await asyncio.wait_for(
+                    client.get_historical_data(
+                        contract,
+                        end_datetime=target_close,
+                        duration=_live_bar_stream_duration(timeframe),
+                        bar_size=handle.config.resolved_bar_size(self.settings),
+                        what_to_show=handle.config.resolved_bar_what_to_show(
+                            self.settings
+                        ),
+                        use_rth=handle.config.resolved_bar_use_rth(self.settings),
+                    ),
+                    timeout=min(self._bootstrap_history_timeout_seconds(), 3.0),
+                )
+        matched: HistoricalBar | None = None
+        matched_timestamp: str | None = None
+        for candidate in reversed(fetched):
+            candidate_dict = _bar_to_dict(candidate)
+            _, _, _start_ts, end_ts = _resolve_bar_interval_metadata(
+                timeframe=timeframe,
+                bar_size=handle.config.resolved_bar_size(self.settings),
+                timestamp=candidate_dict.get("timestamp"),
+            )
+            if end_ts == target_close:
+                matched = candidate
+                matched_timestamp = candidate_dict.get("timestamp")
+                break
+        if matched is None or matched_timestamp is None:
+            LOGGER.warning(
+                "Closed bar confirmation did not find exact target bar",
+                extra={
+                    "event": "market_data.bar.close_confirmation_miss",
+                    "subscription_id": subscription_id,
+                    "symbol": handle.config.symbol,
+                    "timeframe": timeframe,
+                    "target_close": target_close.isoformat(),
+                    "fetched_count": len(fetched),
+                    "duration_ms": round((monotonic() - started_at) * 1000.0, 3),
+                },
+            )
+            return
+        watermark = self._bar_watermarks.get(subscription_id)
+        if watermark is not None and matched_timestamp <= watermark:
+            return
+        await self._handle_bar_update(handle, matched)
+        LOGGER.warning(
+            "Closed bar confirmed from precise historical fetch",
+            extra={
+                "event": "market_data.bar.close_confirmation_published",
+                "subscription_id": subscription_id,
+                "symbol": handle.config.symbol,
+                "timeframe": timeframe,
+                "target_close": target_close.isoformat(),
+                "timestamp": matched_timestamp,
+                "duration_ms": round((monotonic() - started_at) * 1000.0, 3),
+                "publish_lag_seconds": round(
+                    max(0.0, (datetime.now(UTC) - target_close).total_seconds()),
+                    3,
+                ),
+            },
+        )
+
     def _maybe_start_bar_stream_after_bootstrap(
         self,
         handle: _SubscriptionHandle,
@@ -5083,6 +5286,8 @@ class MarketDataService:
         return contract_candidate
 
     async def _handle_bar_update(self, handle: _SubscriptionHandle, bar: HistoricalBar) -> None:
+        received_at = datetime.now(UTC)
+        started_at = monotonic()
         throttle = handle.config.bar_throttle(self.settings)
         if not self._should_publish(handle, "bar", throttle):
             return
@@ -5093,6 +5298,10 @@ class MarketDataService:
         is_new_bar = watermark is None or (timestamp is not None and timestamp > watermark)
         bar_dict, context = self._normalise_bar_values(handle.config, bar_dict)
         payload = self._serialize_bar_update(handle, bar_dict, context=context)
+        cached_bar = dict(bar_dict)
+        payload_bar = payload.get("bar")
+        if isinstance(payload_bar, Mapping):
+            cached_bar = {**cached_bar, **dict(payload_bar)}
         async with self._state_lock:
             self._latest_bar[handle.config.subscription_id] = dict(bar_dict)
             history = self._enforce_bar_history_limit(handle.config)
@@ -5103,16 +5312,56 @@ class MarketDataService:
             self._bar_watermarks[handle.config.subscription_id] = timestamp
         if is_new_bar:
             await self._persist_bars(handle, [bar_dict])
-        await self._append_bars_to_redis(handle, [bar_dict], timeframe=timeframe)
+        await self._append_bars_to_redis(handle, [cached_bar], timeframe=timeframe)
         history_cache_manager = getattr(self, "_history_cache_manager", None)
         if history_cache_manager is not None:
             with suppress(Exception):
                 await history_cache_manager.append_bars(
                     symbol=handle.config.symbol,
                     timeframe=timeframe,
-                    bars=[bar_dict],
+                    bars=[cached_bar],
                 )
         await self._publish(handle.config.bar_channel_name(self.settings), payload)
+        finished_at = monotonic()
+        payload_bar = payload.get("bar")
+        bar_end = None
+        is_closed = payload.get("is_closed")
+        if isinstance(payload_bar, Mapping):
+            bar_end = _parse_iso_timestamp(payload_bar.get("end"))
+            if is_closed is None:
+                is_closed = payload_bar.get("is_closed")
+        end_lag_seconds = (
+            max(0.0, (received_at - bar_end.astimezone(UTC)).total_seconds())
+            if bar_end is not None
+            else None
+        )
+        if is_closed is True:
+            closed_log_key = (handle.config.subscription_id, bar_dict.get("timestamp"))
+            should_log_closed = closed_log_key not in self._bar_closed_publish_logged
+            if should_log_closed:
+                self._bar_closed_publish_logged.add(closed_log_key)
+                if len(self._bar_closed_publish_logged) > 2048:
+                    self._bar_closed_publish_logged.clear()
+        else:
+            should_log_closed = False
+        if should_log_closed:
+            LOGGER.info(
+                "Closed bar published",
+                extra={
+                    "event": "market_data.bar.closed_published",
+                    "subscription_id": handle.config.subscription_id,
+                    "symbol": handle.config.symbol,
+                    "timeframe": timeframe,
+                    "channel": handle.config.bar_channel_name(self.settings),
+                    "timestamp": bar_dict.get("timestamp"),
+                    "bar_end": payload_bar.get("end") if isinstance(payload_bar, Mapping) else None,
+                    "end_lag_seconds": end_lag_seconds,
+                    "handler_duration_ms": round((finished_at - started_at) * 1000.0, 3),
+                    "received_at": received_at.isoformat(),
+                    "published_at": datetime.now(UTC).isoformat(),
+                },
+            )
+        self._schedule_bar_close_confirmation(handle)
         await self._mark_stream_push(handle.config.subscription_id, "bars")
         if is_new_bar:
             log_key = f"{handle.config.subscription_id}:{timeframe}"
@@ -7277,10 +7526,16 @@ class MarketDataService:
         if stale:
             async with self._state_lock:
                 for key in stale:
+                    self._cancel_bar_close_confirmation_task(key)
                     self._latest_dom.pop(key, None)
                     self._latest_ticker.pop(key, None)
                     self._latest_price.pop(key, None)
                     self._latest_bar.pop(key, None)
+                    self._bar_closed_publish_logged = {
+                        logged_key
+                        for logged_key in self._bar_closed_publish_logged
+                        if logged_key[0] != key
+                    }
                     self._historical_bars.pop(key, None)
                     self._dom_processors.pop(key, None)
 

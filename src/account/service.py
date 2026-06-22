@@ -715,6 +715,8 @@ class AccountDataService:
         self,
         payload: Mapping[str, Any],
         snapshot: PositionSnapshot,
+        *,
+        allow_symbol_fallback: bool = False,
     ) -> bool:
         payload_contract_id = self._coerce_contract_id(
             payload.get("contract_id")
@@ -722,8 +724,11 @@ class AccountDataService:
             or payload.get("con_id")
             or payload.get("conId")
         )
-        if payload_contract_id is not None and snapshot.contract_id is not None:
-            return int(payload_contract_id) == int(snapshot.contract_id)
+        if payload_contract_id is not None:
+            return (
+                snapshot.contract_id is not None
+                and int(payload_contract_id) == int(snapshot.contract_id)
+            )
         payload_local_symbol = self._normalise_local_symbol(
             payload.get("local_symbol")
             or payload.get("localSymbol")
@@ -731,9 +736,9 @@ class AccountDataService:
             or payload.get("ibLocalSymbol")
         )
         snapshot_local_symbol = self._normalise_local_symbol(snapshot.local_symbol)
-        if payload_local_symbol and snapshot_local_symbol:
-            return payload_local_symbol == snapshot_local_symbol
-        if snapshot.contract_id is not None or snapshot_local_symbol:
+        if payload_local_symbol:
+            return bool(snapshot_local_symbol and payload_local_symbol == snapshot_local_symbol)
+        if (snapshot.contract_id is not None or snapshot_local_symbol) and not allow_symbol_fallback:
             return False
         payload_symbol = self._normalise_symbol(_coerce_str(payload.get("symbol")) or None)
         snapshot_symbol = self._normalise_symbol(snapshot.symbol)
@@ -1613,6 +1618,10 @@ class AccountDataService:
             prices.append(
                 {
                     "symbol": symbol,
+                    "contract_id": position.contract_id,
+                    "contractId": position.contract_id,
+                    "local_symbol": position.local_symbol,
+                    "localSymbol": position.local_symbol,
                     "market_price": position.market_price,
                     "mark_price": position.mark_price,
                     "unrealized_pnl": position.unrealized_pnl,
@@ -2167,8 +2176,29 @@ class AccountDataService:
             snapshots = self._positions_by_symbol.get(symbol_key)
             if not snapshots:
                 return
+            payload_contract_id = self._coerce_contract_id(
+                payload.get("contract_id")
+                or payload.get("contractId")
+                or payload.get("con_id")
+                or payload.get("conId")
+            )
+            payload_local_symbol = self._normalise_local_symbol(
+                payload.get("local_symbol")
+                or payload.get("localSymbol")
+                or payload.get("ib_local_symbol")
+                or payload.get("ibLocalSymbol")
+            )
+            allow_symbol_fallback = (
+                len(snapshots) == 1
+                and payload_contract_id is None
+                and payload_local_symbol is None
+            )
             for snapshot in snapshots:
-                if not self._price_payload_matches_position(payload, snapshot):
+                if not self._price_payload_matches_position(
+                    payload,
+                    snapshot,
+                    allow_symbol_fallback=allow_symbol_fallback,
+                ):
                     continue
                 snapshot.market_price = price
                 snapshot.mark_price = price
@@ -2212,30 +2242,12 @@ class AccountDataService:
             "markPrice",
             "market_price",
             "marketPrice",
-            "last",
-            "last_price",
-            "lastPrice",
-            "mid_price",
-            "midPrice",
-            "bid",
-            "ask",
-            "close",
         )
         for key in candidates:
             numeric = _parse_float(payload.get(key))
             if not _is_usable_price(numeric):
                 continue
             return context.apply(numeric) if apply_scale else numeric
-        best_bid = payload.get("best_bid")
-        if isinstance(best_bid, Mapping):
-            numeric = _parse_float(best_bid.get("price"))
-            if _is_usable_price(numeric):
-                return context.apply(numeric) if apply_scale else numeric
-        best_ask = payload.get("best_ask")
-        if isinstance(best_ask, Mapping):
-            numeric = _parse_float(best_ask.get("price"))
-            if _is_usable_price(numeric):
-                return context.apply(numeric) if apply_scale else numeric
         return None
 
     def _resolve_tick_normalization(

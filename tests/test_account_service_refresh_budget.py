@@ -284,7 +284,7 @@ def test_ticker_update_publishes_latest_account_and_positions_immediately() -> N
             service._positions_by_symbol = {"MES": (position,)}
 
         before = account.updated_at
-        await service._apply_price_update("MES", {"last": 5005.0, "contract_id": 1})
+        await service._apply_price_update("MES", {"price": 5005.0, "contract_id": 1})
 
         assert published
         published_account, published_positions = published[-1]
@@ -691,7 +691,10 @@ def test_publish_positions_includes_market_price_timestamp() -> None:
 
         assert len(pubsub.messages) == 3
         _, positions_payload = pubsub.messages[-2]
+        _, prices_payload = pubsub.messages[-1]
         assert positions_payload["positions"][0]["market_price_updated_at"] == price_updated_at.isoformat()
+        assert prices_payload["prices"][0]["contract_id"] == 1
+        assert prices_payload["prices"][0]["contractId"] == 1
 
     asyncio.run(_run())
 
@@ -745,7 +748,7 @@ def test_price_update_uses_observed_at_and_matches_contract_identity() -> None:
             "SPY",
             {
                 "symbol": "SPY",
-                "last": 753.83,
+                "price": 753.83,
                 "contract_id": 756733,
                 "local_symbol": "SPY",
                 "timestamp": source_timestamp.isoformat(),
@@ -999,7 +1002,7 @@ def test_watchdog_restarts_scheduler_when_loop_exits() -> None:
     asyncio.run(_run())
 
 
-def test_ticker_update_ignores_non_positive_mark_and_uses_last_price() -> None:
+def test_latest_price_update_uses_price_contract_and_ignores_ticker_fields() -> None:
     async def _run() -> None:
         settings = AccountServiceSettings(
             market_data_ticker_throttle_seconds=0.0,
@@ -1033,8 +1036,62 @@ def test_ticker_update_ignores_non_positive_mark_and_uses_last_price() -> None:
 
         cached_account, cached_positions = await service._cache.get()
         assert cached_account is not None
+        assert cached_positions[0].mark_price is None
+        assert cached_positions[0].market_price is None
+        assert cached_positions[0].unrealized_pnl is None
+
+        observed_at = datetime(2026, 6, 22, 13, 50, tzinfo=timezone.utc)
+        await service._apply_price_update(
+            "MES",
+            {
+                "symbol": "MES",
+                "price": 5003.0,
+                "contract_id": 1,
+                "observed_at": observed_at.isoformat(),
+            },
+        )
+
         assert cached_positions[0].mark_price == 5003.0
         assert cached_positions[0].market_price == 5003.0
+        assert cached_positions[0].market_price_updated_at == observed_at
         assert cached_positions[0].unrealized_pnl == 15.0
+
+    asyncio.run(_run())
+
+
+def test_latest_price_update_allows_symbol_fallback_for_single_position() -> None:
+    async def _run() -> None:
+        service = AccountDataService(
+            AccountServiceSettings(market_data_ticker_throttle_seconds=0.0),
+            ib_client_factory=None,
+        )
+        account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={},
+            metrics={"UnrealizedPnL": 0.0},
+            updated_at=AccountSnapshot.from_summary([]).updated_at,
+        )
+        position = PositionSnapshot(
+            account="DU123456",
+            contract_id=1,
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+            position=1.0,
+            avg_cost=30550.0,
+            price_scale=1.0,
+            price_scale_source="test",
+            local_symbol="MNQM6",
+        )
+        await service._cache.update(account, (position,))
+        async with service._price_state_lock:
+            service._positions_by_symbol = {"MNQ": (position,)}
+
+        await service._apply_price_update("MNQ", {"symbol": "MNQ", "price": 30558.75})
+
+        assert position.mark_price == 30558.75
+        assert position.unrealized_pnl == 17.5
 
     asyncio.run(_run())
