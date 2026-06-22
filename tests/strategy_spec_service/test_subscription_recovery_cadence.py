@@ -136,6 +136,35 @@ def test_present_but_stale_subscription_is_not_current() -> None:
     )
 
 
+def test_missing_realtime_subscription_is_not_current_even_when_bar_processed() -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime.now(timezone.utc)
+    deployment = {
+        "deployment_id": 8,
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_5m": now.replace(second=0, microsecond=0).isoformat()
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "stream": "bars",
+                "timeframe": "5m",
+                "realtimeRequired": True,
+            }
+        ],
+    }
+
+    assert (
+        service._deployment_market_data_subscriptions_current(
+            deployment,
+            snapshots={},
+        )
+        is False
+    )
+
+
 @pytest.mark.asyncio
 async def test_force_recovery_restarts_present_but_stale_subscription() -> None:
     pushed_at = datetime.now(timezone.utc) - timedelta(minutes=7)
