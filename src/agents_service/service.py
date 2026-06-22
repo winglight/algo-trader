@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import httpx
 
+from src.common.node_semantics_registry import WORKFLOW_NODE_TYPES
 from src.common.risk_ee_spec import (
     build_default_order_spec,
     build_minimal_risk_management_spec,
@@ -42,6 +43,107 @@ from .schemas import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+_PROMPT_NODE_OUTPUT_CONTRACT_BY_TYPE: dict[str, str] = {
+    "input.market_bars": "market_bars",
+    "source.market_bars": "market_bars",
+    "source.market_quote": "market_snapshot",
+    "source.option_chain": "market_snapshot",
+    "source.realtime_subscription": "market_snapshot",
+    "source.account_positions": "market_snapshot",
+    "content.news_fetch": "content_bundle",
+    "analysis.news_sentiment": "analysis_result",
+    "analysis.market_regime": "analysis_result",
+    "selector.symbol_ranker": "selection_result",
+    "feature.indicator_pack": "feature_set",
+    "decision.signal_rule_engine": "decision_result",
+    "decision.coded_signal": "decision_result",
+    "decision.ee_signal_engine": "decision_result",
+    "exit.ee_rule": "exit_decision",
+    "risk.signal_guardrails": "decision_result",
+    "risk.trend_guardrails": "decision_result",
+    "risk.runtime_rule": "decision_result",
+    "risk.volatility_range_gate": "decision_result",
+    "execution.trade_signal_batch": "trade_signal_batch",
+    "strategy.trend_tracker": "trade_signal",
+    "signal.trade_plan": "trade_signal",
+    "workflow.subflow": "generic_object",
+}
+
+_PROMPT_NODE_INPUT_CONTRACTS_BY_TYPE: dict[str, dict[str, dict[str, Any]]] = {
+    "analysis.news_sentiment": {
+        "content": {"expectedObjectTypes": ["content_bundle"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]}
+    },
+    "analysis.market_regime": {
+        "bars": {"expectedObjectTypes": ["market_bars"], "preferredFromPaths": ["$.data.bars"], "acceptedFromPaths": ["$.data.bars", "$.data.rows", "$.data", "$"]},
+        "content": {"expectedObjectTypes": ["content_bundle"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]},
+    },
+    "selector.symbol_ranker": {
+        "features": {"expectedObjectTypes": ["feature_set"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]},
+        "analysis": {"expectedObjectTypes": ["analysis_result"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]},
+    },
+    "feature.indicator_pack": {
+        "bars": {"expectedObjectTypes": ["market_bars"], "preferredFromPaths": ["$.data.bars"], "acceptedFromPaths": ["$.data.bars", "$.data.rows", "$.data", "$"]}
+    },
+    "decision.signal_rule_engine": {
+        "features": {"expectedObjectTypes": ["feature_set"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]}
+    },
+    "decision.ee_signal_engine": {
+        "features": {"expectedObjectTypes": ["feature_set"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]},
+        "analysis": {"expectedObjectTypes": ["analysis_result"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]},
+    },
+    "exit.ee_rule": {
+        "position": {"expectedObjectTypes": ["generic_object", "market_snapshot"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]},
+        "market": {"expectedObjectTypes": ["market_snapshot", "feature_set"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]},
+        "risk": {"expectedObjectTypes": ["generic_object"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]},
+        "state": {"expectedObjectTypes": ["generic_object"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]},
+        "signal": {"expectedObjectTypes": ["decision_result", "trade_signal"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]},
+    },
+    "risk.signal_guardrails": {
+        "decision": {"expectedObjectTypes": ["decision_result"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]},
+        "market": {"expectedObjectTypes": ["market_snapshot"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]},
+        "account": {"expectedObjectTypes": ["market_snapshot"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]},
+    },
+    "risk.trend_guardrails": {
+        "decision": {"expectedObjectTypes": ["decision_result"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]},
+        "features": {"expectedObjectTypes": ["feature_set"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]},
+        "trendFeatures": {"expectedObjectTypes": ["feature_set"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"], "allowMultiple": True},
+        "trendFeaturesList": {"expectedObjectTypes": ["feature_set"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"], "allowMultiple": True},
+    },
+    "risk.runtime_rule": {
+        "decision": {"expectedObjectTypes": ["decision_result"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]},
+        "market": {"expectedObjectTypes": ["market_snapshot"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]},
+        "account": {"expectedObjectTypes": ["market_snapshot"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]},
+        "context": {"expectedObjectTypes": ["generic_object", "market_snapshot"], "preferredFromPaths": ["$.data"], "acceptedFromPaths": ["$.data", "$"]},
+    },
+    "risk.volatility_range_gate": {
+        "decision": {"expectedObjectTypes": ["decision_result"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]},
+        "bars": {"expectedObjectTypes": ["market_bars"], "preferredFromPaths": ["$.data.bars"], "acceptedFromPaths": ["$.data.bars", "$.data.rows", "$.data", "$"]},
+    },
+    "execution.trade_signal_batch": {
+        "decision": {"expectedObjectTypes": ["decision_result", "trade_signal"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]}
+    },
+    "strategy.trend_tracker": {
+        "bars": {"expectedObjectTypes": ["market_bars"], "preferredFromPaths": ["$.data.bars"], "acceptedFromPaths": ["$.data.bars", "$.data.rows", "$.data", "$"]}
+    },
+    "signal.trade_plan": {
+        "strategy": {"expectedObjectTypes": ["trade_signal_batch", "trade_signal", "generic_object"], "preferredFromPaths": ["$"], "acceptedFromPaths": ["$", "$.data"]}
+    },
+}
+
+_PROMPT_NODE_OUTPUT_FROM_PATHS: dict[str, tuple[str, ...]] = {
+    "market_bars": ("$.data.bars", "$.data.rows", "$.data", "$"),
+    "market_snapshot": ("$.data", "$"),
+    "content_bundle": ("$.data", "$"),
+    "feature_set": ("$", "$.data"),
+    "analysis_result": ("$", "$.data"),
+    "selection_result": ("$", "$.data"),
+    "decision_result": ("$", "$.data"),
+    "exit_decision": ("$", "$.data"),
+    "trade_signal_batch": ("$", "$.data"),
+    "trade_signal": ("$", "$.data"),
+    "generic_object": ("$",),
+}
 
 _GENERIC_SESSION_TITLES = {
     "strategy studio v2 revision",
@@ -82,6 +184,7 @@ def _build_attachment_context_hint(files: list[dict[str, Any]]) -> str:
 
 _STRATEGY_STUDIO_V2_INTENT_MODULE = "agents_strategy_studio_v2_intent"
 _STRATEGY_STUDIO_V2_INTENT_WITH_ALGORITHM_MODULE = "agents_strategy_studio_v2_intent_with_algorithm"
+_STRATEGY_STUDIO_V2_WORKFLOW_GENERATION_MODULE = "agents_strategy_studio_v2_workflow_generation"
 _STRATEGY_STUDIO_V2_WORKFLOW_REVISION_MODULE = "agents_strategy_studio_v2_workflow_revision"
 _STRATEGY_STUDIO_V2_WORKFLOW_EVALUATION_MODULE = "agents_strategy_studio_v2_workflow_evaluation"
 
@@ -116,6 +219,7 @@ class AgentsService:
         self._upgrade3_doc = self._read_reference_doc(
             self._repo_root / "docs" / "strategy_studio" / "strategy_studio_upgrade3.md"
         )
+        self._workflow_spec_summary = self._build_workflow_spec_summary()
 
     def list_agents(self) -> AgentListResponse:
         return AgentListResponse(
@@ -292,8 +396,8 @@ class AgentsService:
             ],
             "generate_workflow": [
                 ("load_intent", "Load strategy intent"),
-                ("create_workflow", "Create workflow draft"),
-                ("validate_workflow", "Validate workflow draft"),
+                ("generate_workflow", "Generate workflow draft"),
+                ("save_artifact", "Save workflow draft artifact"),
             ],
             "modify_workflow": [
                 ("load_context", "Load current workflow context"),
@@ -365,8 +469,9 @@ class AgentsService:
                 actions=self._build_contextual_actions(session),
                 state=session.state,
             )
-        if lowered == "/generate_strategy_intent":
-            action_id = lowered[1:]
+        command_name = lowered.split(maxsplit=1)[0]
+        if command_name == "/generate_strategy_intent":
+            action_id = command_name[1:]
             run = await self._queue_action_run(session, action_id)
             asyncio.create_task(self._execute_action_run(run.run_id))
             return await self._append_assistant_message(
@@ -374,7 +479,6 @@ class AgentsService:
                 content=f"已开始执行 `{action_id}`。",
                 state="running",
             )
-        command_name = lowered.split(maxsplit=1)[0]
         if command_name in {"/modify_workflow", "/evaluate_workflow"}:
             action_id = command_name[1:]
             run = await self._queue_action_run(session, action_id)
@@ -392,6 +496,9 @@ class AgentsService:
         )
 
     async def _queue_action_run(self, session: AgentChatSession, action_id: str) -> AgentActionRun:
+        existing_run = self._active_run_for_session_action(session.session_id, action_id)
+        if existing_run is not None:
+            return existing_run
         now = _now()
         run = AgentActionRun(
             runId=f"agent-run-{uuid4().hex[:12]}",
@@ -421,8 +528,16 @@ class AgentsService:
         await self._publish_run_update(saved, event)
         return saved
 
+    def _active_run_for_session_action(self, session_id: str, action_id: str) -> AgentActionRun | None:
+        for run in self._run_store.list_runs():
+            if run.session_id == session_id and run.action_id == action_id and run.status in {"queued", "running"}:
+                return run
+        return None
+
     async def _execute_action_run(self, run_id: str) -> None:
         run = self._run_store.get_run(run_id)
+        if run.status != "queued":
+            return
         session = self._session_store.get_session(run.session_id)
         try:
             await self._update_run_state(run, status="running", progress=10, step_index=0, step_status="running", event_kind="run.started", event_message="Action started")
@@ -535,73 +650,79 @@ class AgentsService:
         intent = self._artifact_content(session, "strategy_intent")
         if not isinstance(intent, Mapping):
             raise RuntimeError("strategy intent artifact is missing")
+        progress_session = await self._append_assistant_message(
+            self._session_store.get_session(session.session_id),
+            content="已采纳 `Strategy Intent`，开始向 LLM 请求生成 Workflow draft。",
+            state="running",
+        )
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
             status="running",
-            progress=35,
+            progress=25,
             step_index=0,
             step_status="completed",
-            event_kind="agent.workflow.create.requested",
-            event_message="Creating workflow draft from Strategy Intent",
+            event_kind="agent.workflow.intent.loaded",
+            event_message="Strategy Intent loaded",
         )
         base_name = self._workflow_name_from_intent(intent)
-        created = await self._strategy_studio_request(
-            "POST",
-            "/strategy-studio/workflows",
-            json_payload={
-                "name": base_name,
-                "description": self._string_value(intent.get("summary"), fallback="Generated from Strategy Intent."),
-                "category": "research",
-            },
+        draft_workflow_id = f"agent-draft-{uuid4().hex[:10]}"
+        node_registry = self._build_prompt_node_registry()
+        related_workflow_context = self._extract_target_context(progress_session, "workflow")
+        related_workflow = related_workflow_context if related_workflow_context else None
+        llm_variables = self._build_workflow_generation_llm_variables(
+            progress_session,
+            strategy_intent=intent,
+            workflow_id=draft_workflow_id,
+            workflow_name=base_name,
+            node_registry=node_registry,
+            related_workflow=related_workflow,
         )
-        created_workflow = created.get("workflow") if isinstance(created, Mapping) else None
-        workflow_id = self._string_value(
-            created_workflow.get("workflowId") if isinstance(created_workflow, Mapping) else None,
-            fallback="",
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="running",
+            progress=50,
+            step_index=1,
+            step_status="running",
+            event_kind="llm.requested",
+            event_message="Generating workflow draft from Strategy Intent",
         )
-        if not workflow_id:
-            raise RuntimeError("Strategy Studio did not return created workflowId")
-        workflow_payload = self._build_workflow_from_strategy_intent(intent, workflow_id=workflow_id, name=base_name)
-        validation = await self._validate_workflow_content(workflow_id, workflow_payload)
-        if not bool(validation.get("ok")):
-            raise RuntimeError(f"workflow validation failed: {validation.get('issues')}")
-        runtime_validation = await self._validate_workflow_risk_ee(workflow_id, workflow_payload)
-        if not bool(runtime_validation.get("ok")):
-            raise RuntimeError(f"workflow Risk/EE validation failed: {runtime_validation.get('issues')}")
+        prompt_result = await self._llm_service.run(
+            module=_STRATEGY_STUDIO_V2_WORKFLOW_GENERATION_MODULE,
+            variables=llm_variables,
+            request_id=f"{run.run_id}-workflow-generation",
+            max_attempts=1,
+        )
+        if not prompt_result.ok:
+            raise RuntimeError(prompt_result.error or "workflow generation failed")
+        workflow_payload = self._extract_workflow_content(prompt_result.json_payload)
+        if not isinstance(workflow_payload, Mapping):
+            raise RuntimeError("workflow generation response did not return workflow object")
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
             status="running",
             progress=75,
-            step_index=1,
+            step_index=2,
             step_status="completed",
-            event_kind="agent.workflow.validation.completed",
-            event_message="Workflow draft validated",
+            event_kind="agent.workflow.draft.generated",
+            event_message="Workflow draft generated",
         )
-        saved = await self._save_workflow_content(workflow_id, workflow_payload)
         updated_session = self._session_store.get_session(session.session_id)
         updated_session = await self._save_artifact(
             updated_session,
             AgentArtifact(
                 artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="workflow_apply_result",
-                title="Generated Workflow",
-                content=saved,
-                metadata={"runId": run.run_id, "workflowId": workflow_id, "source": "strategy_intent"},
+                type="workflow_draft",
+                title="Workflow Draft",
+                content=workflow_payload,
+                metadata={
+                    "runId": run.run_id,
+                    "workflowId": draft_workflow_id,
+                    "source": "strategy_intent",
+                    "model": prompt_result.model or "",
+                },
                 createdAt=_now(),
             ),
-            state="workflow_applied",
-        )
-        updated_session = await self._save_artifact(
-            updated_session,
-            AgentArtifact(
-                artifactId=f"artifact-{uuid4().hex[:10]}",
-                type="workflow_validation",
-                title="Generated Workflow Validation",
-                content={**validation, "riskEeValidation": runtime_validation},
-                metadata={"runId": run.run_id, "workflowId": workflow_id},
-                createdAt=_now(),
-            ),
-            state="workflow_applied",
+            state="workflow_draft_ready",
         )
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
@@ -614,9 +735,12 @@ class AgentsService:
         )
         await self._append_assistant_message(
             updated_session,
-            content=f"已基于 `Strategy Intent` 生成 Workflow draft：{workflow_id}。",
-            actions=[self._make_action("artifacts", "查看结果", "/artifacts")],
-            state="workflow_applied",
+            content="已基于 `Strategy Intent` 生成 Workflow draft。请确认后点击 `Save Workflow` 写入数据库。",
+            actions=[
+                self._make_action("save_workflow", "Save Workflow", "/save_workflow", variant="primary"),
+                self._make_action("artifacts", "查看结果", "/artifacts"),
+            ],
+            state="workflow_draft_ready",
         )
 
     async def _execute_modify_workflow(self, run: AgentActionRun, session: AgentChatSession) -> None:
@@ -925,6 +1049,11 @@ class AgentsService:
                     step.status = step_status
                 elif status == "failed" and step.status == "running":
                     step.status = "failed"
+        elif status == "failed":
+            for step in run.steps:
+                if step.status == "running":
+                    step.status = "failed"
+                    break
         saved = await self._run_store.update_run(run)
         event = await self._run_store.append_event(
             run.run_id,
@@ -1128,13 +1257,28 @@ class AgentsService:
 
     def _latest_user_request(self, session: AgentChatSession) -> str:
         for message in reversed(session.messages):
-            if message.role == "user" and not message.content.strip().startswith("/"):
-                return message.content.strip()
+            if message.role != "user":
+                continue
+            content = message.content.strip()
+            if not content:
+                continue
+            if content.startswith("/generate_strategy_intent"):
+                command_body = content[len("/generate_strategy_intent"):].strip()
+                if command_body:
+                    return command_body
+                continue
+            if not content.startswith("/"):
+                return content
         return ""
 
     def _latest_user_request_attachments(self, session: AgentChatSession) -> list[dict[str, Any]]:
         for message in reversed(session.messages):
-            if message.role == "user" and not message.content.strip().startswith("/"):
+            if message.role != "user":
+                continue
+            content = message.content.strip()
+            if content.startswith("/generate_strategy_intent") and content[len("/generate_strategy_intent"):].strip():
+                return list(message.attachments or [])
+            if content and not content.startswith("/"):
                 return list(message.attachments or [])
         return []
 
@@ -1145,6 +1289,8 @@ class AgentsService:
             if message.role != "user":
                 continue
             content = message.content.strip()
+            if content.startswith("/generate_strategy_intent"):
+                content = content[len("/generate_strategy_intent"):].strip()
             if not content or content.startswith("/"):
                 continue
             if self._should_attach_request(content):
@@ -1254,6 +1400,153 @@ class AgentsService:
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
         }
+
+    def _build_workflow_generation_llm_variables(
+        self,
+        session: AgentChatSession,
+        *,
+        strategy_intent: Mapping[str, Any],
+        workflow_id: str,
+        workflow_name: str,
+        node_registry: list[dict[str, Any]],
+        related_workflow: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        files: list[dict[str, Any]] = [
+            {
+                "name": "strategy_intent.json",
+                "content": json.dumps(strategy_intent, ensure_ascii=False, indent=2),
+                "mime_type": "application/json",
+            },
+            {
+                "name": "node_registry.json",
+                "content": json.dumps(node_registry, ensure_ascii=False, indent=2),
+                "mime_type": "application/json",
+            },
+            {
+                "name": "workflow_spec_summary.json",
+                "content": json.dumps(self._workflow_spec_summary, ensure_ascii=False, indent=2),
+                "mime_type": "application/json",
+            },
+        ]
+        if isinstance(related_workflow, Mapping) and related_workflow:
+            files.append(
+                {
+                    "name": "related_workflow.json",
+                    "content": json.dumps(related_workflow, ensure_ascii=False, indent=2),
+                    "mime_type": "application/json",
+                }
+            )
+        attachment_context_hint = _build_attachment_context_hint(files)
+        return {
+            "latest_user_request": self._latest_user_request(session),
+            "conversation": self._render_conversation(session),
+            "target_workflow_id": workflow_id,
+            "target_workflow_name": workflow_name,
+            "files": files,
+            "request_context_hint": attachment_context_hint,
+            "attachment_context_hint": attachment_context_hint,
+            "workflow_generation_hint": (
+                "这是基于已确认 Strategy Intent 新建 SPEC V2 workflow draft，不是修改已有 workflow。"
+                " 必须以附件 strategy_intent.json 为权威需求来源；如果会话历史与该附件冲突，以 strategy_intent.json 为准。"
+                " 如果存在 related_workflow.json，只能作为相关历史/上下文参考，不得把它当作必须保留 workflowId 的修订目标。"
+                " 必须生成完整 workflow 对象并使用 target_workflow_id，不得生成 patch。"
+                " workflow 必须可用于 research/backtest，因此最终输出必须是 execution.trade_signal_batch，"
+                " outputContract.type=trade_signal_batch 且 publishable=true。"
+                " 如果策略算法需要自定义逻辑，使用 decision.coded_signal 承载决策代码或结构化规则，"
+                " 并连接到 execution.trade_signal_batch；不得把 source 或 decision 节点作为最终输出。"
+                " runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须显式存在。"
+                " 节点、edge、fromPath/toInputKey 必须严格遵循附件 node_registry.json 和 workflow_spec_summary.json。"
+                " 默认保持 research 安全配置，不要启用 live trading，不要生成 broker bracket/stop/take-profit 真实订单。"
+            ),
+        }
+
+    @staticmethod
+    def _build_workflow_spec_summary() -> dict[str, Any]:
+        return {
+            "schema": "Strategy Studio SPEC V2 workflow draft",
+            "requiredTopLevelFields": [
+                "workflowId",
+                "name",
+                "category",
+                "executionProfile",
+                "workflowConfig",
+                "universeSpec",
+                "dataSubscriptionSpec",
+                "nodes",
+                "edges",
+                "outputNodeId",
+                "outputContract",
+                "runtimeSpecs",
+                "simulationSpec",
+            ],
+            "graphContract": {
+                "finalOutputNodeType": "execution.trade_signal_batch",
+                "outputContract": {"type": "trade_signal_batch", "publishable": True},
+                "decisionNodesAreNotFinalOutputs": [
+                    "decision.coded_signal",
+                    "decision.signal_rule_engine",
+                ],
+                "edgeRules": [
+                    "Every edge must set fromNodeId, toNodeId, toInputKey, and fromPath.",
+                    "fromPath must match the source outputContract and target inputContracts in node_registry.json.",
+                    "Only inputs with allowMultiple=true or maxConnections>1 may receive repeated edges for the same toInputKey.",
+                ],
+            },
+            "runtimeSpecs": {
+                "riskSpec": {
+                    "required": True,
+                    "schemaVersion": "risk.v2",
+                    "mustDeclare": ["fallbackPolicy.whenStrategyRiskMissing"],
+                },
+                "eeSpec": {
+                    "required": True,
+                    "schemaVersion": "ee.v2",
+                    "mustDeclareOneOf": ["strategyEESpec", "legacyAssetEESpec"],
+                },
+                "orderSpec": {
+                    "required": True,
+                    "schemaVersion": "order.v2",
+                    "allowedOrderTypes": ["MKT", "LMT"],
+                    "brokerStopTakeProfitSupport": False,
+                },
+            },
+            "simulationSpec": {
+                "required": True,
+                "purpose": "research/backtest initial screening",
+            },
+            "safety": [
+                "Do not enable live trading in generated drafts.",
+                "Do not generate broker bracket, stop, or take-profit real orders.",
+                "Use research-safe defaults unless Strategy Intent explicitly provides reviewed production constraints.",
+            ],
+            "versioning": [
+                "Do not encode V1/V2/V3/coded v1 in workflow name.",
+                "workflow.workflowId must equal target_workflow_id.",
+            ],
+        }
+
+    @staticmethod
+    def _build_prompt_node_registry() -> list[dict[str, Any]]:
+        registry: list[dict[str, Any]] = []
+        for node_type in sorted(WORKFLOW_NODE_TYPES):
+            output_type = _PROMPT_NODE_OUTPUT_CONTRACT_BY_TYPE.get(node_type, "generic_object")
+            compatible_paths = _PROMPT_NODE_OUTPUT_FROM_PATHS.get(output_type, ("$",))
+            input_contracts = _PROMPT_NODE_INPUT_CONTRACTS_BY_TYPE.get(node_type, {})
+            registry.append(
+                {
+                    "nodeType": node_type,
+                    "category": node_type.split(".", 1)[0],
+                    "inputContracts": input_contracts,
+                    "outputContract": {
+                        "objectType": output_type,
+                        "primaryFromPath": compatible_paths[0],
+                        "compatibleFromPaths": list(compatible_paths),
+                        "type": "trade_signal_batch" if output_type == "trade_signal_batch" else "generic_object",
+                        "publishable": output_type == "trade_signal_batch",
+                    },
+                }
+            )
+        return registry
 
     def _build_workflow_evaluation_llm_variables(
         self,

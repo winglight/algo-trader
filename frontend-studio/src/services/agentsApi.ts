@@ -48,6 +48,28 @@ export interface StudioAgentLlmLog {
   requestId?: string | null;
 }
 
+export interface StudioAgentRunStep {
+  stepId: string;
+  title: string;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+}
+
+export interface StudioAgentRun {
+  runId: string;
+  sessionId: string;
+  agentId: string;
+  actionId: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  progress: number;
+  steps: StudioAgentRunStep[];
+  createdAt: string;
+  updatedAt: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  estimatedDurationMs?: number | null;
+  error?: string | null;
+}
+
 export interface StudioAgentSession {
   sessionId: string;
   agentId: string;
@@ -63,6 +85,11 @@ export interface StudioAgentSession {
 
 export interface StudioAgentSessionListResponse {
   items: StudioAgentSession[];
+  updatedAt?: string | null;
+}
+
+export interface StudioAgentRunListResponse {
+  items: StudioAgentRun[];
   updatedAt?: string | null;
 }
 
@@ -157,6 +184,10 @@ export function fetchAgentSessions() {
   return requestJson<StudioAgentSessionListResponse>('/agents/chat/sessions');
 }
 
+export function fetchAgentRuns() {
+  return requestJson<StudioAgentRunListResponse>('/agents/runs');
+}
+
 export function appendAgentSessionMessage(
   sessionId: string,
   content: string,
@@ -183,6 +214,7 @@ interface AgentSessionUpdateEvent {
 interface AgentRunUpdateEvent {
   runId: string;
   sessionId: string;
+  run: StudioAgentRun;
 }
 
 const toAgentSessionUpdateEvent = (value: unknown): AgentSessionUpdateEvent | null => {
@@ -223,7 +255,7 @@ const toAgentRunUpdateEvent = (value: unknown): AgentRunUpdateEvent | null => {
   if (!runId || !sessionId) {
     return null;
   }
-  return { runId, sessionId };
+  return { runId, sessionId, run: run as StudioAgentRun };
 };
 
 export const subscribeAgentSessionEvents = (options: {
