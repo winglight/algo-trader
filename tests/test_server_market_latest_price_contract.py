@@ -3,7 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from src.common.license_state import LocalLicenseManager
 from src.server.market_data import (
     MarketDataSubscriptionConfig,
     MarketDataSubscriptionResponse,
@@ -12,6 +15,7 @@ from src.server.market_subscriptions import (
     MarketSubscriptionCoordinator,
     SubscriptionRecord,
 )
+from src.server.routes import market as market_routes
 from src.server.routes.websocket import _build_subscription_ack
 
 
@@ -82,6 +86,54 @@ class _FakeMarketDataClient:
                 "latest_price_subscribers": [],
             }
         )
+
+
+class _FakeLatestPriceClient:
+    def __init__(self) -> None:
+        self.symbols: list[str] = []
+
+    async def fetch_latest_price(self, symbol: str):  # type: ignore[no-untyped-def]
+        self.symbols.append(symbol)
+        return {
+            "status": "ok",
+            "subscription_id": symbol,
+            "symbol": symbol,
+            "price": 30624.25,
+            "last": 30624.25,
+            "close": 30624.25,
+            "timestamp": "2026-06-22T01:13:09Z",
+        }
+
+
+def _license_manager_with_market_data(tmp_path) -> LocalLicenseManager:
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    state = manager.load_state()
+    state["license_state"] = "active"
+    state["allowed_services"] = ["market_data"]
+    state["runtime_lease"] = {
+        "expires_at": "2026-07-01T00:00:00+00:00",
+        "offline_hard_deadline_at": "2026-07-01T00:00:00+00:00",
+    }
+    manager.save_state(state)
+    return manager
+
+
+def test_gateway_latest_price_route_exposes_market_data_service_path(tmp_path) -> None:
+    app = FastAPI()
+    client = _FakeLatestPriceClient()
+    app.state.auth_optional = True
+    app.state.market_data_client = client
+    app.state.license_manager = _license_manager_with_market_data(tmp_path)
+    app.include_router(market_routes.router)
+
+    with TestClient(app) as http:
+        response = http.get("/market/price/latest?symbol=MNQ")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["symbol"] == "MNQ"
+    assert payload["price"] == 30624.25
+    assert client.symbols == ["MNQ"]
 
 
 @pytest.mark.asyncio
