@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-
-import json
 
 from src.strategy_studio_service.simulation_evaluation_schemas import (
     StudioSimulationAiEvaluationGenerateRequest,
@@ -17,17 +17,39 @@ from src.strategy_studio_service.simulation_evaluation_service import StudioSimu
 class _Repository:
     def __init__(self) -> None:
         self.saved: dict[str, Any] | None = None
+        self.items: list[dict[str, Any]] = []
 
     async def save_evaluation(self, **kwargs: Any) -> dict[str, Any]:
         self.saved = kwargs
-        evaluation = dict(kwargs["evaluation"])
-        return {
+        self.items.append(kwargs)
+        evaluation = dict(kwargs["evaluation"]) if kwargs["evaluation"] is not None else None
+        payload = {
             "runId": kwargs["run_id"],
             "status": kwargs["status"],
             "templateId": kwargs["template_id"],
             "evaluation": evaluation,
-            **evaluation,
+            "error": kwargs.get("error_message"),
         }
+        if evaluation is not None:
+            payload.update(evaluation)
+        return payload
+
+    async def latest_for_run(self, run_id: str) -> dict[str, Any] | None:
+        for item in reversed(self.items):
+            if item["run_id"] != run_id:
+                continue
+            evaluation = dict(item["evaluation"]) if item["evaluation"] is not None else None
+            payload = {
+                "runId": item["run_id"],
+                "status": item["status"],
+                "templateId": item["template_id"],
+                "evaluation": evaluation,
+                "error": item.get("error_message"),
+            }
+            if evaluation is not None:
+                payload.update(evaluation)
+            return payload
+        return None
 
 
 class _EventRepository:
@@ -91,9 +113,14 @@ class _EventRepository:
 
 class _Runner:
     repository = _EventRepository()
+    notify_count = 0
 
     async def get_run(self, run_id: str) -> SimpleNamespace:
         return SimpleNamespace(run_id=run_id, status="completed")
+
+    async def notify_run_updated(self, run_id: str) -> None:
+        assert run_id == "run-1"
+        self.notify_count += 1
 
     async def get_report(self, run_id: str) -> SimpleNamespace:
         return SimpleNamespace(
@@ -143,6 +170,17 @@ class _LlmService:
             ok=True,
             log_id="llm-log-1",
             json_payload={"summary": "Reviewed", "recommendation": "watch", "confidenceScore": 0.5},
+            error=None,
+        )
+
+
+class _SlowLlmService:
+    async def run(self, **_: Any) -> SimpleNamespace:
+        await asyncio.sleep(10)
+        return SimpleNamespace(
+            ok=True,
+            log_id="llm-log-slow",
+            json_payload={"summary": "Reviewed", "recommendation": "watch"},
             error=None,
         )
 
@@ -227,7 +265,7 @@ async def test_generate_simulation_ai_evaluation_sends_analysis_as_attachment() 
         monte_carlo_repository=_MonteCarloRepository(),  # type: ignore[arg-type]
     )  # type: ignore[arg-type]
 
-    result = await service.generate(
+    result = await service.generate_now(
         "run-1",
         StudioSimulationAiEvaluationGenerateRequest.model_validate({"includeEvents": 40}),
     )
@@ -264,3 +302,47 @@ async def test_generate_simulation_ai_evaluation_sends_analysis_as_attachment() 
     assert performance["exitEngineByRule"][0]["topReasons"][0]["reason"] == "no_rule_triggered"
     assert repository.saved is not None
     assert "eventSamples" not in repository.saved["input_summary"]
+
+
+@pytest.mark.asyncio
+async def test_generate_simulation_ai_evaluation_queues_without_waiting_for_llm() -> None:
+    repository = _Repository()
+    llm_service = _SlowLlmService()
+    service = StudioSimulationAiEvaluationService(
+        repository,
+        runner=_Runner(),
+        llm_service=llm_service,  # type: ignore[arg-type]
+        llm_timeout_seconds=1.0,
+    )  # type: ignore[arg-type]
+
+    result = await service.generate(
+        "run-1",
+        StudioSimulationAiEvaluationGenerateRequest.model_validate({"includeEvents": 0}),
+    )
+
+    assert result["status"] == "queued"
+    assert repository.saved is not None
+    assert repository.saved["status"] == "queued"
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_generate_simulation_ai_evaluation_background_task_records_timeout() -> None:
+    repository = _Repository()
+    service = StudioSimulationAiEvaluationService(
+        repository,
+        runner=_Runner(),
+        llm_service=_SlowLlmService(),  # type: ignore[arg-type]
+        llm_timeout_seconds=0.01,
+    )  # type: ignore[arg-type]
+
+    result = await service.generate_now(
+        "run-1",
+        StudioSimulationAiEvaluationGenerateRequest.model_validate({"includeEvents": 0}),
+    )
+
+    assert result["status"] == "llm_request_failed"
+    assert "timed out" in result["error"]
+    assert repository.saved is not None
+    assert repository.saved["llm_log_id"] is None
+    assert repository.saved["evaluation"] is None
