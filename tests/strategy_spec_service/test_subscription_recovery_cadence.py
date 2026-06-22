@@ -136,6 +136,108 @@ def test_present_but_stale_subscription_is_not_current() -> None:
     )
 
 
+def test_recent_push_is_not_current_when_runtime_has_not_processed_bar() -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime.now(timezone.utc)
+    deployment = {
+        "deployment_id": 8,
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_5m": (now - timedelta(minutes=20)).isoformat()
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_5m": {
+            "symbol": "MNQ",
+            "timeframe": "bar_5m",
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "pushed_at": now.isoformat(),
+                }
+            ],
+        }
+    }
+
+    assert (
+        service._deployment_market_data_subscriptions_present(
+            deployment,
+            snapshots=snapshots,
+        )
+        is True
+    )
+    assert (
+        service._deployment_market_data_subscriptions_current(
+            deployment,
+            snapshots=snapshots,
+        )
+        is False
+    )
+
+    summaries = service._build_live_subscription_summaries(
+        deployment,
+        snapshots=snapshots,
+    )
+
+    assert summaries[0]["event_name"] == "subscription.stale"
+    assert summaries[0]["payload"]["status"] == "stale"
+    assert summaries[0]["payload"]["lastPushedAt"] == now.isoformat()
+    assert summaries[0]["payload"]["lastProcessedBarAt"] == (
+        now - timedelta(minutes=20)
+    ).isoformat()
+    assert summaries[0]["payload"]["stalenessSeconds"] >= 20 * 60
+    assert summaries[0]["occurred_at"] == (now - timedelta(minutes=20)).isoformat()
+
+
+@pytest.mark.asyncio
+async def test_unprocessed_live_push_wakes_runtime_without_redis_manager() -> None:
+    service = StrategySpecService()
+    calls: list[tuple[str, int]] = []
+
+    async def _ensure_runtime_task(deployment_id: int) -> None:
+        calls.append(("ensure", deployment_id))
+
+    def _wake_runtime(deployment_id: int) -> None:
+        calls.append(("wake", deployment_id))
+
+    def _queue_recovery(deployment):
+        calls.append(("recover", int(deployment["deployment_id"])))
+        return "none"
+
+    async def _run_once(deployment_id: int) -> None:
+        calls.append(("run_once", deployment_id))
+
+    service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
+    service._wake_deployment_runtime = _wake_runtime  # type: ignore[method-assign]
+    service._queue_market_data_subscription_recovery = _queue_recovery  # type: ignore[method-assign]
+    service._run_deployment_once = _run_once  # type: ignore[method-assign]
+
+    await service._wake_runtime_for_unprocessed_live_pushes(
+        {"deployment_id": 8, "status": "running"},
+        [
+            {
+                "payload": {
+                    "stream": "bars",
+                    "status": "stale",
+                    "lastPushedAt": datetime.now(timezone.utc).isoformat(),
+                    "processedUpdateDue": True,
+                }
+            }
+        ],
+    )
+
+    assert calls == [("ensure", 8), ("wake", 8), ("recover", 8), ("run_once", 8)]
+
+
 def test_missing_realtime_subscription_is_not_current_even_when_bar_processed() -> None:
     service = StrategySpecService(market_data_client=object())
     now = datetime.now(timezone.utc)
