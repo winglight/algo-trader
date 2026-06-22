@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import inspect
 import uuid
+import os
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 import logging
@@ -463,7 +464,18 @@ def _authenticate_websocket(websocket: WebSocket) -> dict[str, Any] | None:
     settings = getattr(app.state, "settings", None)
     auth_optional = bool(getattr(app.state, "auth_optional", False))
     token = str(websocket.query_params.get("token") or "").strip()
-    if auth_optional and (not token or token == "anonymous"):
+    public_tokens = {
+        value.strip()
+        for value in (
+            "anonymous",
+            os.environ.get("PUBLIC_ACCESS_TOKEN"),
+            os.environ.get("VITE_PUBLIC_ACCESS_TOKEN"),
+            os.environ.get("VITE_ACCESS_TOKEN"),
+            "public-access-token",
+        )
+        if isinstance(value, str) and value.strip()
+    }
+    if auth_optional and (not token or token in public_tokens):
         username = getattr(app.state, "anonymous_username", "guest")
         roles = tuple(getattr(app.state, "anonymous_roles", tuple()))
         return {"username": username, "roles": list(roles), "anonymous": True}
