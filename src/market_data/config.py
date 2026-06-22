@@ -115,6 +115,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "stream_watchdog_timeout": 30.0,
     "stream_watchdog_restart_threshold": 0,
     "latest_price_max_delay_seconds": 60.0,
+    "websocket_owner_ttl_seconds": 90.0,
     "bootstrap_retry_delay_seconds": 15.0,
     "service_self_restart_enabled": False,
     "service_self_restart_cooldown_seconds": 21600.0,
@@ -192,6 +193,7 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_STREAM_WATCHDOG_TIMEOUT": "30.0",
         "MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD": "0",
         "MARKET_DATA_LATEST_PRICE_MAX_DELAY_SECONDS": "60.0",
+        "MARKET_DATA_WEBSOCKET_OWNER_TTL_SECONDS": "90.0",
         "MARKET_DATA_SERVICE_SELF_RESTART_ENABLED": "false",
         "MARKET_DATA_SERVICE_SELF_RESTART_COOLDOWN_SECONDS": "300.0",
         "MARKET_DATA_SERVICE_SELF_RESTART_URL": "",
@@ -687,6 +689,10 @@ def _resolve_market_data_service_settings(
         env.get("MARKET_DATA_LATEST_PRICE_MAX_DELAY_SECONDS"),
         default=float(defaults.get("latest_price_max_delay_seconds", 1.0)),
     )
+    websocket_owner_ttl_seconds = _coerce_float(
+        env.get("MARKET_DATA_WEBSOCKET_OWNER_TTL_SECONDS"),
+        default=float(defaults.get("websocket_owner_ttl_seconds", 90.0)),
+    )
     bootstrap_retry_delay_seconds = _coerce_float(
         env.get("MARKET_DATA_BOOTSTRAP_RETRY_DELAY_SECONDS"),
         default=float(defaults.get("bootstrap_retry_delay_seconds", 15.0)),
@@ -878,6 +884,7 @@ def _resolve_market_data_service_settings(
         "stream_watchdog_timeout": stream_watchdog_timeout,
         "stream_watchdog_restart_threshold": stream_watchdog_restart_threshold,
         "latest_price_max_delay_seconds": latest_price_max_delay_seconds,
+        "websocket_owner_ttl_seconds": websocket_owner_ttl_seconds,
         "bootstrap_retry_delay_seconds": bootstrap_retry_delay_seconds,
         "service_self_restart_enabled": service_self_restart_enabled,
         "service_self_restart_cooldown_seconds": service_self_restart_cooldown_seconds,
@@ -1313,6 +1320,11 @@ class MarketDataServiceSettings:
     latest_price_max_delay_seconds: float = field(
         default_factory=lambda: float(
             _market_data_service_defaults().get("latest_price_max_delay_seconds", 1.0)
+        )
+    )
+    websocket_owner_ttl_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults().get("websocket_owner_ttl_seconds", 90.0)
         )
     )
     bootstrap_retry_delay_seconds: float = field(

@@ -198,6 +198,34 @@ async def test_duplicate_websocket_market_subscribe_is_released_once() -> None:
 
 
 @pytest.mark.asyncio
+async def test_websocket_market_subscription_ping_refreshes_downstream_owner_lease() -> None:
+    client = _FakeMarketDataClient()
+    coordinator = MarketSubscriptionCoordinator(
+        client, default_contracts={"MNQ": {"sec_type": "FUT"}}
+    )
+
+    details = await coordinator.subscribe(
+        "client-1",
+        symbol="MNQ",
+        timeframe=None,
+        topics=["market.price.latest-MNQ"],
+    )
+
+    assert details is not None
+    assert len(client.start_requests) == 1
+
+    await coordinator.refresh_client_lease("client-1")
+
+    assert len(client.start_requests) == 2
+    refresh = client.start_requests[-1]
+    assert refresh.subscription_id == "sub-mnq"
+    assert refresh.owner_id == "ws:client-1"
+    assert refresh.source == "ws:client-1"
+    assert refresh.enable_latest_price is True
+    assert refresh.enable_ticker is False
+
+
+@pytest.mark.asyncio
 async def test_websocket_bar_subscription_release_includes_timeframe() -> None:
     client = _FakeMarketDataClient()
     coordinator = MarketSubscriptionCoordinator(
