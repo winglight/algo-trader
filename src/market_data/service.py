@@ -5093,6 +5093,10 @@ class MarketDataService:
         is_new_bar = watermark is None or (timestamp is not None and timestamp > watermark)
         bar_dict, context = self._normalise_bar_values(handle.config, bar_dict)
         payload = self._serialize_bar_update(handle, bar_dict, context=context)
+        cached_bar = dict(bar_dict)
+        payload_bar = payload.get("bar")
+        if isinstance(payload_bar, Mapping):
+            cached_bar = {**cached_bar, **dict(payload_bar)}
         async with self._state_lock:
             self._latest_bar[handle.config.subscription_id] = dict(bar_dict)
             history = self._enforce_bar_history_limit(handle.config)
@@ -5103,14 +5107,14 @@ class MarketDataService:
             self._bar_watermarks[handle.config.subscription_id] = timestamp
         if is_new_bar:
             await self._persist_bars(handle, [bar_dict])
-        await self._append_bars_to_redis(handle, [bar_dict], timeframe=timeframe)
+        await self._append_bars_to_redis(handle, [cached_bar], timeframe=timeframe)
         history_cache_manager = getattr(self, "_history_cache_manager", None)
         if history_cache_manager is not None:
             with suppress(Exception):
                 await history_cache_manager.append_bars(
                     symbol=handle.config.symbol,
                     timeframe=timeframe,
-                    bars=[bar_dict],
+                    bars=[cached_bar],
                 )
         await self._publish(handle.config.bar_channel_name(self.settings), payload)
         await self._mark_stream_push(handle.config.subscription_id, "bars")

@@ -2194,11 +2194,15 @@ class StrategySpecService:
         bars = await self._history_bar_cache.read_bars(
             symbol=symbol,
             timeframe=timeframe,
-            limit=1,
+            limit=5,
         )
         if not bars:
             return None
-        return self._parse_utc_datetime(bars[-1].get("timestamp") or bars[-1].get("time"))
+        for bar in reversed(bars):
+            if bar.get("is_closed") is False:
+                continue
+            return self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
+        return None
 
     async def _record_processed_bar_trigger(
         self,
