@@ -220,6 +220,24 @@ async def test_websocket_rejects_invalid_token_before_accept() -> None:
 
 
 @pytest.mark.asyncio
+async def test_websocket_accepts_public_access_token_when_anonymous_enabled() -> None:
+    hub = _FakeHub()
+    websocket = _DisconnectedReceiveWebSocket(hub)
+    websocket.query_params = {
+        "client_id": "client-1",
+        "token": "public-access-token",
+    }
+
+    await websocket_events(websocket)  # type: ignore[arg-type]
+
+    assert websocket.accepted is True
+    assert websocket.closed is None
+    assert hub.registered == ["client-1"]
+    assert hub.unregistered == ["client-1"]
+    assert websocket.sent[0]["type"] == "welcome"
+
+
+@pytest.mark.asyncio
 async def test_websocket_notifications_subscribe_pushes_initial_snapshot() -> None:
     hub = _FakeHub()
     websocket = _SubscribeNotificationsWebSocket(hub)
