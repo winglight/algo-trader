@@ -49,6 +49,39 @@ class _MockAsyncClient:
         return _MockStreamResponse()
 
 
+class _CapturePayloadStreamResponse:
+    status_code = 200
+
+    async def __aenter__(self) -> _CapturePayloadStreamResponse:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    async def aiter_bytes(self):
+        yield b'data: {"choices":[{"delta":{"content":"{\\"ok\\":true}"}}]}\n'
+
+
+class _CapturePayloadClient:
+    payload: dict | None = None
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _CapturePayloadClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def stream(self, *args, **kwargs) -> _CapturePayloadStreamResponse:
+        _CapturePayloadClient.payload = kwargs.get("json")
+        return _CapturePayloadStreamResponse()
+
+
 @pytest.mark.asyncio
 async def test_request_chat_completion_tolerates_remote_protocol_error_after_partial_body(
     monkeypatch: pytest.MonkeyPatch,
@@ -63,6 +96,26 @@ async def test_request_chat_completion_tolerates_remote_protocol_error_after_par
 
     assert '"signals"' in result
     assert '"symbol":"MNQ"' in result
+
+
+@pytest.mark.asyncio
+async def test_request_chat_completion_sends_attachments_only_on_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _CapturePayloadClient.payload = None
+    monkeypatch.setattr(httpx, "AsyncClient", _CapturePayloadClient)
+
+    await _request_chat_completion(
+        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+        prompt="hello",
+        attachments=[{"name": "pinescript.pine", "mime_type": "text/plain", "data": "data:text/plain;base64,abc"}],
+    )
+
+    assert _CapturePayloadClient.payload is not None
+    assert "attachments" not in _CapturePayloadClient.payload
+    assert _CapturePayloadClient.payload["messages"][0]["attachments"] == [
+        {"name": "pinescript.pine", "mime_type": "text/plain", "data": "data:text/plain;base64,abc"}
+    ]
 
 
 class _MockJsonOnlyResponse:
