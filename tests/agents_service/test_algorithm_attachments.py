@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from src.agents_service.schemas import AgentChatSession, AgentMessage
+from src.agents_service.schemas import AgentArtifact
 from src.agents_service.service import AgentsService
 
 
@@ -115,6 +116,8 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
         "workflow_spec_summary.json",
     ]
     assert "strategy_intent_json" not in variables
+    assert "workflow_generation_attachment_purpose" in variables
+    assert "related_workflow.json" not in variables["workflow_generation_attachment_purpose"]
     assert "pinescript.pine" not in variables["attachment_context_hint"]
     assert "risk_ee_v2_operation_guide.md" not in variables["attachment_context_hint"]
     assert "strategy_studio_upgrade3.md" not in variables["attachment_context_hint"]
@@ -125,6 +128,41 @@ def test_missing_workflow_context_is_optional_for_workflow_generation() -> None:
     session = _session_with_pinescript_attachment()
 
     assert service._try_extract_target_context(session, "workflow") is None  # noqa: SLF001
+
+
+def test_workflow_json_is_recognized_during_workflow_draft_flow() -> None:
+    service = AgentsService.__new__(AgentsService)
+    session = AgentChatSession(
+        sessionId="agent-session-draft",
+        agentId="strategy_studio_agent",
+        title="Test",
+        messages=[],
+        state="awaiting_manual_strategy_intent",
+        artifacts=[
+            AgentArtifact(
+                artifactId="artifact-intent",
+                type="strategy_intent",
+                title="Strategy Intent",
+                content={"summary": "intent"},
+                metadata={},
+                createdAt="2026-06-22T00:00:00Z",
+            )
+        ],
+        context={},
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+    payload = {
+        "workflow": {
+            "workflowId": "agent-draft-test",
+            "name": "Draft",
+            "nodes": [],
+            "edges": [],
+        }
+    }
+
+    assert service._is_workflow_draft_input_context(session) is True  # noqa: SLF001
+    assert service._extract_workflow_content(payload)["workflowId"] == "agent-draft-test"  # noqa: SLF001
 
 
 def test_prompt_node_registry_is_local_and_contains_trade_signal_contract() -> None:

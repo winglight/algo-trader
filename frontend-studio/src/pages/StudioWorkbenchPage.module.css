@@ -340,7 +340,7 @@
 .workspaceSearchRow,
 .workflowSearchRow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) repeat(2, 40px);
+  grid-template-columns: minmax(0, 1fr) repeat(3, 40px);
   gap: 6px;
   flex: 0 0 auto;
 }
@@ -618,6 +618,115 @@
 .workflowVersionHint {
   color: var(--text-secondary);
   font-size: 12px;
+}
+
+.workflowVersionTreeViewport {
+  margin-top: 16px;
+  max-height: 62vh;
+  overflow: auto;
+  padding: 8px 4px 16px;
+}
+
+.workflowVersionTree {
+  display: inline-flex;
+  justify-content: center;
+  align-items: flex-end;
+  min-width: 100%;
+  gap: 28px;
+}
+
+.workflowVersionTreeNodeGroup {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  min-width: 180px;
+}
+
+.workflowVersionTreeChildren {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 28px;
+  padding-bottom: 22px;
+}
+
+.workflowVersionTreeChildren::after {
+  content: "";
+  position: absolute;
+  left: 90px;
+  right: 90px;
+  bottom: 11px;
+  height: 1px;
+  background: rgba(148, 163, 184, 0.72);
+}
+
+.workflowVersionTreeChildren > .workflowVersionTreeNodeGroup::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -12px;
+  width: 1px;
+  height: 23px;
+  background: rgba(148, 163, 184, 0.72);
+}
+
+.workflowVersionTreeNodeGroup:has(.workflowVersionTreeChildren) > .workflowVersionTreeNode::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -23px;
+  width: 1px;
+  height: 22px;
+  background: rgba(148, 163, 184, 0.72);
+}
+
+.workflowVersionTreeNode {
+  position: relative;
+  display: grid;
+  width: 180px;
+  min-height: 118px;
+  gap: 5px;
+  padding: 12px;
+  border: 1px solid rgba(219, 230, 241, 0.96);
+  border-radius: 14px;
+  background: #ffffff;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.06);
+}
+
+.workflowVersionTreeNode:hover:not(:disabled) {
+  border-color: rgba(96, 165, 250, 0.76);
+}
+
+.workflowVersionTreeNode:disabled {
+  cursor: progress;
+  opacity: 0.72;
+}
+
+.workflowVersionTreeNode strong {
+  font-size: 15px;
+}
+
+.workflowVersionTreeNode span,
+.workflowVersionTreeNode small {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.workflowVersionTreeNode small {
+  color: #64748b;
+}
+
+.workflowVersionTreeNodeActive {
+  border-color: rgba(96, 165, 250, 0.86);
+  background: linear-gradient(180deg, rgba(239, 246, 255, 0.98), rgba(248, 250, 252, 0.96));
+  box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.18), 0 10px 24px rgba(37, 99, 235, 0.1);
 }
 
 .workflowItem span,
@@ -2252,7 +2361,7 @@
 }
 
 .workflowVersionsModalCard {
-  width: min(720px, 100%);
+  width: min(960px, 100%);
 }
 
 .confirmModalCard {

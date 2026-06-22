@@ -93,6 +93,7 @@ import {
   type StudioWorkflowRunState,
   type StudioWorkflowSummary,
   type StudioWorkflowVersionListResponse,
+  type StudioWorkflowVersionSummary,
   type StudioWorkflowValidationIssue,
   type StudioWorkflowValidateResponse,
   type StudioWorkspaceDetail,
@@ -107,6 +108,7 @@ import StudioSimulationsPage from './StudioSimulationsPage';
 import StudioResearchInboxPage from './StudioResearchInboxPage';
 
 type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs' | 'backtests' | 'simulations';
+type WorkflowVersionView = 'list' | 'tree';
 type StageId = 'screener' | 'technical' | 'options' | 'signal';
 const ARTIFACT_CHART_WINDOW_SIZE = 500;
 const WORKSPACE_WORKFLOW_PAGE_SIZE = 10;
@@ -333,9 +335,86 @@ const CANVAS_NODE_HEIGHT = 110;
 const DEFAULT_EDGE_PATH = '$';
 const DEFAULT_WORKSPACE_ID = 'guest-default-workspace';
 const DEFAULT_USER_LABEL = 'guest';
+const WORKFLOW_VERSION_TREE_PAGE_SIZE = 10000;
 
 const formatTime = (value?: string | null): string => {
   return formatBrowserDateTime(value, '—');
+};
+
+type WorkflowVersionTreeNode = {
+  item: StudioWorkflowVersionSummary;
+  parentVersion: number | null;
+  children: WorkflowVersionTreeNode[];
+  depth: number;
+  hasExplicitParent: boolean;
+};
+
+const coerceVersionNumber = (value: number | string | null | undefined): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalized = Number(value.trim());
+    return Number.isFinite(normalized) ? normalized : null;
+  }
+  return null;
+};
+
+const getExplicitWorkflowVersionParent = (item: StudioWorkflowVersionSummary): number | null => {
+  return (
+    coerceVersionNumber(item.parentVersion) ??
+    coerceVersionNumber(item.baseVersion) ??
+    coerceVersionNumber(item.derivedFromVersion) ??
+    coerceVersionNumber(item.sourceVersion)
+  );
+};
+
+const buildWorkflowVersionTree = (items: StudioWorkflowVersionSummary[]): WorkflowVersionTreeNode[] => {
+  const sorted = [...items].sort((left, right) => left.version - right.version);
+  const itemByVersion = new Map(sorted.map((item) => [item.version, item]));
+  const nodeByVersion = new Map<number, WorkflowVersionTreeNode>();
+  const parentByVersion = new Map<number, number | null>();
+
+  sorted.forEach((item, index) => {
+    const explicitParent = getExplicitWorkflowVersionParent(item);
+    const parentVersion =
+      explicitParent != null && explicitParent !== item.version && itemByVersion.has(explicitParent)
+        ? explicitParent
+        : index > 0
+          ? sorted[index - 1].version
+          : null;
+    parentByVersion.set(item.version, parentVersion);
+    nodeByVersion.set(item.version, {
+      item,
+      parentVersion,
+      children: [],
+      depth: 0,
+      hasExplicitParent: explicitParent != null && parentVersion === explicitParent
+    });
+  });
+
+  const roots: WorkflowVersionTreeNode[] = [];
+  sorted.forEach((item) => {
+    const node = nodeByVersion.get(item.version);
+    if (!node) {
+      return;
+    }
+    const parentVersion = parentByVersion.get(item.version) ?? null;
+    const parent = parentVersion == null ? null : nodeByVersion.get(parentVersion);
+    if (parent) {
+      parent.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  });
+
+  const assignDepth = (node: WorkflowVersionTreeNode, depth: number) => {
+    node.depth = depth;
+    node.children.sort((left, right) => left.item.version - right.item.version);
+    node.children.forEach((child) => assignDepth(child, depth + 1));
+  };
+  roots.forEach((root) => assignDepth(root, 0));
+  return roots.sort((left, right) => left.item.version - right.item.version);
 };
 
 const formatAgentRunAction = (actionId: string): string => {
@@ -3294,7 +3373,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [deletingAgentHistorySessionId, setDeletingAgentHistorySessionId] = useState<string | null>(null);
   const loadedAgentSessionIdsRef = useRef<Set<string>>(new Set());
   const [newWorkflowName, setNewWorkflowName] = useState('');
-  const [newWorkflowDescription, setNewWorkflowDescription] = useState('');
+  const [newWorkflowSourceFormat, setNewWorkflowSourceFormat] = useState<'json' | 'yaml'>('json');
+  const [newWorkflowSourceText, setNewWorkflowSourceText] = useState('');
+  const [newWorkflowSourceError, setNewWorkflowSourceError] = useState<string | null>(null);
   const [isWorkflowSourceModalOpen, setIsWorkflowSourceModalOpen] = useState(false);
   const [workflowSourceFormat, setWorkflowSourceFormat] = useState<'json' | 'yaml'>('json');
   const [workflowSourceText, setWorkflowSourceText] = useState('');
@@ -3302,8 +3383,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [workflowSourceIssues, setWorkflowSourceIssues] = useState<StudioWorkflowValidateResponse['issues']>([]);
   const [isWorkflowVersionsModalOpen, setIsWorkflowVersionsModalOpen] = useState(false);
   const [workflowVersionPage, setWorkflowVersionPage] = useState(1);
+  const [workflowVersionView, setWorkflowVersionView] = useState<WorkflowVersionView>('list');
   const [workflowVersions, setWorkflowVersions] = useState<StudioWorkflowVersionListResponse | null>(null);
+  const [workflowVersionTreeVersions, setWorkflowVersionTreeVersions] = useState<StudioWorkflowVersionListResponse | null>(null);
   const [loadingWorkflowVersions, setLoadingWorkflowVersions] = useState(false);
+  const [loadingWorkflowVersionTree, setLoadingWorkflowVersionTree] = useState(false);
   const [loadingWorkflowVersionNumber, setLoadingWorkflowVersionNumber] = useState<number | null>(null);
   const [workflowDesignerBaseline, setWorkflowDesignerBaseline] = useState<string | null>(null);
   const [isPrimaryRailCollapsed, setIsPrimaryRailCollapsed] = useState(false);
@@ -3958,6 +4042,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         setWorkflowDesignerBaseline(null);
         setSelectedEditorNodeId(null);
         setWorkflowVersions(null);
+        setWorkflowVersionTreeVersions(null);
         setSpecSummary(null);
         return;
       }
@@ -4011,7 +4096,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   useEffect(() => {
     if (!selectedWorkflowId) {
       setWorkflowVersionPage(1);
+      setWorkflowVersionView('list');
       setWorkflowVersions(null);
+      setWorkflowVersionTreeVersions(null);
       setIsWorkflowVersionsModalOpen(false);
     }
   }, [selectedWorkflowId]);
@@ -4046,6 +4133,37 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       cancelled = true;
     };
   }, [isWorkflowVersionsModalOpen, selectedWorkflowId, workflowVersionPage]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadWorkflowVersionTree = async () => {
+      if (!isWorkflowVersionsModalOpen || workflowVersionView !== 'tree' || !selectedWorkflowId || workflowVersionTreeVersions) {
+        return;
+      }
+      setLoadingWorkflowVersionTree(true);
+      try {
+        const response = await fetchWorkflowVersions(selectedWorkflowId, {
+          page: 1,
+          pageSize: WORKFLOW_VERSION_TREE_PAGE_SIZE
+        });
+        if (!cancelled) {
+          setWorkflowVersionTreeVersions(response);
+        }
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load workflow version tree');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingWorkflowVersionTree(false);
+        }
+      }
+    };
+    void loadWorkflowVersionTree();
+    return () => {
+      cancelled = true;
+    };
+  }, [isWorkflowVersionsModalOpen, selectedWorkflowId, workflowVersionTreeVersions, workflowVersionView]);
 
   useEffect(() => {
     let cancelled = false;
@@ -4659,21 +4777,87 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     [insertRegistryNode]
   );
 
+  const closeCreateWorkflowModal = () => {
+    if (creatingWorkflow) {
+      return;
+    }
+    setIsCreateWorkflowOpen(false);
+    setNewWorkflowSourceError(null);
+  };
+
+  const handleCreateWorkflowSourceFormatChange = (nextFormat: 'json' | 'yaml') => {
+    if (nextFormat === newWorkflowSourceFormat) {
+      return;
+    }
+    if (!newWorkflowSourceText.trim()) {
+      setNewWorkflowSourceFormat(nextFormat);
+      setNewWorkflowSourceError(null);
+      return;
+    }
+    try {
+      const parsed = parseWorkflowEditorInput(newWorkflowSourceText, newWorkflowSourceFormat);
+      setNewWorkflowSourceText(nextFormat === 'yaml' ? formatYaml(parsed) : formatJson(parsed));
+      setNewWorkflowSourceFormat(nextFormat);
+      setNewWorkflowSourceError(null);
+    } catch (formatError) {
+      setNewWorkflowSourceError(formatError instanceof Error ? formatError.message : 'Failed to switch source format.');
+    }
+  };
+
   const handleCreateWorkflow = async () => {
+    const normalizedName = newWorkflowName.trim();
+    if (!normalizedName) {
+      setNewWorkflowSourceError('Workflow name is required.');
+      return;
+    }
+    if (!newWorkflowSourceText.trim()) {
+      setNewWorkflowSourceError('Workflow JSON/YAML content is required.');
+      return;
+    }
     setCreatingWorkflow(true);
     setError(null);
+    setNewWorkflowSourceError(null);
     try {
+      const parsed = parseWorkflowEditorInput(newWorkflowSourceText, newWorkflowSourceFormat);
+      const draftWorkflow = unwrapWorkflowEditorInput(parsed);
+      const normalizedDraft = normalizeGeneratedWorkflowDraft(
+        {
+          ...draftWorkflow,
+          name: normalizedName || stringValue(draftWorkflow.name),
+          description: stringValue(draftWorkflow.description)
+        },
+        stringValue(draftWorkflow.workflowId) || 'manual-draft'
+      );
       const response = await createWorkflow({
-        name: newWorkflowName.trim() || null,
-        description: newWorkflowDescription.trim() || null,
-        category: 'signal'
+        name: normalizedName,
+        description: normalizedDraft.description || null,
+        category: normalizedDraft.category || 'signal'
+      });
+      const workflow = {
+        ...normalizedDraft,
+        workflowId: response.workflow.workflowId,
+        name: normalizedName || normalizedDraft.name || response.workflow.name,
+        description: normalizedDraft.description
+      };
+      const saved = await saveWorkflow(response.workflow.workflowId, {
+        workflow,
+        sourceWorkspaceId: response.sourceWorkspaceId,
+        changeNote: 'Create workflow from manual JSON/YAML source'
       });
       setNewWorkflowName('');
-      setNewWorkflowDescription('');
-      await refreshBase(response.workflow.workflowId);
-      setSelectedWorkflowId(response.workflow.workflowId);
+      setNewWorkflowSourceFormat('json');
+      setNewWorkflowSourceText('');
+      setNewWorkflowSourceError(null);
+      setIsCreateWorkflowOpen(false);
+      setWorkflowDetail(saved);
+      setWorkflowDraft(saved.workflow);
+      setWorkflowDesignerBaseline(workflowDesignerSignature(saved.workflow, deriveWorkflowSubscriptions(saved.workflow)));
+      await refreshBase(saved.workflow.workflowId);
+      setSelectedWorkflowId(saved.workflow.workflowId);
+      setDetailTab('designer');
+      setStatus('Workflow created.');
     } catch (createError) {
-      setError(createError instanceof Error ? createError.message : 'Failed to create workflow');
+      setNewWorkflowSourceError(createError instanceof Error ? createError.message : 'Failed to create workflow');
     } finally {
       setCreatingWorkflow(false);
     }
@@ -5088,7 +5272,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
   const openWorkflowVersionsModal = useCallback(() => {
     setWorkflowVersionPage(1);
+    setWorkflowVersionView('list');
     setWorkflowVersions(null);
+    setWorkflowVersionTreeVersions(null);
     setIsWorkflowVersionsModalOpen(true);
   }, []);
 
@@ -5374,6 +5560,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
   const agentDialogDismiss = useTopModalDismiss(agentDialogMode !== null, closeAgentDialog);
   const workflowSaveNotesModalDismiss = useTopModalDismiss(isWorkflowSaveNotesModalOpen, closeWorkflowSaveNotesModal);
+  const createWorkflowModalDismiss = useTopModalDismiss(isCreateWorkflowOpen, closeCreateWorkflowModal);
   const workflowMetadataModalDismiss = useTopModalDismiss(isWorkflowMetadataModalOpen, closeWorkflowMetadataModal);
   const runtimeRulesFixModalDismiss = useTopModalDismiss(Boolean(runtimeRulesFixModal), () => setRuntimeRulesFixModal(null));
   const specEditorModalDismiss = useTopModalDismiss(specEditorKind !== null, closeSpecEditor);
@@ -5386,6 +5573,40 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setAgentHistoryDeleteConfirm(null);
     }
   });
+
+  const workflowVersionTreeRoots = useMemo(
+    () => buildWorkflowVersionTree(workflowVersionTreeVersions?.items ?? []),
+    [workflowVersionTreeVersions?.items]
+  );
+
+  const renderWorkflowVersionTreeNodes = (nodes: WorkflowVersionTreeNode[]): ReactNode => {
+    return nodes.map((node) => (
+      <div key={`${node.item.workflowId}-${node.item.version}`} className={styles.workflowVersionTreeNodeGroup}>
+        {node.children.length ? (
+          <div className={styles.workflowVersionTreeChildren}>{renderWorkflowVersionTreeNodes(node.children)}</div>
+        ) : null}
+        <button
+          type="button"
+          className={clsx(
+            styles.workflowVersionTreeNode,
+            workflowDetail?.versionNumber === node.item.version && styles.workflowVersionTreeNodeActive
+          )}
+          onClick={() => void handleLoadWorkflowVersion(node.item.version)}
+          disabled={loadingWorkflowVersionNumber === node.item.version}
+          style={{ '--version-depth': node.depth } as CSSProperties}
+        >
+          <strong>Version {node.item.version}</strong>
+          <span>{formatTime(node.item.updatedAt)}</span>
+          <span>{node.item.changeNote?.trim() || 'No release notes'}</span>
+          <small>
+            {node.parentVersion == null
+              ? 'Root version'
+              : `Based on Version ${node.parentVersion}${node.hasExplicitParent ? '' : ' (version order)'}`}
+          </small>
+        </button>
+      </div>
+    ));
+  };
 
   const handleRunAgent = async (mode: AgentDialogMode) => {
     const prompt = agentPrompt.trim() || (mode === 'modify-workflow' ? '/evaluate_workflow' : '');
@@ -7617,6 +7838,70 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       </div>
     );
 
+  const createWorkflowModal =
+    !isCreateWorkflowOpen ? null : (
+      <div className={styles.modalOverlay} role="presentation" onClick={createWorkflowModalDismiss.handleBackdropClick}>
+        <div className={clsx(styles.modalCard, styles.workflowSourceModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Create Workflow</div>
+              <h3 className={styles.sectionTitle}>New Workflow Source</h3>
+            </div>
+            <button type="button" className={styles.linkButton} onClick={closeCreateWorkflowModal} disabled={creatingWorkflow}>
+              Close
+            </button>
+          </div>
+          <input
+            className={styles.formInput}
+            value={newWorkflowName}
+            onChange={(event) => setNewWorkflowName(event.target.value)}
+            placeholder="Workflow name"
+            aria-label="Workflow name"
+            disabled={creatingWorkflow}
+            autoFocus
+          />
+          <div className={styles.cardActions}>
+            <button
+              type="button"
+              className={newWorkflowSourceFormat === 'json' ? styles.primaryButton : styles.secondaryButton}
+              onClick={() => handleCreateWorkflowSourceFormatChange('json')}
+              disabled={creatingWorkflow}
+            >
+              JSON
+            </button>
+            <button
+              type="button"
+              className={newWorkflowSourceFormat === 'yaml' ? styles.primaryButton : styles.secondaryButton}
+              onClick={() => handleCreateWorkflowSourceFormatChange('yaml')}
+              disabled={creatingWorkflow}
+            >
+              YAML
+            </button>
+          </div>
+          <textarea
+            className={styles.configEditor}
+            value={newWorkflowSourceText}
+            onChange={(event) => {
+              setNewWorkflowSourceText(event.target.value);
+              setNewWorkflowSourceError(null);
+            }}
+            placeholder={newWorkflowSourceFormat === 'yaml' ? 'workflowId: wf-1\nname: Example Workflow\n...' : '{\n  "workflowId": "wf-1"\n}'}
+            spellCheck={false}
+            disabled={creatingWorkflow}
+          />
+          {newWorkflowSourceError ? <div className={styles.errorBanner}>{newWorkflowSourceError}</div> : null}
+          <div className={styles.cardActions}>
+            <button type="button" className={styles.secondaryButton} onClick={closeCreateWorkflowModal} disabled={creatingWorkflow}>
+              Cancel
+            </button>
+            <button type="button" className={styles.primaryButton} onClick={() => void handleCreateWorkflow()} disabled={creatingWorkflow}>
+              {creatingWorkflow ? 'Saving...' : 'Save Workflow'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+
   const workflowVersionsModal =
     !isWorkflowVersionsModalOpen || !selectedWorkflowId ? null : (
       <div className={styles.modalOverlay} role="presentation" onClick={workflowVersionsModalDismiss.handleBackdropClick}>
@@ -7630,59 +7915,92 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               Close
             </button>
           </div>
-          {loadingWorkflowVersions ? (
-            <div className={styles.loadingState}>Loading versions...</div>
-          ) : workflowVersions?.items.length ? (
-            <div className={styles.workflowList}>
-              {workflowVersions.items.map((item) => (
-                <div
-                  key={`${item.workflowId}-${item.version}`}
-                  className={clsx(styles.workflowItem, workflowDetail?.versionNumber === item.version && styles.workflowItemActive)}
-                >
-                  <button
-                    type="button"
-                    className={styles.workflowVersionButton}
-                    onClick={() => void handleLoadWorkflowVersion(item.version)}
-                    disabled={loadingWorkflowVersionNumber === item.version}
-                  >
-                    <strong>Version {item.version}</strong>
-                    <span>{formatTime(item.updatedAt)}</span>
-                    <span>{item.changeNote?.trim() || 'No release notes'}</span>
-                    <span>
-                      {item.isActiveVersion ? 'Active' : 'Activate and load'}
-                      {item.isLatestVersion && !item.isActiveVersion ? ' / Latest' : ''}
-                    </span>
-                  </button>
+          <div className={styles.tabRow} role="tablist" aria-label="Workflow version views">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workflowVersionView === 'list'}
+              className={clsx(styles.tabButton, workflowVersionView === 'list' && styles.tabButtonActive)}
+              onClick={() => setWorkflowVersionView('list')}
+            >
+              List
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workflowVersionView === 'tree'}
+              className={clsx(styles.tabButton, workflowVersionView === 'tree' && styles.tabButtonActive)}
+              onClick={() => setWorkflowVersionView('tree')}
+            >
+              Tree
+            </button>
+          </div>
+          {workflowVersionView === 'list' ? (
+            <>
+              {loadingWorkflowVersions ? (
+                <div className={styles.loadingState}>Loading versions...</div>
+              ) : workflowVersions?.items.length ? (
+                <div className={styles.workflowList}>
+                  {workflowVersions.items.map((item) => (
+                    <div
+                      key={`${item.workflowId}-${item.version}`}
+                      className={clsx(styles.workflowItem, workflowDetail?.versionNumber === item.version && styles.workflowItemActive)}
+                    >
+                      <button
+                        type="button"
+                        className={styles.workflowVersionButton}
+                        onClick={() => void handleLoadWorkflowVersion(item.version)}
+                        disabled={loadingWorkflowVersionNumber === item.version}
+                      >
+                        <strong>Version {item.version}</strong>
+                        <span>{formatTime(item.updatedAt)}</span>
+                        <span>{item.changeNote?.trim() || 'No release notes'}</span>
+                        <span>
+                          {item.isActiveVersion ? 'Active' : 'Activate and load'}
+                          {item.isLatestVersion && !item.isActiveVersion ? ' / Latest' : ''}
+                        </span>
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              ) : (
+                <div className={styles.empty}>No workflow versions.</div>
+              )}
+              <div className={styles.versionPager}>
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => setWorkflowVersionPage((current) => Math.max(1, current - 1))}
+                  disabled={loadingWorkflowVersions || workflowVersionPage <= 1}
+                >
+                  Previous
+                </button>
+                <span>
+                  Page {workflowVersions?.page ?? workflowVersionPage} /{' '}
+                  {Math.max(1, Math.ceil((workflowVersions?.total ?? 0) / (workflowVersions?.pageSize ?? 10)))}
+                </span>
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => setWorkflowVersionPage((current) => current + 1)}
+                  disabled={
+                    loadingWorkflowVersions ||
+                    ((workflowVersions?.page ?? workflowVersionPage) * (workflowVersions?.pageSize ?? 10) >= (workflowVersions?.total ?? 0))
+                  }
+                >
+                  Next
+                </button>
+              </div>
+            </>
+          ) : loadingWorkflowVersionTree ? (
+            <div className={styles.loadingState}>Loading version tree...</div>
+          ) : workflowVersionTreeRoots.length ? (
+            <div className={styles.workflowVersionTreeViewport}>
+              <div className={styles.workflowVersionTree}>{renderWorkflowVersionTreeNodes(workflowVersionTreeRoots)}</div>
             </div>
           ) : (
             <div className={styles.empty}>No workflow versions.</div>
           )}
-          <div className={styles.versionPager}>
-            <button
-              type="button"
-              className={styles.secondaryButton}
-              onClick={() => setWorkflowVersionPage((current) => Math.max(1, current - 1))}
-              disabled={loadingWorkflowVersions || workflowVersionPage <= 1}
-            >
-              Previous
-            </button>
-            <span>
-              Page {workflowVersions?.page ?? workflowVersionPage} / {Math.max(1, Math.ceil((workflowVersions?.total ?? 0) / (workflowVersions?.pageSize ?? 10)))}
-            </span>
-            <button
-              type="button"
-              className={styles.secondaryButton}
-              onClick={() => setWorkflowVersionPage((current) => current + 1)}
-              disabled={
-                loadingWorkflowVersions ||
-                ((workflowVersions?.page ?? workflowVersionPage) * (workflowVersions?.pageSize ?? 10) >= (workflowVersions?.total ?? 0))
-              }
-            >
-              Next
-            </button>
-          </div>
         </div>
       </div>
     );
@@ -8844,6 +9162,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           >
             <span aria-hidden="true">+</span>
           </button>
+          <button
+            type="button"
+            className={styles.squareIconButton}
+            onClick={() => openAgentDialog('generate')}
+            aria-label="Create workflow with agent"
+            title="Create workflow with agent"
+          >
+            <span aria-hidden="true">*</span>
+          </button>
         </div>
         {workspaceWorkflowSearchHistory.length ? (
           <div className={styles.searchHistoryList} aria-label="Workflow search history">
@@ -9158,6 +9485,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           />
         ) : null}
       </main>
+      {createWorkflowModal}
       {workflowSourceModal}
       {workflowVersionsModal}
       {workflowSaveNotesModal}

@@ -182,6 +182,24 @@ def _build_attachment_context_hint(files: list[dict[str, Any]]) -> str:
     )
 
 
+def _build_workflow_generation_attachment_purpose(files: list[dict[str, Any]]) -> str:
+    purposes = {
+        "strategy_intent.json": "本次 workflow draft 的权威策略需求来源。",
+        "related_workflow.json": "相关 workflow 上下文参考，不是必须保留 workflowId 的修订目标。",
+        "node_registry.json": "可用节点、inputContracts、outputContract、fromPath/toInputKey 约束。",
+        "workflow_spec_summary.json": "SPEC V2 workflow 顶层字段、运行规格、安全与版本约束。",
+    }
+    lines = [
+        f"- `{name}`: {purposes[name]}"
+        for item in files
+        for name in [str(item.get("name") or item.get("filename") or "").strip()]
+        if name in purposes
+    ]
+    if not lines:
+        return "本次请求没有 workflow generation 附件。"
+    return "\n".join(lines)
+
+
 _STRATEGY_STUDIO_V2_INTENT_MODULE = "agents_strategy_studio_v2_intent"
 _STRATEGY_STUDIO_V2_INTENT_WITH_ALGORITHM_MODULE = "agents_strategy_studio_v2_intent_with_algorithm"
 _STRATEGY_STUDIO_V2_WORKFLOW_GENERATION_MODULE = "agents_strategy_studio_v2_workflow_generation"
@@ -1445,6 +1463,7 @@ class AgentsService:
             "files": files,
             "request_context_hint": attachment_context_hint,
             "attachment_context_hint": attachment_context_hint,
+            "workflow_generation_attachment_purpose": _build_workflow_generation_attachment_purpose(files),
             "workflow_generation_hint": (
                 "这是基于已确认 Strategy Intent 新建 SPEC V2 workflow draft，不是修改已有 workflow。"
                 " 必须以附件 strategy_intent.json 为权威需求来源；如果会话历史与该附件冲突，以 strategy_intent.json 为准。"
@@ -1948,9 +1967,12 @@ class AgentsService:
         normalized = (content or "").strip()
         if not normalized:
             return None
+        parsed_payload = self._parse_manual_json_object(normalized)
+        workflow_payload = self._extract_workflow_content(parsed_payload) if parsed_payload is not None else None
+        if isinstance(workflow_payload, Mapping) and self._is_workflow_draft_input_context(session):
+            return await self._apply_manual_workflow_draft(session, workflow_payload)
         if session.state == "awaiting_manual_strategy_intent":
             return await self._apply_manual_strategy_intent(session, normalized)
-        parsed_payload = self._parse_manual_json_object(normalized)
         if session.state == "awaiting_manual_workflow_evaluation":
             evaluation_payload = parsed_payload
             if evaluation_payload is not None:
@@ -2012,6 +2034,41 @@ class AgentsService:
         next_run = await self._queue_action_run(next_session, "generate_workflow")
         asyncio.create_task(self._execute_action_run(next_run.run_id))
         return next_session
+
+    def _is_workflow_draft_input_context(self, session: AgentChatSession) -> bool:
+        if session.state in {"intent_ready", "running", "workflow_draft_ready", "awaiting_manual_strategy_intent"}:
+            return self._latest_artifact(session, "strategy_intent") is not None
+        return False
+
+    async def _apply_manual_workflow_draft(
+        self,
+        session: AgentChatSession,
+        workflow_payload: Mapping[str, Any],
+    ) -> AgentChatSession:
+        workflow = copy.deepcopy(dict(workflow_payload))
+        workflow_id = self._string_value(workflow.get("workflowId"), fallback=f"agent-draft-{uuid4().hex[:10]}")
+        workflow["workflowId"] = workflow_id
+        updated_session = await self._save_artifact(
+            session,
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_draft",
+                title="Workflow Draft",
+                content=workflow,
+                metadata={"workflowId": workflow_id, "source": "manual_user_input"},
+                createdAt=_now(),
+            ),
+            state="workflow_draft_ready",
+        )
+        return await self._append_assistant_message(
+            updated_session,
+            content="已识别并采纳你手工输入的 `Workflow` JSON。请确认后点击 `Save Workflow` 写入数据库。",
+            actions=[
+                self._make_action("save_workflow", "Save Workflow", "/save_workflow", variant="primary"),
+                self._make_action("artifacts", "查看结果", "/artifacts"),
+            ],
+            state="workflow_draft_ready",
+        )
 
     async def _apply_manual_workflow_revision(
         self,
@@ -2462,7 +2519,8 @@ class AgentsService:
         if action_id == "generate_workflow":
             return (
                 f"`{action_id}` 执行失败：{normalized_error}\n"
-                "你可以修正 `Strategy Intent` JSON 后重新发送，系统会重新采纳并继续生成 Workflow draft。"
+                "你可以点击 `Regenerate Workflow` 重新生成；也可以直接发送完整 SPEC V2 Workflow JSON，"
+                "系统会把它作为 Workflow draft，等待你点击 `Save Workflow` 后再写入数据库。"
             )
         if action_id == "modify_workflow":
             return (

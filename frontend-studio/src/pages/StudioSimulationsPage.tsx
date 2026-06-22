@@ -14,8 +14,10 @@ import {
   fetchSimulationRuns,
   fetchSimulationStages,
   fetchSimulationSuggestedSweep,
+  fetchWorkflowDetail,
   generateSimulationAiEvaluation,
   saveManualSimulationAiEvaluation,
+  type StudioWorkflowDefinition,
   type StudioMonteCarloAnalysisSummary,
   type StudioSimulationAiEvaluation,
   type StudioSimulationRecommendationPatch,
@@ -113,6 +115,27 @@ const formatRatio = (value: unknown) => `${Math.round(asNumber(value) * 100)}%`;
 const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
 const formatJsonPreview = (value: unknown) => JSON.stringify(value ?? {}, null, 2);
+
+const uniqueTimeframes = (items: Array<string | null | undefined>): string[] =>
+  Array.from(new Set(items.map((item) => String(item || '').trim()).filter(Boolean)));
+
+const workflowTimeframes = (workflow: Pick<StudioWorkflowDefinition, 'executionProfile' | 'universeSpec' | 'dataSubscriptionSpec' | 'nodes'>): string[] => {
+  const nodeTimeframes = (workflow.nodes ?? [])
+    .filter((node) => node.type === 'input.market_bars' || node.type === 'source.market_bars')
+    .map((node) => (typeof node.config?.timeframe === 'string' ? node.config.timeframe : null));
+  const subscriptionTimeframes = [
+    ...(workflow.executionProfile?.subscriptionTargets ?? []),
+    ...(workflow.dataSubscriptionSpec?.subscriptions ?? [])
+  ]
+    .filter((item) => item.stream === 'bars')
+    .map((item) => item.timeframe);
+  return uniqueTimeframes([
+    workflow.executionProfile?.timeframe,
+    workflow.universeSpec?.primaryTimeframe,
+    ...subscriptionTimeframes,
+    ...nodeTimeframes
+  ]);
+};
 
 const formatSimulationSourceLabel = (value: unknown) => {
   const source = String(value ?? '').trim();
@@ -377,6 +400,7 @@ export default function StudioSimulationsPage({
   const [modalOpen, setModalOpen] = useState(false);
   const selectedRunIdRef = useRef<string | null>(null);
   const detailRequestRef = useRef(0);
+  const workflowDefaultsRequestRef = useRef(0);
   const modalDismiss = useTopModalDismiss(modalOpen, () => setModalOpen(false));
   const manualEvaluationDismiss = useTopModalDismiss(manualEvaluationOpen, () => setManualEvaluationOpen(false));
   const [form, setForm] = useState({
@@ -618,6 +642,36 @@ export default function StudioSimulationsPage({
         workflowVersion: initialWorkflowVersion == null ? current.workflowVersion : String(initialWorkflowVersion)
       }));
     }
+  }, [initialWorkflowId, initialWorkflowVersion]);
+
+  useEffect(() => {
+    const workflowId = initialWorkflowId?.trim();
+    if (!workflowId) return;
+    const requestId = workflowDefaultsRequestRef.current + 1;
+    workflowDefaultsRequestRef.current = requestId;
+    void fetchWorkflowDetail(workflowId).then((detail) => {
+      if (workflowDefaultsRequestRef.current !== requestId) return;
+      const timeframe =
+        detail.workflow.executionProfile?.timeframe ||
+        detail.workflow.universeSpec?.primaryTimeframe ||
+        '1m';
+      const timeframes = workflowTimeframes(detail.workflow);
+      const symbols =
+        detail.workflow.universeSpec?.symbols?.length
+          ? detail.workflow.universeSpec.symbols.join(',')
+          : detail.workflow.executionProfile?.symbol || 'MNQ';
+      setForm((current) => ({
+        ...current,
+        workflowId,
+        workflowVersion: initialWorkflowVersion == null ? current.workflowVersion : String(initialWorkflowVersion),
+        symbols,
+        timeframe,
+        timeframes: (timeframes.length ? timeframes : [timeframe]).join(', ')
+      }));
+    }).catch((err: unknown) => {
+      if (workflowDefaultsRequestRef.current !== requestId) return;
+      setError(err instanceof Error ? err.message : 'Failed to load workflow defaults.');
+    });
   }, [initialWorkflowId, initialWorkflowVersion]);
 
   useEffect(() => {

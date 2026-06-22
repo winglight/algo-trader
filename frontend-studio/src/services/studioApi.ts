@@ -152,6 +152,10 @@ export interface StudioWorkflowDetailResponse {
 export interface StudioWorkflowVersionSummary {
   workflowId: string;
   version: number;
+  baseVersion?: number | null;
+  parentVersion?: number | null;
+  sourceVersion?: number | string | null;
+  derivedFromVersion?: number | null;
   changeNote?: string | null;
   isActiveVersion: boolean;
   isLatestVersion: boolean;
