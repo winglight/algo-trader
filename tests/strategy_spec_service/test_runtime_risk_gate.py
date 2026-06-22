@@ -2311,6 +2311,80 @@ async def test_runtime_loop_uses_cached_bar_when_processed_timestamp_is_stale() 
 
 
 @pytest.mark.asyncio
+async def test_runtime_records_processed_timestamps_for_loaded_workflow_timeframes() -> None:
+    deployment = {
+        "deployment_id": 51,
+        "package_id": 3,
+        "version_id": 3,
+        "status": "running",
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_1h": "2026-05-19T10:00:00+00:00",
+            },
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            },
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+            },
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    service = StrategySpecService(repository=repository)
+    workflow = SimpleNamespace(
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        nodes=[
+            SimpleNamespace(
+                node_id="mnq_5m_bars",
+                type="source.market_bars",
+                config={"symbol": "MNQ", "timeframe": "5m"},
+            ),
+            SimpleNamespace(
+                node_id="mnq_1h_bars",
+                type="source.market_bars",
+                config={"symbol": "MNQ", "timeframe": "1h"},
+            ),
+        ],
+    )
+
+    updated = await service._record_processed_workflow_bars(
+        deployment,
+        workflow=workflow,  # type: ignore[arg-type]
+        workflow_inputs={
+            "mnq_5m_bars": [
+                {
+                    "timestamp": "2026-05-19T14:55:00+00:00",
+                    "time": "2026-05-19T14:55:00+00:00",
+                    "end": "2026-05-19T15:00:00+00:00",
+                    "is_closed": True,
+                }
+            ],
+            "mnq_1h_bars": [
+                {
+                    "timestamp": "2026-05-19T14:00:00+00:00",
+                    "time": "2026-05-19T14:00:00+00:00",
+                    "end": "2026-05-19T15:00:00+00:00",
+                    "is_closed": True,
+                }
+            ],
+        },
+    )
+
+    assert updated["runtime_state"]["lastProcessedBarTimestamps"] == {
+        "MNQ|bar_1h": "2026-05-19T15:00:00+00:00",
+        "MNQ|bar_5m": "2026-05-19T15:00:00+00:00",
+    }
+
+
+@pytest.mark.asyncio
 async def test_runtime_loop_does_not_synthesize_missing_next_bar_from_previous_bar() -> None:
     deployment = {
         "deployment_id": 36,
