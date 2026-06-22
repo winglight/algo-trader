@@ -1014,40 +1014,7 @@ function StudioResearchInboxPage({
     return workflowId && !missingWorkflowIds.has(workflowId) ? workflowId : null;
   };
 
-  useEffect(() => {
-    const workflowId = linkedWorkflowId(selected);
-    if (!workflowId) {
-      return;
-    }
-    let cancelled = false;
-    fetchWorkflowDetail(workflowId)
-      .then(() => {
-        if (!cancelled) {
-          setMissingWorkflowIds((current) => {
-            if (!current.has(workflowId)) {
-              return current;
-            }
-            const next = new Set(current);
-            next.delete(workflowId);
-            return next;
-          });
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setMissingWorkflowIds((current) => new Set(current).add(workflowId));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [missingWorkflowIds, selected]);
-
   const sourceWithEffectiveWorkflowLink = (source: StudioResearchSource): StudioResearchSource => {
-    const workflowId = linkedWorkflowId(source);
-    if (workflowId) {
-      return source;
-    }
     const latestAction = source.latestAction && typeof source.latestAction === 'object'
       ? { ...source.latestAction, linkedWorkflowId: null }
       : source.latestAction;

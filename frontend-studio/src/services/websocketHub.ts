@@ -233,7 +233,9 @@ class ManagedWebSocket {
       this.reconnectTimer = null;
     }
     const socket = this.socket;
-    if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CLOSING)) {
+    if (socket?.readyState === WebSocket.CONNECTING) {
+      socket.addEventListener('open', () => socket.close(), { once: true });
+    } else if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CLOSING)) {
       socket.close();
     }
     this.teardownSocket();

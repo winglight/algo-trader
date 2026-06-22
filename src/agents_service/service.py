@@ -290,6 +290,11 @@ class AgentsService:
                 ("parse_intent", "Parse user intent"),
                 ("draft_artifact", "Draft strategy intent artifact"),
             ],
+            "generate_workflow": [
+                ("load_intent", "Load strategy intent"),
+                ("create_workflow", "Create workflow draft"),
+                ("validate_workflow", "Validate workflow draft"),
+            ],
             "modify_workflow": [
                 ("load_context", "Load current workflow context"),
                 ("revise_workflow", "Generate revised workflow"),
@@ -423,6 +428,8 @@ class AgentsService:
             await self._update_run_state(run, status="running", progress=10, step_index=0, step_status="running", event_kind="run.started", event_message="Action started")
             if run.action_id == "generate_strategy_intent":
                 await self._execute_generate_strategy_intent(run, session)
+            elif run.action_id == "generate_workflow":
+                await self._execute_generate_workflow(run, session)
             elif run.action_id == "modify_workflow":
                 await self._execute_modify_workflow(run, session)
             elif run.action_id == "evaluate_workflow":
@@ -455,6 +462,8 @@ class AgentsService:
             latest_session.state = (
                 "awaiting_manual_strategy_intent"
                 if run.action_id == "generate_strategy_intent"
+                else "awaiting_manual_strategy_intent"
+                if run.action_id == "generate_workflow"
                 else "awaiting_manual_workflow_revision"
                 if run.action_id == "modify_workflow"
                 else "awaiting_manual_workflow_evaluation"
@@ -514,9 +523,100 @@ class AgentsService:
         )
         await self._append_assistant_message(
             updated_session,
-            content="已生成 `Strategy Intent`。",
+            content="已生成 `Strategy Intent`，开始生成 Workflow draft。",
             actions=[self._make_action("artifacts", "查看结果", "/artifacts")],
             state="intent_ready",
+        )
+        next_session = self._session_store.get_session(session.session_id)
+        next_run = await self._queue_action_run(next_session, "generate_workflow")
+        asyncio.create_task(self._execute_action_run(next_run.run_id))
+
+    async def _execute_generate_workflow(self, run: AgentActionRun, session: AgentChatSession) -> None:
+        intent = self._artifact_content(session, "strategy_intent")
+        if not isinstance(intent, Mapping):
+            raise RuntimeError("strategy intent artifact is missing")
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="running",
+            progress=35,
+            step_index=0,
+            step_status="completed",
+            event_kind="agent.workflow.create.requested",
+            event_message="Creating workflow draft from Strategy Intent",
+        )
+        base_name = self._workflow_name_from_intent(intent)
+        created = await self._strategy_studio_request(
+            "POST",
+            "/strategy-studio/workflows",
+            json_payload={
+                "name": base_name,
+                "description": self._string_value(intent.get("summary"), fallback="Generated from Strategy Intent."),
+                "category": "research",
+            },
+        )
+        created_workflow = created.get("workflow") if isinstance(created, Mapping) else None
+        workflow_id = self._string_value(
+            created_workflow.get("workflowId") if isinstance(created_workflow, Mapping) else None,
+            fallback="",
+        )
+        if not workflow_id:
+            raise RuntimeError("Strategy Studio did not return created workflowId")
+        workflow_payload = self._build_workflow_from_strategy_intent(intent, workflow_id=workflow_id, name=base_name)
+        validation = await self._validate_workflow_content(workflow_id, workflow_payload)
+        if not bool(validation.get("ok")):
+            raise RuntimeError(f"workflow validation failed: {validation.get('issues')}")
+        runtime_validation = await self._validate_workflow_risk_ee(workflow_id, workflow_payload)
+        if not bool(runtime_validation.get("ok")):
+            raise RuntimeError(f"workflow Risk/EE validation failed: {runtime_validation.get('issues')}")
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="running",
+            progress=75,
+            step_index=1,
+            step_status="completed",
+            event_kind="agent.workflow.validation.completed",
+            event_message="Workflow draft validated",
+        )
+        saved = await self._save_workflow_content(workflow_id, workflow_payload)
+        updated_session = self._session_store.get_session(session.session_id)
+        updated_session = await self._save_artifact(
+            updated_session,
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_apply_result",
+                title="Generated Workflow",
+                content=saved,
+                metadata={"runId": run.run_id, "workflowId": workflow_id, "source": "strategy_intent"},
+                createdAt=_now(),
+            ),
+            state="workflow_applied",
+        )
+        updated_session = await self._save_artifact(
+            updated_session,
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_validation",
+                title="Generated Workflow Validation",
+                content={**validation, "riskEeValidation": runtime_validation},
+                metadata={"runId": run.run_id, "workflowId": workflow_id},
+                createdAt=_now(),
+            ),
+            state="workflow_applied",
+        )
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="completed",
+            progress=100,
+            step_index=len(run.steps) - 1,
+            step_status="completed",
+            event_kind="agent.workflow.generated",
+            event_message="Workflow draft generated",
+        )
+        await self._append_assistant_message(
+            updated_session,
+            content=f"已基于 `Strategy Intent` 生成 Workflow draft：{workflow_id}。",
+            actions=[self._make_action("artifacts", "查看结果", "/artifacts")],
+            state="workflow_applied",
         )
 
     async def _execute_modify_workflow(self, run: AgentActionRun, session: AgentChatSession) -> None:
@@ -1251,6 +1351,129 @@ class AgentsService:
             "Review market regime fit, slippage assumptions, and live-order permissions before live deployment."
         )
 
+    def _build_workflow_from_strategy_intent(
+        self,
+        strategy_intent: Mapping[str, Any],
+        *,
+        workflow_id: str,
+        name: str,
+    ) -> dict[str, Any]:
+        symbols = self._strategy_intent_symbols(strategy_intent)
+        primary_symbol = symbols[0]
+        timeframe = self._strategy_intent_timeframe(strategy_intent)
+        summary = self._string_value(strategy_intent.get("summary"), fallback=name)
+        risk_spec = build_minimal_risk_management_spec(
+            workflow_id=workflow_id,
+            strategy_id=workflow_id,
+            symbols=symbols,
+            asset_class="NON_OPTION",
+        )
+        ee_spec = build_strategy_exit_engine_spec(
+            workflow_id=workflow_id,
+            strategy_id=workflow_id,
+            symbols=symbols,
+            timeframe=timeframe,
+        ).model_dump(by_alias=True, mode="json")
+        order_spec = build_default_order_spec()
+        return {
+            "workflowId": workflow_id,
+            "name": name,
+            "category": "research",
+            "description": self._build_generated_workflow_description_note(strategy_intent),
+            "tags": ["agent-generated", "strategy-intent"],
+            "status": "draft",
+            "executionProfile": {
+                "mode": "research",
+                "symbol": primary_symbol,
+                "timeframe": timeframe,
+                "duration": "180d",
+                "timezone": "America/New_York",
+            },
+            "workflowConfig": {
+                "runtimeMode": "research",
+                "timezone": "America/New_York",
+                "liveTradingEnabled": False,
+            },
+            "universeSpec": {
+                "symbols": symbols,
+                "primaryTimeframe": timeframe,
+                "currency": "USD",
+            },
+            "dataSubscriptionSpec": {
+                "subscriptions": [
+                    {
+                        "subscriptionId": f"bars:{primary_symbol}:{timeframe}",
+                        "symbol": primary_symbol,
+                        "stream": "bars",
+                        "timeframe": timeframe,
+                        "historyLookback": "180d",
+                        "realtimeRequired": True,
+                        "metadata": {"source": "agent_strategy_intent"},
+                    }
+                ]
+            },
+            "outputContract": {"type": "generic_object", "publishable": False},
+            "runtimeSpecs": {
+                "riskSpec": risk_spec,
+                "eeSpec": ee_spec,
+                "orderSpec": order_spec,
+            },
+            "simulationSpec": {"schemaVersion": "simulation.v0", "enabled": False},
+            "nodes": [
+                {
+                    "nodeId": "market_bars",
+                    "type": "source.market_bars",
+                    "title": "Market Bars",
+                    "description": summary,
+                    "config": {
+                        "symbol": primary_symbol,
+                        "timeframe": timeframe,
+                        "lookbackBars": 180,
+                        "source": "agent_strategy_intent",
+                        "intent": strategy_intent,
+                        "entryRules": self._collect_rule_items(strategy_intent, "entry"),
+                        "exitRules": self._collect_rule_items(strategy_intent, "exit"),
+                        "riskRules": self._collect_rule_items(strategy_intent, "risk"),
+                    },
+                }
+            ],
+            "edges": [],
+            "outputNodeId": "market_bars",
+            "metadata": {
+                "generatedFromAgent": True,
+                "strategyIntentSummary": summary,
+            },
+        }
+
+    @staticmethod
+    def _string_value(value: Any, *, fallback: str = "") -> str:
+        return str(value).strip() if isinstance(value, str) and value.strip() else fallback
+
+    def _collect_rule_items(self, strategy_intent: Mapping[str, Any], key: str) -> list[str]:
+        rules = strategy_intent.get("rules")
+        if not isinstance(rules, Mapping):
+            return []
+        values = rules.get(key)
+        if not isinstance(values, list):
+            return []
+        return [str(item).strip() for item in values if str(item).strip()]
+
+    def _strategy_intent_symbols(self, strategy_intent: Mapping[str, Any]) -> list[str]:
+        market = strategy_intent.get("market")
+        values = market.get("symbols") if isinstance(market, Mapping) else None
+        symbols = [str(item).strip().upper() for item in values if str(item).strip()] if isinstance(values, list) else []
+        return symbols or ["MNQ"]
+
+    @staticmethod
+    def _strategy_intent_timeframe(strategy_intent: Mapping[str, Any]) -> str:
+        strategy = strategy_intent.get("strategy")
+        timeframe = strategy.get("timeframe") if isinstance(strategy, Mapping) else None
+        return str(timeframe).strip() if isinstance(timeframe, str) and timeframe.strip() else "5m"
+
+    def _workflow_name_from_intent(self, strategy_intent: Mapping[str, Any]) -> str:
+        summary = self._string_value(strategy_intent.get("summary"), fallback="Agent Generated Workflow")
+        return re.sub(r"\s+", " ", summary).strip()[:96] or "Agent Generated Workflow"
+
     def _build_workflow_revision_description_note(self, session: AgentChatSession) -> str:
         request = self._latest_user_request(session)
         request = re.sub(r"\s+", " ", request).strip()
@@ -1407,6 +1630,7 @@ class AgentsService:
     def _estimate_duration_ms(action_id: str) -> int:
         estimates = {
             "generate_strategy_intent": 12_000,
+            "generate_workflow": 12_000,
             "modify_workflow": 24_000,
             "evaluate_workflow": 8_000,
             "apply_workflow_revision": 12_000,
@@ -1488,10 +1712,13 @@ class AgentsService:
         )
         updated_session = await self._append_assistant_message(
             updated_session,
-            content="已采纳你手工输入的 `Strategy Intent`。",
+            content="已采纳你手工输入的 `Strategy Intent`，开始生成 Workflow draft。",
             state="intent_ready",
         )
-        return self._session_store.get_session(updated_session.session_id)
+        next_session = self._session_store.get_session(updated_session.session_id)
+        next_run = await self._queue_action_run(next_session, "generate_workflow")
+        asyncio.create_task(self._execute_action_run(next_run.run_id))
+        return next_session
 
     async def _apply_manual_workflow_revision(
         self,
@@ -1928,6 +2155,11 @@ class AgentsService:
             return (
                 f"`{action_id}` 执行失败：{normalized_error}\n"
                 "你可以直接在对话框里发送符合预期结构的 JSON，系统会把它当作 `Strategy Intent` 结果继续往下执行。"
+            )
+        if action_id == "generate_workflow":
+            return (
+                f"`{action_id}` 执行失败：{normalized_error}\n"
+                "你可以修正 `Strategy Intent` JSON 后重新发送，系统会重新采纳并继续生成 Workflow draft。"
             )
         if action_id == "modify_workflow":
             return (
