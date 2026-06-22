@@ -183,3 +183,37 @@ async def test_aggregate_fill_metrics_does_not_apply_price_multiplier_to_realize
     assert metrics is not None
     assert metrics["commission"] == 0.62
     assert metrics["realized_pnl"] == 83.75
+
+
+@pytest.mark.asyncio
+async def test_aggregate_fill_metrics_ignores_zero_trade_metric_placeholders():
+    class _Repository(OrderRepository):
+        def __init__(self):
+            super().__init__(session_factory=lambda: None)
+
+        async def fetch_all(self, sql, params=None):
+            return [
+                {
+                    "id": 1,
+                    "order_id": 101,
+                    "exec_id": "exec-zero-commission",
+                    "fill_time": "2026-06-22 13:05:08",
+                    "quantity": 1.0,
+                    "price": 30854.75,
+                    "commission": 0.0,
+                    "realized_pnl": 0.0,
+                    "currency": None,
+                    "commission_currency": None,
+                    "pnl_currency": None,
+                    "price_multiplier": None,
+                    "source_hash": "hash-zero-commission",
+                    "created_at": "2026-06-22 13:05:09",
+                }
+            ]
+
+    metrics = await _Repository().aggregate_fill_metrics(101)
+
+    assert metrics is not None
+    assert metrics["commission"] is None
+    assert metrics["costs_total"] is None
+    assert metrics["realized_pnl"] is None

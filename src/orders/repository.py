@@ -772,6 +772,8 @@ class OrderRepository(BaseRepository):
         if commission_total_value is not None and abs(float(commission_total_value)) <= 1e-9:
             commission_total_value = None
         realized_total_value = self._round_currency(realized_total) if has_realized_pnl else None
+        if realized_total_value is not None and abs(float(realized_total_value)) <= 1e-9:
+            realized_total_value = None
 
         return {
             "filled_quantity": filled_qty,
