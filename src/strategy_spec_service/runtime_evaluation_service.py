@@ -350,6 +350,22 @@ class StrategySpecRuntimeEvaluationService:
                         "strategyNames": names,
                     }
                 )
+            if item.period_type == "monthly":
+                catalog.append(
+                    {
+                        "id": f"monthly_execution_trend:{item.report_id}",
+                        "reportId": item.report_id,
+                        "category": "monthly_execution_trend",
+                        "detailType": "period",
+                        "periodType": item.period_type,
+                        "periodLabel": period_label,
+                        "title": "Monthly Slippage Trend",
+                        "subtitle": "Protected vs unprotected slippage trend by day and timeframe",
+                        "metric": f"{self._fmt_number(weekly_summary.get('estimatedSavedPointsVsUnprotected'))} estimated saved pts",
+                        "createdAt": item.created_at,
+                        "strategyNames": names,
+                    }
+                )
         for item in evaluation_items:
             report = item.report or {}
             perf = report.get("performance") if isinstance(report.get("performance"), dict) else {}
@@ -424,9 +440,9 @@ class StrategySpecRuntimeEvaluationService:
         self,
         *,
         now: datetime | None = None,
-    ) -> list[StrategySpecRuntimePeriodReportSummary]:
+    ) -> list[StrategySpecRuntimePeriodReportSummary | StrategySpecRuntimeReportSummary]:
         started_at = datetime.now(UTC)
-        generated_reports: list[StrategySpecRuntimePeriodReportSummary] = []
+        generated_reports: list[StrategySpecRuntimePeriodReportSummary | StrategySpecRuntimeReportSummary] = []
         run_details: dict[str, Any] = {"reports": [], "skipped": [], "errors": []}
         try:
             generated_reports, run_details = await self._generate_scheduled_reports_with_details(now=now)
@@ -570,7 +586,7 @@ class StrategySpecRuntimeEvaluationService:
         self,
         *,
         now: datetime | None = None,
-    ) -> list[StrategySpecRuntimePeriodReportSummary]:
+    ) -> list[StrategySpecRuntimePeriodReportSummary | StrategySpecRuntimeReportSummary]:
         reports, _details = await self._generate_scheduled_reports_with_details(now=now)
         return reports
 
@@ -578,7 +594,7 @@ class StrategySpecRuntimeEvaluationService:
         self,
         *,
         now: datetime | None = None,
-    ) -> tuple[list[StrategySpecRuntimePeriodReportSummary], dict[str, Any]]:
+    ) -> tuple[list[StrategySpecRuntimePeriodReportSummary | StrategySpecRuntimeReportSummary], dict[str, Any]]:
         settings, _ = await self.get_settings()
         details: dict[str, Any] = {"reports": [], "skipped": [], "errors": [], "claimedPeriods": []}
         if not settings.enabled:
@@ -610,7 +626,7 @@ class StrategySpecRuntimeEvaluationService:
         if not claimed_periods:
             return [], details
 
-        reports: list[StrategySpecRuntimePeriodReportSummary] = []
+        reports: list[StrategySpecRuntimePeriodReportSummary | StrategySpecRuntimeReportSummary] = []
         for period_type, period_start, period_end, _metadata in claimed_periods:
             try:
                 report = await self.generate_period_report(
@@ -647,6 +663,14 @@ class StrategySpecRuntimeEvaluationService:
                 continue
 
             if report.status == "skipped" or not report.report_id:
+                release = getattr(self._repository, "release_scheduled_execution", None)
+                if release is not None:
+                    await release(
+                        trigger_type="scheduled",
+                        period_type=period_type,
+                        period_start=period_start.replace(tzinfo=None),
+                        period_end=period_end.replace(tzinfo=None),
+                    )
                 details["skipped"].append(
                     {
                         "reportType": "period",
@@ -674,6 +698,63 @@ class StrategySpecRuntimeEvaluationService:
                     "pagePath": f"/reports?periodType={report.period_type}&reportId={report.report_id}",
                 }
             )
+            deployment_ids = await self._resolve_period_report_deployment_ids(
+                StrategySpecRuntimePeriodReportGenerateRequest().scope
+            )
+            for deployment_id in deployment_ids:
+                try:
+                    evaluation_report = await self.generate_report(
+                        StrategySpecRuntimeReportGenerateRequest(
+                            periodType=period_type,
+                            periodStart=period_start.isoformat(),
+                            periodEnd=period_end.isoformat(),
+                            deploymentId=deployment_id,
+                            includeLlm=settings.llm_enabled,
+                        )
+                    )
+                except RuntimeError as exc:
+                    details["skipped"].append(
+                        {
+                            "reportType": "evaluation",
+                            "deploymentId": deployment_id,
+                            "periodType": period_type,
+                            "periodStart": period_start.isoformat(),
+                            "periodEnd": period_end.isoformat(),
+                            "reason": "no_trades",
+                            "message": str(exc),
+                        }
+                    )
+                    continue
+                except Exception as exc:
+                    details["errors"].append(
+                        {
+                            "reportType": "evaluation",
+                            "deploymentId": deployment_id,
+                            "periodType": period_type,
+                            "periodStart": period_start.isoformat(),
+                            "periodEnd": period_end.isoformat(),
+                            "reason": "unexpected_error",
+                            "message": str(exc),
+                        }
+                    )
+                    continue
+
+                reports.append(evaluation_report)
+                details["reports"].append(
+                    {
+                        "reportType": "evaluation",
+                        "reportId": evaluation_report.report_id,
+                        "deploymentId": deployment_id,
+                        "periodType": evaluation_report.period_type,
+                        "periodLabel": f"{evaluation_report.period_start[:10]} - {evaluation_report.period_end[:10]}",
+                        "periodStart": period_start.isoformat(),
+                        "periodEnd": period_end.isoformat(),
+                        "llmLogId": evaluation_report.llm_log_id,
+                        "llmStatus": (evaluation_report.report or {}).get("llmStatus"),
+                        "reportPath": f"/spec/runtime/evaluation/reports/{evaluation_report.report_id}",
+                        "pagePath": f"/reports?periodType={evaluation_report.period_type}&reportId={evaluation_report.report_id}",
+                    }
+                )
         return reports, details
 
     async def list_reports(
@@ -786,9 +867,8 @@ class StrategySpecRuntimeEvaluationService:
             return []
 
         due: list[tuple[str, datetime, datetime, dict[str, Any]]] = []
-        previous_day = local_now.date() - timedelta(days=1)
-        if previous_day.weekday() < 5:
-            start, end = cls._local_date_range_to_utc(previous_day, previous_day + timedelta(days=1))
+        for trading_day in cls._recent_trading_days(local_now.date(), lookback_days=7):
+            start, end = cls._local_date_range_to_utc(trading_day, trading_day + timedelta(days=1))
             due.append(("daily", start, end, cls._period_metadata("daily", start, end)))
 
         weekly_day = _WEEKDAY_BY_NAME.get(settings.weekly_report_day.strip().upper(), 0)
@@ -798,8 +878,13 @@ class StrategySpecRuntimeEvaluationService:
             start, end = cls._local_date_range_to_utc(start_date, end_date)
             due.append(("weekly", start, end, cls._period_metadata("weekly", start, end)))
 
-        if local_now.day == 1:
-            start, end = cls.resolve_previous_completed_period("monthly", now=local_now)
+        if cls._is_monthly_report_due(local_now.date(), settings.monthly_report_day):
+            if settings.monthly_report_day.strip().upper() == "LAST_TRADING_DAY" and local_now.day != 1:
+                first_of_month = local_now.date().replace(day=1)
+                next_month = (first_of_month.replace(day=28) + timedelta(days=4)).replace(day=1)
+                start, end = cls._local_date_range_to_utc(first_of_month, next_month)
+            else:
+                start, end = cls.resolve_previous_completed_period("monthly", now=local_now)
             due.append(("monthly", start, end, cls._period_metadata("monthly", start, end)))
         return due
 
@@ -831,6 +916,37 @@ class StrategySpecRuntimeEvaluationService:
         while current.weekday() >= 5:
             current -= timedelta(days=1)
         return current
+
+    @classmethod
+    def _recent_trading_days(cls, anchor: date, *, lookback_days: int) -> list[date]:
+        days: list[date] = []
+        current = anchor - timedelta(days=1)
+        stop = anchor - timedelta(days=max(1, lookback_days))
+        while current >= stop:
+            if current.weekday() < 5:
+                days.append(current)
+            current -= timedelta(days=1)
+        return days
+
+    @classmethod
+    def _is_monthly_report_due(cls, local_date: date, setting: str) -> bool:
+        text = str(setting or "").strip().upper()
+        if text == "LAST_TRADING_DAY":
+            if local_date.day == 1:
+                return True
+            if local_date.weekday() >= 5:
+                return False
+            next_trading_day = local_date + timedelta(days=1)
+            while next_trading_day.weekday() >= 5:
+                next_trading_day += timedelta(days=1)
+            return next_trading_day.month != local_date.month
+        if text in {"", "FIRST_DAY"}:
+            return local_date.day == 1
+        try:
+            day = int(text)
+        except ValueError:
+            return local_date.day == 1
+        return local_date.day == max(1, min(day, 31))
 
     @staticmethod
     def _local_date_range_to_utc(start_date: date, end_date: date) -> tuple[datetime, datetime]:

@@ -805,7 +805,7 @@ async def run_scheduled_runtime_reports(request: Request) -> dict[str, object]:
     return {
         "ok": True,
         "generatedCount": len(reports),
-        "reportIds": [report.report_id for report in reports],
+        "reportIds": [report.report_id for report in reports if report.report_id],
     }
 
 

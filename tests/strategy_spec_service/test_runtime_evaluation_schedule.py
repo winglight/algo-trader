@@ -130,7 +130,7 @@ def test_daily_schedule_uses_previous_new_york_trading_day_and_utc_boundaries() 
     )
 
     daily = [item for item in due if item[0] == "daily"]
-    assert len(daily) == 1
+    assert len(daily) >= 1
     _, start, end, metadata = daily[0]
     assert start == _utc("2026-06-04T04:00:00Z")
     assert end == _utc("2026-06-05T04:00:00Z")
@@ -138,7 +138,7 @@ def test_daily_schedule_uses_previous_new_york_trading_day_and_utc_boundaries() 
     assert metadata["localDate"] == "2026-06-04"
 
 
-def test_daily_schedule_skips_weekend_reports() -> None:
+def test_daily_schedule_catches_up_recent_trading_days_on_weekends() -> None:
     settings = StrategySpecRuntimeEvaluationSettings(dailyReportTime="01:00")
 
     saturday_due = StrategySpecRuntimeEvaluationService.resolve_due_scheduled_periods(
@@ -146,7 +146,9 @@ def test_daily_schedule_skips_weekend_reports() -> None:
         now=_utc("2026-06-07T05:00:00Z"),
     )
 
-    assert [item for item in saturday_due if item[0] == "daily"] == []
+    daily = [item for item in saturday_due if item[0] == "daily"]
+    assert daily
+    assert daily[0][1] == _utc("2026-06-05T04:00:00Z")
 
 
 def test_weekly_schedule_generates_previous_new_york_week_on_monday() -> None:
@@ -202,10 +204,10 @@ async def test_scheduled_runner_claims_each_due_period_only_once() -> None:
     first = await service.run_scheduled_reports_with_log(now=now)
     second = await service.run_scheduled_reports_with_log(now=now)
 
-    assert len(first) == 1
+    assert len(first) >= 1
     assert second == []
     assert len(repository.task_runs) == 1
-    assert repository.task_runs[0]["generated_count"] == 1
+    assert repository.task_runs[0]["generated_count"] == len(first)
     assert repository.task_runs[0]["details"]["reports"][0]["reportType"] == "period"
     assert repository.task_runs[0]["details"]["reports"][0]["reportPath"] == "/spec/runtime/reports/spec-report-daily"
 
