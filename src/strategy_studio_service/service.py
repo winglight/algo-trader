@@ -105,6 +105,7 @@ from .schemas import (
     StrategyStudioWorkflowRunResponse,
     StrategyStudioWorkflowRunState,
     StrategyStudioWorkflowRunListResponse,
+    StrategyStudioRuntimeSpecs,
     StrategyStudioWorkflowSummary,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidationIssue,
@@ -1221,6 +1222,8 @@ class StrategyStudioService:
             base_workflow.edges = []
             base_workflow.output_node_id = None
             base_workflow.output_contract = StrategyStudioWorkflowOutputContract()
+            base_workflow.runtime_specs = StrategyStudioRuntimeSpecs()
+            base_workflow.simulation_spec = {}
             base_workflow.layout = {}
             base_workflow.settings = {}
             base_workflow.ui_layout = {}
@@ -1508,12 +1511,19 @@ class StrategyStudioService:
             await self._run_store.delete_workflow_runs(workflow_id)
         deleted = False
         for workspace in workspaces:
+            previous_count = len(workspace.workflow_definitions)
             workspace.workflow_definitions = [
                 item for item in workspace.workflow_definitions if item.workflow_id != workflow_id
             ]
+            selection_changed = False
             if workspace.selected_workflow_id == workflow_id:
                 workspace.selected_workflow_id = None
-            await self._workspace_store.save_workspace(self._hydrate_workspace_strategy_spec(workspace))
+                workspace.strategy_spec = None
+                workspace.strategy_spec_hash = None
+                workspace.strategy_spec_updated_at = None
+                selection_changed = True
+            if selection_changed or len(workspace.workflow_definitions) != previous_count:
+                await self._workspace_store.save_workspace(workspace)
         if self._workflow_store is not None:
             removed = await self._workflow_store.delete_workflow(workflow_id)
             deleted = deleted or removed

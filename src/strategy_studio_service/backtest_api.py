@@ -179,7 +179,7 @@ async def cancel_backtest_run(run_id: str, request: Request) -> StudioBacktestRu
 
 @router.delete("/strategy-studio/backtests/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_backtest_run(run_id: str, request: Request) -> Response:
-    _runner(request).delete_run(run_id)
+    await _runner(request).delete_run(run_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -188,7 +188,7 @@ async def delete_backtest_runs(
     payload: StudioBacktestBulkDeleteRequest,
     request: Request,
 ) -> StudioBacktestBulkDeleteResponse:
-    deleted = _runner(request).delete_runs(payload.run_ids)
+    deleted = await _runner(request).delete_runs(payload.run_ids)
     return StudioBacktestBulkDeleteResponse(deleted=deleted, total=len(deleted))
 
 

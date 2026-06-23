@@ -4558,6 +4558,20 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     [confirmDiscardWorkflowDesignerChanges, dispatch, selectedWorkflowId]
   );
 
+  const openWorkflowAfterCreate = useCallback(
+    (workflowId: string) => {
+      if (!workflowId) {
+        return;
+      }
+      setSelectedWorkflowId(workflowId);
+      setDetailTab('designer');
+      startTransition(() => {
+        dispatch(setActiveView('workspace'));
+      });
+    },
+    [dispatch]
+  );
+
   const openBacktestRunDetail = useCallback(
     (run: StudioBacktestRunSummary) => {
       setBacktestWorkflowId(run.workflowId);
@@ -4858,9 +4872,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setWorkflowDetail(saved);
       setWorkflowDraft(saved.workflow);
       setWorkflowDesignerBaseline(workflowDesignerSignature(saved.workflow, deriveWorkflowSubscriptions(saved.workflow)));
+      openWorkflowAfterCreate(saved.workflow.workflowId);
       await refreshBase(saved.workflow.workflowId);
-      setSelectedWorkflowId(saved.workflow.workflowId);
-      setDetailTab('designer');
       setStatus('Workflow created.');
     } catch (createError) {
       setNewWorkflowSourceError(createError instanceof Error ? createError.message : 'Failed to create workflow');
@@ -5154,10 +5167,18 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   };
 
   const openWorkflowDeleteConfirm = () => {
-    if (!selectedWorkflowId || !workflowDraft) {
+    if (!selectedWorkflowId) {
       return;
     }
-    setWorkflowDeleteConfirm({ workflowId: selectedWorkflowId, name: workflowDraft.name || selectedWorkflowId });
+    const selectedWorkflowSummary =
+      workspaceWorkflowItems.find((item) => item.workflowId === selectedWorkflowId) ??
+      workflows.find((item) => item.workflowId === selectedWorkflowId);
+    const workflowName =
+      workflowDraft?.name ||
+      workflowDetail?.workflow.name ||
+      selectedWorkflowSummary?.name ||
+      selectedWorkflowId;
+    setWorkflowDeleteConfirm({ workflowId: selectedWorkflowId, name: workflowName });
   };
 
   const closeWorkflowDeleteConfirm = () => {
@@ -5770,8 +5791,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       });
       setWorkflowDetail(response);
       setWorkflowDraft(response.workflow);
-      setSelectedWorkflowId(response.workflow.workflowId);
       setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
+      openWorkflowAfterCreate(response.workflow.workflowId);
       setStatus('Workflow saved.');
       await refreshBase(response.workflow.workflowId);
       closeAgentDialog();
@@ -7046,54 +7067,76 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   />
                 </FieldInfoWrap>
               </div>
-              <div className={styles.eePriorityRuleList}>
-                {EE_LAYER_EXECUTION_ORDER.flatMap((layer) =>
-                  EE_RULE_CATALOG[layer].map((ruleConfig, ruleIndex) => ({ layer, ruleConfig, ruleIndex }))
-                ).map(({ layer, ruleConfig }, priorityIndex) => {
-                  const rule = findRuntimeRule(specEditorDraft, layer, ruleConfig.ruleId);
-                  const enabled = rule !== null && rule.enabled !== false;
-                  const params = { ...ruleConfig.defaultParams, ...asRecord(rule?.params) };
-                  const displayRuleId = String(rule?.ruleId ?? ruleConfig.ruleId);
-                  const displayParamEntries = visibleRuleParamEntries(displayRuleId, params);
+              <div className={styles.eePriorityLayerList}>
+                {EE_LAYER_EXECUTION_ORDER.map((layer, layerIndex) => {
+                  const priorityOffset = EE_LAYER_EXECUTION_ORDER.slice(0, layerIndex).reduce(
+                    (total, previousLayer) => total + EE_RULE_CATALOG[previousLayer].length,
+                    0
+                  );
+                  const enabledCount = EE_RULE_CATALOG[layer].filter((ruleConfig) => {
+                    const rule = findRuntimeRule(specEditorDraft, layer, ruleConfig.ruleId);
+                    return rule !== null && rule.enabled !== false;
+                  }).length;
                   return (
-                    <div key={`${layer}:${ruleConfig.ruleId}`} className={styles.eePriorityRuleCard}>
-                      <div className={styles.eePriorityRuleHeader}>
-                        <span className={styles.badge}>#{priorityIndex + 1}</span>
-                        <span className={styles.eePriorityMeta}>{EE_LAYER_LABELS[layer]} layer</span>
-                        <span className={styles.eePriorityMeta}>{enabled ? 'enabled' : 'disabled'}</span>
-                      </div>
-                      <TemplateInfoWrap label={ruleConfig.label} detail={getEeTemplateDetail(ruleConfig.ruleId)}>
-                        <label className={styles.ruleEditorToggle}>
-                          <input
-                            type="checkbox"
-                            checked={enabled}
-                            onChange={(event) => setSpecEditorDraft((current) => setEeRuleEnabled(current, layer, ruleConfig, event.target.checked))}
-                          />
-                          <span>{ruleConfig.label}</span>
-                        </label>
-                      </TemplateInfoWrap>
-                      {enabled ? (
-                        <div className={styles.ruleParamGrid}>
-                          {displayParamEntries.map(([paramKey, paramValue]) =>
-                            renderRuleParamField(
-                              paramKey,
-                              paramValue,
-                              (value) =>
-                                setSpecEditorDraft((current) =>
-                                  updateRuntimeRuleParams(
-                                    current,
-                                    layer,
-                                    ruleConfig.ruleId,
-                                    isHardStopRuleId(displayRuleId) ? buildHardStopParamPatch(params, paramKey, value) : { [paramKey]: value }
-                                  )
-                                ),
-                              ruleConfig.ruleId,
-                              Object.fromEntries(displayParamEntries)
-                            )
-                          )}
+                    <section key={layer} className={styles.eePriorityLayerPanel}>
+                      <div className={styles.eePriorityLayerHeader}>
+                        <div>
+                          <div className={styles.eePriorityLayerTitle}>{EE_LAYER_LABELS[layer]} layer</div>
+                          <div className={styles.eePriorityLayerMeta}>
+                            {enabledCount}/{EE_RULE_CATALOG[layer].length} enabled
+                          </div>
                         </div>
-                      ) : null}
-                    </div>
+                        <span className={styles.badge}>#{layerIndex + 1}</span>
+                      </div>
+                      <div className={styles.eePriorityRuleList}>
+                        {EE_RULE_CATALOG[layer].map((ruleConfig, ruleIndex) => {
+                          const rule = findRuntimeRule(specEditorDraft, layer, ruleConfig.ruleId);
+                          const enabled = rule !== null && rule.enabled !== false;
+                          const params = { ...ruleConfig.defaultParams, ...asRecord(rule?.params) };
+                          const displayRuleId = String(rule?.ruleId ?? ruleConfig.ruleId);
+                          const displayParamEntries = visibleRuleParamEntries(displayRuleId, params);
+                          return (
+                            <div key={`${layer}:${ruleConfig.ruleId}`} className={styles.eePriorityRuleCard}>
+                              <div className={styles.eePriorityRuleHeader}>
+                                <span className={styles.badge}>#{priorityOffset + ruleIndex + 1}</span>
+                                <span className={styles.eePriorityMeta}>{enabled ? 'enabled' : 'disabled'}</span>
+                              </div>
+                              <TemplateInfoWrap label={ruleConfig.label} detail={getEeTemplateDetail(ruleConfig.ruleId)}>
+                                <label className={styles.ruleEditorToggle}>
+                                  <input
+                                    type="checkbox"
+                                    checked={enabled}
+                                    onChange={(event) => setSpecEditorDraft((current) => setEeRuleEnabled(current, layer, ruleConfig, event.target.checked))}
+                                  />
+                                  <span>{ruleConfig.label}</span>
+                                </label>
+                              </TemplateInfoWrap>
+                              {enabled ? (
+                                <div className={styles.ruleParamGrid}>
+                                  {displayParamEntries.map(([paramKey, paramValue]) =>
+                                    renderRuleParamField(
+                                      paramKey,
+                                      paramValue,
+                                      (value) =>
+                                        setSpecEditorDraft((current) =>
+                                          updateRuntimeRuleParams(
+                                            current,
+                                            layer,
+                                            ruleConfig.ruleId,
+                                            isHardStopRuleId(displayRuleId) ? buildHardStopParamPatch(params, paramKey, value) : { [paramKey]: value }
+                                          )
+                                        ),
+                                      ruleConfig.ruleId,
+                                      Object.fromEntries(displayParamEntries)
+                                    )
+                                  )}
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
                   );
                 })}
               </div>
@@ -8830,7 +8873,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             type="button"
             className={clsx(styles.secondaryButton, styles.deleteWorkflowButton)}
             onClick={openWorkflowDeleteConfirm}
-            disabled={!workflowDraft || deletingWorkflowId === selectedWorkflowId}
+            disabled={!selectedWorkflowId || deletingWorkflowId === selectedWorkflowId}
           >
             {deletingWorkflowId === selectedWorkflowId ? 'Deleting...' : 'Delete'}
           </button>

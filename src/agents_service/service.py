@@ -521,6 +521,11 @@ class AgentsService:
             )
         command_name = lowered.split(maxsplit=1)[0]
         if command_name == "/generate_strategy_intent":
+            command_body = command[len(command_name):].strip()
+            if command_body:
+                manual_override = await self._try_apply_manual_result(session, command_body)
+                if manual_override is not None:
+                    return manual_override
             action_id = command_name[1:]
             run = await self._queue_action_run(session, action_id)
             asyncio.create_task(self._execute_action_run(run.run_id))
@@ -1464,6 +1469,8 @@ class AgentsService:
                 " 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
                 " eeSpec 必须严格遵循 ExitEngineSpec：mode 只能是 strategy_first 或 legacy_asset_only；"
                 " 必须显式声明 strategyEESpec 或 legacyAssetEESpec；不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
+                " 可用于 research/backtest/simulation 的 workflow 必须保持 source.market_bars/input.market_bars -> decision -> execution.trade_signal_batch 链路；"
+                " 如果当前 workflow 缺少市场数据源节点，必须新增 source.market_bars 并连接到决策节点 bars 输入。"
                 " 所有新增或修改的 edge 必须严格遵循 node_registry 中 outputContract/inputContracts；只有 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多边连接。"
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
@@ -1541,6 +1548,9 @@ class AgentsService:
                 " 为减少 JSON 转义错误，sourceCode 内部字符串和 dict key 优先使用 Python 单引号。"
                 " workflow 必须可用于 research/backtest，因此最终输出必须是 execution.trade_signal_batch，"
                 " outputContract.type=trade_signal_batch 且 publishable=true。"
+                " workflow 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点；"
+                " 该节点必须使用 strategy_intent.json 中的主 symbol/timeframe 配置，并且必须通过 edge 连接到决策节点的 bars 输入，"
+                " fromPath 必须使用 node_registry.json 允许的 market_bars 输出路径，优先 $.data.bars。"
                 " 如果策略算法需要自定义逻辑，使用 decision.coded_signal 承载决策代码或结构化规则，"
                 " 并连接到 execution.trade_signal_batch；不得把 source 或 decision 节点作为最终输出。"
                 " runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须显式存在。"
@@ -1862,6 +1872,13 @@ class AgentsService:
                 "simulationSpec",
             ],
             "graphContract": {
+                "requiredFlow": "source.market_bars/input.market_bars -> decision node -> execution.trade_signal_batch",
+                "requiredMarketDataSourceNodeTypes": ["source.market_bars", "input.market_bars"],
+                "requiredMarketDataEdge": {
+                    "toNodeType": ["decision.coded_signal", "decision.signal_rule_engine"],
+                    "toInputKey": "bars",
+                    "preferredFromPath": "$.data.bars",
+                },
                 "finalOutputNodeType": "execution.trade_signal_batch",
                 "outputContract": {"type": "trade_signal_batch", "publishable": True},
                 "decisionNodesAreNotFinalOutputs": [
@@ -2365,6 +2382,8 @@ class AgentsService:
         if not normalized:
             return None
         parsed_payload = self._parse_manual_json_object(normalized)
+        if self._is_strategy_intent_payload(parsed_payload):
+            return await self._apply_manual_strategy_intent(session, normalized)
         workflow_payload = self._extract_workflow_content(parsed_payload) if parsed_payload is not None else None
         if isinstance(workflow_payload, Mapping) and self._is_workflow_draft_input_context(session):
             return await self._apply_manual_workflow_draft(session, workflow_payload)
@@ -2394,19 +2413,23 @@ class AgentsService:
                 return await self._apply_manual_workflow_revision(session, workflow_payload)
         return None
 
+    @classmethod
+    def _is_strategy_intent_payload(cls, payload: Any) -> bool:
+        return cls._validate_strategy_intent_payload(payload) is None
+
     async def _apply_manual_strategy_intent(
         self,
         session: AgentChatSession,
         raw_content: str,
     ) -> AgentChatSession:
-        try:
-            payload = json.loads(raw_content)
-        except json.JSONDecodeError as exc:
+        payload = self._parse_manual_json_object(raw_content)
+        if payload is None:
             return await self._append_assistant_message(
                 session,
                 content=(
                     "手工 `Strategy Intent` 解析失败：内容不是合法 JSON。"
-                    f" 错误：{exc.msg}。请直接发送符合预期结构的 JSON 字符串。"
+                    f" 错误：{self._manual_json_parse_error(raw_content) or 'JSON parse failed'}。"
+                    "请直接发送符合预期结构的 JSON 字符串。"
                 ),
                 actions=self._build_contextual_actions(session),
                 state="awaiting_manual_strategy_intent",

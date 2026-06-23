@@ -24,6 +24,7 @@ _REPORTS = "studio_backtest_reports"
 _CHART_CHUNKS = "studio_backtest_chart_chunks"
 _CURVE_CHUNKS = "studio_backtest_curve_chunks"
 _SIGNAL_CACHE_CHUNKS = "studio_backtest_signal_cache_chunks"
+_AI_EVALUATIONS = "studio_backtest_ai_evaluations"
 _CHART_CHUNK_SIZE = 100
 _CURVE_CHUNK_SIZE = 500
 _SIGNAL_CHUNK_SIZE = 1000
@@ -728,9 +729,36 @@ class StudioBacktestRepository(BaseRepository):
                 ),
             )
 
-    async def soft_delete(self, run_id: str, *, now: datetime | None = None) -> None:
-        timestamp = now or datetime.now(UTC)
-        await self.execute(
-            f"UPDATE {_RUNS} SET deleted_at = ?, updated_at = ? WHERE run_id = ?",
-            (timestamp, timestamp, run_id),
+    async def delete_run(self, run_id: str) -> bool:
+        return bool(await self.delete_runs([run_id]))
+
+    async def delete_runs(self, run_ids: list[str]) -> list[str]:
+        normalized = [run_id for run_id in dict.fromkeys(str(item).strip() for item in run_ids if str(item).strip())]
+        if not normalized:
+            return []
+        placeholders = ", ".join("?" for _ in normalized)
+        rows = await self.fetch_all(
+            f"""
+            SELECT run_id
+            FROM {_RUNS}
+            WHERE run_id IN ({placeholders})
+            ORDER BY FIELD(run_id, {placeholders})
+            """,
+            (*normalized, *normalized),
         )
+        deleted = [str(row.get("run_id")) for row in rows if row.get("run_id")]
+        if not deleted:
+            return []
+        delete_placeholders = ", ".join("?" for _ in deleted)
+        parameters = tuple(deleted)
+        for table in (
+            _CHART_CHUNKS,
+            _CURVE_CHUNKS,
+            _REPORTS,
+            _TRADES,
+            _LOGS,
+            _AI_EVALUATIONS,
+        ):
+            await self.execute(f"DELETE FROM {table} WHERE run_id IN ({delete_placeholders})", parameters)
+        await self.execute(f"DELETE FROM {_RUNS} WHERE run_id IN ({delete_placeholders})", parameters)
+        return deleted

@@ -123,6 +123,8 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     ]
     assert "strategy_intent_json" not in variables
     assert "workflow_generation_attachment_purpose" in variables
+    assert "source.market_bars 或 input.market_bars" in variables["workflow_generation_hint"]
+    assert "bars 输入" in variables["workflow_generation_hint"]
     assert "related_workflow.json" not in variables["workflow_generation_attachment_purpose"]
     assert "pinescript.pine" not in variables["attachment_context_hint"]
     assert "risk_ee_v2_operation_guide.md" not in variables["attachment_context_hint"]
@@ -147,6 +149,19 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert ee_schema["additionalProperties"] is False
     assert {"required": ["templates"]} in ee_schema["not"]["anyOf"]
     assert {"required": ["strategyExit"]} in ee_schema["not"]["anyOf"]
+
+
+def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
+    summary = AgentsService._build_workflow_spec_summary()  # noqa: SLF001
+    graph_contract = summary["graphContract"]
+
+    assert graph_contract["requiredFlow"] == "source.market_bars/input.market_bars -> decision node -> execution.trade_signal_batch"
+    assert graph_contract["requiredMarketDataSourceNodeTypes"] == ["source.market_bars", "input.market_bars"]
+    assert graph_contract["requiredMarketDataEdge"] == {
+        "toNodeType": ["decision.coded_signal", "decision.signal_rule_engine"],
+        "toInputKey": "bars",
+        "preferredFromPath": "$.data.bars",
+    }
 
 
 def test_missing_workflow_context_is_optional_for_workflow_generation() -> None:
@@ -268,6 +283,132 @@ async def test_invalid_workflow_json_in_draft_context_is_not_treated_as_strategy
     assert "Workflow" in updated.messages[-1].content
     assert "不是合法 JSON" in updated.messages[-1].content
     assert "Strategy Intent" not in updated.messages[-1].content
+
+
+@pytest.mark.asyncio
+async def test_strategy_intent_json_is_manual_input_in_any_agent_state() -> None:
+    service = AgentsService.__new__(AgentsService)
+    captured: dict[str, str] = {}
+
+    async def fake_apply_manual_strategy_intent(session: AgentChatSession, raw_content: str) -> AgentChatSession:
+        captured["raw"] = raw_content
+        session.state = "intent_ready"
+        return session
+
+    service._apply_manual_strategy_intent = fake_apply_manual_strategy_intent  # noqa: SLF001
+    session = AgentChatSession(
+        sessionId="agent-session-running-intent",
+        agentId="strategy_studio_agent",
+        title="Test",
+        messages=[],
+        state="running",
+        artifacts=[],
+        context={},
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+    intent_json = json.dumps(
+        {
+            "summary": "Manual Tension Flow intent",
+            "market": {"symbols": ["MNQ"], "instrument": "futures"},
+            "strategy": {"style": "trend", "direction": "long_short", "timeframe": "1m"},
+            "rules": {"entry": ["closed bar BOS"], "exit": ["EE managed"], "risk": ["daily loss cap"]},
+            "constraints": {"session": "09:29-11:00"},
+            "notes": [],
+        }
+    )
+
+    updated = await service._try_apply_manual_result(session, intent_json)  # noqa: SLF001
+
+    assert updated is session
+    assert updated.state == "intent_ready"
+    assert captured["raw"] == intent_json
+
+
+@pytest.mark.asyncio
+async def test_generate_strategy_intent_command_body_prefers_manual_intent_json() -> None:
+    service = AgentsService.__new__(AgentsService)
+    captured: dict[str, str] = {}
+
+    async def fake_try_apply_manual_result(session: AgentChatSession, content: str) -> AgentChatSession | None:
+        captured["content"] = content
+        session.state = "intent_ready"
+        return session
+
+    service._try_apply_manual_result = fake_try_apply_manual_result  # noqa: SLF001
+    session = AgentChatSession(
+        sessionId="agent-session-command-intent",
+        agentId="strategy_studio_agent",
+        title="Test",
+        messages=[],
+        state="awaiting_user_input",
+        artifacts=[],
+        context={"agentMode": "research-workflow"},
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+    intent_json = json.dumps(
+        {
+            "summary": "Manual Tension Flow intent",
+            "market": {"symbols": ["MNQ"], "instrument": "futures"},
+            "strategy": {"style": "trend", "direction": "long_short", "timeframe": "1m"},
+            "rules": {"entry": ["closed bar BOS"], "exit": ["EE managed"], "risk": ["daily loss cap"]},
+            "constraints": {"session": "09:29-11:00"},
+            "notes": [],
+        }
+    )
+
+    updated = await service._handle_command(session, f"/generate_strategy_intent\n\n{intent_json}")  # noqa: SLF001
+
+    assert updated is session
+    assert updated.state == "intent_ready"
+    assert captured == {"content": intent_json}
+
+
+@pytest.mark.asyncio
+async def test_workflow_json_priority_is_preserved_in_workflow_draft_context() -> None:
+    service = AgentsService.__new__(AgentsService)
+    captured: dict[str, str] = {}
+
+    async def fake_apply_manual_strategy_intent(session: AgentChatSession, raw_content: str) -> AgentChatSession:
+        captured["path"] = "intent"
+        return session
+
+    async def fake_apply_manual_workflow_draft(session: AgentChatSession, workflow_payload: dict[str, object]) -> AgentChatSession:
+        captured["path"] = "workflow"
+        captured["workflowId"] = str(workflow_payload.get("workflowId"))
+        session.state = "workflow_draft_ready"
+        return session
+
+    service._apply_manual_strategy_intent = fake_apply_manual_strategy_intent  # noqa: SLF001
+    service._apply_manual_workflow_draft = fake_apply_manual_workflow_draft  # noqa: SLF001
+    session = AgentChatSession(
+        sessionId="agent-session-running-workflow",
+        agentId="strategy_studio_agent",
+        title="Test",
+        messages=[],
+        state="running",
+        artifacts=[
+            AgentArtifact(
+                artifactId="artifact-intent",
+                type="strategy_intent",
+                title="Strategy Intent",
+                content={"summary": "intent"},
+                metadata={},
+                createdAt="2026-06-22T00:00:00Z",
+            )
+        ],
+        context={},
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+    workflow_json = json.dumps({"workflow": {"workflowId": "agent-draft-test", "nodes": [], "edges": []}})
+
+    updated = await service._try_apply_manual_result(session, workflow_json)  # noqa: SLF001
+
+    assert updated is session
+    assert updated.state == "workflow_draft_ready"
+    assert captured == {"path": "workflow", "workflowId": "agent-draft-test"}
 
 
 def test_prompt_node_registry_is_local_and_contains_trade_signal_contract() -> None:

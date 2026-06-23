@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
@@ -125,10 +126,13 @@ class CronExpression:
 class ScheduledHttpJob:
     name: str
     cron: str
-    url: str
+    url: str = ""
     method: str = "POST"
     timezone: str = "UTC"
     enabled: bool = True
+    job_type: str = "http"
+    command: str = ""
+    cwd: str = ""
     body: Any = field(default_factory=dict)
     headers: dict[str, str] = field(default_factory=dict)
     timeout_seconds: float = 10.0
@@ -147,6 +151,9 @@ class ScheduledHttpJob:
             method=str(payload.get("method") or "POST").strip().upper(),
             timezone=str(payload.get("timezone") or "UTC").strip() or "UTC",
             enabled=_parse_bool(payload.get("enabled"), default=True),
+            job_type=str(payload.get("type") or payload.get("jobType") or payload.get("job_type") or "http").strip().lower(),
+            command=str(payload.get("command") or "").strip(),
+            cwd=str(payload.get("cwd") or "").strip(),
             body=body,
             headers={str(key): str(value) for key, value in headers.items()},
             timeout_seconds=max(0.2, float(payload.get("timeoutSeconds") or payload.get("timeout_seconds") or 10.0)),
@@ -156,9 +163,13 @@ class ScheduledHttpJob:
     def validate(self) -> None:
         if not self.name:
             raise ValueError("scheduled job name is required")
-        if not self.url:
+        if self.job_type not in {"http", "command"}:
+            raise ValueError(f"scheduled job {self.name} type is not supported: {self.job_type}")
+        if self.job_type == "http" and not self.url:
             raise ValueError(f"scheduled job {self.name} url is required")
-        if self.method not in {"POST", "PUT", "PATCH", "GET"}:
+        if self.job_type == "command" and not self.command:
+            raise ValueError(f"scheduled job {self.name} command is required")
+        if self.job_type == "http" and self.method not in {"POST", "PUT", "PATCH", "GET"}:
             raise ValueError(f"scheduled job {self.name} method is not supported: {self.method}")
         CronExpression(self.cron)
         ZoneInfo(self.timezone)
@@ -266,9 +277,9 @@ async def run_due_jobs(
         state.last_status = "running"
         state.last_error = None
         if logger is not None:
-            logger(f"scheduled job {job.name} triggering {job.method} {job.url} scheduled_at={due_at_utc.isoformat()}")
+            logger(f"scheduled job {job.name} triggering {_job_target_label(job)} scheduled_at={due_at_utc.isoformat()}")
         try:
-            status_code, response_text = await asyncio.to_thread(_send_http_request, job)
+            status_code, response_text = await asyncio.to_thread(_run_job, job)
             state.last_finished_at = _utc_now()
             if 200 <= status_code < 300:
                 state.last_status = "succeeded"
@@ -288,6 +299,36 @@ async def run_due_jobs(
             state.last_error = str(exc)
             if logger is not None:
                 logger(f"scheduled job {job.name} failed: {exc}")
+
+
+def _job_target_label(job: ScheduledHttpJob) -> str:
+    if job.job_type == "command":
+        return f"command {job.command}"
+    return f"{job.method} {job.url}"
+
+
+def _run_job(job: ScheduledHttpJob) -> tuple[int, str]:
+    if job.job_type == "command":
+        return _run_command(job)
+    return _send_http_request(job)
+
+
+def _run_command(job: ScheduledHttpJob) -> tuple[int, str]:
+    try:
+        result = subprocess.run(
+            job.command,
+            cwd=job.cwd or None,
+            shell=True,
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=job.timeout_seconds,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"command timed out after {job.timeout_seconds:.1f}s: {job.command}") from exc
+    output = (result.stdout or "").strip()
+    return (200 if result.returncode == 0 else 500), output
 
 
 def _send_http_request(job: ScheduledHttpJob) -> tuple[int, str]:
