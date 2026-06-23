@@ -382,8 +382,6 @@ class OrderExecutionService:
         self._manual_sync_task: asyncio.Task[None] | None = None
         self._manual_sync_job_id: str | None = None
         self._manual_sync_lock = asyncio.Lock()
-        self._metrics_followup_sync_task: asyncio.Task[None] | None = None
-        self._metrics_followup_sync_delay = 60.0
         self._ib_connection_listener_client: Any | None = None
         self._zombie_check_interval = 5.0
         configured_zombie_age_threshold = getattr(
@@ -1660,14 +1658,6 @@ class OrderExecutionService:
                 await manual_sync_task
             except asyncio.CancelledError:
                 pass
-        followup_task = self._metrics_followup_sync_task
-        self._metrics_followup_sync_task = None
-        if followup_task is not None:
-            followup_task.cancel()
-            try:
-                await followup_task
-            except asyncio.CancelledError:
-                pass
         task = self._flush_task
         self._flush_task = None
         if task is not None:
@@ -2813,73 +2803,6 @@ class OrderExecutionService:
                 if self._manual_sync_job_id == job_id:
                     self._manual_sync_task = None
                     self._manual_sync_job_id = None
-            if status == "succeeded" and self._should_schedule_metrics_followup(
-                updated,
-                trigger=trigger,
-            ):
-                self._schedule_metrics_followup_sync(
-                    trigger=trigger, request_id=request_id
-                )
-
-    def _should_schedule_metrics_followup(
-        self,
-        updated: Sequence[OrderRecord],
-        *,
-        trigger: str,
-    ) -> bool:
-        if not updated:
-            return False
-        if "metrics_followup" in str(trigger or ""):
-            return False
-        for record in updated:
-            if not isinstance(record, OrderRecord):
-                continue
-            if self._order_needs_trade_metric_followup(record):
-                return True
-        return False
-
-    def _order_needs_trade_metric_followup(self, record: OrderRecord) -> bool:
-        if record.status is not OrderStatus.FILLED:
-            return False
-        filled_quantity = self._safe_float(record.filled_quantity)
-        if filled_quantity is None or filled_quantity <= 0:
-            return False
-        return any(
-            getattr(record, field_name, None) is None
-            for field_name in ("commission", "realized_pnl", "pnl")
-        )
-
-    def _schedule_metrics_followup_sync(
-        self, *, trigger: str, request_id: str | None
-    ) -> None:
-        existing = self._metrics_followup_sync_task
-        if existing is not None and not existing.done():
-            return
-        task = asyncio.create_task(
-            self._run_metrics_followup_sync(trigger=trigger, request_id=request_id),
-            name="orders_metrics_followup_sync",
-        )
-        self._metrics_followup_sync_task = task
-
-    async def _run_metrics_followup_sync(
-        self, *, trigger: str, request_id: str | None
-    ) -> None:
-        try:
-            await asyncio.sleep(self._metrics_followup_sync_delay)
-            await self.start_manual_sync_with_broker(
-                lookback=timedelta(minutes=5),
-                match_window=timedelta(minutes=20),
-                trigger=f"{trigger}:metrics_followup",
-                request_id=request_id,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # pragma: no cover - defensive logging
-            LOGGER.exception("orders.sync.metrics_followup_failed")
-        finally:
-            current = asyncio.current_task()
-            if self._metrics_followup_sync_task is current:
-                self._metrics_followup_sync_task = None
 
     async def sync_with_broker(
         self,
@@ -3260,12 +3183,13 @@ class OrderExecutionService:
                 update.ib_order_id,
                 update.client_order_id,
                 self._extract_perm_identifier(update),
-                *exec_keys,
             ),
         )
 
         previous_status = order.status
         updated = await self._apply_trade_update(order, update)
+        if exec_keys:
+            updated = await self._replay_cached_updates(updated, exec_keys)
         await self._maybe_cancel_sibling_exit_orders_after_fill(
             previous=order,
             updated=updated,
@@ -7865,12 +7789,6 @@ class OrderExecutionService:
                 self._cancel_market_timeout(order_id)
                 self._market_cancel_exhausted.discard(order_id)
 
-            if self._order_needs_trade_metric_followup(updated):
-                self._schedule_metrics_followup_sync(
-                    trigger="order_update",
-                    request_id=str(updated.id or order_id),
-                )
-
             if updated.status in {
                 OrderStatus.FILLED,
                 OrderStatus.CANCELLED,
@@ -9340,24 +9258,20 @@ class OrderExecutionService:
         self, payload: Mapping[str, Any]
     ) -> None:
         try:
-            job_id, started = await self.start_manual_sync_with_broker(
-                trigger="ib_connectivity_restored",
-                request_id=str(
-                    payload.get("code")
-                    or payload.get("reconnect_reason")
-                    or "restored"
-                ),
+            updated = await self.sync_with_broker(
+                lookback=timedelta(minutes=5),
+                match_window=timedelta(minutes=20),
             )
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("orders.sync.restore_schedule_failed")
             return
         LOGGER.info(
-            "orders.sync.restore_scheduled",
+            "orders.sync.restore_completed",
             extra={
-                "event": "orders.sync.restore_scheduled",
-                "job_id": job_id,
-                "started": started,
+                "event": "orders.sync.restore_completed",
+                "updated_orders": len(updated),
                 "ib_error_code": payload.get("code"),
+                "reconnect_reason": payload.get("reconnect_reason"),
             },
         )
 
