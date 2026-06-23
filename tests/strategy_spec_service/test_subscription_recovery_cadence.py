@@ -222,6 +222,77 @@ def test_recent_push_is_not_current_when_runtime_has_not_processed_bar() -> None
     assert summaries[0]["occurred_at"] == (now - timedelta(minutes=20)).isoformat()
 
 
+def test_open_newer_hour_bar_does_not_make_processed_subscription_stale() -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    open_bar_at = now.replace(minute=0, second=0)
+    processed_at = open_bar_at - timedelta(hours=1)
+    deployment = {
+        "deployment_id": 8,
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_1h": processed_at.isoformat()
+            }
+        },
+        "subscription_bindings": [
+            {
+                    "subscriptionId": "MNQ|bar_1h",
+                    "symbol": "MNQ",
+                    "stream": "bars",
+                    "timeframe": "1h",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_1h": {
+            "symbol": "MNQ",
+                "timeframe": "bar_1h",
+                "historical_bars": [
+                    {"timestamp": processed_at.isoformat()},
+                    {"timestamp": open_bar_at.isoformat()},
+                ],
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:8",
+                        "pushed_at": now.isoformat(),
+                    }
+                ],
+            }
+        }
+    binding = deployment["subscription_bindings"][0]
+
+    assert (
+        service._snapshot_has_only_open_newer_bar(
+            binding,
+                {"bar_subscribers": snapshots["MNQ|bar_1h"]["bar_subscribers"]},
+                processed_at=processed_at,
+                now=now,
+                history_snapshot={"lastBarAt": open_bar_at.isoformat()},
+            )
+            is True
+        )
+    summaries = service._build_live_subscription_summaries(
+        deployment,
+        snapshots={
+            "MNQ|bar_1h": {
+                "bar_subscribers": snapshots["MNQ|bar_1h"]["bar_subscribers"]
+            }
+        },
+        history_snapshots={
+            "MNQ|bar_1h": {
+                "count": 300,
+                "firstBarAt": "2026-06-10T03:00:00+00:00",
+                "lastBarAt": open_bar_at.isoformat(),
+            }
+        },
+    )
+
+    assert summaries[0]["event_name"] == "subscription.active"
+    assert summaries[0]["payload"]["status"] == "active"
+    assert summaries[0]["payload"]["processedUpdateDue"] is False
+    assert summaries[0]["payload"]["openNewerBarPending"] is True
+
+
 @pytest.mark.asyncio
 async def test_unprocessed_live_push_wakes_runtime_without_redis_manager() -> None:
     service = StrategySpecService()
@@ -338,6 +409,73 @@ async def test_background_subscription_sync_wakes_unprocessed_live_push() -> Non
         ("sync_history", 8),
         ("ensure_subscriptions", 8),
     ]
+
+
+@pytest.mark.asyncio
+async def test_subscription_check_scheduler_uses_timeframe_due_time() -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    deployment = {
+        "deployment_id": 8,
+        "status": "running",
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_1h": (now - timedelta(minutes=42)).isoformat()
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+            }
+        ],
+    }
+    repository = _RecoveryRepository()
+    repository.deployments = [deployment]
+    service = StrategySpecService(repository=repository)  # type: ignore[arg-type]
+
+    delay = await service.seconds_until_next_market_data_subscription_check(
+        default_delay_seconds=300.0,
+        min_delay_seconds=1.0,
+        max_delay_seconds=3600.0,
+    )
+
+    assert 17 * 60 <= delay <= 18 * 60 + 2
+
+
+@pytest.mark.asyncio
+async def test_subscription_check_scheduler_honors_recovery_cooldown() -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    deployment = {
+        "deployment_id": 8,
+        "status": "running",
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_1h": (now - timedelta(hours=2)).isoformat()
+            },
+            "subscriptionsEnsuredAt": (now - timedelta(seconds=30)).isoformat(),
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+            }
+        ],
+    }
+    repository = _RecoveryRepository()
+    repository.deployments = [deployment]
+    service = StrategySpecService(repository=repository)  # type: ignore[arg-type]
+
+    delay = await service.seconds_until_next_market_data_subscription_check(
+        default_delay_seconds=300.0,
+        min_delay_seconds=1.0,
+        max_delay_seconds=900.0,
+    )
+
+    assert 860 <= delay <= 900
 
 
 def test_missing_realtime_subscription_is_not_current_even_when_bar_processed() -> None:
