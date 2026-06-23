@@ -7,6 +7,8 @@ import pytest
 from src.agents_service.schemas import AgentChatSession, AgentMessage
 from src.agents_service.schemas import AgentArtifact
 from src.agents_service.service import AgentsService
+from src.common.ee_engine import SUPPORTED_EE_RULE_IDS
+from src.common.risk_runtime import SUPPORTED_RUNTIME_RISK_RULE_SCOPES, SUPPORTED_RUNTIME_RISK_RULE_TYPES
 
 
 def _session_with_pinescript_attachment() -> AgentChatSession:
@@ -135,6 +137,8 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     edge_schema = schema["properties"]["workflow"]["properties"]["edges"]["items"]
     risk_schema = schema["properties"]["workflow"]["properties"]["runtimeSpecs"]["properties"]["riskSpec"]
     ee_schema = schema["properties"]["workflow"]["properties"]["runtimeSpecs"]["properties"]["eeSpec"]
+    order_schema = schema["properties"]["workflow"]["properties"]["runtimeSpecs"]["properties"]["orderSpec"]
+    simulation_schema = schema["properties"]["workflow"]["properties"]["simulationSpec"]
     assert node_schema["required"] == ["nodeId", "type", "title", "enabled", "config"]
     assert {"required": ["nodeType"]} in node_schema["not"]["anyOf"]
     assert {"required": ["id"]} in node_schema["not"]["anyOf"]
@@ -145,10 +149,26 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert risk_schema["additionalProperties"] is False
     assert {"required": ["strategyRisk"]} in risk_schema["not"]["anyOf"]
     assert {"required": ["guards"]} in risk_schema["not"]["anyOf"]
+    runtime_rule_schema = risk_schema["properties"]["rules"]["properties"]["preEntry"]["items"]
+    assert runtime_rule_schema["properties"]["type"]["enum"] == sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES)
+    assert runtime_rule_schema["required"] == ["type", "enabled", "params"]
+    assert {"required": ["ruleId"]} in runtime_rule_schema["not"]["anyOf"]
+    assert {"required": ["ruleType"]} in runtime_rule_schema["not"]["anyOf"]
     assert ee_schema["properties"]["mode"]["enum"] == ["strategy_first", "legacy_asset_only"]
     assert ee_schema["additionalProperties"] is False
+    assert "fallbackPolicy" in ee_schema["required"]
+    assert ee_schema["properties"]["fallbackPolicy"]["required"] == ["whenRuleUnsupported"]
+    ee_rule_schema = (
+        ee_schema["properties"]["strategyEESpec"]["properties"]["layers"]["properties"]["risk"]["items"]
+    )
+    assert ee_rule_schema["properties"]["ruleId"]["enum"] == sorted(SUPPORTED_EE_RULE_IDS)
     assert {"required": ["templates"]} in ee_schema["not"]["anyOf"]
     assert {"required": ["strategyExit"]} in ee_schema["not"]["anyOf"]
+    assert order_schema["properties"]["schemaVersion"]["const"] == "order.v2"
+    assert "exitProtection" in order_schema["required"]
+    assert order_schema["properties"]["capabilities"]["properties"]["allowedOrderTypes"]["items"]["enum"] == ["MKT", "LMT"]
+    assert simulation_schema["properties"]["schemaVersion"]["const"] == "simulation.v2"
+    assert simulation_schema["required"] == ["schemaVersion", "enabled"]
 
 
 def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
@@ -162,6 +182,22 @@ def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
         "toInputKey": "bars",
         "preferredFromPath": "$.data.bars",
     }
+    risk_rules = summary["runtimeSpecs"]["riskSpec"]["runtimeRules"]
+    ee_rules = summary["runtimeSpecs"]["eeSpec"]["strategyEERules"]
+    order_spec = summary["runtimeSpecs"]["orderSpec"]
+    simulation_spec = summary["simulationSpec"]
+    assert risk_rules["requiredRuleKey"] == "type"
+    assert risk_rules["supportedRuleTypes"] == sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES)
+    assert risk_rules["supportedRuleScopes"] == {
+        rule_type: sorted(scopes) for rule_type, scopes in sorted(SUPPORTED_RUNTIME_RISK_RULE_SCOPES.items())
+    }
+    assert "environment_gate" in risk_rules["unsupportedExamples"]
+    assert ee_rules["requiredRuleKey"] == "ruleId"
+    assert ee_rules["supportedRuleIds"] == sorted(SUPPORTED_EE_RULE_IDS)
+    assert "fixed_atr_hard_stop" in ee_rules["unsupportedExamples"]
+    assert order_spec["schemaVersion"] == "order.v2"
+    assert "exitProtection.execution" in order_spec["mustDeclare"]
+    assert simulation_spec["schemaVersion"] == "simulation.v2"
 
 
 def test_missing_workflow_context_is_optional_for_workflow_generation() -> None:

@@ -30,6 +30,8 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowNode,
     StrategyStudioWorkflowOutputContract,
     StrategyStudioRuntimeSpecs,
+    StrategyStudioRuntimeDefaultsApplyRequest,
+    StrategyStudioSpecTemplateApplyRequest,
     StrategyStudioWorkflowRunRequest,
     StrategyStudioSpecDeploymentRecord,
     StrategyStudioWorkflowValidateRequest,
@@ -101,6 +103,159 @@ def test_workflow_list_defaults_to_updated_at_descending(tmp_path) -> None:
     response = service.list_workflows(source_workspace_id="guest")
 
     assert [item.workflow_id for item in response.items] == ["wf-z-newer", "wf-a-older"]
+
+
+def test_apply_runtime_defaults_replaces_invalid_risk_ee_specs(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-runtime-defaults",
+        name="Runtime Defaults",
+        executionProfile={"mode": "research", "symbol": "NQ", "timeframe": "1m", "timezone": "America/New_York"},
+        universeSpec={"symbols": ["NQ", "MNQ"], "instrumentType": "futures", "primaryTimeframe": "1m"},
+        dataSubscriptionSpec={
+            "subscriptions": [
+                {"subscriptionId": "NQ|bar_1m", "symbol": "NQ", "stream": "bars", "timeframe": "1m"}
+            ]
+        },
+        runtimeSpecs={
+            "riskSpec": {
+                "schemaVersion": "risk.v2",
+                "enabled": True,
+                "mode": "strategy_first",
+                "scope": "strategy",
+                "target": {"workflowId": "wf-runtime-defaults", "symbols": ["NQ"]},
+                "fallbackPolicy": {"whenStrategyRiskMissing": "reject_spec"},
+                "rules": {
+                    "preEntry": [{"type": "environment_gate", "enabled": True, "params": {}}],
+                    "position": [{"type": "pyramiding_disabled", "enabled": True, "params": {}}],
+                    "signal": [{"type": "signal_cooldown", "enabled": True, "params": {}}],
+                },
+            },
+            "eeSpec": {
+                "schemaVersion": "ee.v2",
+                "enabled": True,
+                "mode": "strategy_first",
+                "strategyEESpec": {
+                    "scope": "strategy_position",
+                    "target": {"workflowId": "wf-runtime-defaults", "symbols": ["NQ"]},
+                    "runtime": {"evaluationFrequency": "on_bar_close", "timeframe": "1m", "priceSource": "last"},
+                    "layers": {
+                        "risk": [{"ruleId": "fixed_atr_hard_stop", "layer": "risk", "type": "hardStop"}],
+                        "profit": [{"ruleId": "fixed_one_r_take_profit", "layer": "profit", "type": "takeProfit"}],
+                        "state": [{"ruleId": "time_stop_not_specified", "layer": "state", "type": "timeStop"}],
+                    },
+                    "arbitration": {},
+                },
+                "fallbackPolicy": {},
+            },
+            "orderSpec": {},
+        },
+    )
+
+    response = service.apply_runtime_defaults(
+        StrategyStudioRuntimeDefaultsApplyRequest(
+            workflow=workflow,
+            workflowId=workflow.workflow_id,
+            riskMode="minimal_guardrails",
+            eeMode="intraday_trend_atr_trailing",
+        )
+    )
+
+    assert response.validation.ok is True
+    assert response.validation.issues == []
+    risk_rules = response.workflow.runtime_specs.risk_spec["rules"]
+    assert [rule["type"] for rule in risk_rules["preEntry"]] == ["daily_trade_limit"]
+    ee_layers = response.workflow.runtime_specs.ee_spec["strategyEESpec"]["layers"]
+    assert [rule["ruleId"] for rule in ee_layers["risk"]] == [
+        "hard_stop.atr_multiple",
+        "stale_data.freeze_or_exit",
+    ]
+    assert ee_layers["state"] == []
+
+
+def test_apply_spec_templates_uses_backend_builders_and_validates(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    old_workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-old-workspace-spec",
+        name="Old Workspace Spec",
+        executionProfile={"mode": "research", "symbol": "MNQ", "timeframe": "5m", "timezone": "America/New_York"},
+        universeSpec={"symbols": ["MNQ"], "instrumentType": "futures", "primaryTimeframe": "5m"},
+    )
+    workspace = store.get_workspace()
+    workspace.workflow_definitions = [old_workflow]
+    workspace.selected_workflow_id = old_workflow.workflow_id
+    workspace.strategy_spec = service._build_strategy_spec(workspace)
+    workspace.strategy_spec_hash = workspace.strategy_spec.spec_hash
+    store._workspaces[workspace.workspace_id] = workspace
+    asyncio.run(workflow_store.save_workflow(old_workflow, source_workspace_id=workspace.workspace_id))
+
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-template-apply",
+        name="Template Apply",
+        executionProfile={"mode": "research", "symbol": "NQ", "timeframe": "1m", "timezone": "America/New_York"},
+        universeSpec={"symbols": ["NQ", "MNQ"], "instrumentType": "futures", "primaryTimeframe": "1m"},
+    )
+
+    risk_response = service.apply_spec_template(
+        StrategyStudioSpecTemplateApplyRequest(
+            kind="risk",
+            templateId="risk_template.minimal_guardrails",
+            workflow=workflow,
+            workflowId=workflow.workflow_id,
+        )
+    )
+    workflow.runtime_specs.risk_spec = risk_response.spec
+    ee_response = service.apply_spec_template(
+        StrategyStudioSpecTemplateApplyRequest(
+            kind="ee",
+            templateId="ee_template.intraday_trend_atr_trailing",
+            workflow=workflow,
+            workflowId=workflow.workflow_id,
+        )
+    )
+
+    assert risk_response.validation is not None
+    assert risk_response.validation.ok is True
+    assert risk_response.validation.normalized_spec.metadata.workflow_id == workflow.workflow_id
+    assert ee_response.validation is not None
+    assert ee_response.validation.ok is True
+    assert ee_response.validation.normalized_spec.metadata.workflow_id == workflow.workflow_id
+    assert risk_response.spec["rules"]["preEntry"][0]["type"] == "daily_trade_limit"
+    ee_layers = ee_response.spec["strategyEESpec"]["layers"]
+    assert [rule["ruleId"] for rule in ee_layers["risk"]] == [
+        "hard_stop.atr_multiple",
+        "stale_data.freeze_or_exit",
+    ]
+    assert [rule["ruleId"] for rule in ee_layers["profit"]] == [
+        "take_profit.rr",
+        "break_even.after_rr",
+        "trailing_stop.atr",
+        "profit_giveback.percent",
+    ]
 
 
 def test_workflow_summary_filters_availability_and_name_query() -> None:
@@ -2764,6 +2919,154 @@ async def test_second_phase_nodes_can_run_signal_pipeline(tmp_path) -> None:
     assert len(response.run.node_runs) == 4
 
 
+def test_coded_signal_validation_enforces_entrypoint_contract() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-bad-coded-entry",
+        name="Bad Coded Entry",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.coded_signal",
+                title="Decision",
+                config={
+                    "entryFunction": "generate",
+                    "sourceCode": "def generate(inputs):\n    return {'signals': []}\n",
+                },
+            )
+        ],
+        outputNodeId="decision",
+    )
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    assert any(
+        item.severity == "error"
+        and item.path == "nodes[0].config.sourceCode"
+        and "inputs, config, helpers" in item.message
+        for item in issues
+    )
+
+
+def test_coded_signal_validation_rejects_disallowed_imports() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-bad-coded-import",
+        name="Bad Coded Import",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.coded_signal",
+                title="Decision",
+                config={
+                    "entryFunction": "generate_signal",
+                    "sourceCode": (
+                        "import os\n\n"
+                        "def generate_signal(inputs, config, helpers):\n"
+                        "    return {'action': 'HOLD'}\n"
+                    ),
+                },
+            )
+        ],
+        outputNodeId="decision",
+    )
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    assert any(
+        item.severity == "error"
+        and item.path == "nodes[0].config.sourceCode"
+        and "module `os` is not allowed" in item.message
+        for item in issues
+    )
+
+
+def test_coded_signal_validation_accepts_generate_signal_contract() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-good-coded-entry",
+        name="Good Coded Entry",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.coded_signal",
+                title="Decision",
+                config={
+                    "entryFunction": "generate_signal",
+                    "sourceCode": (
+                        "from datetime import datetime\n\n"
+                        "def generate_signal(inputs, config, helpers):\n"
+                        "    return {'action': 'HOLD', 'timestamp': datetime.utcnow().isoformat()}\n"
+                    ),
+                },
+            )
+        ],
+        outputNodeId="decision",
+    )
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    assert not [
+        item
+        for item in issues
+        if item.severity == "error" and item.path == "nodes[0].config.sourceCode"
+    ]
+
+
+def test_coded_signal_validation_rejects_when_execution_mode_disabled() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-coded-disabled",
+        name="Coded Disabled",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.coded_signal",
+                title="Decision",
+                config={
+                    "entryFunction": "generate_signal",
+                    "sourceCode": (
+                        "def generate_signal(inputs, config, helpers):\n"
+                        "    return {'action': 'HOLD'}\n"
+                    ),
+                },
+            )
+        ],
+        outputNodeId="decision",
+    )
+
+    issues = StrategyStudioWorkflowEngine(coded_signal_execution_mode="disabled").validate(workflow)
+
+    assert any(
+        item.severity == "error"
+        and item.path == "nodes[0].config.sourceCode"
+        and "isolated coded signal runner" in item.message
+        for item in issues
+    )
+
+
+@pytest.mark.asyncio
+async def test_coded_signal_run_rejects_when_execution_mode_disabled() -> None:
+    engine = StrategyStudioWorkflowEngine(coded_signal_execution_mode="disabled")
+    node = StrategyStudioWorkflowNode(
+        nodeId="decision",
+        type="decision.coded_signal",
+        title="Decision",
+        config={
+            "entryFunction": "generate_signal",
+            "sourceCode": (
+                "def generate_signal(inputs, config, helpers):\n"
+                "    return {'action': 'HOLD'}\n"
+            ),
+        },
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-coded-disabled-run",
+        name="Coded Disabled Run",
+        nodes=[node],
+        outputNodeId="decision",
+    )
+
+    with pytest.raises(RuntimeError, match="isolated coded signal runner"):
+        await engine._execute_coded_signal(node, {}, WorkflowExecutionContext(workflow, {}, {}))  # noqa: SLF001
+
+
 @pytest.mark.asyncio
 async def test_trade_signal_batch_preserves_option_contract(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
@@ -2828,6 +3131,104 @@ def generate_signal(inputs, config, helpers):
     assert signals[0]["contract"]["lastTradeDateOrContractMonth"] == "20260424"
     assert signals[0]["contract"]["localSymbol"] == "SPY   260424C00520000"
     assert response.run.output["data"]["latestSignal"]["action"] == "BUY"
+
+
+@pytest.mark.asyncio
+async def test_coded_signal_allows_time_module_imports(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-coded-imports",
+        name="Coded Imports",
+        category="signal",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.coded_signal",
+                title="Decision",
+                config={
+                    "sourceCode": """
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+
+def generate_signal(inputs, config, helpers):
+    rows = [{"value": 1}, {"value": 2}]
+    assert any(getattr(item, "missing", None) is None for item in rows)
+    assert list(zip([1], [2])) == [(1, 2)]
+    try:
+        raise Exception("probe")
+    except Exception:
+        pass
+    ts = datetime.fromisoformat("2026-06-22T09:31:00+00:00").astimezone(ZoneInfo("America/New_York"))
+    return {
+        "action": "BUY",
+        "symbol": "MNQ",
+        "confidence": 0.72,
+        "timestamp": ts.isoformat(),
+        "reason": "coded_imports",
+    }
+""",
+                },
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="signals",
+                type="execution.trade_signal_batch",
+                title="Signals",
+                config={},
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="decision",
+                toNodeId="signals",
+                toInputKey="decision",
+                fromPath="$",
+            ),
+        ],
+        outputNodeId="signals",
+    )
+
+    response = await service.run_workflow(StrategyStudioWorkflowRunRequest(workflow=workflow))
+
+    assert response.run.status == "completed"
+    latest = response.run.output["data"]["latestSignal"]
+    assert latest["action"] == "BUY"
+    assert latest["timestamp"] == "2026-06-22T05:31:00-04:00"
+
+
+@pytest.mark.asyncio
+async def test_coded_signal_rejects_non_whitelisted_imports() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="decision",
+        type="decision.coded_signal",
+        title="Decision",
+        config={
+            "sourceCode": """
+import os
+
+
+def generate_signal(inputs, config, helpers):
+    return {"action": "HOLD"}
+""",
+        },
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-coded-import-deny",
+        name="Coded Import Deny",
+        nodes=[node],
+        outputNodeId="decision",
+    )
+
+    with pytest.raises(RuntimeError, match="module `os` is not allowed"):
+        await engine._execute_coded_signal(node, {}, WorkflowExecutionContext(workflow, {}, {}))  # noqa: SLF001
 
 
 @pytest.mark.asyncio
