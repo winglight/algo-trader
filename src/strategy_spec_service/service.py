@@ -700,11 +700,28 @@ class StrategySpecService:
                     dict(deployment),
                     project_events=False,
                 )
-                if snapshots_available and self._deployment_market_data_subscriptions_current(
-                    projected,
-                    snapshots=snapshots,
-                ):
-                    continue
+                if snapshots_available:
+                    live_subscription_rows = self._build_live_subscription_summaries(
+                        projected,
+                        snapshots=snapshots,
+                        snapshots_available=True,
+                        history_snapshots={},
+                    )
+                    recovered_unprocessed_push = (
+                        await self._wake_runtime_for_unprocessed_live_pushes(
+                            projected,
+                            live_subscription_rows,
+                        )
+                    )
+                    if recovered_unprocessed_push:
+                        refreshed = await self.repository.get_deployment(deployment_id)
+                        if refreshed is not None:
+                            projected = refreshed
+                    if self._deployment_market_data_subscriptions_current(
+                        projected,
+                        snapshots=snapshots,
+                    ):
+                        continue
                 await self._sync_history_cache_targets(projected)
                 await self._ensure_market_data_subscriptions(
                     projected,
@@ -2415,6 +2432,7 @@ class StrategySpecService:
         *,
         workflow: StrategyStudioWorkflowDefinition,
         workflow_inputs: Mapping[str, Any],
+        workflow_node_runs: Sequence[Any] | None = None,
     ) -> dict[str, Any]:
         bindings = [
             binding
@@ -2431,6 +2449,16 @@ class StrategySpecService:
         ).strip().upper()
         runtime_state = dict(deployment.get("runtime_state") or {})
         processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
+        node_run_outputs: dict[str, Any] = {}
+        for run in workflow_node_runs or []:
+            node_id_value = getattr(run, "node_id", None)
+            if node_id_value is None and isinstance(run, Mapping):
+                node_id_value = run.get("node_id") or run.get("nodeId")
+            node_id = str(node_id_value or "").strip()
+            if not node_id:
+                continue
+            output = run.get("output") if isinstance(run, Mapping) else getattr(run, "output", None)
+            node_run_outputs[node_id] = output
         updated = False
         for node in list(getattr(workflow, "nodes", []) or []):
             node_type = str(node.type or "").strip().lower()
@@ -2441,10 +2469,17 @@ class StrategySpecService:
             timeframe = _normalize_runtime_timeframe(config.get("timeframe") or default_timeframe)
             if not symbol or timeframe is None:
                 continue
-            latest_end_at = self._latest_closed_workflow_bar_end(
+            latest_end_at = None
+            for bars_candidate in (
                 workflow_inputs.get(node.node_id),
-                timeframe=timeframe,
-            )
+                node_run_outputs.get(node.node_id),
+            ):
+                latest_end_at = self._latest_closed_workflow_bar_end(
+                    bars_candidate,
+                    timeframe=timeframe,
+                )
+                if latest_end_at is not None:
+                    break
             if latest_end_at is None:
                 continue
             for binding in bindings:
@@ -2488,6 +2523,24 @@ class StrategySpecService:
         *,
         timeframe: str,
     ) -> datetime | None:
+        if isinstance(bars, Mapping):
+            for key in ("bars", "rows", "items"):
+                candidate = bars.get(key)
+                if isinstance(candidate, Sequence) and not isinstance(candidate, (str, bytes)):
+                    bars = candidate
+                    break
+            else:
+                data = bars.get("data")
+                if isinstance(data, Mapping):
+                    for key in ("bars", "rows", "items"):
+                        candidate = data.get(key)
+                        if isinstance(candidate, Sequence) and not isinstance(candidate, (str, bytes)):
+                            bars = candidate
+                            break
+                    else:
+                        bars = data
+                else:
+                    bars = data
         if not isinstance(bars, Sequence) or isinstance(bars, (str, bytes)):
             return None
         interval = self._timeframe_interval_delta(timeframe)
@@ -2498,12 +2551,14 @@ class StrategySpecService:
         for bar in bars:
             if not isinstance(bar, Mapping):
                 continue
-            if bar.get("is_closed") is not True:
+            if bar.get("is_closed") is False:
                 continue
             timestamp_at = self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
             end_at = self._parse_utc_datetime(bar.get("end"))
-            if timestamp_at is None or end_at is None:
+            if timestamp_at is None:
                 continue
+            if end_at is None:
+                end_at = timestamp_at + interval
             if end_at > now:
                 continue
             if timestamp_at + interval != end_at:
@@ -4139,6 +4194,7 @@ class StrategySpecService:
                 deployment,
                 workflow=workflow,
                 workflow_inputs=workflow_inputs,
+                workflow_node_runs=getattr(workflow_run, "node_runs", None),
             )
             mark_stage("record_processed_workflow_bars")
         if workflow_run.status != "completed" or not isinstance(workflow_run.output, Mapping):
