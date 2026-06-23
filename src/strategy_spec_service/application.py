@@ -527,7 +527,7 @@ def create_app(
                     name="strategy-spec-risk-runtime-sync",
                 )
             if market_data_client is not None:
-                async def _sync_market_data_subscriptions_until_ready() -> None:
+                async def _sync_market_data_subscriptions_forever() -> None:
                     try:
                         retry_interval = max(
                             _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS,
@@ -548,12 +548,10 @@ def create_app(
                             LOGGER.exception(
                                 "Failed to synchronize Strategy Spec market-data subscriptions"
                             )
-                        if synced:
-                            return
                         await asyncio.sleep(retry_interval)
 
                 app.state.market_data_subscription_sync_task = asyncio.create_task(
-                    _sync_market_data_subscriptions_until_ready(),
+                    _sync_market_data_subscriptions_forever(),
                     name="strategy-spec-market-data-sync",
                 )
 

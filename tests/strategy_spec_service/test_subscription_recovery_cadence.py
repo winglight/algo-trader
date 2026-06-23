@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,12 +14,22 @@ class _RecoveryRepository:
     def __init__(self) -> None:
         self.events: list[dict] = []
         self.runtime_state: dict | None = None
+        self.deployments: list[dict] = []
 
     async def record_event(self, **payload):
         self.events.append(payload)
 
     async def update_deployment_runtime(self, _deployment_id: int, *, runtime_state=None, **_kwargs):
         self.runtime_state = runtime_state
+        return None
+
+    async def list_deployments(self):
+        return list(self.deployments)
+
+    async def get_deployment(self, deployment_id: int):
+        for deployment in self.deployments:
+            if int(deployment.get("deployment_id") or 0) == int(deployment_id):
+                return deployment
         return None
 
 
@@ -33,6 +44,19 @@ class _RecoveryMarketDataClient:
             symbol=request.symbol,
             status="attached",
         )
+
+
+class _SnapshotMarketDataClient:
+    def __init__(self, snapshots: list[dict]) -> None:
+        self.snapshots = snapshots
+
+    async def list_subscriptions(self, *, include_historical: bool = True, **_kwargs):
+        return [
+            SimpleNamespace(
+                model_dump=lambda mode="python", payload=payload, exclude_none=True: payload
+            )
+            for payload in self.snapshots
+        ]
 
 
 def test_subscription_recovery_interval_uses_shortest_bar_timeframe() -> None:
@@ -236,6 +260,84 @@ async def test_unprocessed_live_push_wakes_runtime_without_redis_manager() -> No
     )
 
     assert calls == [("ensure", 8), ("wake", 8), ("recover", 8), ("run_once", 8)]
+
+
+@pytest.mark.asyncio
+async def test_background_subscription_sync_wakes_unprocessed_live_push() -> None:
+    now = datetime.now(timezone.utc)
+    deployment = {
+        "deployment_id": 8,
+        "package_id": 7,
+        "version_id": 14,
+        "status": "running",
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_1h": (now - timedelta(hours=3)).isoformat()
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+                "realtimeRequired": True,
+            }
+        ],
+    }
+    repository = _RecoveryRepository()
+    repository.deployments = [deployment]
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        market_data_client=_SnapshotMarketDataClient(
+            [
+                {
+                    "subscription_id": "MNQ|bar_1h",
+                    "symbol": "MNQ",
+                    "timeframe": "bar_1h",
+                    "bar_subscribers": [
+                        {
+                            "owner_id": "spec-deployment:8",
+                            "stream": "bars",
+                            "timeframe": "1h",
+                            "subscribed_at": (now - timedelta(hours=5)).isoformat(),
+                            "pushed_at": now.isoformat(),
+                        }
+                    ],
+                }
+            ]
+        ),  # type: ignore[arg-type]
+    )
+    calls: list[tuple[str, int]] = []
+
+    async def _ensure_runtime_projection(current: dict, **_kwargs):
+        return current
+
+    async def _wake_unprocessed(current: dict, rows: list[dict]):
+        calls.append(("wake_unprocessed", int(current["deployment_id"])))
+        assert rows[0]["payload"]["status"] == "stale"
+        assert rows[0]["payload"]["processedUpdateDue"] is True
+        return True
+
+    async def _sync_history_cache_targets(_current: dict):
+        calls.append(("sync_history", int(_current["deployment_id"])))
+
+    async def _ensure_market_data_subscriptions(_current: dict, **_kwargs):
+        calls.append(("ensure_subscriptions", int(_current["deployment_id"])))
+        return _current
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._wake_runtime_for_unprocessed_live_pushes = _wake_unprocessed  # type: ignore[method-assign]
+    service._sync_history_cache_targets = _sync_history_cache_targets  # type: ignore[method-assign]
+    service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
+
+    assert await service.synchronize_running_market_data_subscriptions() is True
+
+    assert calls == [
+        ("wake_unprocessed", 8),
+        ("sync_history", 8),
+        ("ensure_subscriptions", 8),
+    ]
 
 
 def test_missing_realtime_subscription_is_not_current_even_when_bar_processed() -> None:
