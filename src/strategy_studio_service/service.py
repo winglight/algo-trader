@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import sqrt
 from statistics import mean, pstdev
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
 from uuid import uuid4
 
 import httpx
@@ -122,6 +122,7 @@ from .schemas import (
     normalize_workflow_edge_from_path,
 )
 from .workflow_engine import StrategyStudioWorkflowEngine, _bar_timestamp, _infer_interval_seconds_from_timestamps
+from .user_worker_queue import UserWorkerQueue
 
 try:  # pragma: no cover - typing only at runtime
     from src.redis_client.pubsub import PubSubChannel
@@ -772,6 +773,8 @@ class StrategyStudioService:
         self._stage_job_tasks: dict[str, asyncio.Task[None]] = {}
         self._workflow_run_tasks: dict[str, asyncio.Task[None]] = {}
         self._workflow_run_events: dict[str, list[dict[str, Any]]] = {}
+        self._user_worker_queue = UserWorkerQueue()
+        self._user_workers_enabled = True
         self._workflow_engine = StrategyStudioWorkflowEngine(
             market_data_client=market_data_client,
             workflow_resolver=self._load_workflow_definition_for_engine,
@@ -3294,6 +3297,8 @@ class StrategyStudioService:
             else:
                 owning_workspace = self._workspace_store.get_workspace()
         if request.async_mode:
+            if not self._user_workers_enabled:
+                raise ValueError("Strategy Studio workers are disabled")
             run_id = f"workflow-run-{datetime.now(UTC).strftime('%Y%m%d%H%M%S%f')}-{uuid4().hex[:6]}"
             placeholder_run = StrategyStudioWorkflowRunState(
                 runId=run_id,
@@ -3318,13 +3323,14 @@ class StrategyStudioService:
                 }
             )
             self._workflow_run_tasks[run_id] = asyncio.create_task(
-                self._execute_workflow_run_task(
+                self._enqueue_workflow_run_task(
                     run_id=run_id,
                     workflow=workflow,
                     owning_workspace=owning_workspace,
                     inputs=request.inputs,
                     variables=request.variables,
-                )
+                ),
+                name=f"studio-workflow-enqueue:{run_id}",
             )
             return StrategyStudioWorkflowRunResponse(run=placeholder_run)
         run = await self._workflow_engine.run(
@@ -3341,6 +3347,94 @@ class StrategyStudioService:
     async def _record_nested_workflow_run(self, run: StrategyStudioWorkflowRunState) -> None:
         owning_workspace, _ = self._find_workflow(run.workflow_id)
         await self._persist_workflow_run(workspace=owning_workspace, run=run)
+
+    async def _enqueue_workflow_run_task(
+        self,
+        *,
+        run_id: str,
+        workflow: StrategyStudioWorkflowDefinition,
+        owning_workspace: StrategyStudioWorkspace,
+        inputs: Mapping[str, Any],
+        variables: Mapping[str, Any],
+    ) -> None:
+        user_key = self._resolve_worker_user_key(owning_workspace, variables)
+
+        async def _run() -> None:
+            await self._execute_workflow_run_task(
+                run_id=run_id,
+                workflow=workflow,
+                owning_workspace=owning_workspace,
+                inputs=inputs,
+                variables=variables,
+            )
+
+        await self._user_worker_queue.enqueue(
+            user_key=user_key,
+            job_id=run_id,
+            job_type="workflow_run",
+            run=_run,
+        )
+
+    def are_user_workers_enabled(self) -> bool:
+        return self._user_workers_enabled
+
+    def set_user_workers_enabled(self, enabled: bool) -> bool:
+        self._user_workers_enabled = bool(enabled)
+        return self._user_workers_enabled
+
+    async def user_worker_snapshot(self) -> dict[str, Any]:
+        return {
+            "enabled": self._user_workers_enabled,
+            "queues": await self._user_worker_queue.snapshot(),
+        }
+
+    async def close_user_worker_job(self, job_id: str) -> bool:
+        return await self._user_worker_queue.cancel_job(job_id)
+
+    async def enqueue_user_worker_job(
+        self,
+        *,
+        user_key: str | None,
+        job_id: str,
+        job_type: str,
+        run: Callable[[], Awaitable[None]],
+    ) -> None:
+        if not self._user_workers_enabled:
+            raise RuntimeError("Strategy Studio workers are disabled")
+        await self._user_worker_queue.enqueue(
+            user_key=user_key,
+            job_id=job_id,
+            job_type=job_type,
+            run=run,
+        )
+
+    def resolve_worker_user_key(
+        self,
+        *,
+        workspace: StrategyStudioWorkspace | None = None,
+        context: Mapping[str, Any] | None = None,
+    ) -> str:
+        return self._resolve_worker_user_key(workspace, context)
+
+    @staticmethod
+    def _resolve_worker_user_key(
+        workspace: StrategyStudioWorkspace | None,
+        variables: Mapping[str, Any] | None,
+    ) -> str:
+        payload = variables if isinstance(variables, Mapping) else {}
+        tenant_id = str(
+            payload.get("__cloudTenantId__")
+            or payload.get("cloudTenantId")
+            or getattr(workspace, "tenant_id", None)
+            or "local"
+        ).strip()
+        user_id = str(
+            payload.get("__cloudUserId__")
+            or payload.get("cloudUserId")
+            or getattr(workspace, "owner_user_id", None)
+            or "guest"
+        ).strip()
+        return f"{tenant_id or 'local'}:{user_id or 'guest'}"
 
     async def _execute_workflow_run_task(
         self,

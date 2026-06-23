@@ -98,11 +98,12 @@ type CompareColumn = {
   label: string;
   numeric?: boolean;
 };
-type ExitScenarioType = 'fixed' | 'atr' | 'trail_atr';
+type ExitScenarioType = 'spec' | 'fixed' | 'atr' | 'trail_atr';
+type InlineExitScenarioType = Exclude<ExitScenarioType, 'spec'>;
 const BACKTEST_MARKET_TIMEZONE = 'America/New_York';
 const BACKTEST_CHART_PAGE_SIZE = 500;
 const BACKTEST_RUN_PAGE_SIZE = 10;
-const EXIT_SCENARIO_TYPES: ExitScenarioType[] = ['fixed', 'atr', 'trail_atr'];
+const EXIT_SCENARIO_TYPES: ExitScenarioType[] = ['spec', 'fixed', 'atr', 'trail_atr'];
 const COMPARE_COLUMNS: CompareColumn[] = [
   { key: 'runId', label: 'Run' },
   { key: 'strategyName', label: 'Workflow' },
@@ -555,11 +556,20 @@ const numberString = (value: unknown, fallback: string): string => (
   Number.isFinite(Number(value)) ? String(value) : fallback
 );
 
-const scenarioFromOverrideId = (value: unknown): ExitScenarioType => (
-  EXIT_SCENARIO_TYPES.includes(value as ExitScenarioType) ? value as ExitScenarioType : 'fixed'
-);
+const scenarioFromExitEngine = (exitEngine: Record<string, unknown>): ExitScenarioType => {
+  const source = String(exitEngine.source || '').trim().toLowerCase();
+  const overrideId = exitEngine.overrideId;
+  if (source === 'spec' || overrideId === 'spec') return 'spec';
+  return EXIT_SCENARIO_TYPES.includes(overrideId as ExitScenarioType) ? overrideId as ExitScenarioType : 'fixed';
+};
 
 const applyExitSpecToForm = (form: BacktestFormState, exitType: ExitScenarioType, spec: Record<string, unknown>): BacktestFormState => {
+  if (exitType === 'spec') {
+    return {
+      ...form,
+      selectedExitTypes: ['spec']
+    };
+  }
   const layers = asRecord(asRecord(spec.strategyEESpec).layers);
   const riskRules = Array.isArray(layers.risk) ? layers.risk.map(asRecord) : [];
   const profitRules = Array.isArray(layers.profit) ? layers.profit.map(asRecord) : [];
@@ -595,7 +605,7 @@ const formFromBacktestRequest = (
   const timeframes = Array.isArray(request.timeframes)
     ? request.timeframes.map(String).filter(Boolean)
     : [timeframe];
-  const exitType = scenarioFromOverrideId(exitEngine.overrideId);
+  const exitType = scenarioFromExitEngine(exitEngine);
   return applyExitSpecToForm(
     {
       ...current,
@@ -696,7 +706,7 @@ const timeframeMinutes = (timeframe: string): number => {
   return value;
 };
 
-const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unknown>, workflowId: string, timeframe: string) => {
+const buildExitEngineSpec = (type: InlineExitScenarioType, params: Record<string, unknown>, workflowId: string, timeframe: string) => {
   const offsetPrice = Number(params.offsetPrice || 8);
   const profitLossRatio = Number(params.profitLossRatio || 2);
   const atrPeriod = Number(params.atrPeriod || 14);
@@ -771,6 +781,22 @@ const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unkn
       layers: { risk: riskRules, profit: profitRules, state: [] },
       arbitration: { profitLayerMayOnlyTightenRisk: true }
     }
+  };
+};
+
+const buildExitEnginePayload = (type: ExitScenarioType, params: Record<string, unknown>, workflowId: string, timeframe: string) => {
+  if (type === 'spec') {
+    return {
+      id: 'spec',
+      source: 'spec',
+      overrideId: 'spec'
+    };
+  }
+  return {
+    id: type,
+    source: 'inline',
+    overrideId: type,
+    overrideSpec: buildExitEngineSpec(type, params, workflowId, timeframe)
   };
 };
 
@@ -1402,7 +1428,7 @@ export default function StudioBacktestsPage({
     atrMultiplier: '2',
     activateAtRR: '1',
     maxHoldingMinutes: '0',
-    selectedExitTypes: []
+    selectedExitTypes: ['spec']
   });
   const [batchPreview, setBatchPreview] = useState<Array<Record<string, unknown>>>([]);
   const [equitySectionRef, equityVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
@@ -2065,10 +2091,7 @@ export default function StudioBacktestsPage({
       startTime,
       endTime,
       exitEngine: {
-        id: exitType,
-        source: 'inline',
-        overrideId: exitType,
-        overrideSpec: buildExitEngineSpec(exitType, form, form.workflowId, form.timeframe)
+        ...buildExitEnginePayload(exitType, form, form.workflowId, form.timeframe)
       },
       parameters: { workflowVariables: {} },
       dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
@@ -2092,7 +2115,6 @@ export default function StudioBacktestsPage({
       return;
     }
     const exitType = exitTypes[0];
-    const overrideSpec = buildExitEngineSpec(exitType, form, form.workflowId, form.timeframe);
     const payload = {
       workflowId: form.workflowId,
       name: workflows.find((item) => item.workflowId === form.workflowId)?.name,
@@ -2103,7 +2125,7 @@ export default function StudioBacktestsPage({
       dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
       execution: { initialCash: Number(form.initialCash), defaultQuantity: Number(form.defaultQuantity || 1), commissionModel: form.commissionModel, flattenAtEnd: true },
       risk: { enabled: false },
-      exitEngine: { source: 'inline', overrideId: exitType, overrideSpec }
+      exitEngine: buildExitEnginePayload(exitType, form, form.workflowId, form.timeframe)
     };
     const response = await createBacktestRun(payload);
     setModalOpen(false);
@@ -3153,7 +3175,7 @@ export default function StudioBacktestsPage({
               <div className={styles.formWide}>
                 <div className={styles.scenarioTitle}>EE rules</div>
                 <div className={styles.eeRuleGrid}>
-                  {(['fixed', 'atr', 'trail_atr'] as ExitScenarioType[]).map((type) => (
+                  {EXIT_SCENARIO_TYPES.map((type) => (
                     <div key={type} className={clsx(styles.eeRuleCard, form.selectedExitTypes.includes(type) && styles.eeRuleCardActive)}>
                       <label className={styles.eeRuleToggle}>
                         <input
@@ -3168,9 +3190,9 @@ export default function StudioBacktestsPage({
                             }));
                           }}
                         />
-                        <span>{type === 'fixed' ? 'Fixed RR' : type === 'atr' ? 'ATR Target' : 'Trailing ATR'}</span>
+                        <span>{type === 'spec' ? 'Spec' : type === 'fixed' ? 'Fixed RR' : type === 'atr' ? 'ATR Target' : 'Trailing ATR'}</span>
                       </label>
-                      {form.selectedExitTypes.includes(type) ? (
+                      {form.selectedExitTypes.includes(type) && type !== 'spec' ? (
                         <div className={styles.eeRuleFields}>
                           {type === 'fixed' ? (
                             <>
@@ -3222,7 +3244,7 @@ export default function StudioBacktestsPage({
                   ))}
                 </div>
               </div>
-              {form.selectedExitTypes.length ? (
+              {form.selectedExitTypes.some((type) => type !== 'spec') ? (
                 <label>
                   Max Holding Duration (minutes)
                   <input type="number" value={form.maxHoldingMinutes} onChange={(event) => setForm((current) => ({ ...current, maxHoldingMinutes: event.target.value }))} />

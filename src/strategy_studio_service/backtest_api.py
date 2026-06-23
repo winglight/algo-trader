@@ -64,6 +64,30 @@ def _monte_carlo_runner(request: Request) -> StudioMonteCarloRunner | None:
     return runner if isinstance(runner, StudioMonteCarloRunner) else None
 
 
+def _cloud_worker_context(request: Request) -> dict[str, str]:
+    context: dict[str, str] = {}
+    tenant_id = str(request.headers.get("x-cloud-tenant-id") or "").strip()
+    user_id = str(request.headers.get("x-cloud-user-id") or "").strip()
+    if tenant_id:
+        context["__cloudTenantId__"] = tenant_id
+    if user_id:
+        context["__cloudUserId__"] = user_id
+    return context
+
+
+def _with_worker_context(
+    payload: StudioBacktestRunCreateRequest,
+    request: Request,
+) -> StudioBacktestRunCreateRequest:
+    context = _cloud_worker_context(request)
+    if not context:
+        return payload
+    merged = dict(payload.worker_context or {})
+    merged.update(context)
+    payload.worker_context = merged
+    return payload
+
+
 @router.get("/strategy-studio/backtests/runs", response_model=StudioBacktestRunsResponse)
 async def list_backtest_runs(
     request: Request,
@@ -100,7 +124,7 @@ async def create_backtest_run(
     request: Request,
 ) -> StudioBacktestRunResponse:
     try:
-        run = await _runner(request).create_run(payload)
+        run = await _runner(request).create_run(_with_worker_context(payload, request))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValueError as exc:

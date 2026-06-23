@@ -125,6 +125,7 @@ class StudioBacktestRunCreateRequest(BaseModel):
     post_run_analyses: StudioBacktestPostRunAnalysesConfig = Field(default_factory=StudioBacktestPostRunAnalysesConfig, alias="postRunAnalyses")
     tags: list[str] = Field(default_factory=list)
     batch_id: str | None = Field(default=None, alias="batchId")
+    worker_context: dict[str, Any] = Field(default_factory=dict, alias="workerContext")
 
     @model_validator(mode="after")
     def _validate_request(self) -> "StudioBacktestRunCreateRequest":

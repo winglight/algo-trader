@@ -131,6 +131,7 @@ class StudioSimulationRunCreateRequest(BaseModel):
     )
     post_run_analyses: StudioSimulationPostRunAnalysesConfig = Field(default_factory=StudioSimulationPostRunAnalysesConfig, alias="postRunAnalyses")
     tags: list[str] = Field(default_factory=list)
+    worker_context: dict[str, Any] = Field(default_factory=dict, alias="workerContext")
 
     @model_validator(mode="after")
     def _validate_request(self) -> "StudioSimulationRunCreateRequest":

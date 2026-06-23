@@ -51,6 +51,30 @@ def _ai_evaluation_service(request: Request) -> StudioSimulationAiEvaluationServ
     return service
 
 
+def _cloud_worker_context(request: Request) -> dict[str, str]:
+    context: dict[str, str] = {}
+    tenant_id = str(request.headers.get("x-cloud-tenant-id") or "").strip()
+    user_id = str(request.headers.get("x-cloud-user-id") or "").strip()
+    if tenant_id:
+        context["__cloudTenantId__"] = tenant_id
+    if user_id:
+        context["__cloudUserId__"] = user_id
+    return context
+
+
+def _with_worker_context(
+    payload: StudioSimulationRunCreateRequest,
+    request: Request,
+) -> StudioSimulationRunCreateRequest:
+    context = _cloud_worker_context(request)
+    if not context:
+        return payload
+    merged = dict(payload.worker_context or {})
+    merged.update(context)
+    payload.worker_context = merged
+    return payload
+
+
 @router.get("/strategy-studio/simulations/runs", response_model=StudioSimulationRunsResponse)
 async def list_simulation_runs(
     request: Request,
@@ -70,7 +94,7 @@ async def create_simulation_run(
     request: Request,
 ) -> StudioSimulationRunResponse:
     try:
-        run = await _runner(request).create_run(payload)
+        run = await _runner(request).create_run(_with_worker_context(payload, request))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValueError as exc:

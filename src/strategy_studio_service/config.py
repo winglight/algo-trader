@@ -44,6 +44,13 @@ class StrategyStudioServiceSettings:
     bundle_signature_key_id: str = "studio-default"
     bundle_signature_secret: str = "strategy-studio-dev-signing-secret"
     coded_signal_execution_mode: str = "in_process"
+    worker_container_mode: str = "process"
+    worker_image: str | None = None
+    worker_network: str | None = None
+    worker_memory: str = "1024m"
+    worker_cpus: str = "1.0"
+    worker_pids_limit: int = 256
+    worker_mount_app: bool = False
 
 
 def _parse_bool(value: str | None) -> bool | None:
@@ -217,5 +224,34 @@ def load_strategy_studio_service_settings(
         coded_signal_execution_mode=(
             (env_map.get("STRATEGY_STUDIO_CODED_SIGNAL_EXECUTION_MODE") or "").strip().lower()
             or defaults.coded_signal_execution_mode
+        ),
+        worker_container_mode=(
+            (env_map.get("STRATEGY_STUDIO_WORKER_CONTAINER_MODE") or "").strip().lower()
+            or defaults.worker_container_mode
+        ),
+        worker_image=(
+            (env_map.get("STRATEGY_STUDIO_WORKER_IMAGE") or "").strip()
+            or defaults.worker_image
+        ),
+        worker_network=(
+            (env_map.get("STRATEGY_STUDIO_WORKER_NETWORK") or "").strip()
+            or defaults.worker_network
+        ),
+        worker_memory=(
+            (env_map.get("STRATEGY_STUDIO_WORKER_MEMORY") or "").strip()
+            or defaults.worker_memory
+        ),
+        worker_cpus=(
+            (env_map.get("STRATEGY_STUDIO_WORKER_CPUS") or "").strip()
+            or defaults.worker_cpus
+        ),
+        worker_pids_limit=_coerce_int(
+            env_map.get("STRATEGY_STUDIO_WORKER_PIDS_LIMIT"),
+            defaults.worker_pids_limit,
+        ),
+        worker_mount_app=bool(
+            _parse_bool(env_map.get("STRATEGY_STUDIO_WORKER_MOUNT_APP"))
+            if env_map.get("STRATEGY_STUDIO_WORKER_MOUNT_APP") is not None
+            else defaults.worker_mount_app
         ),
     )

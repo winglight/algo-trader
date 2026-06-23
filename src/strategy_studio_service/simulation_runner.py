@@ -7,6 +7,7 @@ import contextlib
 import copy
 import json
 import os
+import re
 import resource
 import signal
 import subprocess
@@ -265,6 +266,7 @@ class StudioSimulationRunner:
         self._monte_carlo_repository = monte_carlo_repository
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._worker_processes: dict[str, subprocess.Popen[Any]] = {}
+        self._worker_container_names: dict[str, str] = {}
         self._worker_monitor_tasks: dict[str, asyncio.Task[None]] = {}
         self._cancel_requested: set[str] = set()
         self._conditions: dict[str, asyncio.Condition] = {}
@@ -307,6 +309,8 @@ class StudioSimulationRunner:
         return run
 
     async def create_run(self, request: StudioSimulationRunCreateRequest) -> StudioSimulationRunSummary:
+        if not self._studio_service.are_user_workers_enabled():
+            raise ValueError("Strategy Studio workers are disabled")
         workflow_version = request.workflow_version
         if workflow_version is None:
             with contextlib.suppress(Exception):
@@ -328,11 +332,66 @@ class StudioSimulationRunner:
         )
         self._condition(run_id)
         if self._execution_mode == "subprocess":
-            self._spawn_run_worker(run_id)
+            self._tasks[run_id] = asyncio.create_task(self._spawn_run_worker_via_user_queue(run_id, request))
         else:
-            self._tasks[run_id] = asyncio.create_task(self._run(run_id))
+            self._tasks[run_id] = asyncio.create_task(self._run_via_user_worker_queue(run_id, request))
         await self._notify(run_id)
         return run
+
+    async def _run_via_user_worker_queue(
+        self,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+    ) -> None:
+        user_key = self._studio_service.resolve_worker_user_key(context=request.worker_context)
+
+        async def _run() -> None:
+            await self._run(run_id)
+
+        await self._studio_service.enqueue_user_worker_job(
+            user_key=user_key,
+            job_id=run_id,
+            job_type="simulation_run",
+            run=_run,
+        )
+
+    async def _spawn_run_worker_via_user_queue(
+        self,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+    ) -> None:
+        user_key = self._studio_service.resolve_worker_user_key(context=request.worker_context)
+
+        async def _run() -> None:
+            try:
+                self._spawn_run_worker(run_id)
+                await self._wait_for_terminal_run(run_id)
+            except Exception as exc:  # noqa: BLE001
+                await self._repository.mark_run_failed(
+                    run_id,
+                    status_message="Simulation worker failed to start.",
+                    error_message=str(exc),
+                )
+                await self._log(run_id, "error", f"Simulation worker failed to start: {exc}", {})
+                await self._notify(run_id)
+
+        await self._studio_service.enqueue_user_worker_job(
+            user_key=user_key,
+            job_id=run_id,
+            job_type="simulation_run",
+            run=_run,
+        )
+
+    async def _wait_for_terminal_run(self, run_id: str) -> None:
+        while True:
+            run = await self._repository.get_run(run_id)
+            if run is None or run.status in {"completed", "failed", "cancelled"}:
+                return
+            await self.wait_for_update(
+                run_id,
+                last_version=self._stream_versions.get(run_id, 0),
+                timeout=5.0,
+            )
 
     async def recover_interrupted_runs(self) -> list[str]:
         interrupted = await self._repository.mark_interrupted_runs()
@@ -5844,6 +5903,14 @@ class StudioSimulationRunner:
 
     def _spawn_run_worker(self, run_id: str) -> None:
         self._terminate_worker(run_id)
+        if self._worker_container_mode() == "docker":
+            process = self._spawn_run_worker_container(run_id)
+            self._worker_processes[run_id] = process
+            monitor_task = self._worker_monitor_tasks.pop(run_id, None)
+            if monitor_task is not None and not monitor_task.done():
+                monitor_task.cancel()
+            self._worker_monitor_tasks[run_id] = asyncio.create_task(self._monitor_run_worker(run_id, process))
+            return
         env = dict(os.environ)
         env.update(
             {
@@ -5869,6 +5936,213 @@ class StudioSimulationRunner:
         if monitor_task is not None and not monitor_task.done():
             monitor_task.cancel()
         self._worker_monitor_tasks[run_id] = asyncio.create_task(self._monitor_run_worker(run_id, process))
+
+    def _spawn_run_worker_container(self, run_id: str) -> subprocess.Popen[Any]:
+        image = str(os.getenv("STRATEGY_STUDIO_WORKER_IMAGE") or "").strip()
+        if not image:
+            raise RuntimeError("STRATEGY_STUDIO_WORKER_IMAGE is required when worker container mode is docker")
+        container_name = self._worker_container_name(run_id)
+        self._worker_container_names[run_id] = container_name
+        command = self._worker_container_command(run_id, image=image, container_name=container_name)
+        return subprocess.Popen(command, cwd=os.getcwd(), start_new_session=True)
+
+    @staticmethod
+    def _worker_container_mode() -> str:
+        return str(
+            os.getenv("STRATEGY_STUDIO_WORKER_CONTAINER_MODE")
+            or os.getenv("STUDIO_SIM_WORKER_CONTAINER_MODE")
+            or "process"
+        ).strip().lower()
+
+    @staticmethod
+    def _worker_container_name(run_id: str) -> str:
+        safe_run_id = re.sub(r"[^a-zA-Z0-9_.-]+", "-", str(run_id or "run")).strip("-")[:48] or "run"
+        return f"strategy-studio-worker-{safe_run_id}"
+
+    def _worker_container_command(self, run_id: str, *, image: str, container_name: str) -> list[str]:
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "--name",
+            container_name,
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--pids-limit",
+            str(self._coerce_positive_int(os.getenv("STRATEGY_STUDIO_WORKER_PIDS_LIMIT"), 256) or 256),
+            "--memory",
+            str(os.getenv("STRATEGY_STUDIO_WORKER_MEMORY") or "1024m"),
+            "--cpus",
+            str(os.getenv("STRATEGY_STUDIO_WORKER_CPUS") or "1.0"),
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=256m",
+        ]
+        network = str(os.getenv("STRATEGY_STUDIO_WORKER_NETWORK") or "").strip()
+        command.extend(["--network", network or "none"])
+        if self._env_flag("STRATEGY_STUDIO_WORKER_MOUNT_APP"):
+            command.extend(["-v", f"{os.getcwd()}:/app:ro", "-w", "/app"])
+        for key, value in self._worker_container_env(run_id).items():
+            command.extend(["-e", f"{key}={value}"])
+        command.extend(
+            [
+                image,
+                "python",
+                "-m",
+                "src.strategy_studio_service.simulation_worker",
+                run_id,
+            ]
+        )
+        return command
+
+    @staticmethod
+    def _worker_container_env(run_id: str) -> dict[str, str]:
+        allowed_names = {
+            "LOG_DIR",
+            "MARIADB_URL",
+            "PYTHONPATH",
+            "REDIS_URL",
+            "STRATEGY_STUDIO_CODED_SIGNAL_EXECUTION_MODE",
+            "STRATEGY_STUDIO_SERVICE_DB_SCHEMA",
+            "STRATEGY_STUDIO_SERVICE_REGISTRY_ENABLED",
+        }
+        env = {key: str(os.environ[key]) for key in allowed_names if os.environ.get(key)}
+        env.update(
+            {
+                "STUDIO_SIMULATION_WORKER_MODE": "1",
+                "STUDIO_SIM_EXECUTION_MODE": "inline",
+                "STUDIO_SIM_SKIP_INTERRUPTED_MARK": "1",
+                "STRATEGY_STUDIO_SERVICE_REGISTRY_ENABLED": "false",
+                "STUDIO_WORKER_RUN_ID": run_id,
+            }
+        )
+        return env
+
+    def list_external_workers(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for run_id, process in self._worker_processes.items():
+            container_name = self._worker_container_names.get(run_id)
+            stats = self._docker_container_stats(container_name) if container_name else {}
+            items.append(
+                {
+                    "id": container_name or f"process:{process.pid}",
+                    "runId": run_id,
+                    "jobType": "simulation_run",
+                    "runtime": "docker" if container_name else "process",
+                    "status": "running" if process.poll() is None else "exited",
+                    "pid": process.pid,
+                    "containerName": container_name,
+                    "cpuPercent": stats.get("cpuPercent"),
+                    "memoryUsageBytes": stats.get("memoryUsageBytes"),
+                    "memoryLimitBytes": stats.get("memoryLimitBytes"),
+                    "memoryPercent": stats.get("memoryPercent"),
+                    "networkRxBytes": stats.get("networkRxBytes"),
+                    "networkTxBytes": stats.get("networkTxBytes"),
+                }
+            )
+        return items
+
+    async def close_external_worker(self, worker_id: str) -> bool:
+        normalized = str(worker_id or "").strip()
+        if not normalized:
+            return False
+        for run_id, process in list(self._worker_processes.items()):
+            container_name = self._worker_container_names.get(run_id)
+            process_id = f"process:{process.pid}"
+            if normalized in {run_id, process_id, str(container_name or "")}:
+                self._terminate_worker(run_id)
+                await self._repository.mark_run_failed(
+                    run_id,
+                    status_message="Simulation worker closed by administrator.",
+                    error_message="Simulation worker closed by administrator.",
+                )
+                await self._log(run_id, "warning", "Simulation worker closed by administrator", {"workerId": normalized})
+                await self._notify(run_id)
+                return True
+        return False
+
+    @staticmethod
+    def _docker_container_stats(container_name: str | None) -> dict[str, Any]:
+        if not container_name:
+            return {}
+        try:
+            result = subprocess.run(
+                ["docker", "stats", "--no-stream", "--format", "json", container_name],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except Exception:
+            return {}
+        if result.returncode != 0:
+            return {}
+        line = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
+        if not line:
+            return {}
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            return {}
+        return {
+            "cpuPercent": StudioSimulationRunner._parse_percent(payload.get("CPUPerc")),
+            "memoryUsageBytes": StudioSimulationRunner._parse_size_pair(payload.get("MemUsage"))[0],
+            "memoryLimitBytes": StudioSimulationRunner._parse_size_pair(payload.get("MemUsage"))[1],
+            "memoryPercent": StudioSimulationRunner._parse_percent(payload.get("MemPerc")),
+            "networkRxBytes": StudioSimulationRunner._parse_size_pair(payload.get("NetIO"))[0],
+            "networkTxBytes": StudioSimulationRunner._parse_size_pair(payload.get("NetIO"))[1],
+        }
+
+    @staticmethod
+    def _parse_percent(value: Any) -> float | None:
+        text = str(value or "").strip().rstrip("%")
+        if not text:
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _parse_size_pair(value: Any) -> tuple[int | None, int | None]:
+        text = str(value or "").strip()
+        if "/" not in text:
+            return (None, None)
+        left, right = text.split("/", 1)
+        return (
+            StudioSimulationRunner._parse_size_bytes(left),
+            StudioSimulationRunner._parse_size_bytes(right),
+        )
+
+    @staticmethod
+    def _parse_size_bytes(value: Any) -> int | None:
+        text = str(value or "").strip()
+        match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B|B)?", text, re.IGNORECASE)
+        if not match:
+            return None
+        amount = float(match.group(1))
+        unit = (match.group(2) or "B").lower()
+        multiplier_by_unit = {
+            "b": 1,
+            "kb": 1000,
+            "kib": 1024,
+            "mb": 1000**2,
+            "mib": 1024**2,
+            "gb": 1000**3,
+            "gib": 1024**3,
+            "tb": 1000**4,
+            "tib": 1024**4,
+        }
+        multiplier = multiplier_by_unit.get(unit)
+        if multiplier is None:
+            return None
+        return int(amount * multiplier)
+
+    @staticmethod
+    def _env_flag(name: str) -> bool:
+        return str(os.getenv(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
     async def _monitor_run_worker(self, run_id: str, process: subprocess.Popen[Any]) -> None:
         try:
@@ -5913,6 +6187,16 @@ class StudioSimulationRunner:
                 self._worker_monitor_tasks.pop(run_id, None)
 
     def _terminate_worker(self, run_id: str) -> None:
+        container_name = self._worker_container_names.pop(run_id, None)
+        if container_name:
+            with contextlib.suppress(Exception):
+                subprocess.run(
+                    ["docker", "kill", container_name],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
         process = self._worker_processes.pop(run_id, None)
         if process is None:
             return

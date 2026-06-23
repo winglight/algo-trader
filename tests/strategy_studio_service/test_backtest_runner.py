@@ -818,6 +818,50 @@ def test_full_workflow_signal_rows_are_mapped_without_per_bar_replay() -> None:
     assert signals[10]["action"] == "BUY"
 
 
+def test_workflow_signal_rows_fall_back_to_per_bar_latest_signal() -> None:
+    class _Engine:
+        def __init__(self, signal_index: int) -> None:
+            self.calls = 0
+            self.signal_index = signal_index
+
+        async def run(self, *_args, **kwargs) -> SimpleNamespace:
+            self.calls += 1
+            inputs = kwargs.get("inputs") or {}
+            bars = inputs.get("bars") or []
+            bar = inputs.get("bar") or {}
+            if len(bars) == self.signal_index + 1:
+                return SimpleNamespace(
+                    status="completed",
+                    output={
+                        "data": {
+                            "latestSignal": {
+                                "timestamp": bar["timestamp"].isoformat(),
+                                "symbol": "MNQ",
+                                "action": "BUY",
+                                "entryPrice": 101.0,
+                            }
+                        }
+                    },
+                )
+            return SimpleNamespace(status="completed", output={"data": {}})
+
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars(12)
+    engine = _Engine(signal_index=10)
+    runner._studio_service = SimpleNamespace(_workflow_engine=engine)
+
+    signals = runner._try_compute_fast_signals(
+        SimpleNamespace(nodes=[SimpleNamespace(type="strategy.trend_tracker", config={})]),
+        bars,
+        _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+    )
+
+    assert engine.calls == 1 + len(bars)
+    assert signals is not None
+    assert signals[10] is not None
+    assert signals[10]["action"] == "BUY"
+
+
 def test_fast_signals_falls_back_for_unoptimized_business_nodes() -> None:
     class _Engine:
         def __init__(self, signal_timestamp: str) -> None:

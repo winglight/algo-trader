@@ -609,6 +609,8 @@ class StudioBacktestRunner:
         )
 
     async def create_run(self, request: StudioBacktestRunCreateRequest) -> StudioBacktestRunSummary:
+        if not self._studio_service.are_user_workers_enabled():
+            raise ValueError("Strategy Studio workers are disabled")
         run_id = f"sbt_{uuid4().hex[:12]}"
         workflow = self._studio_service._resolve_workflow_definition(
             workspace=None,
@@ -669,8 +671,22 @@ class StudioBacktestRunner:
         state = _RunState(request=request, summary=summary)
         self._runs[run_id] = state
         await self._persist_run_now(run_id)
-        state.task = asyncio.create_task(self._run(run_id))
+        state.task = asyncio.create_task(self._run_via_user_worker_queue(run_id))
         return summary
+
+    async def _run_via_user_worker_queue(self, run_id: str) -> None:
+        state = self._state(run_id)
+        user_key = self._studio_service.resolve_worker_user_key(context=state.request.worker_context)
+
+        async def _run() -> None:
+            await self._run(run_id)
+
+        await self._studio_service.enqueue_user_worker_job(
+            user_key=user_key,
+            job_id=run_id,
+            job_type="backtest_run",
+            run=_run,
+        )
 
     async def rerun(self, run_id: str) -> StudioBacktestRunSummary:
         request = self._state(run_id).request.model_copy(deep=True)
@@ -2327,15 +2343,15 @@ class StudioBacktestRunner:
                 strategy_node = node
                 break
         if strategy_node is None:
-            return self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
+            return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
         if self._workflow_has_unsupported_fast_signal_business_nodes(workflow):
-            return self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
+            return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
         if (
             market_data is not None
             and self._workflow_requires_full_vector_run(workflow, market_data)
             and self._find_node(workflow, "risk.trend_guardrails") is None
         ):
-            return self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
+            return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
         strategy_config = dict(getattr(strategy_node, "config", {}) or {})
         strategy_type = str(strategy_config.get("strategyType") or strategy_config.get("strategy") or "").strip().lower()
         if strategy_type == COMBINED_RSI_PIVOT_STRATEGY_TYPE:
@@ -2346,7 +2362,7 @@ class StudioBacktestRunner:
             )
         indicator_config = self._resolve_indicator_pack_config(workflow)
         if not indicator_config:
-            return self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
+            return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
         return self._compute_signal_rule_engine_signals(
             bars,
             request,
@@ -2378,6 +2394,18 @@ class StudioBacktestRunner:
             if str(getattr(node, "type", "") or "") == "feature.indicator_pack":
                 return dict(getattr(node, "config", {}) or {})
         return {}
+
+    def _try_compute_workflow_signal_rows(
+        self,
+        workflow: Any,
+        bars: list[dict[str, Any]],
+        request: StudioBacktestRunCreateRequest,
+        market_data: _BacktestMarketData | None = None,
+    ) -> list[Mapping[str, Any] | None] | None:
+        signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
+        if signals is not None:
+            return signals
+        return self._try_compute_per_bar_workflow_signal_rows(workflow, bars, request, market_data)
 
     def _try_compute_full_workflow_signal_rows(
         self,
@@ -2424,6 +2452,102 @@ class StudioBacktestRunner:
                 matched += 1
             signals.append(signal)
         return signals if matched > 0 else None
+
+    def _try_compute_per_bar_workflow_signal_rows(
+        self,
+        workflow: Any,
+        bars: list[dict[str, Any]],
+        request: StudioBacktestRunCreateRequest,
+        market_data: _BacktestMarketData | None = None,
+    ) -> list[Mapping[str, Any] | None] | None:
+        signals: list[Mapping[str, Any] | None] = []
+        matched = 0
+        for index, bar in enumerate(bars):
+            inputs = self._build_per_bar_workflow_inputs(bars, index, request, market_data)
+            try:
+                run = asyncio.run(
+                    self._studio_service._workflow_engine.run(
+                        workflow,
+                        inputs=inputs,
+                        variables={
+                            **request.parameters.workflow_variables,
+                            "runtimeMode": "backtest",
+                            "symbol": request.symbols[0],
+                            "timeframe": request.timeframe,
+                            "timezone": BACKTEST_MARKET_TIMEZONE,
+                        },
+                    )
+                )
+            except Exception:
+                return None
+            if run.status != "completed":
+                return None
+            signal = self._select_signal_for_bar(_engine_extract_signal_rows(run.output), bar)
+            if signal is not None:
+                matched += 1
+            signals.append(signal)
+        return signals if matched > 0 else None
+
+    def _build_per_bar_workflow_inputs(
+        self,
+        bars: list[dict[str, Any]],
+        index: int,
+        request: StudioBacktestRunCreateRequest,
+        market_data: _BacktestMarketData | None = None,
+    ) -> dict[str, Any]:
+        current_bar = bars[index]
+        current_time = current_bar.get("timestamp") or current_bar.get("time")
+        scoped_bars = bars[: index + 1]
+        inputs: dict[str, Any] = {
+            "bars": scoped_bars,
+            "bar": current_bar,
+            "symbol": request.symbols[0],
+            "timeframe": request.timeframe,
+            **request.parameters.strategy_inputs,
+        }
+        if market_data is None:
+            return inputs
+        inputs["barsBySubscription"] = {}
+        for subscription in market_data.subscriptions:
+            node_bars = market_data.bars_by_subscription.get(subscription.node_id or "")
+            if node_bars is None:
+                node_bars = (
+                    market_data.primary_bars
+                    if subscription.symbol == market_data.primary_symbol and subscription.timeframe == market_data.primary_timeframe
+                    else []
+                )
+            scoped_node_bars = self._bars_at_or_before(node_bars, current_time)
+            inputs["barsBySubscription"][f"{subscription.symbol}|{subscription.timeframe}"] = scoped_node_bars
+            if subscription.node_id:
+                inputs[subscription.node_id] = {
+                    "symbol": subscription.symbol,
+                    "timeframe": subscription.timeframe,
+                    "bars": scoped_node_bars,
+                }
+        return inputs
+
+    @classmethod
+    def _select_signal_for_bar(
+        cls,
+        rows: list[dict[str, Any]],
+        bar: Mapping[str, Any],
+    ) -> Mapping[str, Any] | None:
+        if not rows:
+            return None
+        bar_timestamp = cls._normalize_signal_timestamp(bar.get("timestamp") or bar.get("time"))
+        if bar_timestamp:
+            for row in reversed(rows):
+                row_timestamp = cls._normalize_signal_timestamp(row.get("timestamp") or row.get("time"))
+                if row_timestamp == bar_timestamp:
+                    return row
+        return rows[-1]
+
+    @classmethod
+    def _bars_at_or_before(cls, bars: list[dict[str, Any]], value: Any) -> list[dict[str, Any]]:
+        timestamp = cls._coerce_bar_timestamp(value)
+        if timestamp is None:
+            return list(bars)
+        return [bar for bar in bars if (cls._coerce_bar_timestamp(bar.get("timestamp") or bar.get("time")) or timestamp) <= timestamp]
 
     def _build_vector_workflow_inputs(
         self,

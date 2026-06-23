@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response, status
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from src.common.schemas import StrategySpecDocument
 from src.common.discovery import ServiceDiscoveryError, build_service_url
@@ -68,6 +69,10 @@ from .service import StrategyStudioService
 router = APIRouter(tags=["strategy-studio"])
 
 
+class StrategyStudioWorkerConfigUpdateRequest(BaseModel):
+    enabled: bool
+
+
 def _get_service(request: Request) -> StrategyStudioService:
     service = getattr(request.app.state, "strategy_studio_service", None)
     if not isinstance(service, StrategyStudioService):
@@ -76,6 +81,33 @@ def _get_service(request: Request) -> StrategyStudioService:
             detail="Strategy Studio service unavailable",
         )
     return service
+
+
+def _get_simulation_runner(request: Request) -> Any | None:
+    return getattr(request.app.state, "strategy_studio_simulation_runner", None)
+
+
+def _cloud_worker_context(request: Request) -> dict[str, str]:
+    tenant_id = str(request.headers.get("x-cloud-tenant-id") or "").strip()
+    user_id = str(request.headers.get("x-cloud-user-id") or "").strip()
+    context: dict[str, str] = {}
+    if tenant_id:
+        context["__cloudTenantId__"] = tenant_id
+    if user_id:
+        context["__cloudUserId__"] = user_id
+    return context
+
+
+def _with_worker_context(
+    payload: StrategyStudioWorkflowRunRequest,
+    request: Request,
+) -> StrategyStudioWorkflowRunRequest:
+    context = _cloud_worker_context(request)
+    if not context:
+        return payload
+    variables = dict(payload.variables or {})
+    variables.update({key: value for key, value in context.items() if value})
+    return payload.model_copy(update={"variables": variables})
 
 
 async def _resolve_upstream_base_url(request: Request, service_names: tuple[str, ...]) -> str:
@@ -175,6 +207,72 @@ async def proxy_sim_templates(request: Request) -> Response:
         service_names=("simulation", "sim", "simulation-service"),
         upstream_path="/sim/templates",
     )
+
+
+@router.get("/strategy-studio/workers")
+async def list_strategy_studio_workers(request: Request) -> dict[str, Any]:
+    service = _get_service(request)
+    snapshot = await service.user_worker_snapshot()
+    queues = snapshot.get("queues") if isinstance(snapshot.get("queues"), dict) else {}
+    items: list[dict[str, Any]] = []
+    for user_key, state in queues.items():
+        if not isinstance(state, dict):
+            continue
+        active_job_id = state.get("activeJobId")
+        if not active_job_id:
+            continue
+        items.append(
+            {
+                "id": str(active_job_id),
+                "userKey": str(user_key),
+                "jobId": str(active_job_id),
+                "jobType": state.get("activeJobType") or "worker_job",
+                "runtime": "logical",
+                "status": "running",
+                "queued": int(state.get("queued") or 0),
+                "closeable": True,
+                "cpuPercent": None,
+                "memoryUsageBytes": None,
+                "memoryLimitBytes": None,
+                "memoryPercent": None,
+                "networkRxBytes": None,
+                "networkTxBytes": None,
+            }
+        )
+    simulation_runner = _get_simulation_runner(request)
+    if simulation_runner is not None and hasattr(simulation_runner, "list_external_workers"):
+        for item in simulation_runner.list_external_workers():
+            worker = dict(item)
+            worker["closeable"] = True
+            items.append(worker)
+    return {
+        "enabled": bool(snapshot.get("enabled", True)),
+        "items": items,
+        "queues": queues,
+    }
+
+
+@router.put("/strategy-studio/workers/config")
+async def update_strategy_studio_worker_config(
+    payload: StrategyStudioWorkerConfigUpdateRequest,
+    request: Request,
+) -> dict[str, Any]:
+    enabled = _get_service(request).set_user_workers_enabled(payload.enabled)
+    return {"enabled": enabled}
+
+
+@router.post("/strategy-studio/workers/{worker_id}/close")
+async def close_strategy_studio_worker(worker_id: str, request: Request) -> dict[str, Any]:
+    service = _get_service(request)
+    closed_logical = await service.close_user_worker_job(worker_id)
+    simulation_runner = _get_simulation_runner(request)
+    closed_external = False
+    if simulation_runner is not None and hasattr(simulation_runner, "close_external_worker"):
+        closed_external = bool(await simulation_runner.close_external_worker(worker_id))
+    closed = closed_logical or closed_external
+    if not closed:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Worker not found")
+    return {"closed": True, "workerId": worker_id}
 
 
 @router.get(
@@ -607,7 +705,7 @@ async def run_workflow_by_id(
 ) -> StrategyStudioWorkflowRunResponse:
     scoped_payload = payload.model_copy(deep=True)
     scoped_payload.workflow_id = workflow_id
-    return await _get_service(request).run_workflow(scoped_payload)
+    return await _get_service(request).run_workflow(_with_worker_context(scoped_payload, request))
 
 
 @router.post(
@@ -622,7 +720,7 @@ async def run_workflow_by_id_async(
     scoped_payload = payload.model_copy(deep=True)
     scoped_payload.workflow_id = workflow_id
     scoped_payload.async_mode = True
-    return await _get_service(request).run_workflow(scoped_payload)
+    return await _get_service(request).run_workflow(_with_worker_context(scoped_payload, request))
 
 
 @router.delete("/strategy-studio/workflows/{workflow_id}")
@@ -839,7 +937,7 @@ async def run_workflow(
     request: Request,
     payload: StrategyStudioWorkflowRunRequest,
 ) -> StrategyStudioWorkflowRunResponse:
-    return await _get_service(request).run_workflow(payload)
+    return await _get_service(request).run_workflow(_with_worker_context(payload, request))
 
 
 @router.post(
@@ -852,7 +950,7 @@ async def run_workflow_async(
 ) -> StrategyStudioWorkflowRunResponse:
     scoped_payload = payload.model_copy(deep=True)
     scoped_payload.async_mode = True
-    return await _get_service(request).run_workflow(scoped_payload)
+    return await _get_service(request).run_workflow(_with_worker_context(scoped_payload, request))
 
 
 @router.post(

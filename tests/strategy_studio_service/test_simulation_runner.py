@@ -84,6 +84,35 @@ def _request_payload(**template_overrides: object) -> dict[str, object]:
     }
 
 
+def test_simulation_worker_container_command_is_hardened(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STRATEGY_STUDIO_WORKER_NETWORK", "studio-workers")
+    monkeypatch.setenv("STRATEGY_STUDIO_WORKER_MEMORY", "512m")
+    monkeypatch.setenv("STRATEGY_STUDIO_WORKER_CPUS", "0.5")
+    monkeypatch.setenv("MARIADB_URL", "mariadb://worker:secret@db:3306/algo")
+    command = StudioSimulationRunner._worker_container_command(
+        object.__new__(StudioSimulationRunner),
+        "ssim_test",
+        image="algo-worker:test",
+        container_name="strategy-studio-worker-ssim-test",
+    )
+
+    assert command[:3] == ["docker", "run", "--rm"]
+    assert "--read-only" in command
+    assert command[command.index("--cap-drop") + 1] == "ALL"
+    assert command[command.index("--security-opt") + 1] == "no-new-privileges"
+    assert command[command.index("--network") + 1] == "studio-workers"
+    assert command[command.index("--memory") + 1] == "512m"
+    assert command[command.index("--cpus") + 1] == "0.5"
+    assert "-v" not in command
+    assert "algo-worker:test" in command
+    assert command[-4:] == [
+        "python",
+        "-m",
+        "src.strategy_studio_service.simulation_worker",
+        "ssim_test",
+    ]
+
+
 def _workflow(
     order_spec: dict[str, object],
     risk_spec: dict[str, object] | None = None,
