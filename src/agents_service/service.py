@@ -13,11 +13,13 @@ from uuid import uuid4
 import httpx
 
 from src.common.node_semantics_registry import WORKFLOW_NODE_TYPES
+from src.common.ee_engine import SUPPORTED_EE_RULE_IDS
 from src.common.risk_ee_spec import (
     build_default_order_spec,
     build_minimal_risk_management_spec,
     build_strategy_exit_engine_spec,
 )
+from src.common.risk_runtime import SUPPORTED_RUNTIME_RISK_RULE_SCOPES, SUPPORTED_RUNTIME_RISK_RULE_TYPES
 from src.llm import LlmLogStore, LlmRunResult, LlmService
 from src.redis_client.pubsub import PubSubChannel
 
@@ -146,7 +148,11 @@ _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
     "decision.coded_signal": {
         "required": ["sourceCode"],
         "requiredConfigPurpose": {
-            "sourceCode": "Executable Python code for the coded signal node; must implement the strategy decision logic."
+            "sourceCode": (
+                "Executable Python code for the coded signal node; must define "
+                "def generate_signal(inputs, config, helpers): and implement the strategy decision logic."
+            ),
+            "entryFunction": "Set to generate_signal when sourceCode is used.",
         },
     },
     "decision.ee_signal_engine": {"required": []},
@@ -1544,6 +1550,11 @@ class AgentsService:
                 " 不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
                 " 每个 workflow.nodes[].config 必须满足附件 node_registry.json 中对应 nodeType 的 configSchema.required；"
                 " 如果使用 decision.coded_signal，config.sourceCode 必须存在且包含可执行 Python 策略决策代码，不能只给结构化规则说明。"
+                " decision.coded_signal 必须显式设置 config.entryFunction=\"generate_signal\"，"
+                "且 sourceCode 必须定义同步函数 def generate_signal(inputs, config, helpers):；"
+                "不得只定义 run(inputs)、generate(inputs) 或其他一参数入口。"
+                " sourceCode 只能 import datetime、zoneinfo、math、statistics；"
+                "不得 import os/sys/subprocess/pathlib/socket/requests 等系统、文件、网络或进程模块。"
                 " config.sourceCode 本身必须是合法 JSON 字符串：换行必须使用 \\n，Python 代码里的双引号必须转义；"
                 " 为减少 JSON 转义错误，sourceCode 内部字符串和 dict key 优先使用 Python 单引号。"
                 " workflow 必须可用于 research/backtest，因此最终输出必须是 execution.trade_signal_batch，"
@@ -1553,7 +1564,13 @@ class AgentsService:
                 " fromPath 必须使用 node_registry.json 允许的 market_bars 输出路径，优先 $.data.bars。"
                 " 如果策略算法需要自定义逻辑，使用 decision.coded_signal 承载决策代码或结构化规则，"
                 " 并连接到 execution.trade_signal_batch；不得把 source 或 decision 节点作为最终输出。"
-                " runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须显式存在。"
+                " runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须显式存在且 schemaVersion=simulation.v2。"
+                " runtimeSpecs.riskSpec.rules.*[] 只能使用 workflow_schema.json 和 workflow_spec_summary.json 中列出的 supportedRuleTypes；"
+                " 不得发明 environment_gate、bar_confirmation_gate、session_gate、max_concurrent_positions、"
+                " pyramiding_disabled、signal_cooldown、allowed_order_types 等未支持 Risk rule。"
+                " runtimeSpecs.eeSpec.strategyEESpec.layers.*[] 只能使用 workflow_schema.json 和 workflow_spec_summary.json 中列出的 supportedRuleIds；"
+                " 不得发明 fixed_atr_hard_stop、fixed_one_r_take_profit 等未支持 EE rule。"
+                " 如果策略需要的约束没有对应 Risk/EE rule，必须放入 decision.coded_signal 或 notes，不得写入 runtimeSpecs。"
                 " 节点、configSchema、edge、fromPath/toInputKey 必须严格遵循附件 node_registry.json 和 workflow_spec_summary.json。"
                 " 默认保持 research 安全配置，不要启用 live trading，不要生成 broker bracket/stop/take-profit 真实订单。"
             ),
@@ -1561,12 +1578,30 @@ class AgentsService:
 
     @staticmethod
     def _build_workflow_schema() -> dict[str, Any]:
+        risk_runtime_rule_schema = {
+            "type": "object",
+            "additionalProperties": True,
+            "required": ["type", "enabled", "params"],
+            "properties": {
+                "type": {"type": "string", "enum": sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES)},
+                "enabled": {"type": "boolean"},
+                "scope": {"type": ["string", "null"], "enum": ["preEntry", "order", "position", "account", "global", None]},
+                "params": {"type": "object"},
+                "description": {"type": ["string", "null"]},
+            },
+            "not": {
+                "anyOf": [
+                    {"required": ["ruleType"]},
+                    {"required": ["ruleId"]},
+                ]
+            },
+        }
         risk_rule_schema = {
             "type": "object",
             "additionalProperties": False,
             "required": ["ruleId", "scope", "config"],
             "properties": {
-                "ruleId": {"type": "string", "minLength": 1},
+                "ruleId": {"type": "string", "enum": sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES)},
                 "scope": {"type": "string", "enum": ["strategy", "asset", "global"]},
                 "symbol": {"type": ["string", "null"]},
                 "config": {"type": "object"},
@@ -1596,8 +1631,12 @@ class AgentsService:
                 },
                 "rules": {
                     "type": "object",
-                    "additionalProperties": {"type": "array", "items": {"type": "object"}},
-                    "description": "Runtime risk rule groups, for example preEntry/order/position/account.",
+                    "additionalProperties": False,
+                    "properties": {
+                        group: {"type": "array", "items": risk_runtime_rule_schema}
+                        for group in ("preEntry", "order", "position", "account", "global")
+                    },
+                    "description": "Executable runtime risk rule groups. Each rule must use type from supportedRuleTypes.",
                 },
                 "arbitration": {"type": "object"},
                 "telemetry": {"type": "object"},
@@ -1619,7 +1658,7 @@ class AgentsService:
             "additionalProperties": False,
             "required": ["ruleId", "layer", "type"],
             "properties": {
-                "ruleId": {"type": "string", "minLength": 1},
+                "ruleId": {"type": "string", "enum": sorted(SUPPORTED_EE_RULE_IDS)},
                 "layer": {"type": "string", "enum": ["risk", "profit", "state"]},
                 "type": {"type": "string", "minLength": 1},
                 "enabled": {"type": "boolean"},
@@ -1675,7 +1714,7 @@ class AgentsService:
         ee_spec_schema = {
             "type": "object",
             "additionalProperties": False,
-            "required": ["schemaVersion", "enabled", "mode"],
+            "required": ["schemaVersion", "enabled", "mode", "fallbackPolicy"],
             "properties": {
                 "schemaVersion": {"type": "string", "const": "ee.v2"},
                 "eeSpecId": {"type": ["string", "null"]},
@@ -1683,7 +1722,17 @@ class AgentsService:
                 "mode": {"type": "string", "enum": ["strategy_first", "legacy_asset_only"]},
                 "strategyEESpec": strategy_ee_schema,
                 "legacyAssetEESpec": legacy_asset_ee_schema,
-                "fallbackPolicy": {"type": "object"},
+                "fallbackPolicy": {
+                    "type": "object",
+                    "required": ["whenRuleUnsupported"],
+                    "properties": {
+                        "whenRuleUnsupported": {"type": "string"},
+                        "whenSameSymbolConflicts": {"type": "string"},
+                        "whenStrategyEEMissing": {"type": "string"},
+                        "emitAuditEvent": {"type": "boolean"},
+                    },
+                    "additionalProperties": True,
+                },
             },
             "anyOf": [
                 {"required": ["strategyEESpec"]},
@@ -1697,6 +1746,61 @@ class AgentsService:
                     {"required": ["strategyExit"]},
                     {"required": ["exitRules"]},
                 ]
+            },
+        }
+        order_spec_schema = {
+            "type": "object",
+            "additionalProperties": True,
+            "required": ["schemaVersion", "enabled", "mode", "defaults", "capabilities", "exitProtection"],
+            "properties": {
+                "schemaVersion": {"type": "string", "const": "order.v2"},
+                "enabled": {"type": "boolean"},
+                "mode": {"type": "string"},
+                "defaults": {
+                    "type": "object",
+                    "required": ["orderType", "timeInForce", "allowLiveOrders", "requiresHumanReview"],
+                    "properties": {
+                        "orderType": {"type": "string"},
+                        "timeInForce": {"type": "string"},
+                        "allowLiveOrders": {"type": "boolean"},
+                        "requiresHumanReview": {"type": "boolean"},
+                    },
+                    "additionalProperties": True,
+                },
+                "capabilities": {
+                    "type": "object",
+                    "required": ["allowedOrderTypes", "brokerSupportsStopOrders", "brokerSupportsTakeProfitOrders"],
+                    "properties": {
+                        "allowedOrderTypes": {
+                            "type": "array",
+                            "items": {"type": "string", "enum": ["MKT", "LMT"]},
+                        },
+                        "brokerSupportsStopOrders": {"type": "boolean", "const": False},
+                        "brokerSupportsTakeProfitOrders": {"type": "boolean", "const": False},
+                    },
+                    "additionalProperties": True,
+                },
+                "exitProtection": {
+                    "type": "object",
+                    "required": ["enabled", "trigger", "execution"],
+                    "properties": {
+                        "enabled": {"type": "boolean"},
+                        "trigger": {"type": "object"},
+                        "execution": {"type": "object"},
+                    },
+                    "additionalProperties": True,
+                },
+            },
+        }
+        simulation_spec_schema = {
+            "type": "object",
+            "additionalProperties": True,
+            "required": ["schemaVersion", "enabled"],
+            "properties": {
+                "schemaVersion": {"type": "string", "const": "simulation.v2"},
+                "enabled": {"type": "boolean"},
+                "defaultProfileId": {"type": ["string", "null"]},
+                "profiles": {"type": "array", "items": {"type": "object"}},
             },
         }
         node_schema = {
@@ -1832,10 +1936,10 @@ class AgentsService:
                             "properties": {
                                 "riskSpec": risk_spec_schema,
                                 "eeSpec": ee_spec_schema,
-                                "orderSpec": {"type": "object"},
+                                "orderSpec": order_spec_schema,
                             },
                         },
-                        "simulationSpec": {"type": "object"},
+                        "simulationSpec": simulation_spec_schema,
                         "nodes": {"type": "array", "minItems": 1, "items": node_schema},
                         "edges": {"type": "array", "items": edge_schema},
                         "outputNodeId": {"type": ["string", "null"]},
@@ -1913,12 +2017,38 @@ class AgentsService:
                     ],
                     "forbiddenFields": ["strategyRisk", "guards", "riskGuards", "policy"],
                     "mustDeclare": ["fallbackPolicy.whenStrategyRiskMissing"],
+                    "runtimeRules": {
+                        "field": "rules",
+                        "requiredRuleKey": "type",
+                        "forbiddenRuleKeys": ["ruleType", "ruleId"],
+                        "supportedRuleTypes": sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES),
+                        "supportedRuleScopes": {
+                            rule_type: sorted(scopes)
+                            for rule_type, scopes in sorted(SUPPORTED_RUNTIME_RISK_RULE_SCOPES.items())
+                        },
+                        "unsupportedExamples": [
+                            "environment_gate",
+                            "bar_confirmation_gate",
+                            "session_gate",
+                            "max_concurrent_positions",
+                            "pyramiding_disabled",
+                            "signal_cooldown",
+                            "allowed_order_types",
+                        ],
+                    },
                 },
                 "eeSpec": {
                     "required": True,
                     "schemaVersion": "ee.v2",
                     "allowedMode": ["strategy_first", "legacy_asset_only"],
                     "mustDeclareOneOf": ["strategyEESpec", "legacyAssetEESpec"],
+                    "mustDeclare": ["fallbackPolicy.whenRuleUnsupported"],
+                    "strategyEERules": {
+                        "field": "strategyEESpec.layers",
+                        "requiredRuleKey": "ruleId",
+                        "supportedRuleIds": sorted(SUPPORTED_EE_RULE_IDS),
+                        "unsupportedExamples": ["fixed_atr_hard_stop", "fixed_one_r_take_profit"],
+                    },
                     "forbiddenFields": ["templates", "exits", "guards", "strategyExit", "exitRules"],
                 },
                 "orderSpec": {
@@ -1926,10 +2056,18 @@ class AgentsService:
                     "schemaVersion": "order.v2",
                     "allowedOrderTypes": ["MKT", "LMT"],
                     "brokerStopTakeProfitSupport": False,
+                    "mustDeclare": [
+                        "defaults.orderType",
+                        "defaults.timeInForce",
+                        "capabilities.allowedOrderTypes",
+                        "exitProtection.trigger",
+                        "exitProtection.execution",
+                    ],
                 },
             },
             "simulationSpec": {
                 "required": True,
+                "schemaVersion": "simulation.v2",
                 "purpose": "research/backtest initial screening",
             },
             "safety": [
@@ -2144,7 +2282,7 @@ class AgentsService:
                 "eeSpec": ee_spec,
                 "orderSpec": order_spec,
             },
-            "simulationSpec": {"schemaVersion": "simulation.v0", "enabled": False},
+            "simulationSpec": {"schemaVersion": "simulation.v2", "enabled": False},
             "nodes": [
                 {
                     "nodeId": "market_bars",

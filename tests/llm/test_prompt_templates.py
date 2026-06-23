@@ -87,6 +87,10 @@ def test_strategy_studio_v2_workflow_generation_template_requires_schema_attachm
     assert "workflow_schema.json" in template
     assert "configSchema.required" in template
     assert "config.sourceCode" in template
+    assert 'config.entryFunction="generate_signal"' in template
+    assert "def generate_signal(inputs, config, helpers)" in template
+    assert "datetime、zoneinfo、math、statistics" in template
+    assert "不得 import os/sys/subprocess/pathlib/socket/requests" in template
     assert "换行使用 \\n" in template
     assert "Python 单引号" in template
     assert "不得生成 mode=research" in template
@@ -98,6 +102,11 @@ def test_strategy_studio_v2_workflow_generation_template_requires_schema_attachm
     assert "不得使用 source/target/sourceNodeId/targetNodeId/inputKey" in template
     assert "source.market_bars 或 input.market_bars" in template
     assert "决策节点的 bars 输入" in template
+    assert "supportedRuleTypes" in template
+    assert "supportedRuleIds" in template
+    assert "不得发明 environment_gate" in template
+    assert "不得发明 fixed_atr_hard_stop" in template
+    assert "simulation.v2" in template
 
 
 def test_strategy_studio_v2_workflow_revision_template_matches_generation_schema_constraints() -> None:
@@ -106,6 +115,10 @@ def test_strategy_studio_v2_workflow_revision_template_matches_generation_schema
     assert "workflow_schema.json" in template
     assert "configSchema.required" in template
     assert "config.sourceCode" in template
+    assert 'config.entryFunction="generate_signal"' in template
+    assert "def generate_signal(inputs, config, helpers)" in template
+    assert "datetime、zoneinfo、math、statistics" in template
+    assert "不得 import os/sys/subprocess/pathlib/socket/requests" in template
     assert "换行使用 \\n" in template
     assert "Python 单引号" in template
     assert "不得生成 mode=research" in template
@@ -117,6 +130,11 @@ def test_strategy_studio_v2_workflow_revision_template_matches_generation_schema
     assert "不得使用 source/target/sourceNodeId/targetNodeId/inputKey" in template
     assert "source.market_bars 或 input.market_bars" in template
     assert "决策节点的 bars 输入" in template
+    assert "supportedRuleTypes" in template
+    assert "supportedRuleIds" in template
+    assert "不得发明 environment_gate" in template
+    assert "不得发明 fixed_atr_hard_stop" in template
+    assert "simulation.v2" in template
 
 
 def test_stale_workflow_generation_template_without_schema_is_refreshed() -> None:
@@ -162,6 +180,23 @@ def test_stale_workflow_generation_template_without_source_code_json_encoding_re
         name=default.name,
         description=default.description,
         template=default.template.replace("换行使用 \\n", "换行直接写入"),
+        output_schema_hint=default.output_schema_hint,
+        enabled=default.enabled,
+        updated_at=default.updated_at,
+    )
+
+    assert _should_refresh_builtin_prompt_template(stale, default) is True
+
+
+def test_stale_workflow_generation_template_without_coded_signal_entry_contract_is_refreshed() -> None:
+    default = next(item for item in default_prompt_templates() if item.module == "agents_strategy_studio_v2_workflow_generation")
+    stale = LlmPromptTemplate(
+        id=default.id,
+        module=default.module,
+        group=default.group,
+        name=default.name,
+        description=default.description,
+        template=default.template.replace("def generate_signal(inputs, config, helpers)", "def generate(inputs)"),
         output_schema_hint=default.output_schema_hint,
         enabled=default.enabled,
         updated_at=default.updated_at,

@@ -50,11 +50,15 @@ from .schemas import (
     StrategyStudioWorkflowValidateResponse,
     StrategyStudioEffectiveRuntimePreviewRequest,
     StrategyStudioEffectiveRuntimePreviewResponse,
+    StrategyStudioRuntimeDefaultsApplyRequest,
+    StrategyStudioRuntimeDefaultsApplyResponse,
     StrategyStudioRiskEEValidateRequest,
     StrategyStudioRiskEEValidateResponse,
     StrategyStudioSpecDeploymentListResponse,
     StrategyStudioSpecMigrationRequest,
     StrategyStudioSpecMigrationResponse,
+    StrategyStudioSpecTemplateApplyRequest,
+    StrategyStudioSpecTemplateApplyResponse,
     StrategyStudioSpecTemplateListResponse,
     StrategyStudioWorkspaceResponse,
     StrategyStudioWorkspaceUpdateRequest,
@@ -443,6 +447,17 @@ async def list_ee_spec_templates(request: Request) -> StrategyStudioSpecTemplate
 
 
 @router.post(
+    "/strategy-studio/specs/apply-template",
+    response_model=StrategyStudioSpecTemplateApplyResponse,
+)
+async def apply_spec_template(
+    request: Request,
+    payload: StrategyStudioSpecTemplateApplyRequest,
+) -> StrategyStudioSpecTemplateApplyResponse:
+    return _get_service(request).apply_spec_template(payload)
+
+
+@router.post(
     "/strategy-studio/specs/validate-risk-ee",
     response_model=StrategyStudioRiskEEValidateResponse,
 )
@@ -456,6 +471,17 @@ async def validate_risk_ee_spec(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/strategy-studio/specs/apply-runtime-defaults",
+    response_model=StrategyStudioRuntimeDefaultsApplyResponse,
+)
+async def apply_runtime_defaults(
+    request: Request,
+    payload: StrategyStudioRuntimeDefaultsApplyRequest,
+) -> StrategyStudioRuntimeDefaultsApplyResponse:
+    return _get_service(request).apply_runtime_defaults(payload)
 
 
 @router.post(

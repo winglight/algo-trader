@@ -113,16 +113,15 @@ def _runner(asset_service: _CapturingAssetSimulationService) -> StudioSimulation
     return runner
 
 
-def test_workflow_definition_accepts_preset_origin_from_stored_versions() -> None:
-    workflow = StrategyStudioWorkflowDefinition.model_validate(
-        {
-            "workflowId": "wf-preset-origin",
-            "name": "Preset Origin Workflow",
-            "origin": {"sourceType": "preset"},
-        }
-    )
-
-    assert workflow.origin.source_type == "preset"
+def test_workflow_definition_rejects_preset_origin_from_stored_versions() -> None:
+    with pytest.raises(ValueError, match="origin.sourceType"):
+        StrategyStudioWorkflowDefinition.model_validate(
+            {
+                "workflowId": "wf-preset-origin",
+                "name": "Preset Origin Workflow",
+                "origin": {"sourceType": "preset"},
+            }
+        )
 
 
 def _reverse_signal_ee(policy: str = "close_immediately"):

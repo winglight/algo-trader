@@ -505,6 +505,16 @@
   justify-content: space-between;
 }
 
+.modalStickyActions {
+  position: sticky;
+  bottom: -20px;
+  z-index: 3;
+  justify-content: flex-end;
+  padding: 12px 0 0;
+  border-top: 1px solid rgba(208, 222, 236, 0.72);
+  background: rgba(255, 255, 255, 0.98);
+}
+
 .deleteWorkflowButton {
   margin-left: auto;
 }

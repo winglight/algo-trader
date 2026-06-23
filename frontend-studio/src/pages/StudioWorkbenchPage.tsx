@@ -37,6 +37,8 @@ import { formatBrowserCompactTime, formatBrowserDateTime } from '../utils/time';
 import { hasOpenModal, useTopModalDismiss } from '../utils/modalDismiss';
 import {
   activateWorkflowVersion,
+  applyRuntimeDefaults,
+  applySpecTemplate,
   archiveWorkflow,
   createWorkflow,
   deleteWorkflow,
@@ -2230,154 +2232,6 @@ const updateRiskRuleParams = (
   };
 };
 
-const buildEeSpecFromTemplate = (
-  template: Record<string, unknown>,
-  currentSpec: Record<string, unknown>,
-  workflow?: StudioWorkflowDefinition | null
-): Record<string, unknown> => {
-  const templateId = String(template.templateId ?? template.template_id ?? '');
-  if (templateId === 'ee_template.legacy_asset_compatibility') {
-    return {
-      schemaVersion: 'ee.v2',
-      eeSpecId: 'ee.legacy_asset_compatibility',
-      enabled: true,
-      mode: 'strategy_first',
-      strategyEESpec: null,
-      legacyAssetEESpec: {
-        schemaVersion: 'legacy_asset_ee.v1',
-        scope: 'asset',
-        compatibilityMode: true,
-        source: 'local_simulation_service',
-        supportedModes: ['fixed_rr', 'atr', 'trail_atr'],
-        activation: { onlyWhenStrategyEEMissing: true }
-      },
-      fallbackPolicy: {
-        whenStrategyEEMissing: 'use_legacy_asset_ee',
-        whenSameSymbolConflicts: 'strategy_overrides_asset',
-        whenRuleUnsupported: 'reject_spec',
-        emitAuditEvent: true
-      }
-    };
-  }
-  const params = asRecord(template.params);
-  const timeframe = String(params.timeframe ?? workflow?.executionProfile.timeframe ?? '5m');
-  const rules = Array.isArray(template.rules)
-    ? template.rules
-        .map((rule) => {
-          if (typeof rule === 'string') {
-            return rule;
-          }
-          const ruleRecord = asRecord(rule);
-          return String(ruleRecord.ruleId ?? ruleRecord.id ?? '');
-        })
-        .filter(Boolean)
-    : [];
-  const hasRule = (ruleId: string) => rules.includes(ruleId);
-  const nextSpec = cloneJson(currentSpec);
-  const strategySpec = asRecord(nextSpec.strategyEESpec);
-  const templateHasTakeProfitRule = hasRule('take_profit.rr');
-  const riskRules: Array<Record<string, unknown>> = [
-    {
-      ruleId: hasRule('hard_stop.atr_multiple') ? 'hard_stop.atr_multiple' : 'hard_stop.fixed_points',
-      layer: 'risk',
-      type: 'hardStop',
-      enabled: true,
-      params: hasRule('hard_stop.atr_multiple')
-        ? { mode: 'atr_multiple', value: Number(params.hardStopAtr ?? 2), atrPeriod: Number(params.atrPeriod ?? 14), unit: 'atr', orderType: 'stop_market', triggerMode: 'realtime_price', orderLink: 'broker_side_oco_preferred' }
-        : { mode: 'fixed_points', value: Number(params.hardStopPoints ?? 10), unit: 'points', orderType: 'stop_market', triggerMode: 'realtime_price', orderLink: 'broker_side_oco_preferred' }
-    }
-  ];
-  if (hasRule('time_stop.not_profitable')) {
-    riskRules.push({
-      ruleId: 'time_stop.not_profitable',
-      layer: 'risk',
-      type: 'timeStop',
-      enabled: true,
-      params: { maxHoldingBars: Number(params.maxHoldingBars ?? 8), onlyWhenNotProfitable: true, action: 'exit_position', triggerMode: 'bar_count', monitorTimeframe: timeframe }
-    });
-  }
-  if (hasRule('max_unrealized_loss.points')) {
-    riskRules.push({
-      ruleId: 'max_unrealized_loss.points',
-      layer: 'risk',
-      type: 'maxUnrealizedLoss',
-      enabled: true,
-      params: { value: Number(params.maxLossPoints ?? 30), unit: 'points', action: 'exit_position' }
-    });
-  }
-  const profitRules: Array<Record<string, unknown>> = [
-    hasRule('partial_take_profit.rr_ladder')
-      ? {
-          ruleId: 'partial_take_profit.rr_ladder',
-          layer: 'profit',
-          type: 'partialTakeProfit',
-          enabled: true,
-          params: { levels: params.partialLevels ?? [{ atRR: 1.25, closePercent: 0.33 }], onceOnly: true, triggerMode: 'realtime_price' }
-        }
-      : {
-          ruleId: 'take_profit.rr',
-          layer: 'profit',
-          type: 'takeProfit',
-          enabled: true,
-          params: {
-            mode: 'risk_reward',
-            rr: Number(params.takeProfitRR ?? 2),
-            action: 'exit_position',
-            orderType: templateHasTakeProfitRule ? 'limit' : 'market',
-            triggerMode: 'realtime_price',
-            orderLink: 'broker_side_oco_preferred'
-          }
-        }
-  ];
-  if (hasRule('break_even.after_rr')) {
-    profitRules.push({
-      ruleId: 'break_even.after_rr',
-      layer: 'profit',
-      type: 'breakEven',
-      enabled: true,
-      params: { activateAtRR: Number(params.breakEvenAtRR ?? 1), offset: 0, unit: 'points', onceOnly: true, triggerMode: 'bar_close_confirmed', monitorTimeframe: timeframe }
-    });
-  }
-  if (hasRule('trailing_stop.atr')) {
-    profitRules.push({
-      ruleId: 'trailing_stop.atr',
-      layer: 'profit',
-      type: 'trailingStop',
-      enabled: true,
-      params: { activateAtRR: Number(params.trailActivateAtRR ?? 1.5), atrMultiple: Number(params.trailAtr ?? 2), monotonic: true, triggerMode: 'bar_close_confirmed', monitorTimeframe: timeframe }
-    });
-  }
-  if (hasRule('profit_giveback.percent')) {
-    profitRules.push({
-      ruleId: 'profit_giveback.percent',
-      layer: 'profit',
-      type: 'profitGiveback',
-      enabled: true,
-      params: {
-        maxGivebackPercent: Number(params.maxGivebackPercent ?? 45),
-        minMfeAtrMultiple: Number(params.minMfeAtrMultiple ?? 1),
-        action: 'exit_position'
-      }
-    });
-  }
-  return {
-    ...nextSpec,
-    eeSpecId: templateId ? `ee.${templateId.replace(/^ee_template\./, '')}` : nextSpec.eeSpecId,
-    strategyEESpec: {
-      ...strategySpec,
-      templateId: templateId || strategySpec.templateId,
-      runtime: { ...asRecord(strategySpec.runtime), timeframe },
-      layers: { risk: riskRules, profit: profitRules, state: asArray(asRecord(strategySpec.layers).state) },
-      arbitration: {
-        decisionPolicy: 'highest_priority',
-        profitLayerMayOnlyTightenRisk: true,
-        oneCloseActionPerEvaluation: true
-      },
-      telemetry: { emitDecisionTrace: true, emitStateSnapshot: true }
-    }
-  };
-};
-
 const pickFirstNonEmpty = (...values: Array<string | null | undefined>): string | null => {
   for (const value of values) {
     if (typeof value === 'string' && value.trim()) {
@@ -2859,6 +2713,7 @@ const DEFAULT_ORDER_SPEC = {
 };
 
 const DEFAULT_SIMULATION_SPEC = {
+  schemaVersion: 'simulation.v2',
   enabled: true,
   defaultProfileId: 'default_historical_replay',
   profiles: [
@@ -2945,100 +2800,11 @@ const mergeOrderSpecDefaults = (spec?: Record<string, unknown> | null): Record<s
   };
 };
 
-const workflowRuntimeSymbols = (workflow?: StudioWorkflowDefinition | null): string[] => {
-  const symbols = [
-    workflow?.executionProfile?.symbol,
-    ...(workflow?.executionProfile?.subscriptionTargets ?? []).map((item) => item.symbol)
-  ]
-    .map((item) => String(item || '').trim().toUpperCase())
-    .filter(Boolean);
-  return Array.from(new Set(symbols));
-};
+type RuntimeRulesRiskChoice = 'minimal_guardrails' | 'legacy_asset_default';
+type RuntimeRulesEeChoice = 'intraday_trend_atr_trailing' | 'layered_v2' | 'legacy_asset_default';
 
-const buildDefaultRiskSpecForWorkflow = (
-  workflow: StudioWorkflowDefinition,
-  mode: 'minimal_guardrails' | 'legacy_asset_default'
-): Record<string, unknown> => {
-  const symbols = workflowRuntimeSymbols(workflow);
-  return {
-    ...cloneJson(DEFAULT_RISK_SPEC),
-    riskSpecId: mode === 'legacy_asset_default'
-      ? `risk.${workflow.workflowId}.legacy_asset_default`
-      : `risk.${workflow.workflowId}.minimal_guardrails`,
-    mode: mode === 'legacy_asset_default' ? 'legacy_first' : 'strategy_first',
-    target: {
-      workflowId: workflow.workflowId,
-      strategyId: String(workflow.metadata?.strategyId ?? workflow.workflowId),
-      symbols,
-      assetClass: workflow.universeSpec?.instrumentType ?? workflow.metadata?.instrument ?? null
-    },
-    fallbackPolicy: {
-      ...DEFAULT_RISK_SPEC.fallbackPolicy,
-      whenStrategyRiskMissing: mode === 'legacy_asset_default' ? 'use_legacy_asset_risk' : 'reject_spec',
-      emitAuditEvent: true
-    }
-  };
-};
-
-const buildDefaultEeSpecForWorkflow = (
-  workflow: StudioWorkflowDefinition,
-  mode: 'layered_v2' | 'legacy_asset_default'
-): Record<string, unknown> => {
-  const symbols = workflowRuntimeSymbols(workflow);
-  if (mode === 'legacy_asset_default') {
-    return buildEeSpecFromTemplate({ templateId: 'ee_template.legacy_asset_compatibility' }, DEFAULT_EE_SPEC, workflow);
-  }
-  const nextSpec = cloneJson(DEFAULT_EE_SPEC);
-  const strategySpec = asRecord(nextSpec.strategyEESpec);
-  const runtimeTimeframe = workflow.executionProfile?.timeframe || asRecord(strategySpec.runtime).timeframe || '5m';
-  const layers = asRecord(strategySpec.layers);
-  const normalizeLayerRules = (layer: unknown): Array<Record<string, unknown>> =>
-    asArray(layer).map((rule) => {
-      const params = asRecord(rule.params);
-      const triggerMode = String(params.triggerMode ?? params.trigger_mode ?? '');
-      if (!triggerMode || triggerMode === 'realtime_price') {
-        return rule;
-      }
-      return { ...rule, params: { ...params, monitorTimeframe: params.monitorTimeframe ?? runtimeTimeframe } };
-    });
-  return {
-    ...nextSpec,
-    eeSpecId: `ee.${workflow.workflowId}.layered_v2`,
-    strategyEESpec: {
-      ...strategySpec,
-      target: {
-        ...asRecord(strategySpec.target),
-        workflowId: workflow.workflowId,
-        strategyId: String(workflow.metadata?.strategyId ?? workflow.workflowId),
-        symbols
-      },
-      runtime: {
-        ...asRecord(strategySpec.runtime),
-        timeframe: runtimeTimeframe
-      },
-      layers: {
-        ...layers,
-        risk: normalizeLayerRules(layers.risk),
-        profit: normalizeLayerRules(layers.profit),
-        state: normalizeLayerRules(layers.state)
-      }
-    }
-  };
-};
-
-const withRuntimeRuleDefaults = (
-  workflow: StudioWorkflowDefinition,
-  riskMode: 'minimal_guardrails' | 'legacy_asset_default',
-  eeMode: 'layered_v2' | 'legacy_asset_default'
-): StudioWorkflowDefinition => ({
-  ...workflow,
-  runtimeSpecs: {
-    ...(workflow.runtimeSpecs ?? {}),
-    riskSpec: buildDefaultRiskSpecForWorkflow(workflow, riskMode),
-    eeSpec: buildDefaultEeSpecForWorkflow(workflow, eeMode),
-    orderSpec: mergeOrderSpecDefaults(workflow.runtimeSpecs?.orderSpec as Record<string, unknown> | undefined)
-  }
-});
+const DEFAULT_RUNTIME_RULES_RISK_CHOICE: RuntimeRulesRiskChoice = 'minimal_guardrails';
+const DEFAULT_RUNTIME_RULES_EE_CHOICE: RuntimeRulesEeChoice = 'intraday_trend_atr_trailing';
 
 const readNodePositions = (workflow: StudioWorkflowDefinition | null): Record<string, NodePosition> => {
   if (!workflow || !workflow.layout || typeof workflow.layout !== 'object') {
@@ -3410,8 +3176,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     workflow: StudioWorkflowDefinition;
     validation: StudioRiskEEValidateResponse;
   } | null>(null);
-  const [runtimeRulesRiskChoice, setRuntimeRulesRiskChoice] = useState<'legacy_asset_default' | 'minimal_guardrails'>('legacy_asset_default');
-  const [runtimeRulesEeChoice, setRuntimeRulesEeChoice] = useState<'legacy_asset_default' | 'layered_v2'>('legacy_asset_default');
+  const [runtimeRulesRiskChoice, setRuntimeRulesRiskChoice] = useState<RuntimeRulesRiskChoice>(DEFAULT_RUNTIME_RULES_RISK_CHOICE);
+  const [runtimeRulesEeChoice, setRuntimeRulesEeChoice] = useState<RuntimeRulesEeChoice>(DEFAULT_RUNTIME_RULES_EE_CHOICE);
   const [edgeDraft, setEdgeDraft] = useState({
     fromNodeId: '',
     toNodeId: '',
@@ -4905,29 +4671,71 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
   };
 
-  const handleApplySpecEditor = () => {
-    if (!specEditorKind) {
-      return;
-    }
+  const applySpecEditorDraftToWorkflow = (kind: SpecEditorKind, draft: Record<string, unknown>) => {
     updateWorkflowDraft((current) => {
-      if (specEditorKind === 'simulation') {
+      if (kind === 'simulation') {
         return {
           ...current,
-          simulationSpec: cloneJson(specEditorDraft)
+          simulationSpec: cloneJson(draft)
         };
       }
       return {
         ...current,
         runtimeSpecs: {
           ...(current.runtimeSpecs ?? {}),
-          riskSpec: specEditorKind === 'risk' ? cloneJson(specEditorDraft) : current.runtimeSpecs?.riskSpec ?? {},
-          eeSpec: specEditorKind === 'ee' ? cloneJson(specEditorDraft) : current.runtimeSpecs?.eeSpec ?? {},
-          orderSpec: specEditorKind === 'order'
-            ? mergeOrderSpecDefaults(specEditorDraft)
+          riskSpec: kind === 'risk' ? cloneJson(draft) : current.runtimeSpecs?.riskSpec ?? {},
+          eeSpec: kind === 'ee' ? cloneJson(draft) : current.runtimeSpecs?.eeSpec ?? {},
+          orderSpec: kind === 'order'
+            ? mergeOrderSpecDefaults(draft)
             : mergeOrderSpecDefaults(current.runtimeSpecs?.orderSpec as Record<string, unknown> | undefined)
         }
       };
     });
+  };
+
+  const selectAndApplySpecEditorDraft = (draft: Record<string, unknown>) => {
+    if (!specEditorKind) {
+      return;
+    }
+    const nextDraft = cloneJson(draft);
+    setSpecEditorDraft(nextDraft);
+    applySpecEditorDraftToWorkflow(specEditorKind, nextDraft);
+    setStatus('Template applied to workflow draft.');
+    setError(null);
+  };
+
+  const selectAndApplyBackendSpecTemplate = async (kind: 'risk' | 'ee', templateId: string) => {
+    if (!specEditorKind || specEditorKind !== kind) {
+      return;
+    }
+    try {
+      const response = await applySpecTemplate({
+        kind,
+        templateId,
+        workflow: workflowDraft,
+        workflowId: workflowDraft?.workflowId ?? selectedWorkflowId,
+        currentSpec: specEditorDraft
+      });
+      selectAndApplySpecEditorDraft(response.spec);
+      if (response.validation) {
+        setRiskEeValidation(response.validation);
+        if (!response.validation.ok) {
+          setError('Template applied, but Runtime Rules validation still has errors.');
+          return;
+        }
+      }
+      setError(null);
+    } catch (templateError) {
+      setError(templateError instanceof Error ? templateError.message : 'Failed to apply spec template.');
+    }
+  };
+
+  const handleApplySpecEditor = () => {
+    if (!specEditorKind) {
+      return;
+    }
+    applySpecEditorDraftToWorkflow(specEditorKind, specEditorDraft);
+    setStatus('Spec applied to workflow draft.');
     setError(null);
     closeSpecEditor();
   };
@@ -4999,6 +4807,44 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     [buildWorkflowWithRuntimeSubscriptions]
   );
 
+  const applyRuntimeRulesDefaultsDraft = useCallback(
+    async (
+      workflow: StudioWorkflowDefinition,
+      riskMode: RuntimeRulesRiskChoice,
+      eeMode: RuntimeRulesEeChoice
+    ) => {
+      setValidatingRuntimeRules(true);
+      setRiskEeValidation(null);
+      setEffectiveRuntimePreview(null);
+      try {
+        const payloadWorkflow = buildWorkflowWithRuntimeSubscriptions(workflow);
+        const response = await applyRuntimeDefaults({
+          workflow: payloadWorkflow,
+          workflowId: payloadWorkflow.workflowId,
+          riskMode,
+          eeMode
+        });
+        setRiskEeValidation(response.validation);
+        if (response.validation.ok) {
+          setError(null);
+        }
+        try {
+          const preview = await previewEffectiveRuntime({ workflow: response.workflow, workflowId: response.workflow.workflowId });
+          setEffectiveRuntimePreview(preview);
+        } catch {
+          setEffectiveRuntimePreview(null);
+        }
+        return response;
+      } catch (applyError) {
+        setError(applyError instanceof Error ? applyError.message : 'Failed to apply Runtime Rules defaults');
+        return null;
+      } finally {
+        setValidatingRuntimeRules(false);
+      }
+    },
+    [buildWorkflowWithRuntimeSubscriptions]
+  );
+
   const handleSaveWorkflow = async (changeNote: string): Promise<boolean> => {
     if (!workflowDraft || !workflowDetail || !selectedWorkflowId) {
       return false;
@@ -5016,9 +4862,17 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       const runtimeValidation = await validateRuntimeRulesDraft(nextWorkflow);
       if (!runtimeValidation || !runtimeValidation.ok) {
         if (runtimeValidation) {
-          setRuntimeRulesFixModal({ workflow: nextWorkflow, validation: runtimeValidation });
-          setRuntimeRulesRiskChoice('legacy_asset_default');
-          setRuntimeRulesEeChoice('legacy_asset_default');
+          setRuntimeRulesRiskChoice(DEFAULT_RUNTIME_RULES_RISK_CHOICE);
+          setRuntimeRulesEeChoice(DEFAULT_RUNTIME_RULES_EE_CHOICE);
+          const defaults = await applyRuntimeRulesDefaultsDraft(
+            nextWorkflow,
+            DEFAULT_RUNTIME_RULES_RISK_CHOICE,
+            DEFAULT_RUNTIME_RULES_EE_CHOICE
+          );
+          setRuntimeRulesFixModal({
+            workflow: defaults?.workflow ?? nextWorkflow,
+            validation: defaults?.validation ?? runtimeValidation
+          });
         }
         setError('Risk / EE validation failed. Choose explicit Runtime Rules before saving the workflow.');
         return false;
@@ -5138,15 +4992,20 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setError(null);
     setStatus(null);
     try {
-      const nextWorkflow = buildWorkflowWithRuntimeSubscriptions(
-        withRuntimeRuleDefaults(runtimeRulesFixModal.workflow, runtimeRulesRiskChoice, runtimeRulesEeChoice)
+      const defaults = await applyRuntimeRulesDefaultsDraft(
+        runtimeRulesFixModal.workflow,
+        runtimeRulesRiskChoice,
+        runtimeRulesEeChoice
       );
-      const runtimeValidation = await validateRuntimeRulesDraft(nextWorkflow);
-      if (!runtimeValidation || !runtimeValidation.ok) {
-        setRuntimeRulesFixModal({ workflow: nextWorkflow, validation: runtimeValidation ?? runtimeRulesFixModal.validation });
+      if (!defaults || !defaults.validation.ok) {
+        setRuntimeRulesFixModal({
+          workflow: defaults?.workflow ?? runtimeRulesFixModal.workflow,
+          validation: defaults?.validation ?? runtimeRulesFixModal.validation
+        });
         setError('Selected Runtime Rules are still invalid. Review the Risk / EE issues before saving.');
         return;
       }
+      const nextWorkflow = buildWorkflowWithRuntimeSubscriptions(defaults.workflow);
       const response = await saveWorkflow(selectedWorkflowId, {
         workflow: nextWorkflow,
         sourceWorkspaceId: workflowDetail.sourceWorkspaceId,
@@ -5164,6 +5023,30 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     } finally {
       setSavingWorkflow(false);
     }
+  };
+
+  const handleRuntimeRulesRiskChoiceChange = (choice: RuntimeRulesRiskChoice) => {
+    setRuntimeRulesRiskChoice(choice);
+    if (!runtimeRulesFixModal) {
+      return;
+    }
+    void applyRuntimeRulesDefaultsDraft(runtimeRulesFixModal.workflow, choice, runtimeRulesEeChoice).then((response) => {
+      if (response) {
+        setRuntimeRulesFixModal({ workflow: response.workflow, validation: response.validation });
+      }
+    });
+  };
+
+  const handleRuntimeRulesEeChoiceChange = (choice: RuntimeRulesEeChoice) => {
+    setRuntimeRulesEeChoice(choice);
+    if (!runtimeRulesFixModal) {
+      return;
+    }
+    void applyRuntimeRulesDefaultsDraft(runtimeRulesFixModal.workflow, runtimeRulesRiskChoice, choice).then((response) => {
+      if (response) {
+        setRuntimeRulesFixModal({ workflow: response.workflow, validation: response.validation });
+      }
+    });
   };
 
   const openWorkflowDeleteConfirm = () => {
@@ -6789,7 +6672,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               type="radio"
               name="runtime-risk-choice"
               checked={runtimeRulesRiskChoice === 'legacy_asset_default'}
-              onChange={() => setRuntimeRulesRiskChoice('legacy_asset_default')}
+              onChange={() => handleRuntimeRulesRiskChoiceChange('legacy_asset_default')}
             />
             <span>
               <strong>Legacy Asset Risk</strong>
@@ -6801,7 +6684,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               type="radio"
               name="runtime-risk-choice"
               checked={runtimeRulesRiskChoice === 'minimal_guardrails'}
-              onChange={() => setRuntimeRulesRiskChoice('minimal_guardrails')}
+              onChange={() => handleRuntimeRulesRiskChoiceChange('minimal_guardrails')}
             />
             <span>
               <strong>Minimal V2 Guardrails</strong>
@@ -6813,7 +6696,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               type="radio"
               name="runtime-ee-choice"
               checked={runtimeRulesEeChoice === 'legacy_asset_default'}
-              onChange={() => setRuntimeRulesEeChoice('legacy_asset_default')}
+              onChange={() => handleRuntimeRulesEeChoiceChange('legacy_asset_default')}
             />
             <span>
               <strong>Legacy Asset EE</strong>
@@ -6824,8 +6707,20 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             <input
               type="radio"
               name="runtime-ee-choice"
+              checked={runtimeRulesEeChoice === 'intraday_trend_atr_trailing'}
+              onChange={() => handleRuntimeRulesEeChoiceChange('intraday_trend_atr_trailing')}
+            />
+            <span>
+              <strong>Intraday Trend ATR EE</strong>
+              <small>Use ATR hard stop, RR target, break-even, trailing ATR, and stale-data protection on the workflow timeframe.</small>
+            </span>
+          </label>
+          <label className={styles.runtimeChoiceCard}>
+            <input
+              type="radio"
+              name="runtime-ee-choice"
               checked={runtimeRulesEeChoice === 'layered_v2'}
-              onChange={() => setRuntimeRulesEeChoice('layered_v2')}
+              onChange={() => handleRuntimeRulesEeChoiceChange('layered_v2')}
             />
             <span>
               <strong>Layered V2 EE</strong>
@@ -6872,7 +6767,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 <button
                   type="button"
                   className={styles.secondaryButton}
-                  onClick={() => setSpecEditorDraft(cloneJson(DEFAULT_RISK_SPEC))}
+                  onClick={() => void selectAndApplyBackendSpecTemplate('risk', 'risk_template.minimal_guardrails')}
                 >
                   Minimal Guardrails
                 </button>
@@ -6880,22 +6775,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <button
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() =>
-                      setSpecEditorDraft(
-                        cloneJson({
-                          ...DEFAULT_RISK_SPEC,
-                          riskSpecId: 'risk.trend_guardrails',
-                          rules: {
-                            ...DEFAULT_RISK_SPEC.rules,
-                            preEntry: [
-                              ...DEFAULT_RISK_SPEC.rules.preEntry,
-                              { ruleId: 'market_data_freshness_gate.default', type: 'market_data_freshness_gate', enabled: true, params: { maxAgeSeconds: 10 } },
-                              { ruleId: 'trend_alignment_gate.default', type: 'trend_alignment_gate', enabled: true, params: { requiredTimeframes: ['5m', '1h'] } }
-                            ]
-                          }
-                        })
-                      )
-                    }
+                    onClick={() => void selectAndApplyBackendSpecTemplate('risk', 'risk_template.trend_guardrails')}
                   >
                     Trend Guardrails
                   </button>
@@ -6904,22 +6784,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <button
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() =>
-                      setSpecEditorDraft(
-                        cloneJson({
-                          ...DEFAULT_RISK_SPEC,
-                          riskSpecId: 'risk.position_loss_controls',
-                          rules: {
-                            ...DEFAULT_RISK_SPEC.rules,
-                            position: [
-                              ...DEFAULT_RISK_SPEC.rules.position,
-                              { ruleId: 'max_unrealized_loss.default', type: 'max_unrealized_loss', enabled: true, params: { maxUnrealizedLoss: 300, unit: 'currency' } },
-                              { ruleId: 'max_position_age.default', type: 'max_position_age', enabled: true, params: { maxHoldingMinutes: 240 } }
-                            ]
-                          }
-                        })
-                      )
-                    }
+                    onClick={() => void selectAndApplyBackendSpecTemplate('risk', 'risk_template.position_loss_controls')}
                   >
                     Position Loss Controls
                   </button>
@@ -7012,7 +6877,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     <button
                       type="button"
                       className={styles.secondaryButton}
-                      onClick={() => setSpecEditorDraft(buildEeSpecFromTemplate(template, specEditorDraft, workflowDraft))}
+                      onClick={() => void selectAndApplyBackendSpecTemplate('ee', String(template.templateId))}
                     >
                       {String(template.templateId).replace('ee_template.', '')}
                     </button>
@@ -7022,7 +6887,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <button
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() => setSpecEditorDraft(cloneJson(DEFAULT_EE_SPEC))}
+                    onClick={() => void selectAndApplyBackendSpecTemplate('ee', 'ee_template.default_layered')}
                   >
                     Default Layered
                   </button>
@@ -7813,12 +7678,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             />
             {specEditorRawError ? <div className={styles.errorBanner}>{specEditorRawError}</div> : null}
           </div>
-          <div className={styles.cardActions}>
+          <div className={clsx(styles.cardActions, styles.modalStickyActions)}>
             <button type="button" className={styles.secondaryButton} onClick={closeSpecEditor}>
               Cancel
             </button>
             <button type="button" className={styles.primaryButton} onClick={handleApplySpecEditor} disabled={!!specEditorRawError}>
-              Apply
+              Apply to Workflow
             </button>
           </div>
         </div>

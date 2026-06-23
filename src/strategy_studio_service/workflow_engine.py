@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -69,6 +70,66 @@ from .schemas import (
 
 _US_EASTERN = ZoneInfo("America/New_York")
 _OPTION_LATE_CLOSE_UNDERLYINGS = frozenset({"SPY", "QQQ", "IWM"})
+_CODED_SIGNAL_ALLOWED_IMPORTS = frozenset({"datetime", "math", "statistics", "zoneinfo"})
+_CODED_SIGNAL_ENTRY_ARG_COUNT = 3
+
+
+def _coded_signal_import(
+    name: str,
+    globals: Mapping[str, Any] | None = None,
+    locals: Mapping[str, Any] | None = None,
+    fromlist: Sequence[str] = (),
+    level: int = 0,
+) -> Any:
+    if level != 0:
+        raise ImportError("relative imports are not allowed in coded signal nodes")
+    root_name = name.split(".", 1)[0]
+    if root_name not in _CODED_SIGNAL_ALLOWED_IMPORTS:
+        raise ImportError(f"module `{name}` is not allowed in coded signal nodes")
+    return __import__(name, globals, locals, tuple(fromlist), level)
+
+
+def _validate_coded_signal_source(
+    source_code: str,
+    *,
+    entry_function: str,
+) -> list[str]:
+    try:
+        module = ast.parse(source_code)
+    except SyntaxError as exc:
+        return [f"sourceCode is not valid Python: {exc.msg}."]
+
+    issues: list[str] = []
+    entry_node: ast.FunctionDef | None = None
+    for node in ast.walk(module):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_name = alias.name.split(".", 1)[0]
+                if root_name not in _CODED_SIGNAL_ALLOWED_IMPORTS:
+                    issues.append(f"module `{alias.name}` is not allowed in coded signal nodes")
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                issues.append("relative imports are not allowed in coded signal nodes")
+                continue
+            module_name = node.module or ""
+            root_name = module_name.split(".", 1)[0]
+            if root_name not in _CODED_SIGNAL_ALLOWED_IMPORTS:
+                issues.append(f"module `{module_name}` is not allowed in coded signal nodes")
+        elif isinstance(node, ast.FunctionDef) and node.name == entry_function:
+            entry_node = node
+        elif isinstance(node, ast.AsyncFunctionDef) and node.name == entry_function:
+            issues.append(f"entryFunction `{entry_function}` must be a synchronous function.")
+
+    if entry_node is None:
+        issues.append(f"sourceCode must define entryFunction `{entry_function}`.")
+        return issues
+    positional_args = len(entry_node.args.posonlyargs) + len(entry_node.args.args)
+    if positional_args != _CODED_SIGNAL_ENTRY_ARG_COUNT or entry_node.args.vararg is not None:
+        issues.append(
+            f"entryFunction `{entry_function}` must accept exactly "
+            "`inputs, config, helpers` arguments."
+        )
+    return issues
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
@@ -519,11 +580,17 @@ class StrategyStudioWorkflowEngine:
         workflow_resolver: Callable[[str], Awaitable[StrategyStudioWorkflowDefinition]] | None = None,
         run_recorder: Callable[[StrategyStudioWorkflowRunState], Awaitable[None]] | None = None,
         event_emitter: Callable[[dict[str, Any]], None] | None = None,
+        coded_signal_execution_mode: str | None = None,
     ) -> None:
         self._market_data_client = market_data_client
         self._workflow_resolver = workflow_resolver
         self._run_recorder = run_recorder
         self._event_emitter = event_emitter
+        self._coded_signal_execution_mode = (
+            coded_signal_execution_mode
+            or os.environ.get("STRATEGY_STUDIO_CODED_SIGNAL_EXECUTION_MODE")
+            or "in_process"
+        ).strip().lower()
         self._node_cache: dict[str, dict[str, Any]] = {}
         self._definitions: dict[str, StrategyStudioNodeDefinition] = {
             "input.market_bars": StrategyStudioNodeDefinition(
@@ -1231,6 +1298,34 @@ class StrategyStudioWorkflowEngine:
                             message=f"Node `{node.node_id}` is missing required config `{key}`.",
                         )
                     )
+            if node.type == "decision.coded_signal":
+                if self._coded_signal_execution_mode != "in_process":
+                    issues.append(
+                        StrategyStudioWorkflowValidationIssue(
+                            severity="error",
+                            path=f"nodes[{index}].config.sourceCode",
+                            message=(
+                                f"Node `{node.node_id}` uses decision.coded_signal, but coded signal execution "
+                                f"mode is `{self._coded_signal_execution_mode}`. Configure an isolated coded "
+                                "signal runner before enabling this node."
+                            ),
+                        )
+                    )
+                source_code = str(
+                    node.config.get("sourceCode")
+                    or node.config.get("code")
+                    or ""
+                ).strip()
+                entry_function = str(node.config.get("entryFunction") or "generate_signal").strip() or "generate_signal"
+                if source_code:
+                    for message in _validate_coded_signal_source(source_code, entry_function=entry_function):
+                        issues.append(
+                            StrategyStudioWorkflowValidationIssue(
+                                severity="error",
+                                path=f"nodes[{index}].config.sourceCode",
+                                message=f"Node `{node.node_id}` coded signal contract error: {message}",
+                            )
+                        )
             if node.type == "strategy.trend_tracker":
                 auto_len = _coerce_int(node.config.get("autoLen"), default=600)
                 bars_requirement = max(
@@ -2424,6 +2519,10 @@ class StrategyStudioWorkflowEngine:
         inputs: dict[str, Any],
         _: WorkflowExecutionContext,
     ) -> dict[str, Any]:
+        if self._coded_signal_execution_mode != "in_process":
+            raise RuntimeError(
+                "Coded Signal execution is disabled because no isolated coded signal runner is configured."
+            )
         source_code = str(
             node.config.get("sourceCode")
             or node.config.get("code")
@@ -2442,12 +2541,15 @@ class StrategyStudioWorkflowEngine:
         safe_globals: dict[str, Any] = {
             "__builtins__": {
                 "abs": abs,
+                "all": all,
+                "any": any,
                 "min": min,
                 "max": max,
                 "sum": sum,
                 "len": len,
                 "range": range,
                 "enumerate": enumerate,
+                "getattr": getattr,
                 "sorted": sorted,
                 "round": round,
                 "str": str,
@@ -2458,7 +2560,10 @@ class StrategyStudioWorkflowEngine:
                 "list": list,
                 "set": set,
                 "tuple": tuple,
+                "zip": zip,
                 "isinstance": isinstance,
+                "Exception": Exception,
+                "__import__": _coded_signal_import,
             }
         }
         local_scope: dict[str, Any] = {}

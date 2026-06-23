@@ -464,6 +464,12 @@ def _should_refresh_builtin_prompt_template(
             "不得生成 strategyRisk、guards、riskGuards 或 policy 字段",
             "不得生成 templates、exits、guards、strategyExit 或 exitRules 字段",
             "source.market_bars 或 input.market_bars",
+            "supportedRuleTypes",
+            "supportedRuleIds",
+            "不得发明 environment_gate",
+            "simulation.v2",
+            "def generate_signal(inputs, config, helpers)",
+            "datetime、zoneinfo、math、statistics",
         )
         for marker in required_markers:
             if marker in default.template and marker not in template.template:
@@ -1387,11 +1393,19 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "runtimeSpecs.riskSpec 必须严格遵循 workflow_schema.json 中的 RiskManagementSpec："
                 "mode 只能是 strategy_first、legacy_first 或 global_only；不得生成 mode=research，"
                 "不得生成 strategyRisk、guards、riskGuards 或 policy 字段；策略风险规则必须放入 rules/strategyRules/assetRules/globalRules 这些合法字段。\n"
+                "runtimeSpecs.riskSpec.rules.*[] 只能使用 workflow_schema.json / workflow_spec_summary.json 中 supportedRuleTypes 列出的 type；"
+                "不得发明 environment_gate、bar_confirmation_gate、session_gate、max_concurrent_positions、pyramiding_disabled、signal_cooldown、allowed_order_types 等未支持 Risk rule。\n"
                 "runtimeSpecs.eeSpec 必须严格遵循 workflow_schema.json 中的 ExitEngineSpec："
                 "mode 只能是 strategy_first 或 legacy_asset_only；必须包含 strategyEESpec 或 legacyAssetEESpec；"
                 "不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。\n"
+                "runtimeSpecs.eeSpec.strategyEESpec.layers.*[] 只能使用 workflow_schema.json / workflow_spec_summary.json 中 supportedRuleIds 列出的 ruleId；"
+                "不得发明 fixed_atr_hard_stop、fixed_one_r_take_profit 等未支持 EE rule；如果策略约束没有对应 Risk/EE rule，放入 decision.coded_signal 或 notes，不得写入 runtimeSpecs。\n"
                 "每个 workflow.nodes[].config 必须满足附件 `node_registry.json` 中对应 nodeType 的 configSchema.required；"
                 "使用 decision.coded_signal 时必须提供 config.sourceCode，且 sourceCode 必须是可执行 Python 策略决策代码。\n"
+                "decision.coded_signal 必须显式设置 config.entryFunction=\"generate_signal\"，"
+                "且 sourceCode 必须定义同步函数 def generate_signal(inputs, config, helpers):；"
+                "不得只定义 run(inputs)、generate(inputs) 或其他一参数入口。"
+                "sourceCode 只能 import datetime、zoneinfo、math、statistics；不得 import os/sys/subprocess/pathlib/socket/requests 等系统、文件、网络或进程模块。\n"
                 "config.sourceCode 必须编码为合法 JSON 字符串：换行使用 \\n，Python 代码中的双引号必须转义；"
                 "为减少 JSON 转义错误，sourceCode 内部字符串和 dict key 优先使用 Python 单引号。\n"
                 "输出必须是一个 JSON 对象，格式如下："
@@ -1414,7 +1428,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "13. orderSpec 必须保留或补齐 exitProtection.trigger / execution；allowedOrderTypes 只能是 MKT/LMT，broker stop/take-profit 支持必须为 false。\n"
                 "14. 不得生成 broker stop/take-profit/bracket 真实订单；止盈止损只能作为 EE 语义，由 Order Runner 转成 MKT/LMT。\n"
                 "15. eeSpec.strategyEESpec.layers 中退出触发必须显式表达 triggerMode；默认 realtime_price。hard_stop/take_profit 使用 realtime_price；break_even.after_rr 与 trailing_stop.atr 默认 bar_close_confirmed，并设置 monitorTimeframe=workflow primary timeframe；reverse_signal/trend_invalidation 使用 bar_close_confirmed；time_stop 使用 bar_count 或 fixed_time。\n"
-                "16. simulationSpec 必须显式存在并适合 research/backtest 初筛；不要省略。\n"
+                "16. simulationSpec 必须显式存在，schemaVersion 必须是 simulation.v2，并适合 research/backtest 初筛；不要省略。\n"
                 "17. 必须保持结果可通过 Strategy Studio workflow validate 和 Risk/EE validate。\n"
             ),
             output_schema_hint='{"workflow":{...},"summary":"<string>","changeSummary":["<string>"]}',
@@ -1442,11 +1456,19 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "runtimeSpecs.riskSpec 必须严格遵循 workflow_schema.json 中的 RiskManagementSpec："
                 "mode 只能是 strategy_first、legacy_first 或 global_only；不得生成 mode=research，"
                 "不得生成 strategyRisk、guards、riskGuards 或 policy 字段；策略风险规则必须放入 rules/strategyRules/assetRules/globalRules 这些合法字段。\n"
+                "runtimeSpecs.riskSpec.rules.*[] 只能使用 workflow_schema.json / workflow_spec_summary.json 中 supportedRuleTypes 列出的 type；"
+                "不得发明 environment_gate、bar_confirmation_gate、session_gate、max_concurrent_positions、pyramiding_disabled、signal_cooldown、allowed_order_types 等未支持 Risk rule。\n"
                 "runtimeSpecs.eeSpec 必须严格遵循 workflow_schema.json 中的 ExitEngineSpec："
                 "mode 只能是 strategy_first 或 legacy_asset_only；必须包含 strategyEESpec 或 legacyAssetEESpec；"
                 "不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。\n"
+                "runtimeSpecs.eeSpec.strategyEESpec.layers.*[] 只能使用 workflow_schema.json / workflow_spec_summary.json 中 supportedRuleIds 列出的 ruleId；"
+                "不得发明 fixed_atr_hard_stop、fixed_one_r_take_profit 等未支持 EE rule；如果策略约束没有对应 Risk/EE rule，放入 decision.coded_signal 或 notes，不得写入 runtimeSpecs。\n"
                 "每个 workflow.nodes[].config 必须满足附件 `node_registry.json` 中对应 nodeType 的 configSchema.required；"
                 "使用 decision.coded_signal 时必须提供 config.sourceCode，且 sourceCode 必须是可执行 Python 策略决策代码；"
+                "decision.coded_signal 必须显式设置 config.entryFunction=\"generate_signal\"，"
+                "且 sourceCode 必须定义同步函数 def generate_signal(inputs, config, helpers):；"
+                "不得只定义 run(inputs)、generate(inputs) 或其他一参数入口。"
+                "sourceCode 只能 import datetime、zoneinfo、math、statistics；不得 import os/sys/subprocess/pathlib/socket/requests 等系统、文件、网络或进程模块。\n"
                 "config.sourceCode 必须编码为合法 JSON 字符串：换行使用 \\n，Python 代码中的双引号必须转义；"
                 "为减少 JSON 转义错误，sourceCode 内部字符串和 dict key 优先使用 Python 单引号。\n"
                 "输出必须是一个 JSON 对象，格式如下："
@@ -1471,7 +1493,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "16. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
                 "17. symbol/timeframe 变化时必须同步调整 risk/EE/order 参数，并输出 migrationDiff。\n"
                 "18. 默认不要引入 live 高风险配置；marketFallback.enabled 默认 false；若启用 fallback，必须视为部署前预授权，止损触发后不得等待人工审批。\n"
-                "19. 必须保持结果可通过 Strategy Studio workflow validate 和 Risk/EE validate。\n"
+                "19. simulationSpec.schemaVersion 必须是 simulation.v2；必须保持结果可通过 Strategy Studio workflow validate 和 Risk/EE validate。\n"
             ),
             output_schema_hint='{"workflow":{...},"summary":"<string>","changeSummary":["<string>"],"migrationDiff":{"changedPaths":["<string>"],"warnings":["<string>"],"requiresReview":true}}',
             enabled=True,

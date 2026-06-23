@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from src.common.risk_ee_spec import build_default_order_spec
+from src.common.schemas import OrderSpec, SimulationSpec
 from src.risk_service.config import load_risk_service_settings
 
 
@@ -16,6 +17,37 @@ def test_default_order_spec_includes_exit_protection_runner_contract() -> None:
     assert spec["exitProtection"]["execution"]["primaryOrderType"] == "LMT"
     assert spec["exitProtection"]["execution"]["marketFallback"]["enabled"] is False
     assert spec["exitProtection"]["execution"]["marketFallback"]["requiresHumanReview"] is False
+    assert OrderSpec.model_validate(spec).schema_version == "order.v2"
+
+
+def test_default_simulation_spec_shape_is_schema_valid() -> None:
+    spec = {
+        "schemaVersion": "simulation.v2",
+        "enabled": True,
+        "defaultProfileId": "default_historical_replay",
+        "profiles": [
+            {
+                "profileId": "default_historical_replay",
+                "name": "Default Historical Replay",
+                "simulationType": "HISTORICAL_REPLAY",
+                "dataSource": {"type": "HISTORICAL_BARS", "subscriptionRefs": [], "lookbackDays": 60},
+                "executionModel": {
+                    "fillModel": "NEXT_BAR_OPEN",
+                    "slippageModel": "FIXED_TICKS",
+                    "fixedSlippageTicks": 1,
+                    "commissionModel": "IBKR_DEFAULT",
+                },
+                "riskModel": {"useRiskSpec": True},
+                "exitModel": {"useEESpec": True},
+                "orderModel": {"useOrderSpec": True},
+            }
+        ],
+    }
+
+    parsed = SimulationSpec.model_validate(spec)
+
+    assert parsed.schema_version == "simulation.v2"
+    assert parsed.enabled is True
 
 
 def test_risk_service_ignores_order_runner_exit_protection_env_rollout_settings() -> None:

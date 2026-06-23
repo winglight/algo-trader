@@ -444,6 +444,7 @@ def create_app(
                 market_data_client=market_data_client,
                 bundle_signature_key_id=settings.bundle_signature_key_id,
                 bundle_signature_secret=settings.bundle_signature_secret,
+                coded_signal_execution_mode=settings.coded_signal_execution_mode,
             )
             app.state.strategy_studio_service = service
             backtest_runner = StudioBacktestRunner(service, repository=backtest_repository)

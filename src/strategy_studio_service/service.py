@@ -94,11 +94,15 @@ from .schemas import (
     StrategyStudioWorkflowBindingResolutionResponse,
     StrategyStudioEffectiveRuntimePreviewRequest,
     StrategyStudioEffectiveRuntimePreviewResponse,
+    StrategyStudioRuntimeDefaultsApplyRequest,
+    StrategyStudioRuntimeDefaultsApplyResponse,
     StrategyStudioRiskEEValidateRequest,
     StrategyStudioRiskEEValidateResponse,
     StrategyStudioSpecDeploymentListResponse,
     StrategyStudioSpecMigrationRequest,
     StrategyStudioSpecMigrationResponse,
+    StrategyStudioSpecTemplateApplyRequest,
+    StrategyStudioSpecTemplateApplyResponse,
     StrategyStudioSpecTemplateListResponse,
     StrategyStudioWorkflowNodeRunListResponse,
     StrategyStudioWorkflowRunRequest,
@@ -746,6 +750,7 @@ class StrategyStudioService:
         market_data_client: MarketDataServiceClient | None = None,
         bundle_signature_key_id: str = "studio-default",
         bundle_signature_secret: str = "strategy-studio-dev-signing-secret",
+        coded_signal_execution_mode: str = "in_process",
     ) -> None:
         self._workspace_store = workspace_store
         self._workflow_store = workflow_store
@@ -762,6 +767,7 @@ class StrategyStudioService:
         self._llm_service = llm_service
         self._audit_reporter = audit_reporter
         self._market_data_client = market_data_client
+        self._coded_signal_execution_mode = (coded_signal_execution_mode or "in_process").strip().lower()
         self._stage_jobs: dict[str, _StageJobState] = {}
         self._stage_job_tasks: dict[str, asyncio.Task[None]] = {}
         self._workflow_run_tasks: dict[str, asyncio.Task[None]] = {}
@@ -771,6 +777,7 @@ class StrategyStudioService:
             workflow_resolver=self._load_workflow_definition_for_engine,
             run_recorder=self._record_nested_workflow_run,
             event_emitter=self._record_workflow_event,
+            coded_signal_execution_mode=self._coded_signal_execution_mode,
         )
 
     def update_market_data_client(
@@ -1161,7 +1168,7 @@ class StrategyStudioService:
             warnings.append("Generated draft-safe orderSpec with live orders disabled.")
 
         if not migrated.simulation_spec:
-            migrated.simulation_spec = {"schemaVersion": "simulation.v0", "enabled": False}
+            migrated.simulation_spec = {"schemaVersion": "simulation.v2", "enabled": False}
             changed_paths.append("simulationSpec")
 
         migrated.metadata = {
@@ -2401,6 +2408,360 @@ class StrategyStudioService:
         items.sort(key=lambda item: str(item.get("templateId") or ""))
         return StrategyStudioSpecTemplateListResponse(kind="ee", items=items)
 
+    def apply_spec_template(
+        self,
+        request: StrategyStudioSpecTemplateApplyRequest,
+    ) -> StrategyStudioSpecTemplateApplyResponse:
+        workflow = request.workflow.model_copy(deep=True) if request.workflow is not None else None
+        if workflow is not None and request.workflow_id and workflow.workflow_id != request.workflow_id:
+            workflow.workflow_id = request.workflow_id
+        if request.kind == "risk":
+            spec = self._build_risk_spec_from_template_id(workflow, request.template_id)
+        else:
+            spec = self._build_ee_spec_from_template_id(workflow, request.template_id)
+
+        validation: StrategyStudioRiskEEValidateResponse | None = None
+        if workflow is not None:
+            if request.kind == "risk":
+                workflow.runtime_specs.risk_spec = spec
+            else:
+                workflow.runtime_specs.ee_spec = spec
+            workflow.runtime_specs.order_spec = build_default_order_spec()
+            validation = self.validate_risk_ee_spec(
+                StrategyStudioRiskEEValidateRequest(workflow=workflow, workflowId=workflow.workflow_id)
+            )
+        return StrategyStudioSpecTemplateApplyResponse(
+            kind=request.kind,
+            templateId=request.template_id,
+            spec=spec,
+            validation=validation,
+        )
+
+    def _build_risk_spec_from_template_id(
+        self,
+        workflow: StrategyStudioWorkflowDefinition | None,
+        template_id: str,
+    ) -> dict[str, Any]:
+        workflow_id = workflow.workflow_id if workflow is not None else None
+        strategy_id = self._workflow_strategy_id(workflow) if workflow is not None else workflow_id
+        symbols = self._workflow_runtime_symbols(workflow) if workflow is not None else []
+        asset_class = (
+            workflow.universe_spec.instrument_type or workflow.workflow_config.asset_family
+            if workflow is not None
+            else None
+        )
+        spec = build_minimal_risk_management_spec(
+            workflow_id=workflow_id,
+            strategy_id=strategy_id,
+            symbols=symbols,
+            asset_class=asset_class,
+        )
+        normalized_template_id = template_id.strip()
+        if normalized_template_id in {"risk_template.minimal_guardrails", "minimal_guardrails", "risk.minimal_guardrails"}:
+            spec["riskSpecId"] = "risk.default.minimal_guardrails" if workflow_id is None else f"risk.{workflow_id}.minimal_guardrails"
+            return spec
+        if normalized_template_id == "risk_template.trend_guardrails":
+            spec["riskSpecId"] = "risk.trend_guardrails" if workflow_id is None else f"risk.{workflow_id}.trend_guardrails"
+            spec["rules"]["preEntry"] = [
+                *spec["rules"]["preEntry"],
+                {
+                    "ruleId": "market_data_freshness_gate.default",
+                    "type": "market_data_freshness_gate",
+                    "enabled": True,
+                    "params": {"maxAgeSeconds": 10},
+                },
+                {
+                    "ruleId": "regime_filter_gate.default",
+                    "type": "regime_filter_gate",
+                    "enabled": True,
+                    "params": {"allowedRegimes": ["trend"]},
+                },
+            ]
+            return spec
+        if normalized_template_id == "risk_template.position_loss_controls":
+            spec["riskSpecId"] = "risk.position_loss_controls" if workflow_id is None else f"risk.{workflow_id}.position_loss_controls"
+            spec["rules"]["position"] = [
+                *spec["rules"]["position"],
+                {
+                    "ruleId": "max_unrealized_loss.default",
+                    "type": "max_unrealized_loss",
+                    "enabled": True,
+                    "params": {"maxUnrealizedLoss": 300, "unit": "currency"},
+                },
+                {
+                    "ruleId": "max_position_age.default",
+                    "type": "max_position_age",
+                    "enabled": True,
+                    "params": {"maxHoldingMinutes": 240},
+                },
+            ]
+            return spec
+        raise ValueError(f"unknown risk template: {template_id}")
+
+    def _build_ee_spec_from_template_id(
+        self,
+        workflow: StrategyStudioWorkflowDefinition | None,
+        template_id: str,
+    ) -> dict[str, Any]:
+        workflow_id = workflow.workflow_id if workflow is not None else None
+        strategy_id = self._workflow_strategy_id(workflow) if workflow is not None else workflow_id
+        symbols = self._workflow_runtime_symbols(workflow) if workflow is not None else []
+        timeframe = self._workflow_runtime_timeframe(workflow) if workflow is not None else None
+        normalized_template_id = template_id.strip()
+        if normalized_template_id in {"ee_template.default_layered", "default_layered"}:
+            return build_strategy_exit_engine_spec(
+                workflow_id=workflow_id,
+                strategy_id=strategy_id,
+                symbols=symbols,
+                timeframe=timeframe,
+            ).model_dump(by_alias=True, exclude_none=True, mode="json")
+        if normalized_template_id == "ee_template.intraday_trend_atr_trailing":
+            return self._build_intraday_trend_atr_exit_engine_spec(
+                workflow_id=workflow_id or "workflow",
+                strategy_id=strategy_id or workflow_id or "workflow",
+                symbols=symbols,
+                timeframe=timeframe,
+            )
+        if normalized_template_id == "ee_template.legacy_asset_compatibility":
+            return build_legacy_asset_exit_engine_spec(supported_modes=["fixed_rr", "atr", "trail_atr"]).model_dump(
+                by_alias=True,
+                exclude_none=True,
+                mode="json",
+            )
+        registry = get_ee_template_registry()
+        template = registry.get(normalized_template_id)
+        if template is None:
+            raise ValueError(f"unknown EE template: {template_id}")
+        params = dict(template.params)
+        rules = set(template.rules)
+        effective_timeframe = timeframe or str(params.get("timeframe") or "5m")
+        risk_rules: list[dict[str, Any]] = []
+        profit_rules: list[dict[str, Any]] = []
+        state_rules: list[dict[str, Any]] = []
+        if "hard_stop.atr_multiple" in rules:
+            risk_rules.append(
+                {
+                    "ruleId": "hard_stop.atr_multiple",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {
+                        "mode": "atr_multiple",
+                        "value": float(params.get("hardStopAtr") or 2.0),
+                        "atrPeriod": int(params.get("atrPeriod") or 14),
+                        "unit": "atr",
+                        "orderType": "stop_market",
+                        "triggerMode": "realtime_price",
+                        "orderLink": "broker_side_oco_preferred",
+                    },
+                }
+            )
+        elif "hard_stop.fixed_points" in rules:
+            risk_rules.append(
+                {
+                    "ruleId": "hard_stop.fixed_points",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {
+                        "mode": "fixed_points",
+                        "value": float(params.get("hardStopPoints") or 10),
+                        "unit": "points",
+                        "orderType": "stop_market",
+                        "triggerMode": "realtime_price",
+                        "orderLink": "broker_side_oco_preferred",
+                    },
+                }
+            )
+        if "time_stop.not_profitable" in rules:
+            risk_rules.append(
+                {
+                    "ruleId": "time_stop.not_profitable",
+                    "layer": "risk",
+                    "type": "timeStop",
+                    "enabled": True,
+                    "params": {
+                        "maxHoldingBars": int(params.get("maxHoldingBars") or 8),
+                        "onlyWhenNotProfitable": True,
+                        "action": "exit_position",
+                        "triggerMode": "bar_count",
+                        "monitorTimeframe": effective_timeframe,
+                    },
+                }
+            )
+        if "max_unrealized_loss.points" in rules:
+            risk_rules.append(
+                {
+                    "ruleId": "max_unrealized_loss.points",
+                    "layer": "risk",
+                    "type": "maxUnrealizedLoss",
+                    "enabled": True,
+                    "params": {"value": float(params.get("maxLossPoints") or 30), "unit": "points", "action": "exit_position"},
+                }
+            )
+        if "stale_data.freeze_or_exit" in rules:
+            risk_rules.append(
+                {
+                    "ruleId": "stale_data.freeze_or_exit",
+                    "layer": "risk",
+                    "type": "staleDataExit",
+                    "enabled": True,
+                    "params": {"maxAgeSeconds": int(params.get("maxDataAgeSeconds") or 10), "action": "freeze_or_exit"},
+                }
+            )
+        if "partial_take_profit.rr_ladder" in rules:
+            profit_rules.append(
+                {
+                    "ruleId": "partial_take_profit.rr_ladder",
+                    "layer": "profit",
+                    "type": "partialTakeProfit",
+                    "enabled": True,
+                    "params": {
+                        "levels": params.get("partialLevels") or [{"atRR": 1.25, "closePercent": 0.33}],
+                        "onceOnly": True,
+                        "triggerMode": "realtime_price",
+                    },
+                }
+            )
+        if "take_profit.rr" in rules:
+            profit_rules.append(
+                {
+                    "ruleId": "take_profit.rr",
+                    "layer": "profit",
+                    "type": "takeProfit",
+                    "enabled": True,
+                    "params": {
+                        "mode": "risk_reward",
+                        "rr": float(params.get("takeProfitRR") or 2.0),
+                        "action": "exit_position",
+                        "orderType": "limit",
+                        "triggerMode": "realtime_price",
+                        "orderLink": "broker_side_oco_preferred",
+                    },
+                }
+            )
+        if "break_even.after_rr" in rules:
+            profit_rules.append(
+                {
+                    "ruleId": "break_even.after_rr",
+                    "layer": "profit",
+                    "type": "breakEven",
+                    "enabled": True,
+                    "params": {
+                        "activateAtRR": float(params.get("breakEvenAtRR") or 1.0),
+                        "offset": 0,
+                        "unit": "points",
+                        "onceOnly": True,
+                        "triggerMode": "bar_close_confirmed",
+                        "monitorTimeframe": effective_timeframe,
+                    },
+                }
+            )
+        if "trailing_stop.atr" in rules:
+            profit_rules.append(
+                {
+                    "ruleId": "trailing_stop.atr",
+                    "layer": "profit",
+                    "type": "trailingStop",
+                    "enabled": True,
+                    "params": {
+                        "activateAtRR": float(params.get("trailActivateAtRR") or 1.5),
+                        "atrMultiple": float(params.get("trailAtr") or 2.0),
+                        "monotonic": True,
+                        "triggerMode": "bar_close_confirmed",
+                        "monitorTimeframe": effective_timeframe,
+                    },
+                }
+            )
+        if "profit_giveback.percent" in rules:
+            profit_rules.append(
+                {
+                    "ruleId": "profit_giveback.percent",
+                    "layer": "profit",
+                    "type": "profitGiveback",
+                    "enabled": True,
+                    "params": {
+                        "maxGivebackPercent": float(params.get("maxGivebackPercent") or 45),
+                        "minMfeAtrMultiple": float(params.get("minMfeAtrMultiple") or 1.0),
+                        "action": "exit_position",
+                    },
+                }
+            )
+        if "reverse_signal.reduce_then_close" in rules:
+            state_rules.append(
+                {
+                    "ruleId": "reverse_signal.reduce_then_close",
+                    "layer": "state",
+                    "type": "reverseSignal",
+                    "enabled": True,
+                    "params": {
+                        "action": "reduce_then_close",
+                        "triggerMode": "bar_close_confirmed",
+                        "monitorTimeframe": effective_timeframe,
+                    },
+                }
+            )
+        if "trend_invalidation.close_confirmed" in rules:
+            state_rules.append(
+                {
+                    "ruleId": "trend_invalidation.close_confirmed",
+                    "layer": "state",
+                    "type": "trendInvalidation",
+                    "enabled": True,
+                    "params": {
+                        "action": "exit_position",
+                        "triggerMode": "bar_close_confirmed",
+                        "monitorTimeframe": effective_timeframe,
+                    },
+                }
+            )
+        if "emergency_exit.engine_or_order_error" in rules:
+            state_rules.append(
+                {
+                    "ruleId": "emergency_exit.engine_or_order_error",
+                    "layer": "state",
+                    "type": "emergencyExit",
+                    "enabled": True,
+                    "params": {"action": "flatten", "triggerMode": "realtime_price"},
+                }
+            )
+        raw = {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": f"ee.{(strategy_id or workflow_id or 'workflow')}.{normalized_template_id.replace('ee_template.', '')}",
+            "enabled": True,
+            "mode": "strategy_first",
+            "strategyEESpec": {
+                "templateId": normalized_template_id,
+                "scope": "strategy_position",
+                "target": {
+                    "workflowId": workflow_id,
+                    "strategyId": strategy_id or workflow_id,
+                    "symbols": symbols,
+                    "positionScope": "strategy_symbol_position",
+                },
+                "runtime": {
+                    "evaluationFrequency": "on_bar_close",
+                    "timeframe": effective_timeframe,
+                    "priceSource": "last",
+                    "allowIntrabarRiskExit": True,
+                    "allowIntrabarProfitUpdate": False,
+                },
+                "layers": {"risk": risk_rules, "profit": profit_rules, "state": state_rules},
+                "arbitration": {
+                    "decisionPolicy": "highest_priority",
+                    "profitLayerMayOnlyTightenRisk": True,
+                    "oneCloseActionPerEvaluation": True,
+                },
+                "telemetry": {"emitDecisionTrace": True, "emitStateSnapshot": True},
+            },
+            "fallbackPolicy": {
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": True,
+            },
+        }
+        return ExitEngineSpec.model_validate(raw).model_dump(by_alias=True, exclude_none=True, mode="json")
+
     def _spec_from_runtime_request(
         self,
         request: StrategyStudioRiskEEValidateRequest | StrategyStudioEffectiveRuntimePreviewRequest,
@@ -2415,8 +2776,16 @@ class StrategyStudioService:
                 if request.workspace is not None
                 else self._workspace_store.get_workspace().model_copy(deep=True)
             )
-            workspace.workflow_definitions = [request.workflow.model_copy(deep=True)]
+            workflow = request.workflow.model_copy(deep=True)
+            workflow.metadata = {
+                **(workflow.metadata or {}),
+                "_preferInlineForSpecExport": True,
+            }
+            workspace.workflow_definitions = [workflow]
             workspace.selected_workflow_id = request.workflow.workflow_id
+            workspace.strategy_spec = None
+            workspace.strategy_spec_hash = None
+            workspace.strategy_spec_updated_at = None
             spec = self._build_strategy_spec(workspace)
             spec.spec_hash = compute_strategy_spec_hash(spec)
             return spec
@@ -2448,6 +2817,220 @@ class StrategyStudioService:
             issues=issues,
             normalizedSpec=spec,
         )
+
+    def apply_runtime_defaults(
+        self,
+        request: StrategyStudioRuntimeDefaultsApplyRequest,
+    ) -> StrategyStudioRuntimeDefaultsApplyResponse:
+        workflow = request.workflow.model_copy(deep=True)
+        if request.workflow_id and workflow.workflow_id != request.workflow_id:
+            workflow.workflow_id = request.workflow_id
+        workflow.runtime_specs.risk_spec = self._build_runtime_default_risk_spec(workflow, request.risk_mode)
+        workflow.runtime_specs.ee_spec = self._build_runtime_default_ee_spec(workflow, request.ee_mode)
+        workflow.runtime_specs.order_spec = build_default_order_spec()
+        validation = self.validate_risk_ee_spec(
+            StrategyStudioRiskEEValidateRequest(workflow=workflow, workflowId=workflow.workflow_id)
+        )
+        return StrategyStudioRuntimeDefaultsApplyResponse(workflow=workflow, validation=validation)
+
+    def _workflow_runtime_symbols(self, workflow: StrategyStudioWorkflowDefinition) -> list[str]:
+        candidates: list[str] = []
+        if workflow.execution_profile.symbol:
+            candidates.append(workflow.execution_profile.symbol)
+        candidates.extend(workflow.universe_spec.symbols)
+        candidates.extend(item.symbol for item in workflow.execution_profile.subscription_targets)
+        candidates.extend(item.symbol for item in workflow.data_subscription_spec.subscriptions)
+        symbols = [str(item).strip().upper() for item in candidates if str(item).strip()]
+        return list(dict.fromkeys(symbols))
+
+    def _workflow_runtime_timeframe(self, workflow: StrategyStudioWorkflowDefinition) -> str | None:
+        for value in (
+            workflow.execution_profile.timeframe,
+            workflow.universe_spec.primary_timeframe,
+            *(item.timeframe for item in workflow.execution_profile.subscription_targets),
+            *(item.timeframe for item in workflow.data_subscription_spec.subscriptions),
+        ):
+            if value and str(value).strip():
+                return str(value).strip()
+        return None
+
+    def _workflow_strategy_id(self, workflow: StrategyStudioWorkflowDefinition) -> str:
+        raw = workflow.metadata.get("strategyId") if isinstance(workflow.metadata, Mapping) else None
+        return str(raw or workflow.workflow_id)
+
+    def _build_runtime_default_risk_spec(
+        self,
+        workflow: StrategyStudioWorkflowDefinition,
+        risk_mode: Literal["minimal_guardrails", "legacy_asset_default"],
+    ) -> dict[str, Any]:
+        risk_spec = build_minimal_risk_management_spec(
+            workflow_id=workflow.workflow_id,
+            strategy_id=self._workflow_strategy_id(workflow),
+            symbols=self._workflow_runtime_symbols(workflow),
+            asset_class=workflow.universe_spec.instrument_type or workflow.workflow_config.asset_family,
+        )
+        if risk_mode == "legacy_asset_default":
+            risk_spec["riskSpecId"] = f"risk.{workflow.workflow_id}.legacy_asset_default"
+            risk_spec["mode"] = "legacy_first"
+            risk_spec["fallbackPolicy"] = {
+                **dict(risk_spec.get("fallbackPolicy") or {}),
+                "whenStrategyRiskMissing": "use_legacy_asset_risk",
+                "emitAuditEvent": True,
+            }
+        return risk_spec
+
+    def _build_runtime_default_ee_spec(
+        self,
+        workflow: StrategyStudioWorkflowDefinition,
+        ee_mode: Literal["intraday_trend_atr_trailing", "layered_v2", "legacy_asset_default"],
+    ) -> dict[str, Any]:
+        symbols = self._workflow_runtime_symbols(workflow)
+        timeframe = self._workflow_runtime_timeframe(workflow)
+        strategy_id = self._workflow_strategy_id(workflow)
+        if ee_mode == "legacy_asset_default":
+            return build_legacy_asset_exit_engine_spec(supported_modes=["fixed_rr", "atr", "trail_atr"]).model_dump(
+                by_alias=True,
+                exclude_none=True,
+                mode="json",
+            )
+        if ee_mode == "layered_v2":
+            return build_strategy_exit_engine_spec(
+                workflow_id=workflow.workflow_id,
+                strategy_id=strategy_id,
+                symbols=symbols,
+                timeframe=timeframe,
+            ).model_dump(by_alias=True, exclude_none=True, mode="json")
+        return self._build_intraday_trend_atr_exit_engine_spec(
+            workflow_id=workflow.workflow_id,
+            strategy_id=strategy_id,
+            symbols=symbols,
+            timeframe=timeframe,
+        )
+
+    def _build_intraday_trend_atr_exit_engine_spec(
+        self,
+        *,
+        workflow_id: str,
+        strategy_id: str,
+        symbols: list[str],
+        timeframe: str | None,
+    ) -> dict[str, Any]:
+        raw = {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": f"ee.{workflow_id}.intraday_trend_atr_trailing",
+            "enabled": True,
+            "mode": "strategy_first",
+            "strategyEESpec": {
+                "templateId": "ee_template.intraday_trend_atr_trailing",
+                "scope": "strategy_position",
+                "target": {
+                    "workflowId": workflow_id,
+                    "strategyId": strategy_id,
+                    "symbols": symbols,
+                    "positionScope": "strategy_symbol_position",
+                },
+                "runtime": {
+                    "evaluationFrequency": "on_bar_close",
+                    "timeframe": timeframe,
+                    "priceSource": "last",
+                    "allowIntrabarRiskExit": True,
+                    "allowIntrabarProfitUpdate": False,
+                },
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {
+                                "mode": "atr_multiple",
+                                "value": 2.0,
+                                "atrPeriod": 14,
+                                "unit": "atr",
+                                "orderType": "stop_market",
+                                "triggerMode": "realtime_price",
+                                "orderLink": "broker_side_oco_preferred",
+                            },
+                        },
+                        {
+                            "ruleId": "stale_data.freeze_or_exit",
+                            "layer": "risk",
+                            "type": "staleDataExit",
+                            "enabled": True,
+                            "params": {"maxAgeSeconds": 10, "action": "freeze_or_exit"},
+                        },
+                    ],
+                    "profit": [
+                        {
+                            "ruleId": "take_profit.rr",
+                            "layer": "profit",
+                            "type": "takeProfit",
+                            "enabled": True,
+                            "params": {
+                                "mode": "risk_reward",
+                                "rr": 2.0,
+                                "action": "exit_position",
+                                "orderType": "limit",
+                                "triggerMode": "realtime_price",
+                                "orderLink": "broker_side_oco_preferred",
+                            },
+                        },
+                        {
+                            "ruleId": "break_even.after_rr",
+                            "layer": "profit",
+                            "type": "breakEven",
+                            "enabled": True,
+                            "params": {
+                                "activateAtRR": 1.0,
+                                "offset": 0,
+                                "unit": "points",
+                                "onceOnly": True,
+                                "triggerMode": "bar_close_confirmed",
+                                "monitorTimeframe": timeframe,
+                            },
+                        },
+                        {
+                            "ruleId": "trailing_stop.atr",
+                            "layer": "profit",
+                            "type": "trailingStop",
+                            "enabled": True,
+                            "params": {
+                                "activateAtRR": 1.5,
+                                "atrMultiple": 2.0,
+                                "monotonic": True,
+                                "triggerMode": "bar_close_confirmed",
+                                "monitorTimeframe": timeframe,
+                            },
+                        },
+                        {
+                            "ruleId": "profit_giveback.percent",
+                            "layer": "profit",
+                            "type": "profitGiveback",
+                            "enabled": True,
+                            "params": {
+                                "maxGivebackPercent": 45,
+                                "minMfeAtrMultiple": 1.0,
+                                "action": "exit_position",
+                            },
+                        },
+                    ],
+                    "state": [],
+                },
+                "arbitration": {
+                    "decisionPolicy": "highest_priority",
+                    "profitLayerMayOnlyTightenRisk": True,
+                    "oneCloseActionPerEvaluation": True,
+                },
+                "telemetry": {"emitDecisionTrace": True, "emitStateSnapshot": True},
+            },
+            "fallbackPolicy": {
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": True,
+            },
+        }
+        return ExitEngineSpec.model_validate(raw).model_dump(by_alias=True, exclude_none=True, mode="json")
 
     def preview_effective_runtime(
         self,

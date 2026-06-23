@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.common.risk_runtime import SUPPORTED_RUNTIME_RISK_RULE_TYPES
 from src.common.schemas.strategy_spec import EERuleSpec, ExitEngineSpec, StrategySpecDocument
 
 
@@ -28,35 +29,7 @@ _EE_RULES: dict[str, dict[str, Any]] = {
     "emergency_exit.engine_or_order_error": {"layer": "state", "type": "emergencyExit"},
 }
 
-_RISK_RULES: set[str] = {
-    "time_window_gate",
-    "daily_trade_limit",
-    "loss_streak_gate",
-    "market_data_freshness_gate",
-    "trend_alignment_gate",
-    "regime_filter_gate",
-    "entry_location_gate",
-    "event_blackout_gate",
-    "max_order_quantity",
-    "max_notional",
-    "max_risk_per_trade",
-    "slippage_guard",
-    "stale_quote_reject",
-    "limit_price_band",
-    "duplicate_order_guard",
-    "cooldown_after_order",
-    "max_open_positions",
-    "max_symbol_position",
-    "max_strategy_exposure",
-    "max_unrealized_loss",
-    "max_position_age",
-    "reduce_on_risk_score",
-    "daily_max_loss",
-    "max_drawdown",
-    "max_margin_usage",
-    "global_halt",
-    "loss_streak_days",
-}
+_RISK_RULES: set[str] = set(SUPPORTED_RUNTIME_RISK_RULE_TYPES)
 
 
 class SpecValidationIssue(BaseModel):

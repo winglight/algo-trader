@@ -194,6 +194,18 @@ export interface StudioRiskEEValidateResponse {
   normalizedSpec: Record<string, unknown>;
 }
 
+export interface StudioRuntimeDefaultsApplyResponse {
+  workflow: StudioWorkflowDefinition;
+  validation: StudioRiskEEValidateResponse;
+}
+
+export interface StudioSpecTemplateApplyResponse {
+  kind: 'risk' | 'ee';
+  templateId: string;
+  spec: Record<string, unknown>;
+  validation?: StudioRiskEEValidateResponse | null;
+}
+
 export interface StudioEffectiveRuntimePreviewResponse {
   specHash: string;
   riskManagementSpec: Record<string, unknown>;
@@ -1034,12 +1046,37 @@ export function fetchSpecTemplates(kind: 'risk' | 'ee') {
   return requestJson<StudioSpecTemplateListResponse>(`/strategy-studio/spec-templates/${kind}`, { cacheTtlMs: 60_000 });
 }
 
+export function applySpecTemplate(payload: {
+  kind: 'risk' | 'ee';
+  templateId: string;
+  workflow?: StudioWorkflowDefinition | null;
+  workflowId?: string | null;
+  currentSpec?: Record<string, unknown> | null;
+}) {
+  return requestJson<StudioSpecTemplateApplyResponse>('/strategy-studio/specs/apply-template', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
 export function validateRiskEeSpec(payload: {
   workflow?: StudioWorkflowDefinition;
   workflowId?: string | null;
   spec?: Record<string, unknown>;
 }) {
   return requestJson<StudioRiskEEValidateResponse>('/strategy-studio/specs/validate-risk-ee', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function applyRuntimeDefaults(payload: {
+  workflow: StudioWorkflowDefinition;
+  workflowId?: string | null;
+  riskMode: 'minimal_guardrails' | 'legacy_asset_default';
+  eeMode: 'intraday_trend_atr_trailing' | 'layered_v2' | 'legacy_asset_default';
+}) {
+  return requestJson<StudioRuntimeDefaultsApplyResponse>('/strategy-studio/specs/apply-runtime-defaults', {
     method: 'POST',
     body: JSON.stringify(payload)
   });

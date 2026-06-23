@@ -36,6 +36,7 @@ def _default_content() -> str:
         "STRATEGY_STUDIO_SIGNAL_CHANNEL": defaults.signal_channel,
         "STRATEGY_STUDIO_STAGE_JOB_CHANNEL": defaults.stage_job_channel,
         "STRATEGY_STUDIO_WORKFLOW_RUN_CHANNEL": defaults.workflow_run_channel,
+        "STRATEGY_STUDIO_CODED_SIGNAL_EXECUTION_MODE": defaults.coded_signal_execution_mode,
         "STRATEGY_STUDIO_SERVICE_DISCOVERY_ENABLED": defaults.service_discovery_enabled,
         "STRATEGY_STUDIO_SERVICE_DISCOVERY_REGISTRY_KEY": defaults.service_discovery_registry_key,
         "STRATEGY_STUDIO_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,

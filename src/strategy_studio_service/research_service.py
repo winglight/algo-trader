@@ -2450,7 +2450,7 @@ class StudioResearchService:
                     "eeSpec": ee_spec,
                     "orderSpec": order_spec,
                 },
-                "simulationSpec": {"schemaVersion": "simulation.v0", "enabled": False},
+                "simulationSpec": {"schemaVersion": "simulation.v2", "enabled": False},
                 "nodes": [
                     {
                         "nodeId": "market_bars",

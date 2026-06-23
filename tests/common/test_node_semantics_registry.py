@@ -25,7 +25,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_supported_risk_rules_are_classified_by_node_semantics_registry() -> None:
-    assert set(RISK_RULE_SEMANTICS) == get_risk_rule_registry()
+    assert get_risk_rule_registry() == set(SUPPORTED_RUNTIME_RISK_RULE_TYPES)
+    assert get_risk_rule_registry().issubset(set(RISK_RULE_SEMANTICS))
+    assert "trend_alignment_gate" not in get_risk_rule_registry()
 
 
 def test_runtime_risk_evaluator_supported_rules_are_node_backed() -> None:

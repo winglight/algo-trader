@@ -530,7 +530,7 @@ class StrategyStudioRuntimeSpecs(BaseModel):
 class StrategyStudioWorkflowOrigin(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    source_type: Literal["manual", "agent_generated", "imported", "preset"] = Field(
+    source_type: Literal["manual", "agent_generated", "imported"] = Field(
         default="manual",
         alias="sourceType",
     )
@@ -951,6 +951,25 @@ class StrategyStudioSpecTemplateListResponse(BaseModel):
     items: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class StrategyStudioSpecTemplateApplyRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    kind: Literal["risk", "ee"]
+    template_id: str = Field(alias="templateId")
+    workflow: StrategyStudioWorkflowDefinition | None = None
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    current_spec: dict[str, Any] | None = Field(default=None, alias="currentSpec")
+
+
+class StrategyStudioSpecTemplateApplyResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    kind: Literal["risk", "ee"]
+    template_id: str = Field(alias="templateId")
+    spec: dict[str, Any]
+    validation: "StrategyStudioRiskEEValidateResponse | None" = None
+
+
 class StrategyStudioRiskEEValidateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -966,6 +985,22 @@ class StrategyStudioRiskEEValidateResponse(BaseModel):
     ok: bool
     issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
     normalized_spec: StrategySpecDocument = Field(alias="normalizedSpec")
+
+
+class StrategyStudioRuntimeDefaultsApplyRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow: StrategyStudioWorkflowDefinition
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    risk_mode: Literal["minimal_guardrails", "legacy_asset_default"] = Field(alias="riskMode")
+    ee_mode: Literal["intraday_trend_atr_trailing", "layered_v2", "legacy_asset_default"] = Field(alias="eeMode")
+
+
+class StrategyStudioRuntimeDefaultsApplyResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow: StrategyStudioWorkflowDefinition
+    validation: StrategyStudioRiskEEValidateResponse
 
 
 class StrategyStudioSpecMigrationRequest(BaseModel):

@@ -43,6 +43,7 @@ class StrategyStudioServiceSettings:
     service_registry_docker_host: str | None = None
     bundle_signature_key_id: str = "studio-default"
     bundle_signature_secret: str = "strategy-studio-dev-signing-secret"
+    coded_signal_execution_mode: str = "in_process"
 
 
 def _parse_bool(value: str | None) -> bool | None:
@@ -212,5 +213,9 @@ def load_strategy_studio_service_settings(
         bundle_signature_secret=(
             (env_map.get("STRATEGY_STUDIO_BUNDLE_SIGNATURE_SECRET") or "").strip()
             or defaults.bundle_signature_secret
+        ),
+        coded_signal_execution_mode=(
+            (env_map.get("STRATEGY_STUDIO_CODED_SIGNAL_EXECUTION_MODE") or "").strip().lower()
+            or defaults.coded_signal_execution_mode
         ),
     )

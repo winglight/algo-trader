@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from src.common.ee_engine import SUPPORTED_EE_RULE_IDS, EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
 from src.common.risk_ee_spec import (
+    build_minimal_risk_management_spec,
     build_legacy_asset_exit_engine_spec,
+    build_strategy_exit_engine_spec,
     get_ee_rule_registry,
     get_ee_template_registry,
     validate_strategy_spec_risk_ee,
 )
+from src.common.risk_runtime import SUPPORTED_RUNTIME_RISK_RULE_TYPES
 from src.common.schemas import (
     DataSubscriptionSpec,
     DataSubscriptionTargetSpec,
@@ -121,6 +124,55 @@ def test_ee_template_registry_rules_are_supported_by_validator() -> None:
 
 def test_ee_rule_registry_is_supported_by_runtime() -> None:
     assert set(get_ee_rule_registry()).issubset(SUPPORTED_EE_RULE_IDS)
+
+
+def test_default_risk_and_ee_specs_are_validator_clean() -> None:
+    risk_spec = build_minimal_risk_management_spec(
+        workflow_id="wf-default",
+        strategy_id="strategy-default",
+        symbols=["MNQ"],
+        asset_class="futures",
+    )
+    ee_spec = build_strategy_exit_engine_spec(
+        workflow_id="wf-default",
+        strategy_id="strategy-default",
+        symbols=["MNQ"],
+        timeframe="5m",
+    ).model_dump(by_alias=True)
+
+    spec = StrategySpecDocument(
+        metadata=StrategySpecMetadata(workflowId="wf-default", name="Default Runtime Spec"),
+        dataSubscriptionSpec=DataSubscriptionSpec(
+            subscriptions=[
+                DataSubscriptionTargetSpec(
+                    subscriptionId="MNQ|bar_5m",
+                    symbol="MNQ",
+                    stream="bars",
+                    timeframe="5m",
+                )
+            ]
+        ),
+        stageGraphSpec=StageGraphSpec(
+            nodes=[
+                StageGraphNodeSpec(
+                    nodeId="bars",
+                    type="source.market_bars",
+                    title="MNQ 5m Bars",
+                )
+            ]
+        ),
+        riskManagementSpec=RiskManagementSpec.model_validate(risk_spec),
+        exitEngineSpec=ee_spec,
+    )
+
+    for rules in risk_spec["rules"].values():
+        for rule in rules:
+            assert rule["type"] in SUPPORTED_RUNTIME_RISK_RULE_TYPES
+    strategy_layers = ee_spec["strategyEESpec"]["layers"]
+    for rules in strategy_layers.values():
+        for rule in rules:
+            assert rule["ruleId"] in SUPPORTED_EE_RULE_IDS
+    assert [issue.model_dump() for issue in validate_strategy_spec_risk_ee(spec)] == []
 
 
 def test_missing_strategy_ee_requires_explicit_legacy_fallback() -> None:
