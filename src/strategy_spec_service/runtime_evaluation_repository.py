@@ -390,6 +390,25 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         )
         return int(result.rowcount or 0) > 0
 
+    async def release_scheduled_execution(
+        self,
+        *,
+        trigger_type: str,
+        period_type: str,
+        period_start: datetime,
+        period_end: datetime,
+    ) -> None:
+        execution_key = self._schedule_execution_key(
+            trigger_type=trigger_type,
+            period_type=period_type,
+            period_start=period_start,
+            period_end=period_end,
+        )
+        await self.execute(
+            f"DELETE FROM {_SCHEDULE_EXECUTION_TABLE} WHERE execution_key = ?",
+            (execution_key,),
+        )
+
     async def get_report(self, report_id: str) -> dict[str, Any] | None:
         row = await self.fetch_one(f"SELECT * FROM {_REPORT_TABLE} WHERE report_id = ?", (report_id,))
         return self._report(row) if row else None
