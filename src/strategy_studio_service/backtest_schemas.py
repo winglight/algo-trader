@@ -191,6 +191,7 @@ class StudioBacktestRunsResponse(BaseModel):
 
 class StudioBacktestRunResponse(BaseModel):
     run: StudioBacktestRunSummary
+    request: dict[str, Any] | None = None
 
 
 class StudioBacktestLogEntry(BaseModel):

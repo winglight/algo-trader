@@ -246,6 +246,26 @@ class StudioBacktestRepository(BaseRepository):
             states.append((request, summary))
         return states
 
+    async def get_state(self, run_id: str) -> tuple[StudioBacktestRunCreateRequest, StudioBacktestRunSummary]:
+        row = await self.fetch_one(
+            f"""
+            SELECT request_json, summary_json
+            FROM {_RUNS}
+            WHERE run_id = ? AND deleted_at IS NULL
+            LIMIT 1
+            """,
+            (run_id,),
+        )
+        if row is None:
+            raise KeyError(run_id)
+        request = StudioBacktestRunCreateRequest.model_validate(_json_loads(row.get("request_json"), {}))
+        summary = StudioBacktestRunSummary.model_validate(_json_loads(row.get("summary_json"), {}))
+        summary.start_time = summary.start_time or request.start_time
+        summary.end_time = summary.end_time or request.end_time
+        if not summary.timeframes:
+            summary.timeframes = request.timeframes or [request.timeframe]
+        return request, summary
+
     async def list_runs_page(
         self,
         *,

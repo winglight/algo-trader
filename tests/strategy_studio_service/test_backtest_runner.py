@@ -110,6 +110,32 @@ def test_signal_cache_key_includes_workflow_content() -> None:
     assert key_a != key_b
 
 
+def test_get_run_request_payload_returns_prefillable_request() -> None:
+    request = _request(datetime(2026, 1, 1, tzinfo=UTC))
+    summary = StudioBacktestRunSummary(
+        runId="sbt_failed",
+        workflowId=request.workflow_id,
+        strategyName="Failed Backtest",
+        symbols=request.symbols,
+        timeframe=request.timeframe,
+        timeframes=request.timeframes,
+        eeVariantId="trail_atr",
+        status="failed",
+        progress=1.0,
+        createdAt=datetime.now(UTC),
+        updatedAt=datetime.now(UTC),
+        error="Workflow did not produce vectorized signal rows for the requested backtest.",
+    )
+    runner = object.__new__(StudioBacktestRunner)
+    runner._runs = {"sbt_failed": SimpleNamespace(request=request, summary=summary)}
+
+    payload = runner.get_run_request_payload("sbt_failed")
+
+    assert payload["workflowId"] == request.workflow_id
+    assert payload["symbols"] == ["MNQ"]
+    assert payload["exitEngine"]["source"] == "spec"
+
+
 def test_backtest_runner_concurrency_env_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("STRATEGY_STUDIO_BACKTEST_CONCURRENCY", "4")
     assert StudioBacktestRunner._configured_concurrency() == 4
@@ -818,6 +844,98 @@ def test_full_workflow_signal_rows_are_mapped_without_per_bar_replay() -> None:
     assert signals[10]["action"] == "BUY"
 
 
+def test_full_workflow_signal_rows_map_bar_time_without_per_bar_replay() -> None:
+    class _Engine:
+        def __init__(self, signal_bar_time: str) -> None:
+            self.calls = 0
+            self.signal_bar_time = signal_bar_time
+
+        async def run(self, *_args, **_kwargs) -> SimpleNamespace:
+            self.calls += 1
+            return SimpleNamespace(
+                status="completed",
+                output={
+                    "signals": [
+                        {
+                            "timestamp": "2026-06-23T07:47:12.043319+00:00",
+                            "barTime": self.signal_bar_time,
+                            "symbol": "MNQ",
+                            "action": "OPEN",
+                            "side": "BUY",
+                            "referencePrice": 101.0,
+                        }
+                    ]
+                },
+            )
+
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars()
+    engine = _Engine("2025-12-31T19:50:00-05:00")
+    runner._studio_service = SimpleNamespace(_workflow_engine=engine)
+
+    signals = runner._try_compute_fast_signals(
+        SimpleNamespace(nodes=[SimpleNamespace(type="decision.coded_signal", config={})]),
+        bars,
+        _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+    )
+
+    assert engine.calls == 1
+    assert signals is not None
+    assert signals[10] is not None
+    assert signals[10]["side"] == "BUY"
+    assert signals[10]["timestamp"] == bars[10]["timestamp"]
+
+
+def test_full_workflow_empty_signal_contract_skips_per_bar_replay() -> None:
+    class _Engine:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def run(self, *_args, **_kwargs) -> SimpleNamespace:
+            self.calls += 1
+            return SimpleNamespace(
+                status="completed",
+                output={"type": "trade_signal_batch", "data": {"signals": [], "runtimeSignals": [], "latestSignal": None}},
+            )
+
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars(12)
+    engine = _Engine()
+    runner._studio_service = SimpleNamespace(_workflow_engine=engine)
+
+    signals = runner._try_compute_fast_signals(
+        SimpleNamespace(nodes=[SimpleNamespace(type="decision.coded_signal", config={})]),
+        bars,
+        _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+    )
+
+    assert engine.calls == 1
+    assert signals == [None] * len(bars)
+
+
+def test_sample_sequence_by_index_preserves_bounds_and_limit() -> None:
+    items = list(range(101))
+
+    sampled = StudioBacktestRunner._sample_sequence_by_index(items, 10)
+
+    assert len(sampled) <= 10
+    assert sampled[0] == 0
+    assert sampled[-1] == 100
+
+
+def test_buy_and_hold_curve_is_sampled_to_report_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STUDIO_BACKTEST_MAX_REPORT_SERIES_POINTS", "100")
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars(250)
+    request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
+
+    curve = runner._build_buy_and_hold_curve_from_inputs(bars, [], request)
+
+    assert len(curve) <= 100
+    assert curve[0]["time"] == bars[0]["timestamp"].isoformat()
+    assert curve[-1]["time"] == bars[-1]["timestamp"].isoformat()
+
+
 def test_workflow_signal_rows_fall_back_to_per_bar_latest_signal() -> None:
     class _Engine:
         def __init__(self, signal_index: int) -> None:
@@ -1019,14 +1137,20 @@ async def test_create_run_fills_missing_workflow_version_from_current_detail() -
     async def _get_workflow_detail(_workflow_id: str) -> SimpleNamespace:
         return SimpleNamespace(version_number=14)
 
+    async def _enqueue_user_worker_job(**kwargs) -> None:
+        await kwargs["run"]()
+
     runner = object.__new__(StudioBacktestRunner)
     runner._studio_service = SimpleNamespace(
+        are_user_workers_enabled=lambda: True,
         _resolve_workflow_definition=lambda **_kwargs: SimpleNamespace(
             workflow_id="wf-123",
             name="TrendTracker 2.1 Pro",
             model_dump=lambda **_kwargs: {"workflowId": "wf-123", "name": "TrendTracker 2.1 Pro"},
         ),
         get_workflow_detail=_get_workflow_detail,
+        resolve_worker_user_key=lambda **_kwargs: "test-user",
+        enqueue_user_worker_job=_enqueue_user_worker_job,
     )
     runner._derive_bar_subscriptions = lambda *_args, **_kwargs: []  # type: ignore[method-assign]
     runner._fingerprint = lambda *_args, **_kwargs: "spec-hash"  # type: ignore[method-assign]

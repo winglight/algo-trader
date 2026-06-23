@@ -76,6 +76,7 @@ BACKTEST_PASS_MIN_PROFIT_FACTOR = 1.05
 BACKTEST_PASS_MAX_DRAWDOWN_PCT = 0.15
 BACKTEST_PASS_MAX_FIRST_TRADE_DELAY_DAYS = 90
 BACKTEST_COMPLETED_STATUSES = {"completed", "passed"}
+BACKTEST_MAX_REPORT_SERIES_POINTS = 5000
 _FAST_SIGNAL_WORKFLOW_NODE_TYPES = frozenset(
     {
         "decision.signal_rule_engine",
@@ -172,6 +173,9 @@ class _RunState:
     drawdown_curve: list[dict[str, Any]] = field(default_factory=list)
     buy_and_hold_curve: list[dict[str, Any]] = field(default_factory=list)
     daily_pnl: list[dict[str, Any]] = field(default_factory=list)
+    daily_equity: dict[str, float] = field(default_factory=dict)
+    max_drawdown: float = 0.0
+    max_drawdown_pct: float = 0.0
     stream_version: int = 0
     next_log_index: int = 0
     persisted_trade_count: int = 0
@@ -210,6 +214,8 @@ class StudioBacktestRunner:
 
     async def initialize(self) -> None:
         if self._repository is None:
+            return
+        if str(os.getenv("STUDIO_BACKTEST_SKIP_INTERRUPTED_MARK") or "").strip().lower() in {"1", "true", "yes", "on"}:
             return
         await self._load_persisted_runs()
 
@@ -296,6 +302,9 @@ class StudioBacktestRunner:
 
     def get_run(self, run_id: str) -> StudioBacktestRunSummary:
         return self._state(run_id).summary
+
+    def get_run_request_payload(self, run_id: str) -> dict[str, Any]:
+        return self._state(run_id).request.model_dump(mode="json", by_alias=True)
 
     def get_logs(self, run_id: str) -> list[StudioBacktestLogEntry]:
         state = self._state(run_id)
@@ -679,7 +688,11 @@ class StudioBacktestRunner:
         user_key = self._studio_service.resolve_worker_user_key(context=state.request.worker_context)
 
         async def _run() -> None:
-            await self._run(run_id)
+            if self._studio_service.is_worker_pool_enabled():
+                await self._studio_service.dispatch_backtest_to_worker_pool(run_id)
+                await self._refresh_persisted_run_summary(run_id)
+            else:
+                await self._run(run_id)
 
         await self._studio_service.enqueue_user_worker_job(
             user_key=user_key,
@@ -687,6 +700,16 @@ class StudioBacktestRunner:
             job_type="backtest_run",
             run=_run,
         )
+
+    async def _refresh_persisted_run_summary(self, run_id: str) -> None:
+        if self._repository is None:
+            return
+        request, summary = await self._repository.get_state(run_id)
+        state = self._runs.get(run_id)
+        if state is None:
+            self._runs[run_id] = _RunState(request=request, summary=summary)
+        else:
+            state.summary = summary
 
     async def rerun(self, run_id: str) -> StudioBacktestRunSummary:
         request = self._state(run_id).request.model_copy(deep=True)
@@ -787,6 +810,23 @@ class StudioBacktestRunner:
         prior_equity = initial_cash
         for day in sorted(daily_equity):
             equity_value = daily_equity[day]
+            if prior_equity > 0:
+                returns.append((equity_value - prior_equity) / prior_equity)
+            prior_equity = equity_value
+        return returns
+
+    @staticmethod
+    def _daily_returns_from_daily_equity(
+        daily_equity: Mapping[str, float],
+        *,
+        initial_cash: float,
+    ) -> list[float]:
+        if initial_cash <= 0 or not daily_equity:
+            return []
+        returns: list[float] = []
+        prior_equity = initial_cash
+        for day in sorted(daily_equity):
+            equity_value = float(daily_equity[day])
             if prior_equity > 0:
                 returns.append((equity_value - prior_equity) / prior_equity)
             prior_equity = equity_value
@@ -1124,6 +1164,16 @@ class StudioBacktestRunner:
         state = self._state(run_id)
         request = state.request
         bars = market_data.primary_bars
+        state.trades.clear()
+        state.markers.clear()
+        state.equity_curve.clear()
+        state.drawdown_curve.clear()
+        state.buy_and_hold_curve.clear()
+        state.daily_pnl.clear()
+        state.daily_equity.clear()
+        state.max_drawdown = 0.0
+        state.max_drawdown_pct = 0.0
+        state.persisted_trade_count = 0
         cash = request.execution.initial_cash
         point_value = self._point_value(request.symbols[0])
         equity_peak = cash
@@ -1132,6 +1182,7 @@ class StudioBacktestRunner:
         ee_atr_values = self._estimate_atr_series(bars, ee_spec) if ee_spec is not None else None
         order_spec = self._resolve_order_spec(workflow)
         notify_interval = max(100, len(bars) // 200)
+        curve_interval = self._report_series_interval(len(bars))
         signal_key = self._signal_cache_key(workflow, request)
         cached_signals = self._signal_cache.get(signal_key)
         signals: list[Mapping[str, Any] | None] | None = None
@@ -1309,8 +1360,14 @@ class StudioBacktestRunner:
                 open_value = (float(bar["close"]) - position.entry_price) * position.quantity * multiplier * point_value
             equity = cash + open_value
             equity_peak = max(equity_peak, equity)
-            state.equity_curve.append({"time": current_time.isoformat(), "value": equity})
-            state.drawdown_curve.append({"time": current_time.isoformat(), "value": equity_peak - equity})
+            drawdown = equity_peak - equity
+            state.max_drawdown = max(state.max_drawdown, drawdown)
+            if equity_peak > 0:
+                state.max_drawdown_pct = max(state.max_drawdown_pct, drawdown / equity_peak)
+            state.daily_equity[current_time.date().isoformat()] = equity
+            if index == 0 or index == len(bars) - 1 or index % curve_interval == 0:
+                state.equity_curve.append({"time": current_time.isoformat(), "value": equity})
+                state.drawdown_curve.append({"time": current_time.isoformat(), "value": drawdown})
             state.summary.processed_bars = index + 1
             state.summary.current_bar_time = current_time
             state.summary.progress = max(
@@ -1357,7 +1414,7 @@ class StudioBacktestRunner:
         point_value = self._point_value(request.symbols[0])
         initial_cash = request.execution.initial_cash
         curve: list[dict[str, Any]] = []
-        for bar in bars:
+        for bar in self._sample_sequence_by_index(bars, self._max_report_series_points()):
             close = self._coerce_bar_close(bar)
             timestamp = self._coerce_bar_timestamp(bar.get("timestamp") or bar.get("time"))
             if close is None or timestamp is None:
@@ -1365,6 +1422,31 @@ class StudioBacktestRunner:
             value = initial_cash + ((close - initial_close) * quantity * point_value)
             curve.append({"time": timestamp.isoformat(), "value": value})
         return curve
+
+    @staticmethod
+    def _max_report_series_points() -> int:
+        raw = os.getenv("STUDIO_BACKTEST_MAX_REPORT_SERIES_POINTS", str(BACKTEST_MAX_REPORT_SERIES_POINTS))
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return BACKTEST_MAX_REPORT_SERIES_POINTS
+        return max(100, min(value, 50000))
+
+    @classmethod
+    def _report_series_interval(cls, total_points: int) -> int:
+        if total_points <= 0:
+            return 1
+        return max(1, math.ceil(total_points / cls._max_report_series_points()))
+
+    @staticmethod
+    def _sample_sequence_by_index(items: list[Any], max_points: int) -> list[Any]:
+        if max_points <= 0 or len(items) <= max_points:
+            return list(items)
+        if max_points == 1:
+            return [items[-1]]
+        step = (len(items) - 1) / float(max_points - 1)
+        indices = sorted({0, len(items) - 1, *(round(index * step) for index in range(max_points))})
+        return [items[index] for index in indices]
 
     @staticmethod
     def _apply_node_overrides(workflow: Any, node_overrides: Mapping[str, Any]) -> Any:
@@ -1791,14 +1873,8 @@ class StudioBacktestRunner:
         losses = [trade.pnl for trade in state.trades if trade.pnl <= 0]
         total_commission = sum(float(getattr(trade, "commission", 0.0) or 0.0) for trade in state.trades)
         ending_equity = request.execution.initial_cash + total_pnl
-        max_drawdown = max((item["value"] for item in state.drawdown_curve), default=0.0)
-        running_peak = request.execution.initial_cash
-        max_drawdown_pct = 0.0
-        for point in state.equity_curve:
-            equity_value = float(point.get("value") or 0.0)
-            running_peak = max(running_peak, equity_value)
-            if running_peak > 0:
-                max_drawdown_pct = max(max_drawdown_pct, (running_peak - equity_value) / running_peak)
+        max_drawdown = state.max_drawdown
+        max_drawdown_pct = state.max_drawdown_pct
         gross_profit = sum(wins)
         gross_loss = abs(sum(losses))
         total_return = (
@@ -1814,8 +1890,8 @@ class StudioBacktestRunner:
             total_return=total_return,
             duration_days=duration_days,
         )
-        daily_returns = self._daily_returns_from_equity_curve(
-            state.equity_curve,
+        daily_returns = self._daily_returns_from_daily_equity(
+            state.daily_equity,
             initial_cash=request.execution.initial_cash,
         )
         sharpe_ratio, sortino_ratio = self._risk_adjusted_metrics_from_daily_returns(daily_returns)
@@ -1927,12 +2003,21 @@ class StudioBacktestRunner:
             },
             request=request.model_dump(mode="json", by_alias=True),
             curves={
-                "equity": state.equity_curve,
+                "equity": self._sample_sequence_by_index(
+                    state.equity_curve,
+                    self._max_report_series_points(),
+                ),
                 "buyAndHold": state.buy_and_hold_curve,
-                "drawdown": state.drawdown_curve,
+                "drawdown": self._sample_sequence_by_index(
+                    state.drawdown_curve,
+                    self._max_report_series_points(),
+                ),
                 "dailyPnl": state.daily_pnl,
             },
-            chart={"bars": state.bars, "markers": state.markers},
+            chart={
+                "bars": self._sample_sequence_by_index(state.bars, self._max_report_series_points()),
+                "markers": state.markers,
+            },
             tradeList=state.trades,
             logs=state.logs,
             notes=[],
@@ -2435,10 +2520,12 @@ class StudioBacktestRunner:
             return None
         rows = _engine_extract_signal_rows(run.output)
         if not rows:
+            if self._workflow_output_has_signal_contract(run.output):
+                return [None] * len(bars)
             return None
         by_timestamp: dict[str, Mapping[str, Any]] = {}
         for row in rows:
-            timestamp = self._normalize_signal_timestamp(row.get("timestamp") or row.get("time"))
+            timestamp = self._normalize_signal_timestamp(self._signal_timestamp_value(row))
             if timestamp:
                 by_timestamp[timestamp] = row
         if not by_timestamp:
@@ -2450,6 +2537,7 @@ class StudioBacktestRunner:
             signal = by_timestamp.get(timestamp) if timestamp else None
             if signal is not None:
                 matched += 1
+                signal = self._signal_with_bar_timestamp(signal, bar)
             signals.append(signal)
         return signals if matched > 0 else None
 
@@ -2537,10 +2625,41 @@ class StudioBacktestRunner:
         bar_timestamp = cls._normalize_signal_timestamp(bar.get("timestamp") or bar.get("time"))
         if bar_timestamp:
             for row in reversed(rows):
-                row_timestamp = cls._normalize_signal_timestamp(row.get("timestamp") or row.get("time"))
+                row_timestamp = cls._normalize_signal_timestamp(cls._signal_timestamp_value(row))
                 if row_timestamp == bar_timestamp:
-                    return row
+                    return cls._signal_with_bar_timestamp(row, bar)
         return rows[-1]
+
+    @staticmethod
+    def _signal_timestamp_value(row: Mapping[str, Any]) -> Any:
+        return row.get("barTime") or row.get("bar_time") or row.get("time") or row.get("timestamp")
+
+    @staticmethod
+    def _signal_with_bar_timestamp(
+        row: Mapping[str, Any],
+        bar: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        timestamp = bar.get("timestamp") or bar.get("time")
+        if timestamp is None:
+            return row
+        patched = dict(row)
+        patched["timestamp"] = timestamp
+        return patched
+
+    @staticmethod
+    def _workflow_output_has_signal_contract(output: Any) -> bool:
+        if not isinstance(output, Mapping):
+            return False
+        candidates: list[Mapping[str, Any]] = [output]
+        data = output.get("data")
+        if isinstance(data, Mapping):
+            candidates.append(data)
+        if output.get("type") == "trade_signal_batch":
+            return True
+        return any(
+            "signals" in candidate or "runtimeSignals" in candidate or "latestSignal" in candidate
+            for candidate in candidates
+        )
 
     @classmethod
     def _bars_at_or_before(cls, bars: list[dict[str, Any]], value: Any) -> list[dict[str, Any]]:
@@ -2587,11 +2706,19 @@ class StudioBacktestRunner:
     @staticmethod
     def _normalize_signal_timestamp(value: Any) -> str | None:
         if isinstance(value, datetime):
-            return value.isoformat()
+            timestamp = value if value.tzinfo else value.replace(tzinfo=UTC)
+            return timestamp.astimezone(UTC).isoformat()
         if value is None:
             return None
         text = str(value).strip()
-        return text.replace("Z", "+00:00") if text else None
+        if not text:
+            return None
+        with contextlib.suppress(ValueError):
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            return parsed.astimezone(UTC).isoformat()
+        return text.replace("Z", "+00:00")
 
     def _compute_signal_rule_engine_signals(
         self,

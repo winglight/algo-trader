@@ -221,12 +221,27 @@ def _load_strategy_studio_env() -> dict[str, str]:
     return dict(os.environ)
 
 
+def _effective_coded_signal_execution_mode(
+    settings: StrategyStudioServiceSettings,
+    *,
+    worker_mode: bool,
+) -> str:
+    mode = (settings.coded_signal_execution_mode or "in_process").strip().lower()
+    if worker_mode and mode == "disabled":
+        return "in_process"
+    return mode
+
+
 def create_app(
     settings: StrategyStudioServiceSettings | None = None,
 ) -> FastAPI:
     env_map = _load_strategy_studio_env()
     worker_mode = _parse_bool(env_map.get("STUDIO_SIMULATION_WORKER_MODE")) is True
     settings = settings or load_strategy_studio_service_settings(env_map)
+    coded_signal_execution_mode = _effective_coded_signal_execution_mode(
+        settings,
+        worker_mode=worker_mode,
+    )
     logging_config = build_logging_config(
         module_name="strategy_studio_service",
         app_name=settings.app_name,
@@ -444,7 +459,11 @@ def create_app(
                 market_data_client=market_data_client,
                 bundle_signature_key_id=settings.bundle_signature_key_id,
                 bundle_signature_secret=settings.bundle_signature_secret,
-                coded_signal_execution_mode=settings.coded_signal_execution_mode,
+                coded_signal_execution_mode=coded_signal_execution_mode,
+                worker_pool_enabled=settings.worker_pool_enabled,
+                worker_pool_container_count=settings.worker_pool_container_count,
+                worker_pool_container_concurrency=settings.worker_pool_container_concurrency,
+                worker_pool_base_url_template=settings.worker_pool_base_url_template,
             )
             app.state.strategy_studio_service = service
             backtest_runner = StudioBacktestRunner(service, repository=backtest_repository)

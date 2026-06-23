@@ -135,10 +135,12 @@ async def create_backtest_run(
 @router.get("/strategy-studio/backtests/runs/{run_id}", response_model=StudioBacktestRunResponse)
 async def get_backtest_run(run_id: str, request: Request) -> StudioBacktestRunResponse:
     try:
-        run = _runner(request).get_run(run_id)
+        runner = _runner(request)
+        run = runner.get_run(run_id)
+        request_payload = runner.get_run_request_payload(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
-    return StudioBacktestRunResponse(run=run)
+    return StudioBacktestRunResponse(run=run, request=request_payload)
 
 
 @router.post(

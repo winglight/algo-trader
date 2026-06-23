@@ -104,6 +104,7 @@ const BACKTEST_MARKET_TIMEZONE = 'America/New_York';
 const BACKTEST_CHART_PAGE_SIZE = 500;
 const BACKTEST_RUN_PAGE_SIZE = 10;
 const EXIT_SCENARIO_TYPES: ExitScenarioType[] = ['spec', 'fixed', 'atr', 'trail_atr'];
+const INLINE_EXIT_SCENARIO_TYPES: InlineExitScenarioType[] = ['fixed', 'atr', 'trail_atr'];
 const COMPARE_COLUMNS: CompareColumn[] = [
   { key: 'runId', label: 'Run' },
   { key: 'strategyName', label: 'Workflow' },
@@ -3175,7 +3176,7 @@ export default function StudioBacktestsPage({
               <div className={styles.formWide}>
                 <div className={styles.scenarioTitle}>EE rules</div>
                 <div className={styles.eeRuleGrid}>
-                  {EXIT_SCENARIO_TYPES.map((type) => (
+                  {INLINE_EXIT_SCENARIO_TYPES.map((type) => (
                     <div key={type} className={clsx(styles.eeRuleCard, form.selectedExitTypes.includes(type) && styles.eeRuleCardActive)}>
                       <label className={styles.eeRuleToggle}>
                         <input
@@ -3190,9 +3191,9 @@ export default function StudioBacktestsPage({
                             }));
                           }}
                         />
-                        <span>{type === 'spec' ? 'Spec' : type === 'fixed' ? 'Fixed RR' : type === 'atr' ? 'ATR Target' : 'Trailing ATR'}</span>
+                        <span>{type === 'fixed' ? 'Fixed RR' : type === 'atr' ? 'ATR Target' : 'Trailing ATR'}</span>
                       </label>
-                      {form.selectedExitTypes.includes(type) && type !== 'spec' ? (
+                      {form.selectedExitTypes.includes(type) ? (
                         <div className={styles.eeRuleFields}>
                           {type === 'fixed' ? (
                             <>
@@ -3243,13 +3244,32 @@ export default function StudioBacktestsPage({
                     </div>
                   ))}
                 </div>
+                <div className={styles.eeRuleControlRow}>
+                  <div className={clsx(styles.eeRuleCard, styles.eeRuleSpecCard, form.selectedExitTypes.includes('spec') && styles.eeRuleCardActive)}>
+                    <label className={styles.eeRuleToggle}>
+                      <input
+                        type="checkbox"
+                        checked={form.selectedExitTypes.includes('spec')}
+                        onChange={(event) => {
+                          setForm((current) => ({
+                            ...current,
+                            selectedExitTypes: event.target.checked
+                              ? Array.from(new Set([...current.selectedExitTypes, 'spec']))
+                              : current.selectedExitTypes.filter((item) => item !== 'spec')
+                          }));
+                        }}
+                      />
+                      <span>Spec</span>
+                    </label>
+                  </div>
+                  {form.selectedExitTypes.some((type) => type !== 'spec') ? (
+                    <label className={styles.eeRuleMaxHoldingField}>
+                      Max Holding Duration (minutes)
+                      <input type="number" value={form.maxHoldingMinutes} onChange={(event) => setForm((current) => ({ ...current, maxHoldingMinutes: event.target.value }))} />
+                    </label>
+                  ) : null}
+                </div>
               </div>
-              {form.selectedExitTypes.some((type) => type !== 'spec') ? (
-                <label>
-                  Max Holding Duration (minutes)
-                  <input type="number" value={form.maxHoldingMinutes} onChange={(event) => setForm((current) => ({ ...current, maxHoldingMinutes: event.target.value }))} />
-                </label>
-              ) : null}
             </div>
             <div className={styles.actionRow}>
               <button className={styles.secondaryButton} type="button" disabled={!form.workflowId || !form.selectedExitTypes.length} onClick={() => void previewBatch()}>

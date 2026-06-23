@@ -752,6 +752,10 @@ class StrategyStudioService:
         bundle_signature_key_id: str = "studio-default",
         bundle_signature_secret: str = "strategy-studio-dev-signing-secret",
         coded_signal_execution_mode: str = "in_process",
+        worker_pool_enabled: bool = False,
+        worker_pool_container_count: int = 4,
+        worker_pool_container_concurrency: int = 8,
+        worker_pool_base_url_template: str = "http://cloud-strategy-studio-worker-{index}:8112",
     ) -> None:
         self._workspace_store = workspace_store
         self._workflow_store = workflow_store
@@ -775,6 +779,15 @@ class StrategyStudioService:
         self._workflow_run_events: dict[str, list[dict[str, Any]]] = {}
         self._user_worker_queue = UserWorkerQueue()
         self._user_workers_enabled = True
+        self._worker_pool_enabled = bool(worker_pool_enabled)
+        self._worker_pool_container_count = max(1, int(worker_pool_container_count or 4))
+        self._worker_pool_container_concurrency = max(1, int(worker_pool_container_concurrency or 8))
+        self._worker_pool_base_url_template = (
+            str(worker_pool_base_url_template or "").strip()
+            or "http://cloud-strategy-studio-worker-{index}:8112"
+        )
+        self._worker_pool_active_counts: dict[int, int] = {}
+        self._worker_pool_lock = asyncio.Lock()
         self._workflow_engine = StrategyStudioWorkflowEngine(
             market_data_client=market_data_client,
             workflow_resolver=self._load_workflow_definition_for_engine,
@@ -3382,9 +3395,35 @@ class StrategyStudioService:
         self._user_workers_enabled = bool(enabled)
         return self._user_workers_enabled
 
+    def worker_pool_config(self) -> dict[str, Any]:
+        return {
+            "enabled": self._user_workers_enabled,
+            "poolEnabled": self._worker_pool_enabled,
+            "containerCount": self._worker_pool_container_count,
+            "containerConcurrency": self._worker_pool_container_concurrency,
+            "baseUrlTemplate": self._worker_pool_base_url_template,
+        }
+
+    def update_worker_pool_config(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        if "enabled" in payload:
+            self._user_workers_enabled = bool(payload.get("enabled"))
+        if "poolEnabled" in payload:
+            self._worker_pool_enabled = bool(payload.get("poolEnabled"))
+        if "containerCount" in payload:
+            self._worker_pool_container_count = max(1, int(payload.get("containerCount") or 1))
+        if "containerConcurrency" in payload:
+            self._worker_pool_container_concurrency = max(1, int(payload.get("containerConcurrency") or 1))
+        if "baseUrlTemplate" in payload:
+            template = str(payload.get("baseUrlTemplate") or "").strip()
+            if template:
+                self._worker_pool_base_url_template = template
+        return self.worker_pool_config()
+
     async def user_worker_snapshot(self) -> dict[str, Any]:
         return {
             "enabled": self._user_workers_enabled,
+            "pool": self.worker_pool_config(),
+            "poolActiveCounts": dict(self._worker_pool_active_counts),
             "queues": await self._user_worker_queue.snapshot(),
         }
 
@@ -3415,6 +3454,46 @@ class StrategyStudioService:
         context: Mapping[str, Any] | None = None,
     ) -> str:
         return self._resolve_worker_user_key(workspace, context)
+
+    def is_worker_pool_enabled(self) -> bool:
+        return self._worker_pool_enabled
+
+    async def dispatch_backtest_to_worker_pool(self, run_id: str) -> None:
+        worker_index = await self._acquire_worker_pool_slot()
+        base_url = self._worker_pool_base_url(worker_index)
+        try:
+            async with httpx.AsyncClient(base_url=base_url, timeout=None) as client:
+                response = await client.post(
+                    f"/strategy-studio/internal/workers/backtests/{run_id}/run",
+                    headers={"x-strategy-studio-worker-dispatch": "1"},
+                )
+                response.raise_for_status()
+        finally:
+            await self._release_worker_pool_slot(worker_index)
+
+    async def _acquire_worker_pool_slot(self) -> int:
+        while True:
+            async with self._worker_pool_lock:
+                for index in range(1, self._worker_pool_container_count + 1):
+                    active = self._worker_pool_active_counts.get(index, 0)
+                    if active < self._worker_pool_container_concurrency:
+                        self._worker_pool_active_counts[index] = active + 1
+                        return index
+            await asyncio.sleep(1.0)
+
+    async def _release_worker_pool_slot(self, index: int) -> None:
+        async with self._worker_pool_lock:
+            active = self._worker_pool_active_counts.get(index, 0)
+            if active <= 1:
+                self._worker_pool_active_counts.pop(index, None)
+            else:
+                self._worker_pool_active_counts[index] = active - 1
+
+    def _worker_pool_base_url(self, index: int) -> str:
+        template = self._worker_pool_base_url_template
+        if "{index}" in template:
+            return template.format(index=index).rstrip("/")
+        return template.rstrip("/")
 
     @staticmethod
     def _resolve_worker_user_key(

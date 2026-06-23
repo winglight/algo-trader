@@ -51,6 +51,10 @@ class StrategyStudioServiceSettings:
     worker_cpus: str = "1.0"
     worker_pids_limit: int = 256
     worker_mount_app: bool = False
+    worker_pool_enabled: bool = False
+    worker_pool_container_count: int = 4
+    worker_pool_container_concurrency: int = 8
+    worker_pool_base_url_template: str = "http://cloud-strategy-studio-worker-{index}:8112"
 
 
 def _parse_bool(value: str | None) -> bool | None:
@@ -253,5 +257,22 @@ def load_strategy_studio_service_settings(
             _parse_bool(env_map.get("STRATEGY_STUDIO_WORKER_MOUNT_APP"))
             if env_map.get("STRATEGY_STUDIO_WORKER_MOUNT_APP") is not None
             else defaults.worker_mount_app
+        ),
+        worker_pool_enabled=bool(
+            _parse_bool(env_map.get("STRATEGY_STUDIO_WORKER_POOL_ENABLED"))
+            if env_map.get("STRATEGY_STUDIO_WORKER_POOL_ENABLED") is not None
+            else defaults.worker_pool_enabled
+        ),
+        worker_pool_container_count=_coerce_int(
+            env_map.get("STRATEGY_STUDIO_WORKER_POOL_CONTAINER_COUNT"),
+            defaults.worker_pool_container_count,
+        ),
+        worker_pool_container_concurrency=_coerce_int(
+            env_map.get("STRATEGY_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY"),
+            defaults.worker_pool_container_concurrency,
+        ),
+        worker_pool_base_url_template=(
+            (env_map.get("STRATEGY_STUDIO_WORKER_POOL_BASE_URL_TEMPLATE") or "").strip()
+            or defaults.worker_pool_base_url_template
         ),
     )

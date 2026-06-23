@@ -734,7 +734,8 @@
   .reportGrid,
   .formGrid,
   .checkboxGrid,
-  .eeRuleGrid {
+  .eeRuleGrid,
+  .eeRuleControlRow {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -773,6 +774,14 @@
   align-items: start;
 }
 
+.eeRuleControlRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+  margin-top: 12px;
+}
+
 .eeRuleCard {
   border: 1px solid #d8e2ee;
   border-radius: 8px;
@@ -783,6 +792,16 @@
 .eeRuleCardActive {
   background: #ffffff;
   border-color: #9db7d6;
+}
+
+.eeRuleSpecCard {
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+}
+
+.eeRuleMaxHoldingField {
+  min-width: 0;
 }
 
 .eeRuleToggle {

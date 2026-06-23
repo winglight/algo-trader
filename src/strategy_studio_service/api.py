@@ -11,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 
 from src.common.schemas import StrategySpecDocument
 from src.common.discovery import ServiceDiscoveryError, build_service_url
+from .backtest_runner import _RunState
 from .schemas import (
     StrategyStudioBindingUpdateRequest,
     StrategyStudioBlueprintResponse,
@@ -70,7 +71,11 @@ router = APIRouter(tags=["strategy-studio"])
 
 
 class StrategyStudioWorkerConfigUpdateRequest(BaseModel):
-    enabled: bool
+    enabled: bool | None = None
+    poolEnabled: bool | None = None
+    containerCount: int | None = None
+    containerConcurrency: int | None = None
+    baseUrlTemplate: str | None = None
 
 
 def _get_service(request: Request) -> StrategyStudioService:
@@ -247,6 +252,7 @@ async def list_strategy_studio_workers(request: Request) -> dict[str, Any]:
             items.append(worker)
     return {
         "enabled": bool(snapshot.get("enabled", True)),
+        "config": snapshot.get("pool") if isinstance(snapshot.get("pool"), dict) else {},
         "items": items,
         "queues": queues,
     }
@@ -257,8 +263,7 @@ async def update_strategy_studio_worker_config(
     payload: StrategyStudioWorkerConfigUpdateRequest,
     request: Request,
 ) -> dict[str, Any]:
-    enabled = _get_service(request).set_user_workers_enabled(payload.enabled)
-    return {"enabled": enabled}
+    return _get_service(request).update_worker_pool_config(payload.model_dump(exclude_none=True))
 
 
 @router.post("/strategy-studio/workers/{worker_id}/close")
@@ -273,6 +278,20 @@ async def close_strategy_studio_worker(worker_id: str, request: Request) -> dict
     if not closed:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Worker not found")
     return {"closed": True, "workerId": worker_id}
+
+
+@router.post("/strategy-studio/internal/workers/backtests/{run_id}/run")
+async def run_backtest_worker_job(run_id: str, request: Request) -> dict[str, Any]:
+    if str(request.headers.get("x-strategy-studio-worker-dispatch") or "") != "1":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Worker dispatch header required")
+    runner = getattr(request.app.state, "strategy_studio_backtest_runner", None)
+    if runner is None or not hasattr(runner, "_run_locked"):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Backtest runner unavailable")
+    if hasattr(runner, "_repository") and getattr(runner, "_repository", None) is not None:
+        request_model, summary = await runner._repository.get_state(run_id)
+        runner._runs[run_id] = runner._runs.get(run_id) or _RunState(request=request_model, summary=summary)
+    await runner._run(run_id)
+    return {"runId": run_id, "status": "completed"}
 
 
 @router.get(
