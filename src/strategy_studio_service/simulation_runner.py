@@ -124,6 +124,21 @@ _SIGNAL_EMBEDDED_EXIT_KEYS = frozenset(
 )
 
 
+def _truthy_env(value: Any) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _effective_worker_coded_signal_execution_mode() -> str | None:
+    mode = str(os.getenv("STRATEGY_STUDIO_CODED_SIGNAL_EXECUTION_MODE") or "").strip().lower()
+    if _truthy_env(os.getenv("STUDIO_SIMULATION_WORKER_MODE")) and mode == "disabled":
+        return "in_process"
+    return mode or None
+
+
+def _signal_timestamp_value(row: Mapping[str, Any]) -> Any:
+    return row.get("barTime") or row.get("bar_time") or row.get("time") or row.get("ts") or row.get("timestamp")
+
+
 def _run_workflow_replay_in_subprocess(
     workflow_payload: Mapping[str, Any],
     request_payload: Mapping[str, Any],
@@ -169,7 +184,9 @@ def _run_workflow_replay_in_subprocess(
             "timeframe": subscription.get("timeframe") if subscription else primary_timeframe,
             "bars": bars,
         }
-    engine = StrategyStudioWorkflowEngine()
+    engine = StrategyStudioWorkflowEngine(
+        coded_signal_execution_mode=_effective_worker_coded_signal_execution_mode()
+    )
     run = asyncio.run(
         engine.run(
             workflow,
@@ -2365,10 +2382,12 @@ class StudioSimulationRunner:
     ) -> list[dict[str, Any]]:
         signals: list[dict[str, Any]] = []
         for row in rows:
-            action = str(row.get("action") or row.get("side") or "").strip().upper()
+            raw_action = str(row.get("action") or "").strip().upper()
+            raw_side = str(row.get("side") or "").strip().upper()
+            action = raw_action if raw_action in _SIGNAL_ACTIONS else raw_side
             if action not in _SIGNAL_ACTIONS:
                 continue
-            timestamp = self._timestamp_iso(row.get("timestamp") or row.get("time") or row.get("ts"))
+            timestamp = self._timestamp_iso(_signal_timestamp_value(row))
             signals.append(
                 {
                     **dict(row),
@@ -2393,7 +2412,7 @@ class StudioSimulationRunner:
             return False
         matched = 0
         for signal_row in signals:
-            if self._timestamp_iso(signal_row.get("timestamp")) in bar_timestamps:
+            if self._timestamp_iso(_signal_timestamp_value(signal_row)) in bar_timestamps:
                 matched += 1
         return matched > 0
 
@@ -2649,7 +2668,7 @@ class StudioSimulationRunner:
                     historical = [
                         item
                         for item in rows
-                        if self._parse_dt(item.get("timestamp") or item.get("time") or item.get("ts")) is not None
+                        if self._parse_dt(_signal_timestamp_value(item)) is not None
                     ]
                     if historical:
                         sequences.append(historical)

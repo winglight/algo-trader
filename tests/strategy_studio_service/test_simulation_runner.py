@@ -113,6 +113,20 @@ def test_simulation_worker_container_command_is_hardened(monkeypatch: pytest.Mon
     ]
 
 
+def test_simulation_worker_effective_coded_signal_mode_enables_worker_execution(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STUDIO_SIMULATION_WORKER_MODE", "1")
+    monkeypatch.setenv("STRATEGY_STUDIO_CODED_SIGNAL_EXECUTION_MODE", "disabled")
+
+    assert simulation_runner_module._effective_worker_coded_signal_execution_mode() == "in_process"
+
+
+def test_simulation_main_effective_coded_signal_mode_keeps_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("STUDIO_SIMULATION_WORKER_MODE", raising=False)
+    monkeypatch.setenv("STRATEGY_STUDIO_CODED_SIGNAL_EXECUTION_MODE", "disabled")
+
+    assert simulation_runner_module._effective_worker_coded_signal_execution_mode() == "disabled"
+
+
 def _workflow(
     order_spec: dict[str, object],
     risk_spec: dict[str, object] | None = None,
@@ -347,6 +361,8 @@ async def test_delete_runs_calls_repository_once_for_batch() -> None:
     runner._repository = repository
     runner._tasks = {}
     runner._worker_processes = {}
+    runner._worker_container_names = {}
+    runner._worker_monitor_tasks = {}
     runner._cancel_requested = set()
     runner._conditions = {}
     runner._stream_versions = {}
@@ -2118,6 +2134,27 @@ def test_mnq_signal_rule_engine_replay_does_not_emit_per_bar_same_direction_cand
     assert all(signal.get("replaySource") == "simulation_runner_trendtracker_2_pro" for signal in signals)
     assert metrics["directionRepeatRate"] == 0
     assert metrics["directionSequencePolicy"] == "emits_on_direction_change_only"
+
+
+def test_simulation_normalizes_workflow_signal_bar_time_before_generated_timestamp() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    bars = _bars(5)
+    generated_time = "2026-06-23T07:47:12.043319+00:00"
+    row = {
+        "timestamp": generated_time,
+        "barTime": bars[2]["timestamp"].isoformat(),
+        "symbol": "MNQ",
+        "action": "OPEN",
+        "side": "BUY",
+        "referencePrice": 101.0,
+    }
+
+    signals = runner._normalize_signals([row], request, "baseline")
+
+    assert len(signals) == 1
+    assert signals[0]["timestamp"] == bars[2]["timestamp"].isoformat()
+    assert runner._signals_align_to_replay_bars(signals, bars)
 
 
 def test_flat_entry_filter_skips_same_direction_candidates_while_position_open() -> None:
