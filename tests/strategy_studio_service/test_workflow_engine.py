@@ -29,9 +29,11 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowSummary,
     StrategyStudioWorkflowNode,
     StrategyStudioWorkflowOutputContract,
+    StrategyStudioRuntimeSpecs,
     StrategyStudioWorkflowRunRequest,
     StrategyStudioSpecDeploymentRecord,
     StrategyStudioWorkflowValidateRequest,
+    StrategyStudioWorkspace,
 )
 from src.strategy_studio_service.service import StrategyStudioService
 from src.strategy_studio_service.workflow_engine import (
@@ -2432,6 +2434,51 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     assert deleted is True
     with pytest.raises(KeyError):
         service.get_workflow(created.workflow.workflow_id)
+
+
+@pytest.mark.asyncio
+async def test_create_workflow_does_not_inherit_invalid_runtime_specs_from_template(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    await workflow_store.initialize()
+    invalid_template = StrategyStudioWorkflowDefinition(
+        workflowId="wf-invalid-template",
+        name="Invalid Template",
+        runtimeSpecs=StrategyStudioRuntimeSpecs(
+            riskSpec={
+                "schemaVersion": "risk.v2",
+                "enabled": True,
+                "mode": "research",
+                "strategyRisk": {"declaredFromIntent": {"session": {"start": "09:29", "end": "11:00"}}},
+                "guards": [{"guardId": "closed_bar_only"}],
+            }
+        ),
+    )
+    workspace = StrategyStudioWorkspace(
+        workflowDefinitions=[invalid_template],
+        selectedWorkflowId=invalid_template.workflow_id,
+    )
+    await store.save_workspace(workspace)
+    await workflow_store.save_workflow(invalid_template, source_workspace_id=workspace.workspace_id)
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    created = await service.create_workflow(name="Clean Manual Workflow")
+
+    assert created.workflow.name == "Clean Manual Workflow"
+    assert created.workflow.runtime_specs.risk_spec == {}
+    assert created.workflow.runtime_specs.ee_spec == {}
+    assert created.workflow.runtime_specs.order_spec == {}
+    assert await service.delete_workflow(created.workflow.workflow_id) is True
 
 
 

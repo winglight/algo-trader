@@ -96,6 +96,8 @@ def test_strategy_studio_v2_workflow_generation_template_requires_schema_attachm
     assert "不得使用 id/nodeType/name" in template
     assert "workflow.edges[] 使用 fromNodeId/toNodeId/toInputKey/fromPath" in template
     assert "不得使用 source/target/sourceNodeId/targetNodeId/inputKey" in template
+    assert "source.market_bars 或 input.market_bars" in template
+    assert "决策节点的 bars 输入" in template
 
 
 def test_strategy_studio_v2_workflow_revision_template_matches_generation_schema_constraints() -> None:
@@ -113,6 +115,8 @@ def test_strategy_studio_v2_workflow_revision_template_matches_generation_schema
     assert "不得使用 id/nodeType/name" in template
     assert "workflow.edges[] 使用 fromNodeId/toNodeId/toInputKey/fromPath" in template
     assert "不得使用 source/target/sourceNodeId/targetNodeId/inputKey" in template
+    assert "source.market_bars 或 input.market_bars" in template
+    assert "决策节点的 bars 输入" in template
 
 
 def test_stale_workflow_generation_template_without_schema_is_refreshed() -> None:

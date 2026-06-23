@@ -463,6 +463,7 @@ def _should_refresh_builtin_prompt_template(
             "不得生成 mode=research",
             "不得生成 strategyRisk、guards、riskGuards 或 policy 字段",
             "不得生成 templates、exits、guards、strategyExit 或 exitRules 字段",
+            "source.market_bars 或 input.market_bars",
         )
         for marker in required_markers:
             if marker in default.template and marker not in template.template:
@@ -1403,6 +1404,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "5. workflow.nodes[].type 只能使用 node_registry.json 中存在的 nodeType。\n"
                 "5a. 每个节点的 config 必须包含 node_registry.json 中 configSchema.required 列出的字段。\n"
                 "6. 可用于 backtest/simulation 的交易策略 workflow 必须以 execution.trade_signal_batch 作为最终输出节点，outputNodeId 必须指向该节点，outputContract.type 必须是 trade_signal_batch 且 publishable=true。\n"
+                "6a. 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点，config 必须使用 Strategy Intent 的主 symbol/timeframe；必须从该节点连接到决策节点的 bars 输入，优先 fromPath=$.data.bars。\n"
                 "7. decision.coded_signal 或 decision.signal_rule_engine 只是决策节点，不能作为最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry.json 允许的 fromPath。\n"
                 "8. edges[].fromPath 必须严格遵循 node_registry.json 中 source node 的 outputContract 和 target input 的 inputContracts。\n"
                 "9. 只有 inputContracts 标记 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多条边。\n"
@@ -1456,6 +1458,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "4. workflow 只能使用 node_registry 中存在的 nodeType。\n"
                 "5. 不得通过修改 workflow 名称追加 V1/V2/V3/coded v1 来表达版本；修订必须保留 workflowId 并依赖 workflow version 管理。\n"
                 "6. 可发布或用于 backtest/simulation 的交易策略 workflow 必须以 execution.trade_signal_batch 作为最终输出节点，outputNodeId 必须指向该节点，outputContract.type 必须是 trade_signal_batch 且 publishable=true。\n"
+                "6a. 可发布或用于 backtest/simulation 的交易策略 workflow 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点；该节点必须连接到决策节点的 bars 输入，优先 fromPath=$.data.bars。\n"
                 "7. decision.coded_signal 或 decision.signal_rule_engine 只是决策节点，不能作为可发布策略的最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry 允许的 fromPath。\n"
                 "8. edges[].fromPath 必须严格遵循 node_registry 中 source node 的 outputContract 和 target input 的 inputContracts。\n"
                 "9. 只有 inputContracts 标记 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多条边。\n"
