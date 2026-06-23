@@ -287,6 +287,136 @@ class _TerminalAllowRepository(_ApplyRepository):
         return record, True
 
 
+class _CachedCommissionAfterFillRepository:
+    def __init__(self, record: OrderRecord) -> None:
+        self.record = record
+        self.fills: dict[str, OrderFillRecord] = {}
+        self.updated_fill_payloads: list[dict[str, object]] = []
+
+    async def get_by_ib_order_id(self, ib_order_id: str):
+        if str(self.record.ib_order_id) == str(ib_order_id):
+            return self.record
+        return None
+
+    async def get_by_id(self, order_id: int):
+        if self.record.id == order_id:
+            return self.record
+        return None
+
+    async def get_by_client_order_id(self, _client_order_id: str):
+        return None
+
+    async def get_by_ib_perm_id(self, _perm_id: str):
+        return None
+
+    async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
+        return self.fills.get(exec_id)
+
+    async def insert_fill(self, record: OrderFillRecord):
+        self.fills[record.exec_id] = record
+        return record, True
+
+    async def update_fill_fields(self, exec_id: str, **fields: object):
+        fill = self.fills.get(exec_id)
+        if fill is None:
+            return None
+        self.updated_fill_payloads.append(dict(fields))
+        for key, value in fields.items():
+            setattr(fill, key, value)
+        return fill
+
+    async def aggregate_fill_metrics(self, order_id: int):
+        if self.record.id != order_id:
+            return None
+        fills = [fill for fill in self.fills.values() if fill.order_id == order_id]
+        if not fills:
+            return None
+        commission = sum(float(fill.commission or 0.0) for fill in fills if fill.commission is not None)
+        realized = sum(float(fill.realized_pnl or 0.0) for fill in fills if fill.realized_pnl is not None)
+        return {
+            "filled_quantity": sum(float(fill.quantity or 0.0) for fill in fills),
+            "avg_fill_price": fills[-1].price,
+            "last_fill_price": fills[-1].price,
+            "last_fill_time": fills[-1].fill_time,
+            "commission": commission if commission else None,
+            "realized_pnl": realized if realized else None,
+            "pnl": realized if realized else None,
+        }
+
+    async def list_filled_orders_for_attribution(self, **_: object):
+        return []
+
+
+@pytest.mark.asyncio
+async def test_cached_exec_commission_replays_after_fill_is_inserted() -> None:
+    order = OrderRecord(
+        id=9404,
+        ib_order_id="404",
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+    )
+    repository = _CachedCommissionAfterFillRepository(order)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    commission_first = TradeUpdate(
+        ib_order_id=None,
+        event_time=datetime.now(timezone.utc),
+        message={
+            "source": "commissionReportEvent",
+            "commissionReport": {
+                "execId": "exec-late-fill",
+                "commission": 0.62,
+                "currency": "USD",
+            },
+        },
+    )
+    fill_second = TradeUpdate(
+        ib_order_id="404",
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        last_fill_quantity=1.0,
+        last_fill_price=30556.5,
+        avg_fill_price=30556.5,
+        event_time=datetime.now(timezone.utc) + timedelta(seconds=1),
+        message={
+            "source": "execDetailsEvent",
+            "contract": {"symbol": "MNQ", "secType": "FUT", "exchange": "CME"},
+            "fill": {
+                "execution": {
+                    "execId": "exec-late-fill",
+                    "orderId": 404,
+                    "time": "20260623 00:10:03",
+                    "shares": 1,
+                    "price": 30556.5,
+                    "cumQty": 1,
+                    "avgPrice": 30556.5,
+                    "symbol": "MNQ",
+                }
+            },
+        },
+    )
+
+    assert await service.handle_trade_update(commission_first) is None
+    updated = await service.handle_trade_update(fill_second)
+
+    assert updated is not None
+    assert repository.fills["exec-late-fill"].commission == pytest.approx(0.62)
+    assert repository.fills["exec-late-fill"].commission_currency == "USD"
+    assert updated.commission == pytest.approx(0.62)
+    assert repository.updated_fill_payloads == [
+        {"commission": 0.62, "currency": "USD", "commission_currency": "USD"}
+    ]
+
+
 @pytest.mark.asyncio
 async def test_apply_trade_update_ignores_state_when_fill_exec_belongs_to_other_order() -> None:
     existing_fill = OrderFillRecord(

@@ -3260,12 +3260,13 @@ class OrderExecutionService:
                 update.ib_order_id,
                 update.client_order_id,
                 self._extract_perm_identifier(update),
-                *exec_keys,
             ),
         )
 
         previous_status = order.status
         updated = await self._apply_trade_update(order, update)
+        if exec_keys:
+            updated = await self._replay_cached_updates(updated, exec_keys)
         await self._maybe_cancel_sibling_exit_orders_after_fill(
             previous=order,
             updated=updated,
