@@ -55,18 +55,18 @@ async def test_orders_ib_warmup_does_not_start_supervisor_connection_loop() -> N
 
 
 @pytest.mark.asyncio
-async def test_orders_schedules_broker_sync_after_ib_1102_restore() -> None:
+async def test_orders_runs_broker_reconcile_after_ib_1102_restore() -> None:
     service = OrderExecutionService(
         repository=object(),  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),
     )
-    scheduled: list[tuple[str, str | None]] = []
+    calls: list[dict[str, object]] = []
 
-    async def _start_sync(**kwargs):
-        scheduled.append((kwargs["trigger"], kwargs.get("request_id")))
-        return "job-1", True
+    async def _sync(**kwargs):
+        calls.append(dict(kwargs))
+        return []
 
-    service.start_manual_sync_with_broker = _start_sync  # type: ignore[method-assign]
+    service.sync_with_broker = _sync  # type: ignore[method-assign]
 
     service._handle_ib_connection_state(
         "restored",
@@ -77,22 +77,24 @@ async def test_orders_schedules_broker_sync_after_ib_1102_restore() -> None:
     )
     await asyncio.sleep(0)
 
-    assert scheduled == [("ib_connectivity_restored", "1102")]
+    assert len(calls) == 1
+    assert calls[0]["lookback"].total_seconds() == 300
+    assert calls[0]["match_window"].total_seconds() == 1200
 
 
 @pytest.mark.asyncio
-async def test_orders_schedules_broker_sync_after_stale_connection_restore() -> None:
+async def test_orders_runs_broker_reconcile_after_stale_connection_restore() -> None:
     service = OrderExecutionService(
         repository=object(),  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),
     )
-    scheduled: list[tuple[str, str | None]] = []
+    calls: list[dict[str, object]] = []
 
-    async def _start_sync(**kwargs):
-        scheduled.append((kwargs["trigger"], kwargs.get("request_id")))
-        return "job-1", True
+    async def _sync(**kwargs):
+        calls.append(dict(kwargs))
+        return []
 
-    service.start_manual_sync_with_broker = _start_sync  # type: ignore[method-assign]
+    service.sync_with_broker = _sync  # type: ignore[method-assign]
 
     service._handle_ib_connection_state(
         "restored",
@@ -102,7 +104,9 @@ async def test_orders_schedules_broker_sync_after_stale_connection_restore() -> 
     )
     await asyncio.sleep(0)
 
-    assert scheduled == [("ib_connectivity_restored", "stale_connection")]
+    assert len(calls) == 1
+    assert calls[0]["lookback"].total_seconds() == 300
+    assert calls[0]["match_window"].total_seconds() == 1200
 
 
 @pytest.mark.asyncio
