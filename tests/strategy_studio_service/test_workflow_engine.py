@@ -13,6 +13,7 @@ from src.common.strategy_semantics import emit_trendtracker_state_machine_signal
 from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
 from src.strategy_studio_service.repository import (
     StrategyStudioBindingStore,
+    StrategyStudioWorkflowDefinitionRepository,
     StrategyStudioWorkflowDefinitionStore,
     StrategyStudioWorkflowRunStore,
 )
@@ -28,9 +29,11 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowSummary,
     StrategyStudioWorkflowNode,
     StrategyStudioWorkflowOutputContract,
+    StrategyStudioRuntimeSpecs,
     StrategyStudioWorkflowRunRequest,
     StrategyStudioSpecDeploymentRecord,
     StrategyStudioWorkflowValidateRequest,
+    StrategyStudioWorkspace,
 )
 from src.strategy_studio_service.service import StrategyStudioService
 from src.strategy_studio_service.workflow_engine import (
@@ -178,6 +181,102 @@ async def test_workflow_versions_mark_active_version_as_latest_for_cloud_consume
     assert by_version[32].is_latest_version is True
     assert by_version[36].is_active_version is False
     assert by_version[36].is_latest_version is False
+
+
+@pytest.mark.asyncio
+async def test_non_versioned_workflow_save_preserves_existing_change_note() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-trendtracker",
+        name="TrendTracker 2.1 Pro",
+        description="Original release",
+        nodes=[],
+        edges=[],
+    )
+
+    class _Repository(StrategyStudioWorkflowDefinitionRepository):
+        def __init__(self) -> None:
+            super().__init__(lambda: None)  # type: ignore[arg-type]
+            self.definition = {
+                "id": 1,
+                "current_version": 7,
+                "workflow_json": json.dumps(workflow.model_dump(by_alias=True), separators=(",", ":")),
+                "updated_at": "2026-06-22T10:00:00+00:00",
+            }
+            self.versions = {
+                7: {
+                    "id": 17,
+                    "version": 7,
+                    "workflow_json": self.definition["workflow_json"],
+                    "change_note": "v7 release notes",
+                    "updated_at": "2026-06-22T10:00:00+00:00",
+                }
+            }
+
+        async def execute(self, sql, parameters=None, *, commit=True):  # type: ignore[override, no-untyped-def]
+            normalized_sql = " ".join(str(sql).split())
+            params = tuple(parameters or ())
+            if normalized_sql.startswith("ALTER TABLE studio_workflow_versions"):
+                return SimpleNamespace(rowcount=0)
+            if normalized_sql.startswith("UPDATE studio_workflow_versions SET updated_at = created_at"):
+                return SimpleNamespace(rowcount=0)
+            if normalized_sql.startswith("UPDATE studio_workflow_definitions SET name ="):
+                self.definition["current_version"] = int(params[5])
+                self.definition["workflow_json"] = params[6]
+                self.definition["updated_at"] = "2026-06-22T10:05:00+00:00"
+                return SimpleNamespace(rowcount=1)
+            if normalized_sql.startswith("UPDATE studio_workflow_versions SET workflow_json = ?, updated_at = UTC_TIMESTAMP()"):
+                version = int(params[2])
+                self.versions[version]["workflow_json"] = params[0]
+                self.versions[version]["updated_at"] = "2026-06-22T10:05:00+00:00"
+                return SimpleNamespace(rowcount=1)
+            raise AssertionError(f"Unexpected execute SQL: {normalized_sql}")
+
+        async def fetch_one(self, sql, parameters=None):  # type: ignore[override, no-untyped-def]
+            normalized_sql = " ".join(str(sql).split())
+            params = tuple(parameters or ())
+            if normalized_sql.startswith("SELECT id, current_version, workflow_json FROM studio_workflow_definitions"):
+                return dict(self.definition)
+            if normalized_sql.startswith("SELECT current_version FROM studio_workflow_definitions"):
+                return {"current_version": self.definition["current_version"]}
+            if normalized_sql.startswith("SELECT MAX(version) AS latest_version FROM studio_workflow_versions"):
+                return {"latest_version": max(self.versions)}
+            if normalized_sql.startswith("SELECT id FROM studio_workflow_versions WHERE workflow_id = ? AND version = ?"):
+                version = int(params[1])
+                row = self.versions.get(version)
+                return {"id": row["id"]} if row else None
+            if normalized_sql.startswith("SELECT updated_at FROM studio_workflow_definitions"):
+                return {"updated_at": self.definition["updated_at"]}
+            if normalized_sql.startswith("SELECT COUNT(*) AS total FROM studio_workflow_versions"):
+                return {"total": len(self.versions)}
+            raise AssertionError(f"Unexpected fetch_one SQL: {normalized_sql}")
+
+        async def fetch_all(self, sql, parameters=None):  # type: ignore[override, no-untyped-def]
+            normalized_sql = " ".join(str(sql).split())
+            if normalized_sql.startswith("SELECT version, change_note, updated_at FROM studio_workflow_versions"):
+                return [
+                    {
+                        "version": row["version"],
+                        "change_note": row["change_note"],
+                        "updated_at": row["updated_at"],
+                    }
+                    for row in sorted(self.versions.values(), key=lambda item: int(item["version"]), reverse=True)
+                ]
+            raise AssertionError(f"Unexpected fetch_all SQL: {normalized_sql}")
+
+    repository = _Repository()
+    updated = workflow.model_copy(deep=True)
+    updated.description = "Metadata refresh should not replace release notes"
+
+    await repository.save_workflow(
+        updated,
+        source_workspace_id="guest",
+        record_version=False,
+    )
+
+    items, _ = await repository.list_workflow_versions("wf-trendtracker", page=1, page_size=10)
+    saved_snapshot = json.loads(str(repository.versions[7]["workflow_json"]))
+    assert items[0]["changeNote"] == "v7 release notes"
+    assert saved_snapshot["description"] == "Metadata refresh should not replace release notes"
 
 
 def test_publishable_workflow_must_output_trade_signal_batch() -> None:
@@ -2335,6 +2434,51 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     assert deleted is True
     with pytest.raises(KeyError):
         service.get_workflow(created.workflow.workflow_id)
+
+
+@pytest.mark.asyncio
+async def test_create_workflow_does_not_inherit_invalid_runtime_specs_from_template(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    await workflow_store.initialize()
+    invalid_template = StrategyStudioWorkflowDefinition(
+        workflowId="wf-invalid-template",
+        name="Invalid Template",
+        runtimeSpecs=StrategyStudioRuntimeSpecs(
+            riskSpec={
+                "schemaVersion": "risk.v2",
+                "enabled": True,
+                "mode": "research",
+                "strategyRisk": {"declaredFromIntent": {"session": {"start": "09:29", "end": "11:00"}}},
+                "guards": [{"guardId": "closed_bar_only"}],
+            }
+        ),
+    )
+    workspace = StrategyStudioWorkspace(
+        workflowDefinitions=[invalid_template],
+        selectedWorkflowId=invalid_template.workflow_id,
+    )
+    await store.save_workspace(workspace)
+    await workflow_store.save_workflow(invalid_template, source_workspace_id=workspace.workspace_id)
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    created = await service.create_workflow(name="Clean Manual Workflow")
+
+    assert created.workflow.name == "Clean Manual Workflow"
+    assert created.workflow.runtime_specs.risk_spec == {}
+    assert created.workflow.runtime_specs.ee_spec == {}
+    assert created.workflow.runtime_specs.order_spec == {}
+    assert await service.delete_workflow(created.workflow.workflow_id) is True
 
 
 
