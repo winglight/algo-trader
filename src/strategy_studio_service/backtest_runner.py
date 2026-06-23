@@ -688,20 +688,20 @@ class StudioBacktestRunner:
         self._persist_state(run_id)
         return state.summary
 
-    def delete_run(self, run_id: str) -> None:
-        state = self._runs.pop(run_id, None)
-        if state is not None and state.task is not None and not state.task.done():
-            state.task.cancel()
-        if self._repository is not None:
-            self._schedule_delete(run_id)
+    async def delete_run(self, run_id: str) -> bool:
+        return bool(await self.delete_runs([run_id]))
 
-    def delete_runs(self, run_ids: list[str]) -> list[str]:
-        deleted: list[str] = []
-        for run_id in run_ids:
-            if run_id in self._runs:
-                self.delete_run(run_id)
-                deleted.append(run_id)
-        return deleted
+    async def delete_runs(self, run_ids: list[str]) -> list[str]:
+        normalized = [run_id for run_id in dict.fromkeys(str(item).strip() for item in run_ids if str(item).strip())]
+        if not normalized:
+            return []
+        for run_id in normalized:
+            state = self._runs.pop(run_id, None)
+            if state is not None and state.task is not None and not state.task.done():
+                state.task.cancel()
+        if self._repository is not None:
+            return await self._repository.delete_runs(normalized)
+        return normalized
 
     def progress_payload(self, run_id: str) -> dict[str, Any]:
         state = self._state(run_id)
@@ -3253,16 +3253,6 @@ class StudioBacktestRunner:
             return
         await repository.save_trades(run_id, pending)
         state.persisted_trade_count = len(state.trades)
-
-    def _schedule_delete(self, run_id: str) -> None:
-        if self._repository is None:
-            return
-        try:
-            task = asyncio.create_task(self._repository.soft_delete(run_id))
-        except RuntimeError:
-            return
-        self._persist_tasks.add(task)
-        task.add_done_callback(self._persist_tasks.discard)
 
     def _legacy_run_file(self, run_id: str, filename: str) -> Path | None:
         run_dir = getattr(self, "_run_dir", None)

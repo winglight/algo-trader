@@ -221,12 +221,20 @@ async def create_workflow(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=exc.errors(include_url=False),
         ) from exc
-    return await _get_service(request).create_workflow(
-        name=normalized.name,
-        description=normalized.description,
-        category=normalized.category,
-        clone_from_workflow_id=normalized.clone_from_workflow_id,
-    )
+    try:
+        return await _get_service(request).create_workflow(
+            name=normalized.name,
+            description=normalized.description,
+            category=normalized.category,
+            clone_from_workflow_id=normalized.clone_from_workflow_id,
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=exc.errors(include_url=False),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
 @router.get(
@@ -372,6 +380,8 @@ async def save_workflow(
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
 @router.post(

@@ -2859,8 +2859,103 @@ def test_exit_events_pass_atr_to_ee_for_trailing_atr_rules() -> None:
     ]
 
     assert actions[0] == ("PLACE_STOP", "hard_stop.atr_multiple", 1.0)
-    assert ("PLACE_TAKE_PROFIT", "take_profit.rr", 1.0) in actions
     assert ("MOVE_STOP", "trailing_stop.atr", 1.0) in actions
+
+
+def test_runtime_ee_priority_strips_signal_embedded_exit_targets() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    ee_spec = simulation_runner_module.ExitEngineSpec.model_validate(
+        {
+            "schemaVersion": "ee.v2",
+            "enabled": True,
+            "strategyEESpec": {
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {"mode": "atr_multiple", "value": 2, "unit": "atr", "atrPeriod": 1},
+                        }
+                    ],
+                    "profit": [],
+                    "state": [],
+                }
+            },
+        }
+    )
+    signal = _signal_with(
+        stopLoss=99.0,
+        takeProfits=[102.0],
+        takeProfit=102.0,
+        atrMultiple=1.3,
+        riskAdjustedQuantity=1,
+    )
+
+    [normalized] = runner._apply_runtime_exit_priority([signal], ee_spec)
+    attached_orders = runner._attached_order_plan({}, normalized, quantity=1, entry_price=100.0)
+
+    assert normalized["exitPrioritySource"] == "runtime_ee_spec"
+    assert "stopLoss" not in normalized
+    assert "takeProfits" not in normalized
+    assert "atrMultiple" not in normalized
+    assert attached_orders == []
+
+
+def test_trade_ledger_uses_runtime_ee_stop_distance() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    signal = _signal_with(timestamp="2026-04-13T14:05:00+00:00", price=100.0, entryPrice=100.0)
+    order_events = [
+        {
+            "experimentId": "baseline",
+            "timestamp": signal["timestamp"],
+            "symbol": "MNQ",
+            "side": "BUY",
+            "quantity": 1,
+            "status": "simulated",
+            "orderType": "MKT",
+            "timeInForce": "DAY",
+            "entryPrice": signal["entryPrice"],
+            "orderPricing": {"effectiveEntryPrice": signal["entryPrice"]},
+            "assetSimulation": {},
+        }
+    ]
+    bars = [
+        {"timestamp": "2026-04-13T14:00:00+00:00", "open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0},
+        {"timestamp": "2026-04-13T14:05:00+00:00", "open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0},
+        {"timestamp": "2026-04-13T14:10:00+00:00", "open": 100.0, "high": 100.5, "low": 98.5, "close": 99.0},
+        {"timestamp": "2026-04-13T14:15:00+00:00", "open": 99.0, "high": 101.0, "low": 99.0, "close": 101.0},
+    ]
+
+    def ee_spec(multiplier: float):
+        return simulation_runner_module.ExitEngineSpec.model_validate(
+            {
+                "schemaVersion": "ee.v2",
+                "strategyEESpec": {
+                    "layers": {
+                        "risk": [
+                            {
+                                "ruleId": "hard_stop.atr_multiple",
+                                "layer": "risk",
+                                "type": "hardStop",
+                                "enabled": True,
+                                "params": {"mode": "atr_multiple", "value": multiplier, "unit": "atr", "atrPeriod": 1},
+                            }
+                        ],
+                        "profit": [],
+                        "state": [],
+                    }
+                },
+            }
+        )
+
+    tight = runner._build_trade_events([signal], order_events, "tight", bars, ee_spec(1.0), request)
+    wide = runner._build_trade_events([signal], order_events, "wide", bars, ee_spec(2.0), request)
+
+    assert tight[0]["exitReason"] == "stop_loss"
+    assert wide[0]["exitReason"] == "end_of_window"
 
 
 def test_trade_and_exit_events_precompute_ee_atr_once(monkeypatch: pytest.MonkeyPatch) -> None:

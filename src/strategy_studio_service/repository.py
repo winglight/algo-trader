@@ -379,12 +379,11 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     UPDATE studio_workflow_versions
-                    SET workflow_json = ?, change_note = ?, updated_at = UTC_TIMESTAMP()
+                    SET workflow_json = ?, updated_at = UTC_TIMESTAMP()
                     WHERE workflow_id = ? AND version = ?
                     """,
                     (
                         workflow_json,
-                        "active metadata update",
                         workflow.workflow_id,
                         current_version,
                     ),

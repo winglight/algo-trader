@@ -243,6 +243,31 @@ services:
       SERVICE_WATCHDOG_COLLECTOR_ENABLED: "1"
       SERVICE_WATCHDOG_COLLECTOR_HOST: "0.0.0.0"
       SERVICE_WATCHDOG_COLLECTOR_PORT: "8110"
+      SERVICE_WATCHDOG_SCHEDULED_JOBS: >-
+        [
+          {
+            "name": "purge_old_studio_runs",
+            "enabled": true,
+            "type": "command",
+            "cron": "0 2 * * *",
+            "timezone": "America/New_York",
+            "command": "python3 scripts/maintenance/purge_old_studio_runs.py --days 7",
+            "cwd": "/app",
+            "timeoutSeconds": 600,
+            "runWindowSeconds": 300
+          },
+          {
+            "name": "cleanup_old_logs",
+            "enabled": true,
+            "type": "command",
+            "cron": "30 2 */3 * *",
+            "timezone": "America/New_York",
+            "command": "scripts/maintenance/cleanup_old_logs.sh",
+            "cwd": "/app",
+            "timeoutSeconds": 300,
+            "runWindowSeconds": 300
+          }
+        ]
       AUDIT_SERVICE_URL: "http://audit-service:8109"
     ports:
       - "8110:8110"

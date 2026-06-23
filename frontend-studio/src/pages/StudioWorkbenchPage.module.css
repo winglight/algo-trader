@@ -1579,6 +1579,68 @@
   gap: 10px;
 }
 
+.eePriorityLayerList {
+  display: grid;
+  gap: 10px;
+}
+
+.eePriorityLayerPanel {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(203, 216, 230, 0.98);
+  background: rgba(248, 251, 255, 0.82);
+}
+
+.eePriorityLayerHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.eePriorityLayerTitle {
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.eePriorityLayerMeta {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.eePriorityRuleList {
+  display: grid;
+  gap: 8px;
+}
+
+.eePriorityRuleCard {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(214, 225, 237, 0.96);
+  background: #ffffff;
+}
+
+.eePriorityRuleHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.eePriorityMeta {
+  color: var(--text-secondary);
+  font-size: 11px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .ruleEditorCard {
   display: grid;
   gap: 8px;

@@ -102,3 +102,46 @@ def test_parse_scheduled_jobs_rejects_duplicate_names() -> None:
 
     with pytest.raises(ValueError, match="duplicate"):
         parse_scheduled_jobs(raw)
+
+
+@pytest.mark.asyncio
+async def test_run_due_jobs_records_command_success(monkeypatch) -> None:
+    calls: list[str] = []
+
+    def fake_run(job: ScheduledHttpJob) -> tuple[int, str]:
+        calls.append(job.command)
+        return 200, "done"
+
+    monkeypatch.setattr(service_scheduler, "_run_command", fake_run)
+    jobs = parse_scheduled_jobs(
+        """
+        [
+          {
+            "name": "cleanup",
+            "type": "command",
+            "cron": "0 2 * * *",
+            "timezone": "UTC",
+            "command": "scripts/maintenance/cleanup_old_logs.sh",
+            "timeoutSeconds": 60
+          }
+        ]
+        """
+    )
+    states = {}
+
+    await run_due_jobs(jobs, states, now=datetime(2026, 6, 11, 2, 0, tzinfo=timezone.utc))
+
+    assert calls == ["scripts/maintenance/cleanup_old_logs.sh"]
+    assert states["cleanup"].last_status == "succeeded"
+    assert states["cleanup"].success_count == 1
+
+
+def test_parse_scheduled_jobs_requires_command_for_command_job() -> None:
+    raw = """
+    [
+      {"name":"cleanup","type":"command","cron":"0 2 * * *"}
+    ]
+    """
+
+    with pytest.raises(ValueError, match="command is required"):
+        parse_scheduled_jobs(raw)

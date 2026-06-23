@@ -101,6 +101,26 @@ _EXPERIMENT_HEARTBEAT_SECONDS = 20.0
 _ASSET_ESTIMATE_TIMEOUT_SECONDS = 10.0
 _CALENDAR_DAYS_PER_YEAR = 365.25
 _TRADING_DAYS_PER_YEAR = 250.0
+_SIGNAL_EMBEDDED_EXIT_KEYS = frozenset(
+    {
+        "stopLoss",
+        "stop_loss",
+        "stopPrice",
+        "stop_price",
+        "takeProfits",
+        "take_profit_targets",
+        "takeProfit",
+        "take_profit",
+        "targetPrice",
+        "target_price",
+        "atrMultiple",
+        "atr_multiple",
+        "stopDistancePoints",
+        "stop_distance_points",
+        "hardStopPoints",
+        "initialRiskPoints",
+    }
+)
 
 
 def _run_workflow_replay_in_subprocess(
@@ -1604,17 +1624,18 @@ class StudioSimulationRunner:
             diagnostics={"signalSource": signal_source, "signals": len(signals)},
         )
         signal_metrics = self._signal_metrics(signals, request, workflow)
+        ee_spec = self._resolve_ee_spec(workflow)
         risk_events = self._build_risk_events(signals, experiment_id, workflow, request)
         allowed_signals = self._allowed_signals(signals, risk_events)
+        runtime_exit_signals = self._apply_runtime_exit_priority(allowed_signals, ee_spec)
         await save_running_progress(
             phase="risk_policy_replay",
             progress=0.32,
             note=f"Risk replay allowed {len(allowed_signals)} of {len(signals)} signal candidate(s).",
             diagnostics={"signals": len(signals), "riskEvents": len(risk_events), "allowedSignals": len(allowed_signals)},
         )
-        ee_spec = self._resolve_ee_spec(workflow)
-        exit_events = self._build_exit_events(allowed_signals, experiment_id, replay_data.primary_bars, ee_spec)
-        executable_entry_signals = self._filter_flat_entry_signals(allowed_signals, replay_data.primary_bars, ee_spec, request)
+        exit_events = self._build_exit_events(runtime_exit_signals, experiment_id, replay_data.primary_bars, ee_spec)
+        executable_entry_signals = self._filter_flat_entry_signals(runtime_exit_signals, replay_data.primary_bars, ee_spec, request)
         await save_running_progress(
             phase="exit_engine_replay",
             progress=0.45,
@@ -2895,11 +2916,13 @@ class StudioSimulationRunner:
         events: list[dict[str, Any]] = []
         risk_spec = self._resolve_risk_spec(workflow)
         ee_risk_inputs = self._risk_inputs_from_ee_spec(workflow)
+        ee_manages_exits = bool(ee_risk_inputs)
         trade_count_by_day: dict[str, int] = {}
         last_order_by_key: dict[str, datetime] = {}
         positions_by_symbol: dict[str, float] = {}
         for signal_row in signals:
-            risk_signal = self._merge_risk_inputs(signal_row, ee_risk_inputs)
+            risk_source_signal = self._strip_signal_embedded_exits(signal_row) if ee_manages_exits else signal_row
+            risk_signal = self._merge_risk_inputs(risk_source_signal, ee_risk_inputs)
             pre_entry = signal_row.get("preEntryRisk")
             rule_results: list[dict[str, Any]] = []
             decision = "allow"
@@ -3040,6 +3063,28 @@ class StudioSimulationRunner:
             if merged.get(key) is None:
                 merged[key] = value
         return merged
+
+    @staticmethod
+    def _ee_spec_manages_exits(ee_spec: ExitEngineSpec | None) -> bool:
+        return bool(ee_spec is not None and ee_spec.enabled and ee_spec.strategy_ee_spec is not None)
+
+    @classmethod
+    def _strip_signal_embedded_exits(cls, signal: Mapping[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in dict(signal).items() if key not in _SIGNAL_EMBEDDED_EXIT_KEYS}
+
+    def _apply_runtime_exit_priority(
+        self,
+        signals: Sequence[Mapping[str, Any]],
+        ee_spec: ExitEngineSpec | None,
+    ) -> list[dict[str, Any]]:
+        if not self._ee_spec_manages_exits(ee_spec):
+            return [dict(signal) for signal in signals]
+        normalized: list[dict[str, Any]] = []
+        for signal in signals:
+            next_signal = self._strip_signal_embedded_exits(signal)
+            next_signal["exitPrioritySource"] = "runtime_ee_spec"
+            normalized.append(next_signal)
+        return normalized
 
     def _build_exit_events(
         self,

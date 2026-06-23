@@ -2037,8 +2037,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         collector.start()
     if scheduled_jobs:
         _log(
-            "scheduled HTTP jobs enabled: "
-            + ", ".join(f"{job.name}({job.cron} {job.timezone})" for job in scheduled_jobs)
+            "scheduled jobs enabled: "
+            + ", ".join(f"{job.name}({job.job_type}, {job.cron} {job.timezone})" for job in scheduled_jobs)
         )
 
     async def _loop() -> None:
