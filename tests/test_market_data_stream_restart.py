@@ -2104,7 +2104,7 @@ async def test_persistent_stale_latest_price_waits_for_equity_market_open(monkey
         MarketDataServiceSettings(stream_watchdog_stale_restart_after_seconds=30.0)
     )
     config = MarketDataSubscription(
-        symbol="IBKR",
+        symbol="SPY",
         sec_type="STK",
         exchange="SMART",
         enable_latest_price=True,
@@ -2121,6 +2121,42 @@ async def test_persistent_stale_latest_price_waits_for_equity_market_open(monkey
         service,
         "_live_market_data_paused",
         lambda **_kwargs: (True, 1200.0),
+    )
+
+    escalated = await service._escalate_persistent_stale_stream(
+        handle,
+        "latest_price",
+        staleness_seconds=120.0,
+    )
+
+    assert escalated is True
+    restart_ib.assert_not_awaited()
+    request_service_restart.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_persistent_stale_latest_price_skips_disabled_symbol_recovery(monkeypatch) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(stream_watchdog_stale_restart_after_seconds=30.0)
+    )
+    config = MarketDataSubscription(
+        symbol="IBKR",
+        sec_type="STK",
+        exchange="SMART",
+        enable_latest_price=True,
+        enable_ticker=False,
+        enable_dom=False,
+        enable_bars=False,
+    )
+    handle = _SubscriptionHandle(service=service, config=config, contract=object())
+    restart_ib = AsyncMock()
+    request_service_restart = AsyncMock()
+    monkeypatch.setattr(service, "_restart_ib_gateway", restart_ib)
+    monkeypatch.setattr(service, "_request_service_restart", request_service_restart)
+    monkeypatch.setattr(
+        service,
+        "_live_market_data_paused",
+        lambda **_kwargs: (False, 0.0),
     )
 
     escalated = await service._escalate_persistent_stale_stream(

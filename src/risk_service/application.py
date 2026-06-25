@@ -883,6 +883,19 @@ def create_app(
             if not stream_keys:
                 stream_keys = {"latest_price"}
             for symbol, timeframe in settings.market_data_rest_instruments:
+                if risk_service.is_symbol_disabled(symbol):
+                    LOGGER.info(
+                        "Skipping configured risk market data subscription for disabled symbol %s",
+                        symbol,
+                        extra={
+                            "event": "risk.market_data.subscription_skipped",
+                            "stage": "bootstrap",
+                            "reason": "symbol_disabled",
+                            "symbol": symbol,
+                            "timeframe": timeframe or "",
+                        },
+                    )
+                    continue
                 market_open, next_open = risk_service._market_data_subscription_open(symbol)
                 if not market_open:
                     if risk_service._record_closed_subscription_window(symbol, next_open):

@@ -154,6 +154,32 @@ async def test_refresh_subscribes_positions_for_latest_price() -> None:
 
 
 @pytest.mark.asyncio
+async def test_refresh_skips_disabled_symbol_position_latest_price() -> None:
+    class _MarketDataHelper:
+        def __init__(self) -> None:
+            self.ensure_calls: list[tuple[str, str | None, frozenset[str]]] = []
+
+        async def ensure_subscription(self, _owner_id: str, symbol: str, timeframe: str | None, *args, **kwargs):
+            self.ensure_calls.append((symbol, timeframe, frozenset(kwargs.get("streams") or ())))
+            return SimpleNamespace(success=True, enabled_streams=frozenset(kwargs.get("streams") or ()))
+
+        async def release_subscription(self, *_args, **_kwargs):
+            return SimpleNamespace(success=True, error=None)
+
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {"positions": [{"symbol": "IBKR", "position": 2.133, "avg_cost": 34.058556}]}
+    )
+    service = RiskService(RiskServiceSettings(), state_store=store)
+    helper = _MarketDataHelper()
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
+
+    assert await service.refresh_market_data_subscriptions() is True
+    assert helper.ensure_calls == []
+
+
+@pytest.mark.asyncio
 async def test_refresh_keeps_latest_price_subscription_for_multiple_contract_month_positions() -> None:
     class _MarketDataHelper:
         def __init__(self) -> None:

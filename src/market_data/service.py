@@ -2559,6 +2559,15 @@ class MarketDataService:
         self._stream_stale_log_marks: dict[str, dict[str, datetime]] = {}
         self._stream_deferred_log_marks: dict[str, dict[str, datetime]] = {}
         self._stream_stale_escalation_marks: dict[str, dict[str, datetime]] = {}
+        self._stream_stale_restart_disabled_symbols = frozenset(
+            str(symbol).strip().upper()
+            for symbol in getattr(
+                self.settings,
+                "stream_watchdog_stale_restart_disabled_symbols",
+                (),
+            )
+            if str(symbol).strip()
+        )
         self._service_restart_lock = asyncio.Lock()
         self._last_service_restart_at: float | None = None
         self._last_recovery_notification_at: dict[str, datetime] = {}
@@ -8515,6 +8524,27 @@ class MarketDataService:
             return False
 
         subscription_id = handle.config.subscription_id
+        symbol = _normalise_string(getattr(handle.config, "symbol", None))
+        if symbol and symbol.upper() in self._stream_stale_restart_disabled_symbols:
+            if self._should_log_stream_event(
+                self._stream_deferred_log_marks,
+                subscription_id,
+                f"{stream}:stale_escalation_disabled",
+                min_interval_seconds=300.0,
+            ):
+                LOGGER.warning(
+                    "market.subscription.persistent_stale_escalation_disabled",
+                    extra={
+                        "event": "market.subscription.persistent_stale_escalation_disabled",
+                        "subscription_id": subscription_id,
+                        "symbol": symbol,
+                        "stream": stream,
+                        "staleness_seconds": round(staleness_seconds, 3),
+                        "threshold_seconds": threshold_seconds,
+                        "reason": "symbol_disabled",
+                    },
+                )
+            return True
         paused, pause_seconds = self._live_market_data_paused(
             symbol=getattr(handle.config, "symbol", None),
             exchange=getattr(handle.config, "exchange", None),
