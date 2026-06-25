@@ -114,6 +114,8 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "stream_watchdog_interval": 5.0,
     "stream_watchdog_timeout": 30.0,
     "stream_watchdog_restart_threshold": 0,
+    "stream_watchdog_stale_restart_after_seconds": 600.0,
+    "stream_watchdog_stale_restart_cooldown_seconds": 1800.0,
     "latest_price_max_delay_seconds": 60.0,
     "websocket_owner_ttl_seconds": 90.0,
     "bootstrap_retry_delay_seconds": 15.0,
@@ -192,6 +194,8 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_STREAM_WATCHDOG_INTERVAL": "5.0",
         "MARKET_DATA_STREAM_WATCHDOG_TIMEOUT": "30.0",
         "MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD": "0",
+        "MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_AFTER_SECONDS": "600.0",
+        "MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_COOLDOWN_SECONDS": "1800.0",
         "MARKET_DATA_LATEST_PRICE_MAX_DELAY_SECONDS": "60.0",
         "MARKET_DATA_WEBSOCKET_OWNER_TTL_SECONDS": "90.0",
         "MARKET_DATA_SERVICE_SELF_RESTART_ENABLED": "false",
@@ -685,6 +689,18 @@ def _resolve_market_data_service_settings(
         env.get("MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD"),
         default=int(defaults.get("stream_watchdog_restart_threshold", 6)),
     )
+    stream_watchdog_stale_restart_after_seconds = _coerce_float(
+        env.get("MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_AFTER_SECONDS"),
+        default=float(
+            defaults.get("stream_watchdog_stale_restart_after_seconds", 600.0)
+        ),
+    )
+    stream_watchdog_stale_restart_cooldown_seconds = _coerce_float(
+        env.get("MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_COOLDOWN_SECONDS"),
+        default=float(
+            defaults.get("stream_watchdog_stale_restart_cooldown_seconds", 1800.0)
+        ),
+    )
     latest_price_max_delay_seconds = _coerce_float(
         env.get("MARKET_DATA_LATEST_PRICE_MAX_DELAY_SECONDS"),
         default=float(defaults.get("latest_price_max_delay_seconds", 1.0)),
@@ -883,6 +899,12 @@ def _resolve_market_data_service_settings(
         "stream_watchdog_interval": stream_watchdog_interval,
         "stream_watchdog_timeout": stream_watchdog_timeout,
         "stream_watchdog_restart_threshold": stream_watchdog_restart_threshold,
+        "stream_watchdog_stale_restart_after_seconds": (
+            stream_watchdog_stale_restart_after_seconds
+        ),
+        "stream_watchdog_stale_restart_cooldown_seconds": (
+            stream_watchdog_stale_restart_cooldown_seconds
+        ),
         "latest_price_max_delay_seconds": latest_price_max_delay_seconds,
         "websocket_owner_ttl_seconds": websocket_owner_ttl_seconds,
         "bootstrap_retry_delay_seconds": bootstrap_retry_delay_seconds,
@@ -1315,6 +1337,20 @@ class MarketDataServiceSettings:
     stream_watchdog_restart_threshold: int = field(
         default_factory=lambda: int(
             _market_data_service_defaults().get("stream_watchdog_restart_threshold", 6)
+        )
+    )
+    stream_watchdog_stale_restart_after_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults().get(
+                "stream_watchdog_stale_restart_after_seconds", 600.0
+            )
+        )
+    )
+    stream_watchdog_stale_restart_cooldown_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults().get(
+                "stream_watchdog_stale_restart_cooldown_seconds", 1800.0
+            )
         )
     )
     latest_price_max_delay_seconds: float = field(

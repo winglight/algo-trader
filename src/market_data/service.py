@@ -159,6 +159,7 @@ def _restart_reason_family(reason: str | None) -> str | None:
     token = _normalise_string(reason)
     if token in {
         "stream_restart_exhausted",
+        "persistent_stream_stale",
         "ib_healthcheck_failure",
     }:
         return "ib_market_data_recovery"
@@ -2557,6 +2558,7 @@ class MarketDataService:
         self._stream_restart_marks: dict[str, dict[str, datetime]] = {}
         self._stream_stale_log_marks: dict[str, dict[str, datetime]] = {}
         self._stream_deferred_log_marks: dict[str, dict[str, datetime]] = {}
+        self._stream_stale_escalation_marks: dict[str, dict[str, datetime]] = {}
         self._service_restart_lock = asyncio.Lock()
         self._last_service_restart_at: float | None = None
         self._last_recovery_notification_at: dict[str, datetime] = {}
@@ -7750,11 +7752,16 @@ class MarketDataService:
                 cutoff = datetime.now(UTC) - timedelta(seconds=stream_timeout_seconds)
                 last_push = push_snapshot.get(subscription_id, {}).get(stream)
                 stale = False
+                staleness_seconds: float | None = None
                 if last_push is None:
                     stream_started_at = handle.stream_started_at(stream)
                     if stream_started_at is not None:
-                        stale = (monotonic() - stream_started_at) > stream_timeout_seconds
+                        staleness_seconds = max(0.0, monotonic() - stream_started_at)
+                        stale = staleness_seconds > stream_timeout_seconds
                 else:
+                    staleness_seconds = max(
+                        0.0, (datetime.now(UTC) - last_push).total_seconds()
+                    )
                     stale = last_push < cutoff
                 if stale and stream == "latest_price":
                     effective_staleness_seconds = _latest_price_effective_staleness_seconds(
@@ -7766,7 +7773,10 @@ class MarketDataService:
                         and effective_staleness_seconds <= stream_timeout_seconds
                     ):
                         await self._mark_stream_push(subscription_id, "latest_price")
+                        staleness_seconds = effective_staleness_seconds
                         stale = False
+                    elif effective_staleness_seconds is not None:
+                        staleness_seconds = effective_staleness_seconds
                 elif stream == "latest_price":
                     effective_staleness_seconds = _latest_price_effective_staleness_seconds(
                         latest_price_snapshot.get(subscription_id),
@@ -7776,6 +7786,7 @@ class MarketDataService:
                         effective_staleness_seconds is not None
                         and effective_staleness_seconds > stream_timeout_seconds
                     ):
+                        staleness_seconds = effective_staleness_seconds
                         stale = True
                 if stale:
                     if stream == "latest_price":
@@ -7811,6 +7822,13 @@ class MarketDataService:
                                     **latest_price_details,
                                 },
                             )
+                    escalated = await self._escalate_persistent_stale_stream(
+                        handle,
+                        stream,
+                        staleness_seconds=staleness_seconds,
+                    )
+                    if escalated:
+                        continue
                     await self._restart_stream(handle, stream)
 
     async def _watchdog_can_restart_streams(self) -> bool:
@@ -8443,6 +8461,124 @@ class MarketDataService:
         if result.get("succeeded"):
             await self._record_ib_restart_attempt(reason=reason)
         return result
+
+    async def _escalate_persistent_stale_stream(
+        self,
+        handle: _SubscriptionHandle,
+        stream: str,
+        *,
+        staleness_seconds: float | None,
+    ) -> bool:
+        threshold_seconds = max(
+            0.0,
+            float(
+                getattr(
+                    self.settings,
+                    "stream_watchdog_stale_restart_after_seconds",
+                    0.0,
+                )
+                or 0.0
+            ),
+        )
+        if threshold_seconds <= 0.0:
+            return False
+        if staleness_seconds is None or staleness_seconds < threshold_seconds:
+            return False
+
+        subscription_id = handle.config.subscription_id
+        now = datetime.now(UTC)
+        cooldown_seconds = max(
+            60.0,
+            float(
+                getattr(
+                    self.settings,
+                    "stream_watchdog_stale_restart_cooldown_seconds",
+                    1800.0,
+                )
+                or 1800.0
+            ),
+        )
+        marks = self._stream_stale_escalation_marks.setdefault(subscription_id, {})
+        last_escalated_at = marks.get(stream)
+        if last_escalated_at is not None:
+            elapsed = max(0.0, (now - last_escalated_at).total_seconds())
+            if elapsed < cooldown_seconds:
+                if self._should_log_stream_event(
+                    self._stream_deferred_log_marks,
+                    subscription_id,
+                    f"{stream}:persistent_stale_escalation",
+                    min_interval_seconds=60.0,
+                ):
+                    LOGGER.warning(
+                        "market.subscription.persistent_stale_escalation_deferred",
+                        extra={
+                            "event": "market.subscription.persistent_stale_escalation_deferred",
+                            "subscription_id": subscription_id,
+                            "symbol": handle.config.symbol,
+                            "stream": stream,
+                            "staleness_seconds": round(staleness_seconds, 3),
+                            "threshold_seconds": threshold_seconds,
+                            "cooldown_seconds": cooldown_seconds,
+                            "next_retry_in_seconds": round(
+                                cooldown_seconds - elapsed, 3
+                            ),
+                        },
+                    )
+                return True
+
+        marks[stream] = now
+        details = {
+            "subscription_id": subscription_id,
+            "symbol": handle.config.symbol,
+            "stream": stream,
+            "staleness_seconds": round(staleness_seconds, 3),
+            "threshold_seconds": threshold_seconds,
+            "source": "persistent_stale_stream_watchdog",
+        }
+        LOGGER.error(
+            "market.subscription.persistent_stale_escalation",
+            extra={
+                "event": "market.subscription.persistent_stale_escalation",
+                **details,
+            },
+        )
+
+        competing_session = self._competing_live_session_snapshot()
+        if competing_session is not None:
+            await self._restart_ib_gateway(
+                reason="ib_market_data_recovery",
+                details={
+                    **details,
+                    "competing_symbol": competing_session.get("symbol"),
+                    "competing_stream": competing_session.get("stream"),
+                },
+                reconnect_client=True,
+            )
+            return True
+
+        invoked = await self._request_service_restart(
+            reason="persistent_stream_stale",
+            details=details,
+        )
+        if invoked:
+            return True
+
+        if await self._has_recent_service_restart_attempt():
+            await self._handle_ib_health_alert(
+                RuntimeError(
+                    "persistent stale stream after market-data service restart "
+                    f"(subscription_id={subscription_id}, stream={stream}, "
+                    f"staleness_seconds={staleness_seconds:.3f})"
+                )
+            )
+            return True
+
+        await self._restart_ib_gateway(
+            reason="ib_market_data_recovery",
+            details={**details, "service_restart_result": "unavailable"},
+            reconnect_client=True,
+        )
+        return True
 
     async def _restart_stream(self, handle: _SubscriptionHandle, stream: str) -> None:
         subscription_id = handle.config.subscription_id

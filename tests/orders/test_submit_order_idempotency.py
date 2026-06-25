@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from src.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderStatus, OrderType
 from src.orders.service import OrderExecutionService, OrderSubmission
+from src.ib.orders import FutureOrderRequest, OrderResult
 
 
 class _Repository:
@@ -154,3 +157,95 @@ def test_normalise_exchange_uses_index_future_default_venue() -> None:
     assert service._normalise_exchange("YM", "FUT", None) == "CBOT"
     assert service._normalise_exchange("YM", "FUT", "SMART") == "CBOT"
     assert service._normalise_exchange("MES", "FUT", "SMART") == "CME"
+
+
+@pytest.mark.asyncio
+async def test_submit_order_allows_index_future_root_without_explicit_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _SubmitRepository:
+        async def get_by_command_id(self, _command_id: str) -> OrderRecord | None:
+            return None
+
+    service = OrderExecutionService(
+        repository=_SubmitRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    pending = OrderRecord(
+        id=101,
+        command_id="req-index-future-root",
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.PENDING_SUBMIT,
+    )
+    captured: dict[str, object] = {}
+
+    async def fake_enforce_global_risk_gate(_submission: OrderSubmission) -> None:
+        return None
+
+    async def fake_create_pending_record(*_args: object, **_kwargs: object) -> OrderRecord:
+        return pending
+
+    async def fake_submit_to_ib(
+        *,
+        submission: OrderSubmission,
+        sec_type: str,
+        exchange: str,
+        currency: str,
+        tif: str,
+        ib_order_id: int | None = None,
+    ) -> OrderResult:
+        captured["request"] = FutureOrderRequest(
+            symbol=submission.symbol,
+            side=submission.side.value,
+            quantity=submission.quantity,
+            order_type=submission.order_type.value,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=submission.local_symbol,
+            last_trade_date=submission.last_trade_date or "",
+            contract_id=service._contract_id_from_submission(submission),
+            tif=tif,
+            order_id=ib_order_id,
+        )
+        return OrderResult(
+            order_id=7001,
+            status="Submitted",
+            filled=0,
+            remaining=1,
+            avg_fill_price=None,
+            contract={},
+        )
+
+    async def fake_finalise_submission(
+        order: OrderRecord,
+        *_args: object,
+        **_kwargs: object,
+    ) -> OrderRecord:
+        return order
+
+    monkeypatch.setattr(service, "_enforce_global_risk_gate", fake_enforce_global_risk_gate)
+    monkeypatch.setattr(service, "_create_pending_record", fake_create_pending_record)
+    monkeypatch.setattr(service, "_submit_to_ib", fake_submit_to_ib)
+    monkeypatch.setattr(service, "_finalise_submission", fake_finalise_submission)
+
+    result = await service.submit_order(
+        OrderSubmission(
+            symbol="MNQ",
+            side=OrderSide.BUY,
+            quantity=1,
+            order_type=OrderType.MARKET,
+            sec_type="FUT",
+            exchange="CME",
+            command_id="req-index-future-root",
+        )
+    )
+
+    request = captured["request"]
+    assert result is pending
+    assert isinstance(request, FutureOrderRequest)
+    assert request.symbol == "MNQ"
+    assert request.local_symbol is None
+    assert request.last_trade_date == ""
+    assert request.contract_id is None
