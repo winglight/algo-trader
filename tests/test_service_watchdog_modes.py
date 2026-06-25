@@ -163,6 +163,7 @@ def test_ib_gateway_restart_notification_preserves_reason(monkeypatch) -> None:
     assert metadata["service"] == "ib_gateway"
     assert metadata["reason"] == "ib_competing_live_session"
     assert metadata["source"] == "market-data:auto-recovery"
+    assert metadata["detail"] is None
 
 
 def test_restore_states_resets_persisted_failures_by_default() -> None:
