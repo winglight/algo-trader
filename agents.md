@@ -2,13 +2,17 @@
 
 - 后台运行环境：`conda activate py311`
 - 主程序默认运行方式：本地docker容器运行（代码挂载在容器中，所以不需要重新build镜像）
-  - 运行环境是：后端、基础服务、主程序前端、云端 Studio 前端均在 docker 容器中运行。
+  - 运行环境是：后端、基础服务、主程序前端在 docker 容器中运行。
   - 后台重启/启动方法：`docker compose -f docker/docker-compose.yml restart`
   - 主程序前端启动/重启方法：`docker compose -f docker/docker-compose.yml up -d frontend` 或 `docker compose -f docker/docker-compose.yml restart frontend`
-  - 云端 Studio 前端启动/重启方法：`docker compose -f docker/docker-compose.yml up -d frontend-studio` 或 `docker compose -f docker/docker-compose.yml restart frontend-studio`
+- Cloud Studio / Agents 运行方式：
+  - Strategy Studio 前端、Strategy Studio 后端和 Agents 服务已迁移到 `cloud/` 项目；容器启动、停止、重启必须使用 `cloud/docker/docker-compose.cloud-platform.yml`，不要再使用 `docker/docker-compose.yml` 中的旧 Studio 容器。
+  - 本地调试 Studio 时默认使用命令行启动：`./scripts/run/backend.sh restart strategy_studio agents`，前端使用 `./scripts/run/frontend_studio.sh dev`（默认 `http://127.0.0.1:5174`；需要接入 Cloud Gateway 时可用 `PORT=5274 ./scripts/run/frontend_studio.sh dev`）。
+  - 容器方式仅作为 Studio/Agents 的次选运行方式：`cd cloud && docker compose -f docker/docker-compose.cloud-platform.yml up -d cloud-strategy-studio-service cloud-agents-service cloud-frontend-studio`；重启使用同一 compose 文件的 `restart cloud-strategy-studio-service cloud-agents-service cloud-frontend-studio`。
 - 主程序直接运行方式：本地命令行运行
   - 后台启动方法：`./scripts/run/backend.sh restart`
-  - 前端仍默认使用 docker 容器运行：`docker compose -f docker/docker-compose.yml up -d frontend frontend-studio`
+  - 主程序前端仍默认使用 docker 容器运行：`docker compose -f docker/docker-compose.yml up -d frontend`
+  - Studio 前端/后端和 Agents 本地调试默认使用上面的命令行方式；需要容器时使用 `cloud/docker/docker-compose.cloud-platform.yml`。
 - Redis 连接：请从 `.env` 的 `REDIS_URL` 提取 `host`、`port`、`password`，再执行：`redis-cli -h <host> -p <port> -a <password>`
 - 日志目录：`logs`
 - 环境变量文件：`.env`
@@ -45,6 +49,8 @@
 - `optimizer`：`8105`
 - `ai_model_ops`：`8106`
 - `news`：`8107`
+- `strategy_studio`：`8112`（Cloud Studio 业务服务；容器宿主机默认发布到 `8212`）
+- `agents`：`8113`（Cloud Agents 业务服务；容器宿主机默认发布到 `8213`）
 来源：端口默认值见 `scripts/run/backend.sh` 中的映射（例如 `scripts/run/backend.sh:138-151`）。
 
 ## 后台脚本用法
@@ -55,6 +61,7 @@
 - 单服务重启：`./scripts/run/backend.sh restart strategy`（仅重启策略服务）
 - 停止：`./scripts/run/backend.sh stop`
 - 单服务前台运行：`./scripts/run/backend.sh orders`、`./scripts/run/backend.sh api`
+- Studio/Agents 本地调试：`./scripts/run/backend.sh restart strategy_studio agents`；前台单服务运行可用 `./scripts/run/backend.sh strategy_studio`、`./scripts/run/backend.sh agents`
 - 单服务状态检查：`./scripts/run/backend.sh orders status`
 - 自动重载：默认启用；关闭用 `--no-reload`（见 `scripts/run/backend.sh:27-29`）。
 - 服务对应模块：例如 `orders → src.orders.application:create_app`（见 `scripts/run/backend.sh:122-136`）。
@@ -71,11 +78,13 @@
   - 启动：`docker compose -f docker/docker-compose.yml up -d frontend`
   - 重启：`docker compose -f docker/docker-compose.yml restart frontend`
   - 容器名：`algo-trader-frontend`
-- 云端 Studio 前端开发运行：默认通过 docker compose 的 `frontend-studio` 服务运行，访问 `http://127.0.0.1:5174`。
-  - 启动：`docker compose -f docker/docker-compose.yml up -d frontend-studio`
-  - 重启：`docker compose -f docker/docker-compose.yml restart frontend-studio`
-  - 容器名：`algo-trader-frontend-studio`
-- 本地前端脚本仅用于必要的构建、检查或人工明确要求的本地调试；不要作为默认开发启动方式。
+- 云端 Studio 前端开发运行：默认通过命令行启动，访问 `http://127.0.0.1:5174`。
+  - 启动：`./scripts/run/frontend_studio.sh dev`
+  - Cloud Gateway 调试端口：`PORT=5274 ./scripts/run/frontend_studio.sh dev`
+  - 容器次选启动：`cd cloud && docker compose -f docker/docker-compose.cloud-platform.yml up -d cloud-frontend-studio`
+  - 容器次选重启：`cd cloud && docker compose -f docker/docker-compose.cloud-platform.yml restart cloud-frontend-studio`
+  - 容器名：`cloud-frontend-studio`
+- 主程序前端脚本仅用于必要的构建、检查或人工明确要求的本地调试；不要作为主程序前端默认开发启动方式。Studio 前端本地调试默认使用脚本启动。
   - 主程序前端检查：`./scripts/run/frontend.sh build`、`./scripts/run/frontend.sh lint`、`./scripts/run/frontend.sh check`。
   - 云端 Studio 前端检查：`./scripts/run/frontend_studio.sh build`、`./scripts/run/frontend_studio.sh lint`、`./scripts/run/frontend_studio.sh check`。
 

@@ -817,6 +817,17 @@
   color: #0f172a;
 }
 
+.titleWithToggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.titleWithToggle .detailTitle {
+  min-width: 0;
+}
+
 .breadcrumbs {
   display: flex;
   flex-wrap: wrap;
@@ -1236,17 +1247,38 @@
   grid-template-columns: 56px minmax(0, 1fr) 56px;
 }
 
-.canvasLayoutFullscreen {
+.designerSurface {
+  min-width: 0;
+}
+
+.designerSurfaceFullscreen {
   position: fixed;
   inset: 0;
   z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px;
+  overflow: hidden;
+  background: #f7fbff;
+}
+
+.designerSurfaceFullscreen .canvasCard {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.canvasLayoutFullscreen {
   grid-template-columns: 320px minmax(0, 1fr) 360px;
   gap: 16px;
-  height: 100vh;
-  margin: 0;
-  padding: 16px;
-  background: #f7fbff;
-  box-shadow: 0 0 0 1px rgba(208, 222, 236, 0.92);
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
 }
 
 .canvasLayoutFullscreen.canvasLayoutRegistryCollapsed {
@@ -1374,6 +1406,79 @@
   height: 100%;
   min-height: 0;
   border-radius: 18px;
+}
+
+.designerDebugPanel {
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: 18px;
+  border: 1px solid rgba(214, 225, 237, 0.96);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 18px 42px rgba(37, 99, 235, 0.08);
+}
+
+.designerSurfaceFullscreen .designerDebugPanel {
+  flex: 0 0 auto;
+  margin-top: 0;
+}
+
+.designerDebugMeta {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.designerDebugMeta .dataRow {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(214, 225, 237, 0.92);
+  background: #f8fbfe;
+}
+
+.designerDebugGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 0;
+}
+
+.designerDebugSection {
+  min-width: 0;
+}
+
+.designerDebugSection h4 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.designerDebugSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.designerDebugSectionHeader .compactEditButton {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.designerDebugPreview {
+  height: 116px;
+  max-height: 116px;
+  margin-top: 8px;
+}
+
+.designerDebugErrorPreview {
+  border-color: rgba(248, 113, 113, 0.42);
+  background: #fff1f2;
+  color: #be123c;
 }
 
 .canvasFullscreenButton {
@@ -1525,7 +1630,8 @@
 }
 
 .agentDialogLayout {
-  display: block;
+  display: flex;
+  height: 100%;
   min-height: 0;
   min-width: 0;
 }
@@ -1535,14 +1641,28 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+  flex: 1 1 auto;
+  min-height: 0;
   min-width: 0;
 }
 
+.agentDialogCloseButton {
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  justify-content: center;
+  font-size: 22px;
+  line-height: 1;
+}
+
 .agentConversationCard {
-  min-height: min(720px, calc(100vh - 180px));
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  gap: 12px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .summaryCardGrid {
@@ -1757,42 +1877,109 @@
 }
 
 .agentMessageList {
-  flex: 1;
-  min-height: 320px;
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: none;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   overflow-y: auto;
-  padding-right: 4px;
+  padding: 4px 6px 12px;
 }
 
-.agentMessageCard {
+.agentMessageRow {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  border-radius: 18px;
-  border: 1px solid rgba(214, 225, 237, 0.96);
-  background: linear-gradient(180deg, rgba(248, 251, 255, 0.96), rgba(255, 255, 255, 0.98));
   min-width: 0;
 }
 
+.agentMessageRowAssistant {
+  justify-content: flex-start;
+}
+
+.agentMessageRowUser {
+  justify-content: flex-end;
+}
+
+.agentMessageBubble {
+  display: grid;
+  gap: 6px;
+  max-width: min(78%, 920px);
+  min-width: min(280px, 100%);
+  padding: 9px 12px;
+  border: 1px solid rgba(214, 225, 237, 0.96);
+  border-radius: 14px;
+  background: #ffffff;
+  color: var(--text-primary);
+}
+
+.agentRunBubble {
+  position: relative;
+  width: min(100%, 960px);
+  max-width: min(100%, 960px);
+  padding-bottom: 52px;
+}
+
+.agentMessageRowAssistant .agentMessageBubble {
+  border-top-left-radius: 6px;
+  background: #f8fbff;
+}
+
+.agentMessageRowUser .agentMessageBubble {
+  border-top-right-radius: 6px;
+  border-color: rgba(37, 99, 235, 0.22);
+  background: #eff6ff;
+}
+
+.agentMessageMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.agentMessageMeta strong {
+  color: #0f172a;
+  font-size: 13px;
+}
+
+.agentMessageMeta span {
+  white-space: nowrap;
+}
+
 .agentMessageContent {
-  flex: 1 1 auto;
   width: 100%;
   max-width: 100%;
-  max-height: 160px;
-  min-height: 44px;
-  overflow-y: auto;
   overflow-x: hidden;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
-  color: var(--text-secondary);
+  color: #334155;
   font-size: 13px;
   line-height: 1.55;
   min-width: 0;
+  cursor: pointer;
+}
+
+.agentMessageContentCollapsed {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  max-height: calc(1.55em * 3);
+  overflow: hidden;
+}
+
+.agentMessageContentExpanded {
+  display: block;
+  max-height: min(62vh, 560px);
+  overflow-y: auto;
+}
+
+.agentMessageContent:focus-visible {
+  outline: 2px solid rgba(37, 99, 235, 0.45);
+  outline-offset: 3px;
+  border-radius: 6px;
 }
 
 .timelineItem .agentMessageContent {
@@ -1917,84 +2104,79 @@
   gap: 8px;
 }
 
+.agentRunCancelButton {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  width: 38px;
+  min-width: 38px;
+  height: 38px;
+  min-height: 38px;
+  padding: 0;
+  justify-content: center;
+  font-size: 22px;
+  line-height: 1;
+}
+
 .agentComposer {
-  margin-top: 16px;
-  padding-top: 16px;
+  flex: 0 0 auto;
+  margin-top: 0;
+  padding: 12px 0 0;
   border-top: 1px solid rgba(214, 225, 237, 0.96);
   display: flex;
   flex-direction: column;
-  gap: 12px;
-}
-
-.agentCommandGuide {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid rgba(203, 216, 230, 0.92);
-  border-radius: 8px;
-  background: #f8fbff;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.agentCommandGuideHeader {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-  color: var(--text-primary);
-  font-weight: 700;
-}
-
-.agentCommandList,
-.agentScopeList {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.agentCommandButton {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 4px 7px;
-  border: 1px solid rgba(203, 216, 230, 0.92);
-  border-radius: 6px;
-  background: #ffffff;
-  color: #1f4ed8;
-  cursor: pointer;
-  font: inherit;
-  min-width: 0;
-}
-
-.agentCommandButton:disabled {
-  cursor: not-allowed;
-  opacity: 0.62;
-}
-
-.agentCommandButton strong {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  font-weight: 700;
-}
-
-.agentCommandButton span {
-  color: var(--text-secondary);
-}
-
-.agentScopeList span {
-  flex: 1 1 220px;
-  min-width: 0;
-  color: var(--text-secondary);
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.98);
 }
 
 .agentPromptBox {
   display: grid;
   gap: 10px;
-  padding: 12px;
+  padding: 8px 10px;
   border-radius: 14px;
   border: 1px solid rgba(203, 216, 230, 0.96);
   background: #ffffff;
+  min-width: 0;
+}
+
+.agentComposerInputBar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 10px;
+  align-items: end;
+  min-width: 0;
+}
+
+.agentComposerActions {
+  align-content: end;
+  align-items: stretch;
+  display: grid;
+  grid-template-columns: minmax(132px, 1fr) 44px;
+  gap: 8px;
+  justify-content: flex-end;
+  min-width: 220px;
+}
+
+.agentComposerActions button {
+  flex: 0 0 auto;
+  min-height: 42px;
+}
+
+.agentSendButton {
+  grid-column: 1 / -1;
+}
+
+.agentRevisionButton {
+  grid-column: 1;
+}
+
+.agentHelpButton {
+  grid-column: 2;
+  width: 44px;
+  padding-left: 0;
+  padding-right: 0;
+  font-size: 18px;
+  font-weight: 900;
 }
 
 .agentAttachmentInput {
@@ -2089,7 +2271,7 @@
   display: grid;
   grid-template-columns: 34px minmax(0, 1fr);
   gap: 10px;
-  align-items: start;
+  align-items: center;
 }
 
 .agentAttachmentAdd {
@@ -2108,7 +2290,7 @@
 }
 
 .agentPromptInput {
-  height: 132px;
+  height: 64px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -2316,6 +2498,9 @@
 
 .agentModalCard {
   width: min(1200px, 100%);
+  height: min(900px, calc(100vh - 40px));
+  overflow: hidden;
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
 .evaluationReportModalCard {
@@ -2495,11 +2680,19 @@
   }
 
   .canvasLayout {
-    grid-template-columns: 240px minmax(0, 1fr);
+    grid-template-columns: 240px minmax(0, 1fr) 300px;
   }
 
-  .nodeDetailPanel {
-    grid-column: 1 / -1;
+  .canvasLayoutRegistryCollapsed {
+    grid-template-columns: 56px minmax(0, 1fr) 300px;
+  }
+
+  .canvasLayoutDetailCollapsed {
+    grid-template-columns: 240px minmax(0, 1fr) 56px;
+  }
+
+  .canvasLayoutBothCollapsed {
+    grid-template-columns: 56px minmax(0, 1fr) 56px;
   }
 }
 
@@ -2511,17 +2704,46 @@
   .agentDialogLayout,
   .agentLlmPayloadGrid,
   .evaluationReportGrid,
-  .canvasLayout,
+  .designerDebugGrid,
+  .designerDebugMeta,
   .configStrip,
   .editorSectionGrid,
   .compactFormGrid {
     grid-template-columns: 1fr;
+  }
+
+  .canvasLayout {
+    grid-template-columns: 56px minmax(0, 1fr) 56px;
+  }
+
+  .canvasLayout:not(.canvasLayoutRegistryCollapsed) {
+    grid-template-columns: 220px minmax(0, 1fr) 56px;
+  }
+
+  .canvasLayout:not(.canvasLayoutDetailCollapsed) {
+    grid-template-columns: 56px minmax(0, 1fr) 280px;
+  }
+
+  .canvasLayout:not(.canvasLayoutRegistryCollapsed):not(.canvasLayoutDetailCollapsed) {
+    grid-template-columns: 220px minmax(0, 1fr) 280px;
   }
 }
 
 @media (max-width: 920px) {
   .page {
     display: block;
+  }
+
+  .agentComposerInputBar {
+    grid-template-columns: 1fr;
+  }
+
+  .agentComposerActions {
+    min-width: 0;
+  }
+
+  .agentMessageBubble {
+    max-width: 94%;
   }
 
   .rail {

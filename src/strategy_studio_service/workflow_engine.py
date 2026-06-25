@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -10,6 +11,7 @@ import hashlib
 import json
 import os
 from statistics import pstdev
+import traceback
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -78,7 +80,7 @@ def _coded_signal_import(
     name: str,
     globals: Mapping[str, Any] | None = None,
     locals: Mapping[str, Any] | None = None,
-    fromlist: Sequence[str] = (),
+    fromlist: Sequence[str] | None = (),
     level: int = 0,
 ) -> Any:
     if level != 0:
@@ -86,7 +88,10 @@ def _coded_signal_import(
     root_name = name.split(".", 1)[0]
     if root_name not in _CODED_SIGNAL_ALLOWED_IMPORTS:
         raise ImportError(f"module `{name}` is not allowed in coded signal nodes")
-    return __import__(name, globals, locals, tuple(fromlist), level)
+    safe_globals = dict(globals or {})
+    safe_locals = dict(locals or {})
+    safe_fromlist = tuple(fromlist or ())
+    return builtins.__import__(name, safe_globals, safe_locals, safe_fromlist, level)
 
 
 def _validate_coded_signal_source(
@@ -130,6 +135,28 @@ def _validate_coded_signal_source(
             "`inputs, config, helpers` arguments."
         )
     return issues
+
+
+def _format_coded_signal_exception(source_code: str, exc: Exception) -> str:
+    trace = traceback.TracebackException.from_exception(exc)
+    code_lines = source_code.splitlines()
+    relevant_frames: list[str] = []
+    for frame in trace.stack:
+        if frame.filename != "<string>":
+            continue
+        source_line = ""
+        if frame.lineno and 1 <= frame.lineno <= len(code_lines):
+            source_line = code_lines[frame.lineno - 1].strip()
+        relevant_frames.append(
+            f"line {frame.lineno}, in {frame.name}: {source_line}" if source_line else f"line {frame.lineno}, in {frame.name}"
+        )
+    trace_text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)).strip()
+    parts = [str(exc)]
+    if relevant_frames:
+        parts.append("coded signal frames: " + " | ".join(relevant_frames))
+    if trace_text:
+        parts.append("traceback:\n" + trace_text)
+    return "\n".join(parts)
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
@@ -2570,7 +2597,7 @@ class StrategyStudioWorkflowEngine:
         try:
             exec(source_code, safe_globals, local_scope)
         except Exception as exc:
-            raise RuntimeError(f"Coded Signal 代码执行失败: {exc}") from exc
+            raise RuntimeError(f"Coded Signal 代码执行失败: {_format_coded_signal_exception(source_code, exc)}") from exc
         safe_globals.update(local_scope)
         signal_fn = local_scope.get(entry_function) or safe_globals.get(entry_function)
         if not callable(signal_fn):
@@ -2578,7 +2605,7 @@ class StrategyStudioWorkflowEngine:
         try:
             result = signal_fn(inputs, dict(node.config), helpers)
         except Exception as exc:
-            raise RuntimeError(f"Coded Signal 运行失败: {exc}") from exc
+            raise RuntimeError(f"Coded Signal 运行失败: {_format_coded_signal_exception(source_code, exc)}") from exc
         if not isinstance(result, Mapping):
             raise RuntimeError("Coded Signal 必须返回 dict。")
         if isinstance(result.get("data"), Mapping) and isinstance(result.get("type"), str):

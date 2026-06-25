@@ -197,21 +197,23 @@ async def proxy_agents_root(request: Request) -> Response:
 
 
 @router.get("/risk/spec-summary")
-async def proxy_risk_spec_summary(request: Request) -> Response:
-    return await _proxy_upstream_request(
-        request,
-        service_names=("risk", "risk-service"),
-        upstream_path="/risk/spec-summary",
-    )
+async def legacy_risk_spec_summary(request: Request) -> dict[str, Any]:
+    return _get_service(request).local_risk_spec_summary(symbol=request.query_params.get("symbol"))
+
+
+@router.get("/strategy-studio/runtime-contracts/risk-spec-summary")
+async def strategy_studio_risk_spec_summary(request: Request, symbol: str | None = None) -> dict[str, Any]:
+    return _get_service(request).local_risk_spec_summary(symbol=symbol)
 
 
 @router.get("/sim/templates")
-async def proxy_sim_templates(request: Request) -> Response:
-    return await _proxy_upstream_request(
-        request,
-        service_names=("simulation", "sim", "simulation-service"),
-        upstream_path="/sim/templates",
-    )
+async def legacy_sim_templates(request: Request) -> list[dict[str, Any]]:
+    return _get_service(request).local_simulation_templates()
+
+
+@router.get("/strategy-studio/runtime-contracts/simulation-templates")
+async def strategy_studio_simulation_templates(request: Request) -> list[dict[str, Any]]:
+    return _get_service(request).local_simulation_templates()
 
 
 @router.get("/strategy-studio/workers")

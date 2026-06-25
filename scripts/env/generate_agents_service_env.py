@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -23,12 +24,18 @@ from scripts.env._env_shared import (  # noqa: E402
 from src.agents_service.config import AgentsServiceSettings  # noqa: E402
 
 TEMPLATE_PATH = ROOT_DIR / "config/agents_service.env.example"
+_TRUTHY = {"1", "true", "yes", "on"}
 
 
 def _default_content() -> str:
     template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
     config: dict[str, str] = dict(template_values)
     defaults = AgentsServiceSettings()
+    strategy_studio_url = (
+        "http://strategy-studio-service:8112"
+        if os.environ.get("DOCKER_CONTAINER", "").strip().lower() in _TRUTHY
+        else defaults.strategy_studio_url
+    )
     computed = {
         "AGENTS_APP_NAME": defaults.app_name,
         "AGENTS_APP_VERSION": defaults.version,
@@ -41,7 +48,7 @@ def _default_content() -> str:
         "AGENTS_AUDIT_ENABLED": defaults.audit_enabled,
         "AGENTS_GUEST_ACCESS_ENABLED": defaults.guest_access_enabled,
         "AGENTS_DEFAULT_AGENT": defaults.default_agent,
-        "AGENTS_STRATEGY_STUDIO_URL": defaults.strategy_studio_url,
+        "AGENTS_STRATEGY_STUDIO_URL": strategy_studio_url,
         "AGENTS_LLM_PROVIDER_CONFIG_PATH": defaults.llm_provider_config_path,
         "AGENTS_PROMPT_TEMPLATES_PATH": defaults.prompt_templates_path,
         "AGENTS_CHAT_SESSION_PATH": defaults.chat_session_path,

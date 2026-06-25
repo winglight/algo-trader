@@ -543,6 +543,81 @@
   text-decoration: underline;
 }
 
+.subtitleJobPanel {
+  display: grid;
+  gap: 8px;
+  border: 1px solid #dbe4ef;
+  border-radius: 8px;
+  padding: 10px;
+  margin: 10px 0;
+  background: #f8fafc;
+}
+
+.subtitleJobHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.subtitleJobHeader span,
+.subtitleJobMeta span {
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.subtitleStatusBadge {
+  border-radius: 999px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.subtitleStatusRunning {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.subtitleStatusCompleted {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.subtitleStatusFailed {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.subtitleJobPanel p {
+  margin: 0;
+  color: #0f172a;
+  overflow-wrap: anywhere;
+}
+
+.subtitleJobPanel button {
+  justify-self: start;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  padding: 8px 10px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+}
+
+.subtitleJobMeta {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 8px;
+}
+
+.subtitleJobMeta strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .scoreGrid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

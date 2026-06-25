@@ -77,6 +77,8 @@ BACKTEST_PASS_MAX_DRAWDOWN_PCT = 0.15
 BACKTEST_PASS_MAX_FIRST_TRADE_DELAY_DAYS = 90
 BACKTEST_COMPLETED_STATUSES = {"completed", "passed"}
 BACKTEST_MAX_REPORT_SERIES_POINTS = 5000
+BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS_ENV = "STUDIO_BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS"
+BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS_DEFAULT = 5000
 _FAST_SIGNAL_WORKFLOW_NODE_TYPES = frozenset(
     {
         "decision.signal_rule_engine",
@@ -2428,14 +2430,17 @@ class StudioBacktestRunner:
                 strategy_node = node
                 break
         if strategy_node is None:
+            self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
             return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
         if self._workflow_has_unsupported_fast_signal_business_nodes(workflow):
+            self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
             return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
         if (
             market_data is not None
             and self._workflow_requires_full_vector_run(workflow, market_data)
             and self._find_node(workflow, "risk.trend_guardrails") is None
         ):
+            self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
             return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
         strategy_config = dict(getattr(strategy_node, "config", {}) or {})
         strategy_type = str(strategy_config.get("strategyType") or strategy_config.get("strategy") or "").strip().lower()
@@ -2459,11 +2464,56 @@ class StudioBacktestRunner:
 
     @staticmethod
     def _workflow_has_unsupported_fast_signal_business_nodes(workflow: Any) -> bool:
+        return bool(StudioBacktestRunner._unsupported_fast_signal_business_node_types(workflow))
+
+    @staticmethod
+    def _unsupported_fast_signal_business_node_types(workflow: Any) -> list[str]:
+        unsupported: list[str] = []
         for node in getattr(workflow, "nodes", []) or []:
             node_type = str(getattr(node, "type", "") or "")
             if node_type in BUSINESS_NODE_SEMANTICS and node_type not in _FAST_SIGNAL_WORKFLOW_NODE_TYPES:
-                return True
-        return False
+                unsupported.append(node_type)
+        return sorted(dict.fromkeys(unsupported))
+
+    @staticmethod
+    def _configured_full_workflow_signal_max_bars() -> int:
+        raw = os.getenv(
+            BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS_ENV,
+            str(BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS_DEFAULT),
+        )
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            value = BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS_DEFAULT
+        return max(value, 0)
+
+    @staticmethod
+    def _workflow_node_types(workflow: Any) -> list[str]:
+        return [
+            str(getattr(node, "type", "") or "")
+            for node in getattr(workflow, "nodes", []) or []
+            if str(getattr(node, "type", "") or "")
+        ]
+
+    def _raise_if_full_workflow_signal_replay_too_large(self, workflow: Any, bar_count: int) -> None:
+        limit = self._configured_full_workflow_signal_max_bars()
+        if limit <= 0 or bar_count <= limit:
+            return
+        unsupported = self._unsupported_fast_signal_business_node_types(workflow)
+        node_types = self._workflow_node_types(workflow)
+        reason = (
+            f"unsupported fast-signal node(s): {', '.join(unsupported)}"
+            if unsupported
+            else f"workflow graph lacks a vectorized decision.signal_rule_engine path; nodes: {', '.join(node_types) or '-'}"
+        )
+        raise ValueError(
+            "Backtest signal computation would require full workflow replay for "
+            f"{bar_count} bars, which exceeds {BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS_ENV}={limit}; "
+            f"{reason}. Rewrite the workflow with the vectorized node path "
+            "source.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> "
+            "execution.trade_signal_batch. Do not use decision.coded_signal for backtestable generated workflows; "
+            "move unsupported PineScript details into workflow notes or migrationDiff.requiresReview."
+        )
 
     @staticmethod
     def _workflow_requires_full_vector_run(workflow: Any, market_data: _BacktestMarketData) -> bool:
@@ -2520,8 +2570,6 @@ class StudioBacktestRunner:
             return None
         rows = _engine_extract_signal_rows(run.output)
         if not rows:
-            if self._workflow_output_has_signal_contract(run.output):
-                return [None] * len(bars)
             return None
         by_timestamp: dict[str, Mapping[str, Any]] = {}
         for row in rows:
@@ -2628,7 +2676,7 @@ class StudioBacktestRunner:
                 row_timestamp = cls._normalize_signal_timestamp(cls._signal_timestamp_value(row))
                 if row_timestamp == bar_timestamp:
                     return cls._signal_with_bar_timestamp(row, bar)
-        return rows[-1]
+        return cls._signal_with_bar_timestamp(rows[-1], bar)
 
     @staticmethod
     def _signal_timestamp_value(row: Mapping[str, Any]) -> Any:
@@ -2645,21 +2693,6 @@ class StudioBacktestRunner:
         patched = dict(row)
         patched["timestamp"] = timestamp
         return patched
-
-    @staticmethod
-    def _workflow_output_has_signal_contract(output: Any) -> bool:
-        if not isinstance(output, Mapping):
-            return False
-        candidates: list[Mapping[str, Any]] = [output]
-        data = output.get("data")
-        if isinstance(data, Mapping):
-            candidates.append(data)
-        if output.get("type") == "trade_signal_batch":
-            return True
-        return any(
-            "signals" in candidate or "runtimeSignals" in candidate or "latestSignal" in candidate
-            for candidate in candidates
-        )
 
     @classmethod
     def _bars_at_or_before(cls, bars: list[dict[str, Any]], value: Any) -> list[dict[str, Any]]:

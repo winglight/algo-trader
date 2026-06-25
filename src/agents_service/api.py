@@ -258,6 +258,14 @@ async def get_run_events(run_id: str, request: Request) -> AgentRunEventListResp
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
 
 
+@router.post("/agents/runs/{run_id}/cancel", summary="Cancel agent action run")
+async def cancel_run(run_id: str, request: Request) -> dict[str, object]:
+    try:
+        return (await _service(request).cancel_run(run_id)).model_dump(by_alias=True)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+
+
 @router.post("/agents/chat/sessions", response_model=AgentChatSession, summary="Create a chat session")
 async def create_session(
     payload: AgentChatSessionCreateRequest,

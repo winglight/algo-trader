@@ -28,6 +28,17 @@ interface StudioResearchInboxPageProps {
   onOpenWorkflow?: (workflowId: string) => void;
 }
 
+type SubtitleJobStatus = 'queued' | 'running' | 'completed' | 'failed';
+
+interface SubtitleJobState {
+  status: SubtitleJobStatus;
+  message: string;
+  language?: string;
+  format?: string;
+  source?: string;
+  updatedAt: string;
+}
+
 const defaultSettings: StudioResearchSettings = {
   collectEnabled: false,
   allowedSources: ['manual', 'github', 'youtube', 'reddit', 'tradingview'],
@@ -285,6 +296,63 @@ const sourceString = (source: Record<string, unknown>, key: string): string | nu
   const value = source[key];
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 };
+const subtitleJobFromSource = (source: StudioResearchSource | null | undefined): SubtitleJobState | null => {
+  if (!source || source.sourceType !== 'youtube') {
+    return null;
+  }
+  const status = sourceString(source.source, 'subtitleStatus');
+  if (!status || !['queued', 'running', 'completed', 'failed'].includes(status)) {
+    return null;
+  }
+  const error = sourceString(source.source, 'subtitleError');
+  const language = sourceString(source.source, 'subtitleLanguage') ?? undefined;
+  const format = sourceString(source.source, 'subtitleFormat') ?? undefined;
+  const subtitleSource = sourceString(source.source, 'subtitleSource') ?? undefined;
+  const updatedAt = (
+    sourceString(source.source, 'subtitleGeneratedAt')
+    ?? sourceString(source.source, 'subtitleFailedAt')
+    ?? sourceString(source.source, 'subtitleStartedAt')
+    ?? sourceString(source.source, 'subtitleQueuedAt')
+    ?? ''
+  );
+  return {
+    status: status as SubtitleJobStatus,
+    message: error || (
+      status === 'completed'
+        ? 'Subtitles saved.'
+        : status === 'failed'
+          ? 'Subtitle generation failed.'
+          : status === 'running'
+            ? 'Downloading subtitles...'
+            : 'Subtitle generation queued.'
+    ),
+    language,
+    format,
+    source: subtitleSource,
+    updatedAt
+  };
+};
+const subtitleStatusLabel = (status: SubtitleJobStatus): string => {
+  if (status === 'queued') {
+    return 'Queued';
+  }
+  if (status === 'running') {
+    return 'Running';
+  }
+  if (status === 'completed') {
+    return 'Completed';
+  }
+  return 'Failed';
+};
+const subtitleStatusClass = (status: SubtitleJobStatus): string => {
+  if (status === 'completed') {
+    return styles.subtitleStatusCompleted;
+  }
+  if (status === 'failed') {
+    return styles.subtitleStatusFailed;
+  }
+  return styles.subtitleStatusRunning;
+};
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const isResearchCollectRun = (value: unknown): value is StudioResearchCollectRun =>
@@ -400,6 +468,7 @@ function StudioResearchInboxPage({
   const [loading, setLoading] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [generatingSubtitlesId, setGeneratingSubtitlesId] = useState<string | null>(null);
+  const [subtitleJobs, setSubtitleJobs] = useState<Record<string, SubtitleJobState>>({});
   const [crawlingSourceId, setCrawlingSourceId] = useState<string | null>(null);
   const [evaluatingSourceId, setEvaluatingSourceId] = useState<string | null>(null);
   const [manualModalOpen, setManualModalOpen] = useState(false);
@@ -486,6 +555,12 @@ function StudioResearchInboxPage({
     const raw = selected?.source?.subtitleText;
     return typeof raw === 'string' ? raw.trim() : '';
   }, [selected]);
+  const selectedSubtitleJob = useMemo(() => {
+    if (!selected) {
+      return null;
+    }
+    return subtitleJobs[selected.sourceId] ?? subtitleJobFromSource(selected);
+  }, [selected, subtitleJobs]);
   const manualInputIsUrlBatch = useMemo(() => {
     const lines = manualInput.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     return lines.length > 0 && lines.every(isHttpUrl);
@@ -674,6 +749,15 @@ function StudioResearchInboxPage({
           if (eventType === 'research.subtitles.queued' || eventType === 'research.subtitles.started') {
             if (eventSourceId) {
               setGeneratingSubtitlesId(eventSourceId);
+              const status = eventType === 'research.subtitles.started' ? 'running' : 'queued';
+              setSubtitleJobs((current) => ({
+                ...current,
+                [eventSourceId]: {
+                  status,
+                  message: status === 'running' ? 'Downloading subtitles...' : 'Subtitle generation queued.',
+                  updatedAt: new Date().toISOString()
+                }
+              }));
             }
             if (eventType === 'research.subtitles.started') {
               dispatch(addToast({
@@ -690,6 +774,25 @@ function StudioResearchInboxPage({
             const language = typeof payload.subtitleLanguage === 'string' && payload.subtitleLanguage.trim()
               ? payload.subtitleLanguage.trim()
               : '';
+            const format = typeof payload.subtitleFormat === 'string' && payload.subtitleFormat.trim()
+              ? payload.subtitleFormat.trim()
+              : '';
+            const subtitleSource = typeof payload.subtitleSource === 'string' && payload.subtitleSource.trim()
+              ? payload.subtitleSource.trim()
+              : '';
+            if (eventSourceId) {
+              setSubtitleJobs((current) => ({
+                ...current,
+                [eventSourceId]: {
+                  status: 'completed',
+                  message: `Subtitles saved${language ? ` (${language})` : ''}.`,
+                  language: language || undefined,
+                  format: format || undefined,
+                  source: subtitleSource || undefined,
+                  updatedAt: new Date().toISOString()
+                }
+              }));
+            }
             dispatch(addToast({
               message: `Subtitles saved${language ? ` (${language})` : ''}.`,
               variant: 'success',
@@ -703,6 +806,16 @@ function StudioResearchInboxPage({
             const message = typeof payload.error === 'string' && payload.error.trim()
               ? payload.error.trim()
               : 'Failed to generate subtitles.';
+            if (eventSourceId) {
+              setSubtitleJobs((current) => ({
+                ...current,
+                [eventSourceId]: {
+                  status: 'failed',
+                  message,
+                  updatedAt: new Date().toISOString()
+                }
+              }));
+            }
             dispatch(addToast({ message, variant: 'error', duration: 3000 }));
           }
         } else if (envelope.type === 'error') {
@@ -1047,15 +1160,40 @@ function StudioResearchInboxPage({
     setError(null);
     setFeedback(null);
     setGeneratingSubtitlesId(source.sourceId);
+    setSubtitleJobs((current) => ({
+      ...current,
+      [source.sourceId]: {
+        status: 'queued',
+        message: 'Subtitle generation request sent.',
+        updatedAt: new Date().toISOString()
+      }
+    }));
     try {
       const result = await generateResearchSubtitles(source.sourceId);
       if (!result.ok) {
         setGeneratingSubtitlesId((current) => current === source.sourceId ? null : current);
-        setError(result.error || 'Failed to generate subtitles.');
+        const message = result.error || 'Failed to generate subtitles.';
+        setSubtitleJobs((current) => ({
+          ...current,
+          [source.sourceId]: {
+            status: 'failed',
+            message,
+            updatedAt: new Date().toISOString()
+          }
+        }));
+        setError(message);
         return;
       }
       setSources((current) => current.map((item) => item.sourceId === result.source.sourceId ? result.source : item));
       setSelectedId(result.source.sourceId);
+      setSubtitleJobs((current) => ({
+        ...current,
+        [result.source.sourceId]: subtitleJobFromSource(result.source) ?? {
+          status: result.status === 'queued' ? 'queued' : 'running',
+          message: result.status === 'queued' ? 'Subtitle generation queued.' : 'Subtitle generation started.',
+          updatedAt: new Date().toISOString()
+        }
+      }));
       dispatch(addToast({
         message: result.status === 'queued' ? 'Subtitle download queued.' : 'Subtitle download started.',
         variant: 'success',
@@ -1063,7 +1201,16 @@ function StudioResearchInboxPage({
       }));
     } catch (nextError) {
       setGeneratingSubtitlesId((current) => current === source.sourceId ? null : current);
-      setError(nextError instanceof Error ? nextError.message : 'Failed to generate subtitles.');
+      const message = nextError instanceof Error ? nextError.message : 'Failed to generate subtitles.';
+      setSubtitleJobs((current) => ({
+        ...current,
+        [source.sourceId]: {
+          status: 'failed',
+          message,
+          updatedAt: new Date().toISOString()
+        }
+      }));
+      setError(message);
     }
   };
 
@@ -1392,6 +1539,42 @@ function StudioResearchInboxPage({
                   <span>Recommended</span>
                   <strong>{String(selected.latestEvaluation?.recommendedAction || 'n/a')}</strong>
                 </div>
+                {selected.sourceType === 'youtube' && selectedSubtitleJob ? (
+                  <div className={styles.subtitleJobPanel}>
+                    <div className={styles.subtitleJobHeader}>
+                      <span>Subtitle job</span>
+                      <strong className={`${styles.subtitleStatusBadge} ${subtitleStatusClass(selectedSubtitleJob.status)}`}>
+                        {subtitleStatusLabel(selectedSubtitleJob.status)}
+                      </strong>
+                    </div>
+                    <p>{selectedSubtitleJob.message}</p>
+                    <div className={styles.subtitleJobMeta}>
+                      <span>Updated</span>
+                      <strong>{formatDateTime(selectedSubtitleJob.updatedAt)}</strong>
+                      {selectedSubtitleJob.language ? (
+                        <>
+                          <span>Language</span>
+                          <strong>{selectedSubtitleJob.language}</strong>
+                        </>
+                      ) : null}
+                      {selectedSubtitleJob.format ? (
+                        <>
+                          <span>Format</span>
+                          <strong>{selectedSubtitleJob.format}</strong>
+                        </>
+                      ) : null}
+                      {selectedSubtitleJob.source ? (
+                        <>
+                          <span>Command</span>
+                          <strong>{selectedSubtitleJob.source}</strong>
+                        </>
+                      ) : null}
+                    </div>
+                    {selectedSubtitleText && selectedSubtitleJob.status === 'completed' ? (
+                      <button type="button" onClick={() => setSubtitleModalOpen(true)}>Open Subtitles</button>
+                    ) : null}
+                  </div>
+                ) : null}
                 <div className={styles.scoreGrid}>
                   <div><span>Overall</span><strong>{scoreValue(selected.latestEvaluation, 'overallScore')}</strong></div>
                   <div><span>Research</span><strong>{scoreValue(selected.latestEvaluation, 'researchValueScore')}</strong></div>

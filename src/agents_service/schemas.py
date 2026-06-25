@@ -129,7 +129,7 @@ class AgentActionRun(BaseModel):
     session_id: str = Field(alias="sessionId")
     agent_id: str = Field(alias="agentId")
     action_id: str = Field(alias="actionId")
-    status: Literal["queued", "running", "completed", "failed"] = "queued"
+    status: Literal["queued", "running", "completed", "failed", "cancelled"] = "queued"
     progress: int = 0
     steps: list[AgentRunStep] = Field(default_factory=list)
     created_at: str = Field(alias="createdAt")

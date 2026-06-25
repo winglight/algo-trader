@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import httpx
 
+from src.common.discovery import ServiceDiscovery, ServiceDiscoveryError, build_service_url
 from src.common.node_semantics_registry import WORKFLOW_NODE_TYPES
 from src.common.ee_engine import SUPPORTED_EE_RULE_IDS
 from src.common.risk_ee_spec import (
@@ -145,16 +146,6 @@ _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
     "selector.symbol_ranker": {"required": []},
     "feature.indicator_pack": {"required": []},
     "decision.signal_rule_engine": {"required": []},
-    "decision.coded_signal": {
-        "required": ["sourceCode"],
-        "requiredConfigPurpose": {
-            "sourceCode": (
-                "Executable Python code for the coded signal node; must define "
-                "def generate_signal(inputs, config, helpers): and implement the strategy decision logic."
-            ),
-            "entryFunction": "Set to generate_signal when sourceCode is used.",
-        },
-    },
     "decision.ee_signal_engine": {"required": []},
     "exit.ee_rule": {"required": ["ruleId", "layer", "type"]},
     "risk.signal_guardrails": {"required": []},
@@ -249,6 +240,13 @@ def _now() -> str:
 
 
 class AgentsService:
+    _STRATEGY_STUDIO_DISCOVERY_NAMES = (
+        "strategy-studio",
+        "strategy-studio-service",
+        "strategy_studio",
+        "cloud-strategy-studio-service",
+    )
+
     def __init__(
         self,
         settings: AgentsServiceSettings,
@@ -259,6 +257,7 @@ class AgentsService:
         llm_service: LlmService,
         llm_log_store: LlmLogStore | None = None,
         event_publisher: PubSubChannel | None = None,
+        service_discovery: ServiceDiscovery | None = None,
     ) -> None:
         self.settings = settings
         self._registry_store = registry_store
@@ -267,6 +266,7 @@ class AgentsService:
         self._llm_service = llm_service
         self._llm_log_store = llm_log_store
         self._event_publisher = event_publisher
+        self._service_discovery = service_discovery
         self._repo_root = Path(__file__).resolve().parents[2]
         self._risk_ee_operation_guide = self._read_reference_doc(
             self._repo_root / "docs" / "strategy_studio" / "risk_ee_v2_operation_guide.md"
@@ -276,6 +276,7 @@ class AgentsService:
         )
         self._workflow_spec_summary = self._build_workflow_spec_summary()
         self._workflow_schema = self._build_workflow_schema()
+        self._run_tasks: dict[str, asyncio.Task[None]] = {}
 
     def list_agents(self) -> AgentListResponse:
         return AgentListResponse(
@@ -363,12 +364,10 @@ class AgentsService:
             initial_message=payload.initial_message,
             context=payload.context,
         )
-        return await self._append_assistant_message(
-            session,
-            content=self._build_session_welcome(session),
-            actions=self._build_quick_actions(),
-            state="awaiting_user_input",
-        )
+        session.state = "awaiting_user_input"
+        await self._session_store.save_session(session)
+        await self._publish_session_update(session)
+        return session
 
     async def append_message(
         self,
@@ -396,7 +395,7 @@ class AgentsService:
         if mode == "modify-workflow":
             action_id = self._select_workflow_action(command)
             run = await self._queue_action_run(session, action_id)
-            asyncio.create_task(self._execute_action_run(run.run_id))
+            self._start_action_run(run.run_id)
             if action_id == "evaluate_workflow":
                 label = "Workflow 评估"
                 message_text = f"已收到你的分析请求，开始生成 `{label}` 与 description 修订稿。"
@@ -409,7 +408,7 @@ class AgentsService:
             )
         if self._uses_auto_generation_flow(session):
             run = await self._queue_action_run(session, "generate_strategy_intent")
-            asyncio.create_task(self._execute_action_run(run.run_id))
+            self._start_action_run(run.run_id)
             return await self._append_assistant_message(
                 self._session_store.get_session(session.session_id),
                 content="已收到你的需求，开始生成 `Strategy Intent`。",
@@ -441,8 +440,33 @@ class AgentsService:
         session = self._session_store.get_session(session_id)
         self._registry_store.get_agent(session.agent_id)
         run = await self._queue_action_run(session, action_id)
-        asyncio.create_task(self._execute_action_run(run.run_id))
+        self._start_action_run(run.run_id)
         return AgentActionTriggerResponse(run=run)
+
+    async def cancel_run(self, run_id: str) -> AgentActionRun:
+        run = self._run_store.get_run(run_id)
+        if run.status not in {"queued", "running"}:
+            return run
+        task = self._run_tasks.pop(run_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+        cancelled = await self._update_run_state(
+            run,
+            status="cancelled",
+            progress=run.progress,
+            step_index=None,
+            step_status=None,
+            event_kind="run.cancelled",
+            event_message="Action cancelled by user",
+        )
+        latest_session = self._session_store.get_session(run.session_id)
+        await self._append_assistant_message(
+            latest_session,
+            content=f"已取消 `{run.action_id}`。",
+            actions=self._build_contextual_actions(latest_session),
+            state="awaiting_user_input",
+        )
+        return cancelled
 
     def _build_steps(self, action_id: str) -> list[AgentRunStep]:
         templates: dict[str, list[tuple[str, str]]] = {
@@ -534,7 +558,7 @@ class AgentsService:
                     return manual_override
             action_id = command_name[1:]
             run = await self._queue_action_run(session, action_id)
-            asyncio.create_task(self._execute_action_run(run.run_id))
+            self._start_action_run(run.run_id)
             return await self._append_assistant_message(
                 self._session_store.get_session(session.session_id),
                 content=f"已开始执行 `{action_id}`。",
@@ -543,7 +567,7 @@ class AgentsService:
         if command_name in {"/modify_workflow", "/evaluate_workflow"}:
             action_id = command_name[1:]
             run = await self._queue_action_run(session, action_id)
-            asyncio.create_task(self._execute_action_run(run.run_id))
+            self._start_action_run(run.run_id)
             return await self._append_assistant_message(
                 self._session_store.get_session(session.session_id),
                 content=f"已开始执行 `{action_id}`。",
@@ -595,6 +619,15 @@ class AgentsService:
                 return run
         return None
 
+    def _start_action_run(self, run_id: str) -> None:
+        task = asyncio.create_task(self._execute_action_run(run_id))
+        self._run_tasks[run_id] = task
+
+        def _cleanup(done: asyncio.Task[None]) -> None:
+            self._run_tasks.pop(run_id, None)
+
+        task.add_done_callback(_cleanup)
+
     async def _execute_action_run(self, run_id: str) -> None:
         run = self._run_store.get_run(run_id)
         if run.status != "queued":
@@ -614,7 +647,23 @@ class AgentsService:
                 await self._execute_apply_workflow_revision(run, session)
             else:
                 raise RuntimeError(f"unsupported action: {run.action_id}")
+        except asyncio.CancelledError:
+            latest_run = self._run_store.get_run(run_id)
+            if latest_run.status != "cancelled":
+                await self._update_run_state(
+                    latest_run,
+                    status="cancelled",
+                    progress=latest_run.progress,
+                    step_index=None,
+                    step_status=None,
+                    event_kind="run.cancelled",
+                    event_message="Action cancelled",
+                )
+            return
         except Exception as exc:
+            failed_run = self._run_store.get_run(run_id)
+            if failed_run.status == "cancelled":
+                return
             LOGGER.warning(
                 "Agents action failed: session_id=%s run_id=%s action_id=%s error=%s",
                 session.session_id,
@@ -623,7 +672,6 @@ class AgentsService:
                 str(exc),
                 exc_info=True,
             )
-            failed_run = self._run_store.get_run(run_id)
             await self._update_run_state(
                 failed_run,
                 status="failed",
@@ -705,7 +753,7 @@ class AgentsService:
         )
         next_session = self._session_store.get_session(session.session_id)
         next_run = await self._queue_action_run(next_session, "generate_workflow")
-        asyncio.create_task(self._execute_action_run(next_run.run_id))
+        self._start_action_run(next_run.run_id)
 
     async def _execute_generate_workflow(self, run: AgentActionRun, session: AgentChatSession) -> None:
         intent = self._artifact_content(session, "strategy_intent")
@@ -758,6 +806,16 @@ class AgentsService:
         workflow_payload = self._extract_workflow_content(prompt_result.json_payload)
         if not isinstance(workflow_payload, Mapping):
             raise RuntimeError("workflow generation response did not return workflow object")
+        workflow_payload = self._normalize_workflow_draft_payload(
+            workflow_payload,
+            workflow_id=draft_workflow_id,
+            origin_source_type="agent_generated",
+            metadata={
+                "generatedFromAgent": True,
+                "generatedFrom": "strategy_intent",
+                "strategyIntentSource": "strategy_intent",
+            },
+        )
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
             status="running",
@@ -809,10 +867,19 @@ class AgentsService:
         workflow_id = str(target.get("workflowId") or target.get("workflow_id") or "").strip()
         if not workflow_id:
             raise RuntimeError("modify_workflow requires current workflow context with workflowId")
-        workflow_detail = await self._fetch_workflow_detail(workflow_id)
+        workflow_detail = await self._resolve_current_workflow_detail(session, workflow_id)
         current_workflow = workflow_detail.get("workflow")
         if not isinstance(current_workflow, Mapping):
             raise RuntimeError("current workflow detail is invalid")
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="running",
+            progress=25,
+            step_index=0,
+            step_status="completed",
+            event_kind="agent.workflow.context.loaded",
+            event_message="Workflow context loaded",
+        )
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
             status="running",
@@ -822,7 +889,7 @@ class AgentsService:
             event_kind="llm.requested",
             event_message="Generating workflow revision",
         )
-        node_registry = await self._fetch_strategy_studio_node_registry()
+        node_registry = self._build_prompt_node_registry()
         llm_variables = self._build_workflow_revision_llm_variables(
             session,
             current_workflow=current_workflow,
@@ -916,10 +983,19 @@ class AgentsService:
         workflow_id = str(target.get("workflowId") or target.get("workflow_id") or "").strip()
         if not workflow_id:
             raise RuntimeError("evaluate_workflow requires current workflow context with workflowId")
-        workflow_detail = await self._fetch_workflow_detail(workflow_id)
+        workflow_detail = await self._resolve_current_workflow_detail(session, workflow_id)
         current_workflow = workflow_detail.get("workflow")
         if not isinstance(current_workflow, Mapping):
             raise RuntimeError("current workflow detail is invalid")
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="running",
+            progress=25,
+            step_index=0,
+            step_status="completed",
+            event_kind="agent.workflow.context.loaded",
+            event_message="Workflow context loaded",
+        )
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
             status="running",
@@ -1096,7 +1172,7 @@ class AgentsService:
         run.updated_at = _now()
         if status == "running" and not run.started_at:
             run.started_at = run.updated_at
-        if status in {"completed", "failed"}:
+        if status in {"completed", "failed", "cancelled"}:
             run.finished_at = run.updated_at
         if error_message is not None:
             run.error = error_message
@@ -1111,6 +1187,11 @@ class AgentsService:
                 elif status == "failed" and step.status == "running":
                     step.status = "failed"
         elif status == "failed":
+            for step in run.steps:
+                if step.status == "running":
+                    step.status = "failed"
+                    break
+        elif status == "cancelled":
             for step in run.steps:
                 if step.status == "running":
                     step.status = "failed"
@@ -1270,34 +1351,19 @@ class AgentsService:
         raw_mode = session.context.get("agentMode")
         if isinstance(raw_mode, str):
             normalized = raw_mode.strip().lower().replace("_", "-")
-            if normalized in {"generate", "modify-workflow"}:
+            if normalized in {"generate", "modify-workflow", "research-workflow"}:
                 return normalized
         latest_request = session.messages[0].content if session.messages else ""
         if latest_request:
-            match = re.search(r"\bMode:\s*(generate|modify[-_]workflow)\b", latest_request, re.IGNORECASE)
+            match = re.search(r"\bMode:\s*(generate|modify[-_]workflow|research[-_]workflow)\b", latest_request, re.IGNORECASE)
             if match:
                 normalized = match.group(1).strip().lower().replace("_", "-")
-                if normalized in {"generate", "modify-workflow"}:
+                if normalized in {"generate", "modify-workflow", "research-workflow"}:
                     return normalized
         title = (session.title or "").strip().lower()
         if "workflow" in title and "revision" in title:
             return "modify-workflow"
         return None
-
-    @staticmethod
-    def _build_session_welcome(session: AgentChatSession) -> str:
-        mode = AgentsService._session_agent_mode(session)
-        if mode == "modify-workflow":
-            return (
-                "已创建 Workflow 修改/评估会话。你可以直接评估当前 Workflow、描述修改需求，"
-                "或粘贴 Workflow Evaluation JSON / 完整 Workflow JSON；"
-                "系统会识别、校验并生成可应用的修订稿。"
-            )
-        return (
-            "已创建 Agents 会话。你可以直接描述策略需求；"
-            "Strategy Studio 需求会自动开始生成 `Strategy Intent`。"
-            "也可以使用 `/help`、`/examples`。"
-        )
 
     def _make_action(
         self,
@@ -1475,7 +1541,12 @@ class AgentsService:
                 " 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
                 " eeSpec 必须严格遵循 ExitEngineSpec：mode 只能是 strategy_first 或 legacy_asset_only；"
                 " 必须显式声明 strategyEESpec 或 legacyAssetEESpec；不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
-                " 可用于 research/backtest/simulation 的 workflow 必须保持 source.market_bars/input.market_bars -> decision -> execution.trade_signal_batch 链路；"
+                " 可用于 research/backtest/simulation 的 workflow 必须保持 source.market_bars/input.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch 链路；"
+                " 禁止生成、保留或新增 decision.coded_signal；必须使用标准化节点组合：market_bars 数据接收、feature.indicator_pack feature 计算、"
+                "decision.signal_rule_engine 条件组合、execution.trade_signal_batch 信号输出。"
+                " 常见 PineScript/TradingView 指标、premium/discount、pivot/sweep、threshold、ATR/EMA/RSI/SMA、bar confirmation、session/filter 等逻辑，"
+                "必须拆到 feature.indicator_pack、decision.signal_rule_engine、runtimeSpecs.riskSpec、runtimeSpecs.eeSpec 或 notes/migrationDiff.requiresReview 中表达，不能直接生成 Python 代码。"
+                " 如果当前 workflow 已包含 decision.coded_signal，必须把它迁移为上述标准节点；无法标准化的残余逻辑只能写入 notes 或 migrationDiff.requiresReview，不得留在可执行图里。"
                 " 如果当前 workflow 缺少市场数据源节点，必须新增 source.market_bars 并连接到决策节点 bars 输入。"
                 " 所有新增或修改的 edge 必须严格遵循 node_registry 中 outputContract/inputContracts；只有 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多边连接。"
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
@@ -1538,6 +1609,8 @@ class AgentsService:
                 " 如果存在 related_workflow.json，只能作为相关历史/上下文参考，不得把它当作必须保留 workflowId 的修订目标。"
                 " 必须生成完整 workflow 对象并使用 target_workflow_id，不得生成 patch。"
                 " workflow JSON 字段名必须严格遵循附件 workflow_schema.json；"
+                " workflow.origin.sourceType 如果输出，只能是 manual、agent_generated 或 imported；"
+                " 从 Strategy Intent / research idea / Agent 生成的 workflow 必须使用 agent_generated，不得使用 strategy_intent。"
                 " workflow.nodes[] 只能使用 nodeId/type/title/enabled/config/description，"
                 " 不得使用 id/nodeType/name；workflow.edges[] 只能使用 fromNodeId/toNodeId/toInputKey/fromPath，"
                 " 不得使用 source/target/sourceNodeId/targetNodeId/inputKey。"
@@ -1549,28 +1622,24 @@ class AgentsService:
                 " mode 只能是 strategy_first 或 legacy_asset_only；必须包含 strategyEESpec 或 legacyAssetEESpec；"
                 " 不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
                 " 每个 workflow.nodes[].config 必须满足附件 node_registry.json 中对应 nodeType 的 configSchema.required；"
-                " 如果使用 decision.coded_signal，config.sourceCode 必须存在且包含可执行 Python 策略决策代码，不能只给结构化规则说明。"
-                " decision.coded_signal 必须显式设置 config.entryFunction=\"generate_signal\"，"
-                "且 sourceCode 必须定义同步函数 def generate_signal(inputs, config, helpers):；"
-                "不得只定义 run(inputs)、generate(inputs) 或其他一参数入口。"
-                " sourceCode 只能 import datetime、zoneinfo、math、statistics；"
-                "不得 import os/sys/subprocess/pathlib/socket/requests 等系统、文件、网络或进程模块。"
-                " config.sourceCode 本身必须是合法 JSON 字符串：换行必须使用 \\n，Python 代码里的双引号必须转义；"
-                " 为减少 JSON 转义错误，sourceCode 内部字符串和 dict key 优先使用 Python 单引号。"
+                " 禁止生成 decision.coded_signal；必须使用标准化节点组合：market_bars 负责数据接收，feature.indicator_pack 负责指标/feature 计算，"
+                "decision.signal_rule_engine 负责条件组合，execution.trade_signal_batch 负责生成可回测信号。"
+                " 常见 PineScript/TradingView 指标、premium/discount、pivot/sweep、threshold、ATR/EMA/RSI/SMA、bar confirmation、session/filter 等逻辑，"
+                "必须拆到 feature.indicator_pack、decision.signal_rule_engine、runtimeSpecs.riskSpec、runtimeSpecs.eeSpec 或 notes/migrationDiff.requiresReview 中表达，不能直接生成 Python 代码。"
                 " workflow 必须可用于 research/backtest，因此最终输出必须是 execution.trade_signal_batch，"
                 " outputContract.type=trade_signal_batch 且 publishable=true。"
                 " workflow 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点；"
                 " 该节点必须使用 strategy_intent.json 中的主 symbol/timeframe 配置，并且必须通过 edge 连接到决策节点的 bars 输入，"
                 " fromPath 必须使用 node_registry.json 允许的 market_bars 输出路径，优先 $.data.bars。"
-                " 如果策略算法需要自定义逻辑，使用 decision.coded_signal 承载决策代码或结构化规则，"
-                " 并连接到 execution.trade_signal_batch；不得把 source 或 decision 节点作为最终输出。"
+                " 如果策略算法需要自定义逻辑，必须把数据接收、feature 计算、条件组合拆成标准节点；"
+                "不可标准化的最终决策片段只能写入 notes/migrationDiff.requiresReview，不得放入可执行 Python 代码节点；不得把 source 或 decision 节点作为最终输出。"
                 " runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须显式存在且 schemaVersion=simulation.v2。"
                 " runtimeSpecs.riskSpec.rules.*[] 只能使用 workflow_schema.json 和 workflow_spec_summary.json 中列出的 supportedRuleTypes；"
                 " 不得发明 environment_gate、bar_confirmation_gate、session_gate、max_concurrent_positions、"
                 " pyramiding_disabled、signal_cooldown、allowed_order_types 等未支持 Risk rule。"
                 " runtimeSpecs.eeSpec.strategyEESpec.layers.*[] 只能使用 workflow_schema.json 和 workflow_spec_summary.json 中列出的 supportedRuleIds；"
                 " 不得发明 fixed_atr_hard_stop、fixed_one_r_take_profit 等未支持 EE rule。"
-                " 如果策略需要的约束没有对应 Risk/EE rule，必须放入 decision.coded_signal 或 notes，不得写入 runtimeSpecs。"
+                " 如果策略需要的约束没有对应 Risk/EE rule，优先放入 notes/migrationDiff.requiresReview，不得写入 runtimeSpecs 或 decision.coded_signal。"
                 " 节点、configSchema、edge、fromPath/toInputKey 必须严格遵循附件 node_registry.json 和 workflow_spec_summary.json。"
                 " 默认保持 research 安全配置，不要启用 live trading，不要生成 broker bracket/stop/take-profit 真实订单。"
             ),
@@ -1803,6 +1872,14 @@ class AgentsService:
                 "profiles": {"type": "array", "items": {"type": "object"}},
             },
         }
+        origin_schema = {
+            "type": "object",
+            "additionalProperties": True,
+            "properties": {
+                "sourceType": {"type": "string", "enum": ["manual", "agent_generated", "imported"]},
+                "agentId": {"type": ["string", "null"]},
+            },
+        }
         node_schema = {
             "type": "object",
             "additionalProperties": False,
@@ -1947,7 +2024,7 @@ class AgentsService:
                         "uiLayout": {"type": "object"},
                         "settings": {"type": "object"},
                         "metadata": {"type": "object"},
-                        "origin": {"type": "object"},
+                        "origin": origin_schema,
                         "packageBinding": {"type": "object"},
                     },
                 },
@@ -1976,19 +2053,21 @@ class AgentsService:
                 "simulationSpec",
             ],
             "graphContract": {
-                "requiredFlow": "source.market_bars/input.market_bars -> decision node -> execution.trade_signal_batch",
+                "preferredFlow": "source.market_bars/input.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch",
+                "requiredFlow": "source.market_bars/input.market_bars -> feature/decision nodes -> execution.trade_signal_batch",
                 "requiredMarketDataSourceNodeTypes": ["source.market_bars", "input.market_bars"],
                 "requiredMarketDataEdge": {
-                    "toNodeType": ["decision.coded_signal", "decision.signal_rule_engine"],
+                    "toNodeType": ["decision.signal_rule_engine"],
                     "toInputKey": "bars",
                     "preferredFromPath": "$.data.bars",
                 },
                 "finalOutputNodeType": "execution.trade_signal_batch",
                 "outputContract": {"type": "trade_signal_batch", "publishable": True},
                 "decisionNodesAreNotFinalOutputs": [
-                    "decision.coded_signal",
                     "decision.signal_rule_engine",
                 ],
+                "disallowedNodeTypesForGeneratedWorkflows": ["decision.coded_signal"],
+                "codedSignalPolicy": "Do not generate or retain decision.coded_signal in agent-created research/backtest workflows. Migrate existing coded nodes to feature.indicator_pack plus decision.signal_rule_engine, and place unsupported residual logic in notes/migrationDiff.requiresReview.",
                 "edgeRules": [
                     "Every edge must set fromNodeId, toNodeId, toInputKey, and fromPath.",
                     "fromPath must match the source outputContract and target inputContracts in node_registry.json.",
@@ -2085,6 +2164,8 @@ class AgentsService:
     def _build_prompt_node_registry() -> list[dict[str, Any]]:
         registry: list[dict[str, Any]] = []
         for node_type in sorted(WORKFLOW_NODE_TYPES):
+            if node_type == "decision.coded_signal":
+                continue
             output_type = _PROMPT_NODE_OUTPUT_CONTRACT_BY_TYPE.get(node_type, "generic_object")
             compatible_paths = _PROMPT_NODE_OUTPUT_FROM_PATHS.get(output_type, ("$",))
             input_contracts = _PROMPT_NODE_INPUT_CONTRACTS_BY_TYPE.get(node_type, {})
@@ -2307,6 +2388,7 @@ class AgentsService:
                 "generatedFromAgent": True,
                 "strategyIntentSummary": summary,
             },
+            "origin": {"sourceType": "agent_generated"},
         }
 
     @staticmethod
@@ -2336,7 +2418,29 @@ class AgentsService:
 
     def _workflow_name_from_intent(self, strategy_intent: Mapping[str, Any]) -> str:
         summary = self._string_value(strategy_intent.get("summary"), fallback="Agent Generated Workflow")
-        return re.sub(r"\s+", " ", summary).strip()[:96] or "Agent Generated Workflow"
+        name = self._clean_generated_workflow_name(summary)
+        return name[:96] or "Agent Generated Workflow"
+
+    @staticmethod
+    def _clean_generated_workflow_name(value: str) -> str:
+        name = re.sub(r"\s+", " ", str(value or "")).strip()
+        attachment_prefix_pattern = re.compile(
+            r"^(?:"
+            r"基于\s*(?:已?附加资料|附件|文件)?\s*(?:subtitle\.txt|pinescript\.pine|idea\.json)?\s*(?:的|中)?\s*"
+            r"|根据\s*(?:已?附加资料|附件|文件)?\s*(?:subtitle\.txt|pinescript\.pine|idea\.json)?\s*(?:的|中)?\s*"
+            r"|from\s+(?:the\s+)?(?:attachment\s+)?(?:subtitle\.txt|pinescript\.pine|idea\.json)\s*[:：-]?\s*"
+            r"|based\s+on\s+(?:the\s+)?(?:attachment\s+)?(?:subtitle\.txt|pinescript\.pine|idea\.json)\s*[:：-]?\s*"
+            r")",
+            flags=re.IGNORECASE,
+        )
+        previous = None
+        while previous != name:
+            previous = name
+            name = attachment_prefix_pattern.sub("", name).strip()
+            name = re.sub(r"^[：:，,、\\-\\s]+", "", name).strip()
+        name = re.sub(r"\b(?:subtitle\.txt|pinescript\.pine|idea\.json)\b", "", name, flags=re.IGNORECASE)
+        name = re.sub(r"\s+", " ", name).strip(" ：:，,、-")
+        return name
 
     def _build_workflow_revision_description_note(self, session: AgentChatSession) -> str:
         request = self._latest_user_request(session)
@@ -2520,11 +2624,11 @@ class AgentsService:
         if not normalized:
             return None
         parsed_payload = self._parse_manual_json_object(normalized)
+        workflow_payload = self._extract_workflow_content(parsed_payload) if parsed_payload is not None else None
+        if isinstance(workflow_payload, Mapping) and self._accepts_manual_workflow_draft(session):
+            return await self._apply_manual_workflow_draft(session, workflow_payload)
         if self._is_strategy_intent_payload(parsed_payload):
             return await self._apply_manual_strategy_intent(session, normalized)
-        workflow_payload = self._extract_workflow_content(parsed_payload) if parsed_payload is not None else None
-        if isinstance(workflow_payload, Mapping) and self._is_workflow_draft_input_context(session):
-            return await self._apply_manual_workflow_draft(session, workflow_payload)
         if parsed_payload is None and self._is_workflow_draft_input_context(session) and self._looks_like_workflow_json_text(normalized):
             return await self._append_assistant_message(
                 session,
@@ -2602,7 +2706,7 @@ class AgentsService:
         )
         next_session = self._session_store.get_session(updated_session.session_id)
         next_run = await self._queue_action_run(next_session, "generate_workflow")
-        asyncio.create_task(self._execute_action_run(next_run.run_id))
+        self._start_action_run(next_run.run_id)
         return next_session
 
     def _is_workflow_draft_input_context(self, session: AgentChatSession) -> bool:
@@ -2610,14 +2714,27 @@ class AgentsService:
             return self._latest_artifact(session, "strategy_intent") is not None
         return False
 
+    def _accepts_manual_workflow_draft(self, session: AgentChatSession) -> bool:
+        if self._is_workflow_draft_input_context(session):
+            return True
+        return self._session_agent_mode(session) in {"generate", "research-workflow", "modify-workflow"}
+
     async def _apply_manual_workflow_draft(
         self,
         session: AgentChatSession,
         workflow_payload: Mapping[str, Any],
     ) -> AgentChatSession:
-        workflow = copy.deepcopy(dict(workflow_payload))
-        workflow_id = self._string_value(workflow.get("workflowId"), fallback=f"agent-draft-{uuid4().hex[:10]}")
-        workflow["workflowId"] = workflow_id
+        workflow_id = self._string_value(workflow_payload.get("workflowId"), fallback=f"agent-draft-{uuid4().hex[:10]}")
+        workflow = self._normalize_workflow_draft_payload(
+            workflow_payload,
+            workflow_id=workflow_id,
+            origin_source_type="manual",
+            metadata={"generatedFromAgent": False, "generatedFrom": "manual_user_input"},
+        )
+        source_workspace_id = self._extract_target_source_workspace_id(session, workflow)
+        metadata = {"workflowId": workflow_id, "source": "manual_user_input"}
+        if source_workspace_id:
+            metadata["sourceWorkspaceId"] = source_workspace_id
         updated_session = await self._save_artifact(
             session,
             AgentArtifact(
@@ -2625,7 +2742,7 @@ class AgentsService:
                 type="workflow_draft",
                 title="Workflow Draft",
                 content=workflow,
-                metadata={"workflowId": workflow_id, "source": "manual_user_input"},
+                metadata=metadata,
                 createdAt=_now(),
             ),
             state="workflow_draft_ready",
@@ -2685,7 +2802,7 @@ class AgentsService:
             "riskEeValidation": runtime_validation,
         }
         try:
-            current_detail = await self._fetch_workflow_detail(workflow_id)
+            current_detail = await self._resolve_current_workflow_detail(session, workflow_id)
             current_workflow = current_detail.get("workflow")
         except Exception:
             current_workflow = None
@@ -2757,7 +2874,7 @@ class AgentsService:
                 state="awaiting_manual_workflow_evaluation",
             )
         try:
-            workflow_detail = await self._fetch_workflow_detail(workflow_id)
+            workflow_detail = await self._resolve_current_workflow_detail(session, workflow_id)
             current_workflow = workflow_detail.get("workflow")
         except Exception as exc:
             return await self._append_assistant_message(
@@ -3019,6 +3136,61 @@ class AgentsService:
             return payload
         return None
 
+    def _normalize_workflow_draft_payload(
+        self,
+        workflow_payload: Mapping[str, Any],
+        *,
+        workflow_id: str,
+        origin_source_type: str,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        workflow = copy.deepcopy(dict(workflow_payload))
+        workflow["workflowId"] = workflow_id
+        origin = workflow.get("origin")
+        origin_payload = dict(origin) if isinstance(origin, Mapping) else {}
+        if origin_source_type not in {"manual", "agent_generated", "imported"}:
+            origin_source_type = "agent_generated"
+        origin_payload["sourceType"] = origin_source_type
+        workflow["origin"] = origin_payload
+        existing_metadata = workflow.get("metadata")
+        metadata_payload = dict(existing_metadata) if isinstance(existing_metadata, Mapping) else {}
+        if metadata:
+            metadata_payload.update(dict(metadata))
+        workflow["metadata"] = metadata_payload
+        return workflow
+
+    def _workflow_detail_from_session_context(
+        self,
+        session: AgentChatSession,
+        workflow_id: str,
+    ) -> dict[str, Any] | None:
+        try:
+            target = self._extract_target_context(session, "workflow")
+        except RuntimeError:
+            return None
+        target_workflow_id = str(target.get("workflowId") or target.get("workflow_id") or "").strip()
+        if workflow_id and target_workflow_id and target_workflow_id != workflow_id:
+            return None
+        workflow = self._extract_workflow_content(target)
+        if not isinstance(workflow, Mapping):
+            return None
+        return {
+            "workflow": dict(workflow),
+            "workflowId": target_workflow_id or workflow_id,
+            "sourceWorkspaceId": target.get("sourceWorkspaceId"),
+            "versionNumber": target.get("versionNumber"),
+        }
+
+    async def _resolve_current_workflow_detail(
+        self,
+        session: AgentChatSession,
+        workflow_id: str,
+    ) -> dict[str, Any]:
+        context_detail = self._workflow_detail_from_session_context(session, workflow_id)
+        if context_detail is not None:
+            return context_detail
+        return await self._fetch_workflow_detail(workflow_id)
+
     @staticmethod
     def _extract_yaml_text(text: str | None, payload: Any) -> str:
         if isinstance(payload, Mapping):
@@ -3089,22 +3261,57 @@ class AgentsService:
         *,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        async with httpx.AsyncClient(
-            base_url=self.settings.strategy_studio_url.rstrip("/"),
-            timeout=60.0,
-        ) as client:
-            response = await client.request(
-                method,
-                path,
-                json=json_payload,
-                headers={"Accept": "application/json"},
-            )
+        last_connection_error: Exception | None = None
+        for base_url in await self._strategy_studio_base_urls():
+            try:
+                async with httpx.AsyncClient(
+                    base_url=base_url.rstrip("/"),
+                    timeout=60.0,
+                ) as client:
+                    response = await client.request(
+                        method,
+                        path,
+                        json=json_payload,
+                        headers={"Accept": "application/json"},
+                    )
+            except httpx.RequestError as exc:
+                last_connection_error = exc
+                continue
+            break
+        else:
+            if last_connection_error is not None:
+                raise RuntimeError(f"Strategy Studio is unavailable: {last_connection_error}") from last_connection_error
+            raise RuntimeError("Strategy Studio URL is not configured")
         if response.status_code >= 400:
             raise RuntimeError(response.text.strip() or f"Strategy Studio request failed: {path}")
         try:
             return response.json()
         except json.JSONDecodeError as exc:
             raise RuntimeError(f"Strategy Studio returned invalid JSON for {path}") from exc
+
+    async def _strategy_studio_base_urls(self) -> list[str]:
+        urls: list[str] = []
+        if self._service_discovery is not None:
+            for name in self._STRATEGY_STUDIO_DISCOVERY_NAMES:
+                try:
+                    instance = await self._service_discovery.get_service(name)
+                except ServiceDiscoveryError:
+                    continue
+                discovered = build_service_url(instance)
+                if discovered:
+                    urls.append(discovered)
+        configured = self.settings.strategy_studio_url.strip()
+        if configured:
+            urls.append(configured)
+        unique: list[str] = []
+        seen: set[str] = set()
+        for url in urls:
+            normalized = url.strip().rstrip("/")
+            if not normalized or normalized in seen:
+                continue
+            seen.add(normalized)
+            unique.append(normalized)
+        return unique
 
     @staticmethod
     def _read_reference_doc(path: Path) -> str:

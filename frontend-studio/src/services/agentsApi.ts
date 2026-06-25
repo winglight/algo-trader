@@ -59,7 +59,7 @@ export interface StudioAgentRun {
   sessionId: string;
   agentId: string;
   actionId: string;
-  status: 'queued' | 'running' | 'completed' | 'failed';
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   progress: number;
   steps: StudioAgentRunStep[];
   createdAt: string;
@@ -202,6 +202,13 @@ export function appendAgentSessionMessage(
 export function triggerAgentSessionAction(sessionId: string, actionId: string) {
   return requestJson<{ run: { runId: string } }>(
     `/agents/chat/sessions/${encodeURIComponent(sessionId)}/actions/${encodeURIComponent(actionId)}`,
+    { method: 'POST' }
+  );
+}
+
+export function cancelAgentRun(runId: string) {
+  return requestJson<StudioAgentRun>(
+    `/agents/runs/${encodeURIComponent(runId)}/cancel`,
     { method: 'POST' }
   );
 }

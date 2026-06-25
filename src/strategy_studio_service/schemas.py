@@ -536,6 +536,17 @@ class StrategyStudioWorkflowOrigin(BaseModel):
     )
     agent_id: str | None = Field(default=None, alias="agentId")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_known_agent_source_types(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        normalized = dict(value)
+        raw_source_type = str(normalized.get("sourceType", normalized.get("source_type", "")) or "").strip()
+        if raw_source_type in {"strategy_intent", "agent_strategy_intent"}:
+            normalized["sourceType"] = "agent_generated"
+        return normalized
+
 
 class StrategyStudioPackageBinding(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
