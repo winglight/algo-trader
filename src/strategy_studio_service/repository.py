@@ -751,12 +751,15 @@ class StrategyStudioWorkflowRunRepository(BaseRepository):
         return _normalize_timestamp((row or {}).get("finished_at") or (row or {}).get("started_at")) or datetime.now(UTC).isoformat()
 
     async def delete_workflow_runs(self, workflow_id: str) -> None:
-        run_rows = await self.fetch_all(
-            "SELECT run_id FROM studio_workflow_runs WHERE workflow_id = ?",
+        await self.execute(
+            """
+            DELETE FROM studio_workflow_run_nodes
+            WHERE run_id IN (
+                SELECT run_id FROM studio_workflow_runs WHERE workflow_id = ?
+            )
+            """,
             (workflow_id,),
         )
-        for row in run_rows:
-            await self.execute("DELETE FROM studio_workflow_run_nodes WHERE run_id = ?", (row["run_id"],))
         await self.execute("DELETE FROM studio_workflow_runs WHERE workflow_id = ?", (workflow_id,))
 
 
@@ -1365,6 +1368,8 @@ class StrategyStudioWorkflowRunStore:
         self._runs = {run_id: run for run_id, run in self._runs.items() if run.workflow_id != workflow_id}
         if isinstance(self._repository, StrategyStudioWorkflowRunRepository):
             await self._repository.delete_workflow_runs(workflow_id)
+            self._updated_at = datetime.now(UTC).isoformat()
+            return
         await self._persist()
 
     def _decode_payload(self, payload: Mapping[str, Any]) -> None:

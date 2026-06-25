@@ -1525,11 +1525,22 @@ class StrategyStudioService:
                 _, source_workspace_id = self._workflow_store.get_workflow(workflow_id)
             except KeyError:
                 source_workspace_id = None
-        workspaces = [
-            workspace
-            for workspace in self._workspace_store.list_workspace_models()
-            if workspace.workspace_id == source_workspace_id or workspace.selected_workflow_id == workflow_id
-        ]
+        workflow_known = source_workspace_id is not None
+        workspaces = []
+        for workspace in self._workspace_store.list_workspace_models():
+            workspace_has_workflow = any(
+                item.workflow_id == workflow_id for item in workspace.workflow_definitions
+            )
+            if workspace_has_workflow:
+                workflow_known = True
+            if (
+                workspace.workspace_id == source_workspace_id
+                or workspace.selected_workflow_id == workflow_id
+                or workspace_has_workflow
+            ):
+                workspaces.append(workspace)
+        if not workflow_known and not workspaces:
+            return False
         if self._binding_store is not None:
             await self._binding_store.delete_binding(workflow_id)
         if self._run_store is not None:
@@ -1540,6 +1551,7 @@ class StrategyStudioService:
             workspace.workflow_definitions = [
                 item for item in workspace.workflow_definitions if item.workflow_id != workflow_id
             ]
+            workflow_removed = len(workspace.workflow_definitions) != previous_count
             selection_changed = False
             if workspace.selected_workflow_id == workflow_id:
                 workspace.selected_workflow_id = None
@@ -1547,8 +1559,9 @@ class StrategyStudioService:
                 workspace.strategy_spec_hash = None
                 workspace.strategy_spec_updated_at = None
                 selection_changed = True
-            if selection_changed or len(workspace.workflow_definitions) != previous_count:
+            if selection_changed or workflow_removed:
                 await self._workspace_store.save_workspace(workspace)
+            deleted = deleted or workflow_removed
         if self._workflow_store is not None:
             removed = await self._workflow_store.delete_workflow(workflow_id)
             deleted = deleted or removed

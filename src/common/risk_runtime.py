@@ -978,17 +978,29 @@ def evaluate_max_open_positions_rule(
 ) -> dict[str, Any]:
     open_positions = sum(1 for quantity in positions_by_symbol.values() if abs(float(quantity)) > 0)
     symbol = str(signal.get("symbol") or (symbols[0] if symbols else "")).strip().upper()
-    currently_open = abs(float(positions_by_symbol.get(symbol, 0.0))) > 0
+    current_quantity = float(positions_by_symbol.get(symbol, 0.0))
+    currently_open = abs(current_quantity) > 0
+    side = str(signal.get("action") or signal.get("side") or "").strip().upper()
+    is_reducing_existing = (
+        currently_open
+        and ((current_quantity > 0 and side in {"SELL", "SHORT"}) or (current_quantity < 0 and side in {"BUY", "LONG"}))
+    )
     proposed_open = open_positions if currently_open else open_positions + 1
     max_open = first_float_param(params, "maxOpenPositions", "max_open_positions", "value")
-    blocked = max_open is not None and proposed_open > max_open
+    blocked = max_open is not None and not is_reducing_existing and (proposed_open > max_open or open_positions >= max_open)
     return {
         "ruleId": rule_id,
         "type": rule_type,
         "scope": scope,
         "decision": "block" if blocked else "allow",
-        "reason": f"open positions {proposed_open:g} exceeds max {max_open:g}" if blocked else "max open positions passed",
-        "metrics": {"currentOpenPositions": open_positions, "proposedOpenPositions": proposed_open, "maxOpenPositions": max_open},
+        "reason": f"open positions {proposed_open:g} reached or exceeds max {max_open:g}" if blocked else "max open positions passed",
+        "metrics": {
+            "currentOpenPositions": open_positions,
+            "proposedOpenPositions": proposed_open,
+            "maxOpenPositions": max_open,
+            "currentSymbolPosition": current_quantity,
+            "isReducingExistingPosition": is_reducing_existing,
+        },
     }
 
 

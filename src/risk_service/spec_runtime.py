@@ -325,6 +325,7 @@ def evaluate_order_v2(
     entry_price: float | None = None,
     stop_price: float | None = None,
     atr: float | None = None,
+    positions_by_symbol: Mapping[str, float] | None = None,
     legacy_events: Sequence[RiskEvent] = (),
 ) -> RiskDecision:
     spec = record.risk_management_spec
@@ -357,47 +358,49 @@ def evaluate_order_v2(
         stop_price=stop_price,
         atr=atr,
     )
-    for rule in spec.rules.get("order", []):
-        if not isinstance(rule, Mapping) or rule.get("enabled") is False:
-            continue
-        rule_type = str(rule.get("type") or rule.get("ruleType") or rule.get("rule_id") or rule.get("ruleId") or "").strip()
-        params = dict(rule.get("params") or rule.get("config") or {}) if isinstance(rule.get("params") or rule.get("config"), Mapping) else {}
-        rule_id = str(rule.get("ruleId") or rule.get("rule_id") or rule_type or "risk.order.rule").strip()
-        runtime_rule = dict(rule)
-        if rule_type == "max_risk_per_trade" and _float_param(params, "atrMultiple", "atr_multiple") is None:
-            atr_multiple = _risk_stop_atr_multiple(record)
-            if atr_multiple is not None:
-                params = {**params, "atrMultiple": atr_multiple}
-                runtime_rule["params"] = params
-        result = evaluate_runtime_risk_rule(
-            runtime_rule,
-            scope="order",
-            signal=signal,
-            default_quantity=quantity,
-            point_value_resolver=_default_point_value,
-        )
-        if result is None:
-            if rule_type:
-                unsupported.append(rule_id)
-            continue
-        decision = str(result.get("decision") or "").strip().lower()
-        if decision not in {"block", "degrade"}:
-            continue
-        metrics = {
-            **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
-            **(dict(result.get("metrics") or {}) if isinstance(result.get("metrics"), Mapping) else {}),
-            "side": side.value,
-        }
-        events.append(
-            _event(
-                rule_id=rule_id,
-                symbol=symbol,
-                message=str(result.get("reason") or f"{rule_id} {decision}"),
-                level=RiskEventLevel.CRITICAL if decision == "block" else RiskEventLevel.WARNING,
-                decision_trace_id=decision_trace_id,
-                metrics=metrics,
+    for scope in ("order", "position"):
+        for rule in spec.rules.get(scope, []):
+            if not isinstance(rule, Mapping) or rule.get("enabled") is False:
+                continue
+            rule_type = str(rule.get("type") or rule.get("ruleType") or rule.get("rule_id") or rule.get("ruleId") or "").strip()
+            params = dict(rule.get("params") or rule.get("config") or {}) if isinstance(rule.get("params") or rule.get("config"), Mapping) else {}
+            rule_id = str(rule.get("ruleId") or rule.get("rule_id") or rule_type or f"risk.{scope}.rule").strip()
+            runtime_rule = dict(rule)
+            if scope == "order" and rule_type == "max_risk_per_trade" and _float_param(params, "atrMultiple", "atr_multiple") is None:
+                atr_multiple = _risk_stop_atr_multiple(record)
+                if atr_multiple is not None:
+                    params = {**params, "atrMultiple": atr_multiple}
+                    runtime_rule["params"] = params
+            result = evaluate_runtime_risk_rule(
+                runtime_rule,
+                scope=scope,
+                signal=signal,
+                default_quantity=quantity,
+                positions_by_symbol=positions_by_symbol or {},
+                point_value_resolver=_default_point_value,
             )
-        )
+            if result is None:
+                if rule_type:
+                    unsupported.append(rule_id)
+                continue
+            decision = str(result.get("decision") or "").strip().lower()
+            if decision not in {"block", "degrade"}:
+                continue
+            metrics = {
+                **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
+                **(dict(result.get("metrics") or {}) if isinstance(result.get("metrics"), Mapping) else {}),
+                "side": side.value,
+            }
+            events.append(
+                _event(
+                    rule_id=rule_id,
+                    symbol=symbol,
+                    message=str(result.get("reason") or f"{rule_id} {decision}"),
+                    level=RiskEventLevel.CRITICAL if decision == "block" else RiskEventLevel.WARNING,
+                    decision_trace_id=decision_trace_id,
+                    metrics=metrics,
+                )
+            )
     if unsupported and str(spec.fallback_policy.get("whenRuleUnsupported") or "") == "reject_spec":
         events.append(
             _event(

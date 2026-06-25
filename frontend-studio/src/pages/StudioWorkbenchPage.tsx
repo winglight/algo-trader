@@ -5156,6 +5156,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       return;
     }
     const { workflowId, name } = workflowDeleteConfirm;
+    const deletedIndex = workspaceWorkflowItems.findIndex((item) => item.workflowId === workflowId);
+    const nextWorkflowId =
+      deletedIndex >= 0
+        ? (
+            workspaceWorkflowItems[deletedIndex + 1]?.workflowId ??
+            workspaceWorkflowItems[deletedIndex - 1]?.workflowId ??
+            null
+          )
+        : null;
     setDeletingWorkflowId(workflowId);
     setError(null);
     setStatus(null);
@@ -5174,9 +5183,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setRunNodes([]);
       setSelectedRunNodeId(null);
       setSelectedEditorNodeId(null);
-      setSelectedWorkflowId((current) => (current === workflowId ? null : current));
+      if (selectedWorkflowId === workflowId) {
+        setSelectedWorkflowId(nextWorkflowId);
+      }
       setWorkflowDeleteConfirm(null);
-      await refreshBase();
+      await refreshBase(selectedWorkflowId === workflowId ? nextWorkflowId : selectedWorkflowId);
       setStatus(`Workflow "${name}" deleted.`);
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : 'Failed to delete workflow');

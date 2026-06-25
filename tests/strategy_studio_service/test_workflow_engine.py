@@ -15,6 +15,7 @@ from src.strategy_studio_service.repository import (
     StrategyStudioBindingStore,
     StrategyStudioWorkflowDefinitionRepository,
     StrategyStudioWorkflowDefinitionStore,
+    StrategyStudioWorkflowRunRepository,
     StrategyStudioWorkflowRunStore,
 )
 from src.strategy_studio_service.schemas import (
@@ -33,6 +34,7 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioRuntimeDefaultsApplyRequest,
     StrategyStudioSpecTemplateApplyRequest,
     StrategyStudioWorkflowRunRequest,
+    StrategyStudioWorkflowRunState,
     StrategyStudioSpecDeploymentRecord,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkspace,
@@ -2072,6 +2074,70 @@ async def test_delete_last_workflow_removes_it_from_workspace(tmp_path) -> None:
     refreshed = store.get_workspace()
     assert refreshed.workflow_definitions == []
     assert refreshed.selected_workflow_id is None
+
+
+@pytest.mark.asyncio
+async def test_delete_workflow_runs_with_database_repository_does_not_rewrite_remaining_runs() -> None:
+    class RecordingRunRepository(StrategyStudioWorkflowRunRepository):
+        def __init__(self) -> None:
+            self.deleted_workflow_ids: list[str] = []
+            self.saved_run_ids: list[str] = []
+
+        async def delete_workflow_runs(self, workflow_id: str) -> None:
+            self.deleted_workflow_ids.append(workflow_id)
+
+        async def save_run(self, run: StrategyStudioWorkflowRunState) -> str:
+            self.saved_run_ids.append(run.run_id)
+            return datetime.now(UTC).isoformat()
+
+    repository = RecordingRunRepository()
+    store = StrategyStudioWorkflowRunStore(repository=repository)
+    store._runs = {
+        "run_delete": StrategyStudioWorkflowRunState(
+            runId="run_delete",
+            workflowId="wf_delete",
+            status="completed",
+            startedAt=datetime.now(UTC).isoformat(),
+        ),
+        "run_keep": StrategyStudioWorkflowRunState(
+            runId="run_keep",
+            workflowId="wf_keep",
+            status="completed",
+            startedAt=datetime.now(UTC).isoformat(),
+        ),
+    }
+
+    await store.delete_workflow_runs("wf_delete")
+
+    assert repository.deleted_workflow_ids == ["wf_delete"]
+    assert repository.saved_run_ids == []
+    assert list(store.list_runs()) == ["run_keep"]
+
+
+@pytest.mark.asyncio
+async def test_delete_missing_workflow_does_not_touch_run_store(tmp_path) -> None:
+    class RecordingRunStore(StrategyStudioWorkflowRunStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.deleted_workflow_ids: list[str] = []
+
+        async def delete_workflow_runs(self, workflow_id: str) -> None:
+            self.deleted_workflow_ids.append(workflow_id)
+
+    run_store = RecordingRunStore()
+    service = StrategyStudioService(
+        workspace_store=StrategyStudioWorkspaceStore(tmp_path / "workspace.json"),
+        run_store=run_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    deleted = await service.delete_workflow("wf_missing")
+
+    assert deleted is False
+    assert run_store.deleted_workflow_ids == []
 
 
 @pytest.mark.asyncio

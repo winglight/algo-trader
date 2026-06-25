@@ -361,6 +361,7 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
     if runtime_record is not None:
         context = payload.to_context(fallback_position=fallback_position)
         legacy_events = await service.preview_order_events(context)
+        positions_by_symbol = await service.resolve_open_positions_by_symbol()
         decision = evaluate_order_v2(
             record=runtime_record,
             symbol=payload.symbol,
@@ -370,6 +371,7 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
             entry_price=payload.entry_price,
             stop_price=payload.stop_price,
             atr=payload.atr,
+            positions_by_symbol=positions_by_symbol,
             legacy_events=legacy_events,
         )
     else:
