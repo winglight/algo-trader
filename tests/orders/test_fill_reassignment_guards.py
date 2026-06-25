@@ -679,6 +679,57 @@ def test_empty_inactive_market_submission_result_is_unconfirmed() -> None:
     )
 
 
+def test_empty_inactive_trade_update_without_commission_is_unconfirmed() -> None:
+    service = OrderExecutionService(
+        repository=_EmptyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    order = OrderRecord(
+        id=125,
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.SUBMITTED,
+    )
+    update = TradeUpdate(
+        ib_order_id="22",
+        status=OrderStatus.INACTIVE.value,
+        filled=0.0,
+        remaining=0.0,
+        avg_fill_price=None,
+        message={"source": "orderStatusEvent"},
+    )
+
+    assert service._is_unconfirmed_empty_inactive_update(order, update)
+
+
+def test_empty_inactive_trade_update_with_commission_is_not_unconfirmed() -> None:
+    service = OrderExecutionService(
+        repository=_EmptyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    order = OrderRecord(
+        id=126,
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.SUBMITTED,
+    )
+    update = TradeUpdate(
+        ib_order_id="25",
+        status=OrderStatus.INACTIVE.value,
+        filled=0.0,
+        remaining=0.0,
+        avg_fill_price=None,
+        commission=0.62,
+        message={"source": "orderStatusEvent", "commissionReport": {"commission": 0.62}},
+    )
+
+    assert not service._is_unconfirmed_empty_inactive_update(order, update)
+
+
 def test_score_trade_match_candidate_prefers_newer_order_id_on_tie() -> None:
     service = OrderExecutionService(
         repository=_EmptyRepository(),  # type: ignore[arg-type]
@@ -791,9 +842,9 @@ async def test_record_order_fill_does_not_reassign_existing_exec_only_by_target_
 
 
 @pytest.mark.asyncio
-async def test_empty_inactive_market_update_without_commission_can_mark_inactive() -> None:
+async def test_empty_inactive_market_update_without_commission_is_ignored() -> None:
     service = OrderExecutionService(
-        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        repository=_ApplyWithAggregatedFillRepository(None),  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),
     )
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
@@ -823,8 +874,8 @@ async def test_empty_inactive_market_update_without_commission_can_mark_inactive
 
     updated = await service._apply_trade_update(order, update)
 
-    assert updated.status == OrderStatus.INACTIVE
-    assert updated.filled_quantity == pytest.approx(0.0)
+    assert updated.status == OrderStatus.SUBMITTED
+    assert updated.filled_quantity is None
     assert updated.remaining_quantity == pytest.approx(0.0)
 
 

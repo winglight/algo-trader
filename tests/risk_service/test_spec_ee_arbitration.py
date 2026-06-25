@@ -407,6 +407,76 @@ def _trailing_registry() -> SpecRiskRuntimeRegistry:
 
 
 @pytest.mark.asyncio
+async def test_exit_summary_reports_strategy_ee_settings_when_spec_shadows_asset_rule() -> None:
+    registry = _trailing_registry()
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 2,
+                    "avg_cost": 30108.75,
+                    "account": "DU123",
+                    "local_symbol": "MNQU6",
+                    "contract_id": 793356225,
+                }
+            ]
+        }
+    )
+    await store.update_price({"symbol": "MNQ", "last": 30105.25})
+    bars = [
+        {
+            "timestamp": (
+                datetime(2026, 6, 25, 6, 0, tzinfo=timezone.utc)
+                + timedelta(minutes=5 * index)
+            ).isoformat(),
+            "open": 30100.0,
+            "high": 30161.75,
+            "low": 30100.0,
+            "close": 30100.0,
+        }
+        for index in range(15)
+    ]
+    await store.update_atr_from_bars("MNQ", bars, source_timeframe="5m", lookback=14)
+
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=store,
+        spec_runtime_registry=registry,
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+    service.engine.upsert_rule(
+        RiskRule(
+            id="2",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            stop_loss_offset=1.0,
+            take_profit_offset=2.0,
+            notes=(
+                'exit_config: {"template_id":"3","exit_mode":"atr","atr_timeframe":"5m",'
+                '"stop_loss_mode":"atr","take_profit_mode":"atr",'
+                '"stop_loss_offset":1.0,"take_profit_offset":2.0}'
+            ),
+        )
+    )
+
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=10)
+
+    settings = summary["items"][0]["settings"]
+    assert settings["rule_id"] == "spec-ee:strategy-trail:strategy_ee"
+    assert settings["rule_type"] == "strategy_ee"
+    assert settings["exit_mode"] == "strategy_ee"
+    assert settings["stop_loss_mode"] == "atr"
+    assert settings["stop_loss_offset"] == 1.5
+    assert settings["take_profit_mode"] == "rr"
+    assert settings["take_profit_offset"] == 2.0
+    assert settings["trailing_enabled"] is True
+    assert settings["trailing_offset"] == 1.25
+
+
+@pytest.mark.asyncio
 async def test_local_asset_strategy_exit_still_runs_without_spec_ee(monkeypatch) -> None:
     orders = _OrdersClient()
     store = RiskStateStore(position_epsilon=1e-6)
