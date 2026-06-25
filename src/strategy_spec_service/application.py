@@ -527,31 +527,43 @@ def create_app(
                     name="strategy-spec-risk-runtime-sync",
                 )
             if market_data_client is not None:
-                async def _sync_market_data_subscriptions_forever() -> None:
+                async def _sync_market_data_subscriptions_on_due_time() -> None:
                     try:
-                        retry_interval = max(
+                        default_delay = max(
                             _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS,
                             float(settings.runtime_heartbeat_interval_seconds),
                         )
                     except (TypeError, ValueError):
-                        retry_interval = _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS
+                        default_delay = _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS
                     while True:
                         try:
-                            synced = (
+                            await app.state.strategy_spec_service.synchronize_running_market_data_subscriptions()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            LOGGER.exception(
+                                "Failed to synchronize Strategy Spec market-data subscriptions"
+                            )
+                        try:
+                            next_delay = (
                                 await app.state.strategy_spec_service
-                                .synchronize_running_market_data_subscriptions()
+                                .seconds_until_next_market_data_subscription_check(
+                                    default_delay_seconds=default_delay,
+                                    min_delay_seconds=1.0,
+                                    max_delay_seconds=86400.0,
+                                )
                             )
                         except asyncio.CancelledError:
                             raise
                         except Exception:
-                            synced = False
                             LOGGER.exception(
-                                "Failed to synchronize Strategy Spec market-data subscriptions"
+                                "Failed to schedule next Strategy Spec market-data subscription check"
                             )
-                        await asyncio.sleep(retry_interval)
+                            next_delay = default_delay
+                        await asyncio.sleep(next_delay)
 
                 app.state.market_data_subscription_sync_task = asyncio.create_task(
-                    _sync_market_data_subscriptions_forever(),
+                    _sync_market_data_subscriptions_on_due_time(),
                     name="strategy-spec-market-data-sync",
                 )
 

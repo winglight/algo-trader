@@ -385,6 +385,7 @@ class StrategySpecService:
         deployment: Mapping[str, Any],
         *,
         snapshots: Mapping[str, Mapping[str, Any]],
+        history_snapshots: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> bool:
         if not self._deployment_market_data_subscriptions_present(
             deployment,
@@ -426,6 +427,18 @@ class StrategySpecService:
             processed_at = self._processed_bar_timestamp_for_binding(deployment, binding)
             pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
             subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
+            if self._snapshot_has_only_open_newer_bar(
+                binding,
+                snapshot,
+                processed_at=processed_at,
+                now=now,
+                history_snapshot=(
+                    history_snapshots.get(subscription_id)
+                    if history_snapshots is not None
+                    else None
+                ),
+            ):
+                continue
             if self._bar_binding_update_due(
                 binding,
                 reference_at=processed_at if processed_at is not None else pushed_at or subscribed_at,
@@ -481,6 +494,45 @@ class StrategySpecService:
             reference_at=processed_at,
             now=now,
         )
+
+    @classmethod
+    def _snapshot_has_only_open_newer_bar(
+        cls,
+        binding: Mapping[str, Any],
+        snapshot: Mapping[str, Any] | None,
+        *,
+        processed_at: datetime | None,
+        now: datetime,
+        history_snapshot: Mapping[str, Any] | None = None,
+    ) -> bool:
+        if processed_at is None:
+            return False
+        interval = cls._timeframe_interval_delta(str(binding.get("timeframe") or ""))
+        if interval is None:
+            return False
+        latest_at: datetime | None = None
+        historical_bars = (
+            snapshot.get("historical_bars") if isinstance(snapshot, Mapping) else None
+        )
+        if isinstance(historical_bars, Sequence) and not isinstance(
+            historical_bars,
+            (str, bytes, bytearray),
+        ):
+            for bar in historical_bars:
+                if not isinstance(bar, Mapping):
+                    continue
+                candidate = cls._parse_datetime(bar.get("timestamp") or bar.get("time"))
+                if candidate is None:
+                    continue
+                if latest_at is None or candidate > latest_at:
+                    latest_at = candidate
+        if latest_at is None and isinstance(history_snapshot, Mapping):
+            latest_at = cls._parse_datetime(
+                history_snapshot.get("lastBarAt") or history_snapshot.get("last_bar_at")
+            )
+        if latest_at is None or latest_at <= processed_at:
+            return False
+        return latest_at + interval > now
 
     def _missing_market_data_subscription_bindings(
         self,
@@ -701,11 +753,15 @@ class StrategySpecService:
                     project_events=False,
                 )
                 if snapshots_available:
+                    history_snapshots = await self._load_cached_history_snapshots(
+                        projected,
+                        snapshots=snapshots,
+                    )
                     live_subscription_rows = self._build_live_subscription_summaries(
                         projected,
                         snapshots=snapshots,
                         snapshots_available=True,
-                        history_snapshots={},
+                        history_snapshots=history_snapshots,
                     )
                     recovered_unprocessed_push = (
                         await self._wake_runtime_for_unprocessed_live_pushes(
@@ -720,6 +776,7 @@ class StrategySpecService:
                     if self._deployment_market_data_subscriptions_current(
                         projected,
                         snapshots=snapshots,
+                        history_snapshots=history_snapshots,
                     ):
                         continue
                 await self._sync_history_cache_targets(projected)
@@ -737,6 +794,90 @@ class StrategySpecService:
                     deployment_id,
                 )
         return synced
+
+    async def seconds_until_next_market_data_subscription_check(
+        self,
+        *,
+        default_delay_seconds: float,
+        min_delay_seconds: float = 1.0,
+        max_delay_seconds: float = 900.0,
+    ) -> float:
+        """Return the next due-time for subscription checks from deployment state.
+
+        This is intentionally timeframe-driven: callers should sleep until the
+        next expected bar/check boundary instead of polling at a fixed cadence.
+        """
+        default_delay = max(float(min_delay_seconds), float(default_delay_seconds))
+        max_delay = max(float(min_delay_seconds), float(max_delay_seconds))
+        fallback_delay = min(default_delay, max_delay)
+        try:
+            deployments = await self.repository.list_deployments()
+        except Exception:
+            LOGGER.exception("Failed to load deployments while scheduling market-data subscription check")
+            return fallback_delay
+        now = datetime.now(timezone.utc)
+        delays: list[float] = []
+        for deployment in deployments:
+            if str(deployment.get("status") or "").strip().lower() != "running":
+                continue
+            runtime_state = deployment.get("runtime_state")
+            runtime_state_map = runtime_state if isinstance(runtime_state, Mapping) else {}
+            cooldown_delay = self._subscription_check_cooldown_delay(
+                deployment,
+                now=now,
+            )
+            for binding in list(deployment.get("subscription_bindings") or []):
+                if not isinstance(binding, Mapping):
+                    continue
+                if str(binding.get("stream") or "").strip().lower() != "bars":
+                    continue
+                interval = self._timeframe_interval_delta(str(binding.get("timeframe") or ""))
+                if interval is None:
+                    delays.append(float(min_delay_seconds))
+                    continue
+                reference_at = self._processed_bar_timestamp_for_binding(
+                    deployment,
+                    binding,
+                )
+                if reference_at is None:
+                    reference_at = (
+                        self._parse_datetime(runtime_state_map.get("subscriptionsEnsuredAt"))
+                        or self._parse_datetime(deployment.get("last_heartbeat_at"))
+                        or self._parse_datetime(deployment.get("started_at"))
+                    )
+                if reference_at is None:
+                    delays.append(float(min_delay_seconds))
+                    continue
+                due_at = reference_at + interval
+                delay = (due_at - now).total_seconds()
+                if delay <= 0.0 and cooldown_delay is not None:
+                    delay = cooldown_delay
+                delays.append(max(float(min_delay_seconds), delay))
+        if not delays:
+            return fallback_delay
+        return min(max_delay, max(float(min_delay_seconds), min(delays)))
+
+    def _subscription_check_cooldown_delay(
+        self,
+        deployment: Mapping[str, Any],
+        *,
+        now: datetime,
+    ) -> float | None:
+        recovery_state = self._subscription_recovery_state_for_deployment(deployment)
+        next_allowed_at = self._parse_datetime(recovery_state.get("nextAllowedAt"))
+        if next_allowed_at is not None and next_allowed_at > now:
+            return max(0.0, (next_allowed_at - now).total_seconds())
+        runtime_state = deployment.get("runtime_state")
+        if not isinstance(runtime_state, Mapping):
+            return None
+        ensured_at = self._parse_datetime(runtime_state.get("subscriptionsEnsuredAt"))
+        if ensured_at is None:
+            return None
+        cooldown_seconds = self._market_data_subscription_recovery_interval_seconds(deployment)
+        next_due_at = ensured_at + timedelta(seconds=cooldown_seconds)
+        if next_due_at <= now:
+            return None
+        return max(0.0, (next_due_at - now).total_seconds())
 
     async def synchronize_running_risk_spec_runtime(self) -> bool:
         if self._risk_client is None:
@@ -2764,17 +2905,11 @@ class StrategySpecService:
         *,
         snapshots: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> dict[str, dict[str, Any]]:
-        owner_id = self._deployment_owner_id(int(deployment.get("deployment_id") or 0))
         bindings = [
             binding
             for binding in list(deployment.get("subscription_bindings") or [])
             if isinstance(binding, Mapping)
             and str(binding.get("stream") or "").strip().lower() == "bars"
-            and not self._subscription_snapshot_has_live_bar_push(
-                binding,
-                snapshots=snapshots,
-                owner_id=owner_id,
-            )
         ]
         if not bindings:
             return {}
@@ -3339,14 +3474,32 @@ class StrategySpecService:
         self,
         *,
         deployment: dict[str, Any],
+        workflow: StrategyStudioWorkflowDefinition | None = None,
         workflow_events: list[dict[str, Any]],
         run_id: str,
         trigger: Mapping[str, Any] | None = None,
+        workflow_node_runs: Sequence[Any] | None = None,
     ) -> None:
         package_id = int(deployment["package_id"])
         version_id = int(deployment["version_id"])
         deployment_id = int(deployment["deployment_id"])
         trigger_payload = self._runtime_trigger_payload(trigger)
+        nodes_by_id = {
+            str(getattr(node, "node_id", "") or ""): node
+            for node in list(getattr(workflow, "nodes", []) or [])
+            if str(getattr(node, "node_id", "") or "").strip()
+        } if workflow is not None else {}
+        node_run_outputs: dict[str, Any] = {}
+        for run in workflow_node_runs or []:
+            node_id_value = getattr(run, "node_id", None)
+            if node_id_value is None and isinstance(run, Mapping):
+                node_id_value = run.get("node_id") or run.get("nodeId")
+            node_id_key = str(node_id_value or "").strip()
+            if not node_id_key:
+                continue
+            node_run_outputs[node_id_key] = (
+                run.get("output") if isinstance(run, Mapping) else getattr(run, "output", None)
+            )
         for index, event in enumerate(workflow_events):
             kind = str(event.get("kind") or "").strip().lower()
             node_type = str(event.get("nodeType") or "").strip().lower()
@@ -3358,6 +3511,20 @@ class StrategySpecService:
             summary = dict(explain.get("summary") or {})
             decision = dict(explain.get("decision") or {})
             if node_type in {"source.market_bars", "input.market_bars"} and kind == "node_completed":
+                latest_bar_end_at = None
+                latest_bar_timeframe = None
+                node = nodes_by_id.get(str(node_id or ""))
+                if node is not None:
+                    config = dict(getattr(node, "config", None) or {})
+                    latest_bar_timeframe = _normalize_runtime_timeframe(
+                        config.get("timeframe")
+                        or getattr(getattr(workflow, "execution_profile", None), "timeframe", None)
+                    )
+                    if latest_bar_timeframe is not None:
+                        latest_bar_end_at = self._latest_closed_workflow_bar_end(
+                            node_run_outputs.get(str(node_id or "")),
+                            timeframe=latest_bar_timeframe,
+                        )
                 await self.repository.record_event(
                     package_id=package_id,
                     version_id=version_id,
@@ -3377,6 +3544,12 @@ class StrategySpecService:
                         "trigger": trigger_payload,
                         "metrics": metrics,
                         "summary": summary,
+                        "latestBarEndAt": (
+                            latest_bar_end_at.isoformat()
+                            if latest_bar_end_at is not None
+                            else None
+                        ),
+                        "latestBarTimeframe": latest_bar_timeframe,
                     },
                 )
             elif kind == "node_completed" and (
@@ -4159,9 +4332,11 @@ class StrategySpecService:
         mark_stage("engine_run")
         await self._record_workflow_runtime_events(
             deployment=deployment,
+            workflow=workflow,
             workflow_events=workflow_events,
             run_id=run_id,
             trigger=trigger,
+            workflow_node_runs=getattr(workflow_run, "node_runs", None),
         )
         mark_stage("record_workflow_events")
         evaluation_payload = {
@@ -6687,6 +6862,17 @@ class StrategySpecService:
                 if stream == "bars"
                 else False
             )
+            open_newer_bar_pending = self._snapshot_has_only_open_newer_bar(
+                binding,
+                snapshot,
+                processed_at=processed_at,
+                now=now_utc,
+                history_snapshot=(
+                    cached_history if isinstance(cached_history, Mapping) else None
+                ),
+            )
+            if open_newer_bar_pending:
+                processed_update_due = False
             source_update_due = (
                 self._bar_binding_update_due(
                     binding,
@@ -6803,6 +6989,7 @@ class StrategySpecService:
                         "stalenessSeconds": staleness_seconds,
                         "sourceUpdateDue": source_update_due,
                         "processedUpdateDue": processed_update_due,
+                        "openNewerBarPending": open_newer_bar_pending,
                         "status": status,
                         "reason": reason,
                         "recoveryStatus": effective_recovery_status,
@@ -7330,7 +7517,7 @@ class StrategySpecService:
         deployment_id: int,
         *,
         limit: int = 4,
-        recover_market_data: bool = True,
+        recover_market_data: bool = False,
         load_history_snapshots: bool = True,
     ) -> StrategySpecRuntimeLogGroupsResponse:
         normalized_limit = max(1, min(int(limit), 20))
@@ -7718,7 +7905,7 @@ class StrategySpecService:
             self.get_runtime_log_groups(
                 deployment_id,
                 limit=runtime_log_limit,
-                recover_market_data=True,
+                recover_market_data=False,
                 load_history_snapshots=False,
             ),
             self._build_performance_detail(

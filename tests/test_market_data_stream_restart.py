@@ -2228,6 +2228,112 @@ async def test_restart_stream_escalates_to_ib_restart_after_recent_service_resta
 
 
 @pytest.mark.asyncio
+async def test_persistent_stale_stream_requests_market_data_restart(monkeypatch) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_timeout=30.0,
+            stream_watchdog_stale_restart_after_seconds=120.0,
+            stream_watchdog_stale_restart_cooldown_seconds=300.0,
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+        )
+    )
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_bars=True,
+        enable_ticker=False,
+        bar_timeframe="bar_1m",
+    )
+    handle = _SubscriptionHandle(service=service, config=config, contract=object())
+    service._subscriptions[config.subscription_id] = handle
+    service._subscription_owners[config.subscription_id] = {
+        "spec-deployment:8": SubscriptionFeatureState(bars=1)
+    }
+    service._stream_push_marks[config.subscription_id] = {
+        "bars": datetime.now(timezone.utc) - timedelta(seconds=180)
+    }
+
+    request_restart = AsyncMock(return_value=True)
+    restart_stream = AsyncMock()
+    restart_ib = AsyncMock()
+    monkeypatch.setattr(service, "_request_service_restart", request_restart)
+    monkeypatch.setattr(service, "_restart_stream", restart_stream)
+    monkeypatch.setattr(service, "_restart_ib_gateway", restart_ib)
+    monkeypatch.setattr(service, "_live_market_data_paused", lambda **_: (False, 0.0))
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    request_restart.assert_awaited_once()
+    assert request_restart.await_args.kwargs["reason"] == "persistent_stream_stale"
+    details = request_restart.await_args.kwargs["details"]
+    assert details["subscription_id"] == "MNQ|bar_1m"
+    assert details["stream"] == "bars"
+    assert details["source"] == "persistent_stale_stream_watchdog"
+    assert details["staleness_seconds"] >= 120.0
+    restart_stream.assert_not_awaited()
+    restart_ib.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_persistent_stale_stream_escalates_to_ib_after_service_restart(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_timeout=30.0,
+            stream_watchdog_stale_restart_after_seconds=120.0,
+            stream_watchdog_stale_restart_cooldown_seconds=300.0,
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+            ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    await service._record_service_restart_attempt(reason="stream_restart_exhausted")
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_bars=True,
+        enable_ticker=False,
+        bar_timeframe="bar_1m",
+    )
+    handle = _SubscriptionHandle(service=service, config=config, contract=object())
+    service._subscriptions[config.subscription_id] = handle
+    service._subscription_owners[config.subscription_id] = {
+        "spec-deployment:8": SubscriptionFeatureState(bars=1)
+    }
+    service._stream_push_marks[config.subscription_id] = {
+        "bars": datetime.now(timezone.utc) - timedelta(seconds=180)
+    }
+
+    request_restart = AsyncMock(return_value=False)
+    handle_ib_health_alert = AsyncMock()
+    restart_stream = AsyncMock()
+    monkeypatch.setattr(service, "_request_service_restart", request_restart)
+    monkeypatch.setattr(service, "_handle_ib_health_alert", handle_ib_health_alert)
+    monkeypatch.setattr(service, "_restart_stream", restart_stream)
+    monkeypatch.setattr(service, "_live_market_data_paused", lambda **_: (False, 0.0))
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    request_restart.assert_awaited_once()
+    handle_ib_health_alert.assert_awaited_once()
+    restart_stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_invoke_ib_restart_clears_pending_service_restart_escalation(
     monkeypatch,
     tmp_path,

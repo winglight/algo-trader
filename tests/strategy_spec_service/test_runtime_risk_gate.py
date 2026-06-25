@@ -3961,7 +3961,7 @@ async def test_deployment_detail_runtime_logs_enable_market_data_recovery() -> N
     response = await service.get_deployment_detail(45)
 
     assert response.deployment.deployment_id == 45
-    assert captured_runtime_log_kwargs["recover_market_data"] is True
+    assert captured_runtime_log_kwargs["recover_market_data"] is False
     assert captured_runtime_log_kwargs["load_history_snapshots"] is False
 
 
@@ -4006,7 +4006,11 @@ async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription
 
     service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
 
-    response = await service.get_runtime_log_groups(41, limit=4)
+    response = await service.get_runtime_log_groups(
+        41,
+        limit=4,
+        recover_market_data=True,
+    )
 
     assert response.subscription[0].payload["subscriptionId"] == "MNQ|bar_5m"
     assert response.subscription[0].payload["status"] in {"missing", "idle", "active", "stale"}
@@ -4031,6 +4035,45 @@ async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription
     assert refreshed_response.subscription[0].payload["status"] == "active"
     assert refreshed_response.subscription[0].payload["recoveryStatus"] == "recovered"
     assert refreshed_response.subscription[0].payload["reason"] != response.subscription[0].payload["reason"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_log_groups_default_read_does_not_recover_market_data_subscription() -> None:
+    deployment = {
+        "deployment_id": 47,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Read Only",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-read-only",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _RecoveringSubscriptionClient()
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+
+    response = await service.get_runtime_log_groups(47, limit=4)
+
+    assert response.subscription[0].payload["subscriptionId"] == "MNQ|bar_5m"
+    assert market_data_client.started == []
+    assert service._subscription_recovery_tasks == {}
 
 
 @pytest.mark.asyncio
