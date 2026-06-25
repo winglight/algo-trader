@@ -41,6 +41,29 @@ ACCOUNT_UPDATE_TOPICS = frozenset(
 )
 
 
+async def _push_exit_summary_snapshot(app: Any, hub: WebSocketHub, client_id: str) -> None:
+    risk_client = getattr(app.state, "risk_client", None)
+    if risk_client is None:
+        return
+    try:
+        payload = await risk_client.exit_summary(limit=80)
+    except Exception:
+        LOGGER.exception(
+            "Failed to push risk.exit.summary snapshot to WebSocket client %s",
+            client_id,
+        )
+        return
+    await hub.send_direct(
+        client_id,
+        {
+            "type": "event",
+            "event": "risk.exit.summary",
+            "payload": payload,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+
+
 @router.websocket("/ws")
 async def websocket_legacy(websocket: WebSocket) -> None:
     """Legacy WebSocket endpoint that redirects to /ws/events."""
@@ -339,6 +362,8 @@ async def websocket_events(websocket: WebSocket) -> None:
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                         },
                     )
+                if "risk.exit.summary" in topics:
+                    await _push_exit_summary_snapshot(app, hub, client_id)
                 if "services.status" in topics:
                     cache = getattr(app.state, "service_status_cache", None) or {}
                     cache_updated_at = cache.get("updated_at")
