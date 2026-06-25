@@ -1405,8 +1405,18 @@ export default function StudioBacktestsPage({
   const [focusedTradeTime, setFocusedTradeTime] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const runListRef = useRef<HTMLUListElement | null>(null);
+  const selectedRunIdRef = useRef<string | null>(null);
+  const backtestStreamRef = useRef<{ runId: string; source: EventSource } | null>(null);
   const createBacktestModalDismiss = useTopModalDismiss(modalOpen, () => setModalOpen(false));
   const manualAiEvaluationDismiss = useTopModalDismiss(manualAiEvaluationOpen, () => setManualAiEvaluationOpen(false));
+  const closeBacktestStream = useCallback((runId?: string) => {
+    const current = backtestStreamRef.current;
+    if (!current || (runId && current.runId !== runId)) {
+      return;
+    }
+    current.source.close();
+    backtestStreamRef.current = null;
+  }, []);
   const upsertMonteCarloAnalysis = useCallback((analysis: StudioMonteCarloAnalysisSummary) => {
     setMcAnalyses((current) => [analysis, ...current.filter((item) => item.analysisId !== analysis.analysisId)]);
   }, []);
@@ -1439,6 +1449,10 @@ export default function StudioBacktestsPage({
   const chartLoadKey = `${chartOffset}`;
   const tradeLoadKey = `${tradePage}:${sortField}:${sortDir}`;
 
+  useEffect(() => {
+    selectedRunIdRef.current = selectedRunId;
+  }, [selectedRunId]);
+
   const loadRuns = useCallback(async (page = 1, append = false) => {
     if (append) {
       setRunsLoadingMore(true);
@@ -1453,7 +1467,17 @@ export default function StudioBacktestsPage({
         page,
         pageSize: BACKTEST_RUN_PAGE_SIZE
       });
-      setRuns((current) => append ? [...current, ...response.items] : response.items);
+      const selectedBeforeLoad = selectedRunIdRef.current;
+      setRuns((current) => {
+        if (append) {
+          return [...current, ...response.items];
+        }
+        if (!selectedBeforeLoad || response.items.some((item) => item.runId === selectedBeforeLoad)) {
+          return response.items;
+        }
+        const selected = current.find((item) => item.runId === selectedBeforeLoad);
+        return selected ? [selected, ...response.items] : response.items;
+      });
       setRunsPage(response.page ?? page);
       setRunsTotal(response.total);
       if (!append) {
@@ -1461,7 +1485,7 @@ export default function StudioBacktestsPage({
           if (initialRunId && response.items.some((item) => item.runId === initialRunId)) {
             return initialRunId;
           }
-          if (current && response.items.some((item) => item.runId === current)) {
+          if (current) {
             return current;
           }
           return response.items[0]?.runId ?? null;
@@ -1581,10 +1605,22 @@ export default function StudioBacktestsPage({
     form.selectedExitTypes
   ]);
 
+  const selectedRunStreamStatus = useMemo(
+    () => runs.find((item) => item.runId === selectedRunId)?.status,
+    [runs, selectedRunId]
+  );
+
   useEffect(() => {
-    if (!selectedRunId) return undefined;
-    const selected = runs.find((item) => item.runId === selectedRunId);
-    if (selected?.status === 'running' || selected?.status === 'queued') {
+    if (!selectedRunId) {
+      closeBacktestStream();
+      return undefined;
+    }
+    if (selectedRunStreamStatus === 'running' || selectedRunStreamStatus === 'queued') {
+      const currentStream = backtestStreamRef.current;
+      if (currentStream?.runId === selectedRunId && currentStream.source.readyState !== EventSource.CLOSED) {
+        return undefined;
+      }
+      closeBacktestStream();
       setReport(null);
       setCurves(null);
       setChart(null);
@@ -1598,6 +1634,7 @@ export default function StudioBacktestsPage({
       setMcAnalyses([]);
       setMcReport(null);
       const source = new EventSource(buildBacktestStreamUrl(selectedRunId));
+      backtestStreamRef.current = { runId: selectedRunId, source };
       const applyPayload = (payload: BacktestStreamPayload) => {
         if (payload.run) {
           setRuns((current) => current.map((item) => (item.runId === payload.run?.runId ? payload.run : item)));
@@ -1613,14 +1650,19 @@ export default function StudioBacktestsPage({
       source.addEventListener('done', (event) => {
         const payload = JSON.parse((event as MessageEvent).data) as BacktestStreamPayload;
         applyPayload(payload);
-        source.close();
+        closeBacktestStream(selectedRunId);
         setReport(null);
       });
-      source.onerror = () => source.close();
-      return () => source.close();
+      source.onerror = () => closeBacktestStream(selectedRunId);
+      return () => {
+        if (backtestStreamRef.current?.source === source) {
+          closeBacktestStream(selectedRunId);
+        }
+      };
     }
+    closeBacktestStream();
     return undefined;
-  }, [selectedRunId]);
+  }, [closeBacktestStream, selectedRunId, selectedRunStreamStatus]);
 
   useEffect(() => {
     if (!selectedRunId) {
@@ -2053,6 +2095,9 @@ export default function StudioBacktestsPage({
   };
 
   const selectRun = (runId: string) => {
+    if (selectedRunIdRef.current === runId) {
+      return;
+    }
     setSelectedRunId(runId);
     setTradePage(1);
     setLoadedTradePage(null);

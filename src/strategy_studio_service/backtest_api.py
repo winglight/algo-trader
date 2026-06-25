@@ -169,6 +169,10 @@ async def stream_backtest_run(run_id: str, request: Request) -> StreamingRespons
     async def event_stream():
         version = int(initial.get("streamVersion") or 0)
         yield f"event: progress\ndata: {json.dumps(initial, ensure_ascii=False, default=str)}\n\n"
+        initial_run = initial.get("run") or {}
+        if str(initial_run.get("status") or "").lower() in {"completed", "passed", "failed", "cancelled"}:
+            yield f"event: done\ndata: {json.dumps(initial, ensure_ascii=False, default=str)}\n\n"
+            return
         while True:
             if await request.is_disconnected():
                 break
