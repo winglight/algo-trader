@@ -162,6 +162,6 @@ else
   upsert_env_key "${ROOT_ENV_PATH}" "IB_GATEWAY_PORT" "${TARGET_PORT}"
 fi
 
-run_cmd docker compose -f "${MIDDLE_COMPOSE_PATH}" restart ib-gateway
+run_cmd docker compose -f "${MIDDLE_COMPOSE_PATH}" up -d ib-gateway
 run_cmd python "${ENV_GENERATOR_PATH}"
 run_cmd docker compose -f "${MAIN_COMPOSE_PATH}" restart
