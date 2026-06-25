@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 
+from src.strategy_studio_service.api import _research_source_id_from_workflow_metadata
 from src.strategy_studio_service.application import (
     _effective_coded_signal_execution_mode,
     create_app,
@@ -57,3 +58,9 @@ def test_strategy_studio_websocket_auth_optional_can_be_disabled(monkeypatch) ->
 
     assert settings.websocket_auth_optional is False
     assert app.state.auth_optional is False
+
+
+def test_workflow_metadata_research_source_id_extraction() -> None:
+    assert _research_source_id_from_workflow_metadata({"researchSourceId": " src_abc "}) == "src_abc"
+    assert _research_source_id_from_workflow_metadata({"research_source_id": "src_legacy"}) == "src_legacy"
+    assert _research_source_id_from_workflow_metadata({"researchSourceId": ""}) is None
