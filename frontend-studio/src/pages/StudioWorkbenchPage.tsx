@@ -3399,6 +3399,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     () => workflowDraft?.nodes.find((item) => item.nodeId === selectedEditorNodeId) ?? null,
     [selectedEditorNodeId, workflowDraft]
   );
+  const selectWorkflowNode = useCallback((nodeId: string | null) => {
+    setSelectedEditorNodeId(nodeId);
+    setSelectedRunNodeId(nodeId);
+    setSelectedRunNodeDetail(null);
+  }, []);
   const selectedEditorNodeDefinition = useMemo(
     () => nodeRegistry.find((item) => item.nodeType === selectedEditorNode?.type) ?? null,
     [nodeRegistry, selectedEditorNode]
@@ -4205,6 +4210,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         }
         setRunNodes(nodesResponse.items);
         setSelectedRunNodeId((previous) => {
+          if (selectedEditorNodeId && nodesResponse.items.some((item) => item.nodeId === selectedEditorNodeId)) {
+            return selectedEditorNodeId;
+          }
           if (nodesResponse.items.some((item) => item.nodeId === previous)) {
             return previous;
           }
@@ -4221,7 +4229,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     return () => {
       cancelled = true;
     };
-  }, [activeView, detailTab, workflowDraft?.nodes, workflowRun?.runId, workflowRun?.status]);
+  }, [activeView, detailTab, selectedEditorNodeId, workflowDraft?.nodes, workflowRun?.runId, workflowRun?.status]);
 
   useEffect(() => {
     let cancelled = false;
@@ -4480,7 +4488,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           nextPositions
         );
       });
-      setSelectedEditorNodeId((previous) => (previous === nodeId ? workflowDraft?.nodes.find((item) => item.nodeId !== nodeId)?.nodeId ?? null : previous));
+      const nextSelectedNodeId = workflowDraft?.nodes.find((item) => item.nodeId !== nodeId)?.nodeId ?? null;
+      setSelectedEditorNodeId((previous) => (previous === nodeId ? nextSelectedNodeId : previous));
+      setSelectedRunNodeId((previous) => (previous === nodeId ? nextSelectedNodeId : previous));
+      setSelectedRunNodeDetail((previous) => (previous?.nodeId === nodeId ? null : previous));
     },
     [updateWorkflowDraft, workflowDraft?.nodes]
   );
@@ -4599,10 +4610,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           }
         )
       );
-      setSelectedEditorNodeId(nextNodeId);
+      selectWorkflowNode(nextNodeId);
       setDetailTab('designer');
     },
-    [clampFlowPosition, updateWorkflowDraft, workflowDraft]
+    [clampFlowPosition, selectWorkflowNode, updateWorkflowDraft, workflowDraft]
   );
 
   const handleFlowDrop = useCallback(
@@ -8431,7 +8442,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             }) as never}
             onNodesChange={handleFlowNodesChange}
             onConnect={handleFlowConnect}
-            onNodeClick={(_event: unknown, node: ReactFlowNode<FlowNodeData>) => setSelectedEditorNodeId(node.id)}
+            onNodeClick={(_event: unknown, node: ReactFlowNode<FlowNodeData>) => selectWorkflowNode(node.id)}
             connectionLineType={ConnectionLineType.SmoothStep}
             defaultEdgeOptions={{
               type: 'smoothstep',
@@ -9142,7 +9153,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   key={node.nodeId}
                   type="button"
                   className={clsx(styles.nodePill, selectedRunNodeId === node.nodeId && styles.nodePillActive)}
-                  onClick={() => setSelectedRunNodeId(node.nodeId)}
+                  onClick={() => selectWorkflowNode(node.nodeId)}
                   title={nodeRun?.status ?? 'not executed'}
                 >
                   {node.nodeId}
