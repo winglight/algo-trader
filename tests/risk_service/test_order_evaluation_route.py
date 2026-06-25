@@ -27,10 +27,11 @@ class _RiskServiceStub:
 
 
 class _RiskServiceV2Stub:
-    def __init__(self, preview_events=()) -> None:
+    def __init__(self, preview_events=(), positions_by_symbol: dict[str, float] | None = None) -> None:
         self.evaluate_calls = 0
         self.preview_calls = 0
         self.preview_events = tuple(preview_events)
+        self.positions_by_symbol = dict(positions_by_symbol or {})
 
     async def resolve_current_position(self, _symbol: str, **_kwargs) -> float | None:
         return 0.0
@@ -42,6 +43,9 @@ class _RiskServiceV2Stub:
     async def preview_order_events(self, _context):
         self.preview_calls += 1
         return self.preview_events
+
+    async def resolve_open_positions_by_symbol(self) -> dict[str, float]:
+        return dict(self.positions_by_symbol)
 
 
 class _SpecRuntimeRegistryStub:
@@ -307,6 +311,55 @@ async def test_evaluate_order_v2_blocks_on_strategy_spec_max_risk_per_trade() ->
     assert response.events[0].id == "max_risk_per_trade.default"
     assert response.events[0].metrics["estimatedRisk"] == pytest.approx(224.4516, rel=1e-4)
     assert response.events[0].metrics["maxRiskPerTrade"] == 100
+    assert risk_service.preview_calls == 1
+    assert risk_service.evaluate_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_evaluate_order_v2_blocks_when_max_open_positions_reached() -> None:
+    risk_service = _RiskServiceV2Stub(positions_by_symbol={"MNQ": 1.0})
+    registry = _SpecRuntimeRegistryStub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=registry,
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        workflowId="wf-1",
+        strategyId="pkg-1",
+        specHash="hash-1",
+        decisionTraceId="dt-position",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.pkg-1",
+            "enabled": True,
+            "rules": {
+                "position": [
+                    {
+                        "ruleId": "position.max_open",
+                        "type": "max_open_positions",
+                        "enabled": True,
+                        "params": {"maxOpenPositions": 1},
+                    }
+                ],
+            },
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert response.permitted is False
+    assert "reached or exceeds max" in str(response.reason)
+    assert response.events[0].id == "position.max_open"
+    assert response.events[0].metrics["currentOpenPositions"] == 1
+    assert response.events[0].metrics["currentSymbolPosition"] == 1.0
+    assert response.events[0].metrics["isReducingExistingPosition"] is False
     assert risk_service.preview_calls == 1
     assert risk_service.evaluate_calls == 0
 

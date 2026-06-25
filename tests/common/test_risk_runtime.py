@@ -314,6 +314,43 @@ def test_runtime_risk_rule_max_open_positions_blocks_new_symbol() -> None:
     assert result["metrics"]["proposedOpenPositions"] == 2
 
 
+def test_runtime_risk_rule_max_open_positions_blocks_same_symbol_add_on() -> None:
+    result = evaluate_runtime_risk_rule(
+        {
+            "ruleId": "position.max_open",
+            "type": "max_open_positions",
+            "params": {"maxOpenPositions": 1},
+        },
+        scope="position",
+        signal={"symbol": "MNQ", "side": "BUY", "quantity": 1},
+        positions_by_symbol={"MNQ": 1},
+    )
+
+    assert result is not None
+    assert result["decision"] == "block"
+    assert result["metrics"]["currentOpenPositions"] == 1
+    assert result["metrics"]["proposedOpenPositions"] == 1
+    assert result["metrics"]["isReducingExistingPosition"] is False
+
+
+def test_runtime_risk_rule_max_open_positions_allows_reducing_existing_position() -> None:
+    result = evaluate_runtime_risk_rule(
+        {
+            "ruleId": "position.max_open",
+            "type": "max_open_positions",
+            "params": {"maxOpenPositions": 1},
+        },
+        scope="position",
+        signal={"symbol": "MNQ", "side": "SELL", "quantity": 1},
+        positions_by_symbol={"MNQ": 1},
+    )
+
+    assert result is not None
+    assert result["decision"] == "allow"
+    assert result["metrics"]["currentOpenPositions"] == 1
+    assert result["metrics"]["isReducingExistingPosition"] is True
+
+
 def test_runtime_risk_rule_max_symbol_position_blocks_added_quantity() -> None:
     result = evaluate_runtime_risk_rule(
         {

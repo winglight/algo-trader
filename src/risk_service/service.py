@@ -4718,6 +4718,29 @@ class RiskService:
             return None
         return position.quantity
 
+    async def resolve_open_positions_by_symbol(self) -> dict[str, float]:
+        store = self._state_store
+        if store is None:
+            return {}
+        positions = await store.list_positions()
+        result: dict[str, float] = {}
+        seen: set[tuple[str, str | None, int | None, str | None]] = set()
+        for position in positions:
+            symbol = str(position.symbol or "").strip().upper()
+            if not symbol:
+                continue
+            key = (
+                symbol,
+                str(position.local_symbol).strip().upper() if position.local_symbol else None,
+                int(position.contract_id) if position.contract_id is not None else None,
+                str(position.account).strip() if position.account else None,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            result[symbol] = result.get(symbol, 0.0) + float(position.quantity or 0.0)
+        return result
+
     async def resolve_market_price(self, symbol: str) -> float | None:
         store = self._state_store
         if store is None:
