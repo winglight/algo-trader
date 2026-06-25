@@ -233,6 +233,13 @@ class RiskDataMonitor:
             LOGGER.exception("Order fill subscription task failed for channel %s", channel)
 
     async def _evaluate_price(self, price: PriceState) -> None:
+        if self._service.is_symbol_disabled(price.symbol):
+            LOGGER.info(
+                "Skipping risk evaluation for disabled symbol %s",
+                price.symbol,
+                extra={"event": "risk.symbol.disabled", "symbol": price.symbol},
+            )
+            return
         position = await self._state.get_position(price.symbol)
         if position is None:
             return
@@ -269,6 +276,13 @@ class RiskDataMonitor:
         for position in positions:
             if abs(position.quantity) < 1e-9:
                 continue
+            if self._service.is_symbol_disabled(position.symbol):
+                LOGGER.info(
+                    "Skipping risk evaluation for disabled symbol %s",
+                    position.symbol,
+                    extra={"event": "risk.symbol.disabled", "symbol": position.symbol},
+                )
+                continue
             price = await self._state.get_price(
                 position.symbol,
                 local_symbol=position.local_symbol,
@@ -291,6 +305,13 @@ class RiskDataMonitor:
     async def _evaluate_position(
         self, position: PositionState, price: PriceState | None
     ) -> None:
+        if self._service.is_symbol_disabled(position.symbol):
+            LOGGER.info(
+                "Skipping risk evaluation for disabled symbol %s",
+                position.symbol,
+                extra={"event": "risk.symbol.disabled", "symbol": position.symbol},
+            )
+            return
         market_price = self._resolve_market_price(price)
         price_diagnostics = self._describe_price_diagnostics(price)
         if self._service.is_position_snapshot_stale(position) and market_price is None:

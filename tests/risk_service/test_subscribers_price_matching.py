@@ -176,6 +176,42 @@ async def test_risk_monitor_skips_closed_market_position_without_live_price() ->
 
 
 @pytest.mark.asyncio
+async def test_risk_monitor_skips_disabled_symbol_position() -> None:
+    settings = RiskServiceSettings()
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    evaluated: list[str] = []
+
+    async def _capture_evaluate(context):
+        evaluated.append(context.symbol)
+        return tuple()
+
+    service.evaluate_position = _capture_evaluate  # type: ignore[method-assign]
+    position = PositionState(
+        symbol="IBKR",
+        quantity=2.133,
+        avg_cost=34.058556,
+        sec_type="STK",
+        exchange="SMART",
+        local_symbol="IBKR",
+        contract_id=43645865,
+        updated_at=datetime.now(timezone.utc),
+    )
+    price = PriceState(
+        symbol="IBKR",
+        last=92.75,
+        timestamp=datetime.now(timezone.utc),
+        local_symbol="IBKR",
+        contract_id=43645865,
+    )
+
+    await monitor._evaluate_position(position, price)
+
+    assert evaluated == []
+
+
+@pytest.mark.asyncio
 async def test_stale_market_price_skips_evaluation_and_throttles_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

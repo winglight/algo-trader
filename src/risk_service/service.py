@@ -496,6 +496,11 @@ class RiskService:
             0.0, float(getattr(self.settings, "alert_dedup_seconds", 0.0) or 0.0)
         )
         self._alert_dedup_cache: dict[str, datetime] = {}
+        self._disabled_symbols = frozenset(
+            symbol.strip().upper()
+            for symbol in getattr(self.settings, "disabled_symbols", ())
+            if isinstance(symbol, str) and symbol.strip()
+        )
         self._exit_symbol_stats: dict[str, ExitSymbolStats] = {}
         self._order_runner_exit_states: dict[str, _OrderRunnerExitState] = {}
         self._order_runner_execution_audit: dict[str, _OrderRunnerExecutionAudit] = {}
@@ -2999,6 +3004,10 @@ class RiskService:
             return None
         return cleaned or None
 
+    def is_symbol_disabled(self, symbol: str | None) -> bool:
+        normalized = self._normalize_symbol(symbol)
+        return bool(normalized and normalized in self._disabled_symbols)
+
     def _normalize_timeframe(self, timeframe: str | None) -> str | None:
         if timeframe is None:
             return None
@@ -3880,6 +3889,8 @@ class RiskService:
             symbol = self._normalize_symbol(rule.symbol)
             if not symbol:
                 continue
+            if self.is_symbol_disabled(symbol):
+                continue
             timeframe = None
             target_timeframe = self._rule_atr_timeframe(rule)
             if target_timeframe is not None:
@@ -3920,6 +3931,8 @@ class RiskService:
         for position in positions:
             symbol = self._normalize_symbol(getattr(position, "symbol", None))
             if not symbol:
+                continue
+            if self.is_symbol_disabled(symbol):
                 continue
             quantity = getattr(position, "quantity", None)
             if not isinstance(quantity, (int, float)) or not math.isfinite(float(quantity)):
@@ -4441,6 +4454,8 @@ class RiskService:
         for position in positions:
             symbol = self._normalize_symbol(getattr(position, "symbol", None))
             if not symbol:
+                continue
+            if self.is_symbol_disabled(symbol):
                 continue
             quantity = getattr(position, "quantity", None)
             if not isinstance(quantity, (int, float)) or not math.isfinite(float(quantity)):

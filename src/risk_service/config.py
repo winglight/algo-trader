@@ -101,6 +101,7 @@ class RiskServiceSettings:
     price_ticker_stale_seconds: float | None = 60.0
     price_account_stale_seconds: float | None = 60.0
     position_snapshot_stale_seconds: float | None = 120.0
+    disabled_symbols: Tuple[str, ...] = ("IBKR",)
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -193,6 +194,7 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_PRICE_TICKER_STALE_SECONDS": defaults.price_ticker_stale_seconds,
         "RISK_PRICE_ACCOUNT_STALE_SECONDS": defaults.price_account_stale_seconds,
         "RISK_POSITION_SNAPSHOT_STALE_SECONDS": defaults.position_snapshot_stale_seconds,
+        "RISK_DISABLED_SYMBOLS": defaults.disabled_symbols,
         "RISK_MARKET_DATA_BASE_URL": defaults.market_data_rest_base_url,
         "RISK_EXIT_POSITION_EPSILON": defaults.exit_position_epsilon,
         "RISK_EXIT_ORDER_GUARD_SECONDS": defaults.exit_order_guard_seconds,
@@ -610,6 +612,12 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         and position_snapshot_stale_seconds <= 0
     ):
         position_snapshot_stale_seconds = None
+    disabled_symbols = tuple(
+        symbol.strip().upper()
+        for symbol in _split_env_list(env_map.get("RISK_DISABLED_SYMBOLS"))
+    )
+    if not disabled_symbols and "RISK_DISABLED_SYMBOLS" not in env_map:
+        disabled_symbols = defaults.disabled_symbols
 
     return RiskServiceSettings(
         app_name=app_name,
@@ -665,6 +673,7 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         price_ticker_stale_seconds=price_ticker_stale_seconds,
         price_account_stale_seconds=price_account_stale_seconds,
         position_snapshot_stale_seconds=position_snapshot_stale_seconds,
+        disabled_symbols=disabled_symbols,
         price_normalization_rules=price_normalization_rules,
         service_registry_enabled=_coerce_bool(
             env_map.get("RISK_SERVICE_REGISTRY_ENABLED"),
