@@ -713,6 +713,37 @@ def test_manual_input_action_updates_source_text_and_media() -> None:
     asyncio.run(scenario())
 
 
+def test_link_strategy_action_publishes_source_update() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        publisher = _CapturePublisher()
+        service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
+
+        _, source = await service.apply_action(
+            "src_realtime",
+            StudioResearchActionRequest(
+                actionType="link_strategy",
+                linkedWorkflowId="wf-research-linked",
+                metadata={"source": "workflow_save"},
+            ),
+        )
+
+        assert source.latest_action is not None
+        assert source.latest_action["linkedWorkflowId"] == "wf-research-linked"
+        assert source.source["linkedWorkflowId"] == "wf-research-linked"
+        event = next(
+            payload
+            for channel, payload in publisher.messages
+            if channel == "strategy_studio.research"
+            and payload.get("eventType") == "research.source.action_applied"
+        )
+        assert event["sourceId"] == "src_realtime"
+        assert event["source"]["source"]["linkedWorkflowId"] == "wf-research-linked"
+        assert event["source"]["latestAction"]["linkedWorkflowId"] == "wf-research-linked"
+
+    asyncio.run(scenario())
+
+
 def test_evaluate_source_sends_brief_target_and_idea_json_attachment() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()

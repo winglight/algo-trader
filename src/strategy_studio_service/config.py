@@ -42,7 +42,11 @@ class StrategyStudioServiceSettings:
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
     websocket_auth_optional: bool = True
-    websocket_channels: tuple[str, ...] = ("strategy_studio.research",)
+    websocket_channels: tuple[str, ...] = (
+        "strategy_studio.research",
+        "strategy_studio.run",
+        "strategy_studio.job",
+    )
     bundle_signature_key_id: str = "studio-default"
     bundle_signature_secret: str = "strategy-studio-dev-signing-secret"
     coded_signal_execution_mode: str = "in_process"

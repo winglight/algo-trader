@@ -1147,20 +1147,17 @@ function StudioResearchInboxPage({
   };
 
   const linkedWorkflowId = (source: StudioResearchSource | null | undefined): string | null => {
-    const value = source?.latestAction?.linkedWorkflowId;
+    const sourcePayloadValue = isRecord(source?.source) ? source.source.linkedWorkflowId : null;
+    const actionValue = source?.latestAction?.linkedWorkflowId;
+    const value = typeof sourcePayloadValue === 'string' && sourcePayloadValue.trim()
+      ? sourcePayloadValue
+      : actionValue;
     const workflowId = typeof value === 'string' && value.trim() ? value.trim() : null;
     return workflowId && !missingWorkflowIds.has(workflowId) ? workflowId : null;
   };
 
-  const sourceWithEffectiveWorkflowLink = (source: StudioResearchSource): StudioResearchSource => {
-    const latestAction = source.latestAction && typeof source.latestAction === 'object'
-      ? { ...source.latestAction, linkedWorkflowId: null }
-      : source.latestAction;
-    return { ...source, latestAction };
-  };
-
   const generateWorkflow = (source: StudioResearchSource) => {
-    onOpenAgentForIdea?.(sourceWithEffectiveWorkflowLink(source), 'workflow');
+    onOpenAgentForIdea?.(source, 'workflow');
     setError(null);
     setFeedback(null);
   };

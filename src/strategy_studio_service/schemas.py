@@ -938,6 +938,7 @@ class StrategyStudioWorkflowVersionSummary(BaseModel):
 
     workflow_id: str = Field(alias="workflowId")
     version: int
+    parent_version: int | None = Field(default=None, alias="parentVersion")
     change_note: str | None = Field(default=None, alias="changeNote")
     is_active_version: bool = Field(default=False, alias="isActiveVersion")
     is_latest_version: bool = Field(default=False, alias="isLatestVersion")

@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .schemas import StrategyStudioWorkflowDefinition
+
 
 class StudioBacktestBar(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="allow")
@@ -111,6 +113,7 @@ class StudioBacktestRunCreateRequest(BaseModel):
     workflow_version: int | None = Field(default=None, alias="workflowVersion")
     spec_source: str = Field(default="workflow_snapshot", alias="specSource")
     spec_hash: str | None = Field(default=None, alias="specHash")
+    workflow_snapshot: StrategyStudioWorkflowDefinition | None = Field(default=None, alias="workflowSnapshot")
     name: str | None = None
     symbols: list[str] = Field(default_factory=list)
     timeframe: str = "1m"

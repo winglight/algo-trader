@@ -14,6 +14,11 @@ from .indicators import (
     wma_series,
 )
 from .basic_signal_rules import evaluate_basic_signal_rule
+from .ae_smf import (
+    AeSmfEvaluation,
+    evaluate_ae_smf_liquidity_sweep,
+    supports_ae_smf_semantics,
+)
 from .trend_context import (
     TrendBiasContext,
     TrendBiasPoint,
@@ -38,12 +43,14 @@ from .live_guardrails import (
 __all__ = [
     "TrendBiasContext",
     "TrendBiasPoint",
+    "AeSmfEvaluation",
     "adx_series",
     "atr_series",
     "compute_trend_bias_series",
     "emit_combined_rsi_pivot_reversal_signals",
     "emit_trendtracker_state_machine_signals",
     "evaluate_basic_signal_rule",
+    "evaluate_ae_smf_liquidity_sweep",
     "evaluate_combined_rsi_pivot_reversal",
     "evaluate_live_entry_guardrails",
     "evaluate_volatility_range_gate",
@@ -56,6 +63,7 @@ __all__ = [
     "resolve_spread_ticks",
     "resolve_total_depth",
     "rsi_series",
+    "supports_ae_smf_semantics",
     "trend_bias_context_at",
     "wma_series",
 ]

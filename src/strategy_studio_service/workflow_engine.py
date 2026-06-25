@@ -27,12 +27,14 @@ from src.common.strategy_semantics import (
     adx_series as _shared_adx_series,
     atr_series as _shared_atr_series,
     emit_trendtracker_state_machine_signals,
+    evaluate_ae_smf_liquidity_sweep,
     evaluate_basic_signal_rule,
     evaluate_combined_rsi_pivot_reversal,
     evaluate_volatility_range_gate,
     hma_series as _shared_hma_series,
     percentile_linear as _shared_percentile_linear,
     rsi_series as _shared_rsi_series,
+    supports_ae_smf_semantics,
 )
 
 from .builtin_nodes import (
@@ -734,10 +736,24 @@ class StrategyStudioWorkflowEngine:
                 nodeType="decision.signal_rule_engine",
                 title="Signal Rule Engine",
                 category="decision",
-                description="根据 feature_set 输出基础 decision_result。",
+                description="根据 feature_set 和规则配置输出 decision_result。",
                 inputKeys=["features"],
-                configSchema={"required": []},
-                uiSchema={"fields": []},
+                configSchema={
+                    "required": [],
+                    "properties": {
+                        "thresholds": {
+                            "type": "object",
+                            "properties": {
+                                "pBuyLong": {"type": "number", "minimum": 0, "maximum": 1},
+                                "pBuyShort": {"type": "number", "minimum": 0, "maximum": 1},
+                            },
+                        }
+                    },
+                },
+                uiSchema={"fields": [
+                    {"name": "thresholds.pBuyLong", "component": "number", "label": "pBuy long threshold"},
+                    {"name": "thresholds.pBuyShort", "component": "number", "label": "pBuy short threshold"},
+                ]},
                 outputSchema={"type": "object", "required": ["type", "data"]},
             ),
             "decision.coded_signal": StrategyStudioNodeDefinition(
@@ -2150,7 +2166,7 @@ class StrategyStudioWorkflowEngine:
         self,
         node: StrategyStudioWorkflowNode,
         inputs: dict[str, Any],
-        _: WorkflowExecutionContext,
+        context: WorkflowExecutionContext,
     ) -> dict[str, Any]:
         bars_payload = inputs.get("bars")
         rows = self._extract_bars_rows(bars_payload)
@@ -2189,10 +2205,38 @@ class StrategyStudioWorkflowEngine:
             ),
             "timeframe": rows[-1].get("timeframe") or rows[-1].get("interval"),
         }
+        ae_smf_rows: list[dict[str, Any]] = []
+        if any(
+            isinstance(item, Mapping)
+            and str(item.get("type") or "")
+            in {
+                "confirmed_pivot_pools",
+                "liquidity_sweep",
+                "online_draw_on_liquidity_feature_set",
+                "ucb_threshold_by_trend_strength_regime",
+            }
+            for item in node.config.get("features", [])
+            if isinstance(node.config.get("features"), Sequence) and not isinstance(node.config.get("features"), (str, bytes))
+        ):
+            ae_smf = evaluate_ae_smf_liquidity_sweep(
+                rows,
+                node.config,
+                {"rules": [{"signal": "long", "all": ["barIndex < 0"]}]},
+                symbol=str(latest.get("symbol") or context.variables.get("symbol") or context.workflow.execution_profile.symbol or ""),
+                replay_source="workflow_engine_indicator_pack",
+            )
+            ae_smf_rows = ae_smf.feature_rows
+            if ae_smf_rows:
+                latest = {**latest, **ae_smf_rows[-1]}
         return {
             "type": "feature_set",
-            "data": {"latest": latest, "rows": len(rows), "symbol": rows[-1].get("symbol")},
-            "meta": {"featureNames": sorted(latest.keys())},
+            "data": {
+                "latest": latest,
+                "rows": len(rows),
+                "symbol": rows[-1].get("symbol"),
+                **({"featureRows": ae_smf_rows} if ae_smf_rows else {}),
+            },
+            "meta": {"featureNames": sorted(latest.keys()), "indicatorConfig": dict(node.config)},
             "trace": {},
             "artifacts": {"bars": rows},
             "stats": {"rows": len(rows)},
@@ -2251,6 +2295,48 @@ class StrategyStudioWorkflowEngine:
             or context.variables.get("symbol")
             or context.workflow.execution_profile.symbol,
         }
+        if supports_ae_smf_semantics(self._indicator_config_from_features(features), node.config):
+            ae_smf = evaluate_ae_smf_liquidity_sweep(
+                bars,
+                self._indicator_config_from_features(features),
+                node.config,
+                symbol=str(latest.get("symbol") or ""),
+                replay_source="workflow_engine_signal_rule_engine",
+            )
+            runtime_mode = str(context.variables.get("runtimeMode") or context.workflow.execution_profile.mode or "").strip().lower()
+            if runtime_mode == "backtest":
+                runtime_signals = list(ae_smf.signals)
+            else:
+                latest_index = len(bars) - 1
+                runtime_signals = [
+                    signal for signal in ae_smf.signals if int(signal.get("barIndex") or -1) == latest_index
+                ]
+            latest_signal = runtime_signals[-1] if runtime_signals else None
+            latest_feature = ae_smf.feature_rows[-1] if ae_smf.feature_rows else latest
+            action = str(latest_signal.get("action") or "HOLD").upper() if latest_signal else "HOLD"
+            confidence = _coerce_float(latest_signal.get("confidence")) if latest_signal else 0.0
+            return {
+                "type": "decision_result",
+                "data": {
+                    **dict(latest_feature),
+                    "action": action,
+                    "confidence": confidence,
+                    "reason": latest_signal.get("reason") if latest_signal else "ae_smf_no_signal",
+                    **(dict(latest_signal) if latest_signal else {}),
+                },
+                "meta": {"engine": "ae_smf_shared", "signals": len(ae_smf.signals)},
+                "trace": {
+                    "rule": "ae_smf_liquidity_sweep",
+                    "signals": len(ae_smf.signals),
+                    "runtimeSignals": len(runtime_signals),
+                    "latestFeature": latest_feature,
+                },
+                "artifacts": {"featureRows": ae_smf.feature_rows},
+                "stats": {"signals": len(ae_smf.signals), "runtimeSignals": len(runtime_signals)},
+                "signals": ae_smf.signals,
+                "runtimeSignals": runtime_signals,
+                "latestSignal": latest_signal,
+            }
         contract_identity = (
             _extract_contract_identity(context.variables.get("contractIdentity"))
             or _extract_contract_identity(context.variables.get("contract"))
@@ -2333,6 +2419,18 @@ class StrategyStudioWorkflowEngine:
             reason=reason,
             trace=trace,
         )
+
+    @staticmethod
+    def _indicator_config_from_features(features: Any) -> Mapping[str, Any]:
+        if not isinstance(features, Mapping):
+            return {}
+        meta = features.get("meta")
+        if isinstance(meta, Mapping) and isinstance(meta.get("indicatorConfig"), Mapping):
+            return meta["indicatorConfig"]
+        config = features.get("config")
+        if isinstance(config, Mapping):
+            return config
+        return {}
 
     def _evaluate_combined_rsi_pivot_reversal_rule(
         self,

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime, time, timedelta
 from typing import Any, Mapping
 from urllib.parse import parse_qs, urlparse
 
@@ -96,6 +97,45 @@ from .simulation_runner import StudioSimulationRunner
 __all__ = ["create_app"]
 
 LOGGER = logging.getLogger(__name__)
+
+_WORKFLOW_RUN_CLEANUP_TIME_UTC = time(hour=0, minute=5, tzinfo=UTC)
+
+
+def _workflow_run_cleanup_cutoff() -> datetime:
+    now = datetime.now(UTC)
+    return datetime.combine(now.date(), time.min, tzinfo=UTC)
+
+
+def _next_workflow_run_cleanup_delay() -> float:
+    now = datetime.now(UTC)
+    next_run = datetime.combine(now.date(), _WORKFLOW_RUN_CLEANUP_TIME_UTC)
+    if next_run <= now:
+        next_run += timedelta(days=1)
+    return max(1.0, (next_run - now).total_seconds())
+
+
+async def _run_workflow_run_cleanup_loop(
+    service: StrategyStudioService,
+    *,
+    stop_event: asyncio.Event,
+) -> None:
+    while not stop_event.is_set():
+        cutoff = _workflow_run_cleanup_cutoff()
+        try:
+            deleted = await service.purge_workflow_runs_started_before(cutoff)
+            if deleted:
+                LOGGER.info(
+                    "Purged %d Strategy Studio workflow run(s) before %s",
+                    deleted,
+                    cutoff.isoformat(),
+                )
+        except Exception:
+            LOGGER.exception("Failed to purge old Strategy Studio workflow runs")
+        delay = _next_workflow_run_cleanup_delay()
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=delay)
+        except asyncio.TimeoutError:
+            continue
 _TRUTHY = {"1", "true", "yes", "on"}
 
 
@@ -285,6 +325,8 @@ def create_app(
         client_bootstrap_task: asyncio.Task[None] | None = None
         websocket_forwarder_stop: asyncio.Event | None = None
         websocket_forwarder_task: asyncio.Task[None] | None = None
+        workflow_run_cleanup_stop: asyncio.Event | None = None
+        workflow_run_cleanup_task: asyncio.Task[None] | None = None
         try:
             database_engine = _require_database_engine(env_map)
             workspace_repository = StrategyStudioWorkspaceRepository(
@@ -484,6 +526,11 @@ def create_app(
                 worker_pool_base_url_template=settings.worker_pool_base_url_template,
             )
             app.state.strategy_studio_service = service
+            workflow_run_cleanup_stop = asyncio.Event()
+            workflow_run_cleanup_task = asyncio.create_task(
+                _run_workflow_run_cleanup_loop(service, stop_event=workflow_run_cleanup_stop),
+                name="strategy-studio-workflow-run-cleanup",
+            )
             backtest_runner = StudioBacktestRunner(service, repository=backtest_repository)
             await backtest_runner.initialize()
             app.state.strategy_studio_backtest_runner = backtest_runner
@@ -585,6 +632,12 @@ def create_app(
             app.state.llm_log_store = llm_log_store
             yield
         finally:
+            if workflow_run_cleanup_stop is not None:
+                workflow_run_cleanup_stop.set()
+            if workflow_run_cleanup_task is not None:
+                workflow_run_cleanup_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await workflow_run_cleanup_task
             if websocket_forwarder_stop is not None:
                 websocket_forwarder_stop.set()
             if websocket_forwarder_task is not None:

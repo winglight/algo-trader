@@ -220,6 +220,12 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         )
         await self.execute(
             """
+            ALTER TABLE studio_workflow_versions
+            ADD COLUMN IF NOT EXISTS parent_version INT NULL
+            """
+        )
+        await self.execute(
+            """
             UPDATE studio_workflow_versions
             SET updated_at = created_at
             WHERE updated_at IS NULL
@@ -273,6 +279,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         previous_version = int(existing.get("current_version") or 0) if existing else 0
         latest_version = await self.get_latest_workflow_version_number(workflow.workflow_id)
         current_version = max(previous_version, latest_version) + 1 if record_version or previous_version <= 0 else previous_version
+        parent_version = previous_version if record_version and previous_version > 0 else None
         workflow_json = json.dumps(workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":"))
         existing_workflow_json = str(existing.get("workflow_json") or "") if existing else ""
         normalized_change_note = str(change_note or "").strip() or "autosave"
@@ -332,12 +339,13 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     INSERT INTO studio_workflow_versions
-                    (workflow_id, version, workflow_json, change_note, created_by, updated_at)
-                    VALUES (?, ?, ?, ?, NULL, UTC_TIMESTAMP())
+                    (workflow_id, version, parent_version, workflow_json, change_note, created_by, updated_at)
+                    VALUES (?, ?, ?, ?, ?, NULL, UTC_TIMESTAMP())
                     """,
                     (
                         workflow.workflow_id,
                         previous_version,
+                        None,
                         existing_workflow_json,
                         "baseline",
                     ),
@@ -346,12 +354,13 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             await self.execute(
                 """
                 INSERT INTO studio_workflow_versions
-                (workflow_id, version, workflow_json, change_note, created_by, updated_at)
-                VALUES (?, ?, ?, ?, NULL, UTC_TIMESTAMP())
+                (workflow_id, version, parent_version, workflow_json, change_note, created_by, updated_at)
+                VALUES (?, ?, ?, ?, ?, NULL, UTC_TIMESTAMP())
                 """,
                 (
                     workflow.workflow_id,
                     current_version,
+                    parent_version,
                     workflow_json,
                     normalized_change_note,
                 ),
@@ -365,12 +374,13 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     INSERT INTO studio_workflow_versions
-                    (workflow_id, version, workflow_json, change_note, created_by, updated_at)
-                    VALUES (?, ?, ?, ?, NULL, UTC_TIMESTAMP())
+                    (workflow_id, version, parent_version, workflow_json, change_note, created_by, updated_at)
+                    VALUES (?, ?, ?, ?, ?, NULL, UTC_TIMESTAMP())
                     """,
                     (
                         workflow.workflow_id,
                         current_version,
+                        None,
                         workflow_json,
                         "active metadata update",
                     ),
@@ -517,7 +527,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         offset = max(page - 1, 0) * page_size
         rows = await self.fetch_all(
             f"""
-            SELECT version, change_note, updated_at
+            SELECT version, parent_version, change_note, updated_at
             FROM studio_workflow_versions
             WHERE {where_clause}
             ORDER BY version DESC
@@ -528,6 +538,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         items = [
             {
                 "version": int(row.get("version") or 0),
+                "parentVersion": int(row["parent_version"]) if row.get("parent_version") is not None else None,
                 "changeNote": str(row.get("change_note") or "").strip() or None,
                 "updatedAt": _normalize_timestamp(row.get("updated_at")),
             }
@@ -761,6 +772,30 @@ class StrategyStudioWorkflowRunRepository(BaseRepository):
             (workflow_id,),
         )
         await self.execute("DELETE FROM studio_workflow_runs WHERE workflow_id = ?", (workflow_id,))
+
+    async def purge_runs_started_before(self, cutoff: datetime) -> int:
+        rows = await self.fetch_all(
+            """
+            SELECT run_id
+            FROM studio_workflow_runs
+            WHERE started_at < ?
+            """,
+            (_to_sql_datetime(cutoff),),
+        )
+        run_ids = [str(row["run_id"]) for row in rows if row.get("run_id")]
+        if not run_ids:
+            return 0
+        placeholders = ", ".join("?" for _ in run_ids)
+        parameters = tuple(run_ids)
+        await self.execute(
+            f"DELETE FROM studio_workflow_run_nodes WHERE run_id IN ({placeholders})",
+            parameters,
+        )
+        result = await self.execute(
+            f"DELETE FROM studio_workflow_runs WHERE run_id IN ({placeholders})",
+            parameters,
+        )
+        return int(result.rowcount or len(run_ids))
 
 
 class StrategyStudioWorkspaceStore:
@@ -1372,6 +1407,22 @@ class StrategyStudioWorkflowRunStore:
             return
         await self._persist()
 
+    async def purge_runs_started_before(self, cutoff: datetime) -> int:
+        removed = [
+            run_id
+            for run_id, run in self._runs.items()
+            if _parse_utc_datetime(run.started_at) is not None and _parse_utc_datetime(run.started_at) < cutoff
+        ]
+        if not removed:
+            return 0
+        self._runs = {run_id: run for run_id, run in self._runs.items() if run_id not in set(removed)}
+        if isinstance(self._repository, StrategyStudioWorkflowRunRepository):
+            await self._repository.purge_runs_started_before(cutoff)
+            self._updated_at = datetime.now(UTC).isoformat()
+            return len(removed)
+        await self._persist()
+        return len(removed)
+
     def _decode_payload(self, payload: Mapping[str, Any]) -> None:
         self._runs = {}
         items = payload.get("items")
@@ -1495,6 +1546,19 @@ def _to_sql_datetime(value: Any) -> str | None:
     if dt.tzinfo is not None:
         dt = dt.astimezone(UTC).replace(tzinfo=None)
     return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _parse_utc_datetime(value: Any) -> datetime | None:
+    normalized = _normalize_timestamp(value)
+    if not normalized:
+        return None
+    try:
+        parsed = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _decode_workspace_payload(
