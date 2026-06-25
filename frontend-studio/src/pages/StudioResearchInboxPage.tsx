@@ -378,6 +378,13 @@ const mergeCollectRun = (items: StudioResearchCollectRun[], run: StudioResearchC
   next[existingIndex] = run;
   return next;
 };
+const appendCollectRunLog = (run: StudioResearchCollectRun, message: string): StudioResearchCollectRun => {
+  const normalized = message.trim();
+  if (!normalized || run.logs[run.logs.length - 1] === normalized) {
+    return run;
+  }
+  return { ...run, logs: [...run.logs, normalized] };
+};
 const mergeSource = (items: StudioResearchSource[], source: StudioResearchSource): StudioResearchSource[] => {
   const existingIndex = items.findIndex((item) => item.sourceId === source.sourceId);
   if (existingIndex < 0) {
@@ -722,6 +729,24 @@ function StudioResearchInboxPage({
           }
           if (isResearchSource(source)) {
             setSources((current) => mergeSource(current, source));
+          }
+          if (eventType === 'research.crawl.progress') {
+            const message = typeof payload.message === 'string' ? payload.message.trim() : '';
+            const runId = typeof payload.runId === 'string'
+              ? payload.runId
+              : isResearchCollectRun(run) ? run.runId : activeCollectRunIdRef.current;
+            if (message && runId) {
+              setCollectRuns((current) => current.map((item) => (
+                item.runId === runId ? appendCollectRunLog(item, message) : item
+              )));
+              setActiveCollectRun((current) => {
+                if (current?.runId === runId || activeCollectRunIdRef.current === runId) {
+                  activeCollectRunIdRef.current = runId;
+                  return current ? appendCollectRunLog(current, message) : current;
+                }
+                return current;
+              });
+            }
           }
           if (eventType === 'research.evaluation.queued' || eventType === 'research.evaluation.started') {
             if (eventSourceId) {

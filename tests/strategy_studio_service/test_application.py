@@ -1,5 +1,13 @@
-from src.strategy_studio_service.application import _effective_coded_signal_execution_mode
-from src.strategy_studio_service.config import StrategyStudioServiceSettings
+from fastapi.testclient import TestClient
+
+from src.strategy_studio_service.application import (
+    _effective_coded_signal_execution_mode,
+    create_app,
+)
+from src.strategy_studio_service.config import (
+    StrategyStudioServiceSettings,
+    load_strategy_studio_service_settings,
+)
 
 
 def test_worker_mode_enables_coded_signal_execution_inside_worker_container() -> None:
@@ -12,3 +20,40 @@ def test_main_service_keeps_coded_signal_execution_disabled() -> None:
     settings = StrategyStudioServiceSettings(coded_signal_execution_mode="disabled")
 
     assert _effective_coded_signal_execution_mode(settings, worker_mode=False) == "disabled"
+
+
+def test_strategy_studio_app_exposes_research_websocket_topic() -> None:
+    settings = StrategyStudioServiceSettings()
+    app = create_app(settings)
+
+    assert app.state.auth_optional is True
+    assert app.state.anonymous_username == settings.default_owner_user_id
+    assert "/ws/events" in {route.path for route in app.routes}
+
+
+def test_strategy_studio_research_websocket_accepts_anonymous_subscription() -> None:
+    app = create_app(StrategyStudioServiceSettings())
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/events") as websocket:
+        welcome = websocket.receive_json()
+        websocket.send_json({"action": "subscribe", "topics": ["strategy_studio.research"]})
+        ack = websocket.receive_json()
+
+    assert welcome["type"] == "welcome"
+    assert welcome["username"] == "guest"
+    assert ack == {
+        "type": "ack",
+        "action": "subscribe",
+        "topics": ["strategy_studio.research"],
+    }
+
+
+def test_strategy_studio_websocket_auth_optional_can_be_disabled(monkeypatch) -> None:
+    monkeypatch.setenv("STRATEGY_STUDIO_WEBSOCKET_AUTH_OPTIONAL", "false")
+
+    settings = load_strategy_studio_service_settings({})
+    app = create_app(settings)
+
+    assert settings.websocket_auth_optional is False
+    assert app.state.auth_optional is False
