@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
 
-from src.agents_service.schemas import AgentChatSession, AgentMessage
+from src.agents_service.schemas import AgentActionRun, AgentChatSession, AgentMessage, AgentRunEvent, AgentRunStep
 from src.agents_service.schemas import AgentArtifact
+from src.agents_service.config import AgentsServiceSettings
 from src.agents_service.service import AgentsService
+from src.common.discovery import ServiceDiscovery, ServiceInstance
 from src.common.ee_engine import SUPPORTED_EE_RULE_IDS
 from src.common.risk_runtime import SUPPORTED_RUNTIME_RISK_RULE_SCOPES, SUPPORTED_RUNTIME_RISK_RULE_TYPES
 
@@ -75,6 +78,80 @@ def test_strategy_intent_builds_workflow_draft_payload() -> None:
     assert workflow["runtimeSpecs"]["orderSpec"]["schemaVersion"] == "order.v2"
     assert workflow["nodes"][0]["type"] == "source.market_bars"
     assert workflow["nodes"][0]["config"]["intent"] == intent
+    assert workflow["origin"]["sourceType"] == "agent_generated"
+
+
+def test_agent_workflow_draft_normalization_rewrites_invalid_strategy_intent_origin() -> None:
+    service = AgentsService.__new__(AgentsService)
+
+    workflow = service._normalize_workflow_draft_payload(  # noqa: SLF001
+        {
+            "workflowId": "wrong",
+            "name": "Draft",
+            "origin": {"sourceType": "strategy_intent"},
+            "metadata": {"existing": True},
+            "nodes": [],
+            "edges": [],
+        },
+        workflow_id="agent-draft-fixed",
+        origin_source_type="agent_generated",
+        metadata={"generatedFrom": "strategy_intent"},
+    )
+
+    assert workflow["workflowId"] == "agent-draft-fixed"
+    assert workflow["origin"]["sourceType"] == "agent_generated"
+    assert workflow["metadata"]["existing"] is True
+    assert workflow["metadata"]["generatedFrom"] == "strategy_intent"
+
+
+class _FakeStrategyStudioDiscovery(ServiceDiscovery):
+    def __init__(self, url: str | None) -> None:
+        self.url = url
+        self.queries: list[str] = []
+
+    async def get_service(self, name: str) -> ServiceInstance | None:
+        self.queries.append(name)
+        if name != "strategy-studio" or not self.url:
+            return None
+        return ServiceInstance(name=name, url=self.url, status="online")
+
+
+@pytest.mark.asyncio
+async def test_strategy_studio_base_url_prefers_discovered_host_docker_internal() -> None:
+    discovery = _FakeStrategyStudioDiscovery("http://host.docker.internal:8112")
+    service = AgentsService.__new__(AgentsService)
+    service.settings = AgentsServiceSettings(strategy_studio_url="http://cloud-strategy-studio-service:8112")
+    service._service_discovery = discovery  # noqa: SLF001
+
+    urls = await service._strategy_studio_base_urls()  # noqa: SLF001
+
+    assert urls[0] == "http://host.docker.internal:8112"
+    assert "http://cloud-strategy-studio-service:8112" in urls
+
+
+@pytest.mark.asyncio
+async def test_strategy_studio_base_url_uses_config_when_discovery_empty() -> None:
+    discovery = _FakeStrategyStudioDiscovery(None)
+    service = AgentsService.__new__(AgentsService)
+    service.settings = AgentsServiceSettings(strategy_studio_url="http://cloud-strategy-studio-service:8112")
+    service._service_discovery = discovery  # noqa: SLF001
+
+    urls = await service._strategy_studio_base_urls()  # noqa: SLF001
+
+    assert urls == ["http://cloud-strategy-studio-service:8112"]
+
+
+def test_workflow_name_from_intent_removes_attachment_source_prefix() -> None:
+    service = AgentsService.__new__(AgentsService)
+    intent = {
+        "summary": "基于附件 subtitle.txt 的 hedge fund method / Markov regime idea：20日收益率三状态转移矩阵研究草案",
+    }
+
+    name = service._workflow_name_from_intent(intent)  # noqa: SLF001
+
+    assert name == "hedge fund method / Markov regime idea：20日收益率三状态转移矩阵研究草案"
+    assert "subtitle.txt" not in name
+    assert not name.startswith("基于附件")
 
 
 def test_generate_workflow_action_has_steps() -> None:
@@ -87,6 +164,65 @@ def test_generate_workflow_action_has_steps() -> None:
         "generate_workflow",
         "save_artifact",
     ]
+
+
+@pytest.mark.asyncio
+async def test_workflow_detail_prefers_session_context(monkeypatch) -> None:
+    service = AgentsService.__new__(AgentsService)
+    workflow = {
+        "workflowId": "wf-context",
+        "name": "Context Workflow",
+        "nodes": [],
+        "edges": [],
+    }
+    session = AgentChatSession(
+        sessionId="agent-session-context",
+        agentId="strategy_studio_agent",
+        title="Context",
+        messages=[],
+        state="awaiting_user_input",
+        artifacts=[],
+        context={"workflow": workflow},
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+
+    async def fail_fetch(_workflow_id: str) -> dict[str, object]:
+        raise AssertionError("Studio service should not be called when session context contains workflow")
+
+    monkeypatch.setattr(service, "_fetch_workflow_detail", fail_fetch)
+
+    detail = await service._resolve_current_workflow_detail(session, "wf-context")  # noqa: SLF001
+
+    assert detail["workflow"] == workflow
+    assert detail["workflowId"] == "wf-context"
+
+
+@pytest.mark.asyncio
+async def test_workflow_detail_falls_back_to_studio_when_context_is_summary(monkeypatch) -> None:
+    service = AgentsService.__new__(AgentsService)
+    session = AgentChatSession(
+        sessionId="agent-session-summary",
+        agentId="strategy_studio_agent",
+        title="Context",
+        messages=[],
+        state="awaiting_user_input",
+        artifacts=[],
+        context={"workflow": {"workflowId": "wf-summary", "name": "Summary Only"}},
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+    expected = {"workflow": {"workflowId": "wf-summary", "nodes": [], "edges": []}}
+
+    async def fetch_workflow(workflow_id: str) -> dict[str, object]:
+        assert workflow_id == "wf-summary"
+        return expected
+
+    monkeypatch.setattr(service, "_fetch_workflow_detail", fetch_workflow)
+
+    detail = await service._resolve_current_workflow_detail(session, "wf-summary")  # noqa: SLF001
+
+    assert detail == expected
 
 
 def test_workflow_generation_uses_clean_context_attachments() -> None:
@@ -127,7 +263,16 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert "workflow_generation_attachment_purpose" in variables
     assert "source.market_bars 或 input.market_bars" in variables["workflow_generation_hint"]
     assert "bars 输入" in variables["workflow_generation_hint"]
+    assert "workflow.origin.sourceType" in variables["workflow_generation_hint"]
+    assert "不得使用 strategy_intent" in variables["workflow_generation_hint"]
+    assert "禁止生成 decision.coded_signal" in variables["workflow_generation_hint"]
+    assert "notes/migrationDiff.requiresReview" in variables["workflow_generation_hint"]
+    assert "不能直接生成 Python 代码" in variables["workflow_generation_hint"]
     assert "related_workflow.json" not in variables["workflow_generation_attachment_purpose"]
+    schema_file = next(item for item in variables["files"] if item["name"] == "workflow_schema.json")
+    schema = json.loads(schema_file["content"])
+    origin_schema = schema["properties"]["workflow"]["properties"]["origin"]
+    assert origin_schema["properties"]["sourceType"]["enum"] == ["manual", "agent_generated", "imported"]
     assert "pinescript.pine" not in variables["attachment_context_hint"]
     assert "risk_ee_v2_operation_guide.md" not in variables["attachment_context_hint"]
     assert "strategy_studio_upgrade3.md" not in variables["attachment_context_hint"]
@@ -175,13 +320,14 @@ def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
     summary = AgentsService._build_workflow_spec_summary()  # noqa: SLF001
     graph_contract = summary["graphContract"]
 
-    assert graph_contract["requiredFlow"] == "source.market_bars/input.market_bars -> decision node -> execution.trade_signal_batch"
+    assert graph_contract["requiredFlow"] == "source.market_bars/input.market_bars -> feature/decision nodes -> execution.trade_signal_batch"
     assert graph_contract["requiredMarketDataSourceNodeTypes"] == ["source.market_bars", "input.market_bars"]
     assert graph_contract["requiredMarketDataEdge"] == {
-        "toNodeType": ["decision.coded_signal", "decision.signal_rule_engine"],
+        "toNodeType": ["decision.signal_rule_engine"],
         "toInputKey": "bars",
         "preferredFromPath": "$.data.bars",
     }
+    assert graph_contract["disallowedNodeTypesForGeneratedWorkflows"] == ["decision.coded_signal"]
     risk_rules = summary["runtimeSpecs"]["riskSpec"]["runtimeRules"]
     ee_rules = summary["runtimeSpecs"]["eeSpec"]["strategyEERules"]
     order_spec = summary["runtimeSpecs"]["orderSpec"]
@@ -267,6 +413,54 @@ def test_workflow_json_is_recognized_during_workflow_draft_flow() -> None:
     assert service._extract_workflow_content(payload)["workflowId"] == "agent-draft-test"  # noqa: SLF001
 
 
+@pytest.mark.asyncio
+async def test_modify_workflow_manual_workflow_json_uses_save_workflow_draft_flow(monkeypatch) -> None:
+    service = AgentsService.__new__(AgentsService)
+    service._session_store = _MemorySessionStore()  # noqa: SLF001
+    service._publish_session_update = _noop_publish_session_update  # noqa: SLF001
+
+    async def fail_validate(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("manual workflow JSON should not enter revision validation before Save Workflow")
+
+    monkeypatch.setattr(service, "_validate_workflow_content", fail_validate)
+    session = AgentChatSession(
+        sessionId="agent-session-modify-manual-workflow",
+        agentId="strategy_studio_agent",
+        title="Workflow Revision",
+        messages=[],
+        state="awaiting_user_input",
+        artifacts=[],
+        context={
+            "agentMode": "modify-workflow",
+            "workflow": {
+                "workflowId": "wf-existing",
+                "sourceWorkspaceId": "workspace-main",
+            },
+        },
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+    workflow_json = json.dumps(
+        {
+            "workflow": {
+                "workflowId": "wf-existing",
+                "name": "Existing Workflow",
+                "nodes": [],
+                "edges": [],
+            }
+        }
+    )
+
+    updated = await service._try_apply_manual_result(session, workflow_json)  # noqa: SLF001
+
+    assert updated is not None
+    assert updated.state == "workflow_draft_ready"
+    assert updated.artifacts[-1].type == "workflow_draft"
+    assert updated.artifacts[-1].metadata["workflowId"] == "wf-existing"
+    assert updated.artifacts[-1].metadata["sourceWorkspaceId"] == "workspace-main"
+    assert updated.messages[-1].actions[0].action_id == "save_workflow"
+
+
 class _MemorySessionStore:
     def __init__(self) -> None:
         self.session: AgentChatSession | None = None
@@ -278,6 +472,35 @@ class _MemorySessionStore:
 
 async def _noop_publish_session_update(session: AgentChatSession) -> None:
     return None
+
+
+class _MemoryRunStoreForCancel:
+    def __init__(self, run: AgentActionRun) -> None:
+        self.run = run
+        self.events: list[AgentRunEvent] = []
+
+    def get_run(self, run_id: str) -> AgentActionRun:
+        if run_id != self.run.run_id:
+            raise KeyError(run_id)
+        return self.run.model_copy(deep=True)
+
+    async def update_run(self, run: AgentActionRun) -> AgentActionRun:
+        self.run = run.model_copy(deep=True)
+        return self.run.model_copy(deep=True)
+
+    async def append_event(self, run_id: str, event: AgentRunEvent) -> AgentRunEvent:
+        self.events.append(event.model_copy(deep=True))
+        return event.model_copy(deep=True)
+
+
+class _MemorySessionStoreForCancel:
+    def __init__(self, session: AgentChatSession) -> None:
+        self.session = session
+
+    def get_session(self, session_id: str) -> AgentChatSession:
+        if session_id != self.session.session_id:
+            raise KeyError(session_id)
+        return self.session
 
 
 @pytest.mark.asyncio
@@ -319,6 +542,57 @@ async def test_invalid_workflow_json_in_draft_context_is_not_treated_as_strategy
     assert "Workflow" in updated.messages[-1].content
     assert "不是合法 JSON" in updated.messages[-1].content
     assert "Strategy Intent" not in updated.messages[-1].content
+
+
+@pytest.mark.asyncio
+async def test_cancel_run_marks_run_cancelled_and_cancels_task() -> None:
+    service = AgentsService.__new__(AgentsService)
+    run = AgentActionRun(
+        runId="agent-run-cancel",
+        sessionId="agent-session-cancel",
+        agentId="strategy_studio_agent",
+        actionId="generate_workflow",
+        status="running",
+        progress=50,
+        steps=[AgentRunStep(stepId="generate_workflow", title="Generate workflow draft", status="running")],
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+    session = AgentChatSession(
+        sessionId="agent-session-cancel",
+        agentId="strategy_studio_agent",
+        title="Test",
+        messages=[],
+        state="running",
+        artifacts=[],
+        context={"agentMode": "research-workflow"},
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+
+    async def sleeper() -> None:
+        await asyncio.sleep(60)
+
+    task = asyncio.create_task(sleeper())
+    service._run_store = _MemoryRunStoreForCancel(run)  # noqa: SLF001
+    service._session_store = _MemorySessionStoreForCancel(session)  # noqa: SLF001
+    service._run_tasks = {run.run_id: task}  # noqa: SLF001
+    service._event_publisher = None  # noqa: SLF001
+    service._build_contextual_actions = lambda session: []  # noqa: SLF001
+
+    async def fake_append_assistant_message(session: AgentChatSession, **kwargs) -> AgentChatSession:  # type: ignore[no-untyped-def]
+        session.state = str(kwargs.get("state") or session.state)
+        return session
+
+    service._append_assistant_message = fake_append_assistant_message  # noqa: SLF001
+
+    cancelled = await service.cancel_run(run.run_id)
+    await asyncio.sleep(0)
+
+    assert cancelled.status == "cancelled"
+    assert cancelled.finished_at is not None
+    assert service._run_tasks == {}  # noqa: SLF001
+    assert task.cancelled()
 
 
 @pytest.mark.asyncio
@@ -402,6 +676,42 @@ async def test_generate_strategy_intent_command_body_prefers_manual_intent_json(
 
 
 @pytest.mark.asyncio
+async def test_generate_strategy_intent_command_body_accepts_workflow_json_without_intent_artifact() -> None:
+    service = AgentsService.__new__(AgentsService)
+    captured: dict[str, str] = {}
+
+    async def fake_apply_manual_workflow_draft(session: AgentChatSession, workflow_payload: dict[str, object]) -> AgentChatSession:
+        captured["path"] = "workflow"
+        captured["workflowId"] = str(workflow_payload.get("workflowId"))
+        session.state = "workflow_draft_ready"
+        return session
+
+    async def fail_queue_action_run(session: AgentChatSession, action_id: str):  # type: ignore[no-untyped-def]
+        raise AssertionError("workflow JSON should not queue generate_strategy_intent")
+
+    service._apply_manual_workflow_draft = fake_apply_manual_workflow_draft  # noqa: SLF001
+    service._queue_action_run = fail_queue_action_run  # noqa: SLF001
+    session = AgentChatSession(
+        sessionId="agent-session-command-workflow",
+        agentId="strategy_studio_agent",
+        title="Test",
+        messages=[],
+        state="awaiting_user_input",
+        artifacts=[],
+        context={"agentMode": "research-workflow"},
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+    workflow_json = json.dumps({"workflow": {"workflowId": "agent-draft-from-command", "nodes": [], "edges": []}})
+
+    updated = await service._handle_command(session, f"/generate_strategy_intent\n\n{workflow_json}")  # noqa: SLF001
+
+    assert updated is session
+    assert updated.state == "workflow_draft_ready"
+    assert captured == {"path": "workflow", "workflowId": "agent-draft-from-command"}
+
+
+@pytest.mark.asyncio
 async def test_workflow_json_priority_is_preserved_in_workflow_draft_context() -> None:
     service = AgentsService.__new__(AgentsService)
     captured: dict[str, str] = {}
@@ -454,8 +764,7 @@ def test_prompt_node_registry_is_local_and_contains_trade_signal_contract() -> N
     trade_signal = by_type["execution.trade_signal_batch"]
     market_bars = by_type["source.market_bars"]
 
-    assert "decision.coded_signal" in by_type
-    assert by_type["decision.coded_signal"]["configSchema"]["required"] == ["sourceCode"]
+    assert "decision.coded_signal" not in by_type
     assert trade_signal["inputContracts"]["decision"]["expectedObjectTypes"] == ["decision_result", "trade_signal"]
     assert trade_signal["outputContract"]["publishable"] is True
     assert trade_signal["outputContract"]["type"] == "trade_signal_batch"
