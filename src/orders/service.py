@@ -6766,9 +6766,10 @@ class OrderExecutionService:
             return False
         if self._has_fill_signal(update=None, order=order):
             return False
-        # Commission is a blocker for applying an otherwise-empty Inactive, not
-        # a substitute for the empty-Inactive checks above.
-        if not self._has_commission_evidence(order=order, update=update):
+        # Commission is execution evidence; an otherwise-empty Inactive that
+        # carries it must be handled by the fill/metric path instead of being
+        # dropped as a transient status-only update.
+        if self._has_commission_evidence(order=order, update=update):
             return False
         return True
 
