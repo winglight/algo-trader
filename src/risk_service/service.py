@@ -2632,6 +2632,8 @@ class RiskService:
                 daily_atr_value = position.daily_atr
             spec_runtime_stop_loss: float | None = None
             spec_runtime_take_profit: float | None = None
+            spec_record: Any | None = None
+            spec_exit_config: dict[str, Any] = {}
             if position is not None and self._spec_ee_state_store is not None:
                 spec_context = PositionRiskContext(
                     symbol=position.symbol,
@@ -2645,6 +2647,7 @@ class RiskService:
                 )
                 spec_record = self._resolve_spec_exit_record_for_position(spec_context)
                 if spec_record is not None:
+                    spec_exit_config = self._summary_exit_config_from_spec_record(spec_record)
                     side = "long" if position.quantity > 0 else "short"
                     ee_context = self._spec_ee_state_store.get_or_create(
                         record=spec_record,
@@ -2696,6 +2699,37 @@ class RiskService:
                     price=price,
                     atr_value=active_atr_value,
                 )
+            active_exit_config = spec_exit_config or effective_exit_config or exit_config
+            active_rule_id = (
+                f"spec-ee:{getattr(spec_record, 'strategy_id', '')}:strategy_ee"
+                if spec_record is not None
+                else (rule.id if rule is not None else None)
+            )
+            active_rule_enabled = (
+                True
+                if spec_record is not None
+                else (bool(rule.enabled) if rule is not None else False)
+            )
+            active_stop_loss_offset = (
+                self._to_float(active_exit_config.get("stop_loss_offset"))
+                if spec_record is not None
+                else (rule.stop_loss_offset if rule is not None else None)
+            )
+            active_take_profit_offset = (
+                self._to_float(active_exit_config.get("take_profit_offset"))
+                if spec_record is not None
+                else (rule.take_profit_offset if rule is not None else None)
+            )
+            active_stop_loss_price = (
+                self._to_float(active_exit_config.get("stop_loss_price"))
+                if spec_record is not None
+                else (rule.stop_loss_price if rule is not None else None)
+            )
+            active_take_profit_price = (
+                self._to_float(active_exit_config.get("take_profit_price"))
+                if spec_record is not None
+                else (rule.take_profit_price if rule is not None else None)
+            )
             rule_list: list[dict[str, Any]] = []
             for candidate in symbol_rules:
                 candidate_config: dict[str, Any] = {}
@@ -2783,9 +2817,9 @@ class RiskService:
                 {
                     "symbol": key,
                     "settings": {
-                        "rule_id": rule.id if rule is not None else None,
-                        "active_rule_id": rule.id if rule is not None and rule.enabled else None,
-                        "enabled": bool(rule.enabled) if rule is not None else False,
+                        "rule_id": active_rule_id,
+                        "active_rule_id": active_rule_id if active_rule_enabled else None,
+                        "enabled": active_rule_enabled,
                         "position_limit": (
                             {
                                 "max_net": rule.position_limit.max_net,
@@ -2804,40 +2838,41 @@ class RiskService:
                             else None
                         ),
                         "max_time_span": rule.max_time_span if rule is not None else None,
-                        "stop_loss_price": rule.stop_loss_price if rule is not None else None,
-                        "take_profit_price": rule.take_profit_price if rule is not None else None,
-                        "stop_loss_offset": rule.stop_loss_offset if rule is not None else None,
-                        "take_profit_offset": rule.take_profit_offset if rule is not None else None,
-                        "rule_type": rule.rule_type if rule is not None else None,
-                        "exit_mode": exit_config.get("exit_mode"),
-                        "template_id": exit_config.get("template_id"),
-                        "atr_timeframe": atr_timeframe if uses_atr else exit_config.get("atr_timeframe"),
-                        "stop_loss_mode": exit_config.get("stop_loss_mode"),
-                        "take_profit_mode": exit_config.get("take_profit_mode"),
-                        "trailing_enabled": exit_config.get("trailing_enabled"),
-                        "trailing_offset": exit_config.get("trailing_offset"),
-                        "break_even_enabled": exit_config.get("break_even_enabled"),
-                        "break_even_trigger_r": exit_config.get("break_even_trigger_r"),
-                        "partial_take_profits": exit_config.get("partial_take_profits"),
-                        "exit_cooldown_seconds": exit_config.get("exit_cooldown_seconds"),
-                        "strategy_signal_exit_enabled": exit_config.get("strategy_signal_exit_enabled"),
-                        "dom_signal_exit_enabled": exit_config.get("dom_signal_exit_enabled"),
-                        "candle_signal_exit_enabled": exit_config.get("candle_signal_exit_enabled"),
-                        "reverse_signal_policy": exit_config.get("reverse_signal_policy"),
-                        "reverse_signal_min_hold_seconds": exit_config.get(
+                        "stop_loss_price": active_stop_loss_price,
+                        "take_profit_price": active_take_profit_price,
+                        "stop_loss_offset": active_stop_loss_offset,
+                        "take_profit_offset": active_take_profit_offset,
+                        "rule_type": active_exit_config.get("rule_type")
+                        or (rule.rule_type if rule is not None else None),
+                        "exit_mode": active_exit_config.get("exit_mode"),
+                        "template_id": active_exit_config.get("template_id"),
+                        "atr_timeframe": atr_timeframe if uses_atr else active_exit_config.get("atr_timeframe"),
+                        "stop_loss_mode": active_exit_config.get("stop_loss_mode"),
+                        "take_profit_mode": active_exit_config.get("take_profit_mode"),
+                        "trailing_enabled": active_exit_config.get("trailing_enabled"),
+                        "trailing_offset": active_exit_config.get("trailing_offset"),
+                        "break_even_enabled": active_exit_config.get("break_even_enabled"),
+                        "break_even_trigger_r": active_exit_config.get("break_even_trigger_r"),
+                        "partial_take_profits": active_exit_config.get("partial_take_profits"),
+                        "exit_cooldown_seconds": active_exit_config.get("exit_cooldown_seconds"),
+                        "strategy_signal_exit_enabled": active_exit_config.get("strategy_signal_exit_enabled"),
+                        "dom_signal_exit_enabled": active_exit_config.get("dom_signal_exit_enabled"),
+                        "candle_signal_exit_enabled": active_exit_config.get("candle_signal_exit_enabled"),
+                        "reverse_signal_policy": active_exit_config.get("reverse_signal_policy"),
+                        "reverse_signal_min_hold_seconds": active_exit_config.get(
                             "reverse_signal_min_hold_seconds"
                         ),
-                        "reverse_signal_cooldown_seconds": exit_config.get(
+                        "reverse_signal_cooldown_seconds": active_exit_config.get(
                             "reverse_signal_cooldown_seconds"
                         ),
-                        "reverse_signal_confirm_ticks": exit_config.get("reverse_signal_confirm_ticks"),
-                        "reverse_signal_max_triggers_per_window": exit_config.get(
+                        "reverse_signal_confirm_ticks": active_exit_config.get("reverse_signal_confirm_ticks"),
+                        "reverse_signal_max_triggers_per_window": active_exit_config.get(
                             "reverse_signal_max_triggers_per_window"
                         ),
-                        "reverse_signal_window_seconds": exit_config.get(
+                        "reverse_signal_window_seconds": active_exit_config.get(
                             "reverse_signal_window_seconds"
                         ),
-                        "reverse_signal_min_favorable_pnl": exit_config.get(
+                        "reverse_signal_min_favorable_pnl": active_exit_config.get(
                             "reverse_signal_min_favorable_pnl"
                         ),
                         "rules": rule_list,
@@ -5135,6 +5170,70 @@ class RiskService:
         if unit == "d":
             return amount * 86400
         return None
+
+    def _summary_exit_config_from_spec_record(self, record: Any) -> dict[str, Any]:
+        ee_spec = getattr(record, "exit_engine_spec", None)
+        strategy_ee = getattr(ee_spec, "strategy_ee_spec", None) if ee_spec is not None else None
+        if strategy_ee is None:
+            return {}
+        runtime = getattr(strategy_ee, "runtime", None)
+        layers = getattr(strategy_ee, "layers", None)
+        if layers is None:
+            return {}
+
+        config: dict[str, Any] = {
+            "rule_type": "strategy_ee",
+            "exit_mode": "strategy_ee",
+            "template_id": self._to_text(getattr(strategy_ee, "template_id", None)),
+            "atr_timeframe": self._normalize_atr_timeframe(
+                getattr(runtime, "timeframe", None) if runtime is not None else None
+            ),
+        }
+
+        for rule in getattr(layers, "risk", []) or []:
+            if not getattr(rule, "enabled", False):
+                continue
+            rule_id = str(getattr(rule, "rule_id", "") or "").strip()
+            rule_type = str(getattr(rule, "type", "") or "").strip()
+            params = getattr(rule, "params", None)
+            params_map = dict(params or {}) if isinstance(params, Mapping) else {}
+            if rule_id == "hard_stop.atr_multiple" or rule_type in {"hardStop", "hard_stop"}:
+                value = self._to_float(
+                    params_map.get("value")
+                    or params_map.get("atrMultiplier")
+                    or params_map.get("atrMultiple")
+                    or params_map.get("multiplier")
+                )
+                mode = str(params_map.get("mode") or "").strip()
+                unit = str(params_map.get("unit") or "").strip()
+                if rule_id == "hard_stop.atr_multiple" or mode in {"atr", "atr_multiple"} or unit == "atr":
+                    config["stop_loss_mode"] = "atr"
+                    config["stop_loss_offset"] = value
+                else:
+                    config["stop_loss_mode"] = "offset"
+                    config["stop_loss_offset"] = value
+                break
+
+        for rule in getattr(layers, "profit", []) or []:
+            if not getattr(rule, "enabled", False):
+                continue
+            rule_id = str(getattr(rule, "rule_id", "") or "").strip()
+            params = getattr(rule, "params", None)
+            params_map = dict(params or {}) if isinstance(params, Mapping) else {}
+            if rule_id == "take_profit.rr":
+                config["take_profit_mode"] = "rr"
+                config["take_profit_offset"] = self._to_float(params_map.get("rr"))
+                continue
+            if rule_id == "trailing_stop.atr":
+                config["trailing_enabled"] = True
+                config["trailing_offset"] = self._to_float(
+                    params_map.get("atrMultiplier")
+                    or params_map.get("atrMultiple")
+                    or params_map.get("multiplier")
+                    or params_map.get("value")
+                )
+
+        return {key: value for key, value in config.items() if value is not None}
 
     def _spec_position_opened_at(self, context: PositionRiskContext) -> datetime | None:
         if context.position_opened_at is not None:
