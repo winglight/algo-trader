@@ -64,10 +64,10 @@ async def _publish_ib_gateway_restart_notification(
     if manager is None:
         return
     occurred_at = datetime.now(timezone.utc)
-    status_text = "成功" if succeeded else "失败"
+    status_text = "已完成" if succeeded else "未完成"
     message = (
-        "IB Gateway 触发重启，"
-        f"结果：{status_text}。时间：{occurred_at.isoformat()}。原因：{reason}"
+        f"IB Gateway 重启{status_text}。"
+        f"时间：{occurred_at.isoformat()}。原因：{reason}"
     )
     if error:
         message = f"{message}。错误：{error}"
@@ -81,7 +81,7 @@ async def _publish_ib_gateway_restart_notification(
                 "service": "ib-gateway",
                 "status": "succeeded" if succeeded else "failed",
                 "reason": reason,
-                "error": error,
+                "error": error if not succeeded else None,
                 "source": source,
                 "timestamp": occurred_at.isoformat(),
             },

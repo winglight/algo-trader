@@ -2038,6 +2038,9 @@ async def test_request_service_restart_emits_system_notification(
             return True
 
     class _FakeRedisClient:
+        async def lrange(self, *_args, **_kwargs):
+            return []
+
         def pipeline(self):
             return _FakePipeline()
 
@@ -2086,12 +2089,49 @@ async def test_request_service_restart_emits_system_notification(
     key, payload = pushes[0]
     assert key == "notifications:system"
     notification = json.loads(payload)
-    assert notification["title"] == "Market Data Recovery Escalated"
+    assert notification["title"] == "市场数据恢复通知"
+    assert "market-data 自动恢复已升级为market-data 服务重启" in notification["message"]
     assert notification["metadata"]["action"] == "service_restart"
     assert notification["metadata"]["stream"] == "latest_price"
     channel, event_payload = pushes[1]
     assert channel == "notifications"
     assert json.loads(event_payload)["id"] == notification["id"]
+
+
+@pytest.mark.asyncio
+async def test_persistent_stale_latest_price_waits_for_equity_market_open(monkeypatch) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(stream_watchdog_stale_restart_after_seconds=30.0)
+    )
+    config = MarketDataSubscription(
+        symbol="IBKR",
+        sec_type="STK",
+        exchange="SMART",
+        enable_latest_price=True,
+        enable_ticker=False,
+        enable_dom=False,
+        enable_bars=False,
+    )
+    handle = _SubscriptionHandle(service=service, config=config, contract=object())
+    restart_ib = AsyncMock()
+    request_service_restart = AsyncMock()
+    monkeypatch.setattr(service, "_restart_ib_gateway", restart_ib)
+    monkeypatch.setattr(service, "_request_service_restart", request_service_restart)
+    monkeypatch.setattr(
+        service,
+        "_live_market_data_paused",
+        lambda **_kwargs: (True, 1200.0),
+    )
+
+    escalated = await service._escalate_persistent_stale_stream(
+        handle,
+        "latest_price",
+        staleness_seconds=120.0,
+    )
+
+    assert escalated is True
+    restart_ib.assert_not_awaited()
+    request_service_restart.assert_not_awaited()
 
 
 @pytest.mark.asyncio

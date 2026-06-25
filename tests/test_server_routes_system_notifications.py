@@ -94,6 +94,8 @@ def test_restart_ib_gateway_notification_uses_request_reason_and_source(monkeypa
     metadata = record["metadata"]
     assert isinstance(metadata, dict)
     assert record["title"] == "IB Gateway 重启通知"
+    assert "IB Gateway 重启已完成" in str(record["message"])
     assert metadata["service"] == "ib-gateway"
     assert metadata["reason"] == "ib_market_data_recovery"
     assert metadata["source"] == "market-data:auto-recovery"
+    assert metadata["error"] is None

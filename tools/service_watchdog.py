@@ -922,10 +922,11 @@ async def _restart_ib_gateway(
     result["reason"] = reason
     succeeded = bool(result.get("succeeded"))
     detail = str(result.get("detail") or "")
+    status_text = "已完成" if succeeded else "未完成"
     await _publish_watchdog_notification_async(
         title="IB Gateway 重启通知",
         message=(
-            f"IB Gateway 触发重启，结果：{'成功' if succeeded else '失败'}。"
+            f"IB Gateway 重启{status_text}。"
             f"原因：{reason}"
             + (f"。详情：{detail}" if detail and not succeeded else "")
         ),
@@ -937,7 +938,7 @@ async def _restart_ib_gateway(
             "reason": reason,
             "source": source,
             "container": config.container,
-            "detail": detail or None,
+            "detail": detail if detail and not succeeded else None,
             "timestamp": _utc_now().isoformat(),
         },
     )
@@ -1568,7 +1569,7 @@ async def _run_once(
                 await _publish_watchdog_notification_async(
                     title="服务重启通知",
                     message=(
-                        f"{target.name} 服务由 watchdog 触发重启，结果：成功。"
+                        f"{target.name} 服务由 watchdog 重启已完成。"
                         f"原因：health_check_failed。"
                     ),
                     level="info",
@@ -1595,7 +1596,7 @@ async def _run_once(
                 await _publish_watchdog_notification_async(
                     title="服务重启通知",
                     message=(
-                        f"{target.name} 服务由 watchdog 触发重启，结果：失败。"
+                        f"{target.name} 服务由 watchdog 重启未完成。"
                         f"原因：health_check_failed。错误：{detail}"
                     ),
                     level="warning",
@@ -1618,7 +1619,7 @@ async def _run_once(
             await _publish_watchdog_notification_async(
                 title="服务重启通知",
                 message=(
-                    f"{target.name} 服务由 watchdog 触发重启，结果：失败。"
+                    f"{target.name} 服务由 watchdog 重启未完成。"
                     f"原因：health_check_failed。错误：{reason or 'unknown error'}"
                 ),
                 level="warning",
