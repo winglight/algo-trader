@@ -8128,8 +8128,13 @@ class MarketDataService:
             last_sent_at = self._last_recovery_notification_at.get(dedupe_key)
             if last_sent_at is not None and now - last_sent_at < cooldown:
                 return
+        notification_id = (
+            f"sys:market-data:{re.sub(r'[^a-zA-Z0-9_.:-]+', '-', dedupe_key).strip('-')[:160]}"
+            if dedupe_key
+            else f"sys:market-data-{int(now.timestamp() * 1000)}-{random.randint(1000, 9999)}"
+        )
         payload = {
-            "id": f"sys:market-data-{int(now.timestamp() * 1000)}-{random.randint(1000, 9999)}",
+            "id": notification_id,
             "message": message,
             "level": level,
             "category": "system",
@@ -8141,6 +8146,20 @@ class MarketDataService:
         }
         try:
             client = await self._redis_manager.get_client()
+            if dedupe_key:
+                existing_items = await client.lrange(_SYSTEM_NOTIFICATION_REDIS_KEY, 0, 50)
+                for raw_item in existing_items or []:
+                    try:
+                        decoded = raw_item.decode("utf-8") if isinstance(raw_item, bytes) else str(raw_item)
+                        existing = json.loads(decoded)
+                    except Exception:
+                        continue
+                    if existing.get("id") != notification_id:
+                        continue
+                    existing_created_at = _parse_iso_timestamp(existing.get("created_at"))
+                    if existing_created_at is not None and now - existing_created_at < cooldown:
+                        self._last_recovery_notification_at[dedupe_key] = existing_created_at
+                        return
             pipe = client.pipeline()
             pipe.lpush(_SYSTEM_NOTIFICATION_REDIS_KEY, json.dumps(payload, ensure_ascii=False))
             pipe.ltrim(_SYSTEM_NOTIFICATION_REDIS_KEY, 0, _SYSTEM_NOTIFICATION_MAX_SIZE - 1)
@@ -8165,19 +8184,28 @@ class MarketDataService:
         subscription_id = _normalise_string(details.get("subscription_id")) if isinstance(details, Mapping) else None
         stream = _normalise_string(details.get("stream")) if isinstance(details, Mapping) else None
         symbol = _normalise_string(details.get("symbol")) if isinstance(details, Mapping) else None
+        action_text = {
+            "ib_restart": "IB Gateway 重启",
+            "service_restart": "market-data 服务重启",
+        }.get(action, action)
+        reason_text = {
+            "ib_market_data_recovery": "IB 行情恢复",
+            "persistent_stream_stale": "行情流持续无最新数据",
+            "stream_restart_exhausted": "行情流重订阅仍未恢复",
+        }.get(reason, reason)
         message_parts = [
-            f"Market data auto-recovery escalated to {action}",
-            f"reason={reason}",
+            f"market-data 自动恢复已升级为{action_text}",
+            f"原因：{reason_text}",
         ]
         if symbol:
-            message_parts.append(f"symbol={symbol}")
+            message_parts.append(f"标的：{symbol}")
         if stream:
-            message_parts.append(f"stream={stream}")
-        title = "Market Data Recovery Escalated"
+            message_parts.append(f"数据流：{stream}")
+        title = "市场数据恢复通知"
         dedupe_key = f"{action}:{reason}:{subscription_id or symbol or stream or 'global'}"
         await self._emit_system_notification(
             title=title,
-            message=", ".join(message_parts),
+            message="。".join(message_parts) + "。",
             metadata={
                 "service": "market_data",
                 "action": action,
@@ -8420,11 +8448,12 @@ class MarketDataService:
         if details:
             payload["details"] = dict(details)
         LOGGER.info("ib.healthcheck.restart_triggered", extra=payload)
-        await self._notify_recovery_escalation(
-            action="ib_restart",
-            reason=reason,
-            details=details,
-        )
+        if not restart_url:
+            await self._notify_recovery_escalation(
+                action="ib_restart",
+                reason=reason,
+                details=details,
+            )
 
         if not reconnect_client:
             return True
@@ -8486,6 +8515,30 @@ class MarketDataService:
             return False
 
         subscription_id = handle.config.subscription_id
+        paused, pause_seconds = self._live_market_data_paused(
+            symbol=getattr(handle.config, "symbol", None),
+            exchange=getattr(handle.config, "exchange", None),
+            sec_type=getattr(handle.config, "sec_type", None),
+        )
+        if paused:
+            if self._should_log_stream_event(
+                self._stream_deferred_log_marks,
+                subscription_id,
+                f"{stream}:market_closed_escalation",
+                min_interval_seconds=300.0,
+            ):
+                LOGGER.info(
+                    "market.subscription.persistent_stale_escalation_paused",
+                    extra={
+                        "event": "market.subscription.persistent_stale_escalation_paused",
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "stream": stream,
+                        "staleness_seconds": round(staleness_seconds, 3),
+                        "pause_seconds": round(pause_seconds, 3),
+                    },
+                )
+            return True
         now = datetime.now(UTC)
         cooldown_seconds = max(
             60.0,
