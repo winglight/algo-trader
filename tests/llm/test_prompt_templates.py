@@ -61,11 +61,30 @@ def test_strategy_research_evaluation_template_uses_multiline_description_and_at
     assert "附件:\nidea.json contains the selected idea." in rendered
     assert "subtitle.txt" in rendered
     assert "pinescript.pine" in rendered
+    assert "来源是 TradingView" in rendered
+    assert "基于 script 分析指标的交易逻辑" in rendered
     assert "输出 JSON 结构必须包含:\n{" in rendered
     assert '"overallScore": 0,\n' in rendered
     assert "research workflow draft" in rendered
     assert "workflow version" in rendered
     assert "preset" not in rendered.lower()
+
+
+def test_stale_research_evaluation_template_with_preset_is_refreshed() -> None:
+    default = next(item for item in default_prompt_templates() if item.module == "strategy_research_evaluation")
+    stale = LlmPromptTemplate(
+        id=default.id,
+        module=default.module,
+        group=default.group,
+        name=default.name,
+        description=default.description,
+        template=default.template.replace("research workflow draft", "research preset draft"),
+        output_schema_hint=default.output_schema_hint,
+        enabled=default.enabled,
+        updated_at=default.updated_at,
+    )
+
+    assert _should_refresh_builtin_prompt_template(stale, default) is True
 
 
 def test_strategy_studio_v2_generation_templates_require_order_runner_exit_protection() -> None:
@@ -91,6 +110,8 @@ def test_strategy_studio_v2_workflow_generation_template_requires_schema_attachm
     assert "def generate_signal(inputs, config, helpers)" in template
     assert "datetime、zoneinfo、math、statistics" in template
     assert "不得 import os/sys/subprocess/pathlib/socket/requests" in template
+    assert "feature.indicator_pack" in template
+    assert "禁止对 None 直接迭代" in template
     assert "换行使用 \\n" in template
     assert "Python 单引号" in template
     assert "不得生成 mode=research" in template
@@ -119,6 +140,8 @@ def test_strategy_studio_v2_workflow_revision_template_matches_generation_schema
     assert "def generate_signal(inputs, config, helpers)" in template
     assert "datetime、zoneinfo、math、statistics" in template
     assert "不得 import os/sys/subprocess/pathlib/socket/requests" in template
+    assert "feature.indicator_pack" in template
+    assert "禁止对 None 直接迭代" in template
     assert "换行使用 \\n" in template
     assert "Python 单引号" in template
     assert "不得生成 mode=research" in template
