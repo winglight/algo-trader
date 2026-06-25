@@ -2201,9 +2201,10 @@ class OrderExecutionService:
                 not submission.local_symbol
                 and not submission.last_trade_date
                 and self._contract_id_from_submission(submission) is None
+                and not _matches_index_future(submission.symbol)
             ):
                 raise OrderExecutionError(
-                    "FUT order intent must provide local_symbol, last_trade_date, or contract_id"
+                    "FUT order must provide local_symbol, last_trade_date, or contract_id"
                 )
             sec_type = "FUT"
             currency = (
