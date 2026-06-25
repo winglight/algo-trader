@@ -428,6 +428,8 @@ class StudioResearchRepository(BaseRepository):
         *,
         title: str | None = None,
         raw_content_hash: str | None = None,
+        has_code: bool | None = None,
+        public_code: bool | None = None,
         source: Mapping[str, Any],
     ) -> dict[str, Any] | None:
         await self.execute(
@@ -435,10 +437,19 @@ class StudioResearchRepository(BaseRepository):
             UPDATE {_SOURCE_TABLE}
             SET title = COALESCE(?, title),
                 raw_content_hash = COALESCE(?, raw_content_hash),
+                has_code = COALESCE(?, has_code),
+                public_code = COALESCE(?, public_code),
                 source_json = ?
             WHERE source_id = ?
             """,
-            (title, raw_content_hash, _json_dumps(source), source_id),
+            (
+                title,
+                raw_content_hash,
+                None if has_code is None else int(has_code),
+                None if public_code is None else int(public_code),
+                _json_dumps(source),
+                source_id,
+            ),
         )
         return await self.get_source(source_id)
 

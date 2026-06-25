@@ -37,9 +37,9 @@ from src.common.strategy_semantics import (
     emit_combined_rsi_pivot_reversal_signals,
     emit_trendtracker_state_machine_signals,
     evaluate_basic_signal_rule,
-    evaluate_volatility_range_gate,
     latest_trend_at_or_before as _shared_latest_trend_at_or_before,
 )
+from src.common.strategy_semantics.indicators import atr_series as _shared_atr_series
 from src.market_data.storage import HistoricalDataProvider
 from src.risk.pre_entry import evaluate_pre_entry_trend_risk
 
@@ -1260,8 +1260,8 @@ class StudioBacktestRunner:
                 signal = signals[index]
             else:
                 raise ValueError("Workflow did not produce vectorized signal rows for the requested backtest.")
-            fill_price = self._fill_price(bar, request.execution)
             if pending_signal is not None:
+                fill_price = self._fill_price(bar, request.execution)
                 position, cash = self._apply_signal(
                     state=state,
                     signal=pending_signal,
@@ -2982,6 +2982,14 @@ class StudioBacktestRunner:
         config = dict(getattr(gate_node, "config", {}) or {})
         if not bool(config.get("enabled", True)):
             return signals
+        atr_len = max(self._coerce_positive_int(config.get("atrLen"), 14), 1)
+        range_lookback = max(self._coerce_positive_int(config.get("rangeLookback"), 12), 2)
+        highs = [self._coerce_optional_numeric_value(bar.get("high")) for bar in bars]
+        lows = [self._coerce_optional_numeric_value(bar.get("low")) for bar in bars]
+        opens = [self._coerce_optional_numeric_value(bar.get("open")) for bar in bars]
+        closes = [self._coerce_optional_numeric_value(bar.get("close")) for bar in bars]
+        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
+        atr_values = _shared_atr_series(highs, lows, closes, atr_len, timestamps=timestamps)
         filtered: list[Mapping[str, Any] | None] = []
         for index, signal in enumerate(signals):
             if signal is None:
@@ -2991,10 +2999,16 @@ class StudioBacktestRunner:
             if action not in {"BUY", "SELL", "LONG", "SHORT"}:
                 filtered.append(signal)
                 continue
-            gate_result = evaluate_volatility_range_gate(
-                bars[: index + 1],
+            gate_result = self._evaluate_volatility_range_gate_at_index(
+                index,
                 config,
-                signal_timestamp=signal.get("timestamp"),
+                atr_len=atr_len,
+                range_lookback=range_lookback,
+                highs=highs,
+                lows=lows,
+                opens=opens,
+                closes=closes,
+                atr_values=atr_values,
             )
             reasons = list(gate_result["reasons"])
             diagnostics = dict(gate_result["diagnostics"])
@@ -3015,6 +3029,94 @@ class StudioBacktestRunner:
             }
             filtered.append(blocked)
         return filtered
+
+    @staticmethod
+    def _evaluate_volatility_range_gate_at_index(
+        index: int,
+        config: Mapping[str, Any],
+        *,
+        atr_len: int,
+        range_lookback: int,
+        highs: list[float | None],
+        lows: list[float | None],
+        opens: list[float | None],
+        closes: list[float | None],
+        atr_values: list[float | None],
+    ) -> dict[str, Any]:
+        min_atr_points = StudioBacktestRunner._coerce_optional_numeric_value(config.get("minAtrPoints"))
+        min_range_points = StudioBacktestRunner._coerce_optional_numeric_value(config.get("minRangePoints"))
+        min_range_atr = StudioBacktestRunner._coerce_optional_numeric_value(config.get("minRangeAtr"))
+        min_body_atr_ratio = StudioBacktestRunner._coerce_optional_numeric_value(config.get("minBodyAtrRatio"))
+        min_directional_efficiency = StudioBacktestRunner._coerce_optional_numeric_value(config.get("minDirectionalEfficiency"))
+        diagnostics: dict[str, Any] = {
+            "atrLen": atr_len,
+            "rangeLookback": range_lookback,
+            "thresholds": {
+                "minAtrPoints": min_atr_points,
+                "minRangePoints": min_range_points,
+                "minRangeAtr": min_range_atr,
+                "minBodyAtrRatio": min_body_atr_ratio,
+                "minDirectionalEfficiency": min_directional_efficiency,
+            },
+        }
+        reasons: list[str] = []
+        if index < 0 or index + 1 < max(atr_len, range_lookback):
+            reasons.append("insufficient_bars")
+        else:
+            atr = atr_values[index] if index < len(atr_values) else None
+            start = max(0, index - range_lookback + 1)
+            window_highs = [value for value in highs[start : index + 1] if value is not None]
+            window_lows = [value for value in lows[start : index + 1] if value is not None]
+            window_opens = opens[start : index + 1]
+            window_closes = closes[start : index + 1]
+            valid_bodies = [
+                abs(float(close) - float(open_))
+                for open_, close in zip(window_opens, window_closes, strict=False)
+                if open_ is not None and close is not None
+            ]
+            range_points = (max(window_highs) - min(window_lows)) if window_highs and window_lows else None
+            avg_body = (sum(valid_bodies) / len(valid_bodies)) if valid_bodies else None
+            first_close = next((value for value in window_closes if value is not None), None)
+            last_close = next((value for value in reversed(window_closes) if value is not None), None)
+            body_atr_ratio = (avg_body / float(atr)) if avg_body is not None and atr not in (None, 0) else None
+            range_atr = (range_points / float(atr)) if range_points is not None and atr not in (None, 0) else None
+            directional_efficiency = (
+                abs(float(last_close) - float(first_close)) / float(range_points)
+                if first_close is not None and last_close is not None and range_points not in (None, 0)
+                else None
+            )
+            diagnostics.update(
+                {
+                    "barIndex": index,
+                    "atr": atr,
+                    "rangePoints": range_points,
+                    "rangeAtr": range_atr,
+                    "avgBody": avg_body,
+                    "bodyAtrRatio": body_atr_ratio,
+                    "directionalEfficiency": directional_efficiency,
+                }
+            )
+            if atr is None:
+                reasons.append("atr_unavailable")
+            if min_atr_points is not None and (atr is None or atr < min_atr_points):
+                reasons.append("atr_below_min")
+            if min_range_points is not None and (range_points is None or range_points < min_range_points):
+                reasons.append("range_below_min")
+            if min_range_atr is not None and (range_atr is None or range_atr < min_range_atr):
+                reasons.append("range_atr_below_min")
+            if min_body_atr_ratio is not None and (body_atr_ratio is None or body_atr_ratio < min_body_atr_ratio):
+                reasons.append("body_atr_ratio_below_min")
+            if (
+                min_directional_efficiency is not None
+                and (directional_efficiency is None or directional_efficiency < min_directional_efficiency)
+            ):
+                reasons.append("directional_efficiency_below_min")
+        return {
+            "decision": "block" if reasons else "allow",
+            "reason": "low_volatility_compression" if reasons else "volatility_range_gate_passed",
+            "reasons": reasons,
+            "diagnostics": diagnostics,
+        }
 
     @staticmethod
     def _coerce_numeric_value(value: Any, default: float) -> float:

@@ -604,6 +604,8 @@ class StudioResearchService:
             source_id,
             title=str(candidate.get("title") or source.get("title") or "Collected Strategy Idea")[:512],
             raw_content_hash=content_hash,
+            has_code=True if candidate.get("pinescript") else None,
+            public_code=True if candidate.get("pinescript") else None,
             source=source_json,
         )
         await self._repository.update_source_status(source_id, "collected")
@@ -827,6 +829,10 @@ class StudioResearchService:
             "subtitleLanguage": candidate.get("subtitle_language"),
             "subtitleFormat": candidate.get("subtitle_format"),
             "subtitleSource": candidate.get("subtitle_source"),
+            "pinescript": candidate.get("pinescript"),
+            "pinescriptSourceUrl": candidate.get("pinescript_source_url"),
+            "pinescriptFetchedAt": candidate.get("pinescript_fetched_at"),
+            "pinescriptCrawlMessage": candidate.get("pinescript_crawl_message"),
         }
         if candidate.get("subtitle_text"):
             payload["subtitleStatus"] = "completed"
@@ -1535,11 +1541,11 @@ class StudioResearchService:
             return {"url": url, "title": f"{owner}/{repo}", "summary": f"{owner}/{repo}"}
         try:
             return self._fetch_rendered_url_candidate(source_type, url)
-        except RuntimeError as exc:
-            if not self._is_manual_browser_session_closed_error(exc):
+        except Exception as exc:
+            if not self._is_rendered_browser_session_closed_error(exc):
                 raise
             self._emit_rendered_crawl_progress(
-                f"browser session closed while waiting for manual intervention; retrying {url}"
+                f"browser session closed during rendered crawl; reopening browser and retrying {url}"
             )
             LOGGER.warning(
                 "Rendered crawl browser session was closed; retrying once with a new browser session for %s",
@@ -1548,8 +1554,13 @@ class StudioResearchService:
             return self._fetch_rendered_url_candidate(source_type, url)
 
     @staticmethod
-    def _is_manual_browser_session_closed_error(exc: Exception) -> bool:
-        return "Manual browser intervention was interrupted because the crawler browser context was closed" in str(exc)
+    def _is_rendered_browser_session_closed_error(exc: Exception) -> bool:
+        message = str(exc)
+        return (
+            "Manual browser intervention was interrupted because the crawler browser context was closed" in message
+            or "Target page, context or browser has been closed" in message
+            or "TargetClosedError" in message
+        )
 
     def _emit_rendered_crawl_progress(self, message: str) -> None:
         callback = getattr(self._crawl_progress_local, "callback", None)
@@ -1600,6 +1611,7 @@ class StudioResearchService:
         cdp_url = os.environ.get("STRATEGY_STUDIO_CRAWLER_CDP_URL", "").strip()
         user_data_dir = os.environ.get("STRATEGY_STUDIO_CRAWLER_USER_DATA_DIR", "").strip()
         browser_channel = os.environ.get("STRATEGY_STUDIO_CRAWLER_BROWSER_CHANNEL", "chrome").strip() or None
+        headless = self._env_bool("STRATEGY_STUDIO_CRAWLER_HEADLESS", default=True)
         manual_timeout_seconds = self._crawler_manual_intervention_timeout_seconds()
         with sync_playwright() as playwright:
             browser = None
@@ -1614,7 +1626,7 @@ class StudioResearchService:
                 elif user_data_dir:
                     context = playwright.chromium.launch_persistent_context(
                         user_data_dir=user_data_dir,
-                        headless=False,
+                        headless=headless,
                         channel=browser_channel,
                         user_agent=self._browser_user_agent(),
                         locale="en-US",
@@ -1622,7 +1634,7 @@ class StudioResearchService:
                         viewport={"width": 1440, "height": 1100},
                     )
                 else:
-                    browser = playwright.chromium.launch(headless=False, channel=browser_channel)
+                    browser = playwright.chromium.launch(headless=headless, channel=browser_channel)
                     context = browser.new_context(
                         user_agent=self._browser_user_agent(),
                         locale="en-US",
@@ -1631,8 +1643,6 @@ class StudioResearchService:
                     )
                 page = context.new_page()
                 page.set_default_timeout(5000 if source_type == "tradingview" else 15000)
-                if source_type == "tradingview":
-                    page.route("**/*", self._route_lightweight_render_request)
                 try:
                     page.goto(url, wait_until="domcontentloaded", timeout=30000 if source_type == "tradingview" else 45000)
                 except PlaywrightTimeoutError:
@@ -1642,11 +1652,12 @@ class StudioResearchService:
                         "TradingView detail page timed out before domcontentloaded; continuing with current browser state: %s",
                         url,
                     )
+                self._wait_for_rendered_page_ready(page, source_type=source_type, requested_url=url)
                 page.wait_for_timeout(2500)
-                self._expand_rendered_page(page)
-                for _ in range(4):
-                    page.mouse.wheel(0, 1800)
-                    page.wait_for_timeout(700)
+                self._prepare_rendered_page_for_snapshot(
+                    page,
+                    scroll_steps=0 if source_type == "tradingview" else 4,
+                )
                 title, body_text, final_url = self._rendered_page_snapshot(page, url)
                 manual_reason = self._rendered_crawl_manual_intervention_reason(
                     source_type=source_type,
@@ -1655,6 +1666,28 @@ class StudioResearchService:
                     title=title,
                     body_text=body_text,
                 )
+                if manual_reason is not None and self._should_auto_retry_manual_intervention_url(
+                    source_type=source_type,
+                    requested_url=url,
+                    final_url=final_url,
+                    title=title,
+                    body_text=body_text,
+                ):
+                    recovered = self._reload_rendered_crawl_page_in_new_tab(
+                        context,
+                        source_type=source_type,
+                        requested_url=url,
+                        reason=manual_reason,
+                    )
+                    if recovered is not None:
+                        page, title, body_text, final_url = recovered
+                        manual_reason = self._rendered_crawl_manual_intervention_reason(
+                            source_type=source_type,
+                            requested_url=url,
+                            final_url=final_url,
+                            title=title,
+                            body_text=body_text,
+                        )
                 if manual_reason is not None:
                     title, body_text, final_url = self._wait_for_manual_rendered_crawl_intervention(
                         page,
@@ -1674,6 +1707,18 @@ class StudioResearchService:
                 html_text = "" if source_type == "tradingview" else page.content()
                 summary = body_text or self._extract_html_description(html_text) or title
                 media_urls = self._extract_feed_media_urls(ET.Element("empty"), html_text, url) if html_text else []
+                if source_type == "tradingview":
+                    description_length = len(str(summary or "").strip())
+                    self._emit_rendered_crawl_progress(
+                        f"fetched TradingView description for {url}: title={title!r}, textLength={description_length}"
+                    )
+                    LOGGER.info(
+                        "Fetched TradingView description for %s: title=%r textLength=%s finalUrl=%s",
+                        url,
+                        title,
+                        description_length,
+                        final_url,
+                    )
                 candidate: dict[str, Any] = {
                     "url": url,
                     "title": title,
@@ -1684,10 +1729,57 @@ class StudioResearchService:
                 }
                 if source_type == "youtube":
                     candidate.update(self._youtube_metadata_from_url(url))
+                if source_type == "tradingview":
+                    pinescript, pinescript_url = self._fetch_tradingview_pinescript_from_rendered_page(
+                        page,
+                        context=context,
+                        requested_url=url,
+                    )
+                    if pinescript:
+                        pinescript_lines = len([line for line in pinescript.splitlines() if line.strip()])
+                        candidate.update(
+                            {
+                                "pinescript": pinescript,
+                                "pinescript_source_url": pinescript_url or final_url,
+                                "pinescript_fetched_at": datetime.now(UTC).isoformat(),
+                            }
+                        )
+                        self._emit_rendered_crawl_progress(
+                            f"fetched TradingView PineScript for {url}: lines={pinescript_lines}, chars={len(pinescript)}"
+                        )
+                        LOGGER.info(
+                            "Fetched TradingView PineScript for %s: lines=%s chars=%s sourceUrl=%s",
+                            url,
+                            pinescript_lines,
+                            len(pinescript),
+                            pinescript_url or final_url,
+                        )
+                    else:
+                        candidate["pinescript_crawl_message"] = (
+                            "TradingView PineScript source was not found after opening the source code view."
+                        )
+                        self._emit_rendered_crawl_progress(
+                            f"TradingView PineScript was not captured for {url}: {candidate['pinescript_crawl_message']}"
+                        )
+                        LOGGER.info(
+                            "TradingView PineScript was not captured for %s: %s",
+                            url,
+                            candidate["pinescript_crawl_message"],
+                        )
                 if source_type == "tradingview" and self._looks_truncated(summary):
                     candidate["crawl_message"] = (
                         "Rendered text still appears truncated; configure STRATEGY_STUDIO_CRAWLER_CDP_URL "
                         "to connect to a logged-in host browser for login-gated TradingView pages."
+                    )
+                if source_type == "tradingview":
+                    self._emit_rendered_crawl_progress(
+                        f"completed TradingView rendered crawl for {url}: description={bool(summary)}, pinescript={bool(candidate.get('pinescript'))}"
+                    )
+                    LOGGER.info(
+                        "Completed TradingView rendered crawl for %s: description=%s pinescript=%s",
+                        url,
+                        bool(summary),
+                        bool(candidate.get("pinescript")),
                     )
                 return candidate
             finally:
@@ -1705,6 +1797,19 @@ class StudioResearchService:
             "AppleWebKit/537.36 (KHTML, like Gecko) "
             "Chrome/123.0.0.0 Safari/537.36"
         )
+
+    @staticmethod
+    def _env_bool(name: str, *, default: bool) -> bool:
+        raw_value = os.environ.get(name)
+        if raw_value is None or not raw_value.strip():
+            return default
+        normalized = raw_value.strip().lower()
+        if normalized in {"1", "true", "yes", "y", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "n", "off"}:
+            return False
+        LOGGER.warning("Invalid %s=%r; using default %s", name, raw_value, default)
+        return default
 
     @staticmethod
     def _close_rendered_browser_resources(
@@ -1749,19 +1854,33 @@ class StudioResearchService:
         labels = (
             "Show more",
             "Read more",
-            "More",
             "See more",
             "展开",
             "显示更多",
         )
+        scopes = (
+            "article",
+            "main",
+            "[data-name*='description' i]",
+            "[class*='description' i]",
+            "[class*='content' i]",
+            "[class*='body' i]",
+        )
         for label in labels:
-            try:
-                locator = page.get_by_text(label, exact=False).first
-                if locator.count():
-                    locator.click(timeout=1000)
-                    page.wait_for_timeout(800)
-            except Exception:
-                continue
+            for scope in scopes:
+                for selector in (
+                    f"{scope} button:has-text('{label}')",
+                    f"{scope} a:has-text('{label}')",
+                    f"{scope} [role='button']:has-text('{label}')",
+                ):
+                    try:
+                        locator = page.locator(selector).first
+                        if locator.count():
+                            locator.click(timeout=1000)
+                            page.wait_for_timeout(800)
+                            return
+                    except Exception:
+                        continue
 
     def _best_rendered_text(self, page: Any) -> str:
         selectors = (
@@ -1811,6 +1930,391 @@ class StudioResearchService:
         final_url = str(page.url or "")
         return title, body_text, final_url
 
+    def _prepare_rendered_page_for_snapshot(self, page: Any, *, scroll_steps: int = 2) -> None:
+        self._expand_rendered_page(page)
+        mouse = getattr(page, "mouse", None)
+        if mouse is None or not hasattr(mouse, "wheel"):
+            return
+        for _ in range(scroll_steps):
+            mouse.wheel(0, 1800)
+            page.wait_for_timeout(700)
+
+    def _wait_for_rendered_page_ready(self, page: Any, *, source_type: str, requested_url: str) -> None:
+        if source_type != "tradingview":
+            return
+        if not hasattr(page, "locator"):
+            return
+        selectors = (
+            "[data-name*='description' i]",
+            "[class*='description' i]",
+            "[data-name*='script' i]",
+            "[class*='script' i]",
+            "a[href*='source' i]",
+            "a[href*='pine' i]",
+            "a[href*='code' i]",
+            "button[aria-label*='source' i]",
+            "button[aria-label*='pine' i]",
+            "button[aria-label*='code' i]",
+            "[role='button'][aria-label*='source' i]",
+            "[role='button'][aria-label*='pine' i]",
+            "[role='button'][aria-label*='code' i]",
+            "[title*='source' i]",
+            "[title*='pine' i]",
+            "[title*='code' i]",
+            ".cm-line",
+            ".view-line",
+            "pre",
+            "code",
+        )
+        deadline = datetime.now(UTC).timestamp() + 12
+        while datetime.now(UTC).timestamp() < deadline:
+            if self._rendered_page_has_selector(page, selectors):
+                self._emit_rendered_crawl_progress(f"TradingView page content is ready for {requested_url}")
+                return
+            try:
+                page.wait_for_timeout(700)
+            except Exception:
+                return
+        self._emit_rendered_crawl_progress(
+            f"Timed out waiting for TradingView content/source entry; continuing snapshot for {requested_url}"
+        )
+
+    @staticmethod
+    def _rendered_page_has_selector(page: Any, selectors: tuple[str, ...]) -> bool:
+        for selector in selectors:
+            try:
+                locator = page.locator(selector)
+                if locator.count():
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _reload_rendered_crawl_page_in_new_tab(
+        self,
+        context: Any | None,
+        *,
+        source_type: str,
+        requested_url: str,
+        reason: str,
+    ) -> tuple[Any, str, str, str] | None:
+        if context is None:
+            return None
+        self._emit_rendered_crawl_progress(
+            f"TradingView opened an unexpected page; opening a new tab for {requested_url}: {reason}"
+        )
+        try:
+            page = context.new_page()
+            if hasattr(page, "set_default_timeout"):
+                page.set_default_timeout(5000 if source_type == "tradingview" else 15000)
+            page.goto(requested_url, wait_until="domcontentloaded", timeout=30000 if source_type == "tradingview" else 45000)
+            self._wait_for_rendered_page_ready(page, source_type=source_type, requested_url=requested_url)
+            page.wait_for_timeout(2500)
+            self._prepare_rendered_page_for_snapshot(
+                page,
+                scroll_steps=0 if source_type == "tradingview" else 4,
+            )
+            title, body_text, final_url = self._rendered_page_snapshot(page, requested_url)
+            self._emit_rendered_crawl_progress(f"reloaded crawl page in a new tab for {requested_url}")
+            return page, title, body_text, final_url
+        except Exception:
+            LOGGER.exception("Failed to reload rendered crawl page in a new tab for %s", requested_url)
+            self._emit_rendered_crawl_progress(
+                f"failed to reload crawl page in a new tab for {requested_url}; waiting for manual browser intervention"
+            )
+            return None
+
+    def _fetch_tradingview_pinescript_from_rendered_page(
+        self,
+        page: Any,
+        *,
+        context: Any | None,
+        requested_url: str,
+    ) -> tuple[str | None, str | None]:
+        existing = self._extract_tradingview_pinescript_from_page(page)
+        if existing:
+            self._emit_rendered_crawl_progress(f"fetched TradingView PineScript source from current page for {requested_url}")
+            return existing, str(getattr(page, "url", "") or requested_url)
+
+        pine_facade_urls: list[str] = []
+
+        def on_response(response: Any) -> None:
+            url = str(getattr(response, "url", "") or "")
+            if "pine-facade.tradingview.com/pine-facade/get/" not in url:
+                return
+            pine_facade_urls.append(url)
+            self._emit_rendered_crawl_progress(f"captured TradingView PineScript API response for {requested_url}")
+
+        try:
+            page.on("response", on_response)
+        except Exception:
+            on_response = None  # type: ignore[assignment]
+        before_pages = list(getattr(context, "pages", []) or []) if context is not None else []
+        try:
+            if not self._click_tradingview_source_code_entry(page):
+                self._emit_rendered_crawl_progress(f"TradingView PineScript source control was not found for {requested_url}")
+                return None, None
+            self._emit_rendered_crawl_progress(f"opened TradingView source code view; waiting for PineScript source for {requested_url}")
+            pinescript, source_page = self._wait_for_tradingview_pinescript_source(
+                page,
+                context=context,
+                before_pages=before_pages,
+                requested_url=requested_url,
+                pine_facade_urls=pine_facade_urls,
+                timeout_seconds=60,
+            )
+            if not pinescript:
+                self._emit_rendered_crawl_progress(f"TradingView PineScript source did not appear before timeout for {requested_url}")
+                return None, None
+            self._emit_rendered_crawl_progress(f"fetched TradingView PineScript source for {requested_url}")
+            return pinescript, str(getattr(source_page, "url", "") or requested_url)
+        finally:
+            if on_response is not None:
+                try:
+                    page.remove_listener("response", on_response)
+                except Exception:
+                    pass
+
+    def _wait_for_tradingview_pinescript_source(
+        self,
+        page: Any,
+        *,
+        context: Any | None,
+        before_pages: list[Any],
+        requested_url: str,
+        pine_facade_urls: list[str],
+        timeout_seconds: float,
+    ) -> tuple[str | None, Any]:
+        deadline = datetime.now(UTC).timestamp() + timeout_seconds
+        last_page = page
+        fetched_pine_facade_urls: set[str] = set()
+        while datetime.now(UTC).timestamp() < deadline:
+            for pine_facade_url in list(pine_facade_urls):
+                if pine_facade_url in fetched_pine_facade_urls:
+                    continue
+                fetched_pine_facade_urls.add(pine_facade_url)
+                pinescript = self._fetch_tradingview_pinescript_from_facade_url(pine_facade_url)
+                if pinescript:
+                    self._emit_rendered_crawl_progress(
+                        f"fetched TradingView PineScript source from pine-facade for {requested_url}"
+                    )
+                    return pinescript, last_page
+            pages = list(getattr(context, "pages", []) or []) if context is not None else []
+            new_pages = [candidate for candidate in pages if candidate not in before_pages]
+            candidates = list(reversed(new_pages)) + [page]
+            seen: set[int] = set()
+            for candidate_page in candidates:
+                marker = id(candidate_page)
+                if marker in seen:
+                    continue
+                seen.add(marker)
+                last_page = candidate_page
+                pinescript = self._extract_tradingview_pinescript_from_page(candidate_page)
+                if pinescript:
+                    return pinescript, candidate_page
+                pinescript = self._copy_tradingview_pinescript_from_page(candidate_page)
+                if pinescript:
+                    return pinescript, candidate_page
+            try:
+                last_page.wait_for_timeout(700)
+            except Exception:
+                try:
+                    page.wait_for_timeout(700)
+                except Exception:
+                    break
+        return None, last_page
+
+    @staticmethod
+    def _click_tradingview_source_code_entry(page: Any) -> bool:
+        labels = (
+            "Source code",
+            "Pine source",
+            "Pine Script",
+            "Open-source script",
+            "Open script",
+            "View source",
+            "源码",
+            "源代码",
+        )
+        scopes = (
+            "article",
+            "main",
+            "[data-name*='script' i]",
+            "[class*='script' i]",
+            "[class*='content' i]",
+        )
+        attribute_selectors = (
+            "button#code[role='tab']",
+            "#code[role='tab']",
+            "#code",
+            "#code > span",
+            "[data-name='code']",
+            "[data-name='source']",
+            "[data-name='pine']",
+            "a[href*='pine' i]",
+            "button[aria-label*='source' i]",
+            "button[aria-label*='pine' i]",
+            "[role='button'][aria-label*='source' i]",
+            "[role='button'][aria-label*='pine' i]",
+            "[title*='source' i]",
+            "[title*='pine' i]",
+            "[data-name*='source' i]",
+            "[data-name*='pine' i]",
+        )
+        for selector in attribute_selectors:
+            try:
+                locator = page.locator(selector).first
+                if locator.count():
+                    StudioResearchService._click_rendered_locator(locator, page)
+                    return True
+            except Exception:
+                continue
+        for label in labels:
+            for scope in scopes:
+                for selector in (
+                    f"{scope} a:has-text('{label}')",
+                    f"{scope} button:has-text('{label}')",
+                    f"{scope} [role='button']:has-text('{label}')",
+                    f"{scope} [role='tab']:has-text('{label}')",
+                ):
+                    try:
+                        locator = page.locator(selector).first
+                        if locator.count():
+                            StudioResearchService._click_rendered_locator(locator, page)
+                            return True
+                    except Exception:
+                        continue
+        return False
+
+    @staticmethod
+    def _click_rendered_locator(locator: Any, page: Any) -> None:
+        try:
+            locator.scroll_into_view_if_needed(timeout=1500)
+        except Exception:
+            pass
+        try:
+            box = locator.bounding_box(timeout=1500)
+        except Exception:
+            box = None
+        if box:
+            page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            return
+        locator.click(timeout=1500, force=True)
+
+    def _fetch_tradingview_pinescript_from_facade_url(self, url: str) -> str | None:
+        try:
+            request = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": self._browser_user_agent(),
+                    "Accept": "application/json,text/plain,*/*",
+                },
+            )
+            with urllib.request.urlopen(request, timeout=15) as response:
+                payload = json.loads(response.read().decode("utf-8", errors="replace"))
+        except Exception:
+            LOGGER.debug("Failed to fetch TradingView pine-facade source: %s", url, exc_info=True)
+            return None
+        if not isinstance(payload, dict):
+            return None
+        source = self._clean_pinescript_text(str(payload.get("source") or ""))
+        return source if self._looks_like_pinescript(source) else None
+
+    def _copy_tradingview_pinescript_from_page(self, page: Any) -> str | None:
+        selectors = (
+            "#tv-content > div > div > div > div.headerAndMedia-IEiPukTI.headerAndMediaViewportBased-IEiPukTI > div.media-IEiPukTI > section > div.contentTabs-EGMvh82t > div.contentTab-EGMvh82t.contentTabVisible-EGMvh82t > div > header > button > span",
+            "div.contentTabVisible-EGMvh82t header button",
+            "[class*='contentTabVisible'] header button",
+            "button[aria-label*='copy' i]",
+            "button[title*='copy' i]",
+        )
+        for selector in selectors:
+            try:
+                locator = page.locator(selector).first
+                if not locator.count():
+                    continue
+                self._emit_rendered_crawl_progress("clicked TradingView PineScript copy button")
+                self._click_rendered_locator(locator, page)
+                page.wait_for_timeout(500)
+                text = page.evaluate("navigator.clipboard.readText()")
+                pinescript = self._clean_pinescript_text(str(text or ""))
+                if self._looks_like_pinescript(pinescript):
+                    return pinescript
+            except Exception:
+                continue
+        return None
+
+    def _extract_tradingview_pinescript_from_page(self, page: Any) -> str | None:
+        line_text = self._extract_tradingview_code_lines(page)
+        if self._looks_like_pinescript(line_text):
+            return line_text
+
+        candidates: list[str] = []
+        for selector in (
+            "pre",
+            "code",
+            "[data-language*='pine' i]",
+            "[class*='pine' i]",
+            "[class*='source' i]",
+            "[class*='code' i]",
+            "textarea",
+        ):
+            try:
+                locators = page.locator(selector)
+                count = min(locators.count(), 12)
+                for index in range(count):
+                    text = self._clean_pinescript_text(locators.nth(index).inner_text(timeout=1500))
+                    if self._looks_like_pinescript(text):
+                        candidates.append(text)
+            except Exception:
+                continue
+        if not candidates:
+            return None
+        candidates.sort(key=len, reverse=True)
+        return candidates[0]
+
+    def _extract_tradingview_code_lines(self, page: Any) -> str:
+        lines: list[str] = []
+        for selector in (".cm-line", ".view-line", "[class*='cm-line']", "[class*='view-line']"):
+            try:
+                locators = page.locator(selector)
+                count = min(locators.count(), 5000)
+                if count <= 0:
+                    continue
+                lines = [
+                    self._clean_text(locators.nth(index).inner_text(timeout=1000))
+                    for index in range(count)
+                ]
+                lines = [line for line in lines if line]
+                if lines:
+                    break
+            except Exception:
+                continue
+        return self._clean_pinescript_text("\n".join(lines))
+
+    @staticmethod
+    def _clean_pinescript_text(value: str) -> str:
+        text = html.unescape(str(value or "")).replace("\r\n", "\n").replace("\r", "\n")
+        lines = [line.rstrip() for line in text.splitlines()]
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        while lines and not lines[-1].strip():
+            lines.pop()
+        return "\n".join(lines)
+
+    @staticmethod
+    def _looks_like_pinescript(value: str) -> bool:
+        text = str(value or "").strip()
+        if len(text) < 20:
+            return False
+        lowered = text.lower()
+        return (
+            "//@version=" in lowered
+            or "indicator(" in lowered
+            or "strategy(" in lowered
+            or "study(" in lowered
+        ) and any(marker in lowered for marker in ("plot(", "ta.", "input.", "alertcondition", "strategy."))
+
     @staticmethod
     def _crawler_manual_intervention_timeout_seconds() -> float | None:
         raw_value = os.environ.get("STRATEGY_STUDIO_CRAWLER_MANUAL_INTERVENTION_TIMEOUT_SECONDS", "0").strip()
@@ -1841,22 +2345,27 @@ class StudioResearchService:
         )
         self._emit_rendered_crawl_progress(f"manual browser intervention required for {requested_url}: {reason}")
         started_at = datetime.now(UTC)
+        wait_iterations = 0
         while True:
             try:
                 page.wait_for_timeout(2000)
+                self._prepare_rendered_page_for_snapshot(
+                    page,
+                    scroll_steps=0 if source_type == "tradingview" else 2,
+                )
                 title, body_text, final_url = self._rendered_page_snapshot(page, requested_url)
             except Exception as exc:
-                replacement_page = self._recover_manual_intervention_page(
+                recovered = self._recover_manual_intervention_page(
                     context,
+                    source_type=source_type,
                     requested_url=requested_url,
                     error=exc,
                 )
-                if replacement_page is None:
+                if recovered is None:
                     raise RuntimeError(
                         "Manual browser intervention was interrupted because the crawler browser context was closed"
                     ) from exc
-                page = replacement_page
-                continue
+                page, title, body_text, final_url = recovered
             current_reason = self._rendered_crawl_manual_intervention_reason(
                 source_type=source_type,
                 requested_url=requested_url,
@@ -1868,6 +2377,11 @@ class StudioResearchService:
                 LOGGER.info("Manual browser intervention completed for rendered crawl: %s", requested_url)
                 self._emit_rendered_crawl_progress(f"manual browser intervention completed for {requested_url}")
                 return title, body_text, final_url
+            wait_iterations += 1
+            if wait_iterations == 1 or wait_iterations % 5 == 0:
+                self._emit_rendered_crawl_progress(
+                    f"waiting for manual browser intervention for {requested_url}; current page {final_url or requested_url}: {current_reason}"
+                )
             if timeout_seconds is not None:
                 elapsed = (datetime.now(UTC) - started_at).total_seconds()
                 if elapsed >= timeout_seconds:
@@ -1879,24 +2393,34 @@ class StudioResearchService:
                 title=title,
                 body_text=body_text,
             ):
-                self._emit_rendered_crawl_progress(
-                    f"manual browser still shows an unexpected page; retrying {requested_url}"
+                recovered = self._reload_rendered_crawl_page_in_new_tab(
+                    context,
+                    source_type=source_type,
+                    requested_url=requested_url,
+                    reason=current_reason,
                 )
-                try:
-                    page.goto(requested_url, wait_until="domcontentloaded", timeout=30000)
-                except Exception as exc:
-                    replacement_page = self._recover_manual_intervention_page(
-                        context,
+                if recovered is not None:
+                    page, title, body_text, final_url = recovered
+                    current_reason = self._rendered_crawl_manual_intervention_reason(
+                        source_type=source_type,
                         requested_url=requested_url,
-                        error=exc,
+                        final_url=final_url,
+                        title=title,
+                        body_text=body_text,
                     )
-                    if replacement_page is None:
-                        raise RuntimeError(
-                            "Manual browser intervention was interrupted because the crawler browser context was closed"
-                        ) from exc
-                    page = replacement_page
+                    if current_reason is None:
+                        LOGGER.info("Manual browser intervention completed for rendered crawl: %s", requested_url)
+                        self._emit_rendered_crawl_progress(f"manual browser intervention completed for {requested_url}")
+                        return title, body_text, final_url
 
-    def _recover_manual_intervention_page(self, context: Any | None, *, requested_url: str, error: Exception) -> Any | None:
+    def _recover_manual_intervention_page(
+        self,
+        context: Any | None,
+        *,
+        source_type: str,
+        requested_url: str,
+        error: Exception,
+    ) -> tuple[Any, str, str, str] | None:
         if context is None:
             return None
         try:
@@ -1910,28 +2434,31 @@ class StudioResearchService:
                 self._emit_rendered_crawl_progress(
                     f"manual browser page closed; continuing with another open page for {requested_url}"
                 )
-                return pages[-1]
+                page = pages[-1]
+                try:
+                    page.wait_for_timeout(1000)
+                except Exception:
+                    pass
+                self._prepare_rendered_page_for_snapshot(
+                    page,
+                    scroll_steps=0 if source_type == "tradingview" else 2,
+                )
+                title, body_text, final_url = self._rendered_page_snapshot(page, requested_url)
+                return page, title, body_text, final_url
             LOGGER.warning(
                 "Manual intervention page was closed during crawl; opening a new browser page for %s: %s",
                 requested_url,
                 error,
             )
-            self._emit_rendered_crawl_progress(f"manual browser page closed; opening a new page for {requested_url}")
-            page = context.new_page()
-            try:
-                page.goto(requested_url, wait_until="domcontentloaded", timeout=30000)
-            except Exception:
-                LOGGER.exception("Failed to navigate recovered manual intervention page to %s", requested_url)
-                self._emit_rendered_crawl_progress(
-                    f"failed to navigate recovered browser page to {requested_url}; restarting browser session"
-                )
-                try:
-                    page.close()
-                except Exception:
-                    pass
-                return None
-            self._emit_rendered_crawl_progress(f"reopened browser page for {requested_url}")
-            return page
+            recovered = self._reload_rendered_crawl_page_in_new_tab(
+                context,
+                source_type=source_type,
+                requested_url=requested_url,
+                reason="manual browser page was closed",
+            )
+            if recovered is not None:
+                self._emit_rendered_crawl_progress(f"reopened browser page for {requested_url}")
+            return recovered
         except Exception:
             LOGGER.exception("Failed to recover manual intervention page for %s", requested_url)
             self._emit_rendered_crawl_progress(f"failed to recover browser page for {requested_url}; restarting browser session")
@@ -2046,13 +2573,8 @@ class StudioResearchService:
                 or "/support/" in final_url.lower()
             ):
                 return "TradingView returned a help/not-found page instead of the requested idea page"
-            navigation_signature = "search products community markets brokers more"
-            if navigation_signature in lowered_body and "pine script" in lowered_body and "terms of use" in lowered_body:
-                return "TradingView returned site navigation text instead of idea content"
             if any(marker in lowered_body for marker in ("verify you are human", "access denied", "captcha")):
                 return "TradingView anti-bot verification blocked the crawler"
-            if len(body_text.strip()) < 120:
-                return "TradingView rendered content is too short to be a valid idea page"
         return None
 
     @staticmethod

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
+import json
 import os
 import threading
 from typing import Any, Mapping
@@ -111,12 +112,18 @@ class _ResearchRepository:
         source: Mapping[str, Any],
         title: str | None = None,
         raw_content_hash: str | None = None,
+        has_code: bool | None = None,
+        public_code: bool | None = None,
     ) -> dict[str, Any] | None:
         assert source_id == self.source["sourceId"]
         if title is not None:
             self.source["title"] = title
         if raw_content_hash is not None:
             self.source["rawContentHash"] = raw_content_hash
+        if has_code is not None:
+            self.source["hasCode"] = has_code
+        if public_code is not None:
+            self.source["publicCode"] = public_code
         self.source["source"] = dict(source)
         return deepcopy(self.source)
 
@@ -247,11 +254,17 @@ class _MultiResearchRepository:
         source: Mapping[str, Any],
         title: str | None = None,
         raw_content_hash: str | None = None,
+        has_code: bool | None = None,
+        public_code: bool | None = None,
     ) -> dict[str, Any] | None:
         if title is not None:
             self.sources[source_id]["title"] = title
         if raw_content_hash is not None:
             self.sources[source_id]["rawContentHash"] = raw_content_hash
+        if has_code is not None:
+            self.sources[source_id]["hasCode"] = has_code
+        if public_code is not None:
+            self.sources[source_id]["publicCode"] = public_code
         self.sources[source_id]["source"] = dict(source)
         return deepcopy(self.sources[source_id])
 
@@ -376,6 +389,38 @@ def test_direct_url_crawl_retries_once_when_manual_browser_session_is_closed() -
     ]
 
 
+def test_direct_url_crawl_retries_once_when_rendered_browser_page_is_closed() -> None:
+    service = StudioResearchService(_ResearchRepository())  # type: ignore[arg-type]
+    calls: list[str] = []
+    progress_messages: list[str] = []
+    service._crawl_progress_local.callback = progress_messages.append  # type: ignore[attr-defined]
+
+    def fetch_rendered(_source_type: str, url: str) -> dict[str, Any]:
+        calls.append(url)
+        if len(calls) == 1:
+            raise Exception("Mouse.wheel: Target page, context or browser has been closed")
+        return {
+            "url": url,
+            "title": "Recovered after close",
+            "summary": "Recovered page text",
+            "media_urls": [],
+            "published_at": None,
+        }
+
+    service._fetch_rendered_url_candidate = fetch_rendered  # type: ignore[method-assign]
+
+    candidate = service._fetch_direct_url_candidate("tradingview", "https://www.tradingview.com/script/example/")
+
+    assert candidate["title"] == "Recovered after close"
+    assert calls == [
+        "https://www.tradingview.com/script/example/",
+        "https://www.tradingview.com/script/example/",
+    ]
+    assert progress_messages == [
+        "browser session closed during rendered crawl; reopening browser and retrying https://www.tradingview.com/script/example/"
+    ]
+
+
 def test_crawl_progress_from_rendered_browser_is_pushed_to_run_logs() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
@@ -411,6 +456,73 @@ def test_crawl_progress_from_rendered_browser_is_pushed_to_run_logs() -> None:
         assert progress_events
         assert "opening a new page" in progress_events[0]["message"]
         assert any("opening a new page" in log for log in progress_events[0]["run"]["logs"])
+
+    asyncio.run(scenario())
+
+
+def test_tradingview_pinescript_can_be_extracted_from_pine_facade_response() -> None:
+    service = StudioResearchService(_ResearchRepository())  # type: ignore[arg-type]
+    payload = {
+        "source": "//@version=6\nindicator('Example', overlay=true)\nplot(close)\n",
+    }
+
+    class Response:
+        def __enter__(self) -> "Response":
+            return self
+
+        def __exit__(self, *_args: Any) -> None:
+            return None
+
+        @staticmethod
+        def read() -> bytes:
+            return json.dumps(payload).encode("utf-8")
+
+    with patch("src.strategy_studio_service.research_service.urllib.request.urlopen", return_value=Response()):
+        pinescript = service._fetch_tradingview_pinescript_from_facade_url(  # type: ignore[attr-defined]
+            "https://pine-facade.tradingview.com/pine-facade/get/PUB%3Bexample/1?no_4xx=true"
+        )
+
+    assert pinescript == payload["source"].strip()
+
+
+def test_crawler_headless_env_defaults_to_true() -> None:
+    with patch.dict(os.environ, {}, clear=True):
+        assert StudioResearchService._env_bool("STRATEGY_STUDIO_CRAWLER_HEADLESS", default=True) is True
+    with patch.dict(os.environ, {"STRATEGY_STUDIO_CRAWLER_HEADLESS": "false"}, clear=True):
+        assert StudioResearchService._env_bool("STRATEGY_STUDIO_CRAWLER_HEADLESS", default=True) is False
+    with patch.dict(os.environ, {"STRATEGY_STUDIO_CRAWLER_HEADLESS": "invalid"}, clear=True):
+        assert StudioResearchService._env_bool("STRATEGY_STUDIO_CRAWLER_HEADLESS", default=True) is True
+
+
+def test_tradingview_crawl_marks_source_as_public_code_when_pinescript_is_saved() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        repository.source["sourceType"] = "tradingview"
+        repository.source["url"] = "https://www.tradingview.com/script/example/"
+        repository.source["source"]["contentUrl"] = "https://www.tradingview.com/script/example/"
+        repository.run["items"][0]["sourceType"] = "tradingview"
+        repository.run["items"][0]["url"] = repository.source["url"]
+        service = StudioResearchService(repository)  # type: ignore[arg-type]
+
+        def fetch_candidate(_source_type: str, url: str) -> dict[str, Any]:
+            return {
+                "url": url,
+                "title": "Open Source Indicator",
+                "summary": "Indicator description",
+                "media_urls": [],
+                "published_at": None,
+                "pinescript": "//@version=6\nindicator('Example')\nplot(close)",
+                "pinescript_source_url": url,
+                "pinescript_fetched_at": "2026-06-25T00:00:00+00:00",
+            }
+
+        service._fetch_direct_url_candidate = fetch_candidate  # type: ignore[method-assign]
+
+        await service._crawl_source_task("src_realtime", crawl_run_id="crawl_realtime")
+
+        assert repository.source["source"]["pinescript"].startswith("//@version=6")
+        assert repository.source["hasCode"] is True
+        assert repository.source["publicCode"] is True
 
     asyncio.run(scenario())
 
@@ -651,6 +763,41 @@ def test_manual_input_action_saves_pinescript_without_displaying_as_description(
     asyncio.run(scenario())
 
 
+def test_candidate_payload_saves_crawled_tradingview_pinescript() -> None:
+    payload = StudioResearchService._candidate_source_payload(  # type: ignore[attr-defined]
+        "tradingview",
+        {
+            "url": "https://www.tradingview.com/script/example/",
+            "title": "EMA",
+            "summary": "EMA script",
+            "pinescript": "//@version=5\nindicator(\"EMA\")\nplot(ta.ema(close, 20))",
+            "pinescript_source_url": "https://www.tradingview.com/script/example/",
+            "pinescript_fetched_at": "2026-06-25T00:00:00+00:00",
+        },
+    )
+
+    assert payload["description"] == "EMA script"
+    assert payload["pinescript"] == "//@version=5\nindicator(\"EMA\")\nplot(ta.ema(close, 20))"
+    assert payload["pinescriptSourceUrl"] == "https://www.tradingview.com/script/example/"
+    assert payload["pinescriptFetchedAt"] == "2026-06-25T00:00:00+00:00"
+
+
+def test_candidate_payload_saves_tradingview_pinescript_crawl_message() -> None:
+    payload = StudioResearchService._candidate_source_payload(  # type: ignore[attr-defined]
+        "tradingview",
+        {
+            "url": "https://www.tradingview.com/script/example/",
+            "title": "EMA",
+            "summary": "EMA script",
+            "pinescript_crawl_message": "TradingView PineScript source was not found after opening the source code view.",
+        },
+    )
+
+    assert payload["pinescriptCrawlMessage"] == (
+        "TradingView PineScript source was not found after opening the source code view."
+    )
+
+
 def test_evaluate_source_sends_pinescript_attachment_when_present() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
@@ -812,6 +959,23 @@ def test_tradingview_redirect_requires_manual_browser_intervention() -> None:
     )
 
 
+def test_tradingview_navigation_text_does_not_require_manual_intervention() -> None:
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+
+    reason = service._rendered_crawl_manual_intervention_reason(  # type: ignore[attr-defined]
+        source_type="tradingview",
+        requested_url="https://www.tradingview.com/script/fbWUmZpH-Adaptive-Support-Resistance-Pro-Signals/",
+        final_url="https://www.tradingview.com/script/fbWUmZpH-Adaptive-Support-Resistance-Pro-Signals/",
+        title="Adaptive Support Resistance Pro Signals",
+        body_text=(
+            "Search Products Community Markets Brokers More Pine Script Terms of Use "
+            "Adaptive Support Resistance Pro Signals"
+        ),
+    )
+
+    assert reason is None
+
+
 def test_manual_browser_intervention_waits_until_page_is_valid() -> None:
     class FakePage:
         def __init__(self) -> None:
@@ -885,6 +1049,382 @@ def test_rendered_browser_cleanup_ignores_already_closed_resources() -> None:
     assert browser.close_calls == 1
 
 
+def test_expand_rendered_page_does_not_click_global_more_navigation() -> None:
+    class EmptyLocator:
+        @property
+        def first(self) -> "EmptyLocator":
+            return self
+
+        def count(self) -> int:
+            return 0
+
+        def click(self, **_kwargs: Any) -> None:
+            raise AssertionError("No locator should be clicked")
+
+    class FakePage:
+        def __init__(self) -> None:
+            self.selectors: list[str] = []
+            self.get_by_text_calls: list[str] = []
+
+        def locator(self, selector: str) -> EmptyLocator:
+            self.selectors.append(selector)
+            return EmptyLocator()
+
+        def get_by_text(self, label: str, **_kwargs: Any) -> EmptyLocator:
+            self.get_by_text_calls.append(label)
+            return EmptyLocator()
+
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            return None
+
+    page = FakePage()
+
+    StudioResearchService._expand_rendered_page(page)  # type: ignore[attr-defined]
+
+    assert page.get_by_text_calls == []
+    assert not any("More" in selector for selector in page.selectors)
+
+
+def test_expand_rendered_page_clicks_scoped_read_more_button() -> None:
+    class Locator:
+        def __init__(self, page: "FakePage", selector: str) -> None:
+            self.page = page
+            self.selector = selector
+
+        @property
+        def first(self) -> "Locator":
+            return self
+
+        def count(self) -> int:
+            return 1 if self.selector == "article button:has-text('Read more')" else 0
+
+        def click(self, **_kwargs: Any) -> None:
+            self.page.clicked_selectors.append(self.selector)
+
+    class FakePage:
+        def __init__(self) -> None:
+            self.clicked_selectors: list[str] = []
+            self.waits = 0
+
+        def locator(self, selector: str) -> Locator:
+            return Locator(self, selector)
+
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            self.waits += 1
+
+    page = FakePage()
+
+    StudioResearchService._expand_rendered_page(page)  # type: ignore[attr-defined]
+
+    assert page.clicked_selectors == ["article button:has-text('Read more')"]
+    assert page.waits == 1
+
+
+def test_tradingview_ready_wait_uses_content_or_source_selector() -> None:
+    class Locator:
+        def __init__(self, page: "FakePage", selector: str) -> None:
+            self.page = page
+            self.selector = selector
+
+        def count(self) -> int:
+            return 1 if self.selector == "button[aria-label*='source' i]" and self.page.waits >= 2 else 0
+
+    class FakePage:
+        def __init__(self) -> None:
+            self.waits = 0
+            self.selectors: list[str] = []
+
+        def locator(self, selector: str) -> Locator:
+            self.selectors.append(selector)
+            return Locator(self, selector)
+
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            self.waits += 1
+
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    progress_messages: list[str] = []
+    service._crawl_progress_local.callback = progress_messages.append  # type: ignore[attr-defined]
+    page = FakePage()
+
+    service._wait_for_rendered_page_ready(  # type: ignore[attr-defined]
+        page,
+        source_type="tradingview",
+        requested_url="https://www.tradingview.com/script/example/",
+    )
+
+    assert page.waits == 2
+    assert "button[aria-label*='source' i]" in page.selectors
+    assert progress_messages == ["TradingView page content is ready for https://www.tradingview.com/script/example/"]
+
+
+def test_tradingview_pinescript_fetch_clicks_source_code_and_extracts_lines() -> None:
+    pinescript_lines = [
+        "//@version=5",
+        "indicator(\"EMA\")",
+        "ema20 = ta.ema(close, 20)",
+        "plot(ema20)",
+    ]
+
+    class Locator:
+        def __init__(self, page: "FakePage", selector: str, index: int | None = None) -> None:
+            self.page = page
+            self.selector = selector
+            self.index = index
+
+        @property
+        def first(self) -> "Locator":
+            return Locator(self.page, self.selector, 0)
+
+        def count(self) -> int:
+            if self.selector == "article a:has-text('Source code')":
+                return 1
+            if self.selector == ".cm-line" and self.page.source_opened:
+                return len(pinescript_lines)
+            return 0
+
+        def nth(self, index: int) -> "Locator":
+            return Locator(self.page, self.selector, index)
+
+        def click(self, **_kwargs: Any) -> None:
+            self.page.source_opened = True
+
+        def inner_text(self, **_kwargs: Any) -> str:
+            if self.selector == ".cm-line" and self.index is not None:
+                return pinescript_lines[self.index]
+            return ""
+
+    class FakePage:
+        url = "https://www.tradingview.com/script/example/"
+
+        def __init__(self) -> None:
+            self.source_opened = False
+            self.waits = 0
+
+        def locator(self, selector: str) -> Locator:
+            return Locator(self, selector)
+
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            self.waits += 1
+
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    progress_messages: list[str] = []
+    service._crawl_progress_local.callback = progress_messages.append  # type: ignore[attr-defined]
+    page = FakePage()
+
+    pinescript, source_url = service._fetch_tradingview_pinescript_from_rendered_page(  # type: ignore[attr-defined]
+        page,
+        context=None,
+        requested_url="https://www.tradingview.com/script/example/",
+    )
+
+    assert pinescript == "\n".join(pinescript_lines)
+    assert source_url == "https://www.tradingview.com/script/example/"
+    assert progress_messages == [
+        "opened TradingView source code view; waiting for PineScript source for https://www.tradingview.com/script/example/",
+        "fetched TradingView PineScript source for https://www.tradingview.com/script/example/",
+    ]
+
+
+def test_tradingview_pinescript_fetch_reports_existing_source_on_current_page() -> None:
+    pinescript_lines = [
+        "//@version=5",
+        "indicator(\"Existing\")",
+        "value = ta.ema(close, 20)",
+        "plot(value)",
+    ]
+
+    class Locator:
+        def __init__(self, selector: str, index: int | None = None) -> None:
+            self.selector = selector
+            self.index = index
+
+        def count(self) -> int:
+            return len(pinescript_lines) if self.selector == ".cm-line" else 0
+
+        def nth(self, index: int) -> "Locator":
+            return Locator(self.selector, index)
+
+        def inner_text(self, **_kwargs: Any) -> str:
+            if self.selector == ".cm-line" and self.index is not None:
+                return pinescript_lines[self.index]
+            return ""
+
+    class FakePage:
+        url = "https://www.tradingview.com/script/existing/"
+
+        def locator(self, selector: str) -> Locator:
+            return Locator(selector)
+
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    progress_messages: list[str] = []
+    service._crawl_progress_local.callback = progress_messages.append  # type: ignore[attr-defined]
+
+    pinescript, source_url = service._fetch_tradingview_pinescript_from_rendered_page(  # type: ignore[attr-defined]
+        FakePage(),
+        context=None,
+        requested_url="https://www.tradingview.com/script/existing/",
+    )
+
+    assert pinescript == "\n".join(pinescript_lines)
+    assert source_url == "https://www.tradingview.com/script/existing/"
+    assert progress_messages == [
+        "fetched TradingView PineScript source from current page for https://www.tradingview.com/script/existing/"
+    ]
+
+
+def test_tradingview_pinescript_fetch_clicks_code_control_span() -> None:
+    pinescript_lines = [
+        "//@version=5",
+        "indicator(\"Adaptive SR\")",
+        "basis = ta.sma(close, 20)",
+        "plot(basis)",
+    ]
+
+    class Locator:
+        def __init__(self, page: "FakePage", selector: str, index: int | None = None) -> None:
+            self.page = page
+            self.selector = selector
+            self.index = index
+
+        @property
+        def first(self) -> "Locator":
+            return Locator(self.page, self.selector, 0)
+
+        def count(self) -> int:
+            if self.selector == "#code > span":
+                return 1
+            if self.selector == ".cm-line" and self.page.source_opened:
+                return len(pinescript_lines)
+            return 0
+
+        def nth(self, index: int) -> "Locator":
+            return Locator(self.page, self.selector, index)
+
+        def click(self, **_kwargs: Any) -> None:
+            self.page.source_opened = True
+
+        def inner_text(self, **_kwargs: Any) -> str:
+            if self.selector == ".cm-line" and self.index is not None:
+                return pinescript_lines[self.index]
+            return ""
+
+    class FakePage:
+        url = "https://www.tradingview.com/script/example/"
+
+        def __init__(self) -> None:
+            self.source_opened = False
+
+        def locator(self, selector: str) -> Locator:
+            return Locator(self, selector)
+
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            return None
+
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+
+    pinescript, _source_url = service._fetch_tradingview_pinescript_from_rendered_page(  # type: ignore[attr-defined]
+        FakePage(),
+        context=None,
+        requested_url="https://www.tradingview.com/script/example/",
+    )
+
+    assert pinescript == "\n".join(pinescript_lines)
+
+
+def test_tradingview_pinescript_fetch_waits_for_delayed_source_lines() -> None:
+    pinescript_lines = [
+        "//@version=5",
+        "indicator(\"Delayed\")",
+        "value = ta.ema(close, 50)",
+        "plot(value)",
+    ]
+
+    class Locator:
+        def __init__(self, page: "FakePage", selector: str, index: int | None = None) -> None:
+            self.page = page
+            self.selector = selector
+            self.index = index
+
+        @property
+        def first(self) -> "Locator":
+            return Locator(self.page, self.selector, 0)
+
+        def count(self) -> int:
+            if self.selector == "#code > span":
+                return 1
+            if self.selector == ".cm-line" and self.page.source_opened and self.page.waits >= 3:
+                return len(pinescript_lines)
+            return 0
+
+        def nth(self, index: int) -> "Locator":
+            return Locator(self.page, self.selector, index)
+
+        def click(self, **_kwargs: Any) -> None:
+            self.page.source_opened = True
+
+        def inner_text(self, **_kwargs: Any) -> str:
+            if self.selector == ".cm-line" and self.index is not None:
+                return pinescript_lines[self.index]
+            return ""
+
+    class FakePage:
+        url = "https://www.tradingview.com/script/delayed/"
+
+        def __init__(self) -> None:
+            self.source_opened = False
+            self.waits = 0
+
+        def locator(self, selector: str) -> Locator:
+            return Locator(self, selector)
+
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            self.waits += 1
+
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    page = FakePage()
+
+    pinescript, _source_url = service._fetch_tradingview_pinescript_from_rendered_page(  # type: ignore[attr-defined]
+        page,
+        context=None,
+        requested_url="https://www.tradingview.com/script/delayed/",
+    )
+
+    assert pinescript == "\n".join(pinescript_lines)
+    assert page.waits == 3
+
+
+def test_tradingview_pinescript_source_click_does_not_use_broad_code_links() -> None:
+    class Locator:
+        def __init__(self, page: "FakePage", selector: str) -> None:
+            self.page = page
+            self.selector = selector
+
+        @property
+        def first(self) -> "Locator":
+            return self
+
+        def count(self) -> int:
+            self.page.seen_selectors.append(self.selector)
+            return 0
+
+        def click(self, **_kwargs: Any) -> None:
+            raise AssertionError("No selector should be clicked")
+
+    class FakePage:
+        def __init__(self) -> None:
+            self.seen_selectors: list[str] = []
+
+        def locator(self, selector: str) -> Locator:
+            return Locator(self, selector)
+
+    page = FakePage()
+
+    assert StudioResearchService._click_tradingview_source_code_entry(page) is False  # type: ignore[attr-defined]
+    assert "a[href*='code' i]" not in page.seen_selectors
+    assert "[title*='code' i]" not in page.seen_selectors
+    assert "[data-name*='code' i]" not in page.seen_selectors
+
+
 def test_manual_browser_intervention_recovers_when_current_page_is_closed() -> None:
     class ClosedPage:
         def wait_for_timeout(self, _milliseconds: int) -> None:
@@ -932,6 +1472,81 @@ def test_manual_browser_intervention_recovers_when_current_page_is_closed() -> N
     assert body_text.startswith("This TradingView idea describes")
 
 
+def test_manual_browser_intervention_opens_new_page_and_continues_crawl() -> None:
+    class ClosedPage:
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            raise RuntimeError("Page.wait_for_timeout: Target page, context or browser has been closed")
+
+    class FakeMouse:
+        def __init__(self) -> None:
+            self.wheels = 0
+
+        def wheel(self, _delta_x: int, _delta_y: int) -> None:
+            self.wheels += 1
+
+    class NewPage:
+        def __init__(self) -> None:
+            self.goto_calls: list[str] = []
+            self.waits = 0
+            self.mouse = FakeMouse()
+
+        @property
+        def url(self) -> str:
+            return self.goto_calls[-1] if self.goto_calls else "about:blank"
+
+        def title(self) -> str:
+            return "Adaptive Support Resistance Pro Signals"
+
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            self.waits += 1
+
+        def goto(self, url: str, **_kwargs: Any) -> None:
+            self.goto_calls.append(url)
+
+    class FakeContext:
+        pages: list[Any] = []
+
+        def __init__(self) -> None:
+            self.new_page_calls = 0
+            self.page = NewPage()
+
+        def new_page(self) -> NewPage:
+            self.new_page_calls += 1
+            return self.page
+
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    progress_messages: list[str] = []
+    service._crawl_progress_local.callback = progress_messages.append  # type: ignore[attr-defined]
+    context = FakeContext()
+    service._best_rendered_text = (  # type: ignore[method-assign]
+        lambda _page: "This TradingView idea describes adaptive support resistance signals, entries, exits, filters, "
+        "risk management, trend confirmation, and implementation notes for enough content to pass validation."
+    )
+
+    title, body_text, final_url = service._wait_for_manual_rendered_crawl_intervention(  # type: ignore[attr-defined]
+        ClosedPage(),
+        context=context,
+        source_type="tradingview",
+        requested_url="https://www.tradingview.com/script/fbWUmZpH-Adaptive-Support-Resistance-Pro-Signals/",
+        reason="TradingView anti-bot verification blocked the crawler",
+        timeout_seconds=10,
+    )
+
+    assert context.new_page_calls == 1
+    assert context.page.goto_calls == ["https://www.tradingview.com/script/fbWUmZpH-Adaptive-Support-Resistance-Pro-Signals/"]
+    assert context.page.mouse.wheels == 0
+    assert final_url == "https://www.tradingview.com/script/fbWUmZpH-Adaptive-Support-Resistance-Pro-Signals/"
+    assert title == "Adaptive Support Resistance Pro Signals"
+    assert body_text.startswith("This TradingView idea describes")
+    assert progress_messages == [
+        "manual browser intervention required for https://www.tradingview.com/script/fbWUmZpH-Adaptive-Support-Resistance-Pro-Signals/: TradingView anti-bot verification blocked the crawler",
+        "TradingView opened an unexpected page; opening a new tab for https://www.tradingview.com/script/fbWUmZpH-Adaptive-Support-Resistance-Pro-Signals/: manual browser page was closed",
+        "reloaded crawl page in a new tab for https://www.tradingview.com/script/fbWUmZpH-Adaptive-Support-Resistance-Pro-Signals/",
+        "reopened browser page for https://www.tradingview.com/script/fbWUmZpH-Adaptive-Support-Resistance-Pro-Signals/",
+        "manual browser intervention completed for https://www.tradingview.com/script/fbWUmZpH-Adaptive-Support-Resistance-Pro-Signals/",
+    ]
+
+
 def test_manual_browser_intervention_retries_requested_url_from_support_page() -> None:
     class SupportThenRecoveredPage:
         def __init__(self) -> None:
@@ -947,6 +1562,12 @@ def test_manual_browser_intervention_retries_requested_url_from_support_page() -
         def title(self) -> str:
             return "SMC Confluence + EMA 9/15 + Fib 0.5" if self.recovered else "Help Center and Support"
 
+        def set_default_timeout(self, _value: int) -> None:
+            return None
+
+        def route(self, _pattern: str, _handler: Any) -> None:
+            return None
+
         def wait_for_timeout(self, _milliseconds: int) -> None:
             return None
 
@@ -954,8 +1575,19 @@ def test_manual_browser_intervention_retries_requested_url_from_support_page() -
             self.goto_calls.append(url)
             self.recovered = True
 
+    class FakeContext:
+        def __init__(self) -> None:
+            self.pages: list[Any] = []
+            self.new_page_calls = 0
+            self.recovered_page = SupportThenRecoveredPage()
+
+        def new_page(self) -> SupportThenRecoveredPage:
+            self.new_page_calls += 1
+            return self.recovered_page
+
     service = StudioResearchService(None)  # type: ignore[arg-type]
     page = SupportThenRecoveredPage()
+    context = FakeContext()
     service._best_rendered_text = (  # type: ignore[method-assign]
         lambda fake_page: (
             "This TradingView idea describes entries, exits, filters, risk management, "
@@ -967,16 +1599,81 @@ def test_manual_browser_intervention_retries_requested_url_from_support_page() -
 
     title, body_text, final_url = service._wait_for_manual_rendered_crawl_intervention(  # type: ignore[attr-defined]
         page,
+        context=context,
         source_type="tradingview",
         requested_url="https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
         reason="TradingView returned a help/not-found page instead of the requested idea page",
         timeout_seconds=10,
     )
 
+    assert page.goto_calls == []
+    assert context.new_page_calls == 1
+    assert context.recovered_page.goto_calls == ["https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"]
+    assert final_url == "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"
+    assert title == "SMC Confluence + EMA 9/15 + Fib 0.5"
+    assert body_text.startswith("This TradingView idea describes")
+
+
+def test_tradingview_support_page_reload_in_new_tab_reports_automatic_progress() -> None:
+    class RecoveredPage:
+        def __init__(self) -> None:
+            self.goto_calls: list[str] = []
+            self.timeout = None
+            self.route_calls = 0
+
+        @property
+        def url(self) -> str:
+            return self.goto_calls[-1] if self.goto_calls else "about:blank"
+
+        def set_default_timeout(self, value: int) -> None:
+            self.timeout = value
+
+        def route(self, _pattern: str, _handler: Any) -> None:
+            self.route_calls += 1
+
+        def goto(self, url: str, **_kwargs: Any) -> None:
+            self.goto_calls.append(url)
+
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            return None
+
+        def title(self) -> str:
+            return "SMC Confluence + EMA 9/15 + Fib 0.5"
+
+    class FakeContext:
+        def __init__(self) -> None:
+            self.page = RecoveredPage()
+
+        def new_page(self) -> RecoveredPage:
+            return self.page
+
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    progress_messages: list[str] = []
+    service._crawl_progress_local.callback = progress_messages.append  # type: ignore[attr-defined]
+    service._best_rendered_text = (  # type: ignore[method-assign]
+        lambda _page: "This TradingView idea describes entries, exits, filters, risk management, "
+        "trend confirmation, and implementation notes for enough content to pass validation."
+    )
+
+    result = service._reload_rendered_crawl_page_in_new_tab(  # type: ignore[attr-defined]
+        FakeContext(),
+        source_type="tradingview",
+        requested_url="https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
+        reason="TradingView returned a help/not-found page instead of the requested idea page",
+    )
+
+    assert result is not None
+    page, title, body_text, final_url = result
+    assert page.timeout == 5000
+    assert page.route_calls == 0
     assert page.goto_calls == ["https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"]
     assert final_url == "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"
     assert title == "SMC Confluence + EMA 9/15 + Fib 0.5"
     assert body_text.startswith("This TradingView idea describes")
+    assert progress_messages == [
+        "TradingView opened an unexpected page; opening a new tab for https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/: TradingView returned a help/not-found page instead of the requested idea page",
+        "reloaded crawl page in a new tab for https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
+    ]
 
 
 def test_youtube_subtitle_download_uses_ytdlp_auto_subtitle_command() -> None:

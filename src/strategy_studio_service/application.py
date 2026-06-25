@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any, Mapping
 from urllib.parse import parse_qs, urlparse
 
@@ -52,6 +52,8 @@ from src.redis_client.service_registry import (
 )
 from src.redis_client.settings import RedisSettings
 from src.server.middleware import RequestIdMiddleware
+from src.server.routes.websocket import router as websocket_router
+from src.server.websocket import RedisForwarderStatus, WebSocketHub, forward_redis_events
 from src.shared.service_config import ServiceConfigResolver
 from src.sim_service.repository import SimulationRepository
 from src.sim_service.service import SimulationService
@@ -281,6 +283,8 @@ def create_app(
         monte_carlo_runner: StudioMonteCarloRunner | None = None
         client_bootstrap: DiscoveredServiceClientBootstrap | None = None
         client_bootstrap_task: asyncio.Task[None] | None = None
+        websocket_forwarder_stop: asyncio.Event | None = None
+        websocket_forwarder_task: asyncio.Task[None] | None = None
         try:
             database_engine = _require_database_engine(env_map)
             workspace_repository = StrategyStudioWorkspaceRepository(
@@ -394,6 +398,20 @@ def create_app(
                         raise RuntimeError("Redis dependency is unavailable for Strategy Studio") from exc
                     except Exception:
                         LOGGER.exception("Failed to initialize Strategy Studio Redis publisher")
+            if redis_manager is not None:
+                websocket_forwarder_stop = asyncio.Event()
+                websocket_forwarder_status = RedisForwarderStatus()
+                app.state.websocket_forwarder_status = websocket_forwarder_status
+                websocket_forwarder_task = asyncio.create_task(
+                    forward_redis_events(
+                        redis_manager,
+                        app.state.websocket_hub,
+                        settings.websocket_channels,
+                        stop_event=websocket_forwarder_stop,
+                        status=websocket_forwarder_status,
+                    ),
+                    name="strategy-studio-websocket-forwarder",
+                )
 
             def _market_data_client_factory(
                 resolver: ServiceConfigResolver,
@@ -567,6 +585,12 @@ def create_app(
             app.state.llm_log_store = llm_log_store
             yield
         finally:
+            if websocket_forwarder_stop is not None:
+                websocket_forwarder_stop.set()
+            if websocket_forwarder_task is not None:
+                websocket_forwarder_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await websocket_forwarder_task
             if monte_carlo_runner is not None:
                 await monte_carlo_runner.aclose()
             backtest_runner = getattr(app.state, "strategy_studio_backtest_runner", None)
@@ -603,11 +627,17 @@ def create_app(
         allow_headers=["*"],
     )
     app.add_middleware(RequestIdMiddleware)
+    app.state.settings = settings
+    app.state.auth_optional = bool(settings.websocket_auth_optional)
+    app.state.anonymous_username = settings.default_owner_user_id
+    app.state.anonymous_roles = ("strategy_studio",)
+    app.state.websocket_hub = WebSocketHub(allowed_topics=settings.websocket_channels)
     app.include_router(router, prefix=settings.api_prefix)
     app.include_router(backtest_router, prefix=settings.api_prefix)
     app.include_router(simulation_router, prefix=settings.api_prefix)
     app.include_router(monte_carlo_router, prefix=settings.api_prefix)
     app.include_router(research_router, prefix=settings.api_prefix)
+    app.include_router(websocket_router)
     install_audit_http_middleware(app, service="strategy_studio", reporter=audit_reporter)
     return app
 

@@ -8,6 +8,8 @@ import pytest
 
 from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS
 from src.common.schemas.strategy_spec import ExitEngineSpec
+from src.common.strategy_semantics import evaluate_volatility_range_gate
+from src.common.strategy_semantics.indicators import atr_series as shared_atr_series
 from src.strategy_studio_service.monte_carlo_runner import StudioMonteCarloRunner
 from src.strategy_studio_service.monte_carlo_inputs import build_backtest_monte_carlo_input
 from src.strategy_studio_service.monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
@@ -1093,6 +1095,46 @@ def test_trendtracker_with_volatility_gate_uses_optimized_signal_path() -> None:
     assert len(signals) == len(bars)
     first_signal = next(item for item in signals if item is not None and item.get("action") == "BUY")
     assert first_signal["reason"] == "trendtracker_buy_qualified"
+
+
+def test_backtest_volatility_gate_fast_evaluator_matches_shared_semantics() -> None:
+    bars = _uptrend_bars(80)
+    config = {
+        "enabled": True,
+        "atrLen": 14,
+        "rangeLookback": 12,
+        "minRangeAtr": 0.1,
+        "minBodyAtrRatio": 0.01,
+        "minDirectionalEfficiency": 0.1,
+    }
+    highs = [StudioBacktestRunner._coerce_optional_numeric_value(bar.get("high")) for bar in bars]
+    lows = [StudioBacktestRunner._coerce_optional_numeric_value(bar.get("low")) for bar in bars]
+    opens = [StudioBacktestRunner._coerce_optional_numeric_value(bar.get("open")) for bar in bars]
+    closes = [StudioBacktestRunner._coerce_optional_numeric_value(bar.get("close")) for bar in bars]
+    timestamps = [bar.get("timestamp") for bar in bars]
+    atr_values = shared_atr_series(highs, lows, closes, 14, timestamps=timestamps)
+    index = 42
+
+    optimized = StudioBacktestRunner._evaluate_volatility_range_gate_at_index(
+        index,
+        config,
+        atr_len=14,
+        range_lookback=12,
+        highs=highs,
+        lows=lows,
+        opens=opens,
+        closes=closes,
+        atr_values=atr_values,
+    )
+    shared = evaluate_volatility_range_gate(
+        bars[: index + 1],
+        config,
+        signal_timestamp=bars[index]["timestamp"],
+    )
+
+    assert optimized["decision"] == shared["decision"]
+    assert optimized["reasons"] == shared["reasons"]
+    assert optimized["diagnostics"] == shared["diagnostics"]
 
 
 @pytest.mark.asyncio

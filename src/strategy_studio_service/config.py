@@ -41,6 +41,8 @@ class StrategyStudioServiceSettings:
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
+    websocket_auth_optional: bool = True
+    websocket_channels: tuple[str, ...] = ("strategy_studio.research",)
     bundle_signature_key_id: str = "studio-default"
     bundle_signature_secret: str = "strategy-studio-dev-signing-secret"
     coded_signal_execution_mode: str = "in_process"
@@ -216,6 +218,19 @@ def load_strategy_studio_service_settings(
         service_registry_docker_host=(
             (env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_HOST") or "").strip()
             or None
+        ),
+        websocket_auth_optional=bool(
+            _parse_bool(env_map.get("STRATEGY_STUDIO_WEBSOCKET_AUTH_OPTIONAL"))
+            if env_map.get("STRATEGY_STUDIO_WEBSOCKET_AUTH_OPTIONAL") is not None
+            else defaults.websocket_auth_optional
+        ),
+        websocket_channels=tuple(
+            item.strip()
+            for item in (
+                env_map.get("STRATEGY_STUDIO_WEBSOCKET_CHANNELS")
+                or ",".join(defaults.websocket_channels)
+            ).split(",")
+            if item.strip()
         ),
         bundle_signature_key_id=(
             (env_map.get("STRATEGY_STUDIO_BUNDLE_SIGNATURE_KEY_ID") or "").strip()

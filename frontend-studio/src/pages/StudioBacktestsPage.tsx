@@ -273,22 +273,32 @@ const formatReportWindowRange = (
   return `${formatLocalDateTime(String(start ?? ''))} - ${formatLocalDateTime(String(end ?? ''))}`;
 };
 
-const workflowVersionLabel = (workflow: Record<string, unknown>, fallback?: number | null): string | null => {
+const formatWorkflowVersion = (value: unknown): string | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return `V${value}`;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const text = value.trim();
+    return /^v/i.test(text) ? text : `V${text}`;
+  }
+  return null;
+};
+
+const workflowVersionLabel = (workflow: Record<string, unknown>, fallback?: unknown): string | null => {
   const versionLabel = typeof workflow.versionLabel === 'string' ? workflow.versionLabel.trim() : '';
   if (versionLabel) {
     return /^v/i.test(versionLabel) ? versionLabel : `V${versionLabel}`;
   }
   const rawVersion = workflow.versionLabel ?? workflow.versionNumber ?? workflow.workflowVersion ?? workflow.version ?? fallback;
-  if (typeof rawVersion === 'number' && Number.isFinite(rawVersion)) {
-    return `V${rawVersion}`;
-  }
-  if (typeof rawVersion === 'string' && rawVersion.trim()) {
-    return /^v/i.test(rawVersion.trim()) ? rawVersion.trim() : `V${rawVersion.trim()}`;
-  }
-  return null;
+  return formatWorkflowVersion(rawVersion);
 };
 
-const workflowVersionCell = (value?: number | null): string => (typeof value === 'number' && Number.isFinite(value) ? `V${value}` : '-');
+const workflowVersionCell = (value: unknown): string => formatWorkflowVersion(value) ?? '-';
+
+const workflowVersionSuffix = (value: unknown): string => {
+  const label = formatWorkflowVersion(value);
+  return label ? ` - ${label}` : '';
+};
 
 interface BacktestReportDerivedMetrics {
   annualizedReturn: number;
@@ -1955,6 +1965,10 @@ export default function StudioBacktestsPage({
 
   const selectedRun = runs.find((item) => item.runId === selectedRunId) ?? null;
   const selectedRunRange = selectedRun ? formatRange(selectedRun.startTime, selectedRun.endTime) : null;
+  const selectedRunVersionLabel = workflowVersionCell(selectedRun?.workflowVersion);
+  const selectedRunTitle = selectedRun
+    ? `${selectedRun.strategyName}${workflowVersionSuffix(selectedRun.workflowVersion)}`
+    : 'Backtest';
   const reportWorkflow = report ? asRecord(report.workflow) : null;
   const reportWorkflowVersion = reportWorkflow ? workflowVersionLabel(reportWorkflow, selectedRun?.workflowVersion) : null;
   const reportWorkflowId = String(reportWorkflow?.workflowId ?? selectedRun?.workflowId ?? '');
@@ -2538,10 +2552,11 @@ export default function StudioBacktestsPage({
                   <div className={styles.runMain}>
                     <div className={styles.runTitle}>
                       {run.strategyName}
-                      {run.workflowVersion ? ` - V${run.workflowVersion}` : ''}
+                      {workflowVersionSuffix(run.workflowVersion)}
                     </div>
                     <div className={styles.runMeta}>
                       <span className={clsx(styles.statusTag, runStatusClass(run.status))}>{run.status}</span>
+                      <span className={styles.tag}>{workflowVersionCell(run.workflowVersion)}</span>
                       <span className={styles.tag}>{run.symbols.join(',')}</span>
                       <span className={styles.tag}>{runTimeframeLabel(run)}</span>
                       <span className={styles.tag}>{run.eeVariantId ?? 'ee'}</span>
@@ -2662,6 +2677,7 @@ export default function StudioBacktestsPage({
                   <div className={styles.runMeta}>
                     <span className={styles.tag}>{String(report.universe.symbols ?? '')}</span>
                     <span className={styles.tag}>{Array.isArray(report.universe.timeframes) ? report.universe.timeframes.join(', ') : String(report.universe.timeframe ?? '')}</span>
+                    <span className={styles.tag}>{reportWorkflowVersion ?? selectedRunVersionLabel}</span>
                     <span className={styles.tag}>EE {String(report.exitEngine.variantId ?? '-')}</span>
                     <span className={styles.tag}>{formatReportWindowRange(report, selectedRun)}</span>
                     <span className={styles.tag}>Run {compact(report.runId)}</span>
@@ -3025,12 +3041,13 @@ export default function StudioBacktestsPage({
                   <div className={styles.cardTitle}>
                     {onOpenWorkflow ? (
                       <button type="button" className={styles.titleLinkButton} onClick={() => onOpenWorkflow(selectedRun.workflowId)}>
-                        {selectedRun.strategyName}
+                        {selectedRunTitle}
                       </button>
-                    ) : selectedRun.strategyName}
+                    ) : selectedRunTitle}
                   </div>
                   <div className={styles.runMeta}>
                     <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
+                    <span className={styles.tag}>{selectedRunVersionLabel}</span>
                     <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>
                     <span className={styles.tag}>{runTimeframeLabel(selectedRun)}</span>
                     {selectedRunRange ? <span className={styles.tag}>{selectedRunRange}</span> : null}
@@ -3061,12 +3078,13 @@ export default function StudioBacktestsPage({
                   <div className={styles.cardTitle}>
                     {onOpenWorkflow ? (
                       <button type="button" className={styles.titleLinkButton} onClick={() => onOpenWorkflow(selectedRun.workflowId)}>
-                        {selectedRun.strategyName}
+                        {selectedRunTitle}
                       </button>
-                    ) : selectedRun.strategyName}
+                    ) : selectedRunTitle}
                   </div>
                   <div className={styles.runMeta}>
                     <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
+                    <span className={styles.tag}>{selectedRunVersionLabel}</span>
                     <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>
                     <span className={styles.tag}>{runTimeframeLabel(selectedRun)}</span>
                     {selectedRunRange ? <span className={styles.tag}>{selectedRunRange}</span> : null}
@@ -3096,12 +3114,13 @@ export default function StudioBacktestsPage({
                 <div className={styles.cardTitle}>
                   {onOpenWorkflow ? (
                     <button type="button" className={styles.titleLinkButton} onClick={() => onOpenWorkflow(selectedRun.workflowId)}>
-                      {selectedRun.strategyName}
+                      {selectedRunTitle}
                     </button>
-                  ) : selectedRun.strategyName}
+                  ) : selectedRunTitle}
                 </div>
                 <div className={styles.runMeta}>
                   <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
+                  <span className={styles.tag}>{selectedRunVersionLabel}</span>
                   <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>
                   <span className={styles.tag}>{runTimeframeLabel(selectedRun)}</span>
                   {selectedRunRange ? <span className={styles.tag}>{selectedRunRange}</span> : null}
