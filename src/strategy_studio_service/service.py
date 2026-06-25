@@ -46,6 +46,7 @@ from src.common.risk_ee_spec import (
     get_risk_rule_registry,
     validate_strategy_spec_risk_ee,
 )
+from src.common.workflow_timeframes import normalize_workflow_payload_timeframes
 from src.common.service_channels import SPEC_CHANNEL_DEFAULTS
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.llm import LlmService
@@ -1957,12 +1958,131 @@ class StrategyStudioService:
     def _normalize_workflow_definition(
         workflow: StrategyStudioWorkflowDefinition,
     ) -> StrategyStudioWorkflowDefinition:
+        payload = workflow.model_dump(by_alias=True, mode="json")
+        normalize_workflow_payload_timeframes(payload)
+        StrategyStudioService._normalize_signal_rule_engine_feature_edges(payload)
         normalized = StrategyStudioWorkflowDefinition.model_validate(
-            workflow.model_dump(by_alias=True, mode="json")
+            payload
         )
         for edge in normalized.edges:
             edge.from_path = normalize_workflow_edge_from_path(edge.from_path)
         return normalized
+
+    @staticmethod
+    def _normalize_signal_rule_engine_feature_edges(workflow: dict[str, Any]) -> None:
+        nodes = workflow.get("nodes")
+        edges = workflow.get("edges")
+        if not isinstance(nodes, list) or not isinstance(edges, list):
+            return
+        node_by_id: dict[str, dict[str, Any]] = {}
+        existing_node_ids: set[str] = set()
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            node_id = str(node.get("nodeId") or "").strip()
+            if not node_id:
+                continue
+            node_by_id[node_id] = node
+            existing_node_ids.add(node_id)
+
+        def unique_node_id(base: str) -> str:
+            normalized = re.sub(r"[^A-Za-z0-9_-]+", "_", base).strip("_") or "features"
+            candidate = normalized
+            index = 2
+            while candidate in existing_node_ids:
+                candidate = f"{normalized}_{index}"
+                index += 1
+            existing_node_ids.add(candidate)
+            return candidate
+
+        def edge_key(edge: Mapping[str, Any]) -> tuple[str, str, str, str]:
+            return (
+                str(edge.get("fromNodeId") or ""),
+                str(edge.get("toNodeId") or ""),
+                str(edge.get("toInputKey") or ""),
+                str(edge.get("fromPath") or "$"),
+            )
+
+        normalized_edges: list[Any] = []
+        seen_edges: set[tuple[str, str, str, str]] = set()
+
+        def append_edge(edge: dict[str, Any]) -> None:
+            key = edge_key(edge)
+            if key in seen_edges:
+                return
+            seen_edges.add(key)
+            normalized_edges.append(edge)
+
+        def feature_for_source(source_node_id: str, source_title: str, source_edge_from_path: str) -> str:
+            for candidate in edges:
+                if not isinstance(candidate, Mapping):
+                    continue
+                if (
+                    str(candidate.get("fromNodeId") or "") == source_node_id
+                    and str(candidate.get("toInputKey") or "") == "bars"
+                ):
+                    target_id = str(candidate.get("toNodeId") or "")
+                    target_node = node_by_id.get(target_id)
+                    if target_node and target_node.get("type") == "feature.indicator_pack":
+                        return target_id
+            feature_id = unique_node_id(f"{source_node_id}_features")
+            feature_node = {
+                "nodeId": feature_id,
+                "type": "feature.indicator_pack",
+                "title": f"{source_title or source_node_id} Features",
+                "enabled": True,
+                "config": {},
+            }
+            nodes.append(feature_node)
+            node_by_id[feature_id] = feature_node
+            append_edge(
+                {
+                    "fromNodeId": source_node_id,
+                    "toNodeId": feature_id,
+                    "toInputKey": "bars",
+                    "fromPath": source_edge_from_path or "$.data.bars",
+                }
+            )
+            return feature_id
+
+        changed = False
+        for edge in edges:
+            if not isinstance(edge, dict):
+                normalized_edges.append(edge)
+                continue
+            target_id = str(edge.get("toNodeId") or "")
+            target_node = node_by_id.get(target_id)
+            if target_node and target_node.get("type") == "decision.signal_rule_engine" and edge.get("toInputKey") == "bars":
+                from_id = str(edge.get("fromNodeId") or "")
+                from_node = node_by_id.get(from_id)
+                from_type = str((from_node or {}).get("type") or "")
+                if from_type == "feature.indicator_pack":
+                    replacement = dict(edge)
+                    replacement["toInputKey"] = "features"
+                    replacement["fromPath"] = "$"
+                    append_edge(replacement)
+                    changed = True
+                    continue
+                if from_type in {"source.market_bars", "input.market_bars"}:
+                    feature_id = feature_for_source(
+                        from_id,
+                        str((from_node or {}).get("title") or ""),
+                        str(edge.get("fromPath") or "$.data.bars"),
+                    )
+                    append_edge(
+                        {
+                            "fromNodeId": feature_id,
+                            "toNodeId": target_id,
+                            "toInputKey": "features",
+                            "fromPath": "$",
+                        }
+                    )
+                    changed = True
+                    continue
+            append_edge(edge)
+
+        if changed:
+            workflow["edges"] = normalized_edges
 
     def _build_strategy_spec(
         self,

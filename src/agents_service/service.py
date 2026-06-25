@@ -21,6 +21,11 @@ from src.common.risk_ee_spec import (
     build_strategy_exit_engine_spec,
 )
 from src.common.risk_runtime import SUPPORTED_RUNTIME_RISK_RULE_SCOPES, SUPPORTED_RUNTIME_RISK_RULE_TYPES
+from src.common.workflow_timeframes import (
+    DEFAULT_WORKFLOW_TIMEFRAME,
+    normalize_workflow_payload_timeframes,
+    normalize_workflow_timeframe_token,
+)
 from src.llm import LlmLogStore, LlmRunResult, LlmService
 from src.redis_client.pubsub import PubSubChannel
 
@@ -1547,7 +1552,10 @@ class AgentsService:
                 " 常见 PineScript/TradingView 指标、premium/discount、pivot/sweep、threshold、ATR/EMA/RSI/SMA、bar confirmation、session/filter 等逻辑，"
                 "必须拆到 feature.indicator_pack、decision.signal_rule_engine、runtimeSpecs.riskSpec、runtimeSpecs.eeSpec 或 notes/migrationDiff.requiresReview 中表达，不能直接生成 Python 代码。"
                 " 如果当前 workflow 已包含 decision.coded_signal，必须把它迁移为上述标准节点；无法标准化的残余逻辑只能写入 notes 或 migrationDiff.requiresReview，不得留在可执行图里。"
-                " 如果当前 workflow 缺少市场数据源节点，必须新增 source.market_bars 并连接到决策节点 bars 输入。"
+                " 如果当前 workflow 缺少市场数据源节点，必须新增 source.market_bars，并先连接到 feature.indicator_pack 的 bars 输入；"
+                " 再由 feature.indicator_pack 连接到 decision.signal_rule_engine 的 features 输入。"
+                " workflow 主 timeframe 必须是具体合法值（如 1m/5m/15m/1h/1d），不得使用 chart_timeframe/timeframe 等占位符；"
+                " 当存在多个市场数据 timeframe 时，executionProfile.timeframe 与 universeSpec.primaryTimeframe 必须使用最小 timeframe；无法判断时使用 5m。"
                 " 所有新增或修改的 edge 必须严格遵循 node_registry 中 outputContract/inputContracts；只有 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多边连接。"
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
@@ -1629,8 +1637,11 @@ class AgentsService:
                 " workflow 必须可用于 research/backtest，因此最终输出必须是 execution.trade_signal_batch，"
                 " outputContract.type=trade_signal_batch 且 publishable=true。"
                 " workflow 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点；"
-                " 该节点必须使用 strategy_intent.json 中的主 symbol/timeframe 配置，并且必须通过 edge 连接到决策节点的 bars 输入，"
-                " fromPath 必须使用 node_registry.json 允许的 market_bars 输出路径，优先 $.data.bars。"
+                " 该节点必须使用 strategy_intent.json 中的主 symbol/timeframe 配置，并且必须通过 edge 连接到 feature.indicator_pack 的 bars 输入，"
+                " fromPath 必须使用 node_registry.json 允许的 market_bars 输出路径，优先 $.data.bars；"
+                " decision.signal_rule_engine 只能接收 features 输入，必须从 feature.indicator_pack 连接到 decision.signal_rule_engine，toInputKey=features，优先 fromPath=$。"
+                " workflow 主 timeframe 必须是具体合法值（如 1m/5m/15m/1h/1d），不得使用 chart_timeframe/timeframe 等占位符；"
+                " 当存在多个市场数据 timeframe 时，executionProfile.timeframe 与 universeSpec.primaryTimeframe 必须使用最小 timeframe；无法判断时使用 5m。"
                 " 如果策略算法需要自定义逻辑，必须把数据接收、feature 计算、条件组合拆成标准节点；"
                 "不可标准化的最终决策片段只能写入 notes/migrationDiff.requiresReview，不得放入可执行 Python 代码节点；不得把 source 或 decision 节点作为最终输出。"
                 " runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须显式存在且 schemaVersion=simulation.v2。"
@@ -2057,9 +2068,15 @@ class AgentsService:
                 "requiredFlow": "source.market_bars/input.market_bars -> feature/decision nodes -> execution.trade_signal_batch",
                 "requiredMarketDataSourceNodeTypes": ["source.market_bars", "input.market_bars"],
                 "requiredMarketDataEdge": {
-                    "toNodeType": ["decision.signal_rule_engine"],
+                    "toNodeType": ["feature.indicator_pack"],
                     "toInputKey": "bars",
                     "preferredFromPath": "$.data.bars",
+                },
+                "requiredDecisionFeatureEdge": {
+                    "fromNodeType": ["feature.indicator_pack"],
+                    "toNodeType": ["decision.signal_rule_engine"],
+                    "toInputKey": "features",
+                    "preferredFromPath": "$",
                 },
                 "finalOutputNodeType": "execution.trade_signal_batch",
                 "outputContract": {"type": "trade_signal_batch", "publishable": True},
@@ -2073,6 +2090,12 @@ class AgentsService:
                     "fromPath must match the source outputContract and target inputContracts in node_registry.json.",
                     "Only inputs with allowMultiple=true or maxConnections>1 may receive repeated edges for the same toInputKey.",
                 ],
+                "timeframeRules": {
+                    "validExamples": ["1m", "5m", "15m", "1h", "1d"],
+                    "disallowedPlaceholders": ["chart_timeframe", "timeframe", "primary_timeframe"],
+                    "primarySelection": "executionProfile.timeframe and universeSpec.primaryTimeframe must use the smallest valid market data timeframe.",
+                    "defaultWhenUnknown": DEFAULT_WORKFLOW_TIMEFRAME,
+                },
             },
             "runtimeSpecs": {
                 "riskSpec": {
@@ -2414,7 +2437,7 @@ class AgentsService:
     def _strategy_intent_timeframe(strategy_intent: Mapping[str, Any]) -> str:
         strategy = strategy_intent.get("strategy")
         timeframe = strategy.get("timeframe") if isinstance(strategy, Mapping) else None
-        return str(timeframe).strip() if isinstance(timeframe, str) and timeframe.strip() else "5m"
+        return normalize_workflow_timeframe_token(timeframe) or DEFAULT_WORKFLOW_TIMEFRAME
 
     def _workflow_name_from_intent(self, strategy_intent: Mapping[str, Any]) -> str:
         summary = self._string_value(strategy_intent.get("summary"), fallback="Agent Generated Workflow")
@@ -3157,7 +3180,124 @@ class AgentsService:
         if metadata:
             metadata_payload.update(dict(metadata))
         workflow["metadata"] = metadata_payload
+        normalize_workflow_payload_timeframes(workflow)
+        self._normalize_signal_rule_engine_feature_edges(workflow)
         return workflow
+
+    def _normalize_signal_rule_engine_feature_edges(self, workflow: dict[str, Any]) -> None:
+        nodes = workflow.get("nodes")
+        edges = workflow.get("edges")
+        if not isinstance(nodes, list) or not isinstance(edges, list):
+            return
+        node_by_id: dict[str, dict[str, Any]] = {}
+        existing_node_ids: set[str] = set()
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            node_id = str(node.get("nodeId") or "").strip()
+            if not node_id:
+                continue
+            node_by_id[node_id] = node
+            existing_node_ids.add(node_id)
+
+        def unique_node_id(base: str) -> str:
+            normalized = re.sub(r"[^A-Za-z0-9_-]+", "_", base).strip("_") or "features"
+            candidate = normalized
+            index = 2
+            while candidate in existing_node_ids:
+                candidate = f"{normalized}_{index}"
+                index += 1
+            existing_node_ids.add(candidate)
+            return candidate
+
+        def edge_key(edge: Mapping[str, Any]) -> tuple[str, str, str, str]:
+            return (
+                str(edge.get("fromNodeId") or ""),
+                str(edge.get("toNodeId") or ""),
+                str(edge.get("toInputKey") or ""),
+                str(edge.get("fromPath") or "$"),
+            )
+
+        normalized_edges: list[Any] = []
+        seen_edges: set[tuple[str, str, str, str]] = set()
+
+        def append_edge(edge: dict[str, Any]) -> None:
+            key = edge_key(edge)
+            if key in seen_edges:
+                return
+            seen_edges.add(key)
+            normalized_edges.append(edge)
+
+        def feature_for_source(source_node_id: str, source_title: str, source_edge_from_path: str) -> str:
+            for candidate in edges:
+                if not isinstance(candidate, Mapping):
+                    continue
+                if (
+                    str(candidate.get("fromNodeId") or "") == source_node_id
+                    and str(candidate.get("toInputKey") or "") == "bars"
+                ):
+                    target_id = str(candidate.get("toNodeId") or "")
+                    target_node = node_by_id.get(target_id)
+                    if target_node and target_node.get("type") == "feature.indicator_pack":
+                        return target_id
+            feature_id = unique_node_id(f"{source_node_id}_features")
+            feature_node = {
+                "nodeId": feature_id,
+                "type": "feature.indicator_pack",
+                "title": f"{source_title or source_node_id} Features",
+                "enabled": True,
+                "config": {},
+            }
+            nodes.append(feature_node)
+            node_by_id[feature_id] = feature_node
+            append_edge(
+                {
+                    "fromNodeId": source_node_id,
+                    "toNodeId": feature_id,
+                    "toInputKey": "bars",
+                    "fromPath": source_edge_from_path or "$.data.bars",
+                }
+            )
+            return feature_id
+
+        changed = False
+        for edge in edges:
+            if not isinstance(edge, dict):
+                normalized_edges.append(edge)
+                continue
+            target_id = str(edge.get("toNodeId") or "")
+            target_node = node_by_id.get(target_id)
+            if target_node and target_node.get("type") == "decision.signal_rule_engine" and edge.get("toInputKey") == "bars":
+                from_id = str(edge.get("fromNodeId") or "")
+                from_node = node_by_id.get(from_id)
+                from_type = str((from_node or {}).get("type") or "")
+                if from_type == "feature.indicator_pack":
+                    replacement = dict(edge)
+                    replacement["toInputKey"] = "features"
+                    replacement["fromPath"] = "$"
+                    append_edge(replacement)
+                    changed = True
+                    continue
+                if from_type in {"source.market_bars", "input.market_bars"}:
+                    feature_id = feature_for_source(
+                        from_id,
+                        str((from_node or {}).get("title") or ""),
+                        str(edge.get("fromPath") or "$.data.bars"),
+                    )
+                    append_edge(
+                        {
+                            "fromNodeId": feature_id,
+                            "toNodeId": target_id,
+                            "toInputKey": "features",
+                            "fromPath": "$",
+                        }
+                    )
+                    changed = True
+                    continue
+            append_edge(edge)
+
+        if changed:
+            workflow["edges"] = normalized_edges
 
     def _workflow_detail_from_session_context(
         self,

@@ -47,6 +47,87 @@ from src.strategy_studio_service.workflow_engine import (
 )
 
 
+def test_normalize_workflow_definition_rewrites_signal_rule_engine_bars_edge() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-bad-signal-rule-edge",
+            "name": "Bad Signal Rule Edge",
+            "nodes": [
+                {
+                    "nodeId": "market_bars",
+                    "type": "source.market_bars",
+                    "title": "Market Bars",
+                    "enabled": True,
+                    "config": {"symbol": "MNQ", "timeframe": "5m"},
+                },
+                {
+                    "nodeId": "liquidity_signal_rules",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Liquidity Signal Rules",
+                    "enabled": True,
+                    "config": {},
+                },
+            ],
+            "edges": [
+                {
+                    "fromNodeId": "market_bars",
+                    "toNodeId": "liquidity_signal_rules",
+                    "toInputKey": "bars",
+                    "fromPath": "$.data.bars",
+                }
+            ],
+        }
+    )
+
+    normalized = StrategyStudioService._normalize_workflow_definition(workflow)  # noqa: SLF001
+
+    assert any(node.node_id == "market_bars_features" and node.type == "feature.indicator_pack" for node in normalized.nodes)
+    assert [(edge.from_node_id, edge.to_node_id, edge.to_input_key, edge.from_path) for edge in normalized.edges] == [
+        ("market_bars", "market_bars_features", "bars", "$.data.bars"),
+        ("market_bars_features", "liquidity_signal_rules", "features", "$"),
+    ]
+    issues = StrategyStudioWorkflowEngine().validate(normalized)
+    assert not [issue for issue in issues if issue.severity == "error"]
+    assert not [issue for issue in issues if "unsupported input" in issue.message]
+
+
+def test_normalize_workflow_definition_syncs_primary_timeframe_from_market_bars_nodes() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-timeframe-sync",
+            "name": "Timeframe Sync",
+            "executionProfile": {"mode": "research", "symbol": "MNQ", "timeframe": "chart_timeframe"},
+            "universeSpec": {"symbols": ["MNQ"], "primaryTimeframe": "chart_timeframe"},
+            "nodes": [
+                {
+                    "nodeId": "bars_15m",
+                    "type": "source.market_bars",
+                    "title": "15M Bars",
+                    "enabled": True,
+                    "config": {"symbol": "MNQ", "timeframe": "15m"},
+                },
+                {
+                    "nodeId": "bars_5m",
+                    "type": "source.market_bars",
+                    "title": "5M Bars",
+                    "enabled": True,
+                    "config": {"symbol": "MNQ", "timeframe": "5m"},
+                },
+            ],
+            "edges": [],
+        }
+    )
+
+    normalized = StrategyStudioService._normalize_workflow_definition(workflow)  # noqa: SLF001
+
+    assert normalized.execution_profile.timeframe == "5m"
+    assert normalized.universe_spec.primary_timeframe == "5m"
+    assert {node.node_id: node.config["timeframe"] for node in normalized.nodes} == {
+        "bars_15m": "15m",
+        "bars_5m": "5m",
+    }
+
+
 def test_workflow_list_response_paginates_with_total_metadata() -> None:
     items = [
         StrategyStudioWorkflowSummary(

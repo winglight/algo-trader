@@ -133,7 +133,10 @@ def test_strategy_studio_v2_workflow_generation_template_requires_schema_attachm
     assert "workflow.edges[] 使用 fromNodeId/toNodeId/toInputKey/fromPath" in template
     assert "不得使用 source/target/sourceNodeId/targetNodeId/inputKey" in template
     assert "source.market_bars 或 input.market_bars" in template
-    assert "决策节点的 bars 输入" in template
+    assert "feature.indicator_pack 的 bars 输入" in template
+    assert "decision.signal_rule_engine 只能接收 features 输入" in template
+    assert "不得使用 chart_timeframe" in template
+    assert "无法判断时使用 5m" in template
     assert "supportedRuleTypes" in template
     assert "supportedRuleIds" in template
     assert "不得发明 environment_gate" in template
@@ -158,7 +161,10 @@ def test_strategy_studio_v2_workflow_revision_template_matches_generation_schema
     assert "workflow.edges[] 使用 fromNodeId/toNodeId/toInputKey/fromPath" in template
     assert "不得使用 source/target/sourceNodeId/targetNodeId/inputKey" in template
     assert "source.market_bars 或 input.market_bars" in template
-    assert "决策节点的 bars 输入" in template
+    assert "feature.indicator_pack 的 bars 输入" in template
+    assert "decision.signal_rule_engine 只能接收 features 输入" in template
+    assert "不得使用 chart_timeframe" in template
+    assert "无法判断时使用 5m" in template
     assert "supportedRuleTypes" in template
     assert "supportedRuleIds" in template
     assert "不得发明 environment_gate" in template
