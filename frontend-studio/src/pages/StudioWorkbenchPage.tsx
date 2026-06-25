@@ -199,6 +199,10 @@ const researchLinkedWorkflowId = (source: StudioResearchSource | null): string =
 const buildResearchWorkflowPrompt = (source: StudioResearchSource): string => {
   const description = researchSourceField(source, 'description') || source.title;
   const linkedWorkflowId = researchLinkedWorkflowId(source);
+  const attachmentNames = [
+    researchSourceField(source, 'pinescript') ? 'pinescript.pine' : '',
+    researchSourceField(source, 'subtitleText') ? 'subtitle.txt' : ''
+  ].filter(Boolean);
   const modeLine = linkedWorkflowId
     ? `目标：修改已有 workflow ${linkedWorkflowId}，基于 research idea 和已附加资料生成 workflow revision。`
     : '目标：基于 research idea 和已附加资料生成新的 workflow draft。';
@@ -208,6 +212,7 @@ const buildResearchWorkflowPrompt = (source: StudioResearchSource): string => {
     `Research source ID: ${source.sourceId}`,
     `Title: ${source.title}`,
     source.url ? `URL: ${source.url}` : '',
+    attachmentNames.length ? `Attached files: ${attachmentNames.join(', ')}` : '',
     '',
     'Strategy description:',
     description || 'n/a'
@@ -2312,6 +2317,14 @@ const normalizeGeneratedWorkflowDraft = (
   return workflow as unknown as StudioWorkflowDefinition;
 };
 
+const generateWorkflowId = (): string => {
+  const cryptoApi = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (cryptoApi?.randomUUID) {
+    return `wf-${cryptoApi.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+  }
+  return `wf-${Date.now().toString(36)}${Math.random().toString(16).slice(2, 8)}`;
+};
+
 const parseChartNumber = (value: unknown): number | null => {
   const next = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(next) ? next : null;
@@ -3205,6 +3218,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const agentPromptRef = useRef<HTMLTextAreaElement | null>(null);
   const agentAttachmentInputRef = useRef<HTMLInputElement | null>(null);
   const agentHistoryArtifactsRef = useRef<HTMLDivElement | null>(null);
+  const workflowDeleteConfirmButtonRef = useRef<HTMLButtonElement | null>(null);
   const agentHistoryDeleteConfirmButtonRef = useRef<HTMLButtonElement | null>(null);
   const refreshAgentRunsForSession = useCallback(async (sessionId: string) => {
     const result = await fetchAgentRuns();
@@ -4066,6 +4080,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
     window.setTimeout(() => agentHistoryDeleteConfirmButtonRef.current?.focus(), 0);
   }, [agentHistoryDeleteConfirm]);
+
+  useEffect(() => {
+    if (!workflowDeleteConfirm) {
+      return;
+    }
+    window.setTimeout(() => workflowDeleteConfirmButtonRef.current?.focus(), 0);
+  }, [workflowDeleteConfirm]);
 
   useEffect(() => {
     if (!workflowDraft) {
@@ -5415,13 +5436,86 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const openResearchAgentDialog = useCallback((source: StudioResearchSource) => {
     const mode: AgentDialogMode = 'research-workflow';
     const pinescript = researchSourceField(source, 'pinescript');
+    const subtitleText = researchSourceField(source, 'subtitleText');
+    const attachments = [
+      pinescript ? buildAgentAttachment('pinescript.pine', pinescript, 'text/x-pinescript') : null,
+      subtitleText ? buildAgentAttachment('subtitle.txt', subtitleText, 'text/plain') : null
+    ].filter((item): item is AgentAttachment => item !== null);
     setAgentDialogMode(mode);
     setAgentResearchSource(source);
     setAgentPrompt(buildResearchWorkflowPrompt(source));
-    setAgentAttachments(pinescript ? [buildAgentAttachment('pinescript.pine', pinescript, 'text/x-pinescript')] : []);
+    setAgentAttachments(attachments);
     setAgentSession(null);
     setAgentDialogError(null);
   }, []);
+
+  const openWorkflowDebugAgent = useCallback(async () => {
+    if (!workflowDraft) {
+      setError('No workflow is selected for AI debug.');
+      return;
+    }
+    setAgentBusy(true);
+    setAgentDialogError(null);
+    try {
+      const debugPayload = {
+        selectedRunNodeId,
+        nodeDebugResult,
+        workflowRun,
+        runNodes
+      };
+      const attachments = [
+        buildAgentAttachment('current_workflow.json', JSON.stringify(workflowDraft, null, 2), 'application/json'),
+        buildAgentAttachment('workflow_debug_logs.json', JSON.stringify(debugPayload, null, 2), 'application/json')
+      ];
+      const session = await createStrategyStudioAgentSession(
+        '',
+        `Debug Workflow: ${normalizeAgentSessionTitlePart(workflowDraft.name, workflowDraft.workflowId)}`,
+        {
+          agentMode: 'modify-workflow',
+          workflow: {
+            ...workflowDraft,
+            sourceWorkspaceId: workflowDetail?.sourceWorkspaceId ?? workspace?.workspaceId ?? null
+          },
+          runtimeSpecs: {
+            riskSpec: workflowDraft.runtimeSpecs?.riskSpec ?? null,
+            eeSpec: workflowDraft.runtimeSpecs?.eeSpec ?? null,
+            orderSpec: workflowDraft.runtimeSpecs?.orderSpec ?? null,
+            simulationSpec: workflowDraft.simulationSpec ?? null
+          },
+          debugLogs: debugPayload
+        }
+      );
+      const prompt = [
+        '/modify_workflow',
+        '',
+        '请分析附件中的 current_workflow.json 和 workflow_debug_logs.json，定位 workflow run/backtest 失败原因，并输出完整修复后的 SPEC V2 workflow revision。',
+        '重点检查 decision.coded_signal 的 generate_signal(inputs, config, helpers) 合约、bars/features 输入、None 迭代、输出 trade_signal_batch 链路，以及是否能产生 vectorized signal rows。',
+        '优先把大段 coded signal 拆分为标准节点：market_bars 数据接收、feature.indicator_pack feature 计算、decision.signal_rule_engine 条件组合、execution.trade_signal_batch 信号输出；只有不可标准化的最终决策片段保留在 decision.coded_signal。'
+      ].join('\n');
+      const updated = await appendAgentSessionMessage(session.sessionId, prompt, serializeAgentAttachments(attachments));
+      setAgentDialogMode('modify-workflow');
+      setAgentResearchSource(null);
+      setAgentPrompt('');
+      setAgentAttachments([]);
+      setAgentSession(updated);
+      void refreshAgentRunsForSession(updated.sessionId);
+    } catch (agentError) {
+      setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to start AI debug');
+      setAgentDialogMode('modify-workflow');
+    } finally {
+      setAgentBusy(false);
+    }
+  }, [
+    nodeDebugResult,
+    refreshAgentRunsForSession,
+    runNodes,
+    selectedRunNodeId,
+    setError,
+    workflowDetail?.sourceWorkspaceId,
+    workflowDraft,
+    workflowRun,
+    workspace?.workspaceId
+  ]);
 
   const closeAgentDialog = useCallback(() => {
     setAgentDialogMode(null);
@@ -5661,15 +5755,17 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setActionError(null);
     try {
       const draftWorkflow = unwrapWorkflowEditorInput(draftContent);
-      const created = await createWorkflow({
-        name: stringValue(draftWorkflow.name) || 'Agent Generated Workflow',
-        description: stringValue(draftWorkflow.description) || null,
-        category: stringValue(draftWorkflow.category) || 'research'
-      });
-      const workflow = normalizeGeneratedWorkflowDraft(draftContent, created.workflow.workflowId);
-      const response = await saveWorkflow(created.workflow.workflowId, {
+      const workflowId = stringValue(draftWorkflow.workflowId)
+        || stringValue(draftArtifact?.metadata?.workflowId)
+        || generateWorkflowId();
+      const sourceWorkspaceId = workspace?.workspaceId;
+      if (!sourceWorkspaceId) {
+        throw new Error('No active workspace is available for saving the generated workflow.');
+      }
+      const workflow = normalizeGeneratedWorkflowDraft(draftContent, workflowId);
+      const response = await saveWorkflow(workflowId, {
         workflow,
-        sourceWorkspaceId: created.sourceWorkspaceId,
+        sourceWorkspaceId,
         changeNote: 'Save agent-generated workflow draft'
       });
       setWorkflowDetail(response);
@@ -7946,6 +8042,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             Cancel
           </button>
           <button
+            ref={workflowDeleteConfirmButtonRef}
             type="button"
             className={clsx(styles.primaryButton, styles.dangerButton)}
             onClick={() => void handleDeleteWorkflow()}
@@ -9004,6 +9101,14 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 <div className={styles.sectionEyebrow}>Debug</div>
                 <h3 className={styles.sectionTitle}>Single Node Debug</h3>
               </div>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                onClick={() => void openWorkflowDebugAgent()}
+                disabled={!workflowDraft || agentBusy}
+              >
+                AI Debug
+              </button>
             </div>
             {nodeDebugResult ? (
               <div className={styles.previewBlock}>

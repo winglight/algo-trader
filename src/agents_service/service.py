@@ -1475,7 +1475,13 @@ class AgentsService:
                 " 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
                 " eeSpec 必须严格遵循 ExitEngineSpec：mode 只能是 strategy_first 或 legacy_asset_only；"
                 " 必须显式声明 strategyEESpec 或 legacyAssetEESpec；不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
-                " 可用于 research/backtest/simulation 的 workflow 必须保持 source.market_bars/input.market_bars -> decision -> execution.trade_signal_batch 链路；"
+                " 可用于 research/backtest/simulation 的 workflow 必须保持 source.market_bars/input.market_bars -> feature/decision -> execution.trade_signal_batch 链路；"
+                " 默认优先使用标准化节点组合：market_bars 数据接收、feature.indicator_pack feature 计算、"
+                "decision.signal_rule_engine 条件组合、execution.trade_signal_batch 信号输出。"
+                " 只有 feature.indicator_pack + decision.signal_rule_engine 无法表达的最小剩余决策逻辑，才允许保留或新增 decision.coded_signal；"
+                "不得把数据获取、跨周期聚合、feature 计算和条件组合都塞进大段 Python。"
+                " decision.coded_signal.sourceCode 必须定义 def generate_signal(inputs, config, helpers)，"
+                "只能从 inputs['bars'] 和 inputs['features'] 读取已连接数据；bars 缺失或不是 list 时必须返回 HOLD 和明确 reason，禁止对 None 直接迭代。"
                 " 如果当前 workflow 缺少市场数据源节点，必须新增 source.market_bars 并连接到决策节点 bars 输入。"
                 " 所有新增或修改的 edge 必须严格遵循 node_registry 中 outputContract/inputContracts；只有 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多边连接。"
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
@@ -1549,10 +1555,16 @@ class AgentsService:
                 " mode 只能是 strategy_first 或 legacy_asset_only；必须包含 strategyEESpec 或 legacyAssetEESpec；"
                 " 不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
                 " 每个 workflow.nodes[].config 必须满足附件 node_registry.json 中对应 nodeType 的 configSchema.required；"
+                " 默认必须优先使用标准化节点组合：market_bars 负责数据接收，feature.indicator_pack 负责指标/feature 计算，"
+                "decision.signal_rule_engine 负责条件组合，execution.trade_signal_batch 负责生成可回测信号。"
+                " 只有 feature.indicator_pack + decision.signal_rule_engine 无法表达的最小剩余决策逻辑，才允许使用 decision.coded_signal；"
+                "不得把数据获取、跨周期聚合、feature 计算和条件组合都塞进大段 Python。"
                 " 如果使用 decision.coded_signal，config.sourceCode 必须存在且包含可执行 Python 策略决策代码，不能只给结构化规则说明。"
                 " decision.coded_signal 必须显式设置 config.entryFunction=\"generate_signal\"，"
                 "且 sourceCode 必须定义同步函数 def generate_signal(inputs, config, helpers):；"
                 "不得只定义 run(inputs)、generate(inputs) 或其他一参数入口。"
+                " sourceCode 只能从 inputs['bars'] 读取已连接市场数据、从 inputs['features'] 读取标准 feature；"
+                "bars 缺失或不是 list 时必须返回 HOLD 和明确 reason，禁止对 None 直接迭代。"
                 " sourceCode 只能 import datetime、zoneinfo、math、statistics；"
                 "不得 import os/sys/subprocess/pathlib/socket/requests 等系统、文件、网络或进程模块。"
                 " config.sourceCode 本身必须是合法 JSON 字符串：换行必须使用 \\n，Python 代码里的双引号必须转义；"
@@ -1562,8 +1574,8 @@ class AgentsService:
                 " workflow 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点；"
                 " 该节点必须使用 strategy_intent.json 中的主 symbol/timeframe 配置，并且必须通过 edge 连接到决策节点的 bars 输入，"
                 " fromPath 必须使用 node_registry.json 允许的 market_bars 输出路径，优先 $.data.bars。"
-                " 如果策略算法需要自定义逻辑，使用 decision.coded_signal 承载决策代码或结构化规则，"
-                " 并连接到 execution.trade_signal_batch；不得把 source 或 decision 节点作为最终输出。"
+                " 如果策略算法需要自定义逻辑，优先把数据接收、feature 计算、条件组合拆成标准节点；"
+                "仅把不可标准化的最终决策片段放入 decision.coded_signal，并连接到 execution.trade_signal_batch；不得把 source 或 decision 节点作为最终输出。"
                 " runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须显式存在且 schemaVersion=simulation.v2。"
                 " runtimeSpecs.riskSpec.rules.*[] 只能使用 workflow_schema.json 和 workflow_spec_summary.json 中列出的 supportedRuleTypes；"
                 " 不得发明 environment_gate、bar_confirmation_gate、session_gate、max_concurrent_positions、"
@@ -1976,7 +1988,8 @@ class AgentsService:
                 "simulationSpec",
             ],
             "graphContract": {
-                "requiredFlow": "source.market_bars/input.market_bars -> decision node -> execution.trade_signal_batch",
+                "preferredFlow": "source.market_bars/input.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch",
+                "requiredFlow": "source.market_bars/input.market_bars -> feature/decision nodes -> execution.trade_signal_batch",
                 "requiredMarketDataSourceNodeTypes": ["source.market_bars", "input.market_bars"],
                 "requiredMarketDataEdge": {
                     "toNodeType": ["decision.coded_signal", "decision.signal_rule_engine"],
@@ -1989,6 +2002,16 @@ class AgentsService:
                     "decision.coded_signal",
                     "decision.signal_rule_engine",
                 ],
+                "codedSignalPolicy": {
+                    "default": "Prefer standardized data/feature/rule nodes. Use decision.coded_signal only for the smallest residual decision logic that cannot be represented by feature.indicator_pack plus decision.signal_rule_engine.",
+                    "requiredEntryFunction": "generate_signal(inputs, config, helpers)",
+                    "requiredReturn": "dict with type/data decision_result fields, or action/confidence/reason fields that the engine can wrap.",
+                    "inputRules": [
+                        "Read bars only from inputs['bars'] and features only from inputs['features']; do not fetch data inside sourceCode.",
+                        "Reject missing or non-list bars with an explicit HOLD decision and reason instead of iterating over None.",
+                        "Do not aggregate lower-timeframe bars inside sourceCode; request the actual strategy timeframe from market_bars.",
+                    ],
+                },
                 "edgeRules": [
                     "Every edge must set fromNodeId, toNodeId, toInputKey, and fromPath.",
                     "fromPath must match the source outputContract and target inputContracts in node_registry.json.",

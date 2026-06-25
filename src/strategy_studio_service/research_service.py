@@ -57,6 +57,12 @@ _DEFAULT_COLLECT_URLS: dict[str, list[str]] = {
     "tradingview": ["https://www.tradingview.com/scripts/?script_type=indicators"],
 }
 _YOUTUBE_CAPTION_COMMANDS = ("yt-dlp",)
+_YOUTUBE_COMMAND_ENV_VARS = (
+    "STRATEGY_STUDIO_YT_DLP_PATH",
+    "STRATEGY_STUDIO_YT_DLP_DIR",
+    "YT_DLP_PATH",
+    "YT_DLP_DIR",
+)
 _RESEARCH_EVENT_CHANNEL = "strategy_studio.research"
 LOGGER = logging.getLogger(__name__)
 
@@ -345,9 +351,10 @@ class StudioResearchService:
                     },
                 )
             source_type = self._infer_source_type_from_url(url)
-            candidate = await asyncio.to_thread(self._fetch_direct_url_candidate, source_type, url)
             if source_type == "youtube":
-                candidate = await asyncio.to_thread(self._enrich_youtube_candidate_with_subtitles, candidate)
+                candidate = await self._fetch_youtube_subtitle_candidate(source, url)
+            else:
+                candidate = await asyncio.to_thread(self._fetch_direct_url_candidate, source_type, url)
             if source_type == "github":
                 candidate = await asyncio.to_thread(self._enrich_github_candidate_with_readme, candidate)
             updated_source = await self._apply_crawled_candidate(source, source_type, candidate)
@@ -735,6 +742,10 @@ class StudioResearchService:
             "subtitleFormat": candidate.get("subtitle_format"),
             "subtitleSource": candidate.get("subtitle_source"),
         }
+        if candidate.get("subtitle_text"):
+            payload["subtitleStatus"] = "completed"
+            payload["subtitleError"] = None
+            payload["subtitleGeneratedAt"] = datetime.now(UTC).isoformat()
         crawl_message = candidate.get("crawl_message")
         if crawl_message:
             payload["crawlMessage"] = crawl_message
@@ -947,9 +958,7 @@ class StudioResearchService:
 
     def _evaluation_prompt_variables(self, source: dict[str, Any]) -> dict[str, Any]:
         idea = self._evaluation_idea_payload(source)
-        description = str(idea.get("description") or "").strip()
-        if not description:
-            description = str(idea.get("title") or idea.get("url") or "No description provided.").strip()
+        target = self._evaluation_target_summary(idea)
         source_json = dict(source.get("source") or {})
         pinescript = str(source_json.get("pinescript") or "").strip()
         subtitle_text = str(source_json.get("subtitleText") or "").strip()
@@ -980,7 +989,7 @@ class StudioResearchService:
             )
             attachment_names.append("subtitle.txt")
         return {
-            "ideaDescription": description,
+            "ideaDescription": target,
             "attachment_context_hint": (
                 f"{attachment_names[0]} contains the selected idea context for this evaluation."
                 if len(attachment_names) == 1
@@ -988,6 +997,20 @@ class StudioResearchService:
             ),
             "files": files,
         }
+
+    @staticmethod
+    def _evaluation_target_summary(idea: dict[str, Any]) -> str:
+        parts: list[str] = []
+        title = str(idea.get("title") or "").strip()
+        source_type = str(idea.get("sourceType") or "").strip()
+        url = str(idea.get("url") or "").strip()
+        if title:
+            parts.append(f"title={title}")
+        if source_type:
+            parts.append(f"sourceType={source_type}")
+        if url:
+            parts.append(f"url={url}")
+        return "Evaluate the research idea in idea.json" + (f" ({'; '.join(parts)})." if parts else ".")
 
     def _evaluation_idea_payload(self, source: dict[str, Any]) -> dict[str, Any]:
         source_json = dict(source.get("source") or {})
@@ -1240,13 +1263,12 @@ class StudioResearchService:
         url = html.unescape(str(source.get("url") or source_json.get("contentUrl") or "").strip())
         if not url:
             raise ValueError("YouTube source URL is required")
-        command = next((item for item in _YOUTUBE_CAPTION_COMMANDS if shutil.which(item)), None)
+        command = self._resolve_youtube_caption_command()
         if command is None:
             raise RuntimeError("yt-dlp is not installed in the Strategy Studio service container")
         subtitle = await self._download_youtube_subtitle_async(command, url)
         if not subtitle or not subtitle.get("text"):
             raise RuntimeError("No native YouTube subtitles were found for this video")
-        description = str(source_json.get("description") or source.get("title") or "")
         source_json.update(
             {
                 "subtitleText": subtitle["text"],
@@ -1258,8 +1280,9 @@ class StudioResearchService:
                 "subtitleGeneratedAt": datetime.now(UTC).isoformat(),
             }
         )
-        source_json["description"] = f"{description}\n\nTranscript:\n{subtitle['text'][:6000]}".strip()
-        content_hash = hashlib.sha256(f"{source.get('title')}\n{source_json.get('description')}".encode("utf-8")).hexdigest()
+        content_hash = hashlib.sha256(
+            f"{source.get('title')}\n{source_json.get('description')}\n{subtitle['text']}".encode("utf-8")
+        ).hexdigest()
         updated_source = await self._repository.update_source_payload(
             source_id,
             raw_content_hash=content_hash,
@@ -1425,6 +1448,28 @@ class StudioResearchService:
             owner, repo = self._parse_github_repo_url(url) or ("", "")
             return {"url": url, "title": f"{owner}/{repo}", "summary": f"{owner}/{repo}"}
         return self._fetch_rendered_url_candidate(source_type, url)
+
+    async def _fetch_youtube_subtitle_candidate(self, source: dict[str, Any], url: str) -> dict[str, Any]:
+        command = self._resolve_youtube_caption_command()
+        if command is None:
+            raise RuntimeError("yt-dlp is not installed in the Strategy Studio service container")
+        subtitle = await self._download_youtube_subtitle_async(command, url)
+        if not subtitle or not subtitle.get("text"):
+            raise RuntimeError("No native YouTube subtitles were found for this video")
+        title = str(source.get("title") or "").strip() or self._placeholder_title_from_url("youtube", url)
+        return {
+            "url": self._normalize_candidate_url("youtube", url),
+            "title": title,
+            "summary": str((source.get("source") or {}).get("description") or source.get("title") or url).strip(),
+            "published_at": None,
+            "author": source.get("author"),
+            "media_urls": [],
+            "subtitle_text": subtitle["text"],
+            "subtitle_language": subtitle["language"],
+            "subtitle_format": subtitle["format"],
+            "subtitle_source": command,
+            **self._youtube_metadata_from_url(url),
+        }
 
     @staticmethod
     def _placeholder_title_from_url(source_type: str, url: str) -> str:
@@ -2158,7 +2203,7 @@ class StudioResearchService:
         url = str(candidate.get("url") or "").strip()
         if not url:
             return candidate
-        command = next((item for item in _YOUTUBE_CAPTION_COMMANDS if shutil.which(item)), None)
+        command = self._resolve_youtube_caption_command()
         if not command:
             candidate["subtitle_source"] = "missing_command"
             return candidate
@@ -2173,8 +2218,29 @@ class StudioResearchService:
             candidate["subtitle_format"] = subtitle["format"]
             candidate["subtitle_source"] = command
             if subtitle["text"]:
-                candidate["summary"] = f"{candidate.get('summary') or candidate.get('title')}\n\nTranscript:\n{subtitle['text'][:6000]}"
+                candidate["summary"] = subtitle["text"]
         return candidate
+
+    @classmethod
+    def _resolve_youtube_caption_command(cls) -> str | None:
+        for env_name in _YOUTUBE_COMMAND_ENV_VARS:
+            configured = os.environ.get(env_name, "").strip()
+            if not configured:
+                continue
+            candidates: list[Path] = []
+            for item in configured.split(os.pathsep):
+                value = item.strip()
+                if not value:
+                    continue
+                path = Path(value).expanduser()
+                candidates.append(path / "yt-dlp" if path.is_dir() else path)
+            for candidate in candidates:
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate)
+                resolved = shutil.which(str(candidate))
+                if resolved:
+                    return resolved
+        return next((item for item in _YOUTUBE_CAPTION_COMMANDS if shutil.which(item)), None)
 
     def _download_youtube_subtitle(self, command: str, url: str) -> dict[str, str] | None:
         with tempfile.TemporaryDirectory(prefix="studio-youtube-subs-") as tmp_dir:

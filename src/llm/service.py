@@ -470,6 +470,8 @@ def _should_refresh_builtin_prompt_template(
             "simulation.v2",
             "def generate_signal(inputs, config, helpers)",
             "datetime、zoneinfo、math、statistics",
+            "feature.indicator_pack",
+            "禁止对 None 直接迭代",
         )
         for marker in required_markers:
             if marker in default.template and marker not in template.template:
@@ -480,6 +482,18 @@ def _should_refresh_builtin_prompt_template(
         and "workflow.nodes[] 使用 nodeId/type/title/enabled/config" not in template.template
     ):
         return True
+    if template.module == "strategy_research_evaluation":
+        required_markers = (
+            "research workflow draft",
+            "workflow version",
+            "如果存在 pinescript.pine，且来源是 TradingView",
+            "基于 script 分析指标的交易逻辑",
+        )
+        if "preset" in template.template.lower():
+            return True
+        for marker in required_markers:
+            if marker in default.template and marker not in template.template:
+                return True
     return any(marker in template.template for marker in _STALE_ATTACHMENT_TEMPLATE_MARKERS)
 
 
@@ -1401,10 +1415,16 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "runtimeSpecs.eeSpec.strategyEESpec.layers.*[] 只能使用 workflow_schema.json / workflow_spec_summary.json 中 supportedRuleIds 列出的 ruleId；"
                 "不得发明 fixed_atr_hard_stop、fixed_one_r_take_profit 等未支持 EE rule；如果策略约束没有对应 Risk/EE rule，放入 decision.coded_signal 或 notes，不得写入 runtimeSpecs。\n"
                 "每个 workflow.nodes[].config 必须满足附件 `node_registry.json` 中对应 nodeType 的 configSchema.required；"
+                "默认必须优先使用标准化节点组合：market_bars 负责数据接收，feature.indicator_pack 负责指标/feature 计算，"
+                "decision.signal_rule_engine 负责条件组合，execution.trade_signal_batch 负责生成可回测信号；"
+                "只有 feature.indicator_pack + decision.signal_rule_engine 无法表达的最小剩余决策逻辑，才允许使用 decision.coded_signal，"
+                "不得把数据获取、跨周期聚合、feature 计算和条件组合都塞进大段 Python。\n"
                 "使用 decision.coded_signal 时必须提供 config.sourceCode，且 sourceCode 必须是可执行 Python 策略决策代码。\n"
                 "decision.coded_signal 必须显式设置 config.entryFunction=\"generate_signal\"，"
                 "且 sourceCode 必须定义同步函数 def generate_signal(inputs, config, helpers):；"
                 "不得只定义 run(inputs)、generate(inputs) 或其他一参数入口。"
+                "sourceCode 只能从 inputs['bars'] 读取已连接市场数据、从 inputs['features'] 读取标准 feature；"
+                "bars 缺失或不是 list 时必须返回 HOLD 和明确 reason，禁止对 None 直接迭代。"
                 "sourceCode 只能 import datetime、zoneinfo、math、statistics；不得 import os/sys/subprocess/pathlib/socket/requests 等系统、文件、网络或进程模块。\n"
                 "config.sourceCode 必须编码为合法 JSON 字符串：换行使用 \\n，Python 代码中的双引号必须转义；"
                 "为减少 JSON 转义错误，sourceCode 内部字符串和 dict key 优先使用 Python 单引号。\n"
@@ -1420,6 +1440,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "6. 可用于 backtest/simulation 的交易策略 workflow 必须以 execution.trade_signal_batch 作为最终输出节点，outputNodeId 必须指向该节点，outputContract.type 必须是 trade_signal_batch 且 publishable=true。\n"
                 "6a. 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点，config 必须使用 Strategy Intent 的主 symbol/timeframe；必须从该节点连接到决策节点的 bars 输入，优先 fromPath=$.data.bars。\n"
                 "7. decision.coded_signal 或 decision.signal_rule_engine 只是决策节点，不能作为最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry.json 允许的 fromPath。\n"
+                "7a. 优先生成 source.market_bars/input.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch；只有不可标准化的最终决策片段才使用 decision.coded_signal。\n"
                 "8. edges[].fromPath 必须严格遵循 node_registry.json 中 source node 的 outputContract 和 target input 的 inputContracts。\n"
                 "9. 只有 inputContracts 标记 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多条边。\n"
                 "10. 必须包含 SPEC V2 字段：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
@@ -1464,10 +1485,16 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "runtimeSpecs.eeSpec.strategyEESpec.layers.*[] 只能使用 workflow_schema.json / workflow_spec_summary.json 中 supportedRuleIds 列出的 ruleId；"
                 "不得发明 fixed_atr_hard_stop、fixed_one_r_take_profit 等未支持 EE rule；如果策略约束没有对应 Risk/EE rule，放入 decision.coded_signal 或 notes，不得写入 runtimeSpecs。\n"
                 "每个 workflow.nodes[].config 必须满足附件 `node_registry.json` 中对应 nodeType 的 configSchema.required；"
+                "默认必须优先使用标准化节点组合：market_bars 负责数据接收，feature.indicator_pack 负责指标/feature 计算，"
+                "decision.signal_rule_engine 负责条件组合，execution.trade_signal_batch 负责生成可回测信号；"
+                "只有 feature.indicator_pack + decision.signal_rule_engine 无法表达的最小剩余决策逻辑，才允许使用 decision.coded_signal，"
+                "不得把数据获取、跨周期聚合、feature 计算和条件组合都塞进大段 Python。\n"
                 "使用 decision.coded_signal 时必须提供 config.sourceCode，且 sourceCode 必须是可执行 Python 策略决策代码；"
                 "decision.coded_signal 必须显式设置 config.entryFunction=\"generate_signal\"，"
                 "且 sourceCode 必须定义同步函数 def generate_signal(inputs, config, helpers):；"
                 "不得只定义 run(inputs)、generate(inputs) 或其他一参数入口。"
+                "sourceCode 只能从 inputs['bars'] 读取已连接市场数据、从 inputs['features'] 读取标准 feature；"
+                "bars 缺失或不是 list 时必须返回 HOLD 和明确 reason，禁止对 None 直接迭代。"
                 "sourceCode 只能 import datetime、zoneinfo、math、statistics；不得 import os/sys/subprocess/pathlib/socket/requests 等系统、文件、网络或进程模块。\n"
                 "config.sourceCode 必须编码为合法 JSON 字符串：换行使用 \\n，Python 代码中的双引号必须转义；"
                 "为减少 JSON 转义错误，sourceCode 内部字符串和 dict key 优先使用 Python 单引号。\n"
@@ -1482,6 +1509,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "6. 可发布或用于 backtest/simulation 的交易策略 workflow 必须以 execution.trade_signal_batch 作为最终输出节点，outputNodeId 必须指向该节点，outputContract.type 必须是 trade_signal_batch 且 publishable=true。\n"
                 "6a. 可发布或用于 backtest/simulation 的交易策略 workflow 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点；该节点必须连接到决策节点的 bars 输入，优先 fromPath=$.data.bars。\n"
                 "7. decision.coded_signal 或 decision.signal_rule_engine 只是决策节点，不能作为可发布策略的最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry 允许的 fromPath。\n"
+                "7a. 优先保留/生成 source.market_bars/input.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch；只有不可标准化的最终决策片段才使用 decision.coded_signal。\n"
                 "8. edges[].fromPath 必须严格遵循 node_registry 中 source node 的 outputContract 和 target input 的 inputContracts。\n"
                 "9. 只有 inputContracts 标记 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多条边。\n"
                 "10. 保持 SPEC V2 字段优先：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
@@ -1659,8 +1687,9 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "2. 重点判断逻辑清晰度、可实现性、过拟合风险、来源可信度和 Studio 兼容性。\n"
                 "3. 如果正文信息不足，请基于附件中的 idea.json 补充判断，但不要编造缺失细节。\n"
                 "4. 如果存在 subtitle.txt，请把它作为视频转写内容证据；如果存在 pinescript.pine，请把它作为实现细节证据。\n"
-                "5. recommendedAction 只能使用 reject、watch 或 review。\n"
-                "6. review 区间的建议应表述为先生成 research workflow draft 或 workflow version，补齐 strategy backtest、执行模型和风控约束后，再决定是否进入正式 Workflow/Backtest；不要使用已移除的模板化方案相关概念。\n"
+                "5. 如果存在 pinescript.pine，且来源是 TradingView，请明确说明脚本中指标、信号、过滤条件、出入场/告警条件的交易含义，并基于 script 分析指标的交易逻辑，不要只评价页面描述。\n"
+                "6. recommendedAction 只能使用 reject、watch 或 review。\n"
+                "7. review 区间的建议应表述为先生成 research workflow draft 或 workflow version，补齐 strategy backtest、执行模型和风控约束后，再决定是否进入正式 Workflow/Backtest；不要使用已移除的模板化方案相关概念。\n"
                 "\n"
                 "输出 JSON 结构必须包含:\n"
                 "{\n"

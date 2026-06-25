@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
+import os
 from typing import Any, Mapping
 from unittest.mock import patch
 
@@ -180,6 +181,9 @@ class _ResearchRepository:
 def test_crawl_failure_pushes_run_and_source_snapshots() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
+        repository.source["sourceType"] = "github"
+        repository.source["url"] = "https://github.com/example/missing"
+        repository.source["source"]["contentUrl"] = "https://github.com/example/missing"
         publisher = _CapturePublisher()
         service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
 
@@ -285,6 +289,7 @@ def test_enqueue_subtitle_generation_pushes_queued_source_snapshot() -> None:
 def test_subtitle_generation_task_pushes_completed_source_snapshot() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
+        repository.source["source"]["description"] = "Original video idea summary."
         publisher = _CapturePublisher()
         service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
         async def download_subtitle(_command: str, _url: str) -> dict[str, str]:
@@ -309,9 +314,58 @@ def test_subtitle_generation_task_pushes_completed_source_snapshot() -> None:
         assert event["status"] == "completed"
         assert event["subtitleLanguage"] == "en"
         assert event["source"]["source"]["subtitleText"] == "Hello world."
+        assert event["source"]["source"]["description"] == "Original video idea summary."
         assert event["source"]["source"]["subtitleStatus"] == "completed"
 
     asyncio.run(scenario())
+
+
+def test_youtube_crawl_uses_subtitles_as_description_without_rendered_page() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        publisher = _CapturePublisher()
+        service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
+        rendered_calls: list[str] = []
+
+        def fetch_rendered(_source_type: str, url: str) -> dict[str, Any]:
+            rendered_calls.append(url)
+            raise AssertionError("YouTube crawl must not fetch rendered page content")
+
+        async def download_subtitle(_command: str, _url: str) -> dict[str, str]:
+            return {
+                "text": "Transcript line one.\nTranscript line two.",
+                "language": "en",
+                "format": "vtt",
+            }
+
+        service._fetch_direct_url_candidate = fetch_rendered  # type: ignore[method-assign]
+        service._download_youtube_subtitle_async = download_subtitle  # type: ignore[method-assign]
+        service._resolve_youtube_caption_command = lambda: "/opt/bin/yt-dlp"  # type: ignore[method-assign]
+
+        await service._crawl_source_task("src_realtime", crawl_run_id="crawl_realtime")
+
+        assert rendered_calls == []
+        assert repository.source["processingStatus"] == "collected"
+        assert repository.source["source"]["description"] == "watch"
+        assert repository.source["source"]["subtitleText"] == "Transcript line one.\nTranscript line two."
+        assert repository.source["source"]["subtitleStatus"] == "completed"
+        completed_events = [
+            payload
+            for channel, payload in publisher.messages
+            if channel == "strategy_studio.research" and payload.get("eventType") == "research.crawl.completed"
+        ]
+        assert len(completed_events) == 1
+
+    asyncio.run(scenario())
+
+
+def test_ytdlp_command_can_be_resolved_from_configured_directory(tmp_path) -> None:
+    command = tmp_path / "yt-dlp"
+    command.write_text("#!/bin/sh\n", encoding="utf-8")
+    command.chmod(0o755)
+
+    with patch.dict(os.environ, {"STRATEGY_STUDIO_YT_DLP_DIR": str(tmp_path)}, clear=False):
+        assert StudioResearchService._resolve_youtube_caption_command() == str(command)
 
 
 def test_manual_input_action_updates_source_text_and_media() -> None:
@@ -343,7 +397,7 @@ def test_manual_input_action_updates_source_text_and_media() -> None:
     asyncio.run(scenario())
 
 
-def test_evaluate_source_sends_description_and_idea_json_attachment() -> None:
+def test_evaluate_source_sends_brief_target_and_idea_json_attachment() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
         repository.source["source"]["description"] = "Use EMA cross with volume confirmation."
@@ -355,7 +409,11 @@ def test_evaluate_source_sends_description_and_idea_json_attachment() -> None:
         assert evaluation["sourceId"] == "src_realtime"
         assert len(llm.calls) == 1
         variables = llm.calls[0]["variables"]
-        assert variables["ideaDescription"] == "Use EMA cross with volume confirmation."
+        assert variables["ideaDescription"] == (
+            "Evaluate the research idea in idea.json "
+            "(title=watch; sourceType=youtube; url=https://www.youtube.com/watch?v=example)."
+        )
+        assert "Use EMA cross with volume confirmation." not in variables["ideaDescription"]
         assert "source" not in variables
         assert variables["attachment_context_hint"].startswith("idea.json contains")
         assert variables["files"][0]["name"] == "idea.json"
@@ -422,6 +480,9 @@ def test_evaluate_source_sends_subtitle_attachment_when_present() -> None:
         assert [item["name"] for item in files] == ["idea.json", "subtitle.txt"]
         assert files[1]["mime_type"] == "text/plain"
         assert files[1]["content"] == "This indicator combines trend and volume confirmation."
+        assert "Video indicator idea." not in llm.calls[0]["variables"]["ideaDescription"]
+        assert "This indicator combines trend and volume confirmation." not in llm.calls[0]["variables"]["ideaDescription"]
+        assert '"description": "Video indicator idea."' in files[0]["content"]
         assert "subtitle.txt" in llm.calls[0]["variables"]["attachment_context_hint"]
         assert "subtitleText" not in files[0]["content"]
 

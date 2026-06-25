@@ -3204,6 +3204,31 @@ def generate_signal(inputs, config, helpers):
 
 
 @pytest.mark.asyncio
+async def test_coded_signal_debug_error_includes_traceback_and_source_line() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    result = await engine.debug_node(
+        node_type="decision.coded_signal",
+        config={
+            "entryFunction": "generate_signal",
+            "sourceCode": (
+                "def generate_signal(inputs, config, helpers):\n"
+                "    bars = inputs.get('bars')\n"
+                "    for bar in bars:\n"
+                "        pass\n"
+                "    return {'action': 'HOLD', 'reason': 'no_signal'}\n"
+            ),
+        },
+        resolved_inputs={"bars": None},
+    )
+
+    assert result.status == "failed"
+    assert result.error is not None
+    assert "Coded Signal 运行失败" in result.error
+    assert "line 3, in generate_signal: for bar in bars:" in result.error
+    assert "traceback:" in result.error
+
+
+@pytest.mark.asyncio
 async def test_coded_signal_rejects_non_whitelisted_imports() -> None:
     engine = StrategyStudioWorkflowEngine()
     node = StrategyStudioWorkflowNode(
