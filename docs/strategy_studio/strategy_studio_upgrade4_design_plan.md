@@ -1331,7 +1331,8 @@ frontend/src/services/strategySpecRuntimeEvaluationApi.test.ts
 Studio：
 
 ```text
-docker compose -f docker/docker-compose.yml up -d frontend-studio
+./scripts/run/backend.sh restart strategy_studio agents
+./scripts/run/frontend_studio.sh dev
 GET  http://127.0.0.1:8000/strategy-studio/research/sources
 POST http://127.0.0.1:8000/strategy-studio/research/sources/manual
 ```

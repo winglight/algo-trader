@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlparse, urlunparse
 
 from src.common.env_shared import parse_env_file
 
@@ -13,6 +14,8 @@ __all__ = ["AgentsServiceSettings", "load_agents_service_settings"]
 
 _ENV_EXAMPLE_PATH = Path(__file__).resolve().parents[2] / "config" / "agents_service.env.example"
 _TRUTHY = {"1", "true", "yes", "on"}
+_CONTAINER_STRATEGY_STUDIO_HOSTS = {"strategy-studio-service", "cloud-strategy-studio-service"}
+_LOCAL_STRATEGY_STUDIO_HOSTS = {"127.0.0.1", "localhost", "0.0.0.0"}
 
 
 @dataclass(slots=True, frozen=True)
@@ -29,7 +32,7 @@ class AgentsServiceSettings:
     audit_enabled: bool = True
     guest_access_enabled: bool = True
     default_agent: str = "strategy_studio_agent"
-    strategy_studio_url: str = "http://strategy-studio-service:8112"
+    strategy_studio_url: str = "http://127.0.0.1:8112"
     llm_provider_config_path: str = "data/agents_service/llm_providers.json"
     prompt_templates_path: str = "data/agents_service/prompt_templates.json"
     chat_session_path: str = "data/agents_service/chat_sessions.json"
@@ -55,6 +58,31 @@ def _coerce_bool(value: str | None, *, default: bool) -> bool:
     if value is None:
         return default
     return value.strip().lower() in _TRUTHY
+
+
+def _running_in_container(env: Mapping[str, str]) -> bool:
+    if env.get("DOCKER_CONTAINER", "").strip().lower() in _TRUTHY:
+        return True
+    return Path("/.dockerenv").exists()
+
+
+def _normalize_strategy_studio_url(url: str, env: Mapping[str, str]) -> str:
+    value = (url or "").strip()
+    if not value:
+        return value
+    parsed = urlparse(value)
+    if _running_in_container(env):
+        if parsed.hostname not in _LOCAL_STRATEGY_STUDIO_HOSTS:
+            return value
+        container_host = env.get("AGENTS_CONTAINER_STRATEGY_STUDIO_HOST", "cloud-strategy-studio-service").strip()
+        if not container_host:
+            container_host = "cloud-strategy-studio-service"
+        netloc = parsed.netloc.replace(parsed.hostname or "", container_host, 1)
+        return urlunparse(parsed._replace(netloc=netloc))
+    if parsed.hostname not in _CONTAINER_STRATEGY_STUDIO_HOSTS:
+        return value
+    netloc = parsed.netloc.replace(parsed.hostname, "127.0.0.1", 1)
+    return urlunparse(parsed._replace(netloc=netloc))
 
 
 def _normalize_env(env: Mapping[str, object] | None) -> dict[str, str]:
@@ -101,7 +129,10 @@ def load_agents_service_settings(env: Mapping[str, object] | None = None) -> Age
             default=defaults.guest_access_enabled,
         ),
         default_agent=env_map.get("AGENTS_DEFAULT_AGENT", defaults.default_agent),
-        strategy_studio_url=env_map.get("AGENTS_STRATEGY_STUDIO_URL", defaults.strategy_studio_url),
+        strategy_studio_url=_normalize_strategy_studio_url(
+            env_map.get("AGENTS_STRATEGY_STUDIO_URL", defaults.strategy_studio_url),
+            env_map,
+        ),
         llm_provider_config_path=env_map.get("AGENTS_LLM_PROVIDER_CONFIG_PATH", defaults.llm_provider_config_path),
         prompt_templates_path=env_map.get("AGENTS_PROMPT_TEMPLATES_PATH", defaults.prompt_templates_path),
         chat_session_path=env_map.get("AGENTS_CHAT_SESSION_PATH", defaults.chat_session_path),

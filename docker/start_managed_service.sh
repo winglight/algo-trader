@@ -15,6 +15,18 @@ shift 5
 
 cd /app
 
+declare -A PRESERVED_ENV=()
+while IFS='=' read -r name value; do
+  case "${name}" in
+    PWD|OLDPWD|SHLVL|_)
+      continue
+      ;;
+  esac
+  if [[ "${name}" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+    PRESERVED_ENV["${name}"]="${value}"
+  fi
+done < <(env)
+
 if [[ "${SERVICE_LABEL}" != "strategy-studio-service" && ! -f ".env" && -f ".env.example" ]]; then
   echo "[${SERVICE_LABEL}] .env not found; creating from .env.example"
   cp .env.example .env
@@ -42,6 +54,9 @@ if [[ -f "${ENV_PATH}" ]]; then
   # shellcheck disable=SC1090
   source "${ENV_PATH}"
   set +a
+  for name in "${!PRESERVED_ENV[@]}"; do
+    export "${name}=${PRESERVED_ENV[$name]}"
+  done
 fi
 
 exec uvicorn "${UVICORN_APP}" --host 0.0.0.0 --port "${PORT}" "$@"

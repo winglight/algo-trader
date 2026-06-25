@@ -1118,14 +1118,14 @@ export function fetchSpecSummary(params: { workspaceId?: string | null; workflow
 
 export function fetchStudioRiskSpecSummary(params: { symbol?: string | null } = {}) {
   return requestJson<StudioRiskSpecSummaryResponse>(
-    `/risk/spec-summary${buildQuery({
+    `/strategy-studio/runtime-contracts/risk-spec-summary${buildQuery({
       symbol: params.symbol
     })}`
   );
 }
 
 export function fetchStudioSimulationTemplates() {
-  return requestJson<StudioSimulationTemplate[]>('/sim/templates', { cacheTtlMs: 60_000 });
+  return requestJson<StudioSimulationTemplate[]>('/strategy-studio/runtime-contracts/simulation-templates', { cacheTtlMs: 60_000 });
 }
 
 export function runWorkflowAsync(payload: {
@@ -1151,6 +1151,12 @@ export function fetchWorkflowRuns(params: { workflowId?: string | null } = {}) {
 
 export function fetchWorkflowRunNodes(runId: string) {
   return requestJson<StudioWorkflowNodeRunListResponse>(`/strategy-studio/runs/${encodeURIComponent(runId)}/nodes`);
+}
+
+export function fetchWorkflowRunNode(runId: string, nodeId: string) {
+  return requestJson<StudioWorkflowNodeRun>(
+    `/strategy-studio/runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeId)}`
+  );
 }
 
 export function fetchWorkflowRunEvents(runId: string) {

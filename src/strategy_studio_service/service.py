@@ -41,6 +41,7 @@ from src.common.risk_ee_spec import (
     build_legacy_asset_exit_engine_spec,
     build_minimal_risk_management_spec,
     build_percent_exit_engine_spec,
+    get_ee_rule_registry,
     get_ee_template_registry,
     get_risk_rule_registry,
     validate_strategy_spec_risk_ee,
@@ -2423,6 +2424,115 @@ class StrategyStudioService:
         ]
         items.sort(key=lambda item: str(item.get("templateId") or ""))
         return StrategyStudioSpecTemplateListResponse(kind="ee", items=items)
+
+    def local_risk_spec_summary(self, *, symbol: str | None = None) -> dict[str, Any]:
+        normalized_symbol = str(symbol or "").strip().upper() or None
+        strategy_rules = [
+            {
+                "ruleId": f"{rule_type}.default",
+                "scope": "strategy",
+                "symbol": normalized_symbol,
+                "enabled": True,
+                "ruleType": rule_type,
+                "config": {},
+                "notes": "Strategy Studio local SPEC V2 runtime rule contract.",
+            }
+            for rule_type in sorted(get_risk_rule_registry())
+        ]
+        exit_templates = [
+            {
+                "ruleId": rule_id,
+                "scope": "strategy",
+                "symbol": normalized_symbol,
+                "enabled": True,
+                "ruleType": str(metadata.get("type") or rule_id),
+                "config": {"layer": metadata.get("layer")},
+                "notes": "Strategy Studio local Exit Engine SPEC V2 rule contract.",
+            }
+            for rule_id, metadata in sorted(get_ee_rule_registry().items())
+        ]
+        return {
+            "specVersion": "strategy-studio-runtime-contract/v2",
+            "generatedAt": datetime.now(UTC).isoformat(),
+            "symbol": normalized_symbol,
+            "strategyRules": strategy_rules,
+            "assetRules": [],
+            "globalRules": [],
+            "exitTemplates": exit_templates,
+            "globalSettings": {
+                "source": "strategy_studio_local_contract",
+                "requiresExternalRiskService": False,
+            },
+            "globalStatus": {"state": "local_contract"},
+            "haltDiagnostics": {},
+            "simulationSettings": {
+                "source": "strategy_studio_local_contract",
+                "requiresExternalSimulationService": False,
+            },
+            "guardrails": {
+                "riskSpecSchemaVersion": "risk.v2",
+                "eeSpecSchemaVersion": "ee.v2",
+                "orderSpecSchemaVersion": "order.v2",
+            },
+        }
+
+    def local_simulation_templates(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "template_id": "simulation_template.historical_replay",
+                "name": "Historical Replay",
+                "enabled": True,
+                "config": {
+                    "description": "Strategy Studio local historical replay profile contract.",
+                    "profiles": [
+                        {
+                            "simulationType": "HISTORICAL_REPLAY",
+                            "dataSource": "workflow_subscriptions",
+                            "executionModel": "research_safe",
+                            "riskModel": {"useRiskSpec": True},
+                            "exitEngine": {"useEESpec": True},
+                            "orderModel": {"useOrderSpec": True},
+                        }
+                    ],
+                },
+            },
+            {
+                "template_id": "simulation_template.shadow_live",
+                "name": "Shadow / Dry Run",
+                "enabled": True,
+                "config": {
+                    "description": "Strategy Studio local live shadow profile contract without live orders.",
+                    "profiles": [
+                        {
+                            "simulationType": "DRY_RUN_SHADOW",
+                            "dataSource": "live_feed_shadow",
+                            "executionModel": "paper_only",
+                            "riskModel": {"useRiskSpec": True},
+                            "exitEngine": {"useEESpec": True},
+                            "orderModel": {"useOrderSpec": True, "allowLiveOrders": False},
+                        }
+                    ],
+                },
+            },
+            {
+                "template_id": "simulation_template.counterfactual",
+                "name": "Counterfactual",
+                "enabled": True,
+                "config": {
+                    "description": "Strategy Studio local parameter and runtime-spec sensitivity profile contract.",
+                    "profiles": [
+                        {
+                            "simulationType": "COUNTERFACTUAL_BATCH",
+                            "dataSource": "historical_replay",
+                            "executionModel": "scenario_batch",
+                            "riskModel": {"useRiskSpec": True},
+                            "exitEngine": {"useEESpec": True},
+                            "orderModel": {"useOrderSpec": True},
+                        }
+                    ],
+                },
+            },
+        ]
 
     def apply_spec_template(
         self,

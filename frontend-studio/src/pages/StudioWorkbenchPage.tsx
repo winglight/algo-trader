@@ -19,6 +19,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   appendAgentSessionMessage,
+  cancelAgentRun,
   createStrategyStudioAgentSession,
   deleteAgentSession,
   fetchAgentRuns,
@@ -58,6 +59,7 @@ import {
   fetchWorkflowVersionDetail,
   fetchWorkflowVersions,
   fetchWorkflowRun,
+  fetchWorkflowRunNode,
   fetchWorkflowRunNodes,
   fetchWorkflowRuns,
   fetchWorkflows,
@@ -157,19 +159,6 @@ type TemplateHoverDetail = {
   usage: string;
   strategyTypes: string;
 };
-
-const AGENT_COMMAND_HINTS = [
-  { command: '/evaluate_workflow', label: 'Evaluate Workflow', description: 'Analyze the selected workflow without extra input.', modes: ['modify-workflow'] },
-  { command: '/modify_workflow', label: 'Modify Workflow', description: 'Change nodes or runtime configuration.', modes: ['modify-workflow'] },
-  { command: '/generate_strategy_intent', label: 'Strategy Intent', description: 'Generate strategy intent from the request.', modes: ['generate', 'research-workflow'] },
-  { command: '/examples', label: 'Examples', description: 'Show sample prompts.', modes: ['generate', 'modify-workflow', 'research-workflow'] },
-  { command: '/status', label: 'Status', description: 'Show session state.', modes: ['generate', 'modify-workflow', 'research-workflow'] },
-  { command: '/artifacts', label: 'Artifacts', description: 'Show generated results.', modes: ['generate', 'modify-workflow', 'research-workflow'] }
-];
-
-const WORKFLOW_AGENT_SCOPE_HINTS = [
-  'Evaluate Workflow uses the selected workflow as input; extra text is only an optional focus area. Modify Workflow requires a concrete change request.'
-];
 
 const asPlainRecord = (value: unknown): Record<string, unknown> | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -477,6 +466,16 @@ const summarizeValue = (value: unknown): string => {
 };
 
 const formatJson = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
+const isDefaultAgentWelcomeMessage = (message: StudioAgentSession['messages'][number]): boolean => {
+  if (message.role !== 'assistant') {
+    return false;
+  }
+  const content = message.content.trim();
+  return (
+    content.startsWith('已创建 Workflow 修改/评估会话。') ||
+    content.startsWith('已创建 Agents 会话。')
+  );
+};
 const formatNodeConfigForEditor = (node: StudioWorkflowNodeDefinition | null): string => {
   return formatJson(node?.config ?? {});
 };
@@ -3107,6 +3106,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [workflowRuns, setWorkflowRuns] = useState<StudioWorkflowRunState[]>([]);
   const [runNodes, setRunNodes] = useState<StudioWorkflowNodeRun[]>([]);
   const [selectedRunNodeId, setSelectedRunNodeId] = useState<string | null>(null);
+  const [selectedRunNodeDetail, setSelectedRunNodeDetail] = useState<StudioWorkflowNodeRun | null>(null);
   const [artifactPreview, setArtifactPreview] = useState<StudioArtifactPreviewResponse | null>(null);
   const [artifactPage, setArtifactPage] = useState<StudioArtifactPageResponse | null>(null);
   const [artifactChart, setArtifactChart] = useState<StudioArtifactChartResponse | null>(null);
@@ -3185,6 +3185,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [isRegistryCollapsed, setIsRegistryCollapsed] = useState(false);
   const [isNodeDetailCollapsed, setIsNodeDetailCollapsed] = useState(false);
   const [isDesignerFullscreen, setIsDesignerFullscreen] = useState(false);
+  const [isWorkflowSummaryExpanded, setIsWorkflowSummaryExpanded] = useState(false);
+  const [isRuntimeConfigExpanded, setIsRuntimeConfigExpanded] = useState(false);
   const [runtimeRulesFixModal, setRuntimeRulesFixModal] = useState<{
     workflow: StudioWorkflowDefinition;
     validation: StudioRiskEEValidateResponse;
@@ -3208,6 +3210,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [workflowDeleteConfirm, setWorkflowDeleteConfirm] = useState<{ workflowId: string; name: string } | null>(null);
   const [runningStageKey, setRunningStageKey] = useState<string | null>(null);
   const [agentBusy, setAgentBusy] = useState(false);
+  const [expandedAgentMessageIds, setExpandedAgentMessageIds] = useState<Set<string>>(() => new Set());
   const [status, setStatus] = useState<string | null>(null);
 
   const nodeRegistryRef = useRef<StudioNodeRegistryResponse['items']>([]);
@@ -3215,6 +3218,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const flowInstanceRef = useRef<ReactFlowInstance | null>(null);
   const flowWrapperRef = useRef<HTMLDivElement | null>(null);
   const agentMessagesRef = useRef<HTMLDivElement | null>(null);
+  const agentComposerRef = useRef<HTMLDivElement | null>(null);
   const agentPromptRef = useRef<HTMLTextAreaElement | null>(null);
   const agentAttachmentInputRef = useRef<HTMLInputElement | null>(null);
   const agentHistoryArtifactsRef = useRef<HTMLDivElement | null>(null);
@@ -3269,6 +3273,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     },
     [agentRuns, agentSession]
   );
+  const visibleAgentRunScrollSignature = visibleAgentRuns
+    .slice(0, 3)
+    .map((run) => `${run.runId}:${run.status}:${Math.round(run.progress)}`)
+    .join('|');
 
   useEffect(() => {
     if (!status) {
@@ -3378,12 +3386,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
     return 'Strategy Studio V2 Agent';
   }, [agentDialogMode, agentResearchSource, workflowDraft]);
-  const agentPrimaryActionLabel =
-    agentDialogMode === 'research-workflow'
-        ? 'Generate Workflow'
-        : agentDialogMode === 'modify-workflow'
-            ? 'Evaluate Workflow'
-            : 'Generate Strategy Intent';
   const buildAgentSessionTitle = useCallback((mode: AgentDialogMode, prompt = ''): string => {
     if (mode === 'research-workflow') {
       return `Idea Workflow: ${normalizeAgentSessionTitlePart(agentResearchSource?.title, 'Research Idea')}`;
@@ -4071,8 +4073,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     if (!agentMessagesRef.current) {
       return;
     }
-    agentMessagesRef.current.scrollTop = agentMessagesRef.current.scrollHeight;
-  }, [agentSession?.messages.length, agentSession?.artifacts.length]);
+    window.requestAnimationFrame(() => {
+      if (!agentMessagesRef.current) {
+        return;
+      }
+      agentMessagesRef.current.scrollTop = agentMessagesRef.current.scrollHeight;
+    });
+  }, [agentSession?.messages.length, agentSession?.artifacts.length, visibleAgentRunScrollSignature]);
 
   useEffect(() => {
     if (!agentHistoryDeleteConfirm) {
@@ -4183,7 +4190,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   useEffect(() => {
     let cancelled = false;
     const loadRunDetail = async () => {
-      if (activeView !== 'workspace' || detailTab !== 'runs') {
+      if (activeView !== 'workspace' || (detailTab !== 'runs' && detailTab !== 'designer')) {
         return;
       }
       if (!workflowRun?.runId) {
@@ -4197,11 +4204,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           return;
         }
         setRunNodes(nodesResponse.items);
-        setSelectedRunNodeId((previous) =>
-          (workflowDraft?.nodes ?? []).some((item) => item.nodeId === previous)
-            ? previous
-            : workflowDraft?.nodes[0]?.nodeId ?? nodesResponse.items[0]?.nodeId ?? null
-        );
+        setSelectedRunNodeId((previous) => {
+          if (nodesResponse.items.some((item) => item.nodeId === previous)) {
+            return previous;
+          }
+          const failedNode = nodesResponse.items.find((item) => item.status === 'failed');
+          return failedNode?.nodeId ?? nodesResponse.items[0]?.nodeId ?? null;
+        });
       } catch (loadError) {
         if (!cancelled) {
           setError(loadError instanceof Error ? loadError.message : 'Failed to load workflow run details');
@@ -4216,11 +4225,50 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
   useEffect(() => {
     let cancelled = false;
+    const loadSelectedRunNode = async () => {
+      if (activeView !== 'workspace' || (detailTab !== 'runs' && detailTab !== 'designer')) {
+        setSelectedRunNodeDetail(null);
+        return;
+      }
+      if (!workflowRun?.runId || !selectedRunNodeId) {
+        setSelectedRunNodeDetail(null);
+        return;
+      }
+      const listNode = runNodes.find((item) => item.nodeId === selectedRunNodeId);
+      if (!listNode) {
+        setSelectedRunNodeDetail(null);
+        return;
+      }
+      try {
+        const nodeResponse = await fetchWorkflowRunNode(workflowRun.runId, selectedRunNodeId);
+        if (!cancelled) {
+          setSelectedRunNodeDetail(nodeResponse);
+        }
+      } catch {
+        if (!cancelled) {
+          setSelectedRunNodeDetail(listNode);
+        }
+      }
+    };
+    void loadSelectedRunNode();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, detailTab, runNodes, selectedRunNodeId, workflowRun?.runId]);
+
+  useEffect(() => {
+    let cancelled = false;
     const loadArtifact = async () => {
       if (activeView !== 'workspace' || detailTab !== 'runs') {
         return;
       }
       if (!workflowRun?.runId || !selectedRunNodeId) {
+        setArtifactPreview(null);
+        setArtifactPage(null);
+        setArtifactChart(null);
+        return;
+      }
+      if (!runNodes.some((item) => item.nodeId === selectedRunNodeId)) {
         setArtifactPreview(null);
         setArtifactPage(null);
         setArtifactChart(null);
@@ -4251,7 +4299,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     return () => {
       cancelled = true;
     };
-  }, [activeView, artifactChartOffset, detailTab, selectedRunNodeId, workflowRun?.runId]);
+  }, [activeView, artifactChartOffset, detailTab, runNodes, selectedRunNodeId, workflowRun?.runId]);
 
   const updateWorkflowDraft = useCallback(
     (updater: (current: StudioWorkflowDefinition) => StudioWorkflowDefinition) => {
@@ -5359,7 +5407,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       });
       setWorkflowRun(response.run);
       setWorkflowRuns((current) => [response.run, ...current.filter((item) => item.runId !== response.run.runId)]);
-      switchDetailTab('runs');
+      setStatus('Workflow run started. Inspect node debug output below the canvas.');
     } catch (runError) {
       setError(runError instanceof Error ? runError.message : 'Failed to queue workflow run');
     } finally {
@@ -5459,6 +5507,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     try {
       const debugPayload = {
         selectedRunNodeId,
+        selectedRunNodeDetail,
         nodeDebugResult,
         workflowRun,
         runNodes
@@ -5510,6 +5559,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     refreshAgentRunsForSession,
     runNodes,
     selectedRunNodeId,
+    selectedRunNodeDetail,
     setError,
     workflowDetail?.sourceWorkspaceId,
     workflowDraft,
@@ -5696,17 +5746,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
   };
 
-  const handleInsertAgentCommand = (command: string) => {
-    setAgentPrompt((current) => {
-      const trimmed = current.trim();
-      if (!trimmed || trimmed.startsWith('/')) {
-        return `${command} `;
-      }
-      return `${command} ${trimmed}`;
-    });
-    window.setTimeout(() => agentPromptRef.current?.focus(), 0);
-  };
-
   const handleAgentAttachmentSelect = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
@@ -5731,6 +5770,18 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
   const removeAgentAttachment = (attachmentId: string) => {
     setAgentAttachments((current) => current.filter((item) => item.id !== attachmentId));
+  };
+
+  const toggleAgentMessageExpanded = (messageId: string) => {
+    setExpandedAgentMessageIds((current) => {
+      const next = new Set(current);
+      if (next.has(messageId)) {
+        next.delete(messageId);
+      } else {
+        next.add(messageId);
+      }
+      return next;
+    });
   };
 
   const runAgentSessionAction = async (sessionId: string, action: Pick<StudioAgentAction, 'actionId' | 'command'>): Promise<StudioAgentSession> => {
@@ -5834,6 +5885,20 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to run agent action');
     } finally {
       setAgentBusy(false);
+    }
+  };
+
+  const handleCancelAgentRun = async (run: StudioAgentRun) => {
+    setAgentDialogError(null);
+    try {
+      const cancelled = await cancelAgentRun(run.runId);
+      setAgentRuns((current) => current.map((item) => (item.runId === cancelled.runId ? cancelled : item)));
+      if (agentSession?.sessionId === cancelled.sessionId) {
+        void fetchAgentSession(cancelled.sessionId).then(setAgentSession).catch(() => undefined);
+      }
+      void refreshAgentRunsForSession(cancelled.sessionId);
+    } catch (cancelError) {
+      setAgentDialogError(cancelError instanceof Error ? cancelError.message : 'Failed to cancel agent run');
     }
   };
 
@@ -6217,204 +6282,222 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               <div className={styles.sectionEyebrow}>Agent Dialog</div>
               <h3 className={styles.sectionTitle}>{agentDialogTitle}</h3>
             </div>
-            <button type="button" className={styles.linkButton} onClick={closeAgentDialog}>
-              Close
+            <button
+              type="button"
+              className={clsx(styles.linkButton, styles.agentDialogCloseButton)}
+              onClick={closeAgentDialog}
+              aria-label="Close agent dialog"
+              title="Close"
+            >
+              ×
             </button>
           </div>
           <div className={styles.agentDialogLayout}>
             <div className={styles.agentDialogMain}>
-              <div className={clsx(styles.card, styles.agentConversationCard)}>
-                <div className={styles.sectionHeader}>
-                  <div>
-                    <div className={styles.sectionEyebrow}>Conversation</div>
-                    <h3 className={styles.sectionTitle}>Messages</h3>
-                  </div>
-                </div>
+              <div className={styles.agentConversationCard}>
                 <div ref={agentMessagesRef} className={styles.agentMessageList}>
                   {agentSession ? (
-                    agentSession.messages.map((message) => (
-                      <div key={message.messageId} className={styles.agentMessageCard}>
-                        <div className={styles.timelineItem}>
-                          <strong>{message.role}</strong>
-                          <span>{formatTime(message.createdAt)}</span>
-                        </div>
-                        <div className={styles.agentMessageContent}>{message.content}</div>
-                        {message.attachments?.length ? (
-                          <div className={styles.agentMessageAttachmentList}>
-                            {message.attachments.map((attachment) => (
-                              <span key={attachment.name} className={styles.agentMessageAttachment}>
-                                {attachment.name}
-                              </span>
-                            ))}
+                    <>
+                      {agentSession.messages.filter((message) => !isDefaultAgentWelcomeMessage(message)).map((message) => (
+                        <div
+                          key={message.messageId}
+                          className={clsx(
+                            styles.agentMessageRow,
+                            message.role === 'user' ? styles.agentMessageRowUser : styles.agentMessageRowAssistant
+                          )}
+                        >
+                          <div className={styles.agentMessageBubble}>
+                            <div className={styles.agentMessageMeta}>
+                              <strong>{message.role === 'user' ? 'user' : 'agent'}</strong>
+                              <span>{formatTime(message.createdAt)}</span>
+                            </div>
+                            <div
+                              className={clsx(
+                                styles.agentMessageContent,
+                                expandedAgentMessageIds.has(message.messageId)
+                                  ? styles.agentMessageContentExpanded
+                                  : styles.agentMessageContentCollapsed
+                              )}
+                              role="button"
+                              tabIndex={0}
+                              title={expandedAgentMessageIds.has(message.messageId) ? 'Collapse message' : 'Expand message'}
+                              onClick={() => toggleAgentMessageExpanded(message.messageId)}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter' || event.key === ' ') {
+                                  event.preventDefault();
+                                  toggleAgentMessageExpanded(message.messageId);
+                                }
+                              }}
+                            >
+                              {message.content}
+                            </div>
+                            {message.attachments?.length ? (
+                              <div className={styles.agentMessageAttachmentList}>
+                                {message.attachments.map((attachment) => (
+                                  <span key={attachment.name} className={styles.agentMessageAttachment}>
+                                    {attachment.name}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                            {message.actions.length ? (
+                              <div className={styles.cardActions}>
+                                {message.actions.map((action) => (
+                                  <button
+                                    key={`${action.actionId}-${action.command}`}
+                                    type="button"
+                                    className={action.variant === 'primary' ? styles.primaryButton : styles.secondaryButton}
+                                    onClick={() => void handleRunAgentAction(action)}
+                                    disabled={agentBusy}
+                                  >
+                                    {getAgentActionLabel(agentSession, action)}
+                                  </button>
+                                ))}
+                              </div>
+                            ) : null}
                           </div>
-                        ) : null}
-                        {message.actions.length ? (
-                          <div className={styles.cardActions}>
-                            {message.actions.map((action) => (
+                        </div>
+                      ))}
+                      {visibleAgentRuns.slice(0, 3).map((run) => (
+                        <div key={run.runId} className={clsx(styles.agentMessageRow, styles.agentMessageRowAssistant)}>
+                          <div className={clsx(styles.agentMessageBubble, styles.agentRunBubble)}>
+                            <div className={styles.agentRunHeader}>
+                              <strong>{formatAgentRunAction(run.actionId)}</strong>
+                              <span>{run.status} · {Math.round(run.progress)}%</span>
+                            </div>
+                            <div className={styles.agentRunProgressTrack}>
+                              <div className={styles.agentRunProgressFill} style={{ width: `${Math.max(0, Math.min(run.progress, 100))}%` }} />
+                            </div>
+                            <div className={styles.agentRunSteps}>
+                              {run.steps.map((step) => (
+                                <span key={step.stepId} className={clsx(styles.agentRunStep, styles[`agentRunStep_${step.status}`])}>
+                                  {step.title}
+                                </span>
+                              ))}
+                            </div>
+                            {run.error ? <div className={styles.agentRunError}>{run.error}</div> : null}
+                            {run.status === 'queued' || run.status === 'running' ? (
+                              <div className={styles.agentRunActions}>
+                                <button
+                                  type="button"
+                                  className={clsx(styles.secondaryButton, styles.agentRunCancelButton)}
+                                  onClick={() => void handleCancelAgentRun(run)}
+                                  aria-label="Cancel run"
+                                  title="Cancel run"
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ) : null}
+                            {run.status === 'failed' && run.actionId === 'generate_workflow' ? (
+                              <div className={styles.agentRunActions}>
+                                <button
+                                  type="button"
+                                  className={styles.secondaryButton}
+                                  onClick={() => void handleRunAgentAction({ actionId: 'generate_workflow', command: '/generate_workflow' })}
+                                  disabled={agentBusy}
+                                >
+                                  Regenerate Workflow
+                                </button>
+                              </div>
+                            ) : null}
+                          </div>
+                        </div>
+                      ))}
+                    </>
+                  ) : null}
+                </div>
+                <div ref={agentComposerRef} className={styles.agentComposer}>
+                  {agentDialogError ? <div className={styles.errorBanner}>{agentDialogError}</div> : null}
+                  <div className={styles.agentComposerInputBar}>
+                    <div className={styles.agentPromptBox}>
+                      <input
+                        ref={agentAttachmentInputRef}
+                        className={styles.agentAttachmentInput}
+                        type="file"
+                        multiple
+                        onChange={(event) => void handleAgentAttachmentSelect(event)}
+                      />
+                      {agentAttachments.length ? (
+                        <div className={styles.agentAttachmentList} aria-label="Agent attachments">
+                          {agentAttachments.map((attachment) => (
+                            <div key={attachment.id} className={styles.agentAttachmentCard}>
+                              <div className={styles.agentAttachmentIcon} aria-hidden="true" />
+                              <div className={styles.agentAttachmentText}>
+                                <strong>{attachment.name}</strong>
+                                <span>{attachment.mimeType || 'Document'}</span>
+                              </div>
                               <button
-                                key={`${action.actionId}-${action.command}`}
                                 type="button"
-                                className={action.variant === 'primary' ? styles.primaryButton : styles.secondaryButton}
-                                onClick={() => void handleRunAgentAction(action)}
+                                className={styles.agentAttachmentRemove}
+                                onClick={() => removeAgentAttachment(attachment.id)}
+                                aria-label={`Remove ${attachment.name}`}
+                                title="Remove attachment"
                                 disabled={agentBusy}
                               >
-                                {getAgentActionLabel(agentSession, action)}
+                                ×
                               </button>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                    ))
-                  ) : (
-                    <div className={styles.empty}>Describe the change below to start the conversation.</div>
-                  )}
-                </div>
-                {visibleAgentRuns.length ? (
-                  <div className={styles.agentRunList}>
-                    {visibleAgentRuns.slice(0, 3).map((run) => (
-                      <div key={run.runId} className={styles.agentRunCard}>
-                        <div className={styles.agentRunHeader}>
-                          <strong>{formatAgentRunAction(run.actionId)}</strong>
-                          <span>{run.status} · {Math.round(run.progress)}%</span>
-                        </div>
-                        <div className={styles.agentRunProgressTrack}>
-                          <div className={styles.agentRunProgressFill} style={{ width: `${Math.max(0, Math.min(run.progress, 100))}%` }} />
-                        </div>
-                        <div className={styles.agentRunSteps}>
-                          {run.steps.map((step) => (
-                            <span key={step.stepId} className={clsx(styles.agentRunStep, styles[`agentRunStep_${step.status}`])}>
-                              {step.title}
-                            </span>
+                            </div>
                           ))}
                         </div>
-                        {run.error ? <div className={styles.agentRunError}>{run.error}</div> : null}
-                        {run.status === 'failed' && run.actionId === 'generate_workflow' ? (
-                          <div className={styles.agentRunActions}>
-                            <button
-                              type="button"
-                              className={styles.secondaryButton}
-                              onClick={() => void handleRunAgentAction({ actionId: 'generate_workflow', command: '/generate_workflow' })}
-                              disabled={agentBusy}
-                            >
-                              Regenerate Workflow
-                            </button>
-                          </div>
-                        ) : null}
+                      ) : null}
+                      <div className={styles.agentPromptInputRow}>
+                        <button
+                          type="button"
+                          className={styles.agentAttachmentAdd}
+                          onClick={() => agentAttachmentInputRef.current?.click()}
+                          aria-label="Add attachment"
+                          title="Add attachment"
+                          disabled={agentBusy}
+                        >
+                          +
+                        </button>
+                        <textarea
+                          ref={agentPromptRef}
+                          className={styles.agentPromptInput}
+                          value={agentPrompt}
+                          onChange={(event) => setAgentPrompt(event.target.value)}
+                          placeholder={
+                            agentDialogMode === 'modify-workflow'
+                              ? 'Examples: evaluate this workflow; tighten Risk Policy max loss; enable Simulation profile; change Exit Engine hard stop and take profit; update Order Spec slippage guards.'
+                              : agentDialogMode === 'research-workflow'
+                                ? 'Generate or update the one-to-one workflow for this research idea.'
+                                : 'Describe a new SPEC V2 workflow to generate.'
+                          }
+                          spellCheck={false}
+                        />
                       </div>
-                    ))}
-                  </div>
-                ) : null}
-                <div className={styles.agentComposer}>
-                  {agentDialogError ? <div className={styles.errorBanner}>{agentDialogError}</div> : null}
-                  <div className={styles.agentCommandGuide}>
-                    <div className={styles.agentCommandGuideHeader}>
-                      <span>Type a request or start with a command.</span>
-                      <button type="button" className={styles.linkButton} onClick={() => void handleSendAgentHelp()} disabled={agentBusy}>
-                        /help
-                      </button>
                     </div>
-                    <div className={styles.agentCommandList}>
-                      {AGENT_COMMAND_HINTS
-                        .filter((item) => agentDialogMode !== null && item.modes.includes(agentDialogMode))
-                        .map((item) => (
-                          <button
-                            key={item.command}
-                            type="button"
-                            className={styles.agentCommandButton}
-                            onClick={() => handleInsertAgentCommand(item.command)}
-                            disabled={agentBusy}
-                            title={item.description}
-                          >
-                            <strong>{item.command}</strong>
-                            <span>{item.label}</span>
-                          </button>
-                        ))}
-                    </div>
-                    {agentDialogMode === 'modify-workflow' ? (
-                      <div className={styles.agentScopeList}>
-                        {WORKFLOW_AGENT_SCOPE_HINTS.map((item) => (
-                          <span key={item}>{item}</span>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                  <div className={styles.agentPromptBox}>
-                    <input
-                      ref={agentAttachmentInputRef}
-                      className={styles.agentAttachmentInput}
-                      type="file"
-                      multiple
-                      onChange={(event) => void handleAgentAttachmentSelect(event)}
-                    />
-                    {agentAttachments.length ? (
-                      <div className={styles.agentAttachmentList} aria-label="Agent attachments">
-                        {agentAttachments.map((attachment) => (
-                          <div key={attachment.id} className={styles.agentAttachmentCard}>
-                            <div className={styles.agentAttachmentIcon} aria-hidden="true" />
-                            <div className={styles.agentAttachmentText}>
-                              <strong>{attachment.name}</strong>
-                              <span>{attachment.mimeType || 'Document'}</span>
-                            </div>
-                            <button
-                              type="button"
-                              className={styles.agentAttachmentRemove}
-                              onClick={() => removeAgentAttachment(attachment.id)}
-                              aria-label={`Remove ${attachment.name}`}
-                              title="Remove attachment"
-                              disabled={agentBusy}
-                            >
-                              ×
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                    <div className={styles.agentPromptInputRow}>
+                    <div className={clsx(styles.cardActions, styles.agentComposerActions)}>
                       <button
                         type="button"
-                        className={styles.agentAttachmentAdd}
-                        onClick={() => agentAttachmentInputRef.current?.click()}
-                        aria-label="Add attachment"
-                        title="Add attachment"
+                        className={clsx(styles.primaryButton, styles.agentSendButton)}
+                        onClick={() => void (agentSession ? handleSendAgentFollowup() : handleRunAgent(agentDialogMode))}
                         disabled={agentBusy}
                       >
-                        +
+                        {agentBusy ? 'Running...' : 'Send'}
                       </button>
-                      <textarea
-                        ref={agentPromptRef}
-                        className={styles.agentPromptInput}
-                        value={agentPrompt}
-                        onChange={(event) => setAgentPrompt(event.target.value)}
-                        placeholder={
-                          agentDialogMode === 'modify-workflow'
-                            ? 'Examples: evaluate this workflow; tighten Risk Policy max loss; enable Simulation profile; change Exit Engine hard stop and take profit; update Order Spec slippage guards.'
-                            : agentDialogMode === 'research-workflow'
-                              ? 'Generate or update the one-to-one workflow for this research idea.'
-                              : 'Describe a new SPEC V2 workflow to generate.'
-                        }
-                        spellCheck={false}
-                      />
-                    </div>
-                  </div>
-                  <div className={styles.cardActions}>
-                    <button
-                      type="button"
-                      className={styles.primaryButton}
-                      onClick={() => void (agentSession ? handleSendAgentFollowup() : handleRunAgent(agentDialogMode))}
-                      disabled={agentBusy}
-                    >
-                      {agentBusy ? 'Running...' : agentSession ? 'Send Message' : agentPrimaryActionLabel}
-                    </button>
-                    {agentSession ? (
+                      {agentSession ? (
+                        <button
+                          type="button"
+                          className={clsx(styles.secondaryButton, styles.agentRevisionButton)}
+                          onClick={() => void handleRunAgent(agentDialogMode)}
+                          disabled={agentBusy}
+                        >
+                          Start New Revision
+                        </button>
+                      ) : null}
                       <button
                         type="button"
-                        className={styles.secondaryButton}
-                        onClick={() => void handleRunAgent(agentDialogMode)}
+                        className={clsx(styles.secondaryButton, styles.agentHelpButton)}
+                        onClick={() => void handleSendAgentHelp()}
                         disabled={agentBusy}
+                        aria-label="Show agent help"
+                        title="Show agent help"
                       >
-                        Start New Revision
+                        ?
                       </button>
-                    ) : null}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -8121,12 +8204,65 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     </div>
   );
 
+  const selectedDesignerRunNode =
+    selectedRunNodeDetail ?? runNodes.find((item) => item.nodeId === selectedRunNodeId) ?? null;
+
+  const designerRunDebugPanel = (
+    <div className={styles.designerDebugPanel}>
+      {!workflowRun ? (
+        <div className={styles.empty}>Run the workflow to inspect node input, output, and errors here.</div>
+      ) : (
+        <>
+          {selectedDesignerRunNode ? (
+            <div className={styles.designerDebugGrid}>
+              <section className={styles.designerDebugSection}>
+                <h4>Input</h4>
+                <div className={clsx(styles.previewBlock, styles.designerDebugPreview)}>
+                  <pre>{formatJson(selectedDesignerRunNode.inputs)}</pre>
+                </div>
+              </section>
+              <section className={styles.designerDebugSection}>
+                <h4>Output</h4>
+                <div className={clsx(styles.previewBlock, styles.designerDebugPreview)}>
+                  <pre>{formatJson(selectedDesignerRunNode.output)}</pre>
+                </div>
+              </section>
+              <section className={styles.designerDebugSection}>
+                <div className={styles.designerDebugSectionHeader}>
+                  <h4>Error Log</h4>
+                  <button
+                    type="button"
+                    className={styles.compactEditButton}
+                    onClick={() => void openWorkflowDebugAgent()}
+                    disabled={!workflowDraft || agentBusy}
+                  >
+                    AI Debug
+                  </button>
+                </div>
+                <div
+                  className={clsx(
+                    styles.previewBlock,
+                    styles.designerDebugPreview,
+                    selectedDesignerRunNode.error && styles.designerDebugErrorPreview
+                  )}
+                >
+                  <pre>{selectedDesignerRunNode.error ?? 'No error'}</pre>
+                </div>
+              </section>
+            </div>
+          ) : (
+            <div className={styles.empty}>Select an executed node to inspect its run detail.</div>
+          )}
+        </>
+      )}
+    </div>
+  );
+
   const designerCanvas = workflowDraft ? (
     <div className={styles.canvasCard}>
       <div className={styles.sectionHeader}>
         <div>
           <div className={styles.sectionEyebrow}>Graph Editor</div>
-          <h3 className={styles.sectionTitle}>Workflow Designer</h3>
         </div>
         <div className={styles.cardActions}>
           <button type="button" className={styles.secondaryButton} onClick={openWorkflowVersionsModal} disabled={!selectedWorkflowId}>
@@ -8168,55 +8304,39 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           >
             {savingWorkflow ? 'Saving...' : 'Save Workflow'}
           </button>
-        </div>
-      </div>
-      <div className={styles.configStrip}>
-        {runtimeConfigCards.map((item) => (
-          <div key={item.kind} className={styles.configBlockCard}>
-            <div className={styles.configBlockHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>{item.eyebrow}</div>
-                <h4 className={styles.configBlockTitle}>{item.title}</h4>
-              </div>
-              <button type="button" className={styles.compactEditButton} onClick={() => openSpecEditor(item.kind)}>
-                Edit
-              </button>
-            </div>
-            <div className={styles.configBlockList}>
-              {item.summary.map((line) => (
-                <span key={line} className={line.startsWith('Template:') ? styles.configTemplateLine : undefined}>{line}</span>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className={styles.verificationPanel}>
-        <div className={styles.verificationToolbar}>
           <button
             type="button"
-            className={styles.secondaryButton}
-            onClick={() => workflowDraft && void validateRuntimeRulesDraft(workflowDraft)}
-            disabled={!workflowDraft || validatingRuntimeRules}
+            className={styles.panelToggle}
+            onClick={() => setIsRuntimeConfigExpanded((current) => !current)}
+            aria-expanded={isRuntimeConfigExpanded}
+            title={isRuntimeConfigExpanded ? 'Hide spec config' : 'Show spec config'}
           >
-            {validatingRuntimeRules ? 'Validating...' : 'Validate Runtime Rules'}
+            {isRuntimeConfigExpanded ? 'v' : '^'}
           </button>
-          <span className={styles.badge}>{riskEeValidation ? (riskEeValidation.ok ? 'risk-ee valid' : 'risk-ee issues') : 'risk-ee idle'}</span>
-          {effectiveRuntimePreview ? <span className={styles.badge}>spec {effectiveRuntimePreview.specHash.slice(0, 12)}</span> : null}
         </div>
-        {riskEeValidation?.issues.length ? (
-          <div className={styles.timelineList}>
-            {riskEeValidation.issues.map((issue, index) => (
-              <div key={`${issue.path}-${index}`} className={styles.timelineItem}>
-                <strong>{issue.severity}</strong>
-                <span>{issue.path}</span>
-                <span>{issue.message}</span>
-              </div>
-            ))}
-          </div>
-        ) : riskEeValidation ? (
-          <div className={styles.successBanner}>Risk / EE validation passed for the current workflow draft.</div>
-        ) : null}
       </div>
+      {isRuntimeConfigExpanded ? (
+        <div className={styles.configStrip}>
+          {runtimeConfigCards.map((item) => (
+            <div key={item.kind} className={styles.configBlockCard}>
+              <div className={styles.configBlockHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>{item.eyebrow}</div>
+                  <h4 className={styles.configBlockTitle}>{item.title}</h4>
+                </div>
+                <button type="button" className={styles.compactEditButton} onClick={() => openSpecEditor(item.kind)}>
+                  Edit
+                </button>
+              </div>
+              <div className={styles.configBlockList}>
+                {item.summary.map((line) => (
+                  <span key={line} className={line.startsWith('Template:') ? styles.configTemplateLine : undefined}>{line}</span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
       <div
         className={clsx(
           styles.canvasLayout,
@@ -8451,11 +8571,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         <div>
           <div className={styles.sectionEyebrow}>Workflow Detail</div>
           <h2 className={styles.detailTitle}>Loading workflow...</h2>
-          <div className={styles.breadcrumbs}>
-            <span>{workspace?.name ?? DEFAULT_WORKSPACE_ID}</span>
-            <span>/</span>
-            <span>{selectedWorkflowId ?? 'workflow'}</span>
-          </div>
         </div>
       </div>
       <div className={styles.loadingState}>Loading workflow detail...</div>
@@ -8465,13 +8580,17 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       <div className={styles.detailHeader}>
         <div>
           <div className={styles.sectionEyebrow}>Workflow Detail</div>
-          <h2 className={styles.detailTitle}>{workflowDraft?.name ?? 'Workflow'}</h2>
-          <div className={styles.breadcrumbs}>
-            <span>{workspace?.name ?? DEFAULT_WORKSPACE_ID}</span>
-            <span>/</span>
-            <span>{workflowDraft?.name ?? 'workflow'}</span>
-            <span>/</span>
-            <span>{detailTab}</span>
+          <div className={styles.titleWithToggle}>
+            <h2 className={styles.detailTitle}>{workflowDraft?.name ?? 'Workflow'}</h2>
+            <button
+              type="button"
+              className={styles.panelToggle}
+              onClick={() => setIsWorkflowSummaryExpanded((current) => !current)}
+              aria-expanded={isWorkflowSummaryExpanded}
+              title={isWorkflowSummaryExpanded ? 'Hide workflow details' : 'Show workflow details'}
+            >
+              {isWorkflowSummaryExpanded ? 'v' : '^'}
+            </button>
           </div>
         </div>
         <div className={styles.tabRow}>
@@ -8488,12 +8607,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         </div>
       </div>
 
+      {isWorkflowSummaryExpanded ? (
       <div className={styles.workflowMetaPanel}>
         {true ? (
           <div className={styles.compactMetaStack}>
             <div className={styles.compactMetaLine}>
-              <span className={styles.compactMetaLabel}>Name</span>
-              <strong className={styles.compactMetaValue}>{workflowDraft?.name ?? '—'}</strong>
               <span className={styles.compactMetaLabel}>Symbol</span>
               <strong className={styles.compactMetaValue}>{workflowDraft?.executionProfile.symbol ?? '—'}</strong>
               <span className={styles.compactMetaLabel}>Timeframe</span>
@@ -8841,8 +8959,14 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           </button>
         </div>
       </div>
+      ) : null}
 
-      {detailTab === 'designer' ? designerCanvas : null}
+      {detailTab === 'designer' ? (
+        <div className={clsx(styles.designerSurface, isDesignerFullscreen && styles.designerSurfaceFullscreen)}>
+          {designerCanvas}
+          {designerRunDebugPanel}
+        </div>
+      ) : null}
       {detailTab === 'backtests' ? <div className={styles.card}>{relatedBacktestsPanel}</div> : null}
       {detailTab === 'simulations' ? <div className={styles.card}>{relatedSimulationsPanel}</div> : null}
       {runtimeRulesFixModalView}
@@ -9299,7 +9423,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 </div>
               </div>
               <div className={styles.timelineList}>
-                {selectedAgentHistorySession.messages.map((message) => (
+                  {selectedAgentHistorySession.messages.filter((message) => !isDefaultAgentWelcomeMessage(message)).map((message) => (
                   <div key={message.messageId} className={styles.timelineItem}>
                     <strong>{message.role}</strong>
                     <div className={styles.agentMessageContent}>{message.content}</div>

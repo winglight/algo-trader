@@ -42,6 +42,7 @@ from src.strategy_studio_service.workflow_engine import (
     StrategyStudioWorkflowEngine,
     WorkflowExecutionContext,
     _atr_series,
+    _coded_signal_import,
     _extract_runtime_signal_rows,
 )
 
@@ -3065,6 +3066,21 @@ async def test_coded_signal_run_rejects_when_execution_mode_disabled() -> None:
 
     with pytest.raises(RuntimeError, match="isolated coded signal runner"):
         await engine._execute_coded_signal(node, {}, WorkflowExecutionContext(workflow, {}, {}))  # noqa: SLF001
+
+
+def test_coded_signal_import_accepts_default_fromlist_none() -> None:
+    module = _coded_signal_import("math", {}, {}, None, 0)
+
+    assert module.sqrt(9) == 3
+
+
+def test_coded_signal_import_supports_import_statement_in_exec_scope() -> None:
+    safe_globals = {"__builtins__": {"__import__": _coded_signal_import}}
+    local_scope: dict[str, object] = {}
+
+    exec("def run():\n    import math\n    return math.sqrt(16)\n", safe_globals, local_scope)
+
+    assert local_scope["run"]() == 4
 
 
 @pytest.mark.asyncio

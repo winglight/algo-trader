@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
 from src.common.audit import build_audit_reporter_from_env
+from src.common.discovery import RedisServiceDiscovery
 from src.common.audit_middleware import install_audit_http_middleware
 from src.common.service_config import (
     ServiceConfigMetadata,
@@ -222,6 +223,7 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
         log_store=llm_log_store,
     )
     event_publisher: PubSubChannel | None = None
+    service_discovery: RedisServiceDiscovery | None = None
 
     redis_manager: RedisClientManager | None = None
     redis_url = (env_map.get("REDIS_URL") or "").strip()
@@ -229,6 +231,10 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
         try:
             redis_manager = RedisClientManager(_redis_settings_from_url(redis_url))
             event_publisher = PubSubChannel(redis_manager)
+            service_discovery = RedisServiceDiscovery(
+                redis_manager,
+                registry_key=settings.service_registry_key,
+            )
         except Exception:
             LOGGER.exception("Failed to prepare Agents Redis client")
 
@@ -328,7 +334,9 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
             llm_service=llm_service,
             llm_log_store=llm_log_store,
             event_publisher=event_publisher,
+            service_discovery=service_discovery,
         )
+        app.state.service_discovery = service_discovery
         app.state.llm_config_store = llm_config_store
         app.state.llm_template_store = llm_template_store
         app.state.llm_log_store = llm_log_store

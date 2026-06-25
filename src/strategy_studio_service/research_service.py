@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -87,7 +88,9 @@ class StudioResearchService:
         self._tenant_id = tenant_id
         self._workspace_id = workspace_id
         self._crawl_tasks: set[asyncio.Task[None]] = set()
+        self._crawl_run_tasks: dict[str, asyncio.Task[None]] = {}
         self._crawl_run_locks: dict[str, asyncio.Lock] = {}
+        self._crawl_progress_local = threading.local()
         self._evaluation_tasks: set[asyncio.Task[None]] = set()
         self._subtitle_tasks: set[asyncio.Task[None]] = set()
 
@@ -188,8 +191,15 @@ class StudioResearchService:
                 ],
                 logs=[f"queued {len(sources)} URL crawl jobs"],
             )
-            for source in sources:
-                self._schedule_source_crawl(source.source_id, run_id)
+            run = await self._repository.get_collect_run(run_id)
+            await self._publish_research_event(
+                "research.crawl.queued",
+                {
+                    "runId": run_id,
+                    "run": run,
+                },
+            )
+            self._schedule_crawl_run(run_id, [source.source_id for source in sources])
             return sources
         first_line, _, remainder = content.partition("\n")
         title = first_line.strip() or "Manual Strategy Idea"
@@ -314,11 +324,40 @@ class StudioResearchService:
                 "source": queued_source.model_dump(by_alias=True),
             },
         )
-        self._schedule_source_crawl(source_id, run_id)
+        self._schedule_crawl_run(run_id, [source_id])
         refreshed = await self._repository.get_source(source_id)
         return await self._source_summary(refreshed or updated or source)
 
+    def _schedule_crawl_run(self, run_id: str, source_ids: list[str]) -> None:
+        source_ids = [source_id for source_id in source_ids if source_id]
+        if not source_ids:
+            return
+        existing = self._crawl_run_tasks.get(run_id)
+        if existing is not None and not existing.done():
+            return
+        try:
+            task = asyncio.create_task(self._crawl_run_task(run_id, source_ids))
+        except RuntimeError:
+            LOGGER.warning("Skipping research crawl run scheduling outside a running event loop: %s", run_id)
+            return
+        self._crawl_run_tasks[run_id] = task
+        self._crawl_tasks.add(task)
+
+        def _discard(done_task: asyncio.Task[None]) -> None:
+            self._crawl_tasks.discard(done_task)
+            if self._crawl_run_tasks.get(run_id) is done_task:
+                self._crawl_run_tasks.pop(run_id, None)
+
+        task.add_done_callback(_discard)
+
+    async def _crawl_run_task(self, run_id: str, source_ids: list[str]) -> None:
+        for source_id in source_ids:
+            await self._crawl_source_task(source_id, crawl_run_id=run_id)
+
     def _schedule_source_crawl(self, source_id: str, crawl_run_id: str | None = None) -> None:
+        if crawl_run_id:
+            self._schedule_crawl_run(crawl_run_id, [source_id])
+            return
         try:
             task = asyncio.create_task(self._crawl_source_task(source_id, crawl_run_id=crawl_run_id))
         except RuntimeError:
@@ -354,7 +393,33 @@ class StudioResearchService:
             if source_type == "youtube":
                 candidate = await self._fetch_youtube_subtitle_candidate(source, url)
             else:
-                candidate = await asyncio.to_thread(self._fetch_direct_url_candidate, source_type, url)
+                progress_callback = None
+                if run_id:
+                    loop = asyncio.get_running_loop()
+
+                    def progress_callback(message: str) -> None:
+                        future = asyncio.run_coroutine_threadsafe(
+                            self._append_crawl_run_log(run_id, source_id, message),
+                            loop,
+                        )
+
+                        def _consume_progress_result(completed: Any) -> None:
+                            try:
+                                completed.result()
+                            except Exception:
+                                LOGGER.debug("Failed to publish crawl progress log", exc_info=True)
+
+                        future.add_done_callback(_consume_progress_result)
+
+                def fetch_direct_with_progress() -> dict[str, Any]:
+                    previous_callback = getattr(self._crawl_progress_local, "callback", None)
+                    self._crawl_progress_local.callback = progress_callback
+                    try:
+                        return self._fetch_direct_url_candidate(source_type, url)
+                    finally:
+                        self._crawl_progress_local.callback = previous_callback
+
+                candidate = await asyncio.to_thread(fetch_direct_with_progress)
             if source_type == "github":
                 candidate = await asyncio.to_thread(self._enrich_github_candidate_with_readme, candidate)
             updated_source = await self._apply_crawled_candidate(source, source_type, candidate)
@@ -486,6 +551,27 @@ class StudioResearchService:
                 }
             )
             return await self._repository.save_collect_run(run)
+
+    async def _append_crawl_run_log(self, run_id: str, source_id: str, message: str) -> dict[str, Any] | None:
+        lock = self._crawl_run_locks.setdefault(run_id, asyncio.Lock())
+        async with lock:
+            run = await self._repository.get_collect_run(run_id)
+            if run is None:
+                return None
+            logs = list(run.get("logs") or [])
+            logs.append(message)
+            run["logs"] = logs
+            stored = await self._repository.save_collect_run(run)
+        await self._publish_research_event(
+            "research.crawl.progress",
+            {
+                "sourceId": source_id,
+                "runId": run_id,
+                "run": stored,
+                "message": message,
+            },
+        )
+        return stored
 
     async def _apply_crawled_candidate(
         self,
@@ -1447,7 +1533,32 @@ class StudioResearchService:
         if source_type == "github" and self._parse_github_repo_url(url) is not None:
             owner, repo = self._parse_github_repo_url(url) or ("", "")
             return {"url": url, "title": f"{owner}/{repo}", "summary": f"{owner}/{repo}"}
-        return self._fetch_rendered_url_candidate(source_type, url)
+        try:
+            return self._fetch_rendered_url_candidate(source_type, url)
+        except RuntimeError as exc:
+            if not self._is_manual_browser_session_closed_error(exc):
+                raise
+            self._emit_rendered_crawl_progress(
+                f"browser session closed while waiting for manual intervention; retrying {url}"
+            )
+            LOGGER.warning(
+                "Rendered crawl browser session was closed; retrying once with a new browser session for %s",
+                url,
+            )
+            return self._fetch_rendered_url_candidate(source_type, url)
+
+    @staticmethod
+    def _is_manual_browser_session_closed_error(exc: Exception) -> bool:
+        return "Manual browser intervention was interrupted because the crawler browser context was closed" in str(exc)
+
+    def _emit_rendered_crawl_progress(self, message: str) -> None:
+        callback = getattr(self._crawl_progress_local, "callback", None)
+        if callback is None:
+            return
+        try:
+            callback(message)
+        except Exception:
+            LOGGER.debug("Failed to emit rendered crawl progress: %s", message, exc_info=True)
 
     async def _fetch_youtube_subtitle_candidate(self, source: dict[str, Any], url: str) -> dict[str, Any]:
         command = self._resolve_youtube_caption_command()
@@ -1728,6 +1839,7 @@ class StudioResearchService:
             requested_url,
             reason,
         )
+        self._emit_rendered_crawl_progress(f"manual browser intervention required for {requested_url}: {reason}")
         started_at = datetime.now(UTC)
         while True:
             try:
@@ -1754,11 +1866,35 @@ class StudioResearchService:
             )
             if current_reason is None:
                 LOGGER.info("Manual browser intervention completed for rendered crawl: %s", requested_url)
+                self._emit_rendered_crawl_progress(f"manual browser intervention completed for {requested_url}")
                 return title, body_text, final_url
             if timeout_seconds is not None:
                 elapsed = (datetime.now(UTC) - started_at).total_seconds()
                 if elapsed >= timeout_seconds:
                     raise RuntimeError(f"Timed out waiting for manual browser intervention: {current_reason}")
+            if self._should_auto_retry_manual_intervention_url(
+                source_type=source_type,
+                requested_url=requested_url,
+                final_url=final_url,
+                title=title,
+                body_text=body_text,
+            ):
+                self._emit_rendered_crawl_progress(
+                    f"manual browser still shows an unexpected page; retrying {requested_url}"
+                )
+                try:
+                    page.goto(requested_url, wait_until="domcontentloaded", timeout=30000)
+                except Exception as exc:
+                    replacement_page = self._recover_manual_intervention_page(
+                        context,
+                        requested_url=requested_url,
+                        error=exc,
+                    )
+                    if replacement_page is None:
+                        raise RuntimeError(
+                            "Manual browser intervention was interrupted because the crawler browser context was closed"
+                        ) from exc
+                    page = replacement_page
 
     def _recover_manual_intervention_page(self, context: Any | None, *, requested_url: str, error: Exception) -> Any | None:
         if context is None:
@@ -1771,21 +1907,72 @@ class StudioResearchService:
                     requested_url,
                     error,
                 )
+                self._emit_rendered_crawl_progress(
+                    f"manual browser page closed; continuing with another open page for {requested_url}"
+                )
                 return pages[-1]
             LOGGER.warning(
                 "Manual intervention page was closed during crawl; opening a new browser page for %s: %s",
                 requested_url,
                 error,
             )
+            self._emit_rendered_crawl_progress(f"manual browser page closed; opening a new page for {requested_url}")
             page = context.new_page()
             try:
                 page.goto(requested_url, wait_until="domcontentloaded", timeout=30000)
             except Exception:
                 LOGGER.exception("Failed to navigate recovered manual intervention page to %s", requested_url)
+                self._emit_rendered_crawl_progress(
+                    f"failed to navigate recovered browser page to {requested_url}; restarting browser session"
+                )
+                try:
+                    page.close()
+                except Exception:
+                    pass
+                return None
+            self._emit_rendered_crawl_progress(f"reopened browser page for {requested_url}")
             return page
         except Exception:
             LOGGER.exception("Failed to recover manual intervention page for %s", requested_url)
+            self._emit_rendered_crawl_progress(f"failed to recover browser page for {requested_url}; restarting browser session")
             return None
+
+    def _should_auto_retry_manual_intervention_url(
+        self,
+        *,
+        source_type: str,
+        requested_url: str,
+        final_url: str,
+        title: str,
+        body_text: str,
+    ) -> bool:
+        if source_type != "tradingview":
+            return False
+        if not self._same_url_without_fragment(requested_url, final_url):
+            return True
+        return self._is_tradingview_support_or_not_found_page(final_url, title, body_text)
+
+    @staticmethod
+    def _same_url_without_fragment(left: str, right: str) -> bool:
+        try:
+            left_parsed = urlparse(left)
+            right_parsed = urlparse(right)
+        except Exception:
+            return left == right
+        left_key = left_parsed._replace(fragment="", query="").geturl().rstrip("/")
+        right_key = right_parsed._replace(fragment="", query="").geturl().rstrip("/")
+        return left_key == right_key
+
+    @staticmethod
+    def _is_tradingview_support_or_not_found_page(final_url: str, title: str, body_text: str) -> bool:
+        lowered_title = title.lower()
+        lowered_body = body_text.lower()
+        return (
+            "help center and support" in lowered_title
+            or "page not found" in lowered_title
+            or "this isn't the page you're looking for" in lowered_body
+            or "/support/" in final_url.lower()
+        )
 
     def _rendered_crawl_manual_intervention_reason(
         self,

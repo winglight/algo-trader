@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -79,7 +80,7 @@ def _coded_signal_import(
     name: str,
     globals: Mapping[str, Any] | None = None,
     locals: Mapping[str, Any] | None = None,
-    fromlist: Sequence[str] = (),
+    fromlist: Sequence[str] | None = (),
     level: int = 0,
 ) -> Any:
     if level != 0:
@@ -87,7 +88,10 @@ def _coded_signal_import(
     root_name = name.split(".", 1)[0]
     if root_name not in _CODED_SIGNAL_ALLOWED_IMPORTS:
         raise ImportError(f"module `{name}` is not allowed in coded signal nodes")
-    return __import__(name, globals, locals, tuple(fromlist), level)
+    safe_globals = dict(globals or {})
+    safe_locals = dict(locals or {})
+    safe_fromlist = tuple(fromlist or ())
+    return builtins.__import__(name, safe_globals, safe_locals, safe_fromlist, level)
 
 
 def _validate_coded_signal_source(

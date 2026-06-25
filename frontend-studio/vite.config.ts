@@ -14,7 +14,7 @@ const studioDirectProxyTarget =
   'http://localhost:8112';
 const useStudioGatewayProxy = Boolean(process.env.VITE_DEV_GATEWAY_PROXY_TARGET);
 
-const studioProxyPrefixes = ['/strategy-studio', '/risk/spec-summary', '/sim/templates'];
+const studioProxyPrefixes = ['/strategy-studio'];
 
 const isStudioProxyPath = (url: string | undefined): boolean => {
   if (!url) {

@@ -886,13 +886,32 @@ def test_full_workflow_signal_rows_map_bar_time_without_per_bar_replay() -> None
     assert signals[10]["timestamp"] == bars[10]["timestamp"]
 
 
-def test_full_workflow_empty_signal_contract_skips_per_bar_replay() -> None:
+def test_full_workflow_empty_signal_contract_continues_to_per_bar_replay() -> None:
     class _Engine:
         def __init__(self) -> None:
             self.calls = 0
 
-        async def run(self, *_args, **_kwargs) -> SimpleNamespace:
+        async def run(self, *_args, **kwargs) -> SimpleNamespace:
             self.calls += 1
+            inputs = kwargs.get("inputs") or {}
+            bar = inputs.get("bar") if isinstance(inputs, dict) else None
+            if isinstance(bar, dict) and bar.get("timestamp") == bars[10]["timestamp"]:
+                return SimpleNamespace(
+                    status="completed",
+                    output={
+                        "type": "trade_signal_batch",
+                        "data": {
+                            "signals": [
+                                {
+                                    "symbol": "MNQ",
+                                    "action": "BUY",
+                                    "side": "BUY",
+                                    "referencePrice": 101.0,
+                                }
+                            ]
+                        },
+                    },
+                )
             return SimpleNamespace(
                 status="completed",
                 output={"type": "trade_signal_batch", "data": {"signals": [], "runtimeSignals": [], "latestSignal": None}},
@@ -909,8 +928,30 @@ def test_full_workflow_empty_signal_contract_skips_per_bar_replay() -> None:
         _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
     )
 
-    assert engine.calls == 1
-    assert signals == [None] * len(bars)
+    assert engine.calls == 1 + len(bars)
+    assert signals is not None
+    assert signals[10] is not None
+    assert signals[10]["action"] == "BUY"
+    assert signals[10]["timestamp"] == bars[10]["timestamp"]
+
+
+def test_large_backtest_rejects_coded_signal_full_workflow_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STUDIO_BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS", "10")
+    runner = object.__new__(StudioBacktestRunner)
+    runner._studio_service = SimpleNamespace(_workflow_engine=SimpleNamespace())
+    bars = _uptrend_bars(12)
+
+    with pytest.raises(ValueError) as exc_info:
+        runner._try_compute_fast_signals(
+            SimpleNamespace(nodes=[SimpleNamespace(type="decision.coded_signal", config={})]),
+            bars,
+            _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+        )
+
+    message = str(exc_info.value)
+    assert "full workflow replay" in message
+    assert "decision.coded_signal" in message
+    assert "source.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch" in message
 
 
 def test_sample_sequence_by_index_preserves_bounds_and_limit() -> None:
