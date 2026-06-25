@@ -462,6 +462,7 @@ def _should_refresh_builtin_prompt_template(
             "不得生成 strategyRisk、guards、riskGuards 或 policy 字段",
             "不得生成 templates、exits、guards、strategyExit 或 exitRules 字段",
             "source.market_bars 或 input.market_bars",
+            "decision.signal_rule_engine 只能接收 features 输入",
             "workflow.origin.sourceType",
             "不得使用 strategy_intent",
             "supportedRuleTypes",
@@ -472,6 +473,7 @@ def _should_refresh_builtin_prompt_template(
             "禁止生成 decision.coded_signal",
             "notes/migrationDiff.requiresReview",
             "不得生成 decision.coded_signal，不可标准化的最终决策片段只能写入 notes/migrationDiff.requiresReview",
+            "不得使用 chart_timeframe",
         )
         for marker in required_markers:
             if marker in default.template and marker not in template.template:
@@ -1433,7 +1435,8 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "5. workflow.nodes[].type 只能使用 node_registry.json 中存在的 nodeType。\n"
                 "5a. 每个节点的 config 必须包含 node_registry.json 中 configSchema.required 列出的字段。\n"
                 "6. 可用于 backtest/simulation 的交易策略 workflow 必须以 execution.trade_signal_batch 作为最终输出节点，outputNodeId 必须指向该节点，outputContract.type 必须是 trade_signal_batch 且 publishable=true。\n"
-                "6a. 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点，config 必须使用 Strategy Intent 的主 symbol/timeframe；必须从该节点连接到决策节点的 bars 输入，优先 fromPath=$.data.bars。\n"
+                "6a. 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点，config 必须使用 Strategy Intent 的主 symbol/timeframe；必须从该节点连接到 feature.indicator_pack 的 bars 输入，优先 fromPath=$.data.bars。decision.signal_rule_engine 只能接收 features 输入，必须由 feature.indicator_pack 连接到 decision.signal_rule_engine，toInputKey=features，优先 fromPath=$。\n"
+                "6b. workflow 主 timeframe 必须是具体合法值（如 1m/5m/15m/1h/1d），不得使用 chart_timeframe/timeframe/primary_timeframe 等占位符；如果存在多个市场数据 timeframe，executionProfile.timeframe 与 universeSpec.primaryTimeframe 必须使用最小 timeframe；无法判断时使用 5m。\n"
                 "7. decision.signal_rule_engine 只是决策节点，不能作为最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry.json 允许的 fromPath。\n"
                 "7a. 必须生成 source.market_bars/input.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch；不得生成 decision.coded_signal，不可标准化的最终决策片段只能写入 notes/migrationDiff.requiresReview。\n"
                 "8. edges[].fromPath 必须严格遵循 node_registry.json 中 source node 的 outputContract 和 target input 的 inputContracts。\n"
@@ -1494,7 +1497,8 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "4. workflow 只能使用 node_registry 中存在的 nodeType。\n"
                 "5. 不得通过修改 workflow 名称追加 V1/V2/V3/coded v1 来表达版本；修订必须保留 workflowId 并依赖 workflow version 管理。\n"
                 "6. 可发布或用于 backtest/simulation 的交易策略 workflow 必须以 execution.trade_signal_batch 作为最终输出节点，outputNodeId 必须指向该节点，outputContract.type 必须是 trade_signal_batch 且 publishable=true。\n"
-                "6a. 可发布或用于 backtest/simulation 的交易策略 workflow 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点；该节点必须连接到决策节点的 bars 输入，优先 fromPath=$.data.bars。\n"
+                "6a. 可发布或用于 backtest/simulation 的交易策略 workflow 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点；该节点必须连接到 feature.indicator_pack 的 bars 输入，优先 fromPath=$.data.bars。decision.signal_rule_engine 只能接收 features 输入，必须由 feature.indicator_pack 连接到 decision.signal_rule_engine，toInputKey=features，优先 fromPath=$。\n"
+                "6b. workflow 主 timeframe 必须是具体合法值（如 1m/5m/15m/1h/1d），不得使用 chart_timeframe/timeframe/primary_timeframe 等占位符；如果存在多个市场数据 timeframe，executionProfile.timeframe 与 universeSpec.primaryTimeframe 必须使用最小 timeframe；无法判断时使用 5m。\n"
                 "7. decision.signal_rule_engine 只是决策节点，不能作为可发布策略的最终 outputNodeId；必须继续连接到 execution.trade_signal_batch，toInputKey=decision，并使用 node_registry 允许的 fromPath。\n"
                 "7a. 必须保留/生成 source.market_bars/input.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch；不得保留或生成 decision.coded_signal，不可标准化的最终决策片段只能写入 notes/migrationDiff.requiresReview。\n"
                 "8. edges[].fromPath 必须严格遵循 node_registry 中 source node 的 outputContract 和 target input 的 inputContracts。\n"

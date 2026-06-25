@@ -81,6 +81,23 @@ def test_strategy_intent_builds_workflow_draft_payload() -> None:
     assert workflow["origin"]["sourceType"] == "agent_generated"
 
 
+def test_build_workflow_from_strategy_intent_replaces_placeholder_timeframe() -> None:
+    service = AgentsService.__new__(AgentsService)
+    intent = {
+        "summary": "Placeholder timeframe strategy",
+        "market": {"symbols": ["MNQ"]},
+        "strategy": {"timeframe": "chart_timeframe"},
+        "rules": {},
+    }
+
+    workflow = service._build_workflow_from_strategy_intent(intent, workflow_id="wf-timeframe", name="Timeframe")  # noqa: SLF001
+
+    assert workflow["executionProfile"]["timeframe"] == "5m"
+    assert workflow["universeSpec"]["primaryTimeframe"] == "5m"
+    assert workflow["nodes"][0]["config"]["timeframe"] == "5m"
+    assert workflow["dataSubscriptionSpec"]["subscriptions"][0]["timeframe"] == "5m"
+
+
 def test_agent_workflow_draft_normalization_rewrites_invalid_strategy_intent_origin() -> None:
     service = AgentsService.__new__(AgentsService)
 
@@ -102,6 +119,100 @@ def test_agent_workflow_draft_normalization_rewrites_invalid_strategy_intent_ori
     assert workflow["origin"]["sourceType"] == "agent_generated"
     assert workflow["metadata"]["existing"] is True
     assert workflow["metadata"]["generatedFrom"] == "strategy_intent"
+
+
+def test_agent_workflow_draft_normalization_rewrites_signal_rule_engine_bars_edge() -> None:
+    service = AgentsService.__new__(AgentsService)
+
+    workflow = service._normalize_workflow_draft_payload(  # noqa: SLF001
+        {
+            "workflowId": "agent-draft-bad-edge",
+            "name": "Liquidity Draft",
+            "nodes": [
+                {
+                    "nodeId": "market_bars",
+                    "type": "source.market_bars",
+                    "title": "Market Bars",
+                    "enabled": True,
+                    "config": {"symbol": "MNQ", "timeframe": "5m"},
+                },
+                {
+                    "nodeId": "liquidity_signal_rules",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Liquidity Signal Rules",
+                    "enabled": True,
+                    "config": {},
+                },
+            ],
+            "edges": [
+                {
+                    "fromNodeId": "market_bars",
+                    "toNodeId": "liquidity_signal_rules",
+                    "toInputKey": "bars",
+                    "fromPath": "$.data.bars",
+                }
+            ],
+        },
+        workflow_id="agent-draft-bad-edge",
+        origin_source_type="agent_generated",
+    )
+
+    nodes_by_id = {node["nodeId"]: node for node in workflow["nodes"]}
+    assert nodes_by_id["market_bars_features"]["type"] == "feature.indicator_pack"
+    assert workflow["edges"] == [
+        {
+            "fromNodeId": "market_bars",
+            "toNodeId": "market_bars_features",
+            "toInputKey": "bars",
+            "fromPath": "$.data.bars",
+        },
+        {
+            "fromNodeId": "market_bars_features",
+            "toNodeId": "liquidity_signal_rules",
+            "toInputKey": "features",
+            "fromPath": "$",
+        },
+    ]
+
+
+def test_agent_workflow_draft_normalization_syncs_primary_timeframe_from_market_bars() -> None:
+    service = AgentsService.__new__(AgentsService)
+
+    workflow = service._normalize_workflow_draft_payload(  # noqa: SLF001
+        {
+            "workflowId": "agent-draft-timeframe",
+            "name": "Timeframe Draft",
+            "executionProfile": {"timeframe": "chart_timeframe"},
+            "universeSpec": {"symbols": ["MNQ"], "primaryTimeframe": "chart_timeframe"},
+            "dataSubscriptionSpec": {
+                "subscriptions": [
+                    {"subscriptionId": "bars:MNQ:1h", "symbol": "MNQ", "stream": "bars", "timeframe": "1h"}
+                ]
+            },
+            "nodes": [
+                {
+                    "nodeId": "bars_1h",
+                    "type": "source.market_bars",
+                    "title": "1H Bars",
+                    "config": {"symbol": "MNQ", "timeframe": "1h"},
+                },
+                {
+                    "nodeId": "bars_5m",
+                    "type": "source.market_bars",
+                    "title": "5M Bars",
+                    "config": {"symbol": "MNQ", "timeframe": "5m"},
+                },
+            ],
+            "edges": [],
+        },
+        workflow_id="agent-draft-timeframe",
+        origin_source_type="agent_generated",
+    )
+
+    assert workflow["executionProfile"]["timeframe"] == "5m"
+    assert workflow["universeSpec"]["primaryTimeframe"] == "5m"
+    assert workflow["nodes"][0]["config"]["timeframe"] == "1h"
+    assert workflow["nodes"][1]["config"]["timeframe"] == "5m"
 
 
 class _FakeStrategyStudioDiscovery(ServiceDiscovery):
@@ -262,7 +373,8 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert "strategy_intent_json" not in variables
     assert "workflow_generation_attachment_purpose" in variables
     assert "source.market_bars 或 input.market_bars" in variables["workflow_generation_hint"]
-    assert "bars 输入" in variables["workflow_generation_hint"]
+    assert "feature.indicator_pack 的 bars 输入" in variables["workflow_generation_hint"]
+    assert "decision.signal_rule_engine 只能接收 features 输入" in variables["workflow_generation_hint"]
     assert "workflow.origin.sourceType" in variables["workflow_generation_hint"]
     assert "不得使用 strategy_intent" in variables["workflow_generation_hint"]
     assert "禁止生成 decision.coded_signal" in variables["workflow_generation_hint"]
@@ -323,9 +435,15 @@ def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
     assert graph_contract["requiredFlow"] == "source.market_bars/input.market_bars -> feature/decision nodes -> execution.trade_signal_batch"
     assert graph_contract["requiredMarketDataSourceNodeTypes"] == ["source.market_bars", "input.market_bars"]
     assert graph_contract["requiredMarketDataEdge"] == {
-        "toNodeType": ["decision.signal_rule_engine"],
+        "toNodeType": ["feature.indicator_pack"],
         "toInputKey": "bars",
         "preferredFromPath": "$.data.bars",
+    }
+    assert graph_contract["requiredDecisionFeatureEdge"] == {
+        "fromNodeType": ["feature.indicator_pack"],
+        "toNodeType": ["decision.signal_rule_engine"],
+        "toInputKey": "features",
+        "preferredFromPath": "$",
     }
     assert graph_contract["disallowedNodeTypesForGeneratedWorkflows"] == ["decision.coded_signal"]
     risk_rules = summary["runtimeSpecs"]["riskSpec"]["runtimeRules"]
