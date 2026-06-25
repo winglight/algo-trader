@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
+import os
+import threading
 from typing import Any, Mapping
 from unittest.mock import patch
 
@@ -177,9 +179,104 @@ class _ResearchRepository:
         return deepcopy(self.action) if self.action is not None else None
 
 
+class _MultiResearchRepository:
+    def __init__(self) -> None:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        self.sources: dict[str, dict[str, Any]] = {}
+        for source_id, url in (
+            ("src_first", "https://example.test/first"),
+            ("src_second", "https://example.test/second"),
+        ):
+            self.sources[source_id] = {
+                "sourceId": source_id,
+                "sourceType": "website",
+                "title": source_id,
+                "url": url,
+                "author": None,
+                "publishedAt": None,
+                "collectedAt": now.isoformat(),
+                "rawContentHash": "hash",
+                "symbolsMentioned": [],
+                "timeframesMentioned": [],
+                "hasCode": False,
+                "publicCode": False,
+                "rightsStatus": "public_summary",
+                "processingStatus": "crawl_pending",
+                "duplicateOfSourceId": None,
+                "source": {
+                    "contentUrl": url,
+                    "crawlRunId": "crawl_multi",
+                },
+            }
+        self.run: dict[str, Any] = {
+            "runId": "crawl_multi",
+            "status": "running",
+            "startedAt": now,
+            "finishedAt": None,
+            "sourcesRequested": ["crawl"],
+            "totalFound": 2,
+            "totalCreated": 0,
+            "totalDuplicates": 0,
+            "totalFailed": 0,
+            "items": [
+                {
+                    "sourceType": "website",
+                    "url": source["url"],
+                    "title": source["title"],
+                    "textSummary": None,
+                    "sourceId": source["sourceId"],
+                    "status": "queued",
+                    "error": None,
+                }
+                for source in self.sources.values()
+            ],
+            "logs": ["queued 2 URL crawl jobs"],
+        }
+
+    async def get_source(self, source_id: str) -> dict[str, Any] | None:
+        source = self.sources.get(source_id)
+        return deepcopy(source) if source is not None else None
+
+    async def update_source_status(self, source_id: str, status: str) -> None:
+        self.sources[source_id]["processingStatus"] = status
+
+    async def update_source_payload(
+        self,
+        source_id: str,
+        *,
+        source: Mapping[str, Any],
+        title: str | None = None,
+        raw_content_hash: str | None = None,
+    ) -> dict[str, Any] | None:
+        if title is not None:
+            self.sources[source_id]["title"] = title
+        if raw_content_hash is not None:
+            self.sources[source_id]["rawContentHash"] = raw_content_hash
+        self.sources[source_id]["source"] = dict(source)
+        return deepcopy(self.sources[source_id])
+
+    async def get_collect_run(self, run_id: str) -> dict[str, Any] | None:
+        return deepcopy(self.run) if run_id == self.run["runId"] else None
+
+    async def save_collect_run(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        self.run = deepcopy(dict(payload))
+        return deepcopy(self.run)
+
+    async def latest_evaluation(self, source_id: str) -> dict[str, Any] | None:
+        assert source_id in self.sources
+        return None
+
+    async def latest_action(self, source_id: str) -> dict[str, Any] | None:
+        assert source_id in self.sources
+        return None
+
+
 def test_crawl_failure_pushes_run_and_source_snapshots() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
+        repository.source["sourceType"] = "github"
+        repository.source["url"] = "https://github.com/example/missing"
+        repository.source["source"]["contentUrl"] = "https://github.com/example/missing"
         publisher = _CapturePublisher()
         service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
 
@@ -207,12 +304,123 @@ def test_crawl_failure_pushes_run_and_source_snapshots() -> None:
     asyncio.run(scenario())
 
 
+def test_crawl_run_processes_sources_serially() -> None:
+    async def scenario() -> None:
+        repository = _MultiResearchRepository()
+        publisher = _CapturePublisher()
+        service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
+        first_started = threading.Event()
+        first_can_finish = threading.Event()
+        fetched_urls: list[str] = []
+
+        def fetch_candidate(_source_type: str, url: str) -> dict[str, Any]:
+            fetched_urls.append(url)
+            if url.endswith("/first"):
+                first_started.set()
+                assert first_can_finish.wait(timeout=2)
+            return {
+                "url": url,
+                "title": url.rsplit("/", 1)[-1],
+                "summary": f"summary for {url}",
+                "media_urls": [],
+                "published_at": None,
+            }
+
+        service._fetch_direct_url_candidate = fetch_candidate  # type: ignore[method-assign]
+        task = asyncio.create_task(service._crawl_run_task("crawl_multi", ["src_first", "src_second"]))
+        assert await asyncio.to_thread(first_started.wait, 2)
+
+        running_run = await repository.get_collect_run("crawl_multi")
+        assert running_run is not None
+        item_statuses = {
+            item["sourceId"]: item["status"]
+            for item in running_run["items"]
+        }
+        assert item_statuses == {"src_first": "running", "src_second": "queued"}
+
+        first_can_finish.set()
+        await task
+
+        assert fetched_urls == ["https://example.test/first", "https://example.test/second"]
+        assert repository.run["status"] == "completed"
+        assert [item["status"] for item in repository.run["items"]] == ["completed", "completed"]
+        assert repository.run["totalCreated"] == 2
+
+    asyncio.run(scenario())
+
+
+def test_direct_url_crawl_retries_once_when_manual_browser_session_is_closed() -> None:
+    service = StudioResearchService(_ResearchRepository())  # type: ignore[arg-type]
+    calls: list[str] = []
+
+    def fetch_rendered(_source_type: str, url: str) -> dict[str, Any]:
+        calls.append(url)
+        if len(calls) == 1:
+            raise RuntimeError("Manual browser intervention was interrupted because the crawler browser context was closed")
+        return {
+            "url": url,
+            "title": "Recovered",
+            "summary": "Recovered page text",
+            "media_urls": [],
+            "published_at": None,
+        }
+
+    service._fetch_rendered_url_candidate = fetch_rendered  # type: ignore[method-assign]
+
+    candidate = service._fetch_direct_url_candidate("tradingview", "https://www.tradingview.com/script/example/")
+
+    assert candidate["title"] == "Recovered"
+    assert calls == [
+        "https://www.tradingview.com/script/example/",
+        "https://www.tradingview.com/script/example/",
+    ]
+
+
+def test_crawl_progress_from_rendered_browser_is_pushed_to_run_logs() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        repository.source["sourceType"] = "tradingview"
+        repository.source["url"] = "https://www.tradingview.com/script/example/"
+        repository.source["source"]["contentUrl"] = "https://www.tradingview.com/script/example/"
+        repository.run["items"][0]["sourceType"] = "tradingview"
+        repository.run["items"][0]["url"] = repository.source["url"]
+        publisher = _CapturePublisher()
+        service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
+
+        def render(_source_type: str, url: str) -> dict[str, Any]:
+            service._emit_rendered_crawl_progress(f"manual browser page closed; opening a new page for {url}")
+            return {
+                "url": url,
+                "title": "Recovered",
+                "summary": "Recovered page text",
+                "media_urls": [],
+                "published_at": None,
+            }
+
+        service._fetch_rendered_url_candidate = render  # type: ignore[method-assign]
+
+        await service._crawl_source_task("src_realtime", crawl_run_id="crawl_realtime")
+        await asyncio.sleep(0)
+
+        assert any("opening a new page" in log for log in repository.run["logs"])
+        progress_events = [
+            payload
+            for channel, payload in publisher.messages
+            if channel == "strategy_studio.research" and payload.get("eventType") == "research.crawl.progress"
+        ]
+        assert progress_events
+        assert "opening a new page" in progress_events[0]["message"]
+        assert any("opening a new page" in log for log in progress_events[0]["run"]["logs"])
+
+    asyncio.run(scenario())
+
+
 def test_enqueue_source_crawl_pushes_queued_run_snapshot() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
         publisher = _CapturePublisher()
         service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
-        service._schedule_source_crawl = lambda _source_id, _run_id=None: None  # type: ignore[method-assign]
+        service._schedule_crawl_run = lambda _run_id, _source_ids: None  # type: ignore[method-assign]
 
         source = await service.enqueue_source_crawl("src_realtime")
 
@@ -285,6 +493,7 @@ def test_enqueue_subtitle_generation_pushes_queued_source_snapshot() -> None:
 def test_subtitle_generation_task_pushes_completed_source_snapshot() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
+        repository.source["source"]["description"] = "Original video idea summary."
         publisher = _CapturePublisher()
         service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
         async def download_subtitle(_command: str, _url: str) -> dict[str, str]:
@@ -309,9 +518,58 @@ def test_subtitle_generation_task_pushes_completed_source_snapshot() -> None:
         assert event["status"] == "completed"
         assert event["subtitleLanguage"] == "en"
         assert event["source"]["source"]["subtitleText"] == "Hello world."
+        assert event["source"]["source"]["description"] == "Original video idea summary."
         assert event["source"]["source"]["subtitleStatus"] == "completed"
 
     asyncio.run(scenario())
+
+
+def test_youtube_crawl_uses_subtitles_as_description_without_rendered_page() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        publisher = _CapturePublisher()
+        service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
+        rendered_calls: list[str] = []
+
+        def fetch_rendered(_source_type: str, url: str) -> dict[str, Any]:
+            rendered_calls.append(url)
+            raise AssertionError("YouTube crawl must not fetch rendered page content")
+
+        async def download_subtitle(_command: str, _url: str) -> dict[str, str]:
+            return {
+                "text": "Transcript line one.\nTranscript line two.",
+                "language": "en",
+                "format": "vtt",
+            }
+
+        service._fetch_direct_url_candidate = fetch_rendered  # type: ignore[method-assign]
+        service._download_youtube_subtitle_async = download_subtitle  # type: ignore[method-assign]
+        service._resolve_youtube_caption_command = lambda: "/opt/bin/yt-dlp"  # type: ignore[method-assign]
+
+        await service._crawl_source_task("src_realtime", crawl_run_id="crawl_realtime")
+
+        assert rendered_calls == []
+        assert repository.source["processingStatus"] == "collected"
+        assert repository.source["source"]["description"] == "watch"
+        assert repository.source["source"]["subtitleText"] == "Transcript line one.\nTranscript line two."
+        assert repository.source["source"]["subtitleStatus"] == "completed"
+        completed_events = [
+            payload
+            for channel, payload in publisher.messages
+            if channel == "strategy_studio.research" and payload.get("eventType") == "research.crawl.completed"
+        ]
+        assert len(completed_events) == 1
+
+    asyncio.run(scenario())
+
+
+def test_ytdlp_command_can_be_resolved_from_configured_directory(tmp_path) -> None:
+    command = tmp_path / "yt-dlp"
+    command.write_text("#!/bin/sh\n", encoding="utf-8")
+    command.chmod(0o755)
+
+    with patch.dict(os.environ, {"STRATEGY_STUDIO_YT_DLP_DIR": str(tmp_path)}, clear=False):
+        assert StudioResearchService._resolve_youtube_caption_command() == str(command)
 
 
 def test_manual_input_action_updates_source_text_and_media() -> None:
@@ -343,7 +601,7 @@ def test_manual_input_action_updates_source_text_and_media() -> None:
     asyncio.run(scenario())
 
 
-def test_evaluate_source_sends_description_and_idea_json_attachment() -> None:
+def test_evaluate_source_sends_brief_target_and_idea_json_attachment() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
         repository.source["source"]["description"] = "Use EMA cross with volume confirmation."
@@ -355,7 +613,11 @@ def test_evaluate_source_sends_description_and_idea_json_attachment() -> None:
         assert evaluation["sourceId"] == "src_realtime"
         assert len(llm.calls) == 1
         variables = llm.calls[0]["variables"]
-        assert variables["ideaDescription"] == "Use EMA cross with volume confirmation."
+        assert variables["ideaDescription"] == (
+            "Evaluate the research idea in idea.json "
+            "(title=watch; sourceType=youtube; url=https://www.youtube.com/watch?v=example)."
+        )
+        assert "Use EMA cross with volume confirmation." not in variables["ideaDescription"]
         assert "source" not in variables
         assert variables["attachment_context_hint"].startswith("idea.json contains")
         assert variables["files"][0]["name"] == "idea.json"
@@ -422,6 +684,9 @@ def test_evaluate_source_sends_subtitle_attachment_when_present() -> None:
         assert [item["name"] for item in files] == ["idea.json", "subtitle.txt"]
         assert files[1]["mime_type"] == "text/plain"
         assert files[1]["content"] == "This indicator combines trend and volume confirmation."
+        assert "Video indicator idea." not in llm.calls[0]["variables"]["ideaDescription"]
+        assert "This indicator combines trend and volume confirmation." not in llm.calls[0]["variables"]["ideaDescription"]
+        assert '"description": "Video indicator idea."' in files[0]["content"]
         assert "subtitle.txt" in llm.calls[0]["variables"]["attachment_context_hint"]
         assert "subtitleText" not in files[0]["content"]
 
@@ -662,6 +927,53 @@ def test_manual_browser_intervention_recovers_when_current_page_is_closed() -> N
     )
 
     assert open_page.waits == 1
+    assert final_url == "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"
+    assert title == "SMC Confluence + EMA 9/15 + Fib 0.5"
+    assert body_text.startswith("This TradingView idea describes")
+
+
+def test_manual_browser_intervention_retries_requested_url_from_support_page() -> None:
+    class SupportThenRecoveredPage:
+        def __init__(self) -> None:
+            self.goto_calls: list[str] = []
+            self.recovered = False
+
+        @property
+        def url(self) -> str:
+            if self.recovered:
+                return "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"
+            return "https://www.tradingview.com/support/solutions/43000529348-i-see-the-page-was-not-found/"
+
+        def title(self) -> str:
+            return "SMC Confluence + EMA 9/15 + Fib 0.5" if self.recovered else "Help Center and Support"
+
+        def wait_for_timeout(self, _milliseconds: int) -> None:
+            return None
+
+        def goto(self, url: str, **_kwargs: Any) -> None:
+            self.goto_calls.append(url)
+            self.recovered = True
+
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    page = SupportThenRecoveredPage()
+    service._best_rendered_text = (  # type: ignore[method-assign]
+        lambda fake_page: (
+            "This TradingView idea describes entries, exits, filters, risk management, "
+            "trend confirmation, and implementation notes for enough content to pass validation."
+            if fake_page.recovered
+            else "This isn't the page you're looking for."
+        )
+    )
+
+    title, body_text, final_url = service._wait_for_manual_rendered_crawl_intervention(  # type: ignore[attr-defined]
+        page,
+        source_type="tradingview",
+        requested_url="https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
+        reason="TradingView returned a help/not-found page instead of the requested idea page",
+        timeout_seconds=10,
+    )
+
+    assert page.goto_calls == ["https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"]
     assert final_url == "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"
     assert title == "SMC Confluence + EMA 9/15 + Fib 0.5"
     assert body_text.startswith("This TradingView idea describes")

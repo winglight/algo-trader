@@ -42,6 +42,7 @@ from src.strategy_studio_service.workflow_engine import (
     StrategyStudioWorkflowEngine,
     WorkflowExecutionContext,
     _atr_series,
+    _coded_signal_import,
     _extract_runtime_signal_rows,
 )
 
@@ -3067,6 +3068,21 @@ async def test_coded_signal_run_rejects_when_execution_mode_disabled() -> None:
         await engine._execute_coded_signal(node, {}, WorkflowExecutionContext(workflow, {}, {}))  # noqa: SLF001
 
 
+def test_coded_signal_import_accepts_default_fromlist_none() -> None:
+    module = _coded_signal_import("math", {}, {}, None, 0)
+
+    assert module.sqrt(9) == 3
+
+
+def test_coded_signal_import_supports_import_statement_in_exec_scope() -> None:
+    safe_globals = {"__builtins__": {"__import__": _coded_signal_import}}
+    local_scope: dict[str, object] = {}
+
+    exec("def run():\n    import math\n    return math.sqrt(16)\n", safe_globals, local_scope)
+
+    assert local_scope["run"]() == 4
+
+
 @pytest.mark.asyncio
 async def test_trade_signal_batch_preserves_option_contract(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
@@ -3201,6 +3217,31 @@ def generate_signal(inputs, config, helpers):
     latest = response.run.output["data"]["latestSignal"]
     assert latest["action"] == "BUY"
     assert latest["timestamp"] == "2026-06-22T05:31:00-04:00"
+
+
+@pytest.mark.asyncio
+async def test_coded_signal_debug_error_includes_traceback_and_source_line() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    result = await engine.debug_node(
+        node_type="decision.coded_signal",
+        config={
+            "entryFunction": "generate_signal",
+            "sourceCode": (
+                "def generate_signal(inputs, config, helpers):\n"
+                "    bars = inputs.get('bars')\n"
+                "    for bar in bars:\n"
+                "        pass\n"
+                "    return {'action': 'HOLD', 'reason': 'no_signal'}\n"
+            ),
+        },
+        resolved_inputs={"bars": None},
+    )
+
+    assert result.status == "failed"
+    assert result.error is not None
+    assert "Coded Signal 运行失败" in result.error
+    assert "line 3, in generate_signal: for bar in bars:" in result.error
+    assert "traceback:" in result.error
 
 
 @pytest.mark.asyncio

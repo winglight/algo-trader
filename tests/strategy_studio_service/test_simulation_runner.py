@@ -167,6 +167,18 @@ def test_workflow_definition_rejects_preset_origin_from_stored_versions() -> Non
         )
 
 
+def test_workflow_definition_normalizes_strategy_intent_origin_from_agent_drafts() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-agent-draft-origin",
+            "name": "Agent Draft Origin Workflow",
+            "origin": {"sourceType": "strategy_intent"},
+        }
+    )
+
+    assert workflow.origin.source_type == "agent_generated"
+
+
 def _reverse_signal_ee(policy: str = "close_immediately"):
     return simulation_runner_module.ExitEngineSpec.model_validate(
         {
