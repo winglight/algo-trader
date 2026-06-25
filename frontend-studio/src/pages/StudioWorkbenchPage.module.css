@@ -198,6 +198,7 @@
 
 .workflowRailCollapsed {
   padding: 12px 8px;
+  align-items: center;
 }
 
 .agentHistoryRail {
@@ -306,6 +307,47 @@
   overflow: hidden;
   background: #f8fafc;
   flex: 0 0 auto;
+}
+
+.workflowRailHeader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px;
+  gap: 6px;
+  align-items: stretch;
+  flex: 0 0 auto;
+}
+
+.workflowRailCollapsed .workflowRailHeader {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.workflowRailToggleButton {
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  min-height: 40px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 12px;
+  background: #ffffff;
+  color: #243244;
+  cursor: pointer;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+  padding: 0;
+}
+
+.workflowRailToggleButton:hover,
+.workflowRailToggleButton:focus-visible {
+  border-color: rgba(96, 165, 250, 0.9);
+  color: #1d4ed8;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.14);
 }
 
 .workflowAvailabilityTabs button {

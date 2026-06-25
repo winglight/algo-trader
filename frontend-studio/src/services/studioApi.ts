@@ -338,7 +338,7 @@ export interface StudioSimulationTemplate {
 export interface StudioWorkflowNodeRun {
   nodeId: string;
   nodeType: string;
-  status: 'completed' | 'failed' | 'skipped';
+  status: 'running' | 'completed' | 'failed' | 'skipped';
   inputs: Record<string, unknown>;
   output?: unknown;
   metrics?: Record<string, unknown>;

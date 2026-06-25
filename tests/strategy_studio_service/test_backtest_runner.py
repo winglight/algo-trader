@@ -112,6 +112,38 @@ def test_signal_cache_key_includes_workflow_content() -> None:
     assert key_a != key_b
 
 
+def test_backtest_resolves_persisted_workflow_snapshot_when_store_misses() -> None:
+    request = _request(datetime(2026, 1, 1, tzinfo=UTC))
+    request.workflow_id = "agent-draft-ac9ad842dc"
+    request.workflow_snapshot = StrategyStudioWorkflowDefinition(
+        workflowId=request.workflow_id,
+        name="Agent Draft Snapshot",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MNQ", "timeframe": "5m"},
+            )
+        ],
+    )
+
+    def _resolve_workflow_definition(**kwargs):
+        assert kwargs["workflow_id"] == request.workflow_id
+        inline = kwargs["inline_workflow"]
+        if inline is None:
+            raise KeyError(request.workflow_id)
+        return inline
+
+    runner = object.__new__(StudioBacktestRunner)
+    runner._studio_service = SimpleNamespace(_resolve_workflow_definition=_resolve_workflow_definition)
+
+    workflow = runner._resolve_backtest_workflow(request)
+
+    assert workflow.workflow_id == request.workflow_id
+    assert workflow.name == "Agent Draft Snapshot"
+
+
 def test_get_run_request_payload_returns_prefillable_request() -> None:
     request = _request(datetime(2026, 1, 1, tzinfo=UTC))
     summary = StudioBacktestRunSummary(

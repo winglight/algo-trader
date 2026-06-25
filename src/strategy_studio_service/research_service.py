@@ -871,7 +871,27 @@ class StudioResearchService:
             linked_strategy_id=payload.linked_strategy_id,
             metadata=metadata,
         )
-        return action, await self.get_source(source_id)
+        if payload.action_type == "link_strategy" and payload.linked_workflow_id:
+            refreshed = await self._repository.get_source(source_id)
+            if refreshed is not None:
+                source_json = dict(refreshed.get("source") or {})
+                source_json.update(
+                    {
+                        "linkedWorkflowId": payload.linked_workflow_id,
+                        "linkedWorkflowUpdatedAt": datetime.now(UTC).isoformat(),
+                    }
+                )
+                await self._repository.update_source_payload(source_id, source=source_json)
+        updated_source = await self.get_source(source_id)
+        await self._publish_research_event(
+            "research.source.action_applied",
+            {
+                "sourceId": source_id,
+                "action": action,
+                "source": updated_source.model_dump(by_alias=True),
+            },
+        )
+        return action, updated_source
 
     async def _apply_manual_input(
         self,

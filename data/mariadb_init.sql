@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS studio_workflow_versions (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     workflow_id VARCHAR(191) NOT NULL,
     version INT NOT NULL,
+    parent_version INT NULL,
     workflow_json LONGTEXT NOT NULL,
     change_note TEXT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

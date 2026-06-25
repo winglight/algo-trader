@@ -31,6 +31,8 @@ from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
     emit_trendtracker_state_machine_signals,
+    evaluate_ae_smf_liquidity_sweep,
+    supports_ae_smf_semantics,
     trend_bias_context_at as _shared_trend_bias_context_at,
 )
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
@@ -2429,6 +2431,17 @@ class StudioSimulationRunner:
         config = dict(getattr(strategy_node, "config", {}) or {})
         strategy_type = str(config.get("strategyType") or config.get("strategy") or "").strip().lower()
         node_type = str(getattr(strategy_node, "type", "") or "")
+        indicator_config = self._resolve_indicator_pack_config(workflow)
+        if indicator_config and supports_ae_smf_semantics(indicator_config, config):
+            ae_smf = evaluate_ae_smf_liquidity_sweep(
+                replay_data.primary_bars,
+                indicator_config,
+                config,
+                symbol=request.symbols[0] if request.symbols else replay_data.primary_symbol,
+                replay_source="simulation_runner_ae_smf",
+            )
+            signals = [{**dict(signal), "experimentId": experiment_id} for signal in ae_smf.signals]
+            return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
         if node_type == "strategy.trend_tracker" or strategy_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
             signals = self._compute_trendtracker_2_pro_signals(replay_data.primary_bars, request, config, experiment_id)
             return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
@@ -2656,6 +2669,14 @@ class StudioSimulationRunner:
             if node_type == "decision.signal_rule_engine":
                 fallback = node
         return fallback
+
+    @staticmethod
+    def _resolve_indicator_pack_config(workflow: Any) -> Mapping[str, Any]:
+        for node in getattr(workflow, "nodes", []) or []:
+            if str(getattr(node, "type", "") or "") == "feature.indicator_pack":
+                config = getattr(node, "config", None)
+                return dict(config) if isinstance(config, Mapping) else {}
+        return {}
 
     def _extract_replay_signal_rows(self, payload: Any) -> list[dict[str, Any]]:
         sequences: list[list[dict[str, Any]]] = []

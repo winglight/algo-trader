@@ -36,6 +36,7 @@ import {
 } from '@services/agentsApi';
 import { formatBrowserCompactTime, formatBrowserDateTime } from '../utils/time';
 import { hasOpenModal, useTopModalDismiss } from '../utils/modalDismiss';
+import { subscribeWebSocket } from '@services/websocketHub';
 import {
   activateWorkflowVersion,
   applyRuntimeDefaults,
@@ -181,6 +182,11 @@ const researchSourceField = (source: StudioResearchSource | null, key: string): 
 };
 
 const researchLinkedWorkflowId = (source: StudioResearchSource | null): string => {
+  const rawSource = asPlainRecord(source?.source);
+  const payloadLinkedWorkflowId = stringValue(rawSource?.linkedWorkflowId);
+  if (payloadLinkedWorkflowId) {
+    return payloadLinkedWorkflowId;
+  }
   const latestAction = asPlainRecord(source?.latestAction);
   return stringValue(latestAction?.linkedWorkflowId);
 };
@@ -371,14 +377,12 @@ const buildWorkflowVersionTree = (items: StudioWorkflowVersionSummary[]): Workfl
   const nodeByVersion = new Map<number, WorkflowVersionTreeNode>();
   const parentByVersion = new Map<number, number | null>();
 
-  sorted.forEach((item, index) => {
+  sorted.forEach((item) => {
     const explicitParent = getExplicitWorkflowVersionParent(item);
     const parentVersion =
       explicitParent != null && explicitParent !== item.version && itemByVersion.has(explicitParent)
         ? explicitParent
-        : index > 0
-          ? sorted[index - 1].version
-          : null;
+        : null;
     parentByVersion.set(item.version, parentVersion);
     nodeByVersion.set(item.version, {
       item,
@@ -466,6 +470,71 @@ const summarizeValue = (value: unknown): string => {
 };
 
 const formatJson = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
+
+type WorkflowRunRealtimeEvent = {
+  runId: string;
+  workflowId: string;
+  kind: string;
+  status?: StudioWorkflowRunState['status'] | StudioWorkflowNodeRun['status'];
+  nodeId?: string;
+  nodeType?: string;
+  error?: string | null;
+  metrics?: Record<string, unknown>;
+  timestamp?: string;
+};
+
+const WORKFLOW_RUN_EVENT_TOPIC = 'strategy_studio.run';
+const WORKFLOW_RUN_TERMINAL_EVENTS = new Set(['run_completed', 'run_failed', 'run_finalized']);
+const WORKFLOW_RUN_NODE_EVENTS = new Set(['node_started', 'node_completed', 'node_failed', 'node_skipped', 'node_cache_hit']);
+const isWorkflowRunStatus = (status: unknown): status is StudioWorkflowRunState['status'] => (
+  status === 'queued' || status === 'running' || status === 'completed' || status === 'failed' || status === 'validated'
+);
+const isWorkflowNodeStatus = (status: unknown): status is StudioWorkflowNodeRun['status'] => (
+  status === 'running' || status === 'completed' || status === 'failed' || status === 'skipped'
+);
+
+const parseWorkflowRunRealtimeEvent = (raw: string): WorkflowRunRealtimeEvent | null => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  const envelope = parsed as Record<string, unknown>;
+  if (envelope.type !== 'event' || envelope.event !== WORKFLOW_RUN_EVENT_TOPIC) {
+    return null;
+  }
+  const payload = envelope.payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return null;
+  }
+  const item = payload as Record<string, unknown>;
+  const runId = typeof item.runId === 'string' ? item.runId.trim() : '';
+  const workflowId = typeof item.workflowId === 'string' ? item.workflowId.trim() : '';
+  const kind = typeof item.kind === 'string' ? item.kind.trim() : '';
+  if (!runId || !workflowId || !kind) {
+    return null;
+  }
+  const status = typeof item.status === 'string' ? item.status : undefined;
+  const metrics = item.metrics && typeof item.metrics === 'object' && !Array.isArray(item.metrics)
+    ? item.metrics as Record<string, unknown>
+    : undefined;
+  return {
+    runId,
+    workflowId,
+    kind,
+    status: isWorkflowRunStatus(status) || isWorkflowNodeStatus(status) ? status : undefined,
+    nodeId: typeof item.nodeId === 'string' ? item.nodeId : undefined,
+    nodeType: typeof item.nodeType === 'string' ? item.nodeType : undefined,
+    error: typeof item.error === 'string' ? item.error : null,
+    metrics,
+    timestamp: typeof item.timestamp === 'string' ? item.timestamp : undefined
+  };
+};
+
 const isDefaultAgentWelcomeMessage = (message: StudioAgentSession['messages'][number]): boolean => {
   if (message.role !== 'assistant') {
     return false;
@@ -3082,6 +3151,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [loadingWorkspaceWorkflows, setLoadingWorkspaceWorkflows] = useState(false);
   const [loadingMoreWorkspaceWorkflows, setLoadingMoreWorkspaceWorkflows] = useState(false);
   const [workspaceWorkflowAvailability, setWorkspaceWorkflowAvailability] = useState<'available' | 'all'>('available');
+  const [isWorkspaceWorkflowRailCollapsed, setIsWorkspaceWorkflowRailCollapsed] = useState(false);
   const [workspaceWorkflowSearchText, setWorkspaceWorkflowSearchText] = useState('');
   const [workspaceWorkflowQuery, setWorkspaceWorkflowQuery] = useState('');
   const [workspaceWorkflowSearchHistory, setWorkspaceWorkflowSearchHistory] = useState<string[]>(() =>
@@ -3104,6 +3174,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [simulationTemplates, setSimulationTemplates] = useState<StudioSimulationTemplate[]>([]);
   const [workflowRun, setWorkflowRun] = useState<StudioWorkflowRunState | null>(null);
   const [workflowRuns, setWorkflowRuns] = useState<StudioWorkflowRunState[]>([]);
+  const workflowRunIdRef = useRef<string | null>(null);
   const [runNodes, setRunNodes] = useState<StudioWorkflowNodeRun[]>([]);
   const [selectedRunNodeId, setSelectedRunNodeId] = useState<string | null>(null);
   const [selectedRunNodeDetail, setSelectedRunNodeDetail] = useState<StudioWorkflowNodeRun | null>(null);
@@ -3115,6 +3186,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   useEffect(() => {
     setArtifactChartOffset(0);
   }, [selectedRunNodeId, workflowRun?.runId]);
+
+  useEffect(() => {
+    workflowRunIdRef.current = workflowRun?.runId ?? null;
+  }, [workflowRun?.runId]);
 
   const [validationResult, setValidationResult] = useState<StudioWorkflowValidateResponse | null>(null);
   const [bindingResolution, setBindingResolution] = useState<StudioWorkflowBindingResolutionResponse | null>(null);
@@ -4162,35 +4237,109 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     };
   }, [activeView, detailTab, selectedWorkflowId]);
 
+  const refreshWorkflowRunFromEvent = useCallback(async (runId: string, includeNodes: boolean) => {
+    try {
+      const [refreshed, nodesResponse] = await Promise.all([
+        fetchWorkflowRun(runId),
+        includeNodes ? fetchWorkflowRunNodes(runId) : Promise.resolve(null)
+      ]);
+      setWorkflowRun((current) => (current?.runId === refreshed.runId ? refreshed : current));
+      setWorkflowRuns((current) => {
+        const index = current.findIndex((item) => item.runId === refreshed.runId);
+        if (index < 0) {
+          return [refreshed, ...current];
+        }
+        const next = current.slice();
+        next[index] = refreshed;
+        return next;
+      });
+      if (nodesResponse) {
+        setRunNodes(nodesResponse.items);
+      }
+    } catch (refreshError) {
+      setError(refreshError instanceof Error ? refreshError.message : 'Failed to refresh workflow run');
+    }
+  }, []);
+
   useEffect(() => {
-    if (!workflowRun || (workflowRun.status !== 'queued' && workflowRun.status !== 'running')) {
+    if (activeView !== 'workspace') {
       return;
     }
-    let cancelled = false;
-    const interval = window.setInterval(async () => {
-      try {
-        const refreshed = await fetchWorkflowRun(workflowRun.runId);
-        if (!cancelled) {
-          setWorkflowRun(refreshed);
-          setWorkflowRuns((current) => {
-            const index = current.findIndex((item) => item.runId === refreshed.runId);
+    let subscribed = false;
+    const sendSubscribe = (handle: ReturnType<typeof subscribeWebSocket>) => {
+      if (!subscribed && handle.send({ action: 'subscribe', topics: [WORKFLOW_RUN_EVENT_TOPIC] })) {
+        subscribed = true;
+      }
+    };
+    const subscription = subscribeWebSocket({
+      name: 'strategy-studio-workflow-run-events',
+      path: '/ws/events',
+      onOpen: () => {
+        subscribed = false;
+        sendSubscribe(subscription);
+      },
+      onMessage: (raw) => {
+        const event = parseWorkflowRunRealtimeEvent(raw);
+        if (!event || event.workflowId !== selectedWorkflowId) {
+          return;
+        }
+        const runStatus = isWorkflowRunStatus(event.status) ? event.status : undefined;
+        const nodeStatus = isWorkflowNodeStatus(event.status) ? event.status : undefined;
+        setWorkflowRun((current) => {
+          if (!current || current.runId !== event.runId) {
+            return current;
+          }
+          return {
+            ...current,
+            status: runStatus ?? current.status,
+            error: event.error ?? current.error
+          };
+        });
+        setWorkflowRuns((current) => current.map((item) => (
+          item.runId === event.runId
+            ? { ...item, status: runStatus ?? item.status, error: event.error ?? item.error }
+            : item
+        )));
+        if (event.nodeId && event.nodeType && nodeStatus) {
+          setRunNodes((current) => {
+            const nextNode: StudioWorkflowNodeRun = {
+              nodeId: event.nodeId as string,
+              nodeType: event.nodeType as string,
+              status: nodeStatus,
+              inputs: {},
+              output: undefined,
+              metrics: event.metrics,
+              error: event.error,
+              startedAt: event.timestamp,
+              finishedAt: nodeStatus === 'running' ? null : event.timestamp
+            };
+            const index = current.findIndex((item) => item.nodeId === nextNode.nodeId);
             if (index < 0) {
-              return [refreshed, ...current];
+              return [...current, nextNode];
             }
             const next = current.slice();
-            next[index] = refreshed;
+            next[index] = {
+              ...next[index],
+              ...nextNode,
+              startedAt: next[index].startedAt ?? nextNode.startedAt
+            };
             return next;
           });
         }
-      } catch {
-        window.clearInterval(interval);
+        if (WORKFLOW_RUN_TERMINAL_EVENTS.has(event.kind)) {
+          void refreshWorkflowRunFromEvent(event.runId, true);
+          return;
+        }
+        if (WORKFLOW_RUN_NODE_EVENTS.has(event.kind) && workflowRunIdRef.current === event.runId) {
+          void refreshWorkflowRunFromEvent(event.runId, true);
+        }
       }
-    }, 1500);
+    });
+    sendSubscribe(subscription);
     return () => {
-      cancelled = true;
-      window.clearInterval(interval);
+      subscription.dispose();
     };
-  }, [workflowRun]);
+  }, [activeView, refreshWorkflowRunFromEvent, selectedWorkflowId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -5677,7 +5826,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           <small>
             {node.parentVersion == null
               ? 'Root version'
-              : `Based on Version ${node.parentVersion}${node.hasExplicitParent ? '' : ' (version order)'}`}
+              : `Based on Version ${node.parentVersion}`}
           </small>
         </button>
       </div>
@@ -5836,6 +5985,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         throw new Error('No active workspace is available for saving the generated workflow.');
       }
       const workflow = normalizeGeneratedWorkflowDraft(draftContent, workflowId);
+      if (agentDialogMode === 'research-workflow' && agentResearchSource) {
+        workflow.metadata = {
+          ...(workflow.metadata ?? {}),
+          researchSourceId: agentResearchSource.sourceId,
+          generatedFromResearch: true
+        };
+      }
       const response = await saveWorkflow(workflowId, {
         workflow,
         sourceWorkspaceId,
@@ -9273,118 +9429,135 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     ? '...'
     : `(${workspaceWorkflowItems.length}/${workspaceWorkflowTotal})`;
   const workspaceView = (
-    <section className={styles.contentLayout}>
-      <aside className={styles.workflowRail}>
-        <div className={styles.workflowAvailabilityTabs}>
-          <button
-            type="button"
-            className={workspaceWorkflowAvailability === 'available' ? styles.workflowAvailabilityTabActive : undefined}
-            onClick={() => setWorkspaceWorkflowAvailability('available')}
-          >
-            <span>Workflows</span>
-          </button>
-          <button
-            type="button"
-            className={workspaceWorkflowAvailability === 'all' ? styles.workflowAvailabilityTabActive : undefined}
-            onClick={() => setWorkspaceWorkflowAvailability('all')}
-          >
-            <span>All</span>
-          </button>
-        </div>
-        <div className={styles.workspaceSearchRow}>
-          <input
-            value={workspaceWorkflowSearchText}
-            onChange={(event) => setWorkspaceWorkflowSearchText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                applyWorkspaceWorkflowSearch();
-              }
-            }}
-            placeholder="Search workflows"
-            aria-label="Search workflows"
-          />
-          <button
-            type="button"
-            className={styles.squareIconButton}
-            onClick={() => applyWorkspaceWorkflowSearch()}
-            aria-label="Search workflows"
-            title="Search workflows"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-              <circle cx="11" cy="11" r="6" />
-              <path d="m16 16 4 4" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className={styles.squareIconButton}
-            onClick={() => setIsCreateWorkflowOpen(true)}
-            aria-label="Create workflow"
-            title="Create workflow"
-          >
-            <span aria-hidden="true">+</span>
-          </button>
-          <button
-            type="button"
-            className={styles.squareIconButton}
-            onClick={() => openAgentDialog('generate')}
-            aria-label="Create workflow with agent"
-            title="Create workflow with agent"
-          >
-            <span aria-hidden="true">*</span>
-          </button>
-        </div>
-        {workspaceWorkflowSearchHistory.length ? (
-          <div className={styles.searchHistoryList} aria-label="Workflow search history">
-            {workspaceWorkflowSearchHistory.map((historyItem) => (
-              <span key={historyItem} className={styles.searchHistoryItem}>
-                <button type="button" onClick={() => applyWorkspaceWorkflowSearch(historyItem)}>
-                  {historyItem}
-                </button>
-                <button
-                  type="button"
-                  className={styles.searchHistoryRemove}
-                  onClick={() => removeWorkspaceWorkflowSearchHistory(historyItem)}
-                  aria-label={`Remove ${historyItem}`}
-                >
-                  x
-                </button>
-              </span>
-            ))}
-          </div>
-        ) : null}
-        <div className={styles.workspaceListMeta} aria-label="Workflow list count">
-          {workspaceWorkflowCountLabel}
-        </div>
-        <div className={clsx(styles.workflowList, styles.workspaceWorkflowList)} onScroll={handleWorkspaceWorkflowScroll}>
-          {loadingWorkspaceWorkflows && !workspaceWorkflowItems.length ? (
-            <div className={styles.empty}>Loading workflows...</div>
-          ) : null}
-          {workspaceWorkflowItems.map((item) => (
-            <div
-              key={item.workflowId}
-              role="button"
-              tabIndex={0}
-              className={clsx(styles.workflowItem, item.workflowId === selectedWorkflowId && styles.workflowItemActive)}
-              onClick={() => handleSelectWorkflow(item.workflowId)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  handleSelectWorkflow(item.workflowId);
-                }
-              }}
-            >
-              <strong>{item.name}</strong>
-              <span>{item.category ?? 'general'}</span>
-              <span>{item.status ?? 'draft'} / {formatTime(item.updatedAt)}</span>
+    <section className={clsx(styles.contentLayout, isWorkspaceWorkflowRailCollapsed && styles.contentLayoutRailCollapsed)}>
+      <aside className={clsx(styles.workflowRail, isWorkspaceWorkflowRailCollapsed && styles.workflowRailCollapsed)}>
+        <div className={styles.workflowRailHeader}>
+          {isWorkspaceWorkflowRailCollapsed ? null : (
+            <div className={styles.workflowAvailabilityTabs}>
+              <button
+                type="button"
+                className={workspaceWorkflowAvailability === 'available' ? styles.workflowAvailabilityTabActive : undefined}
+                onClick={() => setWorkspaceWorkflowAvailability('available')}
+              >
+                <span>Workflows</span>
+              </button>
+              <button
+                type="button"
+                className={workspaceWorkflowAvailability === 'all' ? styles.workflowAvailabilityTabActive : undefined}
+                onClick={() => setWorkspaceWorkflowAvailability('all')}
+              >
+                <span>All</span>
+              </button>
             </div>
-          ))}
-          {!loadingWorkspaceWorkflows && !workspaceWorkflowItems.length ? <div className={styles.empty}>No workflow available.</div> : null}
-          {loadingMoreWorkspaceWorkflows ? <div className={styles.listStatus}>Loading more...</div> : null}
-          {!loadingWorkspaceWorkflows && !loadingMoreWorkspaceWorkflows && workspaceWorkflowItems.length > 0 && workspaceWorkflowItems.length >= workspaceWorkflowTotal ? (
-            <div className={styles.listStatus}>All workflows loaded.</div>
-          ) : null}
+          )}
+          <button
+            type="button"
+            className={styles.workflowRailToggleButton}
+            onClick={() => setIsWorkspaceWorkflowRailCollapsed((current) => !current)}
+            aria-label={isWorkspaceWorkflowRailCollapsed ? 'Show workflow list' : 'Hide workflow list'}
+            title={isWorkspaceWorkflowRailCollapsed ? 'Show workflow list' : 'Hide workflow list'}
+          >
+            {isWorkspaceWorkflowRailCollapsed ? '>>' : '<<'}
+          </button>
         </div>
+        {isWorkspaceWorkflowRailCollapsed ? null : (
+          <>
+            <div className={styles.workspaceSearchRow}>
+              <input
+                value={workspaceWorkflowSearchText}
+                onChange={(event) => setWorkspaceWorkflowSearchText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    applyWorkspaceWorkflowSearch();
+                  }
+                }}
+                placeholder="Search workflows"
+                aria-label="Search workflows"
+              />
+              <button
+                type="button"
+                className={styles.squareIconButton}
+                onClick={() => applyWorkspaceWorkflowSearch()}
+                aria-label="Search workflows"
+                title="Search workflows"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <circle cx="11" cy="11" r="6" />
+                  <path d="m16 16 4 4" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={styles.squareIconButton}
+                onClick={() => setIsCreateWorkflowOpen(true)}
+                aria-label="Create workflow"
+                title="Create workflow"
+              >
+                <span aria-hidden="true">+</span>
+              </button>
+              <button
+                type="button"
+                className={styles.squareIconButton}
+                onClick={() => openAgentDialog('generate')}
+                aria-label="Create workflow with agent"
+                title="Create workflow with agent"
+              >
+                <span aria-hidden="true">*</span>
+              </button>
+            </div>
+            {workspaceWorkflowSearchHistory.length ? (
+              <div className={styles.searchHistoryList} aria-label="Workflow search history">
+                {workspaceWorkflowSearchHistory.map((historyItem) => (
+                  <span key={historyItem} className={styles.searchHistoryItem}>
+                    <button type="button" onClick={() => applyWorkspaceWorkflowSearch(historyItem)}>
+                      {historyItem}
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.searchHistoryRemove}
+                      onClick={() => removeWorkspaceWorkflowSearchHistory(historyItem)}
+                      aria-label={`Remove ${historyItem}`}
+                    >
+                      x
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            <div className={styles.workspaceListMeta} aria-label="Workflow list count">
+              {workspaceWorkflowCountLabel}
+            </div>
+            <div className={clsx(styles.workflowList, styles.workspaceWorkflowList)} onScroll={handleWorkspaceWorkflowScroll}>
+              {loadingWorkspaceWorkflows && !workspaceWorkflowItems.length ? (
+                <div className={styles.empty}>Loading workflows...</div>
+              ) : null}
+              {workspaceWorkflowItems.map((item) => (
+                <div
+                  key={item.workflowId}
+                  role="button"
+                  tabIndex={0}
+                  className={clsx(styles.workflowItem, item.workflowId === selectedWorkflowId && styles.workflowItemActive)}
+                  onClick={() => handleSelectWorkflow(item.workflowId)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      handleSelectWorkflow(item.workflowId);
+                    }
+                  }}
+                >
+                  <strong>{item.name}</strong>
+                  <span>{item.category ?? 'general'}</span>
+                  <span>{item.status ?? 'draft'} / {formatTime(item.updatedAt)}</span>
+                </div>
+              ))}
+              {!loadingWorkspaceWorkflows && !workspaceWorkflowItems.length ? <div className={styles.empty}>No workflow available.</div> : null}
+              {loadingMoreWorkspaceWorkflows ? <div className={styles.listStatus}>Loading more...</div> : null}
+              {!loadingWorkspaceWorkflows && !loadingMoreWorkspaceWorkflows && workspaceWorkflowItems.length > 0 && workspaceWorkflowItems.length >= workspaceWorkflowTotal ? (
+                <div className={styles.listStatus}>All workflows loaded.</div>
+              ) : null}
+            </div>
+          </>
+        )}
       </aside>
       {workflowDetailView}
     </section>

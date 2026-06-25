@@ -136,8 +136,8 @@ async def create_backtest_run(
 async def get_backtest_run(run_id: str, request: Request) -> StudioBacktestRunResponse:
     try:
         runner = _runner(request)
-        run = runner.get_run(run_id)
-        request_payload = runner.get_run_request_payload(run_id)
+        run = await runner.get_run_async(run_id)
+        request_payload = await runner.get_run_request_payload_async(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
     return StudioBacktestRunResponse(run=run, request=request_payload)
@@ -162,7 +162,7 @@ async def rerun_backtest_run(run_id: str, request: Request) -> StudioBacktestRun
 async def stream_backtest_run(run_id: str, request: Request) -> StreamingResponse:
     runner = _runner(request)
     try:
-        initial = runner.progress_payload(run_id)
+        initial = await runner.progress_payload_async(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
 

@@ -11,6 +11,7 @@ from src.common.strategy_semantics import (
     compute_trend_bias_series,
     emit_combined_rsi_pivot_reversal_signals,
     emit_trendtracker_state_machine_signals,
+    evaluate_ae_smf_liquidity_sweep,
     evaluate_basic_signal_rule,
     evaluate_combined_rsi_pivot_reversal,
     evaluate_volatility_range_gate,
@@ -63,6 +64,82 @@ def _trend_reversal_bars(count: int, *, start: datetime, step: timedelta) -> lis
             }
         )
     return bars
+
+
+def _ae_smf_bars() -> list[dict[str, object]]:
+    import math
+
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    bars: list[dict[str, object]] = []
+    for index in range(100):
+        close = 100.0 + (math.sin(index / 4) * 4.0) + (index * 0.02)
+        high = close + 1.0
+        low = close - 1.0
+        if index == 55:
+            low = 92.0
+            close = 96.0
+            high = 99.0
+        if index == 70:
+            high = 108.0
+            close = 104.0
+            low = 101.0
+        timestamp = start + timedelta(minutes=5 * index)
+        bars.append(
+            {
+                "timestamp": timestamp,
+                "time": timestamp,
+                "open": close,
+                "high": high,
+                "low": low,
+                "close": close,
+                "volume": 1000,
+            }
+        )
+    return bars
+
+
+def _ae_smf_indicator_config() -> dict[str, object]:
+    return {
+        "features": [
+            {"type": "ATR", "length": 14},
+            {"type": "pivot_high_low", "pivLen": 4},
+            {"type": "confirmed_pivot_pools", "maxPools": 8, "removeTakenPools": False},
+            {"type": "liquidity_sweep"},
+            {"type": "online_draw_on_liquidity_feature_set", "warmupBars": 10},
+            {"type": "ucb_threshold_by_trend_strength_regime", "thrBase": 0.55, "thrStep": 0.04, "thresholdArms": 5},
+        ]
+    }
+
+
+def _ae_smf_signal_config(**thresholds: float) -> dict[str, object]:
+    config: dict[str, object] = {
+        "evaluation": {"warmupBars": 10, "direction": "long_short"},
+        "rules": [
+            {
+                "signal": "long",
+                "all": [
+                    "bullishSellsideSweep == true",
+                    "pBuy >= adaptiveThreshold",
+                    "pdPos < 0.5",
+                    "nearestBuysidePool.exists == true",
+                    "barIndex >= warmupBars",
+                ],
+            },
+            {
+                "signal": "short",
+                "all": [
+                    "bearishBuysideSweep == true",
+                    "pBuy <= 1 - adaptiveThreshold",
+                    "pdPos > 0.5",
+                    "nearestSellsidePool.exists == true",
+                    "barIndex >= warmupBars",
+                ],
+            },
+        ],
+    }
+    if thresholds:
+        config["thresholds"] = thresholds
+    return config
 
 
 def test_trend_bias_context_matches_backtest_and_simulation_adapters() -> None:
@@ -303,6 +380,92 @@ def test_combined_rsi_pivot_signal_emission_matches_backtest_adapter() -> None:
     assert [item["action"] for item in backtest_compact] == [item["action"] for item in common]
     assert [item["barIndex"] for item in backtest_compact] == [item["barIndex"] for item in common]
     assert [item["reason"] for item in backtest_compact] == [item["reason"] for item in common]
+
+
+def test_ae_smf_shared_semantics_supports_configurable_pbuy_thresholds() -> None:
+    bars = _ae_smf_bars()
+    indicator_config = _ae_smf_indicator_config()
+    base = evaluate_ae_smf_liquidity_sweep(
+        bars,
+        indicator_config,
+        _ae_smf_signal_config(pBuyLong=0.55),
+        symbol="MNQ",
+    )
+    strict = evaluate_ae_smf_liquidity_sweep(
+        bars,
+        indicator_config,
+        _ae_smf_signal_config(pBuyLong=0.9),
+        symbol="MNQ",
+    )
+
+    assert any(item["action"] == "BUY" and item["barIndex"] == 55 for item in base.signals)
+    assert not any(item["action"] == "BUY" and item["barIndex"] == 55 for item in strict.signals)
+    assert all(item["trace"]["thresholds"]["pBuyLong"] == 0.9 for item in strict.signals if item["action"] == "BUY")
+
+
+def test_ae_smf_backtest_and_simulation_adapters_match_shared_semantics() -> None:
+    bars = _ae_smf_bars()
+    indicator_config = _ae_smf_indicator_config()
+    signal_config = _ae_smf_signal_config(pBuyLong=0.55)
+    request = SimpleNamespace(symbols=["MNQ"])
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(node_id="features", type="feature.indicator_pack", config=indicator_config),
+            SimpleNamespace(node_id="signals", type="decision.signal_rule_engine", config=signal_config),
+        ]
+    )
+    replay_data = SimpleNamespace(primary_bars=bars, primary_symbol="MNQ", primary_timeframe="5m")
+
+    shared = evaluate_ae_smf_liquidity_sweep(bars, indicator_config, signal_config, symbol="MNQ")
+    backtest = object.__new__(StudioBacktestRunner)._try_compute_fast_signals(workflow, bars, request)
+    simulation = object.__new__(StudioSimulationRunner)._compute_strategy_replay_signals(
+        workflow,
+        replay_data,
+        request,
+        "baseline",
+    )
+    backtest_compact = [dict(item) for item in backtest if item is not None]
+
+    assert [(item["barIndex"], item["action"]) for item in backtest_compact] == [
+        (item["barIndex"], item["action"]) for item in shared.signals
+    ]
+    assert [(item["barIndex"], item["action"]) for item in simulation] == [
+        (item["barIndex"], item["action"]) for item in shared.signals
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ae_smf_workflow_signal_rule_engine_uses_shared_semantics() -> None:
+    bars = _ae_smf_bars()
+    indicator_config = _ae_smf_indicator_config()
+    signal_config = _ae_smf_signal_config(pBuyLong=0.55)
+    shared = evaluate_ae_smf_liquidity_sweep(bars, indicator_config, signal_config, symbol="MNQ")
+    engine = object.__new__(StrategyStudioWorkflowEngine)
+
+    output = await engine._execute_signal_rule_engine(
+        StrategyStudioWorkflowNode(
+            nodeId="signals",
+            type="decision.signal_rule_engine",
+            title="Signals",
+            config=signal_config,
+        ),
+        {
+            "features": {
+                "data": {"latest": shared.feature_rows[-1]},
+                "meta": {"indicatorConfig": indicator_config},
+                "artifacts": {"bars": bars},
+            }
+        },
+        WorkflowExecutionContext(
+            workflow=StrategyStudioWorkflowDefinition(workflowId="wf-ae-smf", name="AE-SMF"),
+            inputs={},
+            variables={"runtimeMode": "backtest", "symbol": "MNQ"},
+        ),
+    )
+
+    assert [(item["barIndex"], item["action"]) for item in output["signals"]] == [
+        (item["barIndex"], item["action"]) for item in shared.signals
+    ]
 
 
 def test_combined_rsi_pivot_decision_matches_workflow_adapter() -> None:

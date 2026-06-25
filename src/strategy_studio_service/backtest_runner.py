@@ -36,8 +36,10 @@ from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
     emit_combined_rsi_pivot_reversal_signals,
     emit_trendtracker_state_machine_signals,
+    evaluate_ae_smf_liquidity_sweep,
     evaluate_basic_signal_rule,
     latest_trend_at_or_before as _shared_latest_trend_at_or_before,
+    supports_ae_smf_semantics,
 )
 from src.common.strategy_semantics.indicators import atr_series as _shared_atr_series
 from src.market_data.storage import HistoricalDataProvider
@@ -305,8 +307,18 @@ class StudioBacktestRunner:
     def get_run(self, run_id: str) -> StudioBacktestRunSummary:
         return self._state(run_id).summary
 
+    async def get_run_async(self, run_id: str) -> StudioBacktestRunSummary:
+        if getattr(self, "_repository", None) is not None:
+            await self._refresh_persisted_run_summary(run_id)
+        return self.get_run(run_id)
+
     def get_run_request_payload(self, run_id: str) -> dict[str, Any]:
         return self._state(run_id).request.model_dump(mode="json", by_alias=True)
+
+    async def get_run_request_payload_async(self, run_id: str) -> dict[str, Any]:
+        if getattr(self, "_repository", None) is not None:
+            await self._refresh_persisted_run_summary(run_id)
+        return self.get_run_request_payload(run_id)
 
     def get_logs(self, run_id: str) -> list[StudioBacktestLogEntry]:
         state = self._state(run_id)
@@ -623,12 +635,9 @@ class StudioBacktestRunner:
         if not self._studio_service.are_user_workers_enabled():
             raise ValueError("Strategy Studio workers are disabled")
         run_id = f"sbt_{uuid4().hex[:12]}"
-        workflow = self._studio_service._resolve_workflow_definition(
-            workspace=None,
-            workflow_id=request.workflow_id,
-            inline_workflow=None,
-        )
+        workflow = self._resolve_backtest_workflow(request)
         workflow = self._apply_node_overrides(workflow, request.parameters.node_overrides)
+        request.workflow_snapshot = workflow.model_copy(deep=True) if hasattr(workflow, "model_copy") else copy.deepcopy(workflow)
         workflow_version = request.workflow_version
         if workflow_version is None:
             with contextlib.suppress(Exception):
@@ -685,6 +694,13 @@ class StudioBacktestRunner:
         state.task = asyncio.create_task(self._run_via_user_worker_queue(run_id))
         return summary
 
+    def _resolve_backtest_workflow(self, request: StudioBacktestRunCreateRequest) -> Any:
+        return self._studio_service._resolve_workflow_definition(
+            workspace=None,
+            workflow_id=request.workflow_id,
+            inline_workflow=request.workflow_snapshot,
+        )
+
     async def _run_via_user_worker_queue(self, run_id: str) -> None:
         state = self._state(run_id)
         user_key = self._studio_service.resolve_worker_user_key(context=state.request.worker_context)
@@ -711,7 +727,12 @@ class StudioBacktestRunner:
         if state is None:
             self._runs[run_id] = _RunState(request=request, summary=summary)
         else:
+            previous = state.summary.model_dump(mode="json", by_alias=True)
+            current = summary.model_dump(mode="json", by_alias=True)
+            state.request = request
             state.summary = summary
+            if current != previous:
+                state.stream_version += 1
 
     async def rerun(self, run_id: str) -> StudioBacktestRunSummary:
         request = self._state(run_id).request.model_copy(deep=True)
@@ -750,6 +771,25 @@ class StudioBacktestRunner:
             "run": state.summary.model_dump(mode="json", by_alias=True),
             "messages": [item.model_dump(mode="json") for item in state.logs[-12:]],
             "recentLogs": [item.model_dump(mode="json") for item in state.logs[-12:]],
+            "streamVersion": state.stream_version,
+        }
+
+    async def progress_payload_async(self, run_id: str) -> dict[str, Any]:
+        if not hasattr(self, "_runs"):
+            return self.progress_payload(run_id)
+        repository = getattr(self, "_repository", None)
+        if repository is not None:
+            await self._refresh_persisted_run_summary(run_id)
+        state = self._state(run_id)
+        logs = state.logs[-12:]
+        if repository is not None:
+            persisted_logs = await repository.get_logs(run_id)
+            if persisted_logs:
+                logs = persisted_logs[-12:]
+        return {
+            "run": state.summary.model_dump(mode="json", by_alias=True),
+            "messages": [item.model_dump(mode="json") for item in logs],
+            "recentLogs": [item.model_dump(mode="json") for item in logs],
             "streamVersion": state.stream_version,
         }
 
@@ -854,11 +894,17 @@ class StudioBacktestRunner:
 
     async def wait_for_update(self, run_id: str, last_version: int, timeout: float = 15.0) -> dict[str, Any]:
         state = self._state(run_id)
-        async with state.condition:
-            if state.stream_version <= last_version:
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(state.condition.wait(), timeout=timeout)
-        return self.progress_payload(run_id)
+        deadline = datetime.now(UTC) + timedelta(seconds=max(timeout, 0.1))
+        while state.stream_version <= last_version and datetime.now(UTC) < deadline:
+            wait_timeout = min(1.0, max((deadline - datetime.now(UTC)).total_seconds(), 0.1))
+            async with state.condition:
+                if state.stream_version <= last_version:
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(state.condition.wait(), timeout=wait_timeout)
+            if self._repository is not None and state.stream_version <= last_version:
+                await self._refresh_persisted_run_summary(run_id)
+                state = self._state(run_id)
+        return await self.progress_payload_async(run_id)
 
     def compare(self, request: StudioBacktestCompareRequest) -> StudioBacktestCompareResponse:
         return self._compare_from_reports(request, self.get_report_summary)
@@ -1054,11 +1100,7 @@ class StudioBacktestRunner:
                     end_progress=0.08,
                 )
             )
-            workflow = self._studio_service._resolve_workflow_definition(
-                workspace=None,
-                workflow_id=request.workflow_id,
-                inline_workflow=None,
-            )
+            workflow = self._resolve_backtest_workflow(request)
             workflow = self._apply_node_overrides(workflow, request.parameters.node_overrides)
             workflow = self._project_workflow_symbols_for_backtest(workflow, request)
             try:
@@ -2453,6 +2495,20 @@ class StudioBacktestRunner:
         indicator_config = self._resolve_indicator_pack_config(workflow)
         if not indicator_config:
             return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
+        if supports_ae_smf_semantics(indicator_config, strategy_config):
+            ae_smf = evaluate_ae_smf_liquidity_sweep(
+                bars,
+                indicator_config,
+                strategy_config,
+                symbol=request.symbols[0] if request.symbols else None,
+                replay_source="backtest_runner_ae_smf",
+            )
+            signals_by_index: list[Mapping[str, Any] | None] = [None] * len(bars)
+            for signal in ae_smf.signals:
+                index = self._coerce_positive_int(signal.get("barIndex"), 0)
+                if index is not None and 0 <= index < len(signals_by_index):
+                    signals_by_index[index] = signal
+            return signals_by_index
         return self._compute_signal_rule_engine_signals(
             bars,
             request,

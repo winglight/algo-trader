@@ -3613,9 +3613,7 @@ class StrategyStudioService:
         inputs: Mapping[str, Any],
         variables: Mapping[str, Any],
     ) -> None:
-        user_key = self._resolve_worker_user_key(owning_workspace, variables)
-
-        async def _run() -> None:
+        try:
             await self._execute_workflow_run_task(
                 run_id=run_id,
                 workflow=workflow,
@@ -3623,13 +3621,21 @@ class StrategyStudioService:
                 inputs=inputs,
                 variables=variables,
             )
-
-        await self._user_worker_queue.enqueue(
-            user_key=user_key,
-            job_id=run_id,
-            job_type="workflow_run",
-            run=_run,
-        )
+        except Exception as exc:
+            failed_run = StrategyStudioWorkflowRunState(
+                runId=run_id,
+                workflowId=workflow.workflow_id,
+                status="failed",
+                startedAt=datetime.now(UTC).isoformat(),
+                finishedAt=datetime.now(UTC).isoformat(),
+                outputNodeId=workflow.output_node_id,
+                output=None,
+                nodeRuns=[],
+                validationIssues=[],
+                error=str(exc),
+            )
+            await self._finalize_workflow_run(owning_workspace=owning_workspace, run=failed_run)
+            raise
 
     def are_user_workers_enabled(self) -> bool:
         return self._user_workers_enabled
@@ -3814,6 +3820,16 @@ class StrategyStudioService:
         run: StrategyStudioWorkflowRunState,
     ) -> None:
         await self._persist_workflow_run(workspace=owning_workspace, run=run)
+        self._record_workflow_event(
+            {
+                "runId": run.run_id,
+                "workflowId": run.workflow_id,
+                "kind": "run_finalized",
+                "status": run.status,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "error": run.error,
+            }
+        )
         for node_run in run.node_runs:
             self._emit_audit_event(
                 "strategy_studio.workflow.node_run",
@@ -3929,6 +3945,40 @@ class StrategyStudioService:
 
     def list_workflow_run_events(self, run_id: str) -> dict[str, Any]:
         return {"runId": run_id, "items": list(self._workflow_run_events.get(run_id, []))}
+
+    async def purge_workflow_runs_started_before(self, cutoff: datetime) -> int:
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=UTC)
+        cutoff = cutoff.astimezone(UTC)
+        if self._run_store is not None:
+            deleted = await self._run_store.purge_runs_started_before(cutoff)
+        else:
+            deleted = 0
+            for workspace in self._workspace_store.list_workspace_models():
+                stale_run_ids = [
+                    run_id
+                    for run_id, run in workspace.workflow_runs.items()
+                    if _parse_datetime(run.started_at) is not None and _parse_datetime(run.started_at) < cutoff
+                ]
+                if not stale_run_ids:
+                    continue
+                updated_workspace = workspace.model_copy(deep=True)
+                updated_workspace.workflow_runs = {
+                    run_id: run
+                    for run_id, run in updated_workspace.workflow_runs.items()
+                    if run_id not in set(stale_run_ids)
+                }
+                await self._workspace_store.save_workspace(updated_workspace)
+                deleted += len(stale_run_ids)
+        for run_id in list(self._workflow_run_events):
+            if self._run_store is not None:
+                try:
+                    self._run_store.get_run(run_id)
+                    continue
+                except KeyError:
+                    pass
+            self._workflow_run_events.pop(run_id, None)
+        return deleted
 
     def get_workflow_run_node(
         self,
@@ -5737,3 +5787,22 @@ class StrategyStudioService:
             symbols=symbols or [],
             params=params or {},
         )
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+    if isinstance(value, str) and value.strip():
+        text = value.strip().replace(" ", "T")
+        if text.endswith("Z"):
+            text = f"{text[:-1]}+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    return None

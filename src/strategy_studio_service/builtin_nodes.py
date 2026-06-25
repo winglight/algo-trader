@@ -173,10 +173,24 @@ class DecisionSignalRuleEngineNode(_RunnerBackedNode):
         nodeType="decision.signal_rule_engine",
         title="Signal Rule Engine",
         category="decision",
-        description="根据 feature_set 输出基础 decision_result。",
+        description="根据 feature_set 和规则配置输出 decision_result。",
         inputKeys=["features"],
-        configSchema={"required": []},
-        uiSchema={"fields": []},
+        configSchema={
+            "required": [],
+            "properties": {
+                "thresholds": {
+                    "type": "object",
+                    "properties": {
+                        "pBuyLong": {"type": "number", "minimum": 0, "maximum": 1},
+                        "pBuyShort": {"type": "number", "minimum": 0, "maximum": 1},
+                    },
+                }
+            },
+        },
+        uiSchema={"fields": [
+            {"name": "thresholds.pBuyLong", "component": "number", "label": "pBuy long threshold"},
+            {"name": "thresholds.pBuyShort", "component": "number", "label": "pBuy short threshold"},
+        ]},
         outputSchema={"type": "object", "required": ["type", "data"]},
     )
 

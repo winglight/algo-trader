@@ -65,6 +65,8 @@ from .schemas import (
     StrategyStudioWorkspaceResponse,
     StrategyStudioWorkspaceUpdateRequest,
 )
+from .research_schemas import StudioResearchActionRequest
+from .research_service import StudioResearchService
 from .service import StrategyStudioService
 
 router = APIRouter(tags=["strategy-studio"])
@@ -90,6 +92,49 @@ def _get_service(request: Request) -> StrategyStudioService:
 
 def _get_simulation_runner(request: Request) -> Any | None:
     return getattr(request.app.state, "strategy_studio_simulation_runner", None)
+
+
+def _research_source_id_from_workflow_metadata(workflow_metadata: dict[str, Any]) -> str | None:
+    value = workflow_metadata.get("researchSourceId") or workflow_metadata.get("research_source_id")
+    if not isinstance(value, str):
+        return None
+    source_id = value.strip()
+    return source_id or None
+
+
+async def _link_research_source_to_workflow(
+    request: Request,
+    *,
+    source_id: str | None,
+    workflow_id: str,
+) -> None:
+    if not source_id:
+        return
+    research_service = getattr(request.app.state, "strategy_studio_research_service", None)
+    if not isinstance(research_service, StudioResearchService):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy Studio research service unavailable",
+        )
+    try:
+        await research_service.apply_action(
+            source_id,
+            StudioResearchActionRequest(
+                actionType="link_strategy",
+                linkedWorkflowId=workflow_id,
+                note="Linked workflow saved from research idea.",
+                metadata={
+                    "generatedWorkflowId": workflow_id,
+                    "sourceId": source_id,
+                    "source": "workflow_save",
+                },
+            ),
+        )
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Research source not found: {source_id}",
+        ) from exc
 
 
 def _cloud_worker_context(request: Request) -> dict[str, str]:
@@ -495,12 +540,19 @@ async def save_workflow(
 ) -> StrategyStudioWorkflowDetailResponse:
     workflow = payload.workflow.model_copy(deep=True)
     workflow.workflow_id = workflow_id
+    research_source_id = _research_source_id_from_workflow_metadata(dict(workflow.metadata or {}))
     try:
-        return await _get_service(request).save_workflow(
+        response = await _get_service(request).save_workflow(
             workflow,
             source_workspace_id=payload.source_workspace_id,
             change_note=payload.change_note,
         )
+        await _link_research_source_to_workflow(
+            request,
+            source_id=research_source_id,
+            workflow_id=response.workflow.workflow_id,
+        )
+        return response
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValueError as exc:
