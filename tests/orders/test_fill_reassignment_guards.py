@@ -6,9 +6,10 @@ import pytest
 
 from src.common.trade_update import TradeUpdate
 from src.common.orders import OrderSide
+from src.ib.orders import OrderResult
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderFillRecord, OrderRecord, OrderStatus, OrderType
-from src.orders.service import OrderExecutionService
+from src.orders.service import OrderExecutionService, OrderSubmission
 
 
 class _FillRepository:
@@ -93,6 +94,15 @@ class _CancelRepository:
             return self.record
         return None
 
+    async def get_by_ib_order_id(self, _ib_order_id: str) -> OrderRecord | None:
+        return None
+
+    async def get_by_client_order_id(self, _client_order_id: str) -> OrderRecord | None:
+        return None
+
+    async def get_by_ib_perm_id(self, _perm_id: str) -> OrderRecord | None:
+        return None
+
     async def update_fields(self, order_id: int, fields: dict[str, object]) -> OrderRecord | None:
         if self.record.id != order_id:
             return None
@@ -151,6 +161,15 @@ class _FlushRepository:
     async def get_by_id(self, order_id: int) -> OrderRecord | None:
         if self.record.id == order_id:
             return self.record
+        return None
+
+    async def get_by_ib_order_id(self, _ib_order_id: str) -> OrderRecord | None:
+        return None
+
+    async def get_by_client_order_id(self, _client_order_id: str) -> OrderRecord | None:
+        return None
+
+    async def get_by_ib_perm_id(self, _perm_id: str) -> OrderRecord | None:
         return None
 
 
@@ -877,6 +896,58 @@ async def test_empty_inactive_market_update_without_commission_is_ignored() -> N
     assert updated.status == OrderStatus.SUBMITTED
     assert updated.filled_quantity is None
     assert updated.remaining_quantity == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
+async def test_finalise_submission_drops_empty_inactive_ack() -> None:
+    order = OrderRecord(
+        id=7211,
+        symbol="MNQ",
+        side=OrderSide.SELL,
+        action="SELL",
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.PENDING_SUBMIT,
+        created_at=datetime(2026, 6, 26, 9, 55, 6, tzinfo=timezone.utc),
+        order_timestamp=datetime(2026, 6, 26, 9, 55, 6, tzinfo=timezone.utc),
+    )
+    repository = _FlushRepository(order)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    updated = await service._finalise_submission(  # noqa: SLF001
+        order,
+        OrderSubmission(
+            symbol="MNQ",
+            side=OrderSide.SELL,
+            quantity=1.0,
+            order_type=OrderType.MARKET,
+            sec_type="FUT",
+            exchange="CME",
+        ),
+        OrderResult(
+            order_id=29,
+            status="Inactive",
+            filled=0.0,
+            remaining=0.0,
+            avg_fill_price=None,
+            contract={},
+        ),
+        "FUT",
+        "CME",
+        "DAY",
+    )
+
+    assert repository.updated_payloads
+    assert repository.updated_payloads[-1]["status"] == OrderStatus.SUBMITTED
+    assert "filled_quantity" not in repository.updated_payloads[-1]
+    assert "remaining_quantity" not in repository.updated_payloads[-1]
+    assert updated.status == OrderStatus.SUBMITTED
+    assert updated.filled_quantity is None
+    assert updated.remaining_quantity is None
 
 
 @pytest.mark.asyncio

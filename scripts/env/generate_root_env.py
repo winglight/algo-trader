@@ -20,11 +20,11 @@ _LEGACY_APP_MANAGED_SERVICES = (
     "strategy|http://localhost:8104/healthz|./scripts/run/backend.sh restart strategy|"
     "logs/strategy_service/strategy_service.log|restart_mode=command"
 )
-_LEGACY_APP_MANAGED_SERVICES_WITH_UNDERSCORE = (
+_LEGACY_APP_MANAGED_SERVICES_WITH_HYPHEN = (
     "api|http://localhost:8000/healthz|./scripts/run/backend.sh restart api||restart_mode=command;"
     "account|http://localhost:8100/healthz|./scripts/run/backend.sh restart account||restart_mode=command;"
     "orders|http://localhost:8101/healthz|./scripts/run/backend.sh restart orders||restart_mode=command;"
-    "market_data|http://localhost:8102/healthz|./scripts/run/backend.sh restart market_data||restart_mode=command;"
+    "market-data|http://localhost:8102/healthz|./scripts/run/backend.sh restart market-data||restart_mode=command;"
     "risk|http://localhost:8103/healthz|./scripts/run/backend.sh restart risk||restart_mode=command;"
     "strategy|http://localhost:8104/healthz|./scripts/run/backend.sh restart strategy||restart_mode=command"
 )
@@ -34,7 +34,7 @@ _LEGACY_APP_MANAGED_SERVICES_WITH_UNDERSCORE = (
 _MIGRATION_FROM_LEGACY_DEFAULTS: dict[str, tuple[str, ...]] = {
     "APP_MANAGED_SERVICES": (
         _LEGACY_APP_MANAGED_SERVICES,
-        _LEGACY_APP_MANAGED_SERVICES_WITH_UNDERSCORE,
+        _LEGACY_APP_MANAGED_SERVICES_WITH_HYPHEN,
     ),
 }
 

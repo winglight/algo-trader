@@ -3800,6 +3800,11 @@ class OrderExecutionService:
                 include_metrics=reassigned_include_metrics,
                 target=order,
             )
+        self._drop_unconfirmed_empty_inactive_update_fields(
+            order,
+            updates,
+            latest_update=None,
+        )
 
         previous_order = self._snapshot_order(order)
         updated = await self._repository.update_fields(order.id, updates)
@@ -7500,7 +7505,10 @@ class OrderExecutionService:
         if rejection_reason not in (None, ""):
             return False
         source = self._trade_update_source(latest_update)
-        if source not in _TRANSIENT_TERMINAL_STATUS_SOURCES:
+        if (
+            latest_update is not None
+            and source not in _TRANSIENT_TERMINAL_STATUS_SOURCES
+        ):
             return False
         if self._is_terminal_order_status(order.status):
             return False
@@ -7542,6 +7550,28 @@ class OrderExecutionService:
         if avg_value is not None and abs(avg_value) > 1e-9:
             return False
         return True
+
+    def _drop_unconfirmed_empty_inactive_update_fields(
+        self,
+        order: OrderRecord,
+        updates: dict[str, Any],
+        *,
+        latest_update: TradeUpdate | None,
+    ) -> None:
+        if not self._should_drop_unconfirmed_empty_inactive(
+            order=order,
+            merged_updates=updates,
+            latest_update=latest_update,
+        ):
+            return
+        updates["status"] = OrderStatus.SUBMITTED
+        for key in (
+            "filled_quantity",
+            "remaining_quantity",
+            "avg_fill_price",
+            "fill_price",
+        ):
+            updates.pop(key, None)
 
     def _schedule_deferred_terminal_flush(
         self, order_id: int, ready_at: datetime
@@ -8947,6 +8977,12 @@ class OrderExecutionService:
                 for key, value in updates.items()
                 if key in allowed_metric_fields
             }
+
+        self._drop_unconfirmed_empty_inactive_update_fields(
+            order,
+            updates,
+            latest_update=update,
+        )
 
         if not updates:
             return order
