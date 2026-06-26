@@ -5938,7 +5938,12 @@ class StrategySpecService:
         return StrategySpecDeploymentSummary.model_validate(row)
 
     async def list_deployments(self) -> StrategySpecDeploymentListResponse:
-        rows = await self.repository.list_deployments()
+        list_summaries = getattr(self.repository, "list_deployment_summaries", None)
+        rows = await (
+            list_summaries()
+            if list_summaries is not None
+            else self.repository.list_deployments()
+        )
         return StrategySpecDeploymentListResponse(
             items=[StrategySpecDeploymentListItem.model_validate(row) for row in rows]
         )

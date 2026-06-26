@@ -7541,12 +7541,7 @@ class OrderExecutionService:
         avg_value = self._safe_float(merged_updates.get("avg_fill_price"))
         if avg_value is not None and abs(avg_value) > 1e-9:
             return False
-        # commission IS NULL is only a necessary gate for applying Inactive.
-        # If commission already exists, the empty terminal status is treated as
-        # unconfirmed and must not overwrite the active/filled evidence.
-        return self._has_commission_evidence(
-            order=order, update=latest_update, merged_updates=merged_updates
-        )
+        return True
 
     def _schedule_deferred_terminal_flush(
         self, order_id: int, ready_at: datetime

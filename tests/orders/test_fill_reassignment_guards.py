@@ -1577,7 +1577,7 @@ async def test_ib_rejected_order_status_publishes_notification_alert() -> None:
 
 
 @pytest.mark.asyncio
-async def test_flush_applies_expired_empty_inactive_market_update_without_commission() -> None:
+async def test_flush_drops_expired_empty_inactive_market_update_without_commission() -> None:
     record = OrderRecord(
         id=3011,
         symbol="MNQ",
@@ -1622,13 +1622,12 @@ async def test_flush_applies_expired_empty_inactive_market_update_without_commis
     )
     await service._flush_order_updates()  # noqa: SLF001
 
-    assert repository.updated_payloads
-    assert repository.updated_payloads[-1]["status"] == OrderStatus.INACTIVE
-    assert record.status == OrderStatus.INACTIVE
+    assert repository.updated_payloads == []
+    assert record.status == OrderStatus.SUBMITTED
 
 
 @pytest.mark.asyncio
-async def test_flush_applies_expired_empty_inactive_market_update_with_string_order_type_without_commission() -> None:
+async def test_flush_drops_expired_empty_inactive_market_update_with_string_order_type_without_commission() -> None:
     record = OrderRecord(
         id=3012,
         symbol="MNQ",
@@ -1673,9 +1672,8 @@ async def test_flush_applies_expired_empty_inactive_market_update_with_string_or
     )
     await service._flush_order_updates()  # noqa: SLF001
 
-    assert repository.updated_payloads
-    assert repository.updated_payloads[-1]["status"] == OrderStatus.INACTIVE
-    assert record.status == OrderStatus.INACTIVE
+    assert repository.updated_payloads == []
+    assert record.status == OrderStatus.SUBMITTED
 
 
 @pytest.mark.asyncio

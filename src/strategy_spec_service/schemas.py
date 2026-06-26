@@ -320,12 +320,11 @@ class StrategySpecDeploymentListItem(BaseModel):
     status: str
     run_id: str | None = Field(default=None, alias="runId")
     symbol_override: str | None = Field(default=None, alias="symbolOverride")
-    runtime_override: dict[str, object] = Field(default_factory=dict, alias="runtimeOverride")
+    symbol: str | None = None
     subscription_bindings: list[dict[str, object]] = Field(
         default_factory=list,
         alias="subscriptionBindings",
     )
-    deployment_validation: dict[str, object] = Field(default_factory=dict, alias="deploymentValidation")
     created_at: str | None = Field(default=None, alias="createdAt")
     updated_at: str | None = Field(default=None, alias="updatedAt")
     started_at: str | None = Field(default=None, alias="startedAt")
