@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping
 
 from src.common.schemas import StrategyPackageBundle
 from src.database import BaseRepository
@@ -1118,6 +1118,38 @@ class StrategySpecRepository(BaseRepository):
         )
         return [self._hydrate_deployment_row(row) for row in rows]
 
+    async def list_deployment_summaries(self) -> list[dict[str, Any]]:
+        rows = await self.fetch_all(
+            """
+            SELECT
+                d.id,
+                d.package_id,
+                d.version_id,
+                d.deployment_version,
+                p.package_key,
+                p.name AS package_name,
+                v.version_no,
+                v.version_label,
+                d.runtime_profile_key,
+                d.status,
+                d.run_id,
+                d.symbol_override,
+                d.runtime_override_json,
+                d.subscription_bindings_json,
+                d.deployment_validation_json,
+                d.created_at,
+                d.updated_at,
+                d.started_at,
+                d.stopped_at,
+                d.last_heartbeat_at
+            FROM strategy_deployments d
+            INNER JOIN strategy_packages p ON p.id = d.package_id
+            INNER JOIN strategy_package_versions v ON v.id = d.version_id
+            ORDER BY d.updated_at DESC, d.id DESC
+            """
+        )
+        return [self._hydrate_deployment_summary_row(row) for row in rows]
+
     async def get_deployment(self, deployment_id: int) -> dict[str, Any] | None:
         row = await self.fetch_one(
             """
@@ -1334,6 +1366,68 @@ class StrategySpecRepository(BaseRepository):
             "stopped_at": self._stringify_datetime(row.get("stopped_at")),
             "last_heartbeat_at": self._stringify_datetime(row.get("last_heartbeat_at")),
         }
+
+    def _hydrate_deployment_summary_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        runtime_override = self._load_json(row.get("runtime_override_json"))
+        deployment_validation = self._load_json(row.get("deployment_validation_json"))
+        subscription_bindings = self._load_json_list(row.get("subscription_bindings_json"))
+        lightweight_bindings = [
+            {
+                key: binding[key]
+                for key in ("stream", "symbol", "Symbol", "timeframe", "interval", "barTimeframe")
+                if key in binding
+            }
+            for binding in subscription_bindings
+            if isinstance(binding, dict)
+        ]
+        symbol = self._resolve_deployment_summary_symbol(
+            symbol_override=row.get("symbol_override"),
+            runtime_override=runtime_override,
+            deployment_validation=deployment_validation,
+            subscription_bindings=subscription_bindings,
+        )
+        return {
+            "deployment_id": int(row["id"]),
+            "package_id": int(row["package_id"]),
+            "version_id": int(row["version_id"]),
+            "deployment_version": int(row["deployment_version"]) if row.get("deployment_version") is not None else 1,
+            "package_key": str(row["package_key"]),
+            "package_name": str(row["package_name"]),
+            "version_no": int(row["version_no"]),
+            "version_label": str(row["version_label"]),
+            "runtime_profile_key": str(row["runtime_profile_key"]),
+            "status": str(row["status"]),
+            "run_id": row.get("run_id"),
+            "symbol_override": row.get("symbol_override"),
+            "symbol": symbol,
+            "subscription_bindings": lightweight_bindings,
+            "created_at": self._stringify_datetime(row.get("created_at")),
+            "updated_at": self._stringify_datetime(row.get("updated_at")),
+            "started_at": self._stringify_datetime(row.get("started_at")),
+            "stopped_at": self._stringify_datetime(row.get("stopped_at")),
+            "last_heartbeat_at": self._stringify_datetime(row.get("last_heartbeat_at")),
+        }
+
+    @staticmethod
+    def _resolve_deployment_summary_symbol(
+        *,
+        symbol_override: Any,
+        runtime_override: Mapping[str, Any],
+        deployment_validation: Mapping[str, Any],
+        subscription_bindings: list[dict[str, Any]],
+    ) -> str | None:
+        candidates: list[Any] = [
+            symbol_override,
+            deployment_validation.get("symbolOverride"),
+            runtime_override.get("symbol"),
+            runtime_override.get("primary_symbol"),
+        ]
+        for binding in subscription_bindings:
+            candidates.extend([binding.get("symbol"), binding.get("Symbol")])
+        for candidate in candidates:
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+        return None
 
     def _hydrate_runtime_event_row(self, row: dict[str, Any]) -> dict[str, Any]:
         return {
