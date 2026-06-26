@@ -220,11 +220,11 @@ def test_startup_readiness_waits_until_all_targets_seen_healthy(monkeypatch) -> 
             health_url="http://127.0.0.1:8000/healthz",
         ),
         service_watchdog.ServiceTarget(
-            name="market_data",
+            name="market-data",
             health_url="http://127.0.0.1:8102/healthz",
         ),
     ]
-    calls: dict[str, int] = {"api": 0, "market_data": 0}
+    calls: dict[str, int] = {"api": 0, "market-data": 0}
 
     async def _fake_check(
         target: service_watchdog.ServiceTarget, timeout: float
@@ -259,9 +259,9 @@ def test_startup_readiness_waits_until_all_targets_seen_healthy(monkeypatch) -> 
         )
     )
 
-    assert seen == {"api", "market_data"}
+    assert seen == {"api", "market-data"}
     assert calls["api"] >= 1
-    assert calls["market_data"] >= 2
+    assert calls["market-data"] >= 2
 
 
 def test_run_once_skips_restart_until_service_seen_healthy(monkeypatch) -> None:

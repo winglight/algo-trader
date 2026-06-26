@@ -2699,7 +2699,7 @@ class RiskService:
             else:
                 resolved_stop_loss, resolved_take_profit = self._resolve_summary_exit_prices(
                     rule=rule,
-                    exit_config=effective_exit_config or exit_config,
+                    exit_config=spec_exit_config or effective_exit_config or exit_config,
                     position=position,
                     price=price,
                     atr_value=active_atr_value,

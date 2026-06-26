@@ -475,6 +475,11 @@ async def test_exit_summary_reports_strategy_ee_settings_when_spec_shadows_asset
     assert settings["trailing_enabled"] is True
     assert settings["trailing_offset"] == 1.25
 
+    runtime = summary["items"][0]["runtime"]
+    assert runtime["atr_value"] == pytest.approx(61.75)
+    assert runtime["stop_loss_price"] == pytest.approx(30016.125)
+    assert runtime["take_profit_price"] == pytest.approx(30294.0)
+
 
 @pytest.mark.asyncio
 async def test_local_asset_strategy_exit_still_runs_without_spec_ee(monkeypatch) -> None:

@@ -1634,7 +1634,7 @@ build_service_watchdog_targets() {
 "api|http://127.0.0.1:${api_port}/healthz|./scripts/run/backend.sh restart api;\
 account|http://127.0.0.1:${account_port}/healthz|./scripts/run/backend.sh restart account;\
 orders|http://127.0.0.1:${orders_port}/healthz|./scripts/run/backend.sh restart orders;\
-market_data|http://127.0.0.1:${market_data_port}/healthz|./scripts/run/backend.sh restart market_data;\
+market-data|http://127.0.0.1:${market_data_port}/healthz|./scripts/run/backend.sh restart market-data;\
 risk|http://127.0.0.1:${risk_port}/healthz|./scripts/run/backend.sh restart risk;\
 strategy|http://127.0.0.1:${strategy_port}/healthz|./scripts/run/backend.sh restart strategy;\
 audit|http://127.0.0.1:${audit_port}/healthz|./scripts/run/backend.sh restart audit;\

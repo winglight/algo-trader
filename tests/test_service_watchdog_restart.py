@@ -7,7 +7,7 @@ from tools.service_watchdog import ServiceTarget, _restart_service
 
 def test_restart_service_handles_background_children_without_timeout() -> None:
     target = ServiceTarget(
-        name="market_data",
+        name="market-data",
         health_url="http://127.0.0.1:8102/healthz",
         restart_command="sleep 1 &",
     )
@@ -23,7 +23,7 @@ def test_restart_service_handles_background_children_without_timeout() -> None:
 
 def test_restart_service_reports_nonzero_exit_code() -> None:
     target = ServiceTarget(
-        name="market_data",
+        name="market-data",
         health_url="http://127.0.0.1:8102/healthz",
         restart_command="exit 23",
     )
@@ -32,4 +32,3 @@ def test_restart_service_reports_nonzero_exit_code() -> None:
 
     assert ok is False
     assert reason == "exit=23"
-
