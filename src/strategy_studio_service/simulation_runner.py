@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import hashlib
 import json
 import os
 import re
@@ -290,7 +291,7 @@ class StudioSimulationRunner:
         self._cancel_requested: set[str] = set()
         self._conditions: dict[str, asyncio.Condition] = {}
         self._stream_versions: dict[str, int] = {}
-        self._backtest_signal_target_cache: dict[tuple[str, tuple[str, ...], str, int | None], tuple[float, str]] = {}
+        self._backtest_signal_target_cache: dict[tuple[str, tuple[str, ...], str, int | None, str], tuple[float, str]] = {}
         self._run_lock = asyncio.Lock()
         self._execution_mode = self._resolve_execution_mode(os.getenv("STUDIO_SIM_EXECUTION_MODE"))
         self._replay_workers = self._coerce_positive_int(os.getenv("STUDIO_SIM_REPLAY_PROCESS_WORKERS"), 1) or 1
@@ -330,13 +331,9 @@ class StudioSimulationRunner:
     async def create_run(self, request: StudioSimulationRunCreateRequest) -> StudioSimulationRunSummary:
         if not self._studio_service.are_user_workers_enabled():
             raise ValueError("Strategy Studio workers are disabled")
+        workflow = await self._resolve_workflow_for_new_run(request)
         workflow_version = request.workflow_version
-        if workflow_version is None:
-            with contextlib.suppress(Exception):
-                detail = await self._studio_service.get_workflow_detail(request.workflow_id)
-                workflow_version = getattr(detail, "version_number", None)
-                request.workflow_version = workflow_version
-        workflow = await self._resolve_workflow_for_request(request)
+        request.workflow_snapshot = workflow.model_copy(deep=True) if hasattr(workflow, "model_copy") else copy.deepcopy(workflow)
         template_ids = self._template_ids(request)
         request.template.template_ids = template_ids
         request.template.template_id = "all_templates" if len(template_ids) > 1 else template_ids[0]
@@ -589,6 +586,11 @@ class StudioSimulationRunner:
         return report
 
     async def _resolve_workflow_for_request(self, request: StudioSimulationRunCreateRequest) -> Any:
+        if request.workflow_snapshot is not None:
+            workflow = request.workflow_snapshot
+            if hasattr(workflow, "model_copy"):
+                return workflow.model_copy(deep=True)
+            return copy.deepcopy(workflow)
         if request.workflow_version is not None:
             get_version_detail = getattr(self._studio_service, "get_workflow_version_detail", None)
             if callable(get_version_detail):
@@ -602,6 +604,22 @@ class StudioSimulationRunner:
             workflow_id=request.workflow_id,
             inline_workflow=None,
         )
+
+    async def _resolve_workflow_for_new_run(self, request: StudioSimulationRunCreateRequest) -> Any:
+        if request.workflow_snapshot is not None:
+            return await self._resolve_workflow_for_request(request)
+        get_workflow_detail = getattr(self._studio_service, "get_workflow_detail", None)
+        if callable(get_workflow_detail):
+            with contextlib.suppress(Exception):
+                detail = await get_workflow_detail(request.workflow_id)
+                active_version = getattr(detail, "version_number", None)
+                if request.workflow_version is None or request.workflow_version == active_version:
+                    request.workflow_version = active_version
+                    workflow = detail.workflow
+                    if hasattr(workflow, "model_copy"):
+                        return workflow.model_copy(deep=True)
+                    return copy.deepcopy(workflow)
+        return await self._resolve_workflow_for_request(request)
 
     async def build_recommendation_patch(self, run_id: str) -> StudioSimulationRecommendationPatchResponse:
         run = await self.get_run(run_id)
@@ -1699,7 +1717,10 @@ class StudioSimulationRunner:
             phase="signal_replay",
             progress=0.18,
             note=f"Experiment {experiment_index}/{experiment_total} produced {len(signals)} signal candidate(s).",
-            diagnostics={"signalSource": signal_source, "signals": len(signals)},
+            diagnostics={
+                "signalSource": signal_source,
+                **self._signal_replay_diagnostics(signals),
+            },
         )
         signal_metrics = self._signal_metrics(signals, request, workflow)
         ee_spec = self._resolve_ee_spec(workflow)
@@ -1828,8 +1849,8 @@ class StudioSimulationRunner:
                 "heartbeatAt": finished_at.isoformat(),
                 "heartbeatCount": heartbeat_count,
                 "signalSource": signal_source,
+                **self._signal_replay_diagnostics(signals),
                 "elapsedSeconds": elapsed_seconds,
-                "signals": len(signals),
                 "riskEvents": len(risk_events),
                 "orderEvents": len(order_events),
                 "closedTrades": trade_metrics.get("closedTrades", 0),
@@ -1850,7 +1871,7 @@ class StudioSimulationRunner:
                 "experimentIndex": experiment_index,
                 "experimentTotal": experiment_total,
                 "elapsedSeconds": elapsed_seconds,
-                "signals": len(signals),
+                **self._signal_replay_diagnostics(signals),
                 "riskEvents": len(risk_events),
                 "orderEvents": len(order_events),
                 "closedTrades": trade_metrics.get("closedTrades", 0),
@@ -2711,6 +2732,33 @@ class StudioSimulationRunner:
                     latest_rows.append(dict(item))
         return latest_rows
 
+    @staticmethod
+    def _signal_replay_sources(signals: list[dict[str, Any]]) -> dict[str, int]:
+        sources: dict[str, int] = {}
+        for signal in signals:
+            source = str(signal.get("replaySource") or signal.get("source") or "").strip()
+            if source:
+                sources[source] = sources.get(source, 0) + 1
+        return sources
+
+    @classmethod
+    def _signal_replay_diagnostics(cls, signals: list[dict[str, Any]]) -> dict[str, Any]:
+        diagnostics: dict[str, Any] = {"signals": len(signals), "signalCount": len(signals)}
+        replay_sources = cls._signal_replay_sources(signals)
+        if replay_sources:
+            diagnostics["replaySources"] = replay_sources
+        return diagnostics
+
+    @staticmethod
+    def _workflow_fingerprint(workflow: Any) -> str:
+        payload = (
+            workflow.model_dump(mode="json", by_alias=True)
+            if hasattr(workflow, "model_dump")
+            else dict(workflow) if isinstance(workflow, Mapping) else str(workflow)
+        )
+        serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:16]
+
     def _signal_metrics(self, signals: list[dict[str, Any]], request: StudioSimulationRunCreateRequest, workflow: Any) -> dict[str, Any]:
         days = max((request.end_time - request.start_time).total_seconds() / 86400.0, 1.0)
         annualized_signals = len(signals) * _CALENDAR_DAYS_PER_YEAR / days
@@ -2735,6 +2783,7 @@ class StudioSimulationRunner:
         shortfall = round(max(1.0 - (avg / target), 0.0), 4) if target_comparable and target is not None and target > 0 else None
         return {
             "signalCount": len(signals),
+            "replaySources": self._signal_replay_sources(signals),
             "windowDays": round(days, 2),
             "calendarDaysPerYear": _CALENDAR_DAYS_PER_YEAR,
             "tradingDaysPerYear": _TRADING_DAYS_PER_YEAR,
@@ -2831,10 +2880,16 @@ class StudioSimulationRunner:
         self,
         request: StudioSimulationRunCreateRequest,
         workflow: Any,
-    ) -> tuple[str, tuple[str, ...], str, int | None]:
+    ) -> tuple[str, tuple[str, ...], str, int | None, str]:
         workflow_id = str(getattr(workflow, "workflow_id", "") or request.workflow_id or "")
         symbols = tuple(sorted(str(item).strip().upper() for item in request.symbols if str(item).strip()))
-        return (workflow_id, symbols, str(request.timeframe or "").strip(), request.workflow_version)
+        return (
+            workflow_id,
+            symbols,
+            str(request.timeframe or "").strip(),
+            request.workflow_version,
+            self._workflow_fingerprint(workflow),
+        )
 
     async def _prime_backtest_signal_target(
         self,
@@ -2847,7 +2902,7 @@ class StudioSimulationRunner:
         runner = getattr(self, "_backtest_runner", None)
         if runner is None or not hasattr(runner, "list_runs") or not hasattr(runner, "get_report_summary_async"):
             return
-        workflow_id, requested_symbols, timeframe, workflow_version = cache_key
+        workflow_id, requested_symbols, timeframe, workflow_version, _workflow_fingerprint = cache_key
         if not workflow_id:
             return
         try:

@@ -7,6 +7,8 @@ from typing import Any, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .schemas import StrategyStudioWorkflowDefinition
+
 
 SimulationStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 SimulationVerdict = Literal["ready", "watch", "not_ready"]
@@ -117,6 +119,7 @@ class StudioSimulationRunCreateRequest(BaseModel):
 
     workflow_id: str | None = Field(default=None, alias="workflowId")
     workflow_version: int | None = Field(default=None, alias="workflowVersion")
+    workflow_snapshot: StrategyStudioWorkflowDefinition | None = Field(default=None, alias="workflowSnapshot")
     name: str | None = None
     symbols: list[str] = Field(default_factory=list)
     timeframe: str = "5m"

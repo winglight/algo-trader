@@ -1236,7 +1236,7 @@ class StudioBacktestRunner:
                 run_id,
                 "info",
                 "Using cached workflow signals.",
-                {"source": "memory", "bars": len(signals)},
+                {"source": "memory", **self._signal_log_context(signals)},
             )
         else:
             signal_lock = self._signal_locks.setdefault(signal_key, asyncio.Lock())
@@ -1248,7 +1248,7 @@ class StudioBacktestRunner:
                         run_id,
                         "info",
                         "Using cached workflow signals.",
-                        {"source": "memory", "bars": len(signals)},
+                        {"source": "memory", **self._signal_log_context(signals)},
                     )
                 if signals is None and self._repository is not None:
                     persisted_signals = await self._repository.get_cached_signals(signal_key)
@@ -1259,7 +1259,7 @@ class StudioBacktestRunner:
                             run_id,
                             "info",
                             "Using cached workflow signals.",
-                            {"source": "database", "bars": len(signals)},
+                            {"source": "database", **self._signal_log_context(signals)},
                         )
                 if signals is None:
                     signal_done = asyncio.Event()
@@ -1294,7 +1294,7 @@ class StudioBacktestRunner:
                 run_id,
                 "info",
                 "Using optimized workflow signals for matching symbol/timeframe/date range.",
-                {"bars": len(signals)},
+                self._signal_log_context(signals),
             )
         for index, bar in enumerate(bars):
             current_time = bar["timestamp"]
@@ -2408,9 +2408,25 @@ class StudioBacktestRunner:
                 "bars": self._bars_cache_key(request),
                 "timeframes": request.timeframes,
                 "parameters": request.parameters.model_dump(mode="json", by_alias=True),
-                "signalCacheVersion": 6,
+                "signalCacheVersion": 7,
             }
         )
+
+    @staticmethod
+    def _signal_log_context(signals: list[Mapping[str, Any] | None]) -> dict[str, Any]:
+        signal_count = 0
+        replay_sources: dict[str, int] = {}
+        for signal in signals:
+            if not isinstance(signal, Mapping):
+                continue
+            signal_count += 1
+            source = str(signal.get("replaySource") or signal.get("source") or "").strip()
+            if source:
+                replay_sources[source] = replay_sources.get(source, 0) + 1
+        context: dict[str, Any] = {"bars": len(signals), "signalCount": signal_count}
+        if replay_sources:
+            context["replaySources"] = replay_sources
+        return context
 
     def _resolve_workflow_lookback(self, workflow: Any) -> int:
         lookback = 720
