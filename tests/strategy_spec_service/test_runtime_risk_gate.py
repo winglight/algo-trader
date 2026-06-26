@@ -115,6 +115,12 @@ class _FakeRiskClient:
         self.requests.append(payload)
 
 
+def test_runtime_contract_identity_cache_ttl_is_two_hours() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+
+    assert service._runtime_contract_identity_ttl_seconds == 2 * 60 * 60.0
+
+
 class _FakeOrdersClient:
     def __init__(self) -> None:
         self.intents = []
@@ -3400,6 +3406,56 @@ async def test_force_ensure_market_data_subscriptions_starts_when_snapshots_unav
     assert request.bar_timeframe == "5m"
     assert request.force_restart is True
     assert updated["runtime_state"]["subscriptionsEnsuredAt"]
+
+
+@pytest.mark.asyncio
+async def test_ensure_market_data_subscriptions_normalizes_latest_price_bar_id() -> None:
+    deployment = {
+        "deployment_id": 44,
+        "package_id": 4,
+        "version_id": 4,
+        "runtime_state": {},
+        "run_id": "spec-deployment-44",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "latest_price",
+                "timeframe": "5m",
+                "historyLookback": None,
+            }
+        ],
+    }
+    subscription_client = _UnavailableSubscriptionSnapshotClient()
+    repository = _RuntimeTriggerRepository(deployment)
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=subscription_client,
+    )
+
+    async def _bundle(_version_id: int):
+        return _bundle_stub()
+
+    async def _sync_history_cache_targets(*_args, **_kwargs):
+        return None
+
+    service._get_version_bundle_or_raise = _bundle  # type: ignore[method-assign]
+    service._sync_history_cache_targets = _sync_history_cache_targets  # type: ignore[method-assign]
+
+    updated = await service._ensure_market_data_subscriptions(
+        deployment,
+        raise_on_failure=True,
+        collect_history_snapshot=False,
+        force=True,
+    )
+
+    assert len(subscription_client.started) == 1
+    request = subscription_client.started[0]
+    assert request.subscription_id == "MNQ"
+    assert request.enable_latest_price is True
+    assert request.enable_bars is False
+    assert updated["subscription_bindings"][0]["subscriptionId"] == "MNQ"
+    assert updated["subscription_bindings"][0]["requestedSubscriptionId"] == "MNQ|bar_5m"
 
 
 @pytest.mark.asyncio

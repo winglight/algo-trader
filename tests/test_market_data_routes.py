@@ -58,8 +58,10 @@ class _FakeSubscriptionService:
                 "subscription_id": config.subscription_id,
                 "symbol": config.symbol,
                 "owner_id": owner_id,
+                "replace_subscription_id": replace_subscription_id,
                 "force_restart": force_restart,
                 "enable_ticker": config.enable_ticker,
+                "enable_latest_price": config.enable_latest_price,
                 "enable_bars": config.enable_bars,
                 "bar_timeframe": config.bar_timeframe,
             }
@@ -242,6 +244,32 @@ def test_subscription_start_honors_force_restart_when_requested() -> None:
     assert response.status_code == 200
     assert len(service.calls) == 1
     assert service.calls[0]["force_restart"] is True
+
+
+def test_subscription_start_does_not_replace_bar_stream_for_latest_price_request() -> None:
+    service = _FakeSubscriptionService()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/market/subscription/start",
+            json={
+                "subscription_id": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "sec_type": "FUT",
+                "owner_id": "account-service",
+                "source": "account-service",
+                "enable_latest_price": True,
+                "enable_bars": False,
+            },
+        )
+
+    assert response.status_code == 200
+    assert len(service.calls) == 1
+    assert service.calls[0]["subscription_id"] == "MNQ"
+    assert service.calls[0]["enable_latest_price"] is True
+    assert service.calls[0]["enable_bars"] is False
+    assert service.calls[0]["replace_subscription_id"] is None
 
 
 def test_subscription_start_rejects_bar_stream_without_timeframe() -> None:

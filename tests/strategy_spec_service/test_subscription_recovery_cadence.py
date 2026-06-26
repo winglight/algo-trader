@@ -218,7 +218,8 @@ def test_recent_push_is_not_current_when_runtime_has_not_processed_bar() -> None
     assert summaries[0]["payload"]["lastProcessedBarAt"] == (
         now - timedelta(minutes=20)
     ).isoformat()
-    assert summaries[0]["payload"]["stalenessSeconds"] >= 20 * 60
+    assert summaries[0]["payload"]["stalenessSeconds"] == 0
+    assert summaries[0]["payload"]["processingLagSeconds"] >= 20 * 60
     assert summaries[0]["occurred_at"] == (now - timedelta(minutes=20)).isoformat()
 
 

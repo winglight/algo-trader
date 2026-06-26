@@ -2559,6 +2559,15 @@ class MarketDataService:
         self._stream_stale_log_marks: dict[str, dict[str, datetime]] = {}
         self._stream_deferred_log_marks: dict[str, dict[str, datetime]] = {}
         self._stream_stale_escalation_marks: dict[str, dict[str, datetime]] = {}
+        self._stream_stale_restart_disabled_symbols = frozenset(
+            str(symbol).strip().upper()
+            for symbol in getattr(
+                self.settings,
+                "stream_watchdog_stale_restart_disabled_symbols",
+                (),
+            )
+            if str(symbol).strip()
+        )
         self._service_restart_lock = asyncio.Lock()
         self._last_service_restart_at: float | None = None
         self._last_recovery_notification_at: dict[str, datetime] = {}
@@ -3115,6 +3124,7 @@ class MarketDataService:
 
         owner_key = _normalise_owner_id(owner_id)
         subscription_id = config.subscription_id
+        requested_bars = bool(config.enable_bars)
         if subscription_id in self._dom_unsupported:
             config.enable_dom = False
 
@@ -3172,6 +3182,15 @@ class MarketDataService:
 
             if existing_handle is not None:
                 existing_config = existing_handle.config
+                if bars_required and not requested_bars:
+                    config.bar_channel = existing_config.bar_channel
+                    config.bar_throttle_seconds = existing_config.bar_throttle_seconds
+                    config.bar_size = existing_config.bar_size
+                    config.bar_duration = existing_config.bar_duration
+                    config.bar_what_to_show = existing_config.bar_what_to_show
+                    config.bar_use_rth = existing_config.bar_use_rth
+                    config.keep_up_to_date = existing_config.keep_up_to_date
+                    config.bar_timeframe = existing_config.bar_timeframe
                 if _is_default_index_future_root_config(config):
                     config.contract = None
                     config.metadata = _strip_stale_index_future_contract_metadata(config.metadata)
@@ -8515,6 +8534,27 @@ class MarketDataService:
             return False
 
         subscription_id = handle.config.subscription_id
+        symbol = _normalise_string(getattr(handle.config, "symbol", None))
+        if symbol and symbol.upper() in self._stream_stale_restart_disabled_symbols:
+            if self._should_log_stream_event(
+                self._stream_deferred_log_marks,
+                subscription_id,
+                f"{stream}:stale_escalation_disabled",
+                min_interval_seconds=300.0,
+            ):
+                LOGGER.warning(
+                    "market.subscription.persistent_stale_escalation_disabled",
+                    extra={
+                        "event": "market.subscription.persistent_stale_escalation_disabled",
+                        "subscription_id": subscription_id,
+                        "symbol": symbol,
+                        "stream": stream,
+                        "staleness_seconds": round(staleness_seconds, 3),
+                        "threshold_seconds": threshold_seconds,
+                        "reason": "symbol_disabled",
+                    },
+                )
+            return True
         paused, pause_seconds = self._live_market_data_paused(
             symbol=getattr(handle.config, "symbol", None),
             exchange=getattr(handle.config, "exchange", None),
@@ -8539,6 +8579,50 @@ class MarketDataService:
                     },
                 )
             return True
+        if stream == "latest_price":
+            details = self._latest_price_staleness_reason(
+                handle=handle,
+                latest_price_payload=self._latest_price.get(subscription_id),
+                staleness_seconds=staleness_seconds,
+                now=datetime.now(UTC),
+            )
+            if details.get("reason") == "market_data_stream_warming":
+                if self._should_log_stream_event(
+                    self._stream_deferred_log_marks,
+                    subscription_id,
+                    "latest_price:persistent_stale_warming",
+                    min_interval_seconds=60.0,
+                ):
+                    LOGGER.info(
+                        "market.subscription.latest_price_stale_warming_deferred",
+                        extra={
+                            "event": "market.subscription.latest_price_stale_warming_deferred",
+                            "subscription_id": subscription_id,
+                            "symbol": handle.config.symbol,
+                            "stream": stream,
+                            "threshold_seconds": threshold_seconds,
+                            **details,
+                        },
+                    )
+                return True
+            if self._should_log_stream_event(
+                self._stream_deferred_log_marks,
+                subscription_id,
+                "latest_price:persistent_stale_stream_only",
+                min_interval_seconds=60.0,
+            ):
+                LOGGER.warning(
+                    "market.subscription.latest_price_stale_stream_only_recovery",
+                    extra={
+                        "event": "market.subscription.latest_price_stale_stream_only_recovery",
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "stream": stream,
+                        "threshold_seconds": threshold_seconds,
+                        **details,
+                    },
+                )
+            return False
         now = datetime.now(UTC)
         cooldown_seconds = max(
             60.0,
@@ -8626,11 +8710,20 @@ class MarketDataService:
             )
             return True
 
-        await self._restart_ib_gateway(
-            reason="ib_market_data_recovery",
-            details={**details, "service_restart_result": "unavailable"},
-            reconnect_client=True,
-        )
+        if self._should_log_stream_event(
+            self._stream_deferred_log_marks,
+            subscription_id,
+            f"{stream}:persistent_stale_restart_unavailable",
+            min_interval_seconds=60.0,
+        ):
+            LOGGER.warning(
+                "market.subscription.persistent_stale_escalation_unavailable",
+                extra={
+                    "event": "market.subscription.persistent_stale_escalation_unavailable",
+                    **details,
+                    "service_restart_result": "unavailable",
+                },
+            )
         return True
 
     async def _restart_stream(self, handle: _SubscriptionHandle, stream: str) -> None:
@@ -8682,53 +8775,66 @@ class MarketDataService:
             0, int(getattr(self.settings, "stream_watchdog_restart_threshold", 0) or 0)
         )
         if threshold and attempt_number >= threshold:
-            competing_session = self._competing_live_session_snapshot()
-            if competing_session is not None:
+            if stream == "latest_price":
                 LOGGER.warning(
-                    "market.subscription.stream_restart_exhausted_competing_session",
+                    "market.subscription.latest_price_stream_restart_exhausted",
                     extra={
-                        "event": "market.subscription.stream_restart_exhausted_competing_session",
+                        "event": "market.subscription.latest_price_stream_restart_exhausted",
                         "subscription_id": subscription_id,
                         "symbol": handle.config.symbol,
                         "stream": stream,
                         "attempts": attempt_number,
-                        "competing_symbol": competing_session.get("symbol"),
+                        "reason": "stream_only_recovery",
                     },
                 )
-                await self._restart_ib_gateway(
-                    reason="ib_market_data_recovery",
+            else:
+                competing_session = self._competing_live_session_snapshot()
+                if competing_session is not None:
+                    LOGGER.warning(
+                        "market.subscription.stream_restart_exhausted_competing_session",
+                        extra={
+                            "event": "market.subscription.stream_restart_exhausted_competing_session",
+                            "subscription_id": subscription_id,
+                            "symbol": handle.config.symbol,
+                            "stream": stream,
+                            "attempts": attempt_number,
+                            "competing_symbol": competing_session.get("symbol"),
+                        },
+                    )
+                    await self._restart_ib_gateway(
+                        reason="ib_market_data_recovery",
+                        details={
+                            "subscription_id": subscription_id,
+                            "symbol": handle.config.symbol,
+                            "stream": stream,
+                            "attempts": attempt_number,
+                            "source": "stream_watchdog",
+                            "competing_symbol": competing_session.get("symbol"),
+                            "competing_stream": competing_session.get("stream"),
+                        },
+                        reconnect_client=True,
+                    )
+                    return
+                invoked = await self._request_service_restart(
+                    reason="stream_restart_exhausted",
                     details={
                         "subscription_id": subscription_id,
                         "symbol": handle.config.symbol,
                         "stream": stream,
                         "attempts": attempt_number,
-                        "source": "stream_watchdog",
-                        "competing_symbol": competing_session.get("symbol"),
-                        "competing_stream": competing_session.get("stream"),
                     },
-                    reconnect_client=True,
                 )
-                return
-            invoked = await self._request_service_restart(
-                reason="stream_restart_exhausted",
-                details={
-                    "subscription_id": subscription_id,
-                    "symbol": handle.config.symbol,
-                    "stream": stream,
-                    "attempts": attempt_number,
-                },
-            )
-            if invoked:
-                return
-            recent_service_restart = await self._has_recent_service_restart_attempt()
-            if recent_service_restart:
-                await self._handle_ib_health_alert(
-                    RuntimeError(
-                        "stale stream persisted after recent market-data service restart "
-                        f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
+                if invoked:
+                    return
+                recent_service_restart = await self._has_recent_service_restart_attempt()
+                if recent_service_restart:
+                    await self._handle_ib_health_alert(
+                        RuntimeError(
+                            "stale stream persisted after recent market-data service restart "
+                            f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
+                        )
                     )
-                )
-                return
+                    return
         try:
             if stream == "bars":
                 stopped = await handle.stop_bar_stream()
