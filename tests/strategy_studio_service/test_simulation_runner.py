@@ -2221,6 +2221,53 @@ def test_mnq_signal_rule_engine_replay_uses_shared_trendtracker_state_machine() 
     assert any(signal.get("atr") is not None for signal in signals)
 
 
+def test_quadratic_projection_replay_uses_shared_semantics() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    bars = _bars(120)
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(
+                node_id="quadratic_projection_feature_pack",
+                type="feature.indicator_pack",
+                config={
+                    "featureSetId": "quadratic_projection_features",
+                    "features": [
+                        {"type": "quadratic_regression_projection", "params": {"lookback": 20, "projectionLength": 10, "weightStrength": 1}},
+                        {"type": "regression_confidence", "params": {"threshold": 0.5}},
+                        {"type": "ema", "params": {"length": 20}},
+                        {"type": "candle_volume_delta", "params": {"lookback": 5}},
+                        {"type": "atr_projection_bands", "params": {"atrLength": 14, "dynamicAtrLookback": 20, "volatilityFactorClampMin": 0.5, "volatilityFactorClampMax": 2}},
+                    ],
+                },
+            ),
+            SimpleNamespace(
+                node_id="projection_signal_rules",
+                type="decision.signal_rule_engine",
+                config={
+                    "ruleEngineId": "quadratic_projection_bias_rules",
+                    "directions": ["long", "short"],
+                    "confidenceThreshold": 0.5,
+                },
+            ),
+        ]
+    )
+    replay_data = _ReplayData(
+        primary_symbol="MNQ",
+        primary_timeframe="5m",
+        primary_bars=bars,
+        subscriptions=[_BarSubscription(node_id=None, symbol="MNQ", timeframe="5m")],
+        bars_by_key={("MNQ", "5m"): bars},
+        bars_by_node={},
+    )
+
+    signals = runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
+
+    assert signals
+    assert all(signal.get("experimentId") == "baseline" for signal in signals)
+    assert {signal.get("replaySource") for signal in signals} == {"simulation_runner_quadratic_projection"}
+
+
 def test_mnq_signal_rule_engine_replay_does_not_emit_per_bar_same_direction_candidates() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     request = _request()

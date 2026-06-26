@@ -490,6 +490,7 @@ def _should_refresh_builtin_prompt_template(
             "workflow version",
             "如果存在 pinescript.pine，且来源是 TradingView",
             "基于 script 分析指标的交易逻辑",
+            "字符串内容中如果出现双引号",
         )
         if "preset" in template.template.lower():
             return True
@@ -1681,6 +1682,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "5. 如果存在 pinescript.pine，且来源是 TradingView，请明确说明脚本中指标、信号、过滤条件、出入场/告警条件的交易含义，并基于 script 分析指标的交易逻辑，不要只评价页面描述。\n"
                 "6. recommendedAction 只能使用 reject、watch 或 review。\n"
                 "7. review 区间的建议应表述为先生成 research workflow draft 或 workflow version，补齐 strategy backtest、执行模型和风控约束后，再决定是否进入正式 Workflow/Backtest；不要使用已移除的模板化方案相关概念。\n"
+                "8. 输出必须是可被 JSON.parse 直接解析的严格 JSON；字符串内容中如果出现双引号，例如 Pine Script 片段 input.timeframe(\"25\")，必须写成 input.timeframe(\\\"25\\\")，不要输出未转义的内部引号。\n"
                 "\n"
                 "输出 JSON 结构必须包含:\n"
                 "{\n"

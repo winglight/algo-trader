@@ -61,6 +61,22 @@ def _legacy_workflow() -> StrategyStudioWorkflowDefinition:
     )
 
 
+@pytest.mark.asyncio
+async def test_guest_workspace_migration_updates_admin_owner(tmp_path) -> None:
+    service = _service(tmp_path)
+
+    result = await service.migrate_guest_resources_to_admin(
+        target_user_id="user_admin",
+        target_tenant_id="tenant_admin",
+    )
+    workspace = service.list_workspaces().items[0]
+
+    assert result["migratedResources"]["workspaces"] == 1
+    assert workspace.owner_user_id == "user_admin"
+    assert workspace.tenant_id == "tenant_admin"
+    assert workspace.name == "Admin Strategy Studio"
+
+
 class _WorkflowVersionUpdatedAtStore:
     def __init__(self, workflow: StrategyStudioWorkflowDefinition, source_workspace_id: str) -> None:
         self._workflow = workflow
