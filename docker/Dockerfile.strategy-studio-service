@@ -9,7 +9,14 @@ ARG PIP_DEFAULT_TIMEOUT=180
 RUN pip install --no-cache-dir --timeout "${PIP_DEFAULT_TIMEOUT}" --retries 5 \
         -i "${PIP_INDEX_URL}" --trusted-host "${PIP_TRUSTED_HOST}" \
         "playwright>=1.44.0,<2.0" && \
-    python -m playwright install --with-deps chromium
+    python -m playwright install --with-deps chromium chrome
+RUN python - <<'PY'
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(headless=True, channel="chrome")
+    browser.close()
+PY
 RUN pip install --no-cache-dir --timeout "${PIP_DEFAULT_TIMEOUT}" --retries 5 \
         -i "${PIP_INDEX_URL}" --trusted-host "${PIP_TRUSTED_HOST}" \
         "yt-dlp>=2024.7.1"

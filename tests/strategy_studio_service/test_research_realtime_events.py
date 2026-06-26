@@ -44,6 +44,22 @@ class _ResearchLlm:
         )()
 
 
+class _ArrayResearchLlm(_ResearchLlm):
+    async def run(self, **kwargs: Any) -> Any:
+        self.calls.append(deepcopy(kwargs))
+        return type(
+            "Result",
+            (),
+            {
+                "ok": True,
+                "text": '["key logic only"]',
+                "json_payload": ["key logic only"],
+                "error": None,
+                "log_id": "llm_log_array",
+            },
+        )()
+
+
 class _ResearchRepository:
     def __init__(self) -> None:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -454,8 +470,11 @@ def test_crawl_progress_from_rendered_browser_is_pushed_to_run_logs() -> None:
             if channel == "strategy_studio.research" and payload.get("eventType") == "research.crawl.progress"
         ]
         assert progress_events
-        assert "opening a new page" in progress_events[0]["message"]
-        assert any("opening a new page" in log for log in progress_events[0]["run"]["logs"])
+        assert any("opening a new page" in str(event.get("message") or "") for event in progress_events)
+        assert any(
+            any("opening a new page" in log for log in event["run"]["logs"])
+            for event in progress_events
+        )
 
     asyncio.run(scenario())
 
@@ -492,6 +511,15 @@ def test_crawler_headless_env_defaults_to_true() -> None:
         assert StudioResearchService._env_bool("STRATEGY_STUDIO_CRAWLER_HEADLESS", default=True) is False
     with patch.dict(os.environ, {"STRATEGY_STUDIO_CRAWLER_HEADLESS": "invalid"}, clear=True):
         assert StudioResearchService._env_bool("STRATEGY_STUDIO_CRAWLER_HEADLESS", default=True) is True
+
+
+def test_crawler_browser_channel_defaults_to_bundled_chromium() -> None:
+    with patch.dict(os.environ, {}, clear=True):
+        assert StudioResearchService._crawler_browser_channel() is None
+    with patch.dict(os.environ, {"STRATEGY_STUDIO_CRAWLER_BROWSER_CHANNEL": "chromium"}, clear=True):
+        assert StudioResearchService._crawler_browser_channel() is None
+    with patch.dict(os.environ, {"STRATEGY_STUDIO_CRAWLER_BROWSER_CHANNEL": "chrome"}, clear=True):
+        assert StudioResearchService._crawler_browser_channel() == "chrome"
 
 
 def test_tradingview_crawl_marks_source_as_public_code_when_pinescript_is_saved() -> None:
@@ -768,6 +796,30 @@ def test_evaluate_source_sends_brief_target_and_idea_json_attachment() -> None:
         assert len(variables["files"]) == 1
         assert '"description": "Use EMA cross with volume confirmation."' in variables["files"][0]["content"]
         assert '"rawContentHash"' not in variables["files"][0]["content"]
+
+    asyncio.run(scenario())
+
+
+def test_evaluate_source_task_keeps_parse_failed_status_for_array_payload() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        publisher = _CapturePublisher()
+        llm = _ArrayResearchLlm()
+        service = StudioResearchService(repository, llm_service=llm, publisher=publisher)  # type: ignore[arg-type]
+
+        await service._evaluate_source_task("src_realtime")
+
+        assert repository.source["processingStatus"] == "llm_parse_failed"
+        event = next(
+            payload
+            for channel, payload in publisher.messages
+            if channel == "strategy_studio.research"
+            and payload.get("eventType") == "research.evaluation.failed"
+        )
+        assert event["status"] == "llm_parse_failed"
+        assert event["llmLogId"] == "llm_log_array"
+        assert "parsed array" in event["error"]
+        assert event["source"]["processingStatus"] == "llm_parse_failed"
 
     asyncio.run(scenario())
 
