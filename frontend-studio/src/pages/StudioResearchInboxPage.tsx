@@ -29,6 +29,7 @@ interface StudioResearchInboxPageProps {
 }
 
 type SubtitleJobStatus = 'queued' | 'running' | 'completed' | 'failed';
+type EvaluationRunStatus = 'queued' | 'running' | 'completed' | 'failed';
 
 interface SubtitleJobState {
   status: SubtitleJobStatus;
@@ -37,6 +38,16 @@ interface SubtitleJobState {
   format?: string;
   source?: string;
   updatedAt: string;
+}
+
+interface EvaluationRunState {
+  sourceId: string;
+  title: string;
+  status: EvaluationRunStatus;
+  message: string;
+  updatedAt: string;
+  evaluation?: Record<string, unknown> | null;
+  logs: string[];
 }
 
 const defaultSettings: StudioResearchSettings = {
@@ -85,7 +96,11 @@ const statusLabels: Record<string, string> = {
   review: 'RV',
   user_review: 'RV',
   reject: 'RJ',
-  user_reject: 'RJ'
+  user_reject: 'RJ',
+  llm_parse_failed: 'LP',
+  llm_request_failed: 'LF',
+  llm_not_configured: 'NC',
+  llm_disabled: 'LD'
 };
 const formatDateTime = (value: string | null | undefined): string => {
   if (!value) {
@@ -168,12 +183,26 @@ const stripJsonFence = (value: string): string => {
   const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return match ? match[1].trim() : trimmed;
 };
+const jsonSyntaxLocation = (value: string, position: number): string => {
+  const before = value.slice(0, Math.max(position, 0));
+  const line = before.split('\n').length;
+  const lastBreak = before.lastIndexOf('\n');
+  const column = before.length - lastBreak;
+  return `line ${line}, column ${column}`;
+};
+const formatJsonParseError = (value: string, error: unknown): string => {
+  const message = error instanceof Error ? error.message : String(error);
+  const positionMatch = message.match(/position\s+(\d+)/i);
+  const location = positionMatch ? ` at ${jsonSyntaxLocation(value, Number(positionMatch[1]))}` : '';
+  return `AI evaluation must be valid JSON${location}: ${message}. JSON strings must escape inner double quotes, for example input.timeframe(\\\"\\\").`;
+};
 const parseManualEvaluationInput = (value: string): Record<string, unknown> => {
+  const jsonText = stripJsonFence(value);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stripJsonFence(value));
-  } catch {
-    throw new Error('AI evaluation must be valid JSON.');
+    parsed = JSON.parse(jsonText);
+  } catch (nextError) {
+    throw new Error(formatJsonParseError(jsonText, nextError));
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('AI evaluation must be a JSON object.');
@@ -297,6 +326,20 @@ const runProgressText = (run: StudioResearchCollectRun): string => {
   }
   return `${run.totalCreated} created · ${run.totalDuplicates} dup · ${run.totalFailed} failed`;
 };
+const runOutcomeText = (run: StudioResearchCollectRun): string | null => {
+  if (run.status === 'completed' || run.status === 'completed_with_errors') {
+    const completed = run.items.filter((item) => item.status === 'completed').length;
+    const failed = run.items.filter((item) => item.status === 'failed').length;
+    return failed > 0
+      ? `Finished with ${completed} completed and ${failed} failed.`
+      : `Finished successfully with ${completed} completed.`;
+  }
+  if (run.status === 'failed') {
+    return 'Crawl failed.';
+  }
+  const latestLog = run.logs[run.logs.length - 1]?.trim();
+  return latestLog || null;
+};
 const sourceString = (source: Record<string, unknown>, key: string): string | null => {
   const value = source[key];
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -384,6 +427,13 @@ const mergeCollectRun = (items: StudioResearchCollectRun[], run: StudioResearchC
   return next;
 };
 const appendCollectRunLog = (run: StudioResearchCollectRun, message: string): StudioResearchCollectRun => {
+  const normalized = message.trim();
+  if (!normalized || run.logs[run.logs.length - 1] === normalized) {
+    return run;
+  }
+  return { ...run, logs: [...run.logs, normalized] };
+};
+const appendEvaluationLog = (run: EvaluationRunState, message: string): EvaluationRunState => {
   const normalized = message.trim();
   if (!normalized || run.logs[run.logs.length - 1] === normalized) {
     return run;
@@ -496,6 +546,8 @@ function StudioResearchInboxPage({
   const [collecting, setCollecting] = useState(false);
   const [collectRuns, setCollectRuns] = useState<StudioResearchCollectRun[]>([]);
   const [activeCollectRun, setActiveCollectRun] = useState<StudioResearchCollectRun | null>(null);
+  const [evaluationModalOpen, setEvaluationModalOpen] = useState(false);
+  const [activeEvaluationRun, setActiveEvaluationRun] = useState<EvaluationRunState | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'ideas' | 'runs'>('ideas');
   const activeCollectRunIdRef = useRef<string | null>(null);
   const manualModalDismiss = useTopModalDismiss(manualModalOpen, () => setManualModalOpen(false));
@@ -507,6 +559,7 @@ function StudioResearchInboxPage({
   const duplicateModalDismiss = useTopModalDismiss(duplicateModalOpen, () => setDuplicateModalOpen(false));
   const deleteConfirmModalDismiss = useTopModalDismiss(Boolean(deleteTarget), () => setDeleteTarget(null));
   const collectModalDismiss = useTopModalDismiss(collectModalOpen, () => setCollectModalOpen(false));
+  const evaluationModalDismiss = useTopModalDismiss(evaluationModalOpen, () => setEvaluationModalOpen(false));
   const [manualInput, setManualInput] = useState('');
   const [sourceManualInput, setSourceManualInput] = useState('');
   const [sourceManualEvaluationInput, setSourceManualEvaluationInput] = useState('');
@@ -534,6 +587,41 @@ function StudioResearchInboxPage({
   const selected = useMemo(
     () => sources.find((item) => item.sourceId === selectedId) ?? sources[0] ?? null,
     [selectedId, sources]
+  );
+  const sourceTitleById = useCallback((sourceId: string): string => (
+    sources.find((item) => item.sourceId === sourceId)?.title ?? sourceId
+  ), [sources]);
+  const updateEvaluationRun = useCallback((
+    sourceId: string,
+    status: EvaluationRunStatus,
+    message: string,
+    options: { source?: StudioResearchSource | null; evaluation?: Record<string, unknown> | null } = {}
+  ) => {
+    const updatedAt = new Date().toISOString();
+    const title = options.source?.title ?? sourceTitleById(sourceId);
+    setActiveEvaluationRun((current) => {
+      const base: EvaluationRunState = current?.sourceId === sourceId ? current : {
+        sourceId,
+        title,
+        status,
+        message,
+        updatedAt,
+        evaluation: null,
+        logs: []
+      };
+      return appendEvaluationLog({
+        ...base,
+        title,
+        status,
+        message,
+        updatedAt,
+        evaluation: options.evaluation ?? options.source?.latestEvaluation ?? base.evaluation ?? null
+      }, `${formatDateTime(updatedAt)} · ${status}: ${message}`);
+    });
+  }, [sourceTitleById]);
+  const activeCollectRunOutcome = useMemo(
+    () => activeCollectRun ? runOutcomeText(activeCollectRun) : null,
+    [activeCollectRun]
   );
   const selectedMediaUrls = useMemo(() => {
     const raw = selected?.source?.mediaUrls;
@@ -736,6 +824,14 @@ function StudioResearchInboxPage({
           if (isResearchSource(source)) {
             setSources((current) => mergeSource(current, source));
           }
+          if (eventType === 'research.crawl.queued' || eventType === 'research.crawl.running' || eventType === 'research.crawl.started') {
+            if (eventSourceId) {
+              setCrawlingSourceId(eventSourceId);
+            }
+            if (eventType === 'research.crawl.running') {
+              setFeedback('Crawl started.');
+            }
+          }
           if (eventType === 'research.crawl.progress') {
             const message = typeof payload.message === 'string' ? payload.message.trim() : '';
             const runId = typeof payload.runId === 'string'
@@ -754,9 +850,32 @@ function StudioResearchInboxPage({
               });
             }
           }
+          if (eventType === 'research.crawl.completed') {
+            if (eventSourceId) {
+              setCrawlingSourceId((current) => current === eventSourceId ? null : current);
+            }
+            const title = typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : '';
+            setFeedback(title ? `Crawl completed: ${title}` : 'Crawl completed.');
+          }
+          if (eventType === 'research.crawl.failed') {
+            if (eventSourceId) {
+              setCrawlingSourceId((current) => current === eventSourceId ? null : current);
+            }
+            const message = typeof payload.error === 'string' && payload.error.trim()
+              ? payload.error.trim()
+              : 'Crawl failed.';
+            setError(message);
+          }
           if (eventType === 'research.evaluation.queued' || eventType === 'research.evaluation.started') {
             if (eventSourceId) {
               setEvaluatingSourceId(eventSourceId);
+              setEvaluationModalOpen(true);
+              updateEvaluationRun(
+                eventSourceId,
+                eventType === 'research.evaluation.started' ? 'running' : 'queued',
+                eventType === 'research.evaluation.started' ? 'Evaluation request sent to LLM.' : 'Evaluation queued.',
+                { source: isResearchSource(source) ? source : null }
+              );
             }
             if (eventType === 'research.evaluation.started') {
               setFeedback('Evaluation started.');
@@ -765,6 +884,18 @@ function StudioResearchInboxPage({
           if (eventType === 'research.evaluation.completed') {
             if (eventSourceId) {
               setEvaluatingSourceId((current) => current === eventSourceId ? null : current);
+              const evaluation = isRecord(payload.evaluation) ? payload.evaluation : isResearchSource(source) ? source.latestEvaluation ?? null : null;
+              updateEvaluationRun(eventSourceId, 'completed', 'Evaluation saved to idea.', {
+                source: isResearchSource(source) ? source : null,
+                evaluation
+              });
+              if (evaluation) {
+                setSources((current) => current.map((item) => (
+                  item.sourceId === eventSourceId
+                    ? { ...item, processingStatus: 'evaluated', latestEvaluation: evaluation }
+                    : item
+                )));
+              }
             }
             setFeedback('Evaluation completed.');
           }
@@ -775,6 +906,15 @@ function StudioResearchInboxPage({
             const message = typeof payload.error === 'string' && payload.error.trim()
               ? payload.error.trim()
               : 'Evaluation failed.';
+            if (eventSourceId) {
+              setEvaluationModalOpen(true);
+              updateEvaluationRun(eventSourceId, 'failed', message, { source: isResearchSource(source) ? source : null });
+            }
+            dispatch(addToast({
+              message,
+              variant: 'error',
+              duration: 3000
+            }));
             setError(message);
           }
           if (eventType === 'research.subtitles.queued' || eventType === 'research.subtitles.started') {
@@ -867,7 +1007,7 @@ function StudioResearchInboxPage({
       }
       subscription.dispose();
     };
-  }, [dispatch]);
+  }, [dispatch, updateEvaluationRun]);
 
   useEffect(() => {
     if (!selected || selected.sourceType !== 'github' || selectedReadmeMarkdown) {
@@ -979,20 +1119,33 @@ function StudioResearchInboxPage({
     setError(null);
     setFeedback(null);
     setEvaluatingSourceId(sourceId);
+    setEvaluationModalOpen(true);
+    updateEvaluationRun(sourceId, 'queued', 'Queueing evaluation request.');
     try {
       const result = await evaluateResearchSource(sourceId);
       if (!result.ok) {
         setEvaluatingSourceId((current) => current === sourceId ? null : current);
-        setError(result.error || 'Evaluation failed.');
+        const message = result.error || 'Evaluation failed.';
+        updateEvaluationRun(sourceId, 'failed', message, { source: result.source ?? null });
+        dispatch(addToast({ message, variant: 'error', duration: 3000 }));
+        setError(message);
         return;
       }
       if (result.source) {
         setSources((current) => mergeSource(current, result.source as StudioResearchSource));
       }
-      setFeedback(result.status === 'queued' ? 'Evaluation queued.' : 'Evaluation started.');
+      const message = result.status === 'queued' ? 'Evaluation queued.' : 'Evaluation started.';
+      updateEvaluationRun(sourceId, result.status === 'queued' ? 'queued' : 'running', message, {
+        source: result.source ?? null,
+        evaluation: result.evaluation ?? null
+      });
+      setFeedback(message);
     } catch (nextError) {
       setEvaluatingSourceId((current) => current === sourceId ? null : current);
-      setError(nextError instanceof Error ? nextError.message : 'Failed to queue evaluation.');
+      const message = nextError instanceof Error ? nextError.message : 'Failed to queue evaluation.';
+      updateEvaluationRun(sourceId, 'failed', message);
+      dispatch(addToast({ message, variant: 'error', duration: 3000 }));
+      setError(message);
     }
   };
 
@@ -1924,6 +2077,9 @@ function StudioResearchInboxPage({
                   <span>Results</span>
                   <strong>{runProgressText(activeCollectRun)}</strong>
                 </div>
+                {activeCollectRunOutcome ? (
+                  <div className={styles.crawlOutcome}>{activeCollectRunOutcome}</div>
+                ) : null}
                 <div className={styles.collectItems}>
                   {activeCollectRun.items.length ? activeCollectRun.items.map((item, index) => (
                     <div key={item.sourceId || `${item.sourceType}-${item.url || 'missing'}-${index}`}>
@@ -1941,6 +2097,61 @@ function StudioResearchInboxPage({
               </>
             ) : (
               <div className={styles.empty}>No collect run selected.</div>
+            )}
+          </div>
+        </div>
+      ) : null}
+      {evaluationModalOpen ? (
+        <div className={styles.modalBackdrop} role="presentation" onClick={evaluationModalDismiss.handleBackdropClick}>
+          <div className={styles.modal}>
+            <div className={styles.modalHeader}>
+              <h3>Evaluation Progress</h3>
+              <button type="button" aria-label="Close" onClick={() => setEvaluationModalOpen(false)}>×</button>
+            </div>
+            {activeEvaluationRun ? (
+              <>
+                <div className={styles.metaGrid}>
+                  <span>Source</span>
+                  <strong>{activeEvaluationRun.title}</strong>
+                  <span>Source ID</span>
+                  <strong>{activeEvaluationRun.sourceId}</strong>
+                  <span>Status</span>
+                  <strong>{activeEvaluationRun.status}</strong>
+                  <span>Updated</span>
+                  <strong>{formatDateTime(activeEvaluationRun.updatedAt)}</strong>
+                </div>
+                <div className={styles.evaluationProgressPanel}>
+                  <span className={
+                    activeEvaluationRun.status === 'completed'
+                      ? styles.subtitleStatusCompleted
+                      : activeEvaluationRun.status === 'failed'
+                        ? styles.subtitleStatusFailed
+                        : styles.subtitleStatusRunning
+                  }>
+                    {activeEvaluationRun.status}
+                  </span>
+                  <p>{activeEvaluationRun.message}</p>
+                </div>
+                {activeEvaluationRun.evaluation ? (
+                  <div className={styles.evaluationPanel}>
+                    <div>
+                      <span>Recommended</span>
+                      <p>{evaluationText(activeEvaluationRun.evaluation, 'recommendedAction')}</p>
+                    </div>
+                    <div>
+                      <span>Strategy summary</span>
+                      <p>{evaluationText(activeEvaluationRun.evaluation, 'strategySummary')}</p>
+                    </div>
+                    <div>
+                      <span>Reasoning</span>
+                      <p>{evaluationText(activeEvaluationRun.evaluation, 'reasoningSummary')}</p>
+                    </div>
+                  </div>
+                ) : null}
+                <pre>{activeEvaluationRun.logs.join('\n')}</pre>
+              </>
+            ) : (
+              <div className={styles.empty}>No evaluation run selected.</div>
             )}
           </div>
         </div>

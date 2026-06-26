@@ -68,6 +68,13 @@ _RESEARCH_EVENT_CHANNEL = "strategy_studio.research"
 LOGGER = logging.getLogger(__name__)
 
 
+class ResearchEvaluationError(RuntimeError):
+    def __init__(self, message: str, *, status: str, llm_log_id: str | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.llm_log_id = llm_log_id
+
+
 class StudioResearchService:
     def __init__(
         self,
@@ -391,8 +398,12 @@ class StudioResearchService:
                 )
             source_type = self._infer_source_type_from_url(url)
             if source_type == "youtube":
+                if run_id:
+                    await self._append_crawl_run_log(run_id, source_id, f"fetching YouTube subtitles for {url}")
                 candidate = await self._fetch_youtube_subtitle_candidate(source, url)
             else:
+                if run_id:
+                    await self._append_crawl_run_log(run_id, source_id, f"opening rendered crawler for {url}")
                 progress_callback = None
                 if run_id:
                     loop = asyncio.get_running_loop()
@@ -562,6 +573,7 @@ class StudioResearchService:
             logs.append(message)
             run["logs"] = logs
             stored = await self._repository.save_collect_run(run)
+        LOGGER.info("Research crawl progress for %s/%s: %s", run_id, source_id, message)
         await self._publish_research_event(
             "research.crawl.progress",
             {
@@ -1021,12 +1033,16 @@ class StudioResearchService:
                 {"sourceId": source_id, "status": "failed", "error": "Source not found"},
             )
         except Exception as exc:
+            failure_status = getattr(exc, "status", "llm_request_failed")
             try:
-                await self._repository.update_source_status(source_id, "llm_request_failed")
+                await self._repository.update_source_status(source_id, failure_status)
                 refreshed = await self._repository.get_source(source_id)
             except Exception:
                 refreshed = None
-            payload = {"sourceId": source_id, "status": "failed", "error": str(exc)}
+            payload = {"sourceId": source_id, "status": failure_status, "error": str(exc)}
+            llm_log_id = getattr(exc, "llm_log_id", None)
+            if llm_log_id:
+                payload["llmLogId"] = llm_log_id
             if refreshed is not None:
                 summary = await self._source_summary(refreshed)
                 payload["source"] = summary.model_dump(by_alias=True)
@@ -1039,10 +1055,10 @@ class StudioResearchService:
         settings, _ = await self.get_settings()
         if not settings.llm.enabled:
             await self._repository.update_source_status(source_id, "llm_disabled")
-            raise RuntimeError("Research LLM evaluation is disabled")
+            raise ResearchEvaluationError("Research LLM evaluation is disabled", status="llm_disabled")
         if self._llm_service is None:
             await self._repository.update_source_status(source_id, "llm_not_configured")
-            raise RuntimeError("LLM service is not configured")
+            raise ResearchEvaluationError("LLM service is not configured", status="llm_not_configured")
         result = await self._llm_service.run(
             module="strategy_research_evaluation",
             template_id=settings.llm.evaluation_template_id,
@@ -1054,10 +1070,38 @@ class StudioResearchService:
         )
         if not result.ok:
             await self._repository.update_source_status(source_id, "llm_request_failed")
-            raise RuntimeError(result.error or "LLM request failed")
+            LOGGER.error(
+                "Research evaluation LLM request failed",
+                extra={
+                    "event": "strategy_studio.research.evaluate.llm_request_failed",
+                    "source_id": source_id,
+                    "llm_log_id": result.log_id,
+                    "error": result.error,
+                },
+            )
+            raise ResearchEvaluationError(
+                result.error or "LLM request failed",
+                status="llm_request_failed",
+                llm_log_id=result.log_id,
+            )
         if not isinstance(result.json_payload, dict):
             await self._repository.update_source_status(source_id, "llm_parse_failed")
-            raise RuntimeError("LLM response did not contain a JSON object")
+            payload_type = "array" if isinstance(result.json_payload, list) else type(result.json_payload).__name__
+            LOGGER.error(
+                "Research evaluation LLM response is not a JSON object",
+                extra={
+                    "event": "strategy_studio.research.evaluate.llm_parse_failed",
+                    "source_id": source_id,
+                    "llm_log_id": result.log_id,
+                    "payload_type": payload_type,
+                    "response_preview": str(result.text or "")[:800],
+                },
+            )
+            raise ResearchEvaluationError(
+                f"LLM response did not contain a JSON object; parsed {payload_type}",
+                status="llm_parse_failed",
+                llm_log_id=result.log_id,
+            )
         evaluation = dict(result.json_payload)
         evaluation.setdefault("sourceId", source_id)
         evaluation.setdefault("recommendedAction", self._recommend_action(evaluation, settings))
@@ -1630,7 +1674,7 @@ class StudioResearchService:
             raise RuntimeError("playwright is not installed in the Strategy Studio service container")
         cdp_url = os.environ.get("STRATEGY_STUDIO_CRAWLER_CDP_URL", "").strip()
         user_data_dir = os.environ.get("STRATEGY_STUDIO_CRAWLER_USER_DATA_DIR", "").strip()
-        browser_channel = os.environ.get("STRATEGY_STUDIO_CRAWLER_BROWSER_CHANNEL", "chrome").strip() or None
+        browser_channel = self._crawler_browser_channel()
         headless = self._env_bool("STRATEGY_STUDIO_CRAWLER_HEADLESS", default=True)
         manual_timeout_seconds = self._crawler_manual_intervention_timeout_seconds()
         with sync_playwright() as playwright:
@@ -1640,10 +1684,12 @@ class StudioResearchService:
             connected_over_cdp = False
             try:
                 if cdp_url:
+                    self._emit_rendered_crawl_progress(f"connecting to crawler browser over CDP for {url}")
                     browser = playwright.chromium.connect_over_cdp(cdp_url, timeout=15000)
                     context = browser.contexts[0] if browser.contexts else browser.new_context()
                     connected_over_cdp = True
                 elif user_data_dir:
+                    self._emit_rendered_crawl_progress(f"launching persistent crawler browser for {url}")
                     context = playwright.chromium.launch_persistent_context(
                         user_data_dir=user_data_dir,
                         headless=headless,
@@ -1654,6 +1700,7 @@ class StudioResearchService:
                         viewport={"width": 1440, "height": 1100},
                     )
                 else:
+                    self._emit_rendered_crawl_progress(f"launching crawler browser for {url}")
                     browser = playwright.chromium.launch(headless=headless, channel=browser_channel)
                     context = browser.new_context(
                         user_agent=self._browser_user_agent(),
@@ -1661,24 +1708,34 @@ class StudioResearchService:
                         timezone_id="America/New_York",
                         viewport={"width": 1440, "height": 1100},
                     )
+                self._emit_rendered_crawl_progress(f"crawler browser ready for {url}")
                 page = context.new_page()
                 page.set_default_timeout(5000 if source_type == "tradingview" else 15000)
                 try:
+                    self._emit_rendered_crawl_progress(f"loading rendered page for {url}")
                     page.goto(url, wait_until="domcontentloaded", timeout=30000 if source_type == "tradingview" else 45000)
+                    self._emit_rendered_crawl_progress(f"rendered page loaded for {url}")
                 except PlaywrightTimeoutError:
                     if source_type != "tradingview":
                         raise
+                    self._emit_rendered_crawl_progress(
+                        f"TradingView page timed out before domcontentloaded; continuing with current browser state for {url}"
+                    )
                     LOGGER.warning(
                         "TradingView detail page timed out before domcontentloaded; continuing with current browser state: %s",
                         url,
                     )
                 self._wait_for_rendered_page_ready(page, source_type=source_type, requested_url=url)
+                self._emit_rendered_crawl_progress(f"rendered page ready for {url}")
                 page.wait_for_timeout(2500)
                 self._prepare_rendered_page_for_snapshot(
                     page,
                     scroll_steps=0 if source_type == "tradingview" else 4,
                 )
                 title, body_text, final_url = self._rendered_page_snapshot(page, url)
+                self._emit_rendered_crawl_progress(
+                    f"captured rendered page snapshot for {url}: title={title!r}, textLength={len(body_text)}"
+                )
                 manual_reason = self._rendered_crawl_manual_intervention_reason(
                     source_type=source_type,
                     requested_url=url,
@@ -2346,6 +2403,13 @@ class StudioResearchService:
             LOGGER.warning("Invalid STRATEGY_STUDIO_CRAWLER_MANUAL_INTERVENTION_TIMEOUT_SECONDS=%r; waiting indefinitely", raw_value)
             return None
         return value if value > 0 else None
+
+    @staticmethod
+    def _crawler_browser_channel() -> str | None:
+        raw_value = os.environ.get("STRATEGY_STUDIO_CRAWLER_BROWSER_CHANNEL", "").strip()
+        if raw_value.lower() in {"", "bundled", "chromium", "playwright"}:
+            return None
+        return raw_value
 
     def _wait_for_manual_rendered_crawl_intervention(
         self,
