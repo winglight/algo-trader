@@ -8579,6 +8579,50 @@ class MarketDataService:
                     },
                 )
             return True
+        if stream == "latest_price":
+            details = self._latest_price_staleness_reason(
+                handle=handle,
+                latest_price_payload=self._latest_price.get(subscription_id),
+                staleness_seconds=staleness_seconds,
+                now=datetime.now(UTC),
+            )
+            if details.get("reason") == "market_data_stream_warming":
+                if self._should_log_stream_event(
+                    self._stream_deferred_log_marks,
+                    subscription_id,
+                    "latest_price:persistent_stale_warming",
+                    min_interval_seconds=60.0,
+                ):
+                    LOGGER.info(
+                        "market.subscription.latest_price_stale_warming_deferred",
+                        extra={
+                            "event": "market.subscription.latest_price_stale_warming_deferred",
+                            "subscription_id": subscription_id,
+                            "symbol": handle.config.symbol,
+                            "stream": stream,
+                            "threshold_seconds": threshold_seconds,
+                            **details,
+                        },
+                    )
+                return True
+            if self._should_log_stream_event(
+                self._stream_deferred_log_marks,
+                subscription_id,
+                "latest_price:persistent_stale_stream_only",
+                min_interval_seconds=60.0,
+            ):
+                LOGGER.warning(
+                    "market.subscription.latest_price_stale_stream_only_recovery",
+                    extra={
+                        "event": "market.subscription.latest_price_stale_stream_only_recovery",
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "stream": stream,
+                        "threshold_seconds": threshold_seconds,
+                        **details,
+                    },
+                )
+            return False
         now = datetime.now(UTC)
         cooldown_seconds = max(
             60.0,
@@ -8666,11 +8710,20 @@ class MarketDataService:
             )
             return True
 
-        await self._restart_ib_gateway(
-            reason="ib_market_data_recovery",
-            details={**details, "service_restart_result": "unavailable"},
-            reconnect_client=True,
-        )
+        if self._should_log_stream_event(
+            self._stream_deferred_log_marks,
+            subscription_id,
+            f"{stream}:persistent_stale_restart_unavailable",
+            min_interval_seconds=60.0,
+        ):
+            LOGGER.warning(
+                "market.subscription.persistent_stale_escalation_unavailable",
+                extra={
+                    "event": "market.subscription.persistent_stale_escalation_unavailable",
+                    **details,
+                    "service_restart_result": "unavailable",
+                },
+            )
         return True
 
     async def _restart_stream(self, handle: _SubscriptionHandle, stream: str) -> None:
@@ -8722,53 +8775,66 @@ class MarketDataService:
             0, int(getattr(self.settings, "stream_watchdog_restart_threshold", 0) or 0)
         )
         if threshold and attempt_number >= threshold:
-            competing_session = self._competing_live_session_snapshot()
-            if competing_session is not None:
+            if stream == "latest_price":
                 LOGGER.warning(
-                    "market.subscription.stream_restart_exhausted_competing_session",
+                    "market.subscription.latest_price_stream_restart_exhausted",
                     extra={
-                        "event": "market.subscription.stream_restart_exhausted_competing_session",
+                        "event": "market.subscription.latest_price_stream_restart_exhausted",
                         "subscription_id": subscription_id,
                         "symbol": handle.config.symbol,
                         "stream": stream,
                         "attempts": attempt_number,
-                        "competing_symbol": competing_session.get("symbol"),
+                        "reason": "stream_only_recovery",
                     },
                 )
-                await self._restart_ib_gateway(
-                    reason="ib_market_data_recovery",
+            else:
+                competing_session = self._competing_live_session_snapshot()
+                if competing_session is not None:
+                    LOGGER.warning(
+                        "market.subscription.stream_restart_exhausted_competing_session",
+                        extra={
+                            "event": "market.subscription.stream_restart_exhausted_competing_session",
+                            "subscription_id": subscription_id,
+                            "symbol": handle.config.symbol,
+                            "stream": stream,
+                            "attempts": attempt_number,
+                            "competing_symbol": competing_session.get("symbol"),
+                        },
+                    )
+                    await self._restart_ib_gateway(
+                        reason="ib_market_data_recovery",
+                        details={
+                            "subscription_id": subscription_id,
+                            "symbol": handle.config.symbol,
+                            "stream": stream,
+                            "attempts": attempt_number,
+                            "source": "stream_watchdog",
+                            "competing_symbol": competing_session.get("symbol"),
+                            "competing_stream": competing_session.get("stream"),
+                        },
+                        reconnect_client=True,
+                    )
+                    return
+                invoked = await self._request_service_restart(
+                    reason="stream_restart_exhausted",
                     details={
                         "subscription_id": subscription_id,
                         "symbol": handle.config.symbol,
                         "stream": stream,
                         "attempts": attempt_number,
-                        "source": "stream_watchdog",
-                        "competing_symbol": competing_session.get("symbol"),
-                        "competing_stream": competing_session.get("stream"),
                     },
-                    reconnect_client=True,
                 )
-                return
-            invoked = await self._request_service_restart(
-                reason="stream_restart_exhausted",
-                details={
-                    "subscription_id": subscription_id,
-                    "symbol": handle.config.symbol,
-                    "stream": stream,
-                    "attempts": attempt_number,
-                },
-            )
-            if invoked:
-                return
-            recent_service_restart = await self._has_recent_service_restart_attempt()
-            if recent_service_restart:
-                await self._handle_ib_health_alert(
-                    RuntimeError(
-                        "stale stream persisted after recent market-data service restart "
-                        f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
+                if invoked:
+                    return
+                recent_service_restart = await self._has_recent_service_restart_attempt()
+                if recent_service_restart:
+                    await self._handle_ib_health_alert(
+                        RuntimeError(
+                            "stale stream persisted after recent market-data service restart "
+                            f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
+                        )
                     )
-                )
-                return
+                    return
         try:
             if stream == "bars":
                 stopped = await handle.stop_bar_stream()
