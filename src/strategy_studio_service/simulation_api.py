@@ -113,11 +113,14 @@ async def delete_simulation_runs(
 
 @router.get("/strategy-studio/simulations/runs/{run_id}", response_model=StudioSimulationRunResponse)
 async def get_simulation_run(run_id: str, request: Request) -> StudioSimulationRunResponse:
+    runner = _runner(request)
     try:
-        run = await _runner(request).get_run(run_id)
+        run = await runner.get_run(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
-    return StudioSimulationRunResponse(run=run)
+    stored_request = await runner.repository.get_request(run_id)
+    request_payload = stored_request.model_dump(mode="json", by_alias=True) if stored_request is not None else None
+    return StudioSimulationRunResponse(run=run, request=request_payload)
 
 
 @router.post(

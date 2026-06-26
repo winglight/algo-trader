@@ -194,6 +194,7 @@ class StudioSimulationBulkDeleteResponse(BaseModel):
 
 class StudioSimulationRunResponse(BaseModel):
     run: StudioSimulationRunSummary
+    request: dict[str, Any] | None = None
 
 
 class StudioSimulationLogEntry(BaseModel):

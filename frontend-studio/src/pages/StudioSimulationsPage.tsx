@@ -11,6 +11,7 @@ import {
   fetchSimulationLogs,
   fetchSimulationRecommendationPatch,
   fetchSimulationReportSummary,
+  fetchSimulationRun,
   fetchSimulationRuns,
   fetchSimulationStages,
   fetchSimulationSuggestedSweep,
@@ -22,7 +23,6 @@ import {
   type StudioSimulationAiEvaluation,
   type StudioSimulationRecommendationPatch,
   type StudioSimulationSuggestedSweep,
-  rerunSimulationRun,
   rerunSimulationWithSuggestedSweep,
   type StudioSimulationLogEntry,
   type StudioSimulationReport,
@@ -51,6 +51,32 @@ type SimulationStreamPayload = {
   recentLogs?: StudioSimulationLogEntry[];
   stages?: StudioSimulationStageResult[];
   aiEvaluation?: StudioSimulationAiEvaluation | null;
+};
+
+type SimulationFormState = {
+  workflowId: string;
+  workflowVersion: string;
+  symbols: string;
+  timeframe: string;
+  timeframes: string;
+  startDate: string;
+  endDate: string;
+  templateIds: string[];
+  phaseIds: string[];
+  optimizationObjective: string;
+  simulationSpecMode: string;
+  targetSignalsPerDay: string;
+  monteCarloStressEnabled: boolean;
+  parameterSweepMode: string;
+  customCandidatesJson: string;
+  guidedRiskDailyLimit: string;
+  guidedEntryMaxDistance: string;
+  guidedOrderMaxSlippage: string;
+  guidedEeHardStop: string;
+  initialCash: string;
+  defaultQuantity: string;
+  commissionModel: string;
+  slippageTicks: string;
 };
 
 const todayDate = () => new Date().toISOString().slice(0, 10);
@@ -363,6 +389,59 @@ const buildSimulationStages = (templateId: string, phaseIds: string[]) => {
   return Array.from(new Set(phaseIds.flatMap((phaseId) => template[phaseId] ?? [])));
 };
 
+const dateInputValue = (value: unknown, fallback: string) => {
+  if (typeof value !== 'string' || !value.trim()) return fallback;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value.slice(0, 10) : date.toISOString().slice(0, 10);
+};
+
+const simulationPhaseIdsFromStages = (templateIds: string[], stages: unknown): string[] => {
+  const stageSet = new Set(asArray(stages).map((item) => String(item || '').trim()).filter(Boolean));
+  if (!stageSet.size) return ['phase1', 'phase2', 'phase3'];
+  return Object.keys(SIMULATION_PHASES).filter((phaseId) => (
+    templateIds.some((templateId) => buildSimulationStages(templateId, [phaseId]).some((stage) => stageSet.has(stage)))
+  ));
+};
+
+const formFromSimulationRequest = (
+  request: Record<string, unknown>,
+  fallback: SimulationFormState
+) => {
+  const template = asRecord(request.template);
+  const sweep = asRecord(template.parameterSweep);
+  const execution = asRecord(request.execution);
+  const postRunAnalyses = asRecord(request.postRunAnalyses);
+  const monteCarloStress = asRecord(postRunAnalyses.monteCarloStress);
+  const templateIds = asArray(template.templateIds).map((item) => String(item || '').trim()).filter(Boolean);
+  const normalizedTemplateIds = templateIds.length
+    ? templateIds
+    : [String(template.templateId || 'deployment_readiness')].filter(Boolean);
+  const candidates = asArray(sweep.candidates);
+  const parameterSweepMode = String(sweep.mode || fallback.parameterSweepMode || 'auto');
+  return {
+    ...fallback,
+    workflowId: String(request.workflowId || fallback.workflowId),
+    workflowVersion: request.workflowVersion == null ? '' : String(request.workflowVersion),
+    symbols: asArray(request.symbols).map((item) => String(item || '').trim()).filter(Boolean).join(', ') || fallback.symbols,
+    timeframe: String(request.timeframe || fallback.timeframe),
+    timeframes: asArray(request.timeframes).map((item) => String(item || '').trim()).filter(Boolean).join(', ') || fallback.timeframes,
+    startDate: dateInputValue(request.startTime, fallback.startDate),
+    endDate: dateInputValue(request.endTime, fallback.endDate),
+    templateIds: normalizedTemplateIds,
+    phaseIds: simulationPhaseIdsFromStages(normalizedTemplateIds, template.stages),
+    optimizationObjective: String(request.optimizationObjective || fallback.optimizationObjective),
+    simulationSpecMode: template.useCurrentSimulationSpec === false ? 'template_defaults' : 'workflow_current',
+    targetSignalsPerDay: sweep.targetSignalsPerDay == null ? fallback.targetSignalsPerDay : String(sweep.targetSignalsPerDay),
+    monteCarloStressEnabled: monteCarloStress.enabled !== false,
+    parameterSweepMode,
+    customCandidatesJson: parameterSweepMode === 'custom' ? JSON.stringify(candidates, null, 2) : fallback.customCandidatesJson,
+    initialCash: execution.initialCash == null ? fallback.initialCash : String(execution.initialCash),
+    defaultQuantity: execution.defaultQuantity == null ? fallback.defaultQuantity : String(execution.defaultQuantity),
+    commissionModel: String(execution.commissionModel || fallback.commissionModel),
+    slippageTicks: asArray(execution.slippageTicks).map((item) => String(item)).join(', ') || fallback.slippageTicks
+  };
+};
+
 export default function StudioSimulationsPage({
   embedded = false,
   initialWorkflowId,
@@ -407,7 +486,7 @@ export default function StudioSimulationsPage({
   const workflowDefaultsRequestRef = useRef(0);
   const modalDismiss = useTopModalDismiss(modalOpen, () => setModalOpen(false));
   const manualEvaluationDismiss = useTopModalDismiss(manualEvaluationOpen, () => setManualEvaluationOpen(false));
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<SimulationFormState>({
     workflowId: initialWorkflowId ?? '',
     workflowVersion: initialWorkflowVersion == null ? '' : String(initialWorkflowVersion),
     symbols: 'MNQ',
@@ -945,10 +1024,20 @@ export default function StudioSimulationsPage({
 
   const handleRerun = async () => {
     if (!selectedRunId) return;
-    const response = await rerunSimulationRun(selectedRunId);
-    setRuns((current) => [response.run, ...current]);
-    setRunsTotal((current) => current + 1);
-    setSelectedRunId(response.run.runId);
+    try {
+      const response = await fetchSimulationRun(selectedRunId);
+      const request = asRecord(response.request);
+      if (!Object.keys(request).length) {
+        setError('Current simulation request is not available for prefill.');
+        return;
+      }
+      setError(null);
+      setForm((current) => formFromSimulationRequest(request, current));
+      setSimulationPlanExpanded(false);
+      setModalOpen(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load simulation request');
+    }
   };
 
   const handleSuggestedSweepRerun = async () => {
@@ -1190,7 +1279,7 @@ export default function StudioSimulationsPage({
                   >
                     {detailExpanded ? '][' : '[ ]'}
                   </button>
-                  <button className={styles.secondaryButton} type="button" onClick={handleRerun}>Rerun</button>
+                  <button className={styles.secondaryButton} type="button" onClick={() => void handleRerun()}>Simulation Again</button>
                   {['queued', 'running'].includes(selectedRun.status) ? (
                     <button className={styles.dangerButton} type="button" onClick={handleCancel}>Cancel</button>
                   ) : null}

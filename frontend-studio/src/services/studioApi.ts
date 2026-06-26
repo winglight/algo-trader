@@ -464,6 +464,7 @@ export interface StudioSimulationRunsResponse {
 
 export interface StudioSimulationRunResponse {
   run: StudioSimulationRunSummary;
+  request?: Record<string, unknown> | null;
 }
 
 export interface StudioSimulationLogEntry {

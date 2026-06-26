@@ -1397,6 +1397,7 @@ export default function StudioBacktestsPage({
   const [batchMcSubmitting, setBatchMcSubmitting] = useState(false);
   const [compare, setCompare] = useState<StudioBacktestCompareEntry[] | null>(null);
   const [compareExpanded, setCompareExpanded] = useState(false);
+  const [backtestDetailExpanded, setBacktestDetailExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [curvesLoading, setCurvesLoading] = useState(false);
   const [chartLoading, setChartLoading] = useState(false);
@@ -1458,6 +1459,15 @@ export default function StudioBacktestsPage({
   const [logsSectionRef, logsVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
   const chartLoadKey = `${chartOffset}`;
   const tradeLoadKey = `${tradePage}:${sortField}:${sortDir}`;
+
+  useEffect(() => {
+    if (!backtestDetailExpanded) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setBacktestDetailExpanded(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [backtestDetailExpanded]);
 
   useEffect(() => {
     selectedRunIdRef.current = selectedRunId;
@@ -2578,7 +2588,7 @@ export default function StudioBacktestsPage({
           ) : null}
         </ul>
       </aside>
-      <main className={styles.main}>
+      <main className={clsx(styles.main, backtestDetailExpanded && styles.simulationExpandedContent)}>
         {error ? <div className={styles.card}>{error}</div> : null}
         {compare ? (
           <div className={clsx(styles.content, compareExpanded && styles.compareExpandedContent)}>
@@ -2685,6 +2695,15 @@ export default function StudioBacktestsPage({
                   </div>
                 </div>
                 <div className={styles.headerActions}>
+                  <button
+                    className={styles.secondaryButton}
+                    type="button"
+                    aria-label={backtestDetailExpanded ? 'Collapse backtest details' : 'Expand backtest details'}
+                    title={backtestDetailExpanded ? 'Collapse backtest details' : 'Expand backtest details'}
+                    onClick={() => setBacktestDetailExpanded((current) => !current)}
+                  >
+                    {backtestDetailExpanded ? '][' : '[ ]'}
+                  </button>
                   <button className={styles.secondaryButton} type="button" onClick={() => void exportTrades()}>
                     Export Trades
                   </button>
@@ -3055,6 +3074,17 @@ export default function StudioBacktestsPage({
                     <span className={styles.tag}>Run {compact(selectedRun.runId)}</span>
                   </div>
                 </div>
+                <div className={styles.headerActions}>
+                  <button
+                    className={styles.secondaryButton}
+                    type="button"
+                    aria-label={backtestDetailExpanded ? 'Collapse backtest details' : 'Expand backtest details'}
+                    title={backtestDetailExpanded ? 'Collapse backtest details' : 'Expand backtest details'}
+                    onClick={() => setBacktestDetailExpanded((current) => !current)}
+                  >
+                    {backtestDetailExpanded ? '][' : '[ ]'}
+                  </button>
+                </div>
               </div>
               <div className={styles.progressTrack}>
                 <div className={styles.progressFill} style={{ width: `${Math.round(selectedRun.progress * 100)}%` }} />
@@ -3093,6 +3123,15 @@ export default function StudioBacktestsPage({
                   </div>
                 </div>
                 <div className={styles.headerActions}>
+                  <button
+                    className={styles.secondaryButton}
+                    type="button"
+                    aria-label={backtestDetailExpanded ? 'Collapse backtest details' : 'Expand backtest details'}
+                    title={backtestDetailExpanded ? 'Collapse backtest details' : 'Expand backtest details'}
+                    onClick={() => setBacktestDetailExpanded((current) => !current)}
+                  >
+                    {backtestDetailExpanded ? '][' : '[ ]'}
+                  </button>
                   <button className={styles.secondaryButton} type="button" onClick={() => void backtestAgain()}>
                     Backtest Again
                   </button>
@@ -3128,6 +3167,15 @@ export default function StudioBacktestsPage({
                 </div>
               </div>
               <div className={styles.headerActions}>
+                <button
+                  className={styles.secondaryButton}
+                  type="button"
+                  aria-label={backtestDetailExpanded ? 'Collapse backtest details' : 'Expand backtest details'}
+                  title={backtestDetailExpanded ? 'Collapse backtest details' : 'Expand backtest details'}
+                  onClick={() => setBacktestDetailExpanded((current) => !current)}
+                >
+                  {backtestDetailExpanded ? '][' : '[ ]'}
+                </button>
                 <button className={styles.secondaryButton} type="button" onClick={() => void backtestAgain()}>
                   Backtest Again
                 </button>
