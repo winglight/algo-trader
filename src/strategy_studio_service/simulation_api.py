@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import Response, StreamingResponse
@@ -51,14 +52,20 @@ def _ai_evaluation_service(request: Request) -> StudioSimulationAiEvaluationServ
     return service
 
 
-def _cloud_worker_context(request: Request) -> dict[str, str]:
-    context: dict[str, str] = {}
+def _cloud_worker_context(request: Request) -> dict[str, Any]:
+    context: dict[str, Any] = {}
     tenant_id = str(request.headers.get("x-cloud-tenant-id") or "").strip()
     user_id = str(request.headers.get("x-cloud-user-id") or "").strip()
+    roles = str(request.headers.get("x-cloud-roles") or "").strip()
+    is_admin = str(request.headers.get("x-cloud-is-admin") or "").strip()
     if tenant_id:
         context["__cloudTenantId__"] = tenant_id
     if user_id:
         context["__cloudUserId__"] = user_id
+    if roles:
+        context["__cloudRoles__"] = roles
+    if is_admin:
+        context["__cloudIsAdmin__"] = is_admin
     return context
 
 

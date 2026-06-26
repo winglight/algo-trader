@@ -16,9 +16,11 @@ import {
   fetchSimulationStages,
   fetchSimulationSuggestedSweep,
   fetchWorkflowDetail,
+  fetchWorkflowVersions,
   generateSimulationAiEvaluation,
   saveManualSimulationAiEvaluation,
   type StudioWorkflowDefinition,
+  type StudioWorkflowVersionSummary,
   type StudioMonteCarloAnalysisSummary,
   type StudioSimulationAiEvaluation,
   type StudioSimulationRecommendationPatch,
@@ -481,6 +483,7 @@ export default function StudioSimulationsPage({
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [simulationPlanExpanded, setSimulationPlanExpanded] = useState(false);
+  const [workflowVersions, setWorkflowVersions] = useState<StudioWorkflowVersionSummary[]>([]);
   const selectedRunIdRef = useRef<string | null>(null);
   const detailRequestRef = useRef(0);
   const workflowDefaultsRequestRef = useRef(0);
@@ -516,6 +519,35 @@ export default function StudioSimulationsPage({
     setSimulationPlanExpanded(false);
     setModalOpen(true);
   }, []);
+
+  const loadWorkflowVersions = useCallback(async (workflowId: string, preferredVersion?: string | number | null) => {
+    const normalizedWorkflowId = workflowId.trim();
+    if (!normalizedWorkflowId) {
+      setWorkflowVersions([]);
+      setForm((current) => ({ ...current, workflowVersion: '' }));
+      return;
+    }
+    try {
+      const response = await fetchWorkflowVersions(normalizedWorkflowId, { pageSize: 100 });
+      const versions = response.items;
+      setWorkflowVersions(versions);
+      const selectedVersion = preferredVersion == null || preferredVersion === ''
+        ? versions.find((item) => item.isActiveVersion)?.version ?? versions[0]?.version
+        : preferredVersion;
+      setForm((current) => (
+        current.workflowId === normalizedWorkflowId
+          ? { ...current, workflowVersion: selectedVersion == null ? '' : String(selectedVersion) }
+          : current
+      ));
+    } catch (err) {
+      setWorkflowVersions([]);
+      setError(err instanceof Error ? err.message : 'Failed to load workflow versions.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWorkflowVersions(form.workflowId, undefined);
+  }, [form.workflowId, loadWorkflowVersions]);
 
   const selectedRun = useMemo(
     () => runs.find((item) => item.runId === selectedRunId) ?? null,
@@ -752,19 +784,23 @@ export default function StudioSimulationsPage({
         detail.workflow.universeSpec?.symbols?.length
           ? detail.workflow.universeSpec.symbols.join(',')
           : detail.workflow.executionProfile?.symbol || 'MNQ';
+      const detailWorkflowVersion = initialWorkflowVersion == null
+        ? detail.versionNumber == null ? null : String(detail.versionNumber)
+        : String(initialWorkflowVersion);
       setForm((current) => ({
         ...current,
         workflowId,
-        workflowVersion: initialWorkflowVersion == null ? current.workflowVersion : String(initialWorkflowVersion),
+        workflowVersion: detailWorkflowVersion ?? current.workflowVersion,
         symbols,
         timeframe,
         timeframes: (timeframes.length ? timeframes : [timeframe]).join(', ')
       }));
+      void loadWorkflowVersions(workflowId, detailWorkflowVersion);
     }).catch((err: unknown) => {
       if (workflowDefaultsRequestRef.current !== requestId) return;
       setError(err instanceof Error ? err.message : 'Failed to load workflow defaults.');
     });
-  }, [initialWorkflowId, initialWorkflowVersion]);
+  }, [initialWorkflowId, initialWorkflowVersion, loadWorkflowVersions]);
 
   useEffect(() => {
     if (autoOpenCreateKey > 0) {
@@ -1033,6 +1069,10 @@ export default function StudioSimulationsPage({
       }
       setError(null);
       setForm((current) => formFromSimulationRequest(request, current));
+      void loadWorkflowVersions(
+        String(request.workflowId || ''),
+        request.workflowVersion == null ? undefined : String(request.workflowVersion)
+      );
       setSimulationPlanExpanded(false);
       setModalOpen(true);
     } catch (err) {
@@ -1810,11 +1850,30 @@ export default function StudioSimulationsPage({
               <label title="The workflow selected in Workflow Designer. Simulation runs against this workflow id, while the name is shown for review.">
                 Workflow
                 <input
-                  value={initialWorkflowName ? `${workflowDisplayName} · ${workflowVersionLabel}` : form.workflowId}
+                  value={initialWorkflowName ? workflowDisplayName : form.workflowId}
                   onChange={(event) => setForm((current) => ({ ...current, workflowId: event.target.value }))}
                   disabled={Boolean(initialWorkflowName)}
                 />
                 {initialWorkflowName ? <span className={styles.fieldHint}>ID: {form.workflowId}</span> : null}
+              </label>
+              <label title="Select the workflow version used for this simulation run.">
+                Workflow Version
+                <select
+                  value={form.workflowVersion}
+                  disabled={!form.workflowId || workflowVersions.length === 0}
+                  onChange={(event) => setForm((current) => ({ ...current, workflowVersion: event.target.value }))}
+                >
+                  {workflowVersions.length === 0 ? (
+                    <option value="">No versions</option>
+                  ) : null}
+                  {workflowVersions.map((version) => (
+                    <option key={`${version.workflowId}-${version.version}`} value={String(version.version)}>
+                      V{version.version}
+                      {version.isActiveVersion ? ' - Active' : ''}
+                      {version.isLatestVersion && !version.isActiveVersion ? ' - Latest' : ''}
+                    </option>
+                  ))}
+                </select>
               </label>
               <div className={styles.formWide} title="Select one or more templates. Selected templates are coverage sections inside one consolidated simulation task.">
                 <div className={styles.scenarioTitle}>Templates</div>

@@ -20,6 +20,7 @@ import {
   fetchMonteCarloAnalyses,
   fetchMonteCarloReport,
   fetchWorkflowDetail,
+  fetchWorkflowVersions,
   fetchWorkflows,
   generateBacktestAiEvaluation,
   rerunMonteCarloAnalysis,
@@ -32,6 +33,7 @@ import {
   type StudioBacktestRunSummary,
   type StudioBacktestTradeRecord,
   type StudioMonteCarloAnalysisSummary,
+  type StudioWorkflowVersionSummary,
   type StudioWorkflowSummary
 } from '@services/studioApi';
 import {
@@ -513,6 +515,7 @@ const backtestWindowFromDates = (startDate: string, endDate: string) => ({
 
 type BacktestFormState = {
   workflowId: string;
+  workflowVersion: string;
   symbols: string;
   timeframe: string;
   timeframes: string[];
@@ -621,6 +624,7 @@ const formFromBacktestRequest = (
     {
       ...current,
       workflowId: String(request.workflowId || current.workflowId),
+      workflowVersion: request.workflowVersion == null ? current.workflowVersion : String(request.workflowVersion),
       symbols,
       timeframe,
       timeframes: timeframes.length ? timeframes : [timeframe],
@@ -1407,6 +1411,7 @@ export default function StudioBacktestsPage({
   const [workflowFilter, setWorkflowFilter] = useState(initialWorkflowId ?? '');
   const [statusFilter, setStatusFilter] = useState('');
   const [symbolFilter, setSymbolFilter] = useState('');
+  const [workflowVersions, setWorkflowVersions] = useState<StudioWorkflowVersionSummary[]>([]);
   const [sortField, setSortField] = useState<SortField>('index');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [compareSort, setCompareSort] = useState<{ key: CompareSortKey; direction: SortDirection } | null>(null);
@@ -1436,6 +1441,7 @@ export default function StudioBacktestsPage({
   }, []);
   const [form, setForm] = useState<BacktestFormState>({
     workflowId: initialWorkflowId ?? searchParams.get('workflowId') ?? '',
+    workflowVersion: '',
     symbols: 'MNQ',
     timeframe: '1m',
     timeframes: ['1m'],
@@ -1552,6 +1558,35 @@ export default function StudioBacktestsPage({
     }
   }, [initialRunId, runs]);
 
+  const loadWorkflowVersions = useCallback(async (workflowId: string, preferredVersion?: string | number | null) => {
+    const normalizedWorkflowId = workflowId.trim();
+    if (!normalizedWorkflowId) {
+      setWorkflowVersions([]);
+      setForm((current) => ({ ...current, workflowVersion: '' }));
+      return;
+    }
+    try {
+      const response = await fetchWorkflowVersions(normalizedWorkflowId, { pageSize: 100 });
+      const versions = response.items;
+      setWorkflowVersions(versions);
+      const selectedVersion = preferredVersion == null || preferredVersion === ''
+        ? versions.find((item) => item.isActiveVersion)?.version ?? versions[0]?.version
+        : preferredVersion;
+      setForm((current) => (
+        current.workflowId === normalizedWorkflowId
+          ? { ...current, workflowVersion: selectedVersion == null ? '' : String(selectedVersion) }
+          : current
+      ));
+    } catch (err) {
+      setWorkflowVersions([]);
+      setError(err instanceof Error ? err.message : 'Failed to load workflow versions.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWorkflowVersions(form.workflowId, undefined);
+  }, [form.workflowId, loadWorkflowVersions]);
+
   const openCreateModal = useCallback(() => {
     const dates = defaultDateRange();
     setBatchPreview([]);
@@ -1586,13 +1621,16 @@ export default function StudioBacktestsPage({
         detail.workflow.universeSpec?.symbols?.length
           ? detail.workflow.universeSpec.symbols.join(',')
           : detail.workflow.executionProfile?.symbol || 'MNQ';
-      setForm((current) => ({ ...current, workflowId, timeframe, timeframes: timeframes.length ? timeframes : [timeframe], symbols }));
+      const workflowVersion = detail.versionNumber == null ? '' : String(detail.versionNumber);
+      setForm((current) => ({ ...current, workflowId, workflowVersion, timeframe, timeframes: timeframes.length ? timeframes : [timeframe], symbols }));
+      void loadWorkflowVersions(workflowId, workflowVersion);
     } catch {
       const workflow = workflows.find((item) => item.workflowId === workflowId);
       const timeframe = workflowTimeframe(workflow);
       setForm((current) => ({ ...current, workflowId, timeframe, timeframes: [timeframe], symbols: current.symbols || 'MNQ' }));
+      void loadWorkflowVersions(workflowId, undefined);
     }
-  }, [workflows]);
+  }, [loadWorkflowVersions, workflows]);
 
   useEffect(() => {
     if (form.workflowId) {
@@ -1608,6 +1646,7 @@ export default function StudioBacktestsPage({
     setBatchPreview([]);
   }, [
     form.workflowId,
+    form.workflowVersion,
     form.symbols,
     form.timeframe,
     form.timeframes,
@@ -2155,6 +2194,7 @@ export default function StudioBacktestsPage({
     return form.selectedExitTypes.map((exitType, index) => ({
       candidateId: `cand_${String(index + 1).padStart(4, '0')}`,
       workflowId: form.workflowId,
+      workflowVersion: form.workflowVersion ? Number(form.workflowVersion) : undefined,
       symbols,
       timeframe: form.timeframe,
       timeframes: form.timeframes,
@@ -2187,6 +2227,7 @@ export default function StudioBacktestsPage({
     const exitType = exitTypes[0];
     const payload = {
       workflowId: form.workflowId,
+      workflowVersion: form.workflowVersion ? Number(form.workflowVersion) : undefined,
       name: workflows.find((item) => item.workflowId === form.workflowId)?.name,
       symbols: form.symbols.split(',').map((item) => item.trim()).filter(Boolean),
       timeframe: form.timeframe,
@@ -2234,6 +2275,10 @@ export default function StudioBacktestsPage({
     suppressWorkflowDefaultsRef.current = true;
     setBatchPreview([]);
     setForm((current) => formFromBacktestRequest(request, current));
+    void loadWorkflowVersions(
+      String(request.workflowId || ''),
+      request.workflowVersion == null ? undefined : String(request.workflowVersion)
+    );
     setModalOpen(true);
   };
 
@@ -3250,6 +3295,25 @@ export default function StudioBacktestsPage({
                   {workflows.map((workflow) => (
                     <option key={workflow.workflowId} value={workflow.workflowId}>
                       {workflow.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Workflow Version
+                <select
+                  value={form.workflowVersion}
+                  disabled={!form.workflowId || workflowVersions.length === 0}
+                  onChange={(event) => setForm((current) => ({ ...current, workflowVersion: event.target.value }))}
+                >
+                  {workflowVersions.length === 0 ? (
+                    <option value="">No versions</option>
+                  ) : null}
+                  {workflowVersions.map((version) => (
+                    <option key={`${version.workflowId}-${version.version}`} value={String(version.version)}>
+                      V{version.version}
+                      {version.isActiveVersion ? ' - Active' : ''}
+                      {version.isLatestVersion && !version.isActiveVersion ? ' - Latest' : ''}
                     </option>
                   ))}
                 </select>

@@ -19,6 +19,11 @@ from .ae_smf import (
     evaluate_ae_smf_liquidity_sweep,
     supports_ae_smf_semantics,
 )
+from .quadratic_projection import (
+    QuadraticProjectionEvaluation,
+    evaluate_quadratic_projection_signals,
+    supports_quadratic_projection_semantics,
+)
 from .trend_context import (
     TrendBiasContext,
     TrendBiasPoint,
@@ -44,6 +49,7 @@ __all__ = [
     "TrendBiasContext",
     "TrendBiasPoint",
     "AeSmfEvaluation",
+    "QuadraticProjectionEvaluation",
     "adx_series",
     "atr_series",
     "compute_trend_bias_series",
@@ -53,6 +59,7 @@ __all__ = [
     "evaluate_ae_smf_liquidity_sweep",
     "evaluate_combined_rsi_pivot_reversal",
     "evaluate_live_entry_guardrails",
+    "evaluate_quadratic_projection_signals",
     "evaluate_volatility_range_gate",
     "hma_series",
     "infer_interval_seconds_from_timestamps",
@@ -64,6 +71,7 @@ __all__ = [
     "resolve_total_depth",
     "rsi_series",
     "supports_ae_smf_semantics",
+    "supports_quadratic_projection_semantics",
     "trend_bias_context_at",
     "wma_series",
 ]

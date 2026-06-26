@@ -30,11 +30,13 @@ from src.common.strategy_semantics import (
     evaluate_ae_smf_liquidity_sweep,
     evaluate_basic_signal_rule,
     evaluate_combined_rsi_pivot_reversal,
+    evaluate_quadratic_projection_signals,
     evaluate_volatility_range_gate,
     hma_series as _shared_hma_series,
     percentile_linear as _shared_percentile_linear,
     rsi_series as _shared_rsi_series,
     supports_ae_smf_semantics,
+    supports_quadratic_projection_semantics,
 )
 
 from .builtin_nodes import (
@@ -2334,6 +2336,49 @@ class StrategyStudioWorkflowEngine:
                 "artifacts": {"featureRows": ae_smf.feature_rows},
                 "stats": {"signals": len(ae_smf.signals), "runtimeSignals": len(runtime_signals)},
                 "signals": ae_smf.signals,
+                "runtimeSignals": runtime_signals,
+                "latestSignal": latest_signal,
+            }
+        indicator_config = self._indicator_config_from_features(features)
+        if supports_quadratic_projection_semantics(indicator_config, node.config):
+            projection = evaluate_quadratic_projection_signals(
+                bars,
+                indicator_config,
+                node.config,
+                symbol=str(latest.get("symbol") or ""),
+                replay_source="workflow_engine_quadratic_projection",
+            )
+            runtime_mode = str(context.variables.get("runtimeMode") or context.workflow.execution_profile.mode or "").strip().lower()
+            if runtime_mode == "backtest":
+                runtime_signals = list(projection.signals)
+            else:
+                latest_index = len(bars) - 1
+                runtime_signals = [
+                    signal for signal in projection.signals if int(signal.get("barIndex") or -1) == latest_index
+                ]
+            latest_signal = runtime_signals[-1] if runtime_signals else None
+            latest_feature = projection.feature_rows[-1] if projection.feature_rows else latest
+            action = str(latest_signal.get("action") or "HOLD").upper() if latest_signal else "HOLD"
+            confidence = _coerce_float(latest_signal.get("confidence")) if latest_signal else 0.0
+            return {
+                "type": "decision_result",
+                "data": {
+                    **dict(latest_feature),
+                    "action": action,
+                    "confidence": confidence,
+                    "reason": latest_signal.get("reason") if latest_signal else "quadratic_projection_no_signal",
+                    **(dict(latest_signal) if latest_signal else {}),
+                },
+                "meta": {"engine": "quadratic_projection_shared", "signals": len(projection.signals)},
+                "trace": {
+                    "rule": "quadratic_projection_bias_rules",
+                    "signals": len(projection.signals),
+                    "runtimeSignals": len(runtime_signals),
+                    "latestFeature": latest_feature,
+                },
+                "artifacts": {"featureRows": projection.feature_rows},
+                "stats": {"signals": len(projection.signals), "runtimeSignals": len(runtime_signals)},
+                "signals": projection.signals,
                 "runtimeSignals": runtime_signals,
                 "latestSignal": latest_signal,
             }

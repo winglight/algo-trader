@@ -17,6 +17,7 @@ class StrategyStudioServiceSettings:
     api_prefix: str = ""
     multi_workspace_enabled: bool = False
     default_owner_user_id: str = "guest"
+    default_tenant_id: str = "public-cloud"
     default_workspace_id: str = "guest-default-workspace"
     default_workspace_name: str = "Guest Strategy Studio"
     default_workspace_strategy_name: str = "Guest Strategy Studio Workspace"
@@ -61,6 +62,8 @@ class StrategyStudioServiceSettings:
     worker_pool_container_count: int = 4
     worker_pool_container_concurrency: int = 8
     worker_pool_base_url_template: str = "http://cloud-strategy-studio-worker-{index}:8112"
+    user_worker_concurrency: int = 1
+    admin_user_worker_concurrency: int = 0
 
 
 def _parse_bool(value: str | None) -> bool | None:
@@ -100,6 +103,19 @@ def _coerce_int(value: str | None, default: int) -> int:
     return parsed if parsed > 0 else default
 
 
+def _coerce_non_negative_int(value: str | None, default: int) -> int:
+    if value is None:
+        return default
+    text = value.strip()
+    if not text:
+        return default
+    try:
+        parsed = int(text)
+    except ValueError:
+        return default
+    return parsed if parsed >= 0 else default
+
+
 def load_strategy_studio_service_settings(
     env: Mapping[str, str] | None = None,
 ) -> StrategyStudioServiceSettings:
@@ -121,6 +137,10 @@ def load_strategy_studio_service_settings(
         default_owner_user_id=(
             env_map.get("STRATEGY_STUDIO_DEFAULT_OWNER_USER_ID", defaults.default_owner_user_id)
             or defaults.default_owner_user_id
+        ),
+        default_tenant_id=(
+            env_map.get("STRATEGY_STUDIO_DEFAULT_TENANT_ID", defaults.default_tenant_id)
+            or defaults.default_tenant_id
         ),
         default_workspace_id=(
             env_map.get("STRATEGY_STUDIO_DEFAULT_WORKSPACE_ID", defaults.default_workspace_id)
@@ -293,5 +313,13 @@ def load_strategy_studio_service_settings(
         worker_pool_base_url_template=(
             (env_map.get("STRATEGY_STUDIO_WORKER_POOL_BASE_URL_TEMPLATE") or "").strip()
             or defaults.worker_pool_base_url_template
+        ),
+        user_worker_concurrency=_coerce_int(
+            env_map.get("STRATEGY_STUDIO_USER_WORKER_CONCURRENCY"),
+            defaults.user_worker_concurrency,
+        ),
+        admin_user_worker_concurrency=_coerce_non_negative_int(
+            env_map.get("STRATEGY_STUDIO_ADMIN_USER_WORKER_CONCURRENCY"),
+            defaults.admin_user_worker_concurrency,
         ),
     )

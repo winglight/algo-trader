@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS
+from src.common.ee_engine import EEContext, EEPosition
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.strategy_semantics import evaluate_volatility_range_gate
 from src.common.strategy_semantics.indicators import atr_series as shared_atr_series
@@ -14,7 +15,7 @@ from src.strategy_studio_service.monte_carlo_runner import StudioMonteCarloRunne
 from src.strategy_studio_service.monte_carlo_inputs import build_backtest_monte_carlo_input
 from src.strategy_studio_service.monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
 from src.strategy_studio_service.simulation_schemas import StudioSimulationRunCreateRequest
-from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _BacktestMarketData, _BarSubscription, _FAST_SIGNAL_WORKFLOW_NODE_TYPES
+from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _BacktestMarketData, _BarSubscription, _FAST_SIGNAL_WORKFLOW_NODE_TYPES, _OpenPosition
 from src.strategy_studio_service.backtest_schemas import (
     StudioBacktestBatchCreateRequest,
     StudioBacktestCompareRequest,
@@ -138,10 +139,48 @@ def test_backtest_resolves_persisted_workflow_snapshot_when_store_misses() -> No
     runner = object.__new__(StudioBacktestRunner)
     runner._studio_service = SimpleNamespace(_resolve_workflow_definition=_resolve_workflow_definition)
 
-    workflow = runner._resolve_backtest_workflow(request)
+    workflow = asyncio.run(runner._resolve_backtest_workflow(request))
 
     assert workflow.workflow_id == request.workflow_id
     assert workflow.name == "Agent Draft Snapshot"
+
+
+def test_backtest_resolves_selected_workflow_version_detail() -> None:
+    request = _request(datetime(2026, 1, 1, tzinfo=UTC))
+    request.workflow_id = "wf-versioned"
+    request.workflow_version = 3
+    version_workflow = StrategyStudioWorkflowDefinition(
+        workflowId=request.workflow_id,
+        name="Versioned Workflow V3",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MNQ", "timeframe": "5m"},
+            )
+        ],
+    )
+    calls: list[tuple[str, int]] = []
+
+    async def _get_workflow_version_detail(workflow_id: str, version: int):
+        calls.append((workflow_id, version))
+        return SimpleNamespace(workflow=version_workflow)
+
+    def _resolve_workflow_definition(**_kwargs):
+        raise AssertionError("selected workflowVersion must resolve through version detail")
+
+    runner = object.__new__(StudioBacktestRunner)
+    runner._studio_service = SimpleNamespace(
+        get_workflow_version_detail=_get_workflow_version_detail,
+        _resolve_workflow_definition=_resolve_workflow_definition,
+    )
+
+    workflow = asyncio.run(runner._resolve_backtest_workflow(request))
+
+    assert workflow.workflow_id == request.workflow_id
+    assert workflow.name == "Versioned Workflow V3"
+    assert calls == [("wf-versioned", 3)]
 
 
 def test_get_run_request_payload_returns_prefillable_request() -> None:
@@ -683,6 +722,48 @@ def _generic_signal_workflow(strategy_type: str = "new_custom_rule_strategy") ->
     )
 
 
+def _quadratic_projection_workflow() -> SimpleNamespace:
+    return SimpleNamespace(
+        nodes=[
+            SimpleNamespace(
+                node_id="mnq_5m_market_bars",
+                type="source.market_bars",
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 300},
+            ),
+            SimpleNamespace(
+                node_id="quadratic_projection_feature_pack",
+                type="feature.indicator_pack",
+                config={
+                    "featureSetId": "quadratic_projection_features",
+                    "timeframe": "5m",
+                    "features": [
+                        {"key": "weighted_quadratic_regression_projection", "type": "quadratic_regression_projection", "params": {"lookback": 20, "projectionLength": 10, "weightStrength": 1}},
+                        {"key": "projection_confidence", "type": "regression_confidence", "params": {"threshold": 0.5}},
+                        {"key": "ema_trend_filter", "type": "ema", "params": {"length": 20}},
+                        {"key": "volume_delta_confirmation", "type": "candle_volume_delta", "params": {"lookback": 5}},
+                        {"key": "atr_confidence_bands", "type": "atr_projection_bands", "params": {"atrLength": 14, "dynamicAtrLookback": 20, "volatilityFactorClampMin": 0.5, "volatilityFactorClampMax": 2}},
+                    ],
+                },
+            ),
+            SimpleNamespace(
+                node_id="projection_signal_rules",
+                type="decision.signal_rule_engine",
+                config={
+                    "ruleEngineId": "quadratic_projection_bias_rules",
+                    "schemaVersion": "signal_rule_engine.config.v2",
+                    "directions": ["long", "short"],
+                    "confidenceThreshold": 0.5,
+                },
+            ),
+            SimpleNamespace(
+                node_id="trade_signal_batch_output",
+                type="execution.trade_signal_batch",
+                config={"publishable": True},
+            ),
+        ]
+    )
+
+
 def _combined_rsi_pivot_reversal_workflow(*, include_signal_guardrails: bool = False) -> SimpleNamespace:
     nodes = [
         SimpleNamespace(
@@ -794,9 +875,17 @@ def test_buy_the_dip_backtest_uses_fast_signal_path() -> None:
     assert first_signal["symbol"] == "MNQ"
 
 
-def test_new_signal_rule_engine_strategy_uses_generic_fast_signal_path() -> None:
+def test_unknown_signal_rule_engine_strategy_uses_exact_workflow_rows() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars()
+    sentinel = [{"timestamp": bars[0]["timestamp"], "action": "SELL", "reason": "workflow_exact"}]
+    calls = {"full": 0}
+
+    def _full_workflow_rows(*_args, **_kwargs):
+        calls["full"] += 1
+        return sentinel
+
+    runner._try_compute_full_workflow_signal_rows = _full_workflow_rows  # type: ignore[method-assign]
 
     signals = runner._try_compute_fast_signals(
         _generic_signal_workflow(),
@@ -804,11 +893,42 @@ def test_new_signal_rule_engine_strategy_uses_generic_fast_signal_path() -> None
         _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
     )
 
+    assert calls["full"] == 1
+    assert signals is sentinel
+
+
+def test_unknown_signal_rule_engine_strategy_does_not_use_generic_large_replay() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars(5001)
+
+    def _full_workflow_rows(*_args, **_kwargs):
+        return None
+
+    runner._try_compute_full_workflow_signal_rows = _full_workflow_rows  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match="cannot use optimized generic signal_rule_engine semantics"):
+        runner._try_compute_fast_signals(
+            _generic_signal_workflow(),
+            bars,
+            _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+        )
+
+
+def test_quadratic_projection_signal_rule_engine_uses_shared_semantics() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars(120)
+
+    signals = runner._try_compute_fast_signals(
+        _quadratic_projection_workflow(),
+        bars,
+        _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+    )
+
     assert signals is not None
-    assert len(signals) == len(bars)
-    first_signal = next(item for item in signals if item is not None)
-    assert first_signal["action"] == "BUY"
-    assert first_signal["reason"] == "signal_rule_engine"
+    emitted = [signal for signal in signals if signal is not None]
+    assert emitted
+    assert {signal["replaySource"] for signal in emitted} == {"backtest_runner_quadratic_projection"}
+    assert {signal["action"] for signal in emitted} <= {"BUY", "SELL"}
 
 
 def test_single_timeframe_node_scoped_bars_do_not_force_full_vector_run() -> None:
@@ -1055,7 +1175,9 @@ def test_workflow_signal_rows_fall_back_to_per_bar_latest_signal() -> None:
     assert signals[10]["action"] == "BUY"
 
 
-def test_fast_signals_falls_back_for_unoptimized_business_nodes() -> None:
+def test_custom_signal_guardrails_can_use_vector_workflow_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STUDIO_BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS", "5")
+
     class _Engine:
         def __init__(self, signal_timestamp: str) -> None:
             self.calls = 0
@@ -1078,12 +1200,18 @@ def test_fast_signals_falls_back_for_unoptimized_business_nodes() -> None:
             )
 
     runner = object.__new__(StudioBacktestRunner)
-    bars = _uptrend_bars()
+    bars = _uptrend_bars(12)
     engine = _Engine(bars[10]["timestamp"].isoformat())  # type: ignore[union-attr]
     runner._studio_service = SimpleNamespace(_workflow_engine=engine)
 
     signals = runner._try_compute_fast_signals(
-        _combined_rsi_pivot_reversal_workflow(include_signal_guardrails=True),
+        SimpleNamespace(
+            nodes=[
+                SimpleNamespace(type="feature.indicator_pack", config={"hmaLen": 21, "rsiLen": 14}),
+                SimpleNamespace(type="decision.signal_rule_engine", config={"strategyType": "custom_rule"}),
+                SimpleNamespace(type="risk.signal_guardrails", config={"allowNewPositions": True}),
+            ]
+        ),
         bars,
         _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
     )
@@ -1091,7 +1219,27 @@ def test_fast_signals_falls_back_for_unoptimized_business_nodes() -> None:
     assert engine.calls == 1
     assert signals is not None
     assert signals[10] is not None
-    assert signals[10]["action"] == "BUY"
+
+
+def test_combined_rsi_signal_guardrails_still_uses_specialized_vectorizer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STUDIO_BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS", "5")
+
+    class _Engine:
+        async def run(self, *_args, **_kwargs) -> SimpleNamespace:
+            raise AssertionError("combined RSI pivot reversal should not require full workflow execution")
+
+    runner = object.__new__(StudioBacktestRunner)
+    runner._studio_service = SimpleNamespace(_workflow_engine=_Engine())
+    bars = _uptrend_bars(12)
+
+    signals = runner._try_compute_fast_signals(
+        _combined_rsi_pivot_reversal_workflow(include_signal_guardrails=True),
+        bars,
+        _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+    )
+
+    assert signals is not None
+    assert len(signals) == len(bars)
 
 
 def test_trendtracker_with_volatility_gate_uses_optimized_signal_path() -> None:
@@ -1545,6 +1693,46 @@ async def test_backtest_rejects_secondary_timeframe_that_does_not_cover_primary_
         await runner._load_market_data(workflow, request)
 
 
+@pytest.mark.asyncio
+async def test_backtest_allows_trailing_gap_for_higher_timeframe_context() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    request = _request(datetime(2024, 6, 1, tzinfo=UTC))
+    request.timeframe = "1m"
+    request.timeframes = ["1m", "5m"]
+    primary_bars = [
+        {"timestamp": datetime(2024, 6, 2, 22, 0, tzinfo=UTC), "close": 100.0},
+        {"timestamp": datetime(2026, 6, 23, 2, 8, tzinfo=UTC), "close": 110.0},
+    ]
+    five_minute_bars = [
+        {"timestamp": datetime(2024, 6, 2, 22, 0, tzinfo=UTC), "close": 100.0},
+        {"timestamp": datetime(2026, 6, 18, 1, 55, tzinfo=UTC), "close": 110.0},
+    ]
+    bars_by_timeframe = {"1m": primary_bars, "5m": five_minute_bars}
+
+    async def fake_load_bars(
+        _request: StudioBacktestRunCreateRequest,
+        *,
+        symbol: str | None = None,
+        timeframe: str | None = None,
+    ) -> list[dict[str, object]]:
+        return list(bars_by_timeframe[str(timeframe)])
+
+    runner._load_bars = fake_load_bars  # type: ignore[method-assign]
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(node_id="mnq_1m_bars", type="source.market_bars", enabled=True, config={"symbol": "MNQ", "timeframe": "1m"}),
+            SimpleNamespace(node_id="mnq_5m_bars", type="source.market_bars", enabled=True, config={"symbol": "MNQ", "timeframe": "5m"}),
+        ],
+        execution_profile=SimpleNamespace(subscription_targets=[]),
+    )
+
+    market_data = await runner._load_market_data(workflow, request)
+
+    assert market_data.primary_bars == primary_bars
+    assert len(market_data.coverage_warnings) == 1
+    assert "Trailing historical bars for MNQ 5m" in market_data.coverage_warnings[0]
+
+
 def test_buy_the_dip_fast_signal_path_respects_short_only_filter() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _dip_bars()
@@ -1593,6 +1781,72 @@ def test_precomputed_ee_atr_series_matches_per_bar_estimate() -> None:
     assert values[0] is None
     for index in (1, 7, 14, 30, len(bars) - 1):
         assert values[index] == runner._estimate_atr(bars, index, ee_spec)
+
+
+def test_initialize_exit_targets_uses_precomputed_atr(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _dip_bars()
+    ee_spec = ExitEngineSpec.model_validate(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.test",
+            "enabled": True,
+            "mode": "strategy_first",
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "runtime": {"evaluationFrequency": "on_bar_close", "timeframe": "5m", "priceSource": "close"},
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {"atrPeriod": 14, "atrMultiplier": 2},
+                        }
+                    ],
+                    "profit": [
+                        {
+                            "ruleId": "take_profit.rr",
+                            "layer": "profit",
+                            "type": "takeProfit",
+                            "enabled": True,
+                            "params": {"rr": 2},
+                        }
+                    ],
+                    "state": [],
+                },
+            },
+        }
+    )
+    position = _OpenPosition(
+        symbol="MNQ",
+        side="LONG",
+        quantity=1,
+        entry_time=bars[20]["timestamp"],
+        entry_price=100.0,
+        ee_context=EEContext(
+            position=EEPosition(
+                symbol="MNQ",
+                side="long",
+                quantity=1,
+                entryPrice=100.0,
+                entryTime=bars[20]["timestamp"].isoformat(),
+            )
+        ),
+        entry_bar_index=20,
+    )
+
+    def _raise_if_recomputed(*_args, **_kwargs):
+        raise AssertionError("ATR exit initialization must use the precomputed ATR value")
+
+    monkeypatch.setattr("src.strategy_studio_service.backtest_runner.estimate_ee_atr", _raise_if_recomputed)
+
+    runner._initialize_exit_targets(position, ee_spec, bars, 20, 3.0)
+
+    assert position.stop_loss == 94.0
+    assert position.take_profit == 112.0
+    assert position.ee_context.risk.initial_risk_points == 6.0
 
 
 def test_buy_and_hold_curve_uses_first_trade_quantity_and_point_value() -> None:

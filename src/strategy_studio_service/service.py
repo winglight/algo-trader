@@ -758,6 +758,8 @@ class StrategyStudioService:
         worker_pool_container_count: int = 4,
         worker_pool_container_concurrency: int = 8,
         worker_pool_base_url_template: str = "http://cloud-strategy-studio-worker-{index}:8112",
+        user_worker_concurrency: int = 1,
+        admin_user_worker_concurrency: int = 0,
     ) -> None:
         self._workspace_store = workspace_store
         self._workflow_store = workflow_store
@@ -788,8 +790,11 @@ class StrategyStudioService:
             str(worker_pool_base_url_template or "").strip()
             or "http://cloud-strategy-studio-worker-{index}:8112"
         )
+        self._user_worker_concurrency = max(1, int(user_worker_concurrency or 1))
+        self._admin_user_worker_concurrency = max(0, int(admin_user_worker_concurrency or 0))
         self._worker_pool_active_counts: dict[int, int] = {}
         self._worker_pool_lock = asyncio.Lock()
+        self._worker_pool_next_index = 1
         self._workflow_engine = StrategyStudioWorkflowEngine(
             market_data_client=market_data_client,
             workflow_resolver=self._load_workflow_definition_for_engine,
@@ -807,6 +812,82 @@ class StrategyStudioService:
 
     def list_workspaces(self) -> StrategyStudioWorkspaceListResponse:
         return self._workspace_store.list_workspaces()
+
+    def admin_resources_snapshot(self) -> dict[str, Any]:
+        workflows = []
+        if self._workflow_store is not None:
+            workflows = [
+                {
+                    **workflow.model_dump(by_alias=True),
+                    "sourceWorkspaceId": source_workspace_id,
+                    "updatedAt": updated_at,
+                }
+                for workflow, source_workspace_id, updated_at in self._workflow_store.list_item_records()
+            ]
+        else:
+            for workspace in self._workspace_store.list_workspace_models():
+                workflows.extend(
+                    {
+                        **workflow.model_dump(by_alias=True),
+                        "sourceWorkspaceId": workspace.workspace_id,
+                    }
+                    for workflow in workspace.workflow_definitions
+                )
+        return {
+            "workspaces": [
+                workspace.model_dump(by_alias=True)
+                for workspace in self._workspace_store.list_workspace_models()
+            ],
+            "workflows": workflows,
+            "presets": [],
+        }
+
+    async def migrate_guest_resources_to_admin(
+        self,
+        *,
+        target_user_id: str,
+        target_tenant_id: str,
+    ) -> dict[str, Any]:
+        normalized_user_id = target_user_id.strip()
+        normalized_tenant_id = target_tenant_id.strip()
+        if not normalized_user_id or not normalized_tenant_id:
+            raise ValueError("target user and tenant are required")
+
+        migrated_workspace_ids: set[str] = set()
+        for workspace in self._workspace_store.list_workspace_models():
+            if workspace.owner_user_id != "guest" and workspace.tenant_id != "public-cloud":
+                continue
+            workspace.owner_user_id = normalized_user_id
+            workspace.tenant_id = normalized_tenant_id
+            if workspace.name == "Guest Strategy Studio":
+                workspace.name = "Admin Strategy Studio"
+            if workspace.strategy_name == "Guest Strategy Studio Workspace":
+                workspace.strategy_name = "Admin Strategy Studio Workspace"
+            await self._workspace_store.save_workspace(workspace)
+            migrated_workspace_ids.add(workspace.workspace_id)
+
+        workflow_count = 0
+        if self._workflow_store is not None:
+            workflow_count = sum(
+                1
+                for _workflow, source_workspace_id, _updated_at in self._workflow_store.list_item_records()
+                if source_workspace_id in migrated_workspace_ids
+            )
+        else:
+            workflow_count = sum(
+                len(workspace.workflow_definitions)
+                for workspace in self._workspace_store.list_workspace_models()
+                if workspace.workspace_id in migrated_workspace_ids
+            )
+        return {
+            "migratedResources": {
+                "workspaces": len(migrated_workspace_ids),
+                "workflows": workflow_count,
+                "presets": 0,
+            },
+            "targetUserId": normalized_user_id,
+            "targetTenantId": normalized_tenant_id,
+        }
 
     def list_workflows(
         self,
@@ -3651,6 +3732,8 @@ class StrategyStudioService:
             "containerCount": self._worker_pool_container_count,
             "containerConcurrency": self._worker_pool_container_concurrency,
             "baseUrlTemplate": self._worker_pool_base_url_template,
+            "userConcurrency": self._user_worker_concurrency,
+            "adminUserConcurrency": self._admin_user_worker_concurrency,
         }
 
     def update_worker_pool_config(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -3666,6 +3749,10 @@ class StrategyStudioService:
             template = str(payload.get("baseUrlTemplate") or "").strip()
             if template:
                 self._worker_pool_base_url_template = template
+        if "userConcurrency" in payload:
+            self._user_worker_concurrency = max(1, int(payload.get("userConcurrency") or 1))
+        if "adminUserConcurrency" in payload:
+            self._admin_user_worker_concurrency = max(0, int(payload.get("adminUserConcurrency") or 0))
         return self.worker_pool_config()
 
     async def user_worker_snapshot(self) -> dict[str, Any]:
@@ -3686,6 +3773,7 @@ class StrategyStudioService:
         job_id: str,
         job_type: str,
         run: Callable[[], Awaitable[None]],
+        context: Mapping[str, Any] | None = None,
     ) -> None:
         if not self._user_workers_enabled:
             raise RuntimeError("Strategy Studio workers are disabled")
@@ -3694,6 +3782,7 @@ class StrategyStudioService:
             job_id=job_id,
             job_type=job_type,
             run=run,
+            max_concurrency=self._resolve_user_worker_concurrency(context),
         )
 
     def resolve_worker_user_key(
@@ -3723,11 +3812,19 @@ class StrategyStudioService:
     async def _acquire_worker_pool_slot(self) -> int:
         while True:
             async with self._worker_pool_lock:
-                for index in range(1, self._worker_pool_container_count + 1):
+                candidate: tuple[int, int] | None = None
+                for offset in range(self._worker_pool_container_count):
+                    index = ((self._worker_pool_next_index - 1 + offset) % self._worker_pool_container_count) + 1
                     active = self._worker_pool_active_counts.get(index, 0)
-                    if active < self._worker_pool_container_concurrency:
-                        self._worker_pool_active_counts[index] = active + 1
-                        return index
+                    if active >= self._worker_pool_container_concurrency:
+                        continue
+                    if candidate is None or active < candidate[1]:
+                        candidate = (index, active)
+                if candidate is not None:
+                    index, active = candidate
+                    self._worker_pool_active_counts[index] = active + 1
+                    self._worker_pool_next_index = (index % self._worker_pool_container_count) + 1
+                    return index
             await asyncio.sleep(1.0)
 
     async def _release_worker_pool_slot(self, index: int) -> None:
@@ -3743,6 +3840,30 @@ class StrategyStudioService:
         if "{index}" in template:
             return template.format(index=index).rstrip("/")
         return template.rstrip("/")
+
+    def _resolve_user_worker_concurrency(self, context: Mapping[str, Any] | None) -> int:
+        if self._is_admin_worker_context(context):
+            return self._admin_user_worker_concurrency
+        return self._user_worker_concurrency
+
+    @staticmethod
+    def _is_admin_worker_context(context: Mapping[str, Any] | None) -> bool:
+        payload = context if isinstance(context, Mapping) else {}
+        is_admin = str(payload.get("__cloudIsAdmin__") or payload.get("cloudIsAdmin") or "").strip().lower()
+        if is_admin in {"1", "true", "yes", "on"}:
+            return True
+        raw_roles = payload.get("__cloudRoles__") or payload.get("cloudRoles") or ()
+        if isinstance(raw_roles, str):
+            roles = {item.strip() for item in raw_roles.split(",") if item.strip()}
+        elif isinstance(raw_roles, Sequence) and not isinstance(raw_roles, (bytes, bytearray)):
+            roles = {str(item).strip() for item in raw_roles if str(item).strip()}
+        else:
+            roles = set()
+        if roles.intersection({"platform_super_admin", "platform_admin", "support_admin", "admin"}):
+            return True
+        tenant_id = str(payload.get("__cloudTenantId__") or payload.get("cloudTenantId") or "").strip()
+        user_id = str(payload.get("__cloudUserId__") or payload.get("cloudUserId") or "").strip()
+        return tenant_id == "tenant_admin" and user_id == "user_admin"
 
     @staticmethod
     def _resolve_worker_user_key(

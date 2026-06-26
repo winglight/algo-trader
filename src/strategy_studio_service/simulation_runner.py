@@ -33,7 +33,9 @@ from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
     emit_trendtracker_state_machine_signals,
     evaluate_ae_smf_liquidity_sweep,
+    evaluate_quadratic_projection_signals,
     supports_ae_smf_semantics,
+    supports_quadratic_projection_semantics,
     trend_bias_context_at as _shared_trend_bias_context_at,
 )
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
@@ -369,6 +371,7 @@ class StudioSimulationRunner:
             job_id=run_id,
             job_type="simulation_run",
             run=_run,
+            context=request.worker_context,
         )
 
     async def _spawn_run_worker_via_user_queue(
@@ -396,6 +399,7 @@ class StudioSimulationRunner:
             job_id=run_id,
             job_type="simulation_run",
             run=_run,
+            context=request.worker_context,
         )
 
     async def _wait_for_terminal_run(self, run_id: str) -> None:
@@ -2462,6 +2466,16 @@ class StudioSimulationRunner:
                 replay_source="simulation_runner_ae_smf",
             )
             signals = [{**dict(signal), "experimentId": experiment_id} for signal in ae_smf.signals]
+            return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
+        if indicator_config and supports_quadratic_projection_semantics(indicator_config, config):
+            projection = evaluate_quadratic_projection_signals(
+                replay_data.primary_bars,
+                indicator_config,
+                config,
+                symbol=request.symbols[0] if request.symbols else replay_data.primary_symbol,
+                replay_source="simulation_runner_quadratic_projection",
+            )
+            signals = [{**dict(signal), "experimentId": experiment_id} for signal in projection.signals]
             return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
         if node_type == "strategy.trend_tracker" or strategy_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
             signals = self._compute_trendtracker_2_pro_signals(replay_data.primary_bars, request, config, experiment_id)

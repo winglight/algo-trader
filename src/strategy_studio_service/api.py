@@ -78,6 +78,13 @@ class StrategyStudioWorkerConfigUpdateRequest(BaseModel):
     containerCount: int | None = None
     containerConcurrency: int | None = None
     baseUrlTemplate: str | None = None
+    userConcurrency: int | None = None
+    adminUserConcurrency: int | None = None
+
+
+class StrategyStudioGuestMigrationRequest(BaseModel):
+    targetUserId: str
+    targetTenantId: str
 
 
 def _get_service(request: Request) -> StrategyStudioService:
@@ -88,6 +95,25 @@ def _get_service(request: Request) -> StrategyStudioService:
             detail="Strategy Studio service unavailable",
         )
     return service
+
+
+@router.get("/internal/admin/studio/resources/snapshot")
+async def internal_admin_studio_resources_snapshot(request: Request) -> dict[str, Any]:
+    return _get_service(request).admin_resources_snapshot()
+
+
+@router.post("/internal/admin/studio/guest-migration")
+async def internal_admin_studio_guest_migration(
+    request: Request,
+    payload: StrategyStudioGuestMigrationRequest,
+) -> dict[str, Any]:
+    try:
+        return await _get_service(request).migrate_guest_resources_to_admin(
+            target_user_id=payload.targetUserId,
+            target_tenant_id=payload.targetTenantId,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 def _get_simulation_runner(request: Request) -> Any | None:
@@ -140,11 +166,17 @@ async def _link_research_source_to_workflow(
 def _cloud_worker_context(request: Request) -> dict[str, str]:
     tenant_id = str(request.headers.get("x-cloud-tenant-id") or "").strip()
     user_id = str(request.headers.get("x-cloud-user-id") or "").strip()
+    roles = str(request.headers.get("x-cloud-roles") or "").strip()
+    is_admin = str(request.headers.get("x-cloud-is-admin") or "").strip()
     context: dict[str, str] = {}
     if tenant_id:
         context["__cloudTenantId__"] = tenant_id
     if user_id:
         context["__cloudUserId__"] = user_id
+    if roles:
+        context["__cloudRoles__"] = roles
+    if is_admin:
+        context["__cloudIsAdmin__"] = is_admin
     return context
 
 
@@ -270,27 +302,37 @@ async def list_strategy_studio_workers(request: Request) -> dict[str, Any]:
     for user_key, state in queues.items():
         if not isinstance(state, dict):
             continue
-        active_job_id = state.get("activeJobId")
-        if not active_job_id:
+        active_jobs = state.get("activeJobs")
+        if isinstance(active_jobs, list) and active_jobs:
+            jobs = [job for job in active_jobs if isinstance(job, dict)]
+        elif state.get("activeJobId"):
+            jobs = [{"jobId": state.get("activeJobId"), "jobType": state.get("activeJobType")}]
+        else:
+            jobs = []
+        if not jobs:
             continue
-        items.append(
-            {
-                "id": str(active_job_id),
-                "userKey": str(user_key),
-                "jobId": str(active_job_id),
-                "jobType": state.get("activeJobType") or "worker_job",
-                "runtime": "logical",
-                "status": "running",
-                "queued": int(state.get("queued") or 0),
-                "closeable": True,
-                "cpuPercent": None,
-                "memoryUsageBytes": None,
-                "memoryLimitBytes": None,
-                "memoryPercent": None,
-                "networkRxBytes": None,
-                "networkTxBytes": None,
-            }
-        )
+        for active_job in jobs:
+            active_job_id = active_job.get("jobId")
+            if not active_job_id:
+                continue
+            items.append(
+                {
+                    "id": str(active_job_id),
+                    "userKey": str(user_key),
+                    "jobId": str(active_job_id),
+                    "jobType": active_job.get("jobType") or "worker_job",
+                    "runtime": "logical",
+                    "status": "running",
+                    "queued": int(state.get("queued") or 0),
+                    "closeable": True,
+                    "cpuPercent": None,
+                    "memoryUsageBytes": None,
+                    "memoryLimitBytes": None,
+                    "memoryPercent": None,
+                    "networkRxBytes": None,
+                    "networkTxBytes": None,
+                }
+            )
     simulation_runner = _get_simulation_runner(request)
     if simulation_runner is not None and hasattr(simulation_runner, "list_external_workers"):
         for item in simulation_runner.list_external_workers():

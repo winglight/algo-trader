@@ -360,6 +360,7 @@ def create_app(
                 defaults=StrategyStudioWorkspace(
                     workspaceId=settings.default_workspace_id,
                     ownerUserId=settings.default_owner_user_id,
+                    tenantId=settings.default_tenant_id,
                     name=settings.default_workspace_name,
                     strategyName=settings.default_workspace_strategy_name,
                 ),
@@ -524,6 +525,8 @@ def create_app(
                 worker_pool_container_count=settings.worker_pool_container_count,
                 worker_pool_container_concurrency=settings.worker_pool_container_concurrency,
                 worker_pool_base_url_template=settings.worker_pool_base_url_template,
+                user_worker_concurrency=settings.user_worker_concurrency,
+                admin_user_worker_concurrency=settings.admin_user_worker_concurrency,
             )
             app.state.strategy_studio_service = service
             workflow_run_cleanup_stop = asyncio.Event()

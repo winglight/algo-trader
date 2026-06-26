@@ -38,8 +38,10 @@ from src.common.strategy_semantics import (
     emit_trendtracker_state_machine_signals,
     evaluate_ae_smf_liquidity_sweep,
     evaluate_basic_signal_rule,
+    evaluate_quadratic_projection_signals,
     latest_trend_at_or_before as _shared_latest_trend_at_or_before,
     supports_ae_smf_semantics,
+    supports_quadratic_projection_semantics,
 )
 from src.common.strategy_semantics.indicators import atr_series as _shared_atr_series
 from src.market_data.storage import HistoricalDataProvider
@@ -87,6 +89,7 @@ _FAST_SIGNAL_WORKFLOW_NODE_TYPES = frozenset(
         "execution.trade_signal_batch",
         "feature.indicator_pack",
         "input.market_bars",
+        "risk.signal_guardrails",
         "risk.trend_guardrails",
         "risk.volatility_range_gate",
         "source.market_bars",
@@ -98,6 +101,12 @@ IBKR_DEFAULT_US_STOCK_PER_SHARE_COMMISSION = 0.005
 IBKR_DEFAULT_US_STOCK_MIN_PER_ORDER = 1.0
 IBKR_DEFAULT_US_STOCK_MAX_ORDER_PCT = 0.01
 MICRO_FUTURES_ROOTS = {"MES", "MNQ", "MYM", "M2K"}
+_BASIC_SIGNAL_RULE_FAST_STRATEGY_TYPES = frozenset(
+    {
+        "mnq_5m_buy_the_dip_mean_reversion",
+        "stock_swing_trend_breakout_research",
+    }
+)
 
 _TRADE_SORT_ACCESSORS = {
     "index": lambda trade: _trade_sequence_number(trade),
@@ -162,6 +171,7 @@ class _BacktestMarketData:
     primary_bars: list[dict[str, Any]]
     bars_by_subscription: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     subscriptions: list[_BarSubscription] = field(default_factory=list)
+    coverage_warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -635,7 +645,7 @@ class StudioBacktestRunner:
         if not self._studio_service.are_user_workers_enabled():
             raise ValueError("Strategy Studio workers are disabled")
         run_id = f"sbt_{uuid4().hex[:12]}"
-        workflow = self._resolve_backtest_workflow(request)
+        workflow = await self._resolve_backtest_workflow(request)
         workflow = self._apply_node_overrides(workflow, request.parameters.node_overrides)
         request.workflow_snapshot = workflow.model_copy(deep=True) if hasattr(workflow, "model_copy") else copy.deepcopy(workflow)
         workflow_version = request.workflow_version
@@ -694,7 +704,15 @@ class StudioBacktestRunner:
         state.task = asyncio.create_task(self._run_via_user_worker_queue(run_id))
         return summary
 
-    def _resolve_backtest_workflow(self, request: StudioBacktestRunCreateRequest) -> Any:
+    async def _resolve_backtest_workflow(self, request: StudioBacktestRunCreateRequest) -> Any:
+        if request.workflow_snapshot is None and request.workflow_version is not None:
+            get_version_detail = getattr(self._studio_service, "get_workflow_version_detail", None)
+            if callable(get_version_detail):
+                detail = await get_version_detail(request.workflow_id, int(request.workflow_version))
+                workflow = detail.workflow
+                if hasattr(workflow, "model_copy"):
+                    return workflow.model_copy(deep=True)
+                return copy.deepcopy(workflow)
         return self._studio_service._resolve_workflow_definition(
             workspace=None,
             workflow_id=request.workflow_id,
@@ -717,6 +735,7 @@ class StudioBacktestRunner:
             job_id=run_id,
             job_type="backtest_run",
             run=_run,
+            context=state.request.worker_context,
         )
 
     async def _refresh_persisted_run_summary(self, run_id: str) -> None:
@@ -1100,7 +1119,7 @@ class StudioBacktestRunner:
                     end_progress=0.08,
                 )
             )
-            workflow = self._resolve_backtest_workflow(request)
+            workflow = await self._resolve_backtest_workflow(request)
             workflow = self._apply_node_overrides(workflow, request.parameters.node_overrides)
             workflow = self._project_workflow_symbols_for_backtest(workflow, request)
             try:
@@ -1138,6 +1157,8 @@ class StudioBacktestRunner:
                     ],
                 },
             )
+            for warning in market_data.coverage_warnings:
+                await self._append_log(run_id, "warning", warning, {})
             await self._replay(run_id, workflow, market_data, ee_spec)
             report = self._build_report(run_id, workflow)
             state.report = report
@@ -1313,6 +1334,7 @@ class StudioBacktestRunner:
                     cash=cash,
                     position=position,
                     ee_spec=ee_spec,
+                    ee_atr=ee_atr_values[index] if ee_atr_values is not None else None,
                     point_value=point_value,
                 )
                 pending_signal = None
@@ -1575,6 +1597,7 @@ class StudioBacktestRunner:
         cash: float,
         position: _OpenPosition | None,
         ee_spec: ExitEngineSpec | None,
+        ee_atr: float | None,
         point_value: float,
     ) -> tuple[_OpenPosition | None, float]:
         intent = str(signal.get("intent") or signal.get("action") or "").upper()
@@ -1643,7 +1666,7 @@ class StudioBacktestRunner:
             ee_context=ee_context,
             entry_bar_index=bar_index,
         )
-        self._initialize_exit_targets(new_position, ee_spec, state.bars, bar_index)
+        self._initialize_exit_targets(new_position, ee_spec, state.bars, bar_index, ee_atr)
         return new_position, cash
 
     def _close_position(
@@ -1848,6 +1871,7 @@ class StudioBacktestRunner:
         ee_spec: ExitEngineSpec | None,
         bars: list[dict[str, Any]],
         index: int,
+        ee_atr: float | None,
     ) -> None:
         if ee_spec is None or ee_spec.strategy_ee_spec is None or position.ee_context is None:
             return
@@ -1860,7 +1884,7 @@ class StudioBacktestRunner:
             mode = str(params.get("mode") or "").strip()
             unit = str(params.get("unit") or "").strip()
             if rule_id == "hard_stop.atr_multiple" or mode in {"atr", "atr_multiple"} or unit == "atr":
-                atr = estimate_ee_atr(bars, index, ee_spec)
+                atr = ee_atr
                 multiplier = float(params.get("atrMultiplier") or params.get("atrMultiple") or params.get("multiplier") or params.get("value") or 0)
                 if atr is not None and multiplier > 0:
                     initial_risk = atr * multiplier
@@ -2150,8 +2174,9 @@ class StudioBacktestRunner:
                     f"No historical bars available for {subscription.symbol} {subscription.timeframe} "
                     "in the requested date range."
                 )
+        coverage_warnings: list[str] = []
         if request.data_source.require_complete_coverage:
-            self._validate_market_data_coverage(
+            coverage_warnings = self._validate_market_data_coverage(
                 primary=primary,
                 bars_by_key=bars_by_key,
             )
@@ -2167,6 +2192,7 @@ class StudioBacktestRunner:
             primary_bars=primary_bars,
             bars_by_subscription=bars_by_subscription,
             subscriptions=subscriptions,
+            coverage_warnings=coverage_warnings,
         )
 
     def _validate_market_data_coverage(
@@ -2174,11 +2200,13 @@ class StudioBacktestRunner:
         *,
         primary: _BarSubscription,
         bars_by_key: Mapping[tuple[str, str], list[dict[str, Any]]],
-    ) -> None:
+    ) -> list[str]:
         primary_bars = bars_by_key.get((primary.symbol, primary.timeframe), [])
         primary_start, primary_end = self._bar_time_bounds(primary_bars)
         if primary_start is None or primary_end is None:
-            return
+            return []
+        primary_seconds = max(self._timeframe_seconds(primary.timeframe), 1)
+        warnings: list[str] = []
         for key, bars in bars_by_key.items():
             symbol, timeframe = key
             if key == (primary.symbol, primary.timeframe):
@@ -2186,17 +2214,26 @@ class StudioBacktestRunner:
             start, end = self._bar_time_bounds(bars)
             if start is None or end is None:
                 raise ValueError(f"No historical bars available for {symbol} {timeframe} in the requested date range.")
-            tolerance = timedelta(seconds=max(self._timeframe_seconds(timeframe), 1))
+            timeframe_seconds = max(self._timeframe_seconds(timeframe), 1)
+            tolerance = timedelta(seconds=timeframe_seconds)
             if start > primary_start + tolerance:
                 raise ValueError(
                     f"Incomplete historical bars for {symbol} {timeframe}: first bar {start.isoformat()} "
                     f"is later than primary {primary.timeframe} first bar {primary_start.isoformat()}."
                 )
             if end < primary_end - tolerance:
+                if timeframe_seconds > primary_seconds:
+                    warnings.append(
+                        f"Trailing historical bars for {symbol} {timeframe} end at {end.isoformat()}, "
+                        f"before primary {primary.timeframe} last bar {primary_end.isoformat()}; "
+                        "replay will use the latest available higher-timeframe context."
+                    )
+                    continue
                 raise ValueError(
                     f"Incomplete historical bars for {symbol} {timeframe}: last bar {end.isoformat()} "
                     f"is earlier than primary {primary.timeframe} last bar {primary_end.isoformat()}."
                 )
+        return warnings
 
     @classmethod
     def _bar_time_bounds(cls, bars: list[dict[str, Any]]) -> tuple[datetime | None, datetime | None]:
@@ -2408,7 +2445,7 @@ class StudioBacktestRunner:
                 "bars": self._bars_cache_key(request),
                 "timeframes": request.timeframes,
                 "parameters": request.parameters.model_dump(mode="json", by_alias=True),
-                "signalCacheVersion": 7,
+                "signalCacheVersion": 8,
             }
         )
 
@@ -2493,13 +2530,6 @@ class StudioBacktestRunner:
         if self._workflow_has_unsupported_fast_signal_business_nodes(workflow):
             self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
             return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
-        if (
-            market_data is not None
-            and self._workflow_requires_full_vector_run(workflow, market_data)
-            and self._find_node(workflow, "risk.trend_guardrails") is None
-        ):
-            self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
-            return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
         strategy_config = dict(getattr(strategy_node, "config", {}) or {})
         strategy_type = str(strategy_config.get("strategyType") or strategy_config.get("strategy") or "").strip().lower()
         if strategy_type == COMBINED_RSI_PIVOT_STRATEGY_TYPE:
@@ -2508,6 +2538,19 @@ class StudioBacktestRunner:
                 request,
                 strategy_config,
             )
+        if self._find_node(workflow, "risk.signal_guardrails") is not None:
+            signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
+            if signals is not None:
+                return signals
+            self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
+            return self._try_compute_per_bar_workflow_signal_rows(workflow, bars, request, market_data)
+        if (
+            market_data is not None
+            and self._workflow_requires_full_vector_run(workflow, market_data)
+            and self._find_node(workflow, "risk.trend_guardrails") is None
+        ):
+            self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
+            return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
         indicator_config = self._resolve_indicator_pack_config(workflow)
         if not indicator_config:
             return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
@@ -2525,14 +2568,30 @@ class StudioBacktestRunner:
                 if index is not None and 0 <= index < len(signals_by_index):
                     signals_by_index[index] = signal
             return signals_by_index
-        return self._compute_signal_rule_engine_signals(
-            bars,
-            request,
-            strategy_config,
-            indicator_config,
-            workflow=workflow,
-            market_data=market_data,
-        )
+        if supports_quadratic_projection_semantics(indicator_config, strategy_config):
+            projection = evaluate_quadratic_projection_signals(
+                bars,
+                indicator_config,
+                strategy_config,
+                symbol=request.symbols[0] if request.symbols else None,
+                replay_source="backtest_runner_quadratic_projection",
+            )
+            signals_by_index = [None] * len(bars)
+            for signal in projection.signals:
+                index = self._coerce_positive_int(signal.get("barIndex"), 0)
+                if 0 <= index < len(signals_by_index):
+                    signals_by_index[index] = signal
+            return signals_by_index
+        if strategy_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES or strategy_type in _BASIC_SIGNAL_RULE_FAST_STRATEGY_TYPES:
+            return self._compute_signal_rule_engine_signals(
+                bars,
+                request,
+                strategy_config,
+                indicator_config,
+                workflow=workflow,
+                market_data=market_data,
+            )
+        return self._try_compute_exact_signal_rule_engine_signals(workflow, bars, request, market_data, strategy_type)
 
     @staticmethod
     def _workflow_has_unsupported_fast_signal_business_nodes(workflow: Any) -> bool:
@@ -2612,6 +2671,29 @@ class StudioBacktestRunner:
         signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
         if signals is not None:
             return signals
+        return self._try_compute_per_bar_workflow_signal_rows(workflow, bars, request, market_data)
+
+    def _try_compute_exact_signal_rule_engine_signals(
+        self,
+        workflow: Any,
+        bars: list[dict[str, Any]],
+        request: StudioBacktestRunCreateRequest,
+        market_data: _BacktestMarketData | None,
+        strategy_type: str,
+    ) -> list[Mapping[str, Any] | None] | None:
+        signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
+        if signals is not None:
+            return signals
+        limit = self._configured_full_workflow_signal_max_bars()
+        if limit > 0 and len(bars) > limit:
+            raise ValueError(
+                "Backtest signal computation cannot use optimized generic signal_rule_engine semantics for "
+                f"strategyType={strategy_type or '-'} because that would ignore workflow-specific longSignal/shortSignal rules. "
+                "The workflow did not produce vectorized signal rows through the exact workflow engine path, and "
+                f"per-bar exact replay for {len(bars)} bars exceeds {BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS_ENV}={limit}. "
+                "Fix the workflow so execution.trade_signal_batch emits historical signal rows, or add an explicit shared "
+                "strategy semantics implementation before enabling optimization."
+            )
         return self._try_compute_per_bar_workflow_signal_rows(workflow, bars, request, market_data)
 
     def _try_compute_full_workflow_signal_rows(

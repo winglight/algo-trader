@@ -247,6 +247,8 @@ export interface StudioNodeRegistryResponse {
 
 export interface StudioWorkspaceDetail {
   workspaceId: string;
+  ownerUserId?: string | null;
+  tenantId?: string | null;
   name: string;
   strategyName: string;
   notes?: string | null;

@@ -336,7 +336,6 @@ const CANVAS_NODE_WIDTH = 240;
 const CANVAS_NODE_HEIGHT = 110;
 const DEFAULT_EDGE_PATH = '$';
 const DEFAULT_WORKSPACE_ID = 'guest-default-workspace';
-const DEFAULT_USER_LABEL = 'guest';
 const WORKFLOW_VERSION_TREE_PAGE_SIZE = 10000;
 
 const formatTime = (value?: string | null): string => {
@@ -3144,6 +3143,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [agentDialogError, setAgentDialogError] = useState<string | null>(null);
 
   const [workspace, setWorkspace] = useState<StudioWorkspaceDetail | null>(null);
+  const workspaceOwnerLabel = workspace?.ownerUserId || workspace?.tenantId || 'unknown';
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
   const [workspaceWorkflowItems, setWorkspaceWorkflowItems] = useState<StudioWorkflowSummary[]>([]);
   const [workspaceWorkflowPage, setWorkspaceWorkflowPage] = useState(1);
@@ -9777,7 +9777,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             </button>
           ))}
         </div>
-        <div className={styles.railBadge}>{DEFAULT_USER_LABEL} / {workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID}</div>
+        <div className={styles.railBadge}>{workspaceOwnerLabel} / {workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID}</div>
       </aside>
 
       <main className={styles.main}>

@@ -21,6 +21,18 @@ def _json_dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
+def _evaluation_float(evaluation: Mapping[str, Any], *keys: str) -> float:
+    for key in keys:
+        value = evaluation.get(key)
+        if value in (None, ""):
+            continue
+        try:
+            return float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Research evaluation field {key} must be numeric") from exc
+    return 0.0
+
+
 def _json_loads(value: Any, fallback: Any) -> Any:
     if value in (None, "", b""):
         return fallback
@@ -319,14 +331,14 @@ class StudioResearchRepository(BaseRepository):
                 evaluation_id,
                 source_id,
                 llm_log_id,
-                float(evaluation.get("overallScore") or evaluation.get("overall_score") or 0),
-                float(evaluation.get("researchValueScore") or 0),
-                float(evaluation.get("clarityScore") or 0),
-                float(evaluation.get("implementabilityScore") or 0),
-                float(evaluation.get("riskScore") or 0),
-                float(evaluation.get("overfittingRiskScore") or 0),
-                float(evaluation.get("sourceReliabilityScore") or 0),
-                float(evaluation.get("studioCompatibilityScore") or 0),
+                _evaluation_float(evaluation, "overallScore", "overall_score"),
+                _evaluation_float(evaluation, "researchValueScore", "research_value_score"),
+                _evaluation_float(evaluation, "clarityScore", "clarity_score"),
+                _evaluation_float(evaluation, "implementabilityScore", "implementability_score"),
+                _evaluation_float(evaluation, "riskScore", "risk_score"),
+                _evaluation_float(evaluation, "overfittingRiskScore", "overfitting_risk_score"),
+                _evaluation_float(evaluation, "sourceReliabilityScore", "source_reliability_score"),
+                _evaluation_float(evaluation, "studioCompatibilityScore", "studio_compatibility_score"),
                 str(evaluation.get("recommendedAction") or "watch"),
                 _json_dumps(evaluation),
             ),

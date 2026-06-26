@@ -163,10 +163,15 @@ const manualEvaluationNumberFields = [
   'studioCompatibilityScore'
 ];
 const manualEvaluationArrayFields = ['keyLogic', 'missingInformation', 'riskWarnings'];
+const stripJsonFence = (value: string): string => {
+  const trimmed = value.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
+};
 const parseManualEvaluationInput = (value: string): Record<string, unknown> => {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(value);
+    parsed = JSON.parse(stripJsonFence(value));
   } catch {
     throw new Error('AI evaluation must be valid JSON.');
   }
@@ -505,6 +510,7 @@ function StudioResearchInboxPage({
   const [manualInput, setManualInput] = useState('');
   const [sourceManualInput, setSourceManualInput] = useState('');
   const [sourceManualEvaluationInput, setSourceManualEvaluationInput] = useState('');
+  const [sourceManualInputError, setSourceManualInputError] = useState<string | null>(null);
   const [sourceManualPinescriptInput, setSourceManualPinescriptInput] = useState('');
   const [sourceManualInputImages, setSourceManualInputImages] = useState<string[]>([]);
   const [savingManualInputSourceId, setSavingManualInputSourceId] = useState<string | null>(null);
@@ -999,6 +1005,7 @@ function StudioResearchInboxPage({
           : '';
     setSourceManualInput(currentText);
     setSourceManualEvaluationInput('');
+    setSourceManualInputError(null);
     setSourceManualPinescriptInput(
       typeof source.source.pinescript === 'string' ? source.source.pinescript : ''
     );
@@ -1043,14 +1050,15 @@ function StudioResearchInboxPage({
       try {
         manualEvaluation = parseManualEvaluationInput(evaluationText);
       } catch (nextError) {
-        setError(nextError instanceof Error ? nextError.message : 'AI evaluation is invalid.');
+        setSourceManualInputError(nextError instanceof Error ? nextError.message : 'AI evaluation is invalid.');
         return;
       }
     }
     if (!text && !sourceManualInputImages.length && !manualEvaluation && !pinescript) {
-      setError('Manual input text, media, AI evaluation, or Pinescript is required.');
+      setSourceManualInputError('Manual input text, media, AI evaluation, or Pinescript is required.');
       return;
     }
+    setSourceManualInputError(null);
     setError(null);
     setFeedback(null);
     setSavingManualInputSourceId(manualInputTarget.sourceId);
@@ -1070,6 +1078,7 @@ function StudioResearchInboxPage({
       setManualInputTarget(null);
       setSourceManualInput('');
       setSourceManualEvaluationInput('');
+      setSourceManualInputError(null);
       setSourceManualPinescriptInput('');
       setSourceManualInputImages([]);
       setFeedback('Manual input saved.');
@@ -1762,8 +1771,14 @@ function StudioResearchInboxPage({
               className={styles.manualEvaluationInput}
               placeholder={'AI evaluation JSON, for example: {"recommendedAction":"watch","overallScore":70,"strategySummary":"..."}'}
               value={sourceManualEvaluationInput}
-              onChange={(event) => setSourceManualEvaluationInput(event.target.value)}
+              onChange={(event) => {
+                setSourceManualEvaluationInput(event.target.value);
+                if (sourceManualInputError) {
+                  setSourceManualInputError(null);
+                }
+              }}
             />
+            {sourceManualInputError ? <div className={styles.error}>{sourceManualInputError}</div> : null}
             <textarea
               className={styles.pinescriptInput}
               placeholder="Paste Pinescript here"
