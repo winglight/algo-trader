@@ -64,6 +64,10 @@ def test_strategy_research_evaluation_template_uses_multiline_description_and_at
     assert "来源是 TradingView" in rendered
     assert "基于 script 分析指标的交易逻辑" in rendered
     assert "JSON.parse" in rendered
+    assert "严格 JSON 对象" in rendered
+    assert "禁止输出 JSON 数组" in rendered
+    assert "不是 array" in rendered
+    assert "禁止把整个 JSON 对象包在字符串里" in rendered
     assert "任何字符串内容中出现双引号" in rendered
     assert "非法示例（不要这样输出）" in rendered
     assert "合法示例（必须这样转义）" in rendered
