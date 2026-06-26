@@ -64,8 +64,12 @@ def test_strategy_research_evaluation_template_uses_multiline_description_and_at
     assert "来源是 TradingView" in rendered
     assert "基于 script 分析指标的交易逻辑" in rendered
     assert "JSON.parse" in rendered
-    assert "字符串内容中如果出现双引号" in rendered
+    assert "任何字符串内容中出现双引号" in rendered
+    assert "非法示例（不要这样输出）" in rendered
+    assert "合法示例（必须这样转义）" in rendered
+    assert 'input.timeframe("25")' in rendered
     assert 'input.timeframe(\\"25\\")' in rendered
+    assert "最终回答前必须自检一次 JSON 语法" in rendered
     assert "输出 JSON 结构必须包含:\n{" in rendered
     assert '"overallScore": 0,\n' in rendered
     assert "research workflow draft" in rendered
