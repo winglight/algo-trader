@@ -3124,6 +3124,7 @@ class MarketDataService:
 
         owner_key = _normalise_owner_id(owner_id)
         subscription_id = config.subscription_id
+        requested_bars = bool(config.enable_bars)
         if subscription_id in self._dom_unsupported:
             config.enable_dom = False
 
@@ -3181,6 +3182,15 @@ class MarketDataService:
 
             if existing_handle is not None:
                 existing_config = existing_handle.config
+                if bars_required and not requested_bars:
+                    config.bar_channel = existing_config.bar_channel
+                    config.bar_throttle_seconds = existing_config.bar_throttle_seconds
+                    config.bar_size = existing_config.bar_size
+                    config.bar_duration = existing_config.bar_duration
+                    config.bar_what_to_show = existing_config.bar_what_to_show
+                    config.bar_use_rth = existing_config.bar_use_rth
+                    config.keep_up_to_date = existing_config.keep_up_to_date
+                    config.bar_timeframe = existing_config.bar_timeframe
                 if _is_default_index_future_root_config(config):
                     config.contract = None
                     config.metadata = _strip_stale_index_future_contract_metadata(config.metadata)

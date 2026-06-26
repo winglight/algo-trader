@@ -2870,6 +2870,8 @@ class OrderExecutionService:
         )
         poll_attempts = 0
         poll_successes = 0
+        execution_poll_attempts = 0
+        execution_poll_successes = 0
         poll_failures: list[str] = []
         if callable(poll_open):
             poll_attempts += 1
@@ -2908,9 +2910,11 @@ class OrderExecutionService:
                         ):
                             client_settings.account = target_account  # type: ignore[attr-defined]
                         poll_attempts += 1
+                        execution_poll_attempts += 1
                         execution_updates = await poll_exec(since=since_time)
                         updates.extend(execution_updates)
                         poll_successes += 1
+                        execution_poll_successes += 1
                     except Exception:  # pragma: no cover - network failure
                         poll_failures.append("executions")
                         LOGGER.warning("Failed to poll executions from IB")
@@ -2923,24 +2927,40 @@ class OrderExecutionService:
                             client_settings.account = original_account  # type: ignore[attr-defined]
                 try:
                     poll_attempts += 1
+                    execution_poll_attempts += 1
                     execution_updates = await poll_exec()
                     updates.extend(execution_updates)
                     poll_successes += 1
+                    execution_poll_successes += 1
                 except Exception:  # pragma: no cover - network failure
                     poll_failures.append("executions_unfiltered")
                     LOGGER.warning("Failed to poll unfiltered executions from IB")
             else:
                 try:
                     poll_attempts += 1
+                    execution_poll_attempts += 1
                     execution_updates = await poll_exec()
                     updates.extend(execution_updates)
                     poll_successes += 1
+                    execution_poll_successes += 1
                 except Exception:  # pragma: no cover - network failure
                     poll_failures.append("executions")
                     LOGGER.warning("Failed to poll executions from IB")
         if poll_attempts > 0 and poll_successes == 0:
             failure_text = ",".join(poll_failures) or "unknown"
             raise OrderExecutionError(f"broker_sync_poll_failed: {failure_text}")
+        if (
+            missing_metrics
+            and callable(poll_exec)
+            and execution_poll_attempts > 0
+            and execution_poll_successes == 0
+        ):
+            failure_text = ",".join(
+                failure for failure in poll_failures if failure.startswith("executions")
+            ) or "executions"
+            raise OrderExecutionError(
+                f"broker_sync_execution_poll_failed: {failure_text}"
+            )
 
         processed: dict[int, OrderRecord] = {}
         for update in updates:

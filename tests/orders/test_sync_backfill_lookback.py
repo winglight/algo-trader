@@ -49,6 +49,21 @@ class _FailingClient:
         raise RuntimeError("executions unavailable")
 
 
+class _ExecutionFailingClient:
+    def __init__(self) -> None:
+        self.execution_since: list[datetime | None] = []
+
+    async def request_open_orders(self):
+        return []
+
+    async def request_completed_orders(self):
+        return []
+
+    async def request_executions(self, since: datetime | None = None):
+        self.execution_since.append(since)
+        raise RuntimeError("executions unavailable")
+
+
 def _build_record(created_at: datetime) -> OrderRecord:
     record = OrderRecord(symbol="MES", side=OrderSide.BUY, status=OrderStatus.FILLED)
     record.id = 1
@@ -146,3 +161,24 @@ async def test_sync_with_broker_fails_when_all_broker_polls_fail(monkeypatch):
 
     with pytest.raises(OrderExecutionError, match="broker_sync_poll_failed"):
         await service.sync_with_broker()
+
+
+@pytest.mark.asyncio
+async def test_sync_with_broker_requires_execution_poll_for_missing_metrics(monkeypatch):
+    record = _build_record(datetime.now(timezone.utc) - timedelta(minutes=10))
+    repository = _Repo([record])
+    client = _ExecutionFailingClient()
+    service = OrderExecutionService(
+        repository=repository,
+        settings=OrdersServiceSettings(),
+    )  # type: ignore[arg-type]
+
+    async def _fake_ensure_client():
+        return client
+
+    monkeypatch.setattr(service, "_ensure_ib_client", _fake_ensure_client)
+
+    with pytest.raises(OrderExecutionError, match="broker_sync_execution_poll_failed"):
+        await service.sync_with_broker()
+
+    assert client.execution_since

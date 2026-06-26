@@ -210,9 +210,20 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     force_restart: bool = Field(False)
 
     @model_validator(mode="after")
-    def _validate_bar_timeframe(self) -> "MarketDataSubscriptionStartRequest":
+    def _validate_and_normalize_subscription_id(self) -> "MarketDataSubscriptionStartRequest":
         if self.enable_bars and not str(self.bar_timeframe or "").strip():
             raise ValueError("bar_timeframe is required when enable_bars=True")
+        symbol = str(self.symbol or "").strip().upper()
+        if not symbol:
+            return self
+        if self.enable_bars:
+            timeframe = str(self.bar_timeframe or "").strip().lower()
+            if timeframe and not timeframe.startswith("bar_"):
+                timeframe = f"bar_{timeframe}"
+            if timeframe:
+                self.subscription_id = f"{symbol}|{timeframe}"
+                return self
+        self.subscription_id = symbol
         return self
 
     def to_payload(self) -> dict[str, Any]:
