@@ -118,6 +118,7 @@ _RUNTIME_UPDATE_CHANNEL = "strategy_spec.runtime"
 _NOTIFICATIONS_CHANNEL = "notifications"
 _RISK_ALERT_CHANNEL = "risk.alert"
 _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
+_RUNTIME_CONTRACT_IDENTITY_TTL_SECONDS = 2 * 60 * 60.0
 _WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS = 8.0
 _MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS = 3.0
 _MARKET_DATA_SUBSCRIPTION_REENSURE_INTERVAL_SECONDS = 60.0
@@ -204,7 +205,7 @@ class StrategySpecService:
         self._deployment_last_bar_wakeup_keys: dict[int, set[tuple[str, str, str]]] = {}
         self._deployment_unprocessed_live_push_recovery_at: dict[int, datetime] = {}
         self._runtime_contract_identity_cache: dict[str, tuple[float, dict[str, Any]]] = {}
-        self._runtime_contract_identity_ttl_seconds = 600.0
+        self._runtime_contract_identity_ttl_seconds = _RUNTIME_CONTRACT_IDENTITY_TTL_SECONDS
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_queued_at: dict[int, datetime] = {}
         self._subscription_recovery_states: dict[int, dict[str, Any]] = {}
@@ -2953,19 +2954,17 @@ class StrategySpecService:
     @staticmethod
     def _canonical_market_data_subscription_id(binding: Mapping[str, Any]) -> str | None:
         subscription_id = str(binding.get("subscriptionId") or "").strip()
-        if "|" in subscription_id:
-            return subscription_id
         stream = str(binding.get("stream") or "").strip().lower()
         symbol = str(binding.get("symbol") or "").strip().upper()
         if not symbol:
             return subscription_id or None
         if stream != "bars":
-            return subscription_id or symbol
+            return symbol
         timeframe = str(binding.get("timeframe") or "").strip().lower()
         if timeframe.startswith("bar_"):
             timeframe = timeframe[4:]
-        if not timeframe or timeframe == "1m":
-            return symbol
+        if not timeframe:
+            return subscription_id or None
         return f"{symbol}|bar_{timeframe}"
 
     @classmethod
@@ -3152,6 +3151,9 @@ class StrategySpecService:
             if not stream or not symbol or not requested_subscription_id:
                 continue
             canonical_stream = "latest_price" if stream == "ticker" else stream
+            subscription_id = (
+                self._canonical_market_data_subscription_id(binding) or requested_subscription_id
+            )
             now = datetime.now(timezone.utc)
             if canonical_stream in {"latest_price", "dom"} and not is_market_open(now, symbol=symbol):
                 next_open = next_market_open(now, symbol=symbol)
@@ -3179,7 +3181,7 @@ class StrategySpecService:
                 continue
             try:
                 request = MarketDataSubscriptionStartRequest(
-                    subscription_id=requested_subscription_id,
+                    subscription_id=subscription_id,
                     owner_id=owner_id,
                     source=_MARKET_DATA_SUBSCRIPTION_SOURCE,
                     symbol=symbol,
@@ -3202,12 +3204,13 @@ class StrategySpecService:
                 response = await self._market_data_client.start_subscription(request)
                 started_any = True
                 resolved_subscription_id = (
-                    str(response.subscription_id or "").strip() or requested_subscription_id
+                    str(response.subscription_id or "").strip() or subscription_id
                 )
                 if resolved_subscription_id != requested_subscription_id:
                     binding["requestedSubscriptionId"] = requested_subscription_id
                     binding["subscriptionId"] = resolved_subscription_id
                     updated_ids[requested_subscription_id] = resolved_subscription_id
+                    updated_ids[subscription_id] = resolved_subscription_id
                     for normalized in normalized_bindings:
                         if (
                             str(normalized.get("subscriptionId") or "").strip()
@@ -6883,10 +6886,15 @@ class StrategySpecService:
                 else False
             )
             staleness_seconds = (
-                round(max(0.0, (now_utc - processed_at).total_seconds()))
-                if stream == "bars" and processed_at is not None
+                round(max(0.0, (now_utc - pushed_at).total_seconds()))
+                if stream == "bars" and pushed_at is not None
                 else round(max(0.0, (now_utc - subscribed_at).total_seconds()))
                 if stream == "bars" and subscribed_at is not None and not has_live_push
+                else None
+            )
+            processing_lag_seconds = (
+                round(max(0.0, (now_utc - processed_at).total_seconds()))
+                if stream == "bars" and processed_at is not None
                 else None
             )
             occurred_at = processed_at or pushed_at or last_heartbeat_at or subscribed_at or now_utc
@@ -6987,6 +6995,7 @@ class StrategySpecService:
                         "lastPushedAt": pushed_at.isoformat() if pushed_at else None,
                         "lastProcessedBarAt": processed_at.isoformat() if processed_at else None,
                         "stalenessSeconds": staleness_seconds,
+                        "processingLagSeconds": processing_lag_seconds,
                         "sourceUpdateDue": source_update_due,
                         "processedUpdateDue": processed_update_due,
                         "openNewerBarPending": open_newer_bar_pending,

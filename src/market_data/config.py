@@ -116,6 +116,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "stream_watchdog_restart_threshold": 0,
     "stream_watchdog_stale_restart_after_seconds": 600.0,
     "stream_watchdog_stale_restart_cooldown_seconds": 1800.0,
+    "stream_watchdog_stale_restart_disabled_symbols": ("IBKR",),
     "latest_price_max_delay_seconds": 60.0,
     "websocket_owner_ttl_seconds": 90.0,
     "bootstrap_retry_delay_seconds": 15.0,
@@ -196,6 +197,7 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD": "0",
         "MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_AFTER_SECONDS": "600.0",
         "MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_COOLDOWN_SECONDS": "1800.0",
+        "MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_DISABLED_SYMBOLS": "IBKR",
         "MARKET_DATA_LATEST_PRICE_MAX_DELAY_SECONDS": "60.0",
         "MARKET_DATA_WEBSOCKET_OWNER_TTL_SECONDS": "90.0",
         "MARKET_DATA_SERVICE_SELF_RESTART_ENABLED": "false",
@@ -701,6 +703,23 @@ def _resolve_market_data_service_settings(
             defaults.get("stream_watchdog_stale_restart_cooldown_seconds", 1800.0)
         ),
     )
+    stream_watchdog_stale_restart_disabled_symbols = tuple(
+        symbol.strip().upper()
+        for symbol in _split_env_list(
+            env.get("MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_DISABLED_SYMBOLS")
+        )
+    )
+    if (
+        not stream_watchdog_stale_restart_disabled_symbols
+        and "MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_DISABLED_SYMBOLS" not in env
+    ):
+        stream_watchdog_stale_restart_disabled_symbols = tuple(
+            str(symbol).strip().upper()
+            for symbol in defaults.get(
+                "stream_watchdog_stale_restart_disabled_symbols", ()
+            )
+            if str(symbol).strip()
+        )
     latest_price_max_delay_seconds = _coerce_float(
         env.get("MARKET_DATA_LATEST_PRICE_MAX_DELAY_SECONDS"),
         default=float(defaults.get("latest_price_max_delay_seconds", 1.0)),
@@ -904,6 +923,9 @@ def _resolve_market_data_service_settings(
         ),
         "stream_watchdog_stale_restart_cooldown_seconds": (
             stream_watchdog_stale_restart_cooldown_seconds
+        ),
+        "stream_watchdog_stale_restart_disabled_symbols": (
+            stream_watchdog_stale_restart_disabled_symbols
         ),
         "latest_price_max_delay_seconds": latest_price_max_delay_seconds,
         "websocket_owner_ttl_seconds": websocket_owner_ttl_seconds,
@@ -1351,6 +1373,15 @@ class MarketDataServiceSettings:
             _market_data_service_defaults().get(
                 "stream_watchdog_stale_restart_cooldown_seconds", 1800.0
             )
+        )
+    )
+    stream_watchdog_stale_restart_disabled_symbols: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            str(symbol).strip().upper()
+            for symbol in _market_data_service_defaults().get(
+                "stream_watchdog_stale_restart_disabled_symbols", ("IBKR",)
+            )
+            if str(symbol).strip()
         )
     )
     latest_price_max_delay_seconds: float = field(

@@ -438,6 +438,11 @@ def _extract_true_streams(
     return streams
 
 
+def _is_bar_subscription_id(value: str | None) -> bool:
+    token = (value or "").strip().lower()
+    return "|bar_" in token or "|bar" in token
+
+
 def _extract_false_streams(
     enable_dom: bool | None,
     enable_ticker: bool | None,
@@ -858,6 +863,7 @@ async def start_subscription(
             service=service,
         )
         subscription_id_hint = payload.subscription_id
+        requested_subscription_id_hint = subscription_id_hint
         last_result: SubscriptionUpsertResult | None = None
 
         for index, stream in enumerate(requested_streams):
@@ -876,18 +882,23 @@ async def start_subscription(
                     detail=str(exc),
                 ) from exc
             owner_token = _compose_owner_token(owner_id, source, stream)
+            replace_subscription_id = subscription_id_hint if index == 0 else None
+            if stream == "bars" and _is_bar_subscription_id(requested_subscription_id_hint):
+                replace_subscription_id = requested_subscription_id_hint
+            elif stream != "bars" and _is_bar_subscription_id(replace_subscription_id):
+                replace_subscription_id = None
             try:
                 try:
                     last_result = await service.upsert_subscription(
                         config,
-                        replace_subscription_id=subscription_id_hint if index == 0 else None,
+                        replace_subscription_id=replace_subscription_id,
                         owner_id=owner_token,
                         force_restart=payload.force_restart,
                     )
                 except TypeError:
                     last_result = await service.upsert_subscription(
                         config,
-                        replace_subscription_id=subscription_id_hint if index == 0 else None,
+                        replace_subscription_id=replace_subscription_id,
                         owner_id=owner_token,
                     )
             except ContractQualificationError as exc:
@@ -930,7 +941,11 @@ async def start_subscription(
                     detail=str(exc) or "Market data service temporarily unavailable",
                 ) from exc
             if last_result is not None:
-                subscription_id_hint = last_result.subscription_id
+                if not (
+                    stream != "bars"
+                    and _is_bar_subscription_id(requested_subscription_id_hint)
+                ):
+                    subscription_id_hint = last_result.subscription_id
 
         if last_result is None:
             raise HTTPException(
