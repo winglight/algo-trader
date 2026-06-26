@@ -1684,7 +1684,9 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "5. 如果存在 pinescript.pine，且来源是 TradingView，请明确说明脚本中指标、信号、过滤条件、出入场/告警条件的交易含义，并基于 script 分析指标的交易逻辑，不要只评价页面描述。\n"
                 "6. recommendedAction 只能使用 reject、watch 或 review。\n"
                 "7. review 区间的建议应表述为先生成 research workflow draft 或 workflow version，补齐 strategy backtest、执行模型和风控约束后，再决定是否进入正式 Workflow/Backtest；不要使用已移除的模板化方案相关概念。\n"
-                "8. 输出必须是可被 JSON.parse 直接解析的严格 JSON。最终回答前必须自检一次 JSON 语法。\n"
+                "8. 输出必须是可被 JSON.parse 直接解析的严格 JSON 对象，顶层第一个字符必须是 {，最后一个字符必须是 }。\n"
+                "9. 禁止输出 JSON 数组，禁止只输出 keyLogic 列表，禁止把整个 JSON 对象包在字符串里，禁止使用 Markdown 代码块。\n"
+                "10. 最终回答前必须自检一次 JSON 语法：JSON.parse 后的结果必须是 object 且不是 array，并且包含下面列出的所有字段。\n"
                 '   非法示例（不要这样输出）: "strategySummary": "Pine uses input.timeframe("25")"\n'
                 '   合法示例（必须这样转义）: "strategySummary": "Pine uses input.timeframe(\\"25\\")"\n'
                 "   任何字符串内容中出现双引号、Pine Script 字符串字面量、函数参数字符串或代码片段时，都必须把内部双引号写成 \\\"；否则该回答无效。\n"
