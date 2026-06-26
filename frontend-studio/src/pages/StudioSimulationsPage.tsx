@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import {
   buildSimulationStreamUrl,
@@ -401,6 +401,7 @@ export default function StudioSimulationsPage({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [simulationPlanExpanded, setSimulationPlanExpanded] = useState(false);
   const selectedRunIdRef = useRef<string | null>(null);
   const detailRequestRef = useRef(0);
   const workflowDefaultsRequestRef = useRef(0);
@@ -431,6 +432,11 @@ export default function StudioSimulationsPage({
     commissionModel: 'IBKR_DEFAULT',
     slippageTicks: '0, 1, 2'
   });
+
+  const openCreateModal = useCallback(() => {
+    setSimulationPlanExpanded(false);
+    setModalOpen(true);
+  }, []);
 
   const selectedRun = useMemo(
     () => runs.find((item) => item.runId === selectedRunId) ?? null,
@@ -683,10 +689,10 @@ export default function StudioSimulationsPage({
 
   useEffect(() => {
     if (autoOpenCreateKey > 0) {
-      setModalOpen(true);
+      openCreateModal();
       onAutoOpenCreateHandled?.(autoOpenCreateKey);
     }
-  }, [autoOpenCreateKey, onAutoOpenCreateHandled]);
+  }, [autoOpenCreateKey, onAutoOpenCreateHandled, openCreateModal]);
 
   useEffect(() => {
     const requestId = detailRequestRef.current + 1;
@@ -1096,7 +1102,7 @@ export default function StudioSimulationsPage({
               <h1 className={styles.title}>Simulations {runCountLabel}</h1>
               <p className={styles.subtitle}>Strategy-level simulation runs backed by MariaDB.</p>
             </div>
-            <button className={styles.primaryButton} type="button" onClick={() => setModalOpen(true)}>
+            <button className={styles.primaryButton} type="button" onClick={openCreateModal}>
               New
             </button>
           </div>
@@ -1910,12 +1916,24 @@ export default function StudioSimulationsPage({
               <label>Slippage ticks<input value={form.slippageTicks} onChange={(event) => setForm((current) => ({ ...current, slippageTicks: event.target.value }))} /></label>
             </div>
             <section className={styles.simPlanNote}>
-              <h3>Simulation run plan</h3>
-              <ul>
-                {simulationPlanDescription.map((item, index) => (
-                  <li key={index}>{item}</li>
-                ))}
-              </ul>
+              <div className={styles.simPlanHeader}>
+                <h3>Simulation run plan</h3>
+                <button
+                  className={styles.ghostButton}
+                  type="button"
+                  aria-expanded={simulationPlanExpanded}
+                  onClick={() => setSimulationPlanExpanded((current) => !current)}
+                >
+                  {simulationPlanExpanded ? 'Hide details' : 'Show details'}
+                </button>
+              </div>
+              {simulationPlanExpanded ? (
+                <ul>
+                  {simulationPlanDescription.map((item, index) => (
+                    <li key={index}>{item}</li>
+                  ))}
+                </ul>
+              ) : null}
             </section>
             <div className={styles.headerActions}>
               <button className={styles.secondaryButton} type="button" onClick={() => setModalOpen(false)}>Cancel</button>

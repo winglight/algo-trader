@@ -657,6 +657,13 @@
   padding: 12px;
 }
 
+.simPlanHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .infoPanel {
   margin-top: 12px;
   border: 1px solid #d8e2ee;
@@ -666,13 +673,13 @@
 }
 
 .simPlanNote h3 {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: 13px;
   color: #172033;
 }
 
 .simPlanNote ul {
-  margin: 0;
+  margin: 8px 0 0;
   padding-left: 18px;
   color: #40566f;
   font-size: 12px;
