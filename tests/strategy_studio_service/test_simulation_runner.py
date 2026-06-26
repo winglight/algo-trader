@@ -120,6 +120,112 @@ def test_simulation_worker_effective_coded_signal_mode_enables_worker_execution(
     assert simulation_runner_module._effective_worker_coded_signal_execution_mode() == "in_process"
 
 
+def test_simulation_signal_diagnostics_include_replay_sources_and_workflow_cache_fingerprint() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    workflow_a = SimpleNamespace(
+        workflow_id="wf-test",
+        nodes=[
+            SimpleNamespace(
+                node_id="signal",
+                type="decision.signal_rule_engine",
+                config={"rules": [{"signal": "long"}]},
+            )
+        ],
+    )
+    workflow_b = SimpleNamespace(
+        workflow_id="wf-test",
+        nodes=[
+            SimpleNamespace(
+                node_id="signal",
+                type="decision.signal_rule_engine",
+                config={"rules": [{"signal": "short"}]},
+            )
+        ],
+    )
+    signals = [
+        {"action": "BUY", "timestamp": request.start_time.isoformat(), "replaySource": "simulation_runner_ae_smf"},
+        {"action": "SELL", "timestamp": request.end_time.isoformat(), "replaySource": "simulation_runner_ae_smf"},
+    ]
+
+    metrics = runner._signal_metrics(signals, request, workflow_a)
+    diagnostics = runner._signal_replay_diagnostics(signals)
+
+    assert metrics["replaySources"] == {"simulation_runner_ae_smf": 2}
+    assert diagnostics["replaySources"] == {"simulation_runner_ae_smf": 2}
+    assert runner._backtest_target_cache_key(request, workflow_a) != runner._backtest_target_cache_key(request, workflow_b)
+
+
+@pytest.mark.asyncio
+async def test_simulation_resolves_persisted_workflow_snapshot_before_version_store() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+
+    class FailingStudioService:
+        async def get_workflow_version_detail(self, workflow_id: str, version: int) -> object:
+            raise AssertionError("version store should not be consulted when workflowSnapshot is present")
+
+        def _resolve_workflow_definition(self, **_: object) -> object:
+            raise AssertionError("active workflow store should not be consulted when workflowSnapshot is present")
+
+    runner._studio_service = FailingStudioService()
+    request = _request()
+    request.workflow_snapshot = StrategyStudioWorkflowDefinition(
+        workflowId=request.workflow_id,
+        name="Snapshot Workflow",
+        nodes=[
+            {
+                "nodeId": "signal",
+                "type": "decision.signal_rule_engine",
+                "title": "Signal",
+                "config": {"rules": [{"signal": "long"}]},
+            }
+        ],
+    )
+
+    workflow = await runner._resolve_workflow_for_request(request)
+
+    assert workflow.workflow_id == request.workflow_id
+    assert workflow.nodes[0].config["rules"][0]["signal"] == "long"
+    assert workflow is not request.workflow_snapshot
+
+
+@pytest.mark.asyncio
+async def test_simulation_new_run_uses_active_workflow_when_request_version_is_current() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    active_workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-test",
+        name="Active Workflow",
+        nodes=[
+            {
+                "nodeId": "signal",
+                "type": "decision.signal_rule_engine",
+                "title": "Signal",
+                "config": {"rules": [{"signal": "long"}]},
+            }
+        ],
+    )
+
+    class StudioService:
+        async def get_workflow_detail(self, workflow_id: str) -> SimpleNamespace:
+            return SimpleNamespace(version_number=3, workflow=active_workflow)
+
+        async def get_workflow_version_detail(self, workflow_id: str, version: int) -> object:
+            raise AssertionError("current-version simulation runs should use the active workflow snapshot")
+
+        def _resolve_workflow_definition(self, **_: object) -> object:
+            raise AssertionError("active workflow detail should satisfy current-version simulation runs")
+
+    runner._studio_service = StudioService()
+    request = _request()
+    request.workflow_version = 3
+
+    workflow = await runner._resolve_workflow_for_new_run(request)
+
+    assert request.workflow_version == 3
+    assert workflow.nodes[0].config["rules"][0]["signal"] == "long"
+    assert workflow is not active_workflow
+
+
 def test_simulation_main_effective_coded_signal_mode_keeps_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("STUDIO_SIMULATION_WORKER_MODE", raising=False)
     monkeypatch.setenv("STRATEGY_STUDIO_CODED_SIGNAL_EXECUTION_MODE", "disabled")
