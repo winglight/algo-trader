@@ -6,7 +6,10 @@ from src.common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     _SubscriptionKey,
 )
-from src.common.market_data.api import MarketDataServiceResponseError
+from src.common.market_data.api import (
+    MarketDataServiceResponseError,
+    MarketDataSubscriptionStartRequest,
+)
 
 
 class _Client:
@@ -63,6 +66,37 @@ async def test_refresh_dom_snapshot_returns_none_when_dom_absent() -> None:
     payload = await bootstrapper.refresh_dom_snapshot("strategy-service", "MES", None)
 
     assert payload is None
+
+
+def test_start_request_normalizes_latest_price_subscription_id_to_symbol() -> None:
+    request = MarketDataSubscriptionStartRequest(
+        subscription_id="MNQ|bar_5m",
+        owner_id="risk-service",
+        source="risk-service",
+        symbol="MNQ",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_latest_price=True,
+        enable_bars=False,
+    )
+
+    assert request.subscription_id == "MNQ"
+
+
+def test_start_request_normalizes_bar_subscription_id_to_timeframe() -> None:
+    request = MarketDataSubscriptionStartRequest(
+        subscription_id="MNQ",
+        owner_id="strategy-service",
+        source="strategy-service",
+        symbol="MNQ",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_latest_price=False,
+        enable_bars=True,
+        bar_timeframe="5m",
+    )
+
+    assert request.subscription_id == "MNQ|bar_5m"
 
 
 class _TickerClient:
