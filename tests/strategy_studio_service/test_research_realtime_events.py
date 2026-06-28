@@ -636,7 +636,12 @@ def test_subtitle_generation_task_pushes_completed_source_snapshot() -> None:
         repository.source["source"]["description"] = "Original video idea summary."
         publisher = _CapturePublisher()
         service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
-        async def download_subtitle(_command: str, _url: str) -> dict[str, str]:
+        async def download_subtitle(
+            _command: str,
+            _url: str,
+            *,
+            progress_callback: Any = None,
+        ) -> dict[str, str]:
             return {
                 "text": "Hello world.",
                 "language": "en",
@@ -675,7 +680,14 @@ def test_youtube_crawl_uses_subtitles_as_description_without_rendered_page() -> 
             rendered_calls.append(url)
             raise AssertionError("YouTube crawl must not fetch rendered page content")
 
-        async def download_subtitle(_command: str, _url: str) -> dict[str, str]:
+        async def download_subtitle(
+            _command: str,
+            _url: str,
+            *,
+            progress_callback: Any = None,
+        ) -> dict[str, str]:
+            if progress_callback is not None:
+                await progress_callback("yt-dlp stdout: [youtube] fetching subtitles")
             return {
                 "text": "Transcript line one.\nTranscript line two.",
                 "language": "en",
@@ -693,6 +705,7 @@ def test_youtube_crawl_uses_subtitles_as_description_without_rendered_page() -> 
         assert repository.source["source"]["description"] == "watch"
         assert repository.source["source"]["subtitleText"] == "Transcript line one.\nTranscript line two."
         assert repository.source["source"]["subtitleStatus"] == "completed"
+        assert any("yt-dlp stdout" in log for log in repository.run["logs"])
         completed_events = [
             payload
             for channel, payload in publisher.messages
@@ -710,6 +723,50 @@ def test_ytdlp_command_can_be_resolved_from_configured_directory(tmp_path) -> No
 
     with patch.dict(os.environ, {"STRATEGY_STUDIO_YT_DLP_DIR": str(tmp_path)}, clear=False):
         assert StudioResearchService._resolve_youtube_caption_command() == str(command)
+
+
+def test_youtube_subtitle_download_streams_ytdlp_progress(tmp_path) -> None:
+    async def scenario() -> None:
+        command = tmp_path / "yt-dlp"
+        command.write_text(
+            """#!/bin/sh
+set -eu
+output=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--output" ]; then
+    shift
+    output="$1"
+  fi
+  shift || true
+done
+echo "[youtube] fetching video metadata"
+echo "[info] writing subtitles" >&2
+cat > "${output}.en.vtt" <<'EOF'
+WEBVTT
+
+00:00:00.000 --> 00:00:01.000
+Hello from subtitles.
+EOF
+""",
+            encoding="utf-8",
+        )
+        command.chmod(0o755)
+        service = StudioResearchService(None)  # type: ignore[arg-type]
+        progress: list[str] = []
+
+        subtitle = await service._download_youtube_subtitle_async(  # type: ignore[attr-defined]
+            str(command),
+            "https://www.youtube.com/watch?v=example",
+            progress_callback=lambda message: asyncio.to_thread(progress.append, message),
+        )
+
+        assert subtitle is not None
+        assert subtitle["text"] == "Hello from subtitles."
+        assert any("fetching video metadata" in message for message in progress)
+        assert any("writing subtitles" in message for message in progress)
+        assert any("subtitle files" in message for message in progress)
+
+    asyncio.run(scenario())
 
 
 def test_manual_input_action_updates_source_text_and_media() -> None:

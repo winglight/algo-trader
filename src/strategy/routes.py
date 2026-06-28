@@ -62,7 +62,6 @@ from src.llm import (
     LlmPromptTemplate,
     LlmService,
     LlmLogEntry,
-    default_prompt_templates,
     resolve_llm_log_path,
 )
 from src.common.market_data.api import (
@@ -736,8 +735,6 @@ async def test_llm_provider_health(
 async def list_llm_templates(request: Request) -> dict[str, Any]:
     store = _get_llm_template_store(request, required=True)
     templates = store.list_templates()
-    if not templates:
-        templates = default_prompt_templates()
     return {
         "templates": [_serialize_llm_template(entry) for entry in templates],
         "updated_at": store.updated_at,

@@ -29,21 +29,16 @@ from .news_config import (
 )
 from src.llm import (
     LlmLogStore,
-    LlmPromptTemplate,
     LlmPromptTemplateRepository,
     LlmPromptTemplateStore,
     LlmProviderConfigRepository,
     LlmProviderConfigStore,
     LlmService,
-    default_prompt_templates,
     resolve_llm_log_path,
     resolve_llm_prompt_templates_path,
     resolve_llm_provider_config_path,
 )
 from .news_llm import (
-    NEWS_LLM_MODULE,
-    NEWS_LLM_SENTIMENT_GROUP,
-    NEWS_LLM_TRADE_GROUP,
     NewsLlmConfigStore,
     NewsLlmPayloadBuilder,
 )
@@ -52,8 +47,6 @@ from .sources import NewsSourceRegistry
 from .trade_signal_repository import NewsTradeSignalRepository
 from .time_utils import NEWS_STORAGE_TIMEZONE, to_utc
 
-_NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
-_NEWS_TRADE_TEMPLATE_ID = "news-llm-trade-default"
 LOGGER = logging.getLogger(__name__)
 _LLM_PROVIDER_CONFIG_REPOSITORY: LlmProviderConfigRepository | None = None
 _LLM_PROMPT_TEMPLATE_REPOSITORY: LlmPromptTemplateRepository | None = None
@@ -467,62 +460,6 @@ def _create_container() -> _Container:
     )
     config_path = Path(__file__).resolve().parents[2] / "data" / "news_llm_config.json"
     llm_config_store = NewsLlmConfigStore(config_path)
-    news_prompts = [
-        LlmPromptTemplate(
-            id=entry.id,
-            module=NEWS_LLM_MODULE,
-            group=getattr(entry, "group", NEWS_LLM_TRADE_GROUP),
-            name=entry.name,
-            template=entry.template,
-            description=None,
-            output_schema_hint=None,
-            enabled=True,
-            updated_at=entry.updated_at,
-        )
-        for entry in llm_config_store.get_config().prompts
-    ]
-    news_prompts.extend(
-        [
-            LlmPromptTemplate(
-                id=_NEWS_TRADE_TEMPLATE_ID,
-                module=NEWS_LLM_MODULE,
-                group=NEWS_LLM_TRADE_GROUP,
-                name="News LLM Trade Default",
-                template=(
-                    "你是新闻交易分析引擎。请基于附件生成交易信号："
-                    "news.csv（title,published_at,symbol,content）、"
-                    "market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时的5m数据）、"
-                    "positions.csv（symbol,local_symbol,position,avg_cost）。"
-                    "输出 JSON：{\"signals\":[{\"symbol\":\"{{symbol}}\",\"action\":\"buy|sell|hold\","
-                    "\"confidence\":0~1,\"qty\":正数或null,\"sl\":价格或null,\"tp\":价格或null,"
-                    "\"strategy\":\"reason\"}]}。如果 action=buy 或 sell，必须给出 qty/sl/tp；"
-                    "如果 action=hold，则 qty/sl/tp 必须为 null。"
-                ),
-                description=None,
-                output_schema_hint="news trade signals json",
-                enabled=True,
-                updated_at=datetime.now(UTC).isoformat(),
-            ),
-            LlmPromptTemplate(
-                id=_NEWS_SENTIMENT_TEMPLATE_ID,
-                module=NEWS_LLM_MODULE,
-                group=NEWS_LLM_SENTIMENT_GROUP,
-                name="News Sentiment Default",
-                template=(
-                    "你是金融新闻情绪分析器。请只基于附件 news.csv 逐条评分，不要合并新闻。"
-                    "news.csv 字段：id,title,published_at,symbol,content。"
-                    "请返回 JSON：{\"items\":[{\"id\":\"新闻ID\",\"sentiment\":-1到1之间小数,"
-                    "\"tag\":\"推荐买入|推荐卖出|看涨|看跌|中性\",\"reason\":\"简短依据\"}]}"
-                    "。必须为每条新闻返回一条 items 记录，id 必须与 news.csv 中原始 id 完全一致。"
-                    "symbol={{symbol}}。"
-                ),
-                description=None,
-                output_schema_hint="news sentiment json",
-                enabled=True,
-                updated_at=datetime.now(UTC).isoformat(),
-            ),
-        ]
-    )
     market_data_client = None
     if settings.market_data.url:
         market_data_client = MarketDataClient(
@@ -538,39 +475,7 @@ def _create_container() -> _Container:
     llm_prompt_template_store = LlmPromptTemplateStore(
         resolve_llm_prompt_templates_path(),
         repository=_LLM_PROMPT_TEMPLATE_REPOSITORY,
-        defaults=[*default_prompt_templates(), *news_prompts],
     )
-    existing_templates = llm_prompt_template_store.list_templates()
-    normalized_existing_templates: list[LlmPromptTemplate] = []
-    templates_changed = False
-    for template in existing_templates:
-        normalized_template = template
-        if (
-            template.module == NEWS_LLM_MODULE
-            and template.id == _NEWS_TRADE_TEMPLATE_ID
-            and (template.group or "default").strip().lower() != NEWS_LLM_TRADE_GROUP
-        ):
-            normalized_template = LlmPromptTemplate(
-                id=template.id,
-                module=template.module,
-                group=NEWS_LLM_TRADE_GROUP,
-                name=template.name,
-                template=template.template,
-                description=template.description,
-                output_schema_hint=template.output_schema_hint,
-                enabled=template.enabled,
-                updated_at=template.updated_at,
-            )
-            templates_changed = True
-        normalized_existing_templates.append(normalized_template)
-    existing_templates = normalized_existing_templates
-    existing_prompt_keys = {(template.module, template.id) for template in existing_templates}
-    pending_news_prompts = [
-        item for item in news_prompts if (item.module, item.id) not in existing_prompt_keys
-    ]
-    if pending_news_prompts or templates_changed:
-        llm_prompt_template_store._templates = [*existing_templates, *pending_news_prompts]
-        llm_prompt_template_store._persist_file()
     llm_log_store = LlmLogStore(resolve_llm_log_path())
     llm_service = LlmService(
         config_store=llm_provider_config_store,

@@ -2268,6 +2268,81 @@ def test_quadratic_projection_replay_uses_shared_semantics() -> None:
     assert {signal.get("replaySource") for signal in signals} == {"simulation_runner_quadratic_projection"}
 
 
+def test_tension_flow_bos_replay_uses_shared_semantics() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    start = datetime(2026, 1, 5, 14, 29, tzinfo=timezone.utc)
+    bars: list[dict[str, object]] = []
+    for index in range(90):
+        if index == 0:
+            open_price, close, high, low = 100.0, 100.0, 101.0, 99.0
+        elif index < 45:
+            price = 100.0 - index * 0.9
+            open_price, close, high, low = price + 0.2, price, price + 0.7, price - 0.5
+        elif index < 55:
+            price = 60.0 + (index - 45) * 1.0
+            open_price, close, high, low = price + 0.1, price, price + 0.4, price - 0.3
+        elif index == 55:
+            open_price, close, high, low = 66.0, 72.0, 126.0, 65.0
+        elif index < 70:
+            open_price = 72.0 + (index - 55) * 0.2
+            close, high, low = open_price + 0.1, open_price + 0.4, open_price - 0.3
+        else:
+            open_price = 104.0 - (index - 70) * 0.2
+            close = open_price - 0.1
+            high, low = open_price + 0.3, close - 0.3
+        bars.append({"timestamp": start + timedelta(minutes=index), "open": open_price, "high": high, "low": low, "close": close, "volume": 1000})
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(
+                node_id="indicator_pack_tension_bos",
+                type="feature.indicator_pack",
+                config={
+                    "timeframe": "1m",
+                    "timezone": "America/New_York",
+                    "indicators": [
+                        {"name": "HMA", "length": 10},
+                        {"name": "fair_price_929_body_midpoint", "captureTime": "09:29", "timezone": "America/New_York"},
+                        {"name": "bos_structure", "structureLength": 5, "lookbackOffset": 1},
+                    ],
+                    "derivedFeatures": {
+                        "stretchedBelowFairPrice": "deviationFromFairPrice <= -25.0",
+                        "stretchedAboveFairPrice": "deviationFromFairPrice >= 25.0",
+                        "longTensionFlow": "confirmed_close and hma50_slope > 0 and close_crosses_above_hma50 and not current_or_previous_hma_slope_flip",
+                        "shortTensionFlow": "confirmed_close and hma50_slope < 0 and close_crosses_below_hma50 and not current_or_previous_hma_slope_flip",
+                        "bosLongWithStretch": "bullishBos and close > open and stretchedBelowFairPrice",
+                        "bosShortWithStretch": "bearishBos and close < open and stretchedAboveFairPrice",
+                    },
+                },
+            ),
+            SimpleNamespace(
+                node_id="signal_rule_engine_combined",
+                type="decision.signal_rule_engine",
+                config={
+                    "direction": "long_short",
+                    "sessionFilter": {"enabled": True, "timezone": "America/New_York", "start": "09:29", "end": "11:00"},
+                    "cooldown": {"enabled": True, "bars": 30},
+                    "rules": {"long": {"action": "buy"}, "short": {"action": "sell"}},
+                },
+            ),
+        ]
+    )
+    replay_data = _ReplayData(
+        primary_symbol="MNQ",
+        primary_timeframe="1m",
+        primary_bars=bars,
+        subscriptions=[_BarSubscription(node_id=None, symbol="MNQ", timeframe="1m")],
+        bars_by_key={("MNQ", "1m"): bars},
+        bars_by_node={},
+    )
+
+    signals = runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
+
+    assert signals
+    assert any(signal.get("action") == "BUY" and signal.get("reason") == "tension_flow_bos_long" for signal in signals)
+    assert {signal.get("replaySource") for signal in signals} == {"simulation_runner_tension_flow_bos"}
+
+
 def test_mnq_signal_rule_engine_replay_does_not_emit_per_bar_same_direction_candidates() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     request = _request()

@@ -47,6 +47,33 @@ def _session_with_pinescript_attachment() -> AgentChatSession:
     )
 
 
+def _session_with_workflow_command(
+    content: str,
+    attachments: list[dict[str, str]] | None = None,
+    *,
+    agent_mode: str = "modify-workflow",
+) -> AgentChatSession:
+    return AgentChatSession(
+        sessionId="agent-session-workflow-command",
+        agentId="strategy_studio_agent",
+        title="Workflow Command",
+        messages=[
+            AgentMessage(
+                messageId="msg-workflow-command",
+                role="user",
+                content=content,
+                attachments=attachments or [],
+                createdAt="2026-06-22T00:00:00Z",
+            )
+        ],
+        state="awaiting_user_input",
+        artifacts=[],
+        context={"agentMode": agent_mode},
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+
+
 def test_algorithm_attachment_is_not_duplicated_as_strategy_request_file() -> None:
     service = AgentsService.__new__(AgentsService)
 
@@ -372,14 +399,13 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     ]
     assert "strategy_intent_json" not in variables
     assert "workflow_generation_attachment_purpose" in variables
-    assert "source.market_bars 或 input.market_bars" in variables["workflow_generation_hint"]
-    assert "feature.indicator_pack 的 bars 输入" in variables["workflow_generation_hint"]
-    assert "decision.signal_rule_engine 只能接收 features 输入" in variables["workflow_generation_hint"]
-    assert "workflow.origin.sourceType" in variables["workflow_generation_hint"]
-    assert "不得使用 strategy_intent" in variables["workflow_generation_hint"]
-    assert "禁止生成 decision.coded_signal" in variables["workflow_generation_hint"]
-    assert "notes/migrationDiff.requiresReview" in variables["workflow_generation_hint"]
-    assert "不能直接生成 Python 代码" in variables["workflow_generation_hint"]
+    assert "strategy_intent.json 为权威需求来源" in variables["workflow_generation_hint"]
+    assert "workflow_schema.json、node_registry.json、workflow_spec_summary.json" in variables["workflow_generation_hint"]
+    assert "timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步" in variables["workflow_generation_hint"]
+    assert len(variables["workflow_generation_hint"]) < 360
+    assert "runtimeSpecs.riskSpec 必须严格遵循" not in variables["workflow_generation_hint"]
+    assert "workflow.origin.sourceType" not in variables["workflow_generation_hint"]
+    assert "禁止生成 decision.coded_signal" not in variables["workflow_generation_hint"]
     assert "related_workflow.json" not in variables["workflow_generation_attachment_purpose"]
     schema_file = next(item for item in variables["files"] if item["name"] == "workflow_schema.json")
     schema = json.loads(schema_file["content"])
@@ -494,6 +520,45 @@ def test_workflow_revision_includes_schema_context_attachments() -> None:
     ]
     assert "workflow_schema.json" in variables["revision_generation_hint"]
     assert "不得生成 mode=research" in variables["revision_generation_hint"]
+
+
+def test_workflow_revision_command_body_becomes_latest_user_request() -> None:
+    service = AgentsService.__new__(AgentsService)
+    session = _session_with_workflow_command("/optimize_ee_spec\n\n目标：优化止损和止盈，不要修改节点。")
+
+    variables = service._build_llm_variables(session)  # noqa: SLF001
+
+    assert variables["latest_user_request"] == "目标：优化止损和止盈，不要修改节点。"
+    assert "目标：优化止损和止盈" in variables["conversation"]
+
+
+def test_risk_spec_revision_uses_minimal_workflow_attachments() -> None:
+    service = AgentsService.__new__(AgentsService)
+    service._workflow_spec_summary = AgentsService._build_workflow_spec_summary()  # noqa: SLF001
+    service._workflow_schema = AgentsService._build_workflow_schema()  # noqa: SLF001
+    service._risk_ee_operation_guide = "# should not be attached"  # noqa: SLF001
+    service._upgrade3_doc = "# should not be attached"  # noqa: SLF001
+
+    variables = service._build_workflow_revision_llm_variables(  # noqa: SLF001
+        _session_with_workflow_command(
+            "/recommend_risk_spec\n\n目标：推荐适合 5m MNQ 的风控。",
+            attachments=[{"name": "extra.md", "content": "do not send", "mimeType": "text/markdown"}],
+        ),
+        current_workflow={"workflowId": "wf-test", "nodes": [], "edges": []},
+        workflow_id="wf-test",
+        node_registry=[{"nodeType": "source.market_bars"}],
+    )
+
+    assert variables["latest_user_request"] == "目标：推荐适合 5m MNQ 的风控。"
+    assert variables["workflow_revision_goal"] == "risk_spec"
+    assert [item["name"] for item in variables["files"]] == [
+        "current_workflow.json",
+        "workflow_schema.json",
+        "workflow_spec_summary.json",
+    ]
+    assert "node_registry.json" not in variables["attachment_context_hint"]
+    assert "risk_ee_v2_operation_guide.md" not in variables["attachment_context_hint"]
+    assert "strategy_studio_upgrade3.md" not in variables["attachment_context_hint"]
 
 
 def test_workflow_json_is_recognized_during_workflow_draft_flow() -> None:
@@ -913,3 +978,58 @@ def test_generate_strategy_intent_command_body_is_latest_user_request() -> None:
     )
 
     assert service._latest_user_request(session) == "Use Tension Flow with BOS filter."  # noqa: SLF001
+
+
+def test_workflow_generation_failure_contextual_action_regenerates_workflow() -> None:
+    service = AgentsService.__new__(AgentsService)
+    session = AgentChatSession(
+        sessionId="agent-session-workflow-failed",
+        agentId="strategy_studio_agent",
+        title="Test",
+        messages=[],
+        state="awaiting_manual_workflow_draft",
+        artifacts=[
+            AgentArtifact(
+                artifactId="artifact-intent",
+                type="strategy_intent",
+                title="Strategy Intent",
+                content={"summary": "Use Tension Flow with BOS filter."},
+                metadata={},
+                createdAt="2026-06-22T00:00:00Z",
+            )
+        ],
+        context={"agentMode": "research-workflow"},
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+
+    actions = service._build_contextual_actions(session)  # noqa: SLF001
+
+    assert any(action.action_id == "generate_workflow" and action.command == "/generate_workflow" for action in actions)
+    assert not any(action.action_id == "generate_strategy_intent" for action in actions)
+
+
+def test_workflow_generation_failure_state_accepts_manual_workflow_json() -> None:
+    service = AgentsService.__new__(AgentsService)
+    session = AgentChatSession(
+        sessionId="agent-session-workflow-manual-draft",
+        agentId="strategy_studio_agent",
+        title="Test",
+        messages=[],
+        state="awaiting_manual_workflow_draft",
+        artifacts=[
+            AgentArtifact(
+                artifactId="artifact-intent",
+                type="strategy_intent",
+                title="Strategy Intent",
+                content={"summary": "Use Tension Flow with BOS filter."},
+                metadata={},
+                createdAt="2026-06-22T00:00:00Z",
+            )
+        ],
+        context={"agentMode": "research-workflow"},
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+
+    assert service._is_workflow_draft_input_context(session) is True  # noqa: SLF001

@@ -356,6 +356,64 @@ async def test_request_chat_completion_prefers_gzip_chunked_full_content_event(
     assert payload["summary"] == "ok"
 
 
+class _MockFinalContentResponse:
+    def __init__(self) -> None:
+        self.status_code = 200
+
+    async def __aenter__(self) -> _MockFinalContentResponse:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    async def aiter_bytes(self):
+        yield b'{"provider":"chatgpt","content":"broken partial text"}\n'
+        yield (
+            json.dumps(
+                {
+                    "id": "response-1",
+                    "provider": "chatgpt",
+                    "status": "success",
+                    "content": "{\"summary\":\"ok\",\"rules\":{\"entry\":[\"confirmed\"]}}",
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            + b"\n"
+        )
+
+
+class _MockFinalContentClient:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _MockFinalContentClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def stream(self, *args, **kwargs) -> _MockFinalContentResponse:
+        return _MockFinalContentResponse()
+
+
+@pytest.mark.asyncio
+async def test_request_chat_completion_prefers_success_content_event_over_partial_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(httpx, "AsyncClient", _MockFinalContentClient)
+
+    result = await _request_chat_completion(
+        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+        prompt="hello",
+        attachments=None,
+    )
+
+    assert json.loads(result) == {"summary": "ok", "rules": {"entry": ["confirmed"]}}
+
+
 class _NoRetryResponse:
     def __init__(self) -> None:
         self.status_code = 200
