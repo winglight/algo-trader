@@ -799,8 +799,32 @@ export interface StudioArtifactChartResponse {
   chart: Record<string, unknown>;
 }
 
+export interface StudioIssueReportPayload {
+  source: string;
+  origin?: string;
+  categorySystem?: string | null;
+  categoryModule?: string | null;
+  categoryPage?: string | null;
+  priority?: string | null;
+  page: string;
+  action: string;
+  message: string;
+  frontendError?: string | null;
+  backendError?: string | null;
+  consoleTrace?: string | null;
+  backendTrace?: string | null;
+  request?: Record<string, unknown>;
+  response?: Record<string, unknown>;
+  context?: Record<string, unknown>;
+}
+
 class StudioApiError extends Error {
-  constructor(message: string, public readonly status?: number) {
+  constructor(
+    message: string,
+    public readonly status?: number,
+    public readonly url?: string,
+    public readonly responseText?: string
+  ) {
     super(message);
     this.name = 'StudioApiError';
   }
@@ -859,7 +883,7 @@ async function requestJson<T>(path: string, init: StudioRequestInit = {}): Promi
     });
     if (!response.ok) {
       const text = await response.text();
-      throw new StudioApiError(parseErrorText(text), response.status);
+      throw new StudioApiError(parseErrorText(text), response.status, url, text);
     }
     if (response.status === 204) {
       return undefined as T;
@@ -898,6 +922,13 @@ const buildQuery = (params: Record<string, string | null | undefined>): string =
 
 export function fetchWorkspaces() {
   return requestJson<StudioWorkspaceListResponse>('/strategy-studio/workspaces');
+}
+
+export function submitStudioIssueReport(payload: StudioIssueReportPayload) {
+  return requestJson<{ issue: Record<string, unknown> }>('/cloud/issues', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
 }
 
 export function fetchActiveWorkspace() {

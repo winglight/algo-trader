@@ -30,6 +30,7 @@ import {
   triggerAgentSessionAction,
   type StudioAgentAction,
   type StudioAgentArtifact,
+  type StudioAgentMessage,
   type StudioAgentRun,
   type StudioAgentSessionListResponse,
   type StudioAgentSession
@@ -154,6 +155,11 @@ type WorkflowEvaluationReport = {
   diff: Record<string, unknown> | null;
   revision: Record<string, unknown> | null;
 };
+type WorkflowAgentCommandPreset = {
+  label: string;
+  command: string;
+  placeholder: string;
+};
 type TemplateHoverDetail = {
   summary: string;
   goal: string;
@@ -191,9 +197,8 @@ const researchLinkedWorkflowId = (source: StudioResearchSource | null): string =
   return stringValue(latestAction?.linkedWorkflowId);
 };
 
-const buildResearchWorkflowPrompt = (source: StudioResearchSource): string => {
+const buildResearchWorkflowPrompt = (source: StudioResearchSource, linkedWorkflowId = researchLinkedWorkflowId(source)): string => {
   const description = researchSourceField(source, 'description') || source.title;
-  const linkedWorkflowId = researchLinkedWorkflowId(source);
   const attachmentNames = [
     researchSourceField(source, 'pinescript') ? 'pinescript.pine' : '',
     researchSourceField(source, 'subtitleText') ? 'subtitle.txt' : ''
@@ -214,6 +219,36 @@ const buildResearchWorkflowPrompt = (source: StudioResearchSource): string => {
   ].filter((line) => line !== '');
   return lines.join('\n');
 };
+
+const WORKFLOW_AGENT_COMMAND_PRESETS: WorkflowAgentCommandPreset[] = [
+  {
+    label: 'Optimize EE Spec',
+    command: '/optimize_ee_spec',
+    placeholder: '目标：根据当前 workflow 的入场/信号逻辑，优化 Exit Engine Spec 的 hard stop、take profit、break-even、trailing 或 time stop。'
+  },
+  {
+    label: 'Recommend Risk',
+    command: '/recommend_risk_spec',
+    placeholder: '目标：根据当前 workflow 的标的、timeframe 和交易逻辑，推荐合理的 Risk Policy 风控类型与规则。'
+  },
+  {
+    label: 'Review Nodes',
+    command: '/review_workflow_nodes',
+    placeholder: '目标：评估当前 workflow 节点交易逻辑是否具有可行性、合理性和可回测性，并指出需要修改的节点。'
+  },
+  {
+    label: 'Modify Nodes',
+    command: '/modify_workflow_nodes',
+    placeholder: '目标：只修改 workflow 节点、连线或节点配置，使交易逻辑更清晰且可回测。'
+  },
+  {
+    label: 'General Modify',
+    command: '/modify_workflow',
+    placeholder: '目标：说明要修改的 workflow 内容；只会把命令后的目标作为本次修改边界。'
+  }
+];
+
+const buildWorkflowAgentPrompt = (preset: WorkflowAgentCommandPreset): string => `${preset.command}\n\n${preset.placeholder}`;
 
 const buildAgentAttachment = (name: string, content: string, mimeType = 'text/plain'): AgentAttachment => ({
   id: `attachment-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -306,6 +341,127 @@ const getAgentActionLabel = (session: StudioAgentSession | null, action: Pick<St
     return '查看评估';
   }
   return action.label;
+};
+
+const getAgentMessageActions = (message: StudioAgentMessage): StudioAgentAction[] => {
+  if (!message.content.includes('`generate_workflow` 执行失败')) {
+    return message.actions;
+  }
+  return message.actions.map((action) => {
+    if (action.actionId !== 'generate_strategy_intent' && action.command.trim() !== '/generate_strategy_intent') {
+      return action;
+    }
+    return {
+      ...action,
+      actionId: 'generate_workflow',
+      label: '重新生成 Workflow',
+      command: '/generate_workflow'
+    };
+  });
+};
+
+const getVisibleAgentRunsForSession = (runs: StudioAgentRun[], session: StudioAgentSession | null): StudioAgentRun[] => {
+  if (!session) {
+    return [];
+  }
+  const latestUserMessageAt = Math.max(
+    0,
+    ...session.messages
+      .filter((message) => message.role === 'user')
+      .map((message) => new Date(message.createdAt).getTime())
+      .filter((time) => Number.isFinite(time))
+  );
+  const latestRelevantRuns = runs
+    .filter((run) => run.sessionId === session.sessionId)
+    .filter((run) => {
+      if (!latestUserMessageAt) {
+        return true;
+      }
+      const createdAt = new Date(run.createdAt).getTime();
+      return Number.isFinite(createdAt) && createdAt + 1000 >= latestUserMessageAt;
+    })
+    .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime());
+  return latestRelevantRuns.filter((run) => {
+    if (run.status !== 'failed') {
+      return true;
+    }
+    const createdAt = new Date(run.createdAt).getTime();
+    if (!Number.isFinite(createdAt)) {
+      return true;
+    }
+    return !latestRelevantRuns.some((candidate) => {
+      if (candidate.runId === run.runId || candidate.actionId !== run.actionId || candidate.status === 'failed') {
+        return false;
+      }
+      const candidateCreatedAt = new Date(candidate.createdAt).getTime();
+      return Number.isFinite(candidateCreatedAt) && candidateCreatedAt > createdAt;
+    });
+  });
+};
+
+const shouldShowAgentRunProgress = (run: StudioAgentRun): boolean =>
+  run.status === 'queued' || run.status === 'running' || run.status === 'failed';
+
+const agentRunAnchorActionId = (message: StudioAgentMessage): string | null => {
+  if (message.role !== 'assistant') {
+    return null;
+  }
+  const content = message.content;
+  if (
+    content.includes('`generate_strategy_intent`')
+    || content.includes('开始生成 `Strategy Intent`')
+  ) {
+    return 'generate_strategy_intent';
+  }
+  if (
+    content.includes('`generate_workflow`')
+    || content.includes('开始生成 Workflow draft')
+    || content.includes('开始向 LLM 请求生成 Workflow draft')
+  ) {
+    return 'generate_workflow';
+  }
+  if (content.includes('`modify_workflow`') || content.includes('开始生成 `Workflow` 修订稿')) {
+    return 'modify_workflow';
+  }
+  if (content.includes('`evaluate_workflow`') || content.includes('开始生成 `Workflow 评估`')) {
+    return 'evaluate_workflow';
+  }
+  return null;
+};
+
+const buildAgentRunMessageGroups = (
+  session: StudioAgentSession | null,
+  runs: StudioAgentRun[]
+): { byMessageId: Map<string, StudioAgentRun[]>; unanchored: StudioAgentRun[] } => {
+  const byMessageId = new Map<string, StudioAgentRun[]>();
+  const visibleRuns = runs.filter(shouldShowAgentRunProgress);
+  if (!session || !visibleRuns.length) {
+    return { byMessageId, unanchored: [] };
+  }
+  const assignedRunIds = new Set<string>();
+  const messages = session.messages.filter((message) => !isDefaultAgentWelcomeMessage(message));
+  for (const message of messages) {
+    const actionId = agentRunAnchorActionId(message);
+    if (!actionId) {
+      continue;
+    }
+    const messageTime = new Date(message.createdAt).getTime();
+    if (!Number.isFinite(messageTime)) {
+      continue;
+    }
+    const candidate = visibleRuns
+      .filter((run) => run.actionId === actionId && !assignedRunIds.has(run.runId))
+      .map((run) => ({ run, distance: Math.abs(new Date(run.createdAt).getTime() - messageTime) }))
+      .filter((item) => Number.isFinite(item.distance) && item.distance <= 5 * 60 * 1000)
+      .sort((left, right) => left.distance - right.distance)[0]?.run;
+    if (!candidate) {
+      continue;
+    }
+    assignedRunIds.add(candidate.runId);
+    byMessageId.set(message.messageId, [...(byMessageId.get(message.messageId) ?? []), candidate]);
+  }
+  const unanchored = visibleRuns.filter((run) => !assignedRunIds.has(run.runId));
+  return { byMessageId, unanchored };
 };
 
 const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
@@ -484,7 +640,6 @@ type WorkflowRunRealtimeEvent = {
 
 const WORKFLOW_RUN_EVENT_TOPIC = 'strategy_studio.run';
 const WORKFLOW_RUN_TERMINAL_EVENTS = new Set(['run_completed', 'run_failed', 'run_finalized']);
-const WORKFLOW_RUN_NODE_EVENTS = new Set(['node_started', 'node_completed', 'node_failed', 'node_skipped', 'node_cache_hit']);
 const isWorkflowRunStatus = (status: unknown): status is StudioWorkflowRunState['status'] => (
   status === 'queued' || status === 'running' || status === 'completed' || status === 'failed' || status === 'validated'
 );
@@ -2335,6 +2490,8 @@ const unwrapWorkflowEditorInput = (value: Record<string, unknown>): Record<strin
   return nestedWorkflow as Record<string, unknown>;
 };
 
+const extractWorkflowEditorName = (value: Record<string, unknown>): string => stringValue(unwrapWorkflowEditorInput(value).name);
+
 const normalizeWorkflowEditorDraft = (
   value: Record<string, unknown>,
   expectedWorkflowId: string
@@ -3217,6 +3374,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [validatingRuntimeRules, setValidatingRuntimeRules] = useState(false);
   const [agentDialogMode, setAgentDialogMode] = useState<AgentDialogMode | null>(null);
   const [agentResearchSource, setAgentResearchSource] = useState<StudioResearchSource | null>(null);
+  const [missingAgentResearchWorkflowIds, setMissingAgentResearchWorkflowIds] = useState<Set<string>>(() => new Set());
   const [agentPrompt, setAgentPrompt] = useState('');
   const [agentAttachments, setAgentAttachments] = useState<AgentAttachment[]>([]);
   const [agentSession, setAgentSession] = useState<StudioAgentSession | null>(null);
@@ -3232,6 +3390,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [agentHistoryDeleteConfirm, setAgentHistoryDeleteConfirm] = useState<{ sessionId: string; title: string } | null>(null);
   const [deletingAgentHistorySessionId, setDeletingAgentHistorySessionId] = useState<string | null>(null);
   const loadedAgentSessionIdsRef = useRef<Set<string>>(new Set());
+  const newWorkflowAutoNameRef = useRef('');
   const [newWorkflowName, setNewWorkflowName] = useState('');
   const [newWorkflowSourceFormat, setNewWorkflowSourceFormat] = useState<'json' | 'yaml'>('json');
   const [newWorkflowSourceText, setNewWorkflowSourceText] = useState('');
@@ -3308,44 +3467,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     ]);
   }, []);
   const visibleAgentRuns = useMemo(
-    () => {
-      if (!agentSession) {
-        return [];
-      }
-      const latestUserMessageAt = Math.max(
-        0,
-        ...agentSession.messages
-          .filter((message) => message.role === 'user')
-          .map((message) => new Date(message.createdAt).getTime())
-          .filter((time) => Number.isFinite(time))
-      );
-      const latestRelevantRuns = agentRuns
-            .filter((run) => run.sessionId === agentSession.sessionId)
-            .filter((run) => {
-              if (!latestUserMessageAt) {
-                return true;
-              }
-              const createdAt = new Date(run.createdAt).getTime();
-              return Number.isFinite(createdAt) && createdAt + 1000 >= latestUserMessageAt;
-            })
-            .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime());
-      return latestRelevantRuns.filter((run) => {
-        if (run.status !== 'failed') {
-          return true;
-        }
-        const createdAt = new Date(run.createdAt).getTime();
-        if (!Number.isFinite(createdAt)) {
-          return true;
-        }
-        return !latestRelevantRuns.some((candidate) => {
-          if (candidate.runId === run.runId || candidate.actionId !== run.actionId || candidate.status === 'failed') {
-            return false;
-          }
-          const candidateCreatedAt = new Date(candidate.createdAt).getTime();
-          return Number.isFinite(candidateCreatedAt) && candidateCreatedAt > createdAt;
-        });
-      });
-    },
+    () => getVisibleAgentRunsForSession(agentRuns, agentSession),
     [agentRuns, agentSession]
   );
   const visibleAgentRunScrollSignature = visibleAgentRuns
@@ -3396,10 +3518,28 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     () => agentSessions.find((item) => item.sessionId === selectedAgentHistorySessionId) ?? null,
     [agentSessions, selectedAgentHistorySessionId]
   );
+  const visibleAgentHistoryRuns = useMemo(
+    () => getVisibleAgentRunsForSession(agentRuns, selectedAgentHistorySession),
+    [agentRuns, selectedAgentHistorySession]
+  );
   const visibleAgentHistorySessions = useMemo(
     () => agentSessions.slice(0, visibleAgentHistoryCount),
     [agentSessions, visibleAgentHistoryCount]
   );
+  const knownWorkflowIds = useMemo(
+    () => new Set(workflows.map((workflow) => workflow.workflowId).filter(Boolean)),
+    [workflows]
+  );
+  const existingResearchLinkedWorkflowId = useCallback((source: StudioResearchSource | null): string => {
+    const workflowId = researchLinkedWorkflowId(source);
+    if (!workflowId || missingAgentResearchWorkflowIds.has(workflowId)) {
+      return '';
+    }
+    if (knownWorkflowIds.size > 0 && !knownWorkflowIds.has(workflowId)) {
+      return '';
+    }
+    return workflowId;
+  }, [knownWorkflowIds, missingAgentResearchWorkflowIds]);
   const updateAgentSessionSnapshot = useCallback((session: StudioAgentSession) => {
     setAgentSession((current) => (
       current?.sessionId === session.sessionId || selectedAgentHistorySessionId === session.sessionId ? session : current
@@ -3414,7 +3554,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       return next;
     });
   }, [selectedAgentHistorySessionId]);
-  const agentDialogContext = useMemo<Record<string, unknown>>(() => {
+  const buildAgentDialogContext = useCallback((verifiedResearchWorkflowId?: string): Record<string, unknown> => {
     const context: Record<string, unknown> = {};
     if (agentDialogMode) {
       context.agentMode = agentDialogMode;
@@ -3432,7 +3572,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       };
     }
     if (agentDialogMode === 'research-workflow' && agentResearchSource) {
-      const linkedWorkflowId = researchLinkedWorkflowId(agentResearchSource);
+      const linkedWorkflowId = verifiedResearchWorkflowId ?? existingResearchLinkedWorkflowId(agentResearchSource);
       context.researchSource = agentResearchSource;
       context.researchIdea = {
         sourceId: agentResearchSource.sourceId,
@@ -3451,7 +3591,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       context.targetArtifact = 'workflow';
     }
     return context;
-  }, [agentDialogMode, agentResearchSource, workflowDetail?.sourceWorkspaceId, workflowDraft]);
+  }, [agentDialogMode, agentResearchSource, existingResearchLinkedWorkflowId, workflowDetail?.sourceWorkspaceId, workflowDraft]);
+  const agentDialogContext = useMemo<Record<string, unknown>>(
+    () => buildAgentDialogContext(),
+    [buildAgentDialogContext]
+  );
   const agentDialogTitle = useMemo(() => {
     if (agentDialogMode === 'research-workflow') {
       return agentResearchSource ? `Idea Workflow Agent: ${agentResearchSource.title}` : 'Idea Workflow Agent';
@@ -3902,6 +4046,20 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   }, [activeView, selectedAgentHistorySessionId]);
 
   useEffect(() => {
+    if (activeView !== 'agents' || !selectedAgentHistorySessionId) {
+      return;
+    }
+    void refreshAgentRunsForSession(selectedAgentHistorySessionId);
+  }, [activeView, selectedAgentHistorySessionId, refreshAgentRunsForSession]);
+
+  useEffect(() => {
+    if (activeView !== 'agents' || !selectedAgentHistorySession) {
+      return;
+    }
+    setAgentSession((current) => (current?.sessionId === selectedAgentHistorySession.sessionId ? current : selectedAgentHistorySession));
+  }, [activeView, selectedAgentHistorySession]);
+
+  useEffect(() => {
     let cancelled = false;
     const loadWorkflow = async () => {
       if (!selectedWorkflowId) {
@@ -4243,7 +4401,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         fetchWorkflowRun(runId),
         includeNodes ? fetchWorkflowRunNodes(runId) : Promise.resolve(null)
       ]);
-      setWorkflowRun((current) => (current?.runId === refreshed.runId ? refreshed : current));
+      setWorkflowRun((current) => (!current || current.runId === refreshed.runId ? refreshed : current));
       setWorkflowRuns((current) => {
         const index = current.findIndex((item) => item.runId === refreshed.runId);
         if (index < 0) {
@@ -4255,11 +4413,22 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       });
       if (nodesResponse) {
         setRunNodes(nodesResponse.items);
+        setSelectedRunNodeId((previous) => {
+          if (selectedEditorNodeId && nodesResponse.items.some((item) => item.nodeId === selectedEditorNodeId)) {
+            return selectedEditorNodeId;
+          }
+          if (nodesResponse.items.some((item) => item.nodeId === previous)) {
+            return previous;
+          }
+          const failedNode = nodesResponse.items.find((item) => item.status === 'failed');
+          return failedNode?.nodeId ?? nodesResponse.items[0]?.nodeId ?? previous;
+        });
+        setSelectedRunNodeDetail(null);
       }
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : 'Failed to refresh workflow run');
     }
-  }, []);
+  }, [selectedEditorNodeId]);
 
   useEffect(() => {
     if (activeView !== 'workspace') {
@@ -4283,8 +4452,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         if (!event || event.workflowId !== selectedWorkflowId) {
           return;
         }
-        const runStatus = isWorkflowRunStatus(event.status) ? event.status : undefined;
-        const nodeStatus = isWorkflowNodeStatus(event.status) ? event.status : undefined;
+        const runStatus = event.kind.startsWith('run_') && isWorkflowRunStatus(event.status) ? event.status : undefined;
+        const nodeStatus = event.nodeId && isWorkflowNodeStatus(event.status) ? event.status : undefined;
         setWorkflowRun((current) => {
           if (!current || current.runId !== event.runId) {
             return current;
@@ -4326,12 +4495,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             return next;
           });
         }
-        if (WORKFLOW_RUN_TERMINAL_EVENTS.has(event.kind)) {
+        if (event.kind === 'run_finalized') {
           void refreshWorkflowRunFromEvent(event.runId, true);
           return;
         }
-        if (WORKFLOW_RUN_NODE_EVENTS.has(event.kind) && workflowRunIdRef.current === event.runId) {
-          void refreshWorkflowRunFromEvent(event.runId, true);
+        if (WORKFLOW_RUN_TERMINAL_EVENTS.has(event.kind)) {
+          void refreshWorkflowRunFromEvent(event.runId, false);
         }
       }
     });
@@ -4378,7 +4547,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     return () => {
       cancelled = true;
     };
-  }, [activeView, detailTab, selectedEditorNodeId, workflowDraft?.nodes, workflowRun?.runId, workflowRun?.status]);
+  }, [activeView, detailTab, selectedEditorNodeId, workflowDraft?.nodes, workflowRun?.runId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -4800,6 +4969,32 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setNewWorkflowSourceError(null);
   };
 
+  const applyNewWorkflowNameFromSource = (sourceText: string, format: 'json' | 'yaml') => {
+    if (!sourceText.trim()) {
+      return;
+    }
+    try {
+      const parsed = parseWorkflowEditorInput(sourceText, format);
+      const sourceName = extractWorkflowEditorName(parsed);
+      if (!sourceName) {
+        const previousAutoName = newWorkflowAutoNameRef.current;
+        if (previousAutoName) {
+          setNewWorkflowName((current) => (current.trim() === previousAutoName ? '' : current));
+          newWorkflowAutoNameRef.current = '';
+        }
+        return;
+      }
+      setNewWorkflowName((current) => {
+        const currentName = current.trim();
+        const previousAutoName = newWorkflowAutoNameRef.current;
+        newWorkflowAutoNameRef.current = sourceName;
+        return !currentName || currentName === previousAutoName ? sourceName : current;
+      });
+    } catch {
+      // Keep typing responsive; save-time parsing still reports the exact source error.
+    }
+  };
+
   const handleCreateWorkflowSourceFormatChange = (nextFormat: 'json' | 'yaml') => {
     if (nextFormat === newWorkflowSourceFormat) {
       return;
@@ -4811,20 +5006,17 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
     try {
       const parsed = parseWorkflowEditorInput(newWorkflowSourceText, newWorkflowSourceFormat);
-      setNewWorkflowSourceText(nextFormat === 'yaml' ? formatYaml(parsed) : formatJson(parsed));
+      const nextText = nextFormat === 'yaml' ? formatYaml(parsed) : formatJson(parsed);
+      setNewWorkflowSourceText(nextText);
       setNewWorkflowSourceFormat(nextFormat);
       setNewWorkflowSourceError(null);
+      applyNewWorkflowNameFromSource(nextText, nextFormat);
     } catch (formatError) {
       setNewWorkflowSourceError(formatError instanceof Error ? formatError.message : 'Failed to switch source format.');
     }
   };
 
   const handleCreateWorkflow = async () => {
-    const normalizedName = newWorkflowName.trim();
-    if (!normalizedName) {
-      setNewWorkflowSourceError('Workflow name is required.');
-      return;
-    }
     if (!newWorkflowSourceText.trim()) {
       setNewWorkflowSourceError('Workflow JSON/YAML content is required.');
       return;
@@ -4835,10 +5027,16 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     try {
       const parsed = parseWorkflowEditorInput(newWorkflowSourceText, newWorkflowSourceFormat);
       const draftWorkflow = unwrapWorkflowEditorInput(parsed);
+      const sourceName = stringValue(draftWorkflow.name);
+      const normalizedName = pickFirstNonEmpty(newWorkflowName, sourceName);
+      if (!normalizedName) {
+        setNewWorkflowSourceError('Workflow name is required.');
+        return;
+      }
       const normalizedDraft = normalizeGeneratedWorkflowDraft(
         {
           ...draftWorkflow,
-          name: normalizedName || stringValue(draftWorkflow.name),
+          name: normalizedName,
           description: stringValue(draftWorkflow.description)
         },
         stringValue(draftWorkflow.workflowId) || 'manual-draft'
@@ -4860,6 +5058,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         changeNote: 'Create workflow from manual JSON/YAML source'
       });
       setNewWorkflowName('');
+      newWorkflowAutoNameRef.current = '';
       setNewWorkflowSourceFormat('json');
       setNewWorkflowSourceText('');
       setNewWorkflowSourceError(null);
@@ -5578,6 +5777,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       });
       setWorkflowRun(response.run);
       setWorkflowRuns((current) => [response.run, ...current.filter((item) => item.runId !== response.run.runId)]);
+      setRunNodes(response.run.nodeRuns ?? []);
+      setSelectedRunNodeId((previous) => previous ?? selectedEditorNodeId ?? workflowDraft?.nodes[0]?.nodeId ?? null);
+      setSelectedRunNodeDetail(null);
       setStatus('Workflow run started. Inspect node debug output below the canvas.');
     } catch (runError) {
       setError(runError instanceof Error ? runError.message : 'Failed to queue workflow run');
@@ -5646,7 +5848,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const openAgentDialog = (mode: AgentDialogMode) => {
     setAgentDialogMode(mode);
     setAgentResearchSource(null);
-    setAgentPrompt('');
+    setAgentPrompt(mode === 'modify-workflow' ? buildWorkflowAgentPrompt(WORKFLOW_AGENT_COMMAND_PRESETS[0]) : '');
     setAgentAttachments([]);
     setAgentSession(null);
     setAgentDialogError(null);
@@ -5656,17 +5858,18 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     const mode: AgentDialogMode = 'research-workflow';
     const pinescript = researchSourceField(source, 'pinescript');
     const subtitleText = researchSourceField(source, 'subtitleText');
+    const linkedWorkflowId = existingResearchLinkedWorkflowId(source);
     const attachments = [
       pinescript ? buildAgentAttachment('pinescript.pine', pinescript, 'text/x-pinescript') : null,
       subtitleText ? buildAgentAttachment('subtitle.txt', subtitleText, 'text/plain') : null
     ].filter((item): item is AgentAttachment => item !== null);
     setAgentDialogMode(mode);
     setAgentResearchSource(source);
-    setAgentPrompt(buildResearchWorkflowPrompt(source));
+    setAgentPrompt(buildResearchWorkflowPrompt(source, linkedWorkflowId));
     setAgentAttachments(attachments);
     setAgentSession(null);
     setAgentDialogError(null);
-  }, []);
+  }, [existingResearchLinkedWorkflowId]);
 
   const openWorkflowDebugAgent = useCallback(async () => {
     if (!workflowDraft) {
@@ -5834,7 +6037,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   };
 
   const handleRunAgent = async (mode: AgentDialogMode) => {
-    const prompt = agentPrompt.trim() || (mode === 'modify-workflow' ? '/evaluate_workflow' : '');
+    const prompt = agentPrompt.trim() || (mode === 'modify-workflow' ? buildWorkflowAgentPrompt(WORKFLOW_AGENT_COMMAND_PRESETS[0]) : '');
     if (!prompt) {
       setAgentDialogError('Agent prompt is empty');
       return;
@@ -5842,16 +6045,30 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setAgentBusy(true);
     setAgentDialogError(null);
     try {
+      let effectivePrompt = prompt;
+      let researchWorkflowId = mode === 'research-workflow' ? existingResearchLinkedWorkflowId(agentResearchSource) : '';
+      if (researchWorkflowId) {
+        try {
+          await fetchWorkflowDetail(researchWorkflowId);
+        } catch {
+          setMissingAgentResearchWorkflowIds((current) => new Set(current).add(researchWorkflowId));
+          effectivePrompt = effectivePrompt.replace(
+            /^目标：修改已有 workflow .+$/m,
+            '目标：基于 research idea 和已附加资料生成新的 workflow draft。旧 linked workflow 已不存在，不要修改或保留旧 workflowId。'
+          );
+          researchWorkflowId = '';
+          setStatus('Linked workflow no longer exists. Creating a new workflow draft from this idea.');
+        }
+      }
       const session = await createStrategyStudioAgentSession(
         '',
         buildAgentSessionTitle(mode, prompt),
-        agentDialogContext
+        buildAgentDialogContext(researchWorkflowId)
       );
       setAgentPrompt('');
-      const researchWorkflowId = mode === 'research-workflow' ? researchLinkedWorkflowId(agentResearchSource) : '';
       const command = mode === 'research-workflow'
-        ? `${researchWorkflowId ? '/modify_workflow' : '/generate_strategy_intent'}\n\n${prompt}`
-        : prompt;
+        ? `${researchWorkflowId ? '/modify_workflow' : '/generate_strategy_intent'}\n\n${effectivePrompt}`
+        : effectivePrompt;
       const updated = await appendAgentSessionMessage(
         session.sessionId,
         command,
@@ -6518,9 +6735,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                                 ))}
                               </div>
                             ) : null}
-                            {message.actions.length ? (
+                            {getAgentMessageActions(message).length ? (
                               <div className={styles.cardActions}>
-                                {message.actions.map((action) => (
+                                {getAgentMessageActions(message).map((action) => (
                                   <button
                                     key={`${action.actionId}-${action.command}`}
                                     type="button"
@@ -6619,6 +6836,21 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                           ))}
                         </div>
                       ) : null}
+                      {agentDialogMode === 'modify-workflow' && !agentSession ? (
+                        <div className={styles.workflowAgentPresetBar} aria-label="Workflow agent command presets">
+                          {WORKFLOW_AGENT_COMMAND_PRESETS.map((preset) => (
+                            <button
+                              key={preset.command}
+                              type="button"
+                              className={styles.workflowAgentPresetButton}
+                              onClick={() => setAgentPrompt(buildWorkflowAgentPrompt(preset))}
+                              disabled={agentBusy}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
                       <div className={styles.agentPromptInputRow}>
                         <button
                           type="button"
@@ -6637,7 +6869,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                           onChange={(event) => setAgentPrompt(event.target.value)}
                           placeholder={
                             agentDialogMode === 'modify-workflow'
-                              ? 'Examples: evaluate this workflow; tighten Risk Policy max loss; enable Simulation profile; change Exit Engine hard stop and take profit; update Order Spec slippage guards.'
+                              ? 'Use a command preset, then edit the target after 目标：.'
                               : agentDialogMode === 'research-workflow'
                                 ? 'Generate or update the one-to-one workflow for this research idea.'
                                 : 'Describe a new SPEC V2 workflow to generate.'
@@ -8150,8 +8382,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             className={styles.configEditor}
             value={newWorkflowSourceText}
             onChange={(event) => {
-              setNewWorkflowSourceText(event.target.value);
+              const nextText = event.target.value;
+              setNewWorkflowSourceText(nextText);
               setNewWorkflowSourceError(null);
+              applyNewWorkflowNameFromSource(nextText, newWorkflowSourceFormat);
             }}
             placeholder={newWorkflowSourceFormat === 'yaml' ? 'workflowId: wf-1\nname: Example Workflow\n...' : '{\n  "workflowId": "wf-1"\n}'}
             spellCheck={false}
@@ -9622,9 +9856,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <div key={message.messageId} className={styles.timelineItem}>
                     <strong>{message.role}</strong>
                     <div className={styles.agentMessageContent}>{message.content}</div>
-                    {message.actions.length ? (
+                    {getAgentMessageActions(message).length ? (
                       <div className={styles.cardActions}>
-                        {message.actions.map((action) => (
+                        {getAgentMessageActions(message).map((action) => (
                           <button
                             key={`${action.actionId}-${action.command}`}
                             type="button"
@@ -9635,6 +9869,50 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                             {getAgentActionLabel(selectedAgentHistorySession, action)}
                           </button>
                         ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+                {visibleAgentHistoryRuns.slice(0, 3).map((run) => (
+                  <div key={run.runId} className={clsx(styles.timelineItem, styles.agentRunBubble)}>
+                    <div className={styles.agentRunHeader}>
+                      <strong>{formatAgentRunAction(run.actionId)}</strong>
+                      <span>{run.status} · {Math.round(run.progress)}%</span>
+                    </div>
+                    <div className={styles.agentRunProgressTrack}>
+                      <div className={styles.agentRunProgressFill} style={{ width: `${Math.max(0, Math.min(run.progress, 100))}%` }} />
+                    </div>
+                    <div className={styles.agentRunSteps}>
+                      {run.steps.map((step) => (
+                        <span key={step.stepId} className={clsx(styles.agentRunStep, styles[`agentRunStep_${step.status}`])}>
+                          {step.title}
+                        </span>
+                      ))}
+                    </div>
+                    {run.error ? <div className={styles.agentRunError}>{run.error}</div> : null}
+                    {run.status === 'queued' || run.status === 'running' ? (
+                      <div className={styles.agentRunActions}>
+                        <button
+                          type="button"
+                          className={clsx(styles.secondaryButton, styles.agentRunCancelButton)}
+                          onClick={() => void handleCancelAgentRun(run)}
+                          aria-label="Cancel run"
+                          title="Cancel run"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ) : null}
+                    {run.status === 'failed' && run.actionId === 'generate_workflow' ? (
+                      <div className={styles.agentRunActions}>
+                        <button
+                          type="button"
+                          className={styles.secondaryButton}
+                          onClick={() => void handleRunAgentHistoryAction({ actionId: 'generate_workflow', command: '/generate_workflow' })}
+                          disabled={agentHistoryBusy}
+                        >
+                          Regenerate Workflow
+                        </button>
                       </div>
                     ) : null}
                   </div>
@@ -9661,95 +9939,97 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 </div>
               </div>
             </div>
-            {getAgentSessionArtifacts(selectedAgentHistorySession).length ? (
-              <div ref={agentHistoryArtifactsRef} className={styles.card}>
+            <div className={styles.agentHistorySideColumn}>
+              {getAgentSessionArtifacts(selectedAgentHistorySession).length ? (
+                <div ref={agentHistoryArtifactsRef} className={styles.card}>
+                  <div className={styles.sectionHeader}>
+                    <div>
+                      <div className={styles.sectionEyebrow}>Artifacts</div>
+                      <h3 className={styles.sectionTitle}>Generated Results</h3>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.linkButton}
+                      onClick={() => setIsAgentHistoryArtifactsOpen((current) => !current)}
+                    >
+                      {isAgentHistoryArtifactsOpen ? 'Hide' : 'Show JSON'}
+                    </button>
+                  </div>
+                  <div className={styles.dataList}>
+                    {getAgentSessionArtifacts(selectedAgentHistorySession).map((artifact) => (
+                      <div key={artifact.artifactId} className={styles.dataRow}>
+                        <span>{artifact.type}</span>
+                        <strong>{artifact.title}</strong>
+                      </div>
+                    ))}
+                  </div>
+                  {isAgentHistoryArtifactsOpen ? (
+                    <div className={styles.agentLlmLogList}>
+                      {getAgentSessionArtifacts(selectedAgentHistorySession).map((artifact) => (
+                        <div key={artifact.artifactId} className={styles.agentLlmLogCard}>
+                          <div className={styles.timelineItem}>
+                            <strong>{artifact.type}</strong>
+                            <span>{formatTime(artifact.createdAt)}</span>
+                          </div>
+                          <div className={styles.dataList}>
+                            <div className={styles.dataRow}><span>Title</span><strong>{artifact.title}</strong></div>
+                            <div className={styles.dataRow}><span>ID</span><strong>{artifact.artifactId}</strong></div>
+                          </div>
+                          {Object.keys(artifact.metadata ?? {}).length ? (
+                            <div className={styles.previewBlock}>
+                              <pre>{formatJson(artifact.metadata)}</pre>
+                            </div>
+                          ) : null}
+                          <div className={styles.previewBlock}>
+                            <pre>{formatJson(artifact.content)}</pre>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              <div className={styles.card}>
                 <div className={styles.sectionHeader}>
                   <div>
-                    <div className={styles.sectionEyebrow}>Artifacts</div>
-                    <h3 className={styles.sectionTitle}>Generated Results</h3>
+                    <div className={styles.sectionEyebrow}>LLM Logs</div>
+                    <h3 className={styles.sectionTitle}>Requests And Responses</h3>
                   </div>
-                  <button
-                    type="button"
-                    className={styles.linkButton}
-                    onClick={() => setIsAgentHistoryArtifactsOpen((current) => !current)}
-                  >
-                    {isAgentHistoryArtifactsOpen ? 'Hide' : 'Show JSON'}
-                  </button>
                 </div>
-                <div className={styles.dataList}>
-                  {getAgentSessionArtifacts(selectedAgentHistorySession).map((artifact) => (
-                    <div key={artifact.artifactId} className={styles.dataRow}>
-                      <span>{artifact.type}</span>
-                      <strong>{artifact.title}</strong>
-                    </div>
-                  ))}
-                </div>
-                {isAgentHistoryArtifactsOpen ? (
+                {(selectedAgentHistorySession.llmLogs ?? []).length ? (
                   <div className={styles.agentLlmLogList}>
-                    {getAgentSessionArtifacts(selectedAgentHistorySession).map((artifact) => (
-                      <div key={artifact.artifactId} className={styles.agentLlmLogCard}>
+                    {(selectedAgentHistorySession.llmLogs ?? []).map((log) => (
+                      <div key={log.id ?? log.requestId ?? `${log.module}-${log.timestamp}`} className={styles.agentLlmLogCard}>
                         <div className={styles.timelineItem}>
-                          <strong>{artifact.type}</strong>
-                          <span>{formatTime(artifact.createdAt)}</span>
+                          <strong>{log.module ?? 'llm'}</strong>
+                          <span>{formatTime(log.timestamp)}</span>
                         </div>
                         <div className={styles.dataList}>
-                          <div className={styles.dataRow}><span>Title</span><strong>{artifact.title}</strong></div>
-                          <div className={styles.dataRow}><span>ID</span><strong>{artifact.artifactId}</strong></div>
+                          <div className={styles.dataRow}><span>Status</span><strong>{log.status ?? 'unknown'}</strong></div>
+                          <div className={styles.dataRow}><span>Model</span><strong>{log.model ?? 'default'}</strong></div>
+                          <div className={styles.dataRow}><span>Duration</span><strong>{log.durationMs != null ? `${log.durationMs}ms` : '-'}</strong></div>
                         </div>
-                        {Object.keys(artifact.metadata ?? {}).length ? (
-                          <div className={styles.previewBlock}>
-                            <pre>{formatJson(artifact.metadata)}</pre>
+                        <div className={styles.agentLlmPayloadGrid}>
+                          <div>
+                            <div className={styles.label}>Request</div>
+                            <div className={styles.previewBlock}>
+                              <pre>{formatJson(log.requestPayload)}</pre>
+                            </div>
                           </div>
-                        ) : null}
-                        <div className={styles.previewBlock}>
-                          <pre>{formatJson(artifact.content)}</pre>
+                          <div>
+                            <div className={styles.label}>Response</div>
+                            <div className={styles.previewBlock}>
+                              <pre>{formatJson(log.responsePayload ?? { error: log.error })}</pre>
+                            </div>
+                          </div>
                         </div>
                       </div>
                     ))}
                   </div>
-                ) : null}
+                ) : (
+                  <div className={styles.empty}>No LLM request logs found for this conversation.</div>
+                )}
               </div>
-            ) : null}
-            <div className={styles.card}>
-              <div className={styles.sectionHeader}>
-                <div>
-                  <div className={styles.sectionEyebrow}>LLM Logs</div>
-                  <h3 className={styles.sectionTitle}>Requests And Responses</h3>
-                </div>
-              </div>
-              {(selectedAgentHistorySession.llmLogs ?? []).length ? (
-                <div className={styles.agentLlmLogList}>
-                  {(selectedAgentHistorySession.llmLogs ?? []).map((log) => (
-                    <div key={log.id ?? log.requestId ?? `${log.module}-${log.timestamp}`} className={styles.agentLlmLogCard}>
-                      <div className={styles.timelineItem}>
-                        <strong>{log.module ?? 'llm'}</strong>
-                        <span>{formatTime(log.timestamp)}</span>
-                      </div>
-                      <div className={styles.dataList}>
-                        <div className={styles.dataRow}><span>Status</span><strong>{log.status ?? 'unknown'}</strong></div>
-                        <div className={styles.dataRow}><span>Model</span><strong>{log.model ?? 'default'}</strong></div>
-                        <div className={styles.dataRow}><span>Duration</span><strong>{log.durationMs != null ? `${log.durationMs}ms` : '-'}</strong></div>
-                      </div>
-                      <div className={styles.agentLlmPayloadGrid}>
-                        <div>
-                          <div className={styles.label}>Request</div>
-                          <div className={styles.previewBlock}>
-                            <pre>{formatJson(log.requestPayload)}</pre>
-                          </div>
-                        </div>
-                        <div>
-                          <div className={styles.label}>Response</div>
-                          <div className={styles.previewBlock}>
-                            <pre>{formatJson(log.responsePayload ?? { error: log.error })}</pre>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className={styles.empty}>No LLM request logs found for this conversation.</div>
-              )}
             </div>
           </div>
         ) : (

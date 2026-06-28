@@ -60,7 +60,6 @@ from src.llm import (
     LlmPromptTemplateRepository,
     LlmPromptTemplateStore,
     LlmService,
-    default_prompt_templates,
     resolve_llm_log_path,
     resolve_llm_prompt_templates_path,
     resolve_llm_provider_config_path,
@@ -1005,7 +1004,6 @@ def create_app(
             llm_template_store = LlmPromptTemplateStore(
                 resolve_llm_prompt_templates_path(),
                 repository=llm_template_repository,
-                defaults=default_prompt_templates(),
             )
             await llm_config_store.initialize()
             await llm_template_store.initialize()

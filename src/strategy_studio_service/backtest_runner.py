@@ -39,9 +39,11 @@ from src.common.strategy_semantics import (
     evaluate_ae_smf_liquidity_sweep,
     evaluate_basic_signal_rule,
     evaluate_quadratic_projection_signals,
+    evaluate_tension_flow_bos_signals,
     latest_trend_at_or_before as _shared_latest_trend_at_or_before,
     supports_ae_smf_semantics,
     supports_quadratic_projection_semantics,
+    supports_tension_flow_bos_semantics,
 )
 from src.common.strategy_semantics.indicators import atr_series as _shared_atr_series
 from src.market_data.storage import HistoricalDataProvider
@@ -2578,6 +2580,20 @@ class StudioBacktestRunner:
             )
             signals_by_index = [None] * len(bars)
             for signal in projection.signals:
+                index = self._coerce_positive_int(signal.get("barIndex"), 0)
+                if 0 <= index < len(signals_by_index):
+                    signals_by_index[index] = signal
+            return signals_by_index
+        if supports_tension_flow_bos_semantics(indicator_config, strategy_config):
+            tension = evaluate_tension_flow_bos_signals(
+                bars,
+                indicator_config,
+                strategy_config,
+                symbol=request.symbols[0] if request.symbols else None,
+                replay_source="backtest_runner_tension_flow_bos",
+            )
+            signals_by_index = [None] * len(bars)
+            for signal in tension.signals:
                 index = self._coerce_positive_int(signal.get("barIndex"), 0)
                 if 0 <= index < len(signals_by_index):
                     signals_by_index[index] = signal

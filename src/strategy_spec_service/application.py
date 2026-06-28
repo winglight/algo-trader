@@ -37,7 +37,6 @@ from src.llm import (
     LlmProviderConfigRepository,
     LlmProviderConfigStore,
     LlmService,
-    default_prompt_templates,
     resolve_llm_log_path,
     resolve_llm_prompt_templates_path,
     resolve_llm_provider_config_path,
@@ -277,7 +276,6 @@ def create_app(
                     llm_template_store = LlmPromptTemplateStore(
                         resolve_llm_prompt_templates_path(),
                         repository=LlmPromptTemplateRepository(database_engine.session_factory()),
-                        defaults=default_prompt_templates(),
                     )
                     await llm_config_store.initialize()
                     await llm_template_store.initialize()

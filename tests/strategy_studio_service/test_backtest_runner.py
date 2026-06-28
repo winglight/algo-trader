@@ -800,6 +800,89 @@ def _combined_rsi_pivot_reversal_workflow(*, include_signal_guardrails: bool = F
     )
 
 
+def _tension_flow_bos_workflow() -> SimpleNamespace:
+    return SimpleNamespace(
+        nodes=[
+            SimpleNamespace(
+                node_id="market_bars_mnq_1m",
+                type="source.market_bars",
+                config={"symbol": "MNQ", "timeframe": "1m"},
+            ),
+            SimpleNamespace(
+                node_id="indicator_pack_tension_bos",
+                type="feature.indicator_pack",
+                config={
+                    "timeframe": "1m",
+                    "timezone": "America/New_York",
+                    "indicators": [
+                        {"name": "HMA", "length": 10, "source": "close"},
+                        {"name": "fair_price_929_body_midpoint", "captureTime": "09:29", "timezone": "America/New_York"},
+                        {"name": "bos_structure", "structureLength": 5, "lookbackOffset": 1},
+                    ],
+                    "derivedFeatures": {
+                        "stretchedBelowFairPrice": "deviationFromFairPrice <= -25.0",
+                        "stretchedAboveFairPrice": "deviationFromFairPrice >= 25.0",
+                        "longTensionFlow": "confirmed_close and hma50_slope > 0 and close_crosses_above_hma50 and not current_or_previous_hma_slope_flip",
+                        "shortTensionFlow": "confirmed_close and hma50_slope < 0 and close_crosses_below_hma50 and not current_or_previous_hma_slope_flip",
+                        "bosLongWithStretch": "bullishBos and close > open and stretchedBelowFairPrice",
+                        "bosShortWithStretch": "bearishBos and close < open and stretchedAboveFairPrice",
+                    },
+                },
+            ),
+            SimpleNamespace(
+                node_id="signal_rule_engine_combined",
+                type="decision.signal_rule_engine",
+                config={
+                    "schemaVersion": "signal_rule_engine.v2",
+                    "direction": "long_short",
+                    "sessionFilter": {"enabled": True, "timezone": "America/New_York", "start": "09:29", "end": "11:00"},
+                    "cooldown": {"enabled": True, "bars": 30, "scope": "any_combined_signal"},
+                    "rules": {
+                        "long": {"action": "buy", "all": ["longTensionFlow", "bosLongWithStretch", "same_bar(longTensionFlow, bosLongWithStretch)", "confirmed_close", "sessionFilter.passed", "cooldown.passed"]},
+                        "short": {"action": "sell", "all": ["shortTensionFlow", "bosShortWithStretch", "same_bar(shortTensionFlow, bosShortWithStretch)", "confirmed_close", "sessionFilter.passed", "cooldown.passed"]},
+                    },
+                },
+            ),
+            SimpleNamespace(node_id="trade_signal_batch_output", type="execution.trade_signal_batch", config={}),
+        ],
+        execution_profile=SimpleNamespace(subscription_targets=[]),
+    )
+
+
+def _tension_flow_bos_bars() -> list[dict[str, object]]:
+    start = datetime(2026, 1, 5, 14, 29, tzinfo=UTC)
+    bars: list[dict[str, object]] = []
+    for index in range(90):
+        if index == 0:
+            open_price, close, high, low = 100.0, 100.0, 101.0, 99.0
+        elif index < 45:
+            price = 100.0 - index * 0.9
+            open_price, close, high, low = price + 0.2, price, price + 0.7, price - 0.5
+        elif index < 55:
+            price = 60.0 + (index - 45) * 1.0
+            open_price, close, high, low = price + 0.1, price, price + 0.4, price - 0.3
+        elif index == 55:
+            open_price, close, high, low = 66.0, 72.0, 126.0, 65.0
+        elif index < 70:
+            open_price = 72.0 + (index - 55) * 0.2
+            close, high, low = open_price + 0.1, open_price + 0.4, open_price - 0.3
+        else:
+            open_price = 104.0 - (index - 70) * 0.2
+            close = open_price - 0.1
+            high, low = open_price + 0.3, close - 0.3
+        bars.append(
+            {
+                "timestamp": start + timedelta(minutes=index),
+                "open": open_price,
+                "high": high,
+                "low": low,
+                "close": close,
+                "volume": 1000,
+            }
+        )
+    return bars
+
+
 def _dip_bars(count: int = 80) -> list[dict[str, object]]:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     rows: list[dict[str, object]] = []
@@ -929,6 +1012,51 @@ def test_quadratic_projection_signal_rule_engine_uses_shared_semantics() -> None
     assert emitted
     assert {signal["replaySource"] for signal in emitted} == {"backtest_runner_quadratic_projection"}
     assert {signal["action"] for signal in emitted} <= {"BUY", "SELL"}
+
+
+def test_tension_flow_bos_signal_rule_engine_uses_shared_semantics(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STUDIO_BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS", "5")
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _tension_flow_bos_bars()
+
+    signals = runner._try_compute_fast_signals(
+        _tension_flow_bos_workflow(),
+        bars,
+        _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+    )
+
+    assert signals is not None
+    first_signal = next(item for item in signals if item is not None and item.get("action") == "BUY")
+    assert first_signal["reason"] == "tension_flow_bos_long"
+    assert first_signal["replaySource"] == "backtest_runner_tension_flow_bos"
+
+
+@pytest.mark.asyncio
+async def test_workflow_engine_tension_flow_bos_emits_backtest_signal_rows() -> None:
+    workflow = _tension_flow_bos_workflow()
+    bars = _tension_flow_bos_bars()
+    engine = StrategyStudioWorkflowEngine()
+    indicator_node = next(node for node in workflow.nodes if node.type == "feature.indicator_pack")
+    signal_node = next(node for node in workflow.nodes if node.type == "decision.signal_rule_engine")
+
+    output = await engine._execute_signal_rule_engine(  # noqa: SLF001
+        StrategyStudioWorkflowNode(nodeId=signal_node.node_id, type=signal_node.type, title="Signal", config=signal_node.config),
+        {
+            "features": {
+                "type": "feature_set",
+                "data": {"latest": {"symbol": "MNQ", "close": bars[-1]["close"], "timestamp": bars[-1]["timestamp"]}, "bars": bars},
+                "meta": {"indicatorConfig": indicator_node.config},
+            }
+        },
+        WorkflowExecutionContext(
+            workflow=StrategyStudioWorkflowDefinition(workflowId="wf-tension-flow", name="Tension Flow"),
+            inputs={},
+            variables={"runtimeMode": "backtest", "symbol": "MNQ", "timeframe": "1m"},
+        ),
+    )
+
+    signals = output["signals"]
+    assert any(item["action"] == "BUY" and item["reason"] == "tension_flow_bos_long" for item in signals)
 
 
 def test_single_timeframe_node_scoped_bars_do_not_force_full_vector_run() -> None:

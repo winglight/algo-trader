@@ -115,6 +115,8 @@
   - 相关主程序聚合流程详见《Strategy 服务主程序聚合与推送对接说明》，环境变量与模板生成指引参见《Strategy 服务环境生成说明》。
   - Candle/Spec 策略必须直接订阅其实际需要的 K 线周期；Strategy 服务不得再默认把 `5m/15m/4h` 等请求折叠为 `1m/1h` 后在策略内本地聚合。
   - Strategy 服务启动时必须从 `StrategySpec.dataSubscriptionSpec.subscriptions` 提取 `bars` 依赖并异步同步到 Market Data history-cache；无法从旧策略直接判定历史 K 线依赖时，不注册该缓存目标，不得阻塞策略启动。
+  - Strategy Studio / Strategy Spec 的 workflow timeframe 唯一业务来源是 `dataSubscriptionSpec.subscriptions` 中的 `bars` 订阅，以及作为订阅编辑入口的 `source.market_bars` / `input.market_bars` 节点配置。`executionProfile.timeframe`、`universeSpec.primaryTimeframe`、`runtimeSpecs.riskSpec`、`runtimeSpecs.eeSpec`、`simulationSpec` 内的 `timeframe` / `monitorTimeframe` / `requiredTimeframe` 都是派生字段，必须随订阅周期同步；不得各自定义业务周期。
+  - 修改 workflow 的 symbol/timeframe 时，必须同步 market bars 节点、`dataSubscriptionSpec`、`executionProfile.subscriptionTargets`、`executionProfile.timeframe`、`universeSpec.primaryTimeframe`、Risk/EE/Simulation 中所有周期字段。若多个 market bars 节点或节点 `config.timeframe` 不一致，必须返回包含具体 JSON path 的配置错误，不得用“最小 timeframe”或旧订阅字段自动猜测。
   - Strategy Service 必须消费 `studio.spec.deploy` 并将已部署 `StrategySpec` 挂载为运行中的策略实例；Strategy Studio workflow 不负责直接在工作台侧持续运行并产出实盘信号。
   - Strategy Spec 服务在 deployment start/resume/update/stop/delete 时必须按 deployment owner 同步或清理 Market Data history-cache targets，缓存目标来源为 `StrategySpec.dataSubscriptionSpec.subscriptions` 中的 `bars` 项；运行 workflow 的 `source.market_bars` / `input.market_bars` 节点必须通过 `source=cache&schedule_backfill=false` 读取 Market Data 热缓存，不得因缺少预填充 bars 阻塞 deployment runtime。
   - Spec 策略运行时的交易归因身份必须以 deployment 为唯一 owner：标准格式为 `spec-deployment:<deploymentId>`。`workflowId` 只表示工作流/版本链路上下文，不能作为订单 `strategy`、Risk/EE owner、绩效 owner 或持仓归因 owner 使用。

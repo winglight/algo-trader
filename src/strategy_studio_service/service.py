@@ -41,12 +41,13 @@ from src.common.risk_ee_spec import (
     build_legacy_asset_exit_engine_spec,
     build_minimal_risk_management_spec,
     build_percent_exit_engine_spec,
+    build_strategy_exit_engine_spec,
     get_ee_rule_registry,
     get_ee_template_registry,
     get_risk_rule_registry,
     validate_strategy_spec_risk_ee,
 )
-from src.common.workflow_timeframes import normalize_workflow_payload_timeframes
+from src.common.workflow_timeframes import normalize_workflow_payload_timeframes, normalize_workflow_timeframe_token
 from src.common.service_channels import SPEC_CHANNEL_DEFAULTS
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.llm import LlmService
@@ -1420,6 +1421,11 @@ class StrategyStudioService:
         source_workspace_id: str | None = None,
         change_note: str | None = None,
     ) -> StrategyStudioWorkflowDetailResponse:
+        timeframe_issues = self._workflow_timeframe_consistency_issues(workflow)
+        blocking_timeframe_issues = [item for item in timeframe_issues if item.severity == "error"]
+        if blocking_timeframe_issues:
+            message = "; ".join(f"{item.path}: {item.message}" for item in blocking_timeframe_issues)
+            raise ValueError(f"workflow validation failed: {message}")
         workflow = self._normalize_workflow_definition(workflow)
         issues = self._workflow_engine.validate(workflow)
         blocking_issues = [item for item in issues if item.severity == "error"]
@@ -2049,10 +2055,164 @@ class StrategyStudioService:
         return subscriptions
 
     @staticmethod
+    def _workflow_timeframe_consistency_issues(
+        workflow: StrategyStudioWorkflowDefinition,
+    ) -> list[StrategyStudioWorkflowValidationIssue]:
+        market_sources: list[tuple[str, str]] = []
+        subscription_sources: list[tuple[str, str]] = []
+        node_sources: list[tuple[str, str]] = []
+
+        def append_source(target: list[tuple[str, str]], path: str, value: Any) -> None:
+            normalized = normalize_workflow_timeframe_token(value)
+            if normalized:
+                target.append((path, normalized))
+
+        for index, node in enumerate(workflow.nodes):
+            if not node.enabled:
+                continue
+            target = market_sources if node.type in {"source.market_bars", "input.market_bars"} else node_sources
+            append_source(target, f"nodes[{index}].config.timeframe ({node.node_id})", node.config.get("timeframe"))
+            append_source(target, f"nodes[{index}].config.interval ({node.node_id})", node.config.get("interval"))
+        for index, subscription in enumerate(workflow.data_subscription_spec.subscriptions):
+            if subscription.stream == "bars":
+                key = subscription.subscription_id or index
+                append_source(subscription_sources, f"dataSubscriptionSpec.subscriptions[{key}].timeframe", subscription.timeframe)
+        for index, target in enumerate(workflow.execution_profile.subscription_targets):
+            if target.stream == "bars":
+                key = target.subscription_id or index
+                append_source(subscription_sources, f"executionProfile.subscriptionTargets[{key}].timeframe", target.timeframe)
+
+        issues: list[StrategyStudioWorkflowValidationIssue] = []
+        market_timeframes = sorted({timeframe for _, timeframe in market_sources})
+        if len(market_timeframes) > 1:
+            detail = ", ".join(f"{path}={timeframe}" for path, timeframe in market_sources)
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="error",
+                    path="nodes",
+                    message=f"market bars node timeframes are inconsistent: {detail}",
+                )
+            )
+            return issues
+
+        if market_timeframes:
+            primary = market_timeframes[0]
+            mismatched_nodes = [(path, timeframe) for path, timeframe in node_sources if timeframe != primary]
+            if mismatched_nodes:
+                detail = ", ".join(f"{path}={timeframe}" for path, timeframe in mismatched_nodes)
+                issues.append(
+                    StrategyStudioWorkflowValidationIssue(
+                        severity="error",
+                        path="nodes",
+                        message=(
+                            f"workflow node timeframes are inconsistent with market data timeframe {primary}: {detail}"
+                        ),
+                    )
+                )
+            return issues
+
+        subscription_timeframes = sorted({timeframe for _, timeframe in subscription_sources})
+        if len(subscription_timeframes) > 1:
+            detail = ", ".join(f"{path}={timeframe}" for path, timeframe in subscription_sources)
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="error",
+                    path="dataSubscriptionSpec.subscriptions",
+                    message=f"bars subscription timeframes are inconsistent: {detail}",
+                )
+            )
+        return issues
+
+    @staticmethod
+    def _workflow_primary_market_timeframe(workflow: StrategyStudioWorkflowDefinition) -> str | None:
+        candidates: list[str] = []
+        for node in workflow.nodes:
+            if node.enabled and node.type in {"source.market_bars", "input.market_bars"}:
+                for key in ("timeframe", "interval"):
+                    normalized = normalize_workflow_timeframe_token(node.config.get(key))
+                    if normalized:
+                        candidates.append(normalized)
+        unique = list(dict.fromkeys(candidates))
+        if len(unique) == 1:
+            return unique[0]
+        if len(unique) > 1:
+            return None
+        for item in workflow.data_subscription_spec.subscriptions:
+            if item.stream == "bars":
+                normalized = normalize_workflow_timeframe_token(item.timeframe)
+                if normalized:
+                    candidates.append(normalized)
+        for item in workflow.execution_profile.subscription_targets:
+            if item.stream == "bars":
+                normalized = normalize_workflow_timeframe_token(item.timeframe)
+                if normalized:
+                    candidates.append(normalized)
+        unique = list(dict.fromkeys(candidates))
+        return unique[0] if len(unique) == 1 else None
+
+    @staticmethod
+    def _sync_mapping_timeframes(value: Any, timeframe: str) -> Any:
+        if isinstance(value, list):
+            return [StrategyStudioService._sync_mapping_timeframes(item, timeframe) for item in value]
+        if not isinstance(value, Mapping):
+            return value
+        synced: dict[str, Any] = {}
+        for key, item in value.items():
+            if key in {"timeframe", "monitorTimeframe", "monitor_timeframe", "requiredTimeframe"}:
+                synced[str(key)] = timeframe
+            else:
+                synced[str(key)] = StrategyStudioService._sync_mapping_timeframes(item, timeframe)
+        return synced
+
+    @staticmethod
+    def _sync_workflow_timeframe_payload(payload: dict[str, Any], timeframe: str) -> None:
+        execution_profile = payload.get("executionProfile")
+        if isinstance(execution_profile, dict):
+            execution_profile["timeframe"] = timeframe
+            for item in execution_profile.get("subscriptionTargets") or []:
+                if isinstance(item, dict) and str(item.get("stream") or "bars") == "bars":
+                    item["timeframe"] = timeframe
+                    symbol = str(item.get("symbol") or "").strip().upper()
+                    if symbol:
+                        item["subscriptionId"] = build_subscription_item_id("bars", symbol, timeframe)
+        universe_spec = payload.get("universeSpec")
+        if isinstance(universe_spec, dict):
+            universe_spec["primaryTimeframe"] = timeframe
+        data_subscription_spec = payload.get("dataSubscriptionSpec")
+        if isinstance(data_subscription_spec, dict):
+            for item in data_subscription_spec.get("subscriptions") or []:
+                if isinstance(item, dict) and str(item.get("stream") or "bars") == "bars":
+                    item["timeframe"] = timeframe
+                    symbol = str(item.get("symbol") or "").strip().upper()
+                    if symbol:
+                        item["subscriptionId"] = build_subscription_item_id("bars", symbol, timeframe)
+        for node in payload.get("nodes") or []:
+            if not isinstance(node, dict):
+                continue
+            config = node.get("config")
+            if not isinstance(config, dict):
+                continue
+            node_type = str(node.get("type") or "")
+            if node_type in {"source.market_bars", "input.market_bars"} or "timeframe" in config:
+                config["timeframe"] = timeframe
+
+        runtime_specs = payload.get("runtimeSpecs")
+        if isinstance(runtime_specs, dict):
+            for key in ("riskSpec", "eeSpec"):
+                if key in runtime_specs:
+                    runtime_specs[key] = StrategyStudioService._sync_mapping_timeframes(runtime_specs[key], timeframe)
+        simulation_spec = payload.get("simulationSpec")
+        if isinstance(simulation_spec, dict):
+            payload["simulationSpec"] = StrategyStudioService._sync_mapping_timeframes(simulation_spec, timeframe)
+
+    @staticmethod
     def _normalize_workflow_definition(
         workflow: StrategyStudioWorkflowDefinition,
     ) -> StrategyStudioWorkflowDefinition:
         payload = workflow.model_dump(by_alias=True, mode="json")
+        primary_timeframe = StrategyStudioService._workflow_primary_market_timeframe(workflow)
+        if primary_timeframe:
+            StrategyStudioService._sync_workflow_timeframe_payload(payload, primary_timeframe)
         normalize_workflow_payload_timeframes(payload)
         StrategyStudioService._normalize_signal_rule_engine_feature_edges(payload)
         normalized = StrategyStudioWorkflowDefinition.model_validate(
@@ -3165,6 +3325,16 @@ class StrategyStudioService:
         workflow = request.workflow.model_copy(deep=True)
         if request.workflow_id and workflow.workflow_id != request.workflow_id:
             workflow.workflow_id = request.workflow_id
+        timeframe_issues = self._workflow_timeframe_consistency_issues(workflow)
+        if any(item.severity == "error" for item in timeframe_issues):
+            spec = self._spec_from_runtime_request(
+                StrategyStudioRiskEEValidateRequest(workflow=workflow, workflowId=workflow.workflow_id)
+            )
+            return StrategyStudioRuntimeDefaultsApplyResponse(
+                workflow=workflow,
+                validation=StrategyStudioRiskEEValidateResponse(ok=False, issues=timeframe_issues, normalizedSpec=spec),
+            )
+        workflow = self._normalize_workflow_definition(workflow)
         workflow.runtime_specs.risk_spec = self._build_runtime_default_risk_spec(workflow, request.risk_mode)
         workflow.runtime_specs.ee_spec = self._build_runtime_default_ee_spec(workflow, request.ee_mode)
         workflow.runtime_specs.order_spec = build_default_order_spec()
@@ -3546,7 +3716,10 @@ class StrategyStudioService:
             workflow_id=request.workflow_id,
             inline_workflow=request.workflow,
         )
-        issues = self._workflow_engine.validate(workflow)
+        issues = [
+            *self._workflow_timeframe_consistency_issues(workflow),
+            *self._workflow_engine.validate(workflow),
+        ]
         return StrategyStudioWorkflowValidateResponse(
             ok=not any(item.severity == "error" for item in issues),
             workflowId=workflow.workflow_id,

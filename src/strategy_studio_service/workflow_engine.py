@@ -31,12 +31,14 @@ from src.common.strategy_semantics import (
     evaluate_basic_signal_rule,
     evaluate_combined_rsi_pivot_reversal,
     evaluate_quadratic_projection_signals,
+    evaluate_tension_flow_bos_signals,
     evaluate_volatility_range_gate,
     hma_series as _shared_hma_series,
     percentile_linear as _shared_percentile_linear,
     rsi_series as _shared_rsi_series,
     supports_ae_smf_semantics,
     supports_quadratic_projection_semantics,
+    supports_tension_flow_bos_semantics,
 )
 
 from .builtin_nodes import (
@@ -2379,6 +2381,48 @@ class StrategyStudioWorkflowEngine:
                 "artifacts": {"featureRows": projection.feature_rows},
                 "stats": {"signals": len(projection.signals), "runtimeSignals": len(runtime_signals)},
                 "signals": projection.signals,
+                "runtimeSignals": runtime_signals,
+                "latestSignal": latest_signal,
+            }
+        if supports_tension_flow_bos_semantics(indicator_config, node.config):
+            tension = evaluate_tension_flow_bos_signals(
+                bars,
+                indicator_config,
+                node.config,
+                symbol=str(latest.get("symbol") or ""),
+                replay_source="workflow_engine_tension_flow_bos",
+            )
+            runtime_mode = str(context.variables.get("runtimeMode") or context.workflow.execution_profile.mode or "").strip().lower()
+            if runtime_mode == "backtest":
+                runtime_signals = list(tension.signals)
+            else:
+                latest_index = len(bars) - 1
+                runtime_signals = [
+                    signal for signal in tension.signals if int(signal.get("barIndex") or -1) == latest_index
+                ]
+            latest_signal = runtime_signals[-1] if runtime_signals else None
+            latest_feature = tension.feature_rows[-1] if tension.feature_rows else latest
+            action = str(latest_signal.get("action") or "HOLD").upper() if latest_signal else "HOLD"
+            confidence = _coerce_float(latest_signal.get("confidence")) if latest_signal else 0.0
+            return {
+                "type": "decision_result",
+                "data": {
+                    **dict(latest_feature),
+                    "action": action,
+                    "confidence": confidence,
+                    "reason": latest_signal.get("reason") if latest_signal else "tension_flow_bos_no_signal",
+                    **(dict(latest_signal) if latest_signal else {}),
+                },
+                "meta": {"engine": "tension_flow_bos_shared", "signals": len(tension.signals)},
+                "trace": {
+                    "rule": "tension_flow_bos_fair_price_stretch",
+                    "signals": len(tension.signals),
+                    "runtimeSignals": len(runtime_signals),
+                    "latestFeature": latest_feature,
+                },
+                "artifacts": {"featureRows": tension.feature_rows},
+                "stats": {"signals": len(tension.signals), "runtimeSignals": len(runtime_signals)},
+                "signals": tension.signals,
                 "runtimeSignals": runtime_signals,
                 "latestSignal": latest_signal,
             }

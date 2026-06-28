@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 from urllib.parse import parse_qs, urljoin, urlparse, urlunparse
 from uuid import uuid4
 
@@ -400,7 +400,15 @@ class StudioResearchService:
             if source_type == "youtube":
                 if run_id:
                     await self._append_crawl_run_log(run_id, source_id, f"fetching YouTube subtitles for {url}")
-                candidate = await self._fetch_youtube_subtitle_candidate(source, url)
+
+                async def youtube_progress(message: str) -> None:
+                    await self._append_crawl_run_log(run_id, source_id, message)
+
+                candidate = await self._fetch_youtube_subtitle_candidate(
+                    source,
+                    url,
+                    progress_callback=youtube_progress if run_id else None,
+                )
             else:
                 if run_id:
                     await self._append_crawl_run_log(run_id, source_id, f"opening rendered crawler for {url}")
@@ -1635,13 +1643,27 @@ class StudioResearchService:
         except Exception:
             LOGGER.debug("Failed to emit rendered crawl progress: %s", message, exc_info=True)
 
-    async def _fetch_youtube_subtitle_candidate(self, source: dict[str, Any], url: str) -> dict[str, Any]:
+    async def _fetch_youtube_subtitle_candidate(
+        self,
+        source: dict[str, Any],
+        url: str,
+        *,
+        progress_callback: Callable[[str], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
         command = self._resolve_youtube_caption_command()
         if command is None:
             raise RuntimeError("yt-dlp is not installed in the Strategy Studio service container")
-        subtitle = await self._download_youtube_subtitle_async(command, url)
+        if progress_callback is not None:
+            await progress_callback(f"resolved yt-dlp command: {command}")
+            await progress_callback(f"starting yt-dlp subtitle download for {url}")
+        subtitle = await self._download_youtube_subtitle_async(command, url, progress_callback=progress_callback)
         if not subtitle or not subtitle.get("text"):
             raise RuntimeError("No native YouTube subtitles were found for this video")
+        if progress_callback is not None:
+            await progress_callback(
+                "yt-dlp subtitle download completed: "
+                f"language={subtitle['language']}, format={subtitle['format']}, chars={len(subtitle['text'])}"
+            )
         title = str(source.get("title") or "").strip() or self._placeholder_title_from_url("youtube", url)
         return {
             "url": self._normalize_candidate_url("youtube", url),
@@ -3048,19 +3070,59 @@ class StudioResearchService:
                 raise RuntimeError((result.stderr or result.stdout or "subtitle download failed").strip()[-500:])
             return self._subtitle_from_download_dir(Path(tmp_dir))
 
-    async def _download_youtube_subtitle_async(self, command: str, url: str) -> dict[str, str] | None:
+    async def _download_youtube_subtitle_async(
+        self,
+        command: str,
+        url: str,
+        *,
+        progress_callback: Callable[[str], Awaitable[None]] | None = None,
+    ) -> dict[str, str] | None:
         with tempfile.TemporaryDirectory(prefix="studio-youtube-subs-") as tmp_dir:
             output = str(Path(tmp_dir) / "subtitle")
+            args = self._youtube_subtitle_args(command, output, url)
+            if progress_callback is not None:
+                await progress_callback(f"running yt-dlp subtitle command: {' '.join(args)}")
             process = await asyncio.create_subprocess_exec(
-                *self._youtube_subtitle_args(command, output, url),
+                *args,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await process.communicate()
-            if process.returncode != 0:
+            stdout_chunks: list[bytes] = []
+            stderr_chunks: list[bytes] = []
+
+            async def collect_stream(stream: asyncio.StreamReader | None, chunks: list[bytes], label: str) -> None:
+                if stream is None:
+                    return
+                emitted = 0
+                while True:
+                    line = await stream.readline()
+                    if not line:
+                        return
+                    chunks.append(line)
+                    message = line.decode("utf-8", errors="replace").strip()
+                    if not message or progress_callback is None:
+                        continue
+                    emitted += 1
+                    if emitted <= 40 or emitted % 10 == 0:
+                        await progress_callback(f"yt-dlp {label}: {message[-500:]}")
+
+            await asyncio.gather(
+                collect_stream(process.stdout, stdout_chunks, "stdout"),
+                collect_stream(process.stderr, stderr_chunks, "stderr"),
+            )
+            return_code = await process.wait()
+            stdout = b"".join(stdout_chunks)
+            stderr = b"".join(stderr_chunks)
+            if return_code != 0:
                 message = (stderr or stdout or b"subtitle download failed").decode("utf-8", errors="replace")
+                if progress_callback is not None:
+                    await progress_callback(f"yt-dlp subtitle command failed with exit code {return_code}: {message.strip()[-500:]}")
                 raise RuntimeError(message.strip()[-500:])
-            return self._subtitle_from_download_dir(Path(tmp_dir))
+            subtitle = self._subtitle_from_download_dir(Path(tmp_dir))
+            if progress_callback is not None:
+                files = ", ".join(item.name for item in sorted(Path(tmp_dir).glob("subtitle.*"))) or "none"
+                await progress_callback(f"yt-dlp subtitle files: {files}")
+            return subtitle
 
     @staticmethod
     def _youtube_subtitle_args(command: str, output: str, url: str) -> list[str]:
@@ -3068,6 +3130,7 @@ class StudioResearchService:
             command,
             "--ignore-no-formats-error",
             "--skip-download",
+            "--newline",
             "--write-subs",
             "--write-auto-subs",
             "--sub-langs",

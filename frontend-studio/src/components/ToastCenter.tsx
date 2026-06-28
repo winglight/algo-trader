@@ -1,6 +1,7 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
-import { removeToast } from '@store/toastSlice';
+import { ToastDebugPayload, removeToast } from '@store/toastSlice';
+import { submitStudioIssueReport, StudioIssueReportPayload } from '@services/studioApi';
 import styles from './ToastCenter.module.css';
 
 interface ToastCenterProps {
@@ -12,21 +13,157 @@ interface ToastMessageProps {
   title?: string;
   message: string;
   variant: 'success' | 'error' | 'info' | 'warning';
+  statusCode?: number;
+  debug?: ToastDebugPayload;
   duration?: number;
   onDismiss: (id: string) => void;
 }
 
-const ToastMessage = ({ id, title, message, variant, duration, onDismiss }: ToastMessageProps) => {
+const recentConsoleMessages: string[] = [];
+const MAX_CONSOLE_MESSAGES = 30;
+
+const recordConsole = (level: string, args: unknown[]) => {
+  const rendered = args.map((item) => {
+    if (item instanceof Error) return `${item.name}: ${item.message}\n${item.stack ?? ''}`.trim();
+    if (typeof item === 'string') return item;
+    try {
+      return JSON.stringify(item);
+    } catch {
+      return String(item);
+    }
+  }).join(' ');
+  recentConsoleMessages.push(`[${new Date().toISOString()}] ${level}: ${rendered}`);
+  if (recentConsoleMessages.length > MAX_CONSOLE_MESSAGES) {
+    recentConsoleMessages.splice(0, recentConsoleMessages.length - MAX_CONSOLE_MESSAGES);
+  }
+};
+
+(['error', 'warn'] as const).forEach((level) => {
+  const original = console[level].bind(console);
+  console[level] = (...args: unknown[]) => {
+    recordConsole(level, args);
+    original(...args);
+  };
+});
+
+window.addEventListener('error', (event) => {
+  recordConsole('error', [event.error ?? event.message]);
+});
+window.addEventListener('unhandledrejection', (event) => {
+  recordConsole('error', [event.reason]);
+});
+
+const priorityFromStatus = (statusCode?: number): string => {
+  if (!statusCode) return 'runtime';
+  if (statusCode >= 400 && statusCode < 500) return '4xx';
+  return String(statusCode);
+};
+
+const buildIssuePayload = (
+  message: string,
+  title: string | undefined,
+  statusCode: number | undefined,
+  debug: ToastDebugPayload | undefined
+): StudioIssueReportPayload => {
+  const path = window.location.pathname || '/';
+  const segments = path.split('/').filter(Boolean);
+  return {
+    source: 'studio',
+    origin: 'user_submitted',
+    categorySystem: 'studio',
+    categoryModule: segments[0] ?? 'workspace',
+    categoryPage: path,
+    priority: priorityFromStatus(statusCode),
+    page: debug?.page || window.location.href,
+    action: debug?.action || title || message,
+    message,
+    frontendError: debug?.result || message,
+    backendError: debug?.response ?? null,
+    consoleTrace: debug?.console || recentConsoleMessages.slice(-10).join('\n') || null,
+    backendTrace: debug?.backendTrace ?? null,
+    request: debug?.request ? { text: debug.request } : {},
+    response: debug?.response ? { status: statusCode, text: debug.response } : {},
+    context: {
+      expected: debug?.expected ?? null,
+      userAgent: window.navigator.userAgent,
+      timestamp: new Date().toISOString()
+    }
+  };
+};
+
+const issueText = (payload: StudioIssueReportPayload): string => [
+  ['页面', payload.page],
+  ['来源', payload.origin],
+  ['分类', [payload.categorySystem, payload.categoryModule, payload.categoryPage].filter(Boolean).join(' / ')],
+  ['优先级', payload.priority],
+  ['操作', payload.action],
+  ['错误信息', payload.message],
+  ['前端错误', payload.frontendError],
+  ['后端错误', payload.backendError],
+  ['Console Trace', payload.consoleTrace],
+  ['后端 Trace', payload.backendTrace],
+  ['请求', JSON.stringify(payload.request ?? {}, null, 2)],
+  ['响应', JSON.stringify(payload.response ?? {}, null, 2)]
+]
+  .filter(([, value]) => typeof value === 'string' && value.trim().length > 0)
+  .map(([label, value]) => `${label}: ${String(value).trim()}`)
+  .join('\n\n');
+
+const ToastMessage = ({ id, title, message, variant, statusCode, debug, duration, onDismiss }: ToastMessageProps) => {
+  const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [submitFailed, setSubmitFailed] = useState(false);
+  const issuePayload = useMemo(
+    () => buildIssuePayload(message, title, statusCode, debug),
+    [debug, message, statusCode, title]
+  );
+  const detailText = useMemo(() => issueText(issuePayload), [issuePayload]);
+
   useEffect(() => {
     const timer = window.setTimeout(() => onDismiss(id), duration ?? 3000);
     return () => window.clearTimeout(timer);
   }, [duration, id, onDismiss]);
 
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(detailText);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1200);
+  };
+
+  const handleSubmit = async () => {
+    try {
+      await submitStudioIssueReport(issuePayload);
+      setSubmitted(true);
+      setSubmitFailed(false);
+    } catch (error) {
+      recordConsole('error', [error]);
+      setSubmitFailed(true);
+    }
+  };
+
   return (
     <div className={`${styles.toast} ${styles[variant]}`}>
       <div className={styles.content}>
         {title ? <div className={styles.title}>{title}</div> : null}
-        <div className={styles.message}>{message}</div>
+        <div className={styles.message}>
+          {typeof statusCode === 'number' ? <span className={styles.statusCode}>{statusCode}</span> : null}
+          <span>{message}</span>
+        </div>
+        {variant === 'error' ? (
+          <div className={styles.actions}>
+            <button type="button" onClick={() => setExpanded((value) => !value)}>
+              {expanded ? '隐藏调试信息' : '显示调试信息'}
+            </button>
+            <button type="button" onClick={() => void handleCopy()}>
+              {copied ? '已复制' : '复制错误信息'}
+            </button>
+            <button type="button" onClick={() => void handleSubmit()}>
+              {submitted ? '已提交' : submitFailed ? '提交失败' : '一键提交 issue'}
+            </button>
+          </div>
+        ) : null}
+        {expanded && variant === 'error' ? <pre className={styles.debug}>{detailText}</pre> : null}
       </div>
       <button type="button" className={styles.close} onClick={() => onDismiss(id)} aria-label="Dismiss notification">
         x
@@ -55,6 +192,8 @@ const ToastCenter = ({ position = 'top-right' }: ToastCenterProps) => {
           title={toast.title}
           message={toast.message}
           variant={toast.variant}
+          statusCode={toast.statusCode}
+          debug={toast.debug}
           duration={toast.duration}
           onDismiss={handleDismiss}
         />

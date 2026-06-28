@@ -7,6 +7,7 @@
   - 主程序前端启动/重启方法：`docker compose -f docker/docker-compose.yml up -d frontend` 或 `docker compose -f docker/docker-compose.yml restart frontend`
 - Cloud Studio / Agents 运行方式：
   - Strategy Studio 前端、Strategy Studio 后端和 Agents 服务已迁移到 `cloud/` 项目；容器启动、停止、重启必须使用 `cloud/docker/docker-compose.cloud-platform.yml`，不要再使用 `docker/docker-compose.yml` 中的旧 Studio 容器。
+  - 代码位置容易混淆：Cloud Studio 前端源码在仓库根目录 `frontend-studio/`，不在 `cloud/frontend/`；Strategy Studio 后端和 Agents 业务服务源码在仓库根目录 `src/strategy_studio_service/`、`src/agents_service/`，不在 `cloud/backend/src/`。在 `cloud/` 目录下排查 Studio 问题时，需要先回到上一级仓库根目录再找这些目录。
   - 本地调试 Studio 时默认使用命令行启动：`./scripts/run/backend.sh restart strategy_studio agents`，前端使用 `./scripts/run/frontend_studio.sh dev`（默认 `http://127.0.0.1:5174`；需要接入 Cloud Gateway 时可用 `PORT=5274 ./scripts/run/frontend_studio.sh dev`）。
   - 容器方式仅作为 Studio/Agents 的次选运行方式：`cd cloud && docker compose -f docker/docker-compose.cloud-platform.yml up -d cloud-strategy-studio-service cloud-agents-service cloud-frontend-studio`；重启使用同一 compose 文件的 `restart cloud-strategy-studio-service cloud-agents-service cloud-frontend-studio`。
 - 主程序直接运行方式：本地命令行运行
@@ -29,6 +30,7 @@
 - 主程序：`src/server`（API 网关、聚合与 WebSocket 推送）
 - 服务目录：`src/<service>`（如 `src/market_data`、`src/orders`、`src/risk_service`、`src/strategy_service`）
 - 通用集成模块：`src/app_logging`、`src/config`、`src/data_layer`、`src/database`、`src/queue_manager`、`src/redis_client`、`src/parquet_io`、`src/ib`
+- Cloud Studio / Agents 真实业务代码：`frontend-studio`（Studio 前端）、`src/strategy_studio_service`（Studio 后端）、`src/agents_service`（Agents 后端）；`cloud/frontend` 是云平台管理/入口前端，`cloud/backend/src` 只包含 Cloud Platform / Gateway。
 - 依赖规则：主程序与各服务仅依赖通用模块；主程序与服务之间、服务之间禁止直接代码依赖
 - 其他重要约定，参考文档：docs/specification.md
 

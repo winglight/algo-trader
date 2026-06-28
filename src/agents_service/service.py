@@ -233,11 +233,52 @@ def _build_workflow_generation_attachment_purpose(files: list[dict[str, Any]]) -
     return "\n".join(lines)
 
 
+def _build_workflow_generation_hint(*, has_related_workflow: bool) -> str:
+    related_workflow_hint = (
+        " related_workflow.json 仅可作为相似历史参考，不是保留 workflowId 的修订目标。"
+        if has_related_workflow
+        else ""
+    )
+    return (
+        "按附件生成一个新的完整 SPEC V2 workflow JSON，不要生成 patch。"
+        " 以 strategy_intent.json 为权威需求来源；workflow_schema.json、node_registry.json、workflow_spec_summary.json 是字段、节点和运行规格约束来源。"
+        " 约束细节已在附件和模板固定要求中声明，不要在输出中复述附件全文。"
+        " timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步；发现不一致时输出具体 validation/migrationDiff 路径。"
+        f"{related_workflow_hint}"
+    )
+
+
+def _split_agent_command(content: str) -> tuple[str, str] | None:
+    normalized = content.strip()
+    if not normalized.startswith("/"):
+        return None
+    first_line, _, remaining = normalized.partition("\n")
+    command, _, inline_body = first_line.partition(" ")
+    body = "\n".join(part for part in (inline_body.strip(), remaining.strip()) if part).strip()
+    return command.lower(), body
+
+
 _STRATEGY_STUDIO_V2_INTENT_MODULE = "agents_strategy_studio_v2_intent"
 _STRATEGY_STUDIO_V2_INTENT_WITH_ALGORITHM_MODULE = "agents_strategy_studio_v2_intent_with_algorithm"
 _STRATEGY_STUDIO_V2_WORKFLOW_GENERATION_MODULE = "agents_strategy_studio_v2_workflow_generation"
 _STRATEGY_STUDIO_V2_WORKFLOW_REVISION_MODULE = "agents_strategy_studio_v2_workflow_revision"
 _STRATEGY_STUDIO_V2_WORKFLOW_EVALUATION_MODULE = "agents_strategy_studio_v2_workflow_evaluation"
+
+_WORKFLOW_REVISION_COMMAND_GOALS = {
+    "/modify_workflow": "general",
+    "/modify_workflow_nodes": "workflow_nodes",
+    "/optimize_ee_spec": "ee_spec",
+    "/recommend_risk_spec": "risk_spec",
+}
+_WORKFLOW_EVALUATION_COMMAND_GOALS = {
+    "/evaluate_workflow": "runtime_review",
+    "/review_workflow_nodes": "workflow_logic_review",
+}
+_WORKFLOW_AGENT_COMMANDS = {
+    *tuple(_WORKFLOW_REVISION_COMMAND_GOALS),
+    *tuple(_WORKFLOW_EVALUATION_COMMAND_GOALS),
+    "/generate_strategy_intent",
+}
 
 
 def _now() -> str:
@@ -527,6 +568,10 @@ class AgentsService:
                     "- `/artifacts`：查看已生成的 intent、workflow revision、validation 等结果。\n"
                     "- `/generate_strategy_intent`：从需求生成 Strategy Intent。\n"
                     "- `/evaluate_workflow`：评估当前 Workflow，生成策略劣势、推荐风控类型、建议退出规则，并准备只更新 description 的修订稿。\n"
+                    "- `/review_workflow_nodes`：只评估节点交易逻辑是否可行、合理、可回测。\n"
+                    "- `/optimize_ee_spec`：只优化 Exit Engine Spec 是否符合当前 workflow 交易逻辑。\n"
+                    "- `/recommend_risk_spec`：只优化 Risk Policy，推荐合适风控类型与规则。\n"
+                    "- `/modify_workflow_nodes`：只修改 workflow 节点、连线或节点配置。\n"
                     "- `/modify_workflow`：基于当前 Workflow 生成修订稿，用于明确修改节点、runtime rules、order spec、simulation spec。"
                 ),
                 actions=self._build_contextual_actions(session),
@@ -569,8 +614,8 @@ class AgentsService:
                 content=f"已开始执行 `{action_id}`。",
                 state="running",
             )
-        if command_name in {"/modify_workflow", "/evaluate_workflow"}:
-            action_id = command_name[1:]
+        if command_name in _WORKFLOW_REVISION_COMMAND_GOALS or command_name in _WORKFLOW_EVALUATION_COMMAND_GOALS:
+            action_id = "modify_workflow" if command_name in _WORKFLOW_REVISION_COMMAND_GOALS else "evaluate_workflow"
             run = await self._queue_action_run(session, action_id)
             self._start_action_run(run.run_id)
             return await self._append_assistant_message(
@@ -691,7 +736,7 @@ class AgentsService:
             latest_session.state = (
                 "awaiting_manual_strategy_intent"
                 if run.action_id == "generate_strategy_intent"
-                else "awaiting_manual_strategy_intent"
+                else "awaiting_manual_workflow_draft"
                 if run.action_id == "generate_workflow"
                 else "awaiting_manual_workflow_revision"
                 if run.action_id == "modify_workflow"
@@ -1309,6 +1354,13 @@ class AgentsService:
                     self._make_action("examples", "查看示例", "/examples"),
                 ]
             )
+        if session.state == "awaiting_manual_workflow_draft":
+            actions.extend(
+                [
+                    self._make_action("generate_workflow", "重新生成 Workflow", "/generate_workflow", variant="primary"),
+                    self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
+                ]
+            )
         if session.state == "awaiting_manual_workflow_revision":
             actions.extend(
                 [
@@ -1394,8 +1446,9 @@ class AgentsService:
             content = message.content.strip()
             if not content:
                 continue
-            if content.startswith("/generate_strategy_intent"):
-                command_body = content[len("/generate_strategy_intent"):].strip()
+            command_parts = _split_agent_command(content)
+            if command_parts is not None and command_parts[0] in _WORKFLOW_AGENT_COMMANDS:
+                command_body = command_parts[1]
                 if command_body:
                     return command_body
                 continue
@@ -1403,13 +1456,62 @@ class AgentsService:
                 return content
         return ""
 
+    @staticmethod
+    def _latest_workflow_command_goal(session: AgentChatSession) -> str:
+        for message in reversed(session.messages):
+            if message.role != "user":
+                continue
+            command_parts = _split_agent_command(message.content)
+            if command_parts is None:
+                continue
+            command = command_parts[0]
+            if command in _WORKFLOW_REVISION_COMMAND_GOALS:
+                return _WORKFLOW_REVISION_COMMAND_GOALS[command]
+            if command in _WORKFLOW_EVALUATION_COMMAND_GOALS:
+                return _WORKFLOW_EVALUATION_COMMAND_GOALS[command]
+        return "general"
+
+    @staticmethod
+    def _workflow_revision_goal_hint(goal: str) -> str:
+        hints = {
+            "ee_spec": (
+                "本次只优化 runtimeSpecs.eeSpec，判断当前 Exit Engine 是否符合 workflow 的交易逻辑。"
+                " 除非用户明确要求，不要改节点、边、riskSpec、orderSpec 或 simulationSpec。"
+            ),
+            "risk_spec": (
+                "本次只优化 runtimeSpecs.riskSpec，推荐适合该交易逻辑和标的/timeframe 的风控类型与规则。"
+                " 除非用户明确要求，不要改节点、边、eeSpec、orderSpec 或 simulationSpec。"
+            ),
+            "workflow_nodes": (
+                "本次聚焦 workflow 节点与边，检查交易逻辑是否可行、合理、可回测，并只修改必要的节点/连线/节点配置。"
+                " 除非节点逻辑需要同步 runtimeSpecs，否则不要改 Risk/EE/Order/Simulation 配置。"
+            ),
+            "workflow_logic_review": (
+                "本次只评估 workflow 节点交易逻辑是否具有可行性、合理性和可回测性，并给出修改建议。不要应用配置修改。"
+            ),
+            "runtime_review": (
+                "本次只评估 Risk Policy、Exit Engine、Order Spec、Simulation 四类运行配置是否匹配当前 workflow。不要应用配置修改。"
+            ),
+        }
+        return hints.get(
+            goal,
+            "本次按用户命令后的目标正文执行定向 workflow 修订，只修改明确要求的节点、边或 SPEC 配置。",
+        )
+
+    @staticmethod
+    def _workflow_revision_needs_node_registry(goal: str) -> bool:
+        return goal in {"general", "workflow_nodes"}
+
     def _latest_user_request_attachments(self, session: AgentChatSession) -> list[dict[str, Any]]:
         for message in reversed(session.messages):
             if message.role != "user":
                 continue
             content = message.content.strip()
-            if content.startswith("/generate_strategy_intent") and content[len("/generate_strategy_intent"):].strip():
-                return list(message.attachments or [])
+            command_parts = _split_agent_command(content)
+            if command_parts is not None and command_parts[0] in _WORKFLOW_AGENT_COMMANDS and command_parts[1]:
+                if command_parts[0] == "/generate_strategy_intent" or self._session_agent_mode(session) == "research-workflow":
+                    return list(message.attachments or [])
+                return []
             if content and not content.startswith("/"):
                 return list(message.attachments or [])
         return []
@@ -1421,8 +1523,9 @@ class AgentsService:
             if message.role != "user":
                 continue
             content = message.content.strip()
-            if content.startswith("/generate_strategy_intent"):
-                content = content[len("/generate_strategy_intent"):].strip()
+            command_parts = _split_agent_command(content)
+            if command_parts is not None and command_parts[0] in _WORKFLOW_AGENT_COMMANDS:
+                content = command_parts[1]
             if not content or content.startswith("/"):
                 continue
             if self._should_attach_request(content):
@@ -1491,6 +1594,7 @@ class AgentsService:
         node_registry: list[dict[str, Any]],
     ) -> dict[str, Any]:
         variables = self._build_llm_variables(session)
+        workflow_goal = self._latest_workflow_command_goal(session)
         files = list(variables.get("files") or [])
         files.append(
             {
@@ -1499,13 +1603,14 @@ class AgentsService:
                 "mime_type": "application/json",
             }
         )
-        files.append(
-            {
-                "name": "node_registry.json",
-                "content": json.dumps(node_registry, ensure_ascii=False, indent=2),
-                "mime_type": "application/json",
-            }
-        )
+        if self._workflow_revision_needs_node_registry(workflow_goal):
+            files.append(
+                {
+                    "name": "node_registry.json",
+                    "content": json.dumps(node_registry, ensure_ascii=False, indent=2),
+                    "mime_type": "application/json",
+                }
+            )
         files.append(
             {
                 "name": "workflow_schema.json",
@@ -1520,44 +1625,25 @@ class AgentsService:
                 "mime_type": "application/json",
             }
         )
-        if self._risk_ee_operation_guide.strip():
-            files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
-        if self._upgrade3_doc.strip():
-            files.append({"name": "strategy_studio_upgrade3.md", "content": self._upgrade3_doc, "mime_type": "text/markdown"})
         attachment_context_hint = _build_attachment_context_hint(files)
         return {
             **variables,
             "target_workflow_id": workflow_id,
+            "workflow_revision_goal": workflow_goal,
+            "workflow_revision_goal_hint": self._workflow_revision_goal_hint(workflow_goal),
             "files": files,
             "request_context_hint": attachment_context_hint,
             "attachment_context_hint": attachment_context_hint,
             "revision_generation_hint": (
                 "这是对现有 SPEC V2 workflow 的定向修改，不是重建整个 workflow。"
-                " 必须尽量保留现有节点、边、runtime specs、simulation specs 和 metadata，"
-                " 只实现用户明确要求的变更，并保持可通过 Strategy Studio validate。"
-                " 用户可以只要求修改 `Risk Policy`、`Exit Engine`、`Order Spec`、`Simulation` 四类配置中的任意一类或多类；"
-                " 对应字段分别是 runtimeSpecs.riskSpec、runtimeSpecs.eeSpec、runtimeSpecs.orderSpec、simulationSpec。"
-                " 如果用户只要求评估/分析/建议，则可以不改节点与 runtime 配置，但必须把评估结论追加到 workflow.description。"
-                " description 追加内容需要覆盖：策略劣势、推荐风控类型、建议退出规则、需要人工复核的风险点。"
-                " workflow JSON 字段名必须严格遵循附件 workflow_schema.json。"
+                " 当前 workflow JSON 是事实来源，workflow_schema.json 是字段和 required 约束，workflow_spec_summary.json 是 Risk/EE/Order/Simulation 支持项摘要。"
+                " 命令后的用户目标是本次任务边界；只实现该目标，保留未被明确要求修改的字段、节点、边、runtime specs、simulation specs 和 metadata。"
+                " Risk Policy、Exit Engine、Order Spec、Simulation 对应字段分别是 runtimeSpecs.riskSpec、runtimeSpecs.eeSpec、runtimeSpecs.orderSpec、simulationSpec。"
                 " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
-                " riskSpec 必须严格遵循 RiskManagementSpec：mode 只能是 strategy_first、legacy_first 或 global_only；"
-                " 不得生成 mode=research、strategyRisk、guards、riskGuards 或 policy 字段；"
-                " 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
-                " eeSpec 必须严格遵循 ExitEngineSpec：mode 只能是 strategy_first 或 legacy_asset_only；"
-                " 必须显式声明 strategyEESpec 或 legacyAssetEESpec；不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
-                " 可用于 research/backtest/simulation 的 workflow 必须保持 source.market_bars/input.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch 链路；"
-                " 禁止生成、保留或新增 decision.coded_signal；必须使用标准化节点组合：market_bars 数据接收、feature.indicator_pack feature 计算、"
-                "decision.signal_rule_engine 条件组合、execution.trade_signal_batch 信号输出。"
-                " 常见 PineScript/TradingView 指标、premium/discount、pivot/sweep、threshold、ATR/EMA/RSI/SMA、bar confirmation、session/filter 等逻辑，"
-                "必须拆到 feature.indicator_pack、decision.signal_rule_engine、runtimeSpecs.riskSpec、runtimeSpecs.eeSpec 或 notes/migrationDiff.requiresReview 中表达，不能直接生成 Python 代码。"
-                " 如果当前 workflow 已包含 decision.coded_signal，必须把它迁移为上述标准节点；无法标准化的残余逻辑只能写入 notes 或 migrationDiff.requiresReview，不得留在可执行图里。"
-                " 如果当前 workflow 缺少市场数据源节点，必须新增 source.market_bars，并先连接到 feature.indicator_pack 的 bars 输入；"
-                " 再由 feature.indicator_pack 连接到 decision.signal_rule_engine 的 features 输入。"
-                " workflow 主 timeframe 必须是具体合法值（如 1m/5m/15m/1h/1d），不得使用 chart_timeframe/timeframe 等占位符；"
-                " 当存在多个市场数据 timeframe 时，executionProfile.timeframe 与 universeSpec.primaryTimeframe 必须使用最小 timeframe；无法判断时使用 5m。"
-                " 所有新增或修改的 edge 必须严格遵循 node_registry 中 outputContract/inputContracts；只有 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多边连接。"
-                " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
+                " riskSpec.mode 只能是 strategy_first、legacy_first 或 global_only；不得生成 mode=research、strategyRisk、guards、riskGuards 或 policy 字段。"
+                " eeSpec.mode 只能是 strategy_first 或 legacy_asset_only；必须显式声明 strategyEESpec 或 legacyAssetEESpec；不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
+                " 如果本次目标涉及节点或连线，必须严格遵循 node_registry.json 中 outputContract/inputContracts；未附带 node_registry.json 时不得改节点和边。"
+                " 如变更 symbol/timeframe 或 Risk/EE/Order/Simulation template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
         }
 
@@ -1611,48 +1697,8 @@ class AgentsService:
             "request_context_hint": attachment_context_hint,
             "attachment_context_hint": attachment_context_hint,
             "workflow_generation_attachment_purpose": _build_workflow_generation_attachment_purpose(files),
-            "workflow_generation_hint": (
-                "这是基于已确认 Strategy Intent 新建 SPEC V2 workflow draft，不是修改已有 workflow。"
-                " 必须以附件 strategy_intent.json 为权威需求来源；如果会话历史与该附件冲突，以 strategy_intent.json 为准。"
-                " 如果存在 related_workflow.json，只能作为相关历史/上下文参考，不得把它当作必须保留 workflowId 的修订目标。"
-                " 必须生成完整 workflow 对象并使用 target_workflow_id，不得生成 patch。"
-                " workflow JSON 字段名必须严格遵循附件 workflow_schema.json；"
-                " workflow.origin.sourceType 如果输出，只能是 manual、agent_generated 或 imported；"
-                " 从 Strategy Intent / research idea / Agent 生成的 workflow 必须使用 agent_generated，不得使用 strategy_intent。"
-                " workflow.nodes[] 只能使用 nodeId/type/title/enabled/config/description，"
-                " 不得使用 id/nodeType/name；workflow.edges[] 只能使用 fromNodeId/toNodeId/toInputKey/fromPath，"
-                " 不得使用 source/target/sourceNodeId/targetNodeId/inputKey。"
-                " runtimeSpecs.riskSpec 必须严格遵循 workflow_schema.json 中的 RiskManagementSpec："
-                " mode 只能是 strategy_first、legacy_first 或 global_only；"
-                " 不得生成 mode=research，不得生成 strategyRisk、guards、riskGuards 或 policy 字段；"
-                " 策略风险规则必须放入 rules/strategyRules/assetRules/globalRules 这些合法字段。"
-                " runtimeSpecs.eeSpec 必须严格遵循 workflow_schema.json 中的 ExitEngineSpec："
-                " mode 只能是 strategy_first 或 legacy_asset_only；必须包含 strategyEESpec 或 legacyAssetEESpec；"
-                " 不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
-                " 每个 workflow.nodes[].config 必须满足附件 node_registry.json 中对应 nodeType 的 configSchema.required；"
-                " 禁止生成 decision.coded_signal；必须使用标准化节点组合：market_bars 负责数据接收，feature.indicator_pack 负责指标/feature 计算，"
-                "decision.signal_rule_engine 负责条件组合，execution.trade_signal_batch 负责生成可回测信号。"
-                " 常见 PineScript/TradingView 指标、premium/discount、pivot/sweep、threshold、ATR/EMA/RSI/SMA、bar confirmation、session/filter 等逻辑，"
-                "必须拆到 feature.indicator_pack、decision.signal_rule_engine、runtimeSpecs.riskSpec、runtimeSpecs.eeSpec 或 notes/migrationDiff.requiresReview 中表达，不能直接生成 Python 代码。"
-                " workflow 必须可用于 research/backtest，因此最终输出必须是 execution.trade_signal_batch，"
-                " outputContract.type=trade_signal_batch 且 publishable=true。"
-                " workflow 必须包含至少一个 source.market_bars 或 input.market_bars 市场数据源节点；"
-                " 该节点必须使用 strategy_intent.json 中的主 symbol/timeframe 配置，并且必须通过 edge 连接到 feature.indicator_pack 的 bars 输入，"
-                " fromPath 必须使用 node_registry.json 允许的 market_bars 输出路径，优先 $.data.bars；"
-                " decision.signal_rule_engine 只能接收 features 输入，必须从 feature.indicator_pack 连接到 decision.signal_rule_engine，toInputKey=features，优先 fromPath=$。"
-                " workflow 主 timeframe 必须是具体合法值（如 1m/5m/15m/1h/1d），不得使用 chart_timeframe/timeframe 等占位符；"
-                " 当存在多个市场数据 timeframe 时，executionProfile.timeframe 与 universeSpec.primaryTimeframe 必须使用最小 timeframe；无法判断时使用 5m。"
-                " 如果策略算法需要自定义逻辑，必须把数据接收、feature 计算、条件组合拆成标准节点；"
-                "不可标准化的最终决策片段只能写入 notes/migrationDiff.requiresReview，不得放入可执行 Python 代码节点；不得把 source 或 decision 节点作为最终输出。"
-                " runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须显式存在且 schemaVersion=simulation.v2。"
-                " runtimeSpecs.riskSpec.rules.*[] 只能使用 workflow_schema.json 和 workflow_spec_summary.json 中列出的 supportedRuleTypes；"
-                " 不得发明 environment_gate、bar_confirmation_gate、session_gate、max_concurrent_positions、"
-                " pyramiding_disabled、signal_cooldown、allowed_order_types 等未支持 Risk rule。"
-                " runtimeSpecs.eeSpec.strategyEESpec.layers.*[] 只能使用 workflow_schema.json 和 workflow_spec_summary.json 中列出的 supportedRuleIds；"
-                " 不得发明 fixed_atr_hard_stop、fixed_one_r_take_profit 等未支持 EE rule。"
-                " 如果策略需要的约束没有对应 Risk/EE rule，优先放入 notes/migrationDiff.requiresReview，不得写入 runtimeSpecs 或 decision.coded_signal。"
-                " 节点、configSchema、edge、fromPath/toInputKey 必须严格遵循附件 node_registry.json 和 workflow_spec_summary.json。"
-                " 默认保持 research 安全配置，不要启用 live trading，不要生成 broker bracket/stop/take-profit 真实订单。"
+            "workflow_generation_hint": _build_workflow_generation_hint(
+                has_related_workflow=isinstance(related_workflow, Mapping) and bool(related_workflow)
             ),
         }
 
@@ -2093,7 +2139,19 @@ class AgentsService:
                 "timeframeRules": {
                     "validExamples": ["1m", "5m", "15m", "1h", "1d"],
                     "disallowedPlaceholders": ["chart_timeframe", "timeframe", "primary_timeframe"],
-                    "primarySelection": "executionProfile.timeframe and universeSpec.primaryTimeframe must use the smallest valid market data timeframe.",
+                    "sourceOfTruth": "source.market_bars/input.market_bars and dataSubscriptionSpec.subscriptions are the only business source for workflow timeframe.",
+                    "derivedFields": [
+                        "executionProfile.timeframe",
+                        "executionProfile.subscriptionTargets[].timeframe",
+                        "universeSpec.primaryTimeframe",
+                        "runtimeSpecs.riskSpec.*.timeframe",
+                        "runtimeSpecs.riskSpec.*.requiredTimeframe",
+                        "runtimeSpecs.eeSpec.strategyEESpec.runtime.timeframe",
+                        "runtimeSpecs.eeSpec.strategyEESpec.layers.*[].params.timeframe",
+                        "runtimeSpecs.eeSpec.strategyEESpec.layers.*[].params.monitorTimeframe",
+                        "simulationSpec.*.timeframe",
+                    ],
+                    "conflictPolicy": "Do not infer a primary timeframe by choosing the smallest value. If market bars nodes disagree, or a non-market-data node config.timeframe disagrees with the market data timeframe, report the exact field paths as validation/migrationDiff errors.",
                     "defaultWhenUnknown": DEFAULT_WORKFLOW_TIMEFRAME,
                 },
             },
@@ -2217,6 +2275,7 @@ class AgentsService:
         workflow_id: str,
     ) -> dict[str, Any]:
         variables = self._build_llm_variables(session)
+        workflow_goal = self._latest_workflow_command_goal(session)
         files = list(variables.get("files") or [])
         files.append(
             {
@@ -2239,20 +2298,19 @@ class AgentsService:
                 "mime_type": "application/json",
             }
         )
-        if self._risk_ee_operation_guide.strip():
-            files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
-        if self._upgrade3_doc.strip():
-            files.append({"name": "strategy_studio_upgrade3.md", "content": self._upgrade3_doc, "mime_type": "text/markdown"})
         attachment_context_hint = _build_attachment_context_hint(files)
         return {
             **variables,
             "target_workflow_id": workflow_id,
+            "workflow_evaluation_goal": workflow_goal,
+            "workflow_evaluation_goal_hint": self._workflow_revision_goal_hint(workflow_goal),
             "files": files,
             "request_context_hint": attachment_context_hint,
             "attachment_context_hint": attachment_context_hint,
             "evaluation_generation_hint": (
                 "只评估当前 SPEC V2 workflow，不要修改节点、边、runtimeSpecs、simulationSpec 或其他业务配置。"
-                " 必须基于附件 current_workflow.json 输出结构化评估结论，覆盖 Risk Policy、Exit Engine、Order Spec、Simulation 四类配置。"
+                " 命令后的用户目标是本次评估边界；必须基于附件 current_workflow.json 输出结构化评估结论。"
+                " 如果目标没有限定方向，覆盖 Risk Policy、Exit Engine、Order Spec、Simulation 四类配置。"
                 " 输出 JSON 必须额外包含 recommendedOrderRules 与 recommendedSimulationRules 两个字符串数组；"
                 " recommendedOrderRules 至少 1 条，必须评估 orderSpec 的订单类型、TIF、滑点、报价新鲜度、无报价拒单、限价/市价保护、人工复核或 live 权限；"
                 " recommendedSimulationRules 至少 1 条，必须评估 simulationSpec 的 enabled/profile/dataSource/executionModel/slippage/commission/useRiskSpec/useEESpec/useOrderSpec 与仿真验收缺口。"
@@ -2733,7 +2791,13 @@ class AgentsService:
         return next_session
 
     def _is_workflow_draft_input_context(self, session: AgentChatSession) -> bool:
-        if session.state in {"intent_ready", "running", "workflow_draft_ready", "awaiting_manual_strategy_intent"}:
+        if session.state in {
+            "intent_ready",
+            "running",
+            "workflow_draft_ready",
+            "awaiting_manual_strategy_intent",
+            "awaiting_manual_workflow_draft",
+        }:
             return self._latest_artifact(session, "strategy_intent") is not None
         return False
 

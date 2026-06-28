@@ -34,8 +34,10 @@ from src.common.strategy_semantics import (
     emit_trendtracker_state_machine_signals,
     evaluate_ae_smf_liquidity_sweep,
     evaluate_quadratic_projection_signals,
+    evaluate_tension_flow_bos_signals,
     supports_ae_smf_semantics,
     supports_quadratic_projection_semantics,
+    supports_tension_flow_bos_semantics,
     trend_bias_context_at as _shared_trend_bias_context_at,
 )
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
@@ -2476,6 +2478,16 @@ class StudioSimulationRunner:
                 replay_source="simulation_runner_quadratic_projection",
             )
             signals = [{**dict(signal), "experimentId": experiment_id} for signal in projection.signals]
+            return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
+        if indicator_config and supports_tension_flow_bos_semantics(indicator_config, config):
+            tension = evaluate_tension_flow_bos_signals(
+                replay_data.primary_bars,
+                indicator_config,
+                config,
+                symbol=request.symbols[0] if request.symbols else replay_data.primary_symbol,
+                replay_source="simulation_runner_tension_flow_bos",
+            )
+            signals = [{**dict(signal), "experimentId": experiment_id} for signal in tension.signals]
             return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
         if node_type == "strategy.trend_tracker" or strategy_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
             signals = self._compute_trendtracker_2_pro_signals(replay_data.primary_bars, request, config, experiment_id)

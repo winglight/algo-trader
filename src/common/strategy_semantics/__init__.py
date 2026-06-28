@@ -24,6 +24,11 @@ from .quadratic_projection import (
     evaluate_quadratic_projection_signals,
     supports_quadratic_projection_semantics,
 )
+from .tension_flow_bos import (
+    TensionFlowBosEvaluation,
+    evaluate_tension_flow_bos_signals,
+    supports_tension_flow_bos_semantics,
+)
 from .trend_context import (
     TrendBiasContext,
     TrendBiasPoint,
@@ -50,6 +55,7 @@ __all__ = [
     "TrendBiasPoint",
     "AeSmfEvaluation",
     "QuadraticProjectionEvaluation",
+    "TensionFlowBosEvaluation",
     "adx_series",
     "atr_series",
     "compute_trend_bias_series",
@@ -60,6 +66,7 @@ __all__ = [
     "evaluate_combined_rsi_pivot_reversal",
     "evaluate_live_entry_guardrails",
     "evaluate_quadratic_projection_signals",
+    "evaluate_tension_flow_bos_signals",
     "evaluate_volatility_range_gate",
     "hma_series",
     "infer_interval_seconds_from_timestamps",
@@ -72,6 +79,7 @@ __all__ = [
     "rsi_series",
     "supports_ae_smf_semantics",
     "supports_quadratic_projection_semantics",
+    "supports_tension_flow_bos_semantics",
     "trend_bias_context_at",
     "wma_series",
 ]

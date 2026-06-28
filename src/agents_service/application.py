@@ -38,7 +38,6 @@ from src.llm import (
     LlmProviderConfigRepository,
     LlmProviderConfigStore,
     LlmService,
-    default_prompt_templates,
     resolve_llm_log_path,
     resolve_llm_prompt_templates_path,
     resolve_llm_provider_config_path,
@@ -214,7 +213,6 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
     llm_template_store = LlmPromptTemplateStore(
         resolve_llm_prompt_templates_path(settings.prompt_templates_path),
         repository=llm_template_repository,
-        defaults=default_prompt_templates(),
     )
     llm_log_store = LlmLogStore(resolve_llm_log_path(f"{settings.log_dir}/llm_requests.log"))
     llm_service = LlmService(
@@ -337,6 +335,7 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
             service_discovery=service_discovery,
         )
         app.state.service_discovery = service_discovery
+        app.state.event_publisher = event_publisher
         app.state.llm_config_store = llm_config_store
         app.state.llm_template_store = llm_template_store
         app.state.llm_log_store = llm_log_store

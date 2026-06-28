@@ -269,6 +269,155 @@ def test_apply_runtime_defaults_replaces_invalid_risk_ee_specs(tmp_path) -> None
     assert ee_layers["state"] == []
 
 
+def test_apply_runtime_defaults_syncs_runtime_timeframes_from_market_bars(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-timeframe-sync",
+        name="Timeframe Sync",
+        executionProfile={
+            "mode": "research",
+            "symbol": "MNQ",
+            "timeframe": "1m",
+            "timezone": "America/New_York",
+            "subscriptionTargets": [
+                {"subscriptionId": "bars:MNQ:1m", "symbol": "MNQ", "stream": "bars", "timeframe": "1m"}
+            ],
+        },
+        universeSpec={"symbols": ["MNQ"], "instrumentType": "futures", "primaryTimeframe": "1m"},
+        dataSubscriptionSpec={
+            "subscriptions": [
+                {"subscriptionId": "bars:MNQ:1m", "symbol": "MNQ", "stream": "bars", "timeframe": "1m"}
+            ]
+        },
+        runtimeSpecs={
+            "riskSpec": {
+                "schemaVersion": "risk.v2",
+                "enabled": True,
+                "mode": "strategy_first",
+                "scope": "strategy",
+                "target": {"workflowId": "wf-timeframe-sync", "symbols": ["MNQ"], "timeframe": "1m"},
+                "fallbackPolicy": {"whenStrategyRiskMissing": "reject_spec"},
+                "rules": {"preEntry": [], "order": [], "position": [], "account": [], "global": []},
+            },
+            "eeSpec": {
+                "schemaVersion": "ee.v2",
+                "enabled": True,
+                "mode": "strategy_first",
+                "strategyEESpec": {
+                    "scope": "strategy_position",
+                    "target": {"workflowId": "wf-timeframe-sync", "symbols": ["MNQ"]},
+                    "runtime": {"evaluationFrequency": "on_bar_close", "timeframe": "1m", "priceSource": "last"},
+                    "layers": {
+                        "risk": [],
+                        "profit": [
+                            {
+                                "ruleId": "break_even.after_rr",
+                                "layer": "profit",
+                                "type": "breakEven",
+                                "enabled": True,
+                                "params": {"monitorTimeframe": "1m"},
+                            }
+                        ],
+                        "state": [],
+                    },
+                    "arbitration": {"profitLayerMayOnlyTightenRisk": True},
+                },
+                "fallbackPolicy": {},
+            },
+            "orderSpec": {},
+        },
+        simulationSpec={
+            "schemaVersion": "simulation.v2",
+            "enabled": True,
+            "profiles": [{"profileId": "default", "timeframe": "1m"}],
+        },
+        nodes=[
+            {
+                "nodeId": "market_bars_mnq",
+                "type": "source.market_bars",
+                "title": "MNQ bars",
+                "config": {"symbol": "MNQ", "timeframe": "5m"},
+            },
+            {
+                "nodeId": "features",
+                "type": "feature.indicator_pack",
+                "title": "Features",
+                "config": {"timeframe": "5m", "indicators": []},
+            },
+        ],
+    )
+
+    response = service.apply_runtime_defaults(
+        StrategyStudioRuntimeDefaultsApplyRequest(
+            workflow=workflow,
+            workflowId=workflow.workflow_id,
+            riskMode="minimal_guardrails",
+            eeMode="intraday_trend_atr_trailing",
+        )
+    )
+
+    assert response.validation.ok is True
+    assert response.workflow.execution_profile.timeframe == "5m"
+    assert response.workflow.universe_spec.primary_timeframe == "5m"
+    assert response.workflow.data_subscription_spec.subscriptions[0].timeframe == "5m"
+    assert response.workflow.data_subscription_spec.subscriptions[0].subscription_id == "bars:MNQ:5m"
+    assert response.workflow.runtime_specs.risk_spec["target"]["workflowId"] == "wf-timeframe-sync"
+    ee_spec = response.workflow.runtime_specs.ee_spec["strategyEESpec"]
+    assert ee_spec["runtime"]["timeframe"] == "5m"
+    assert ee_spec["layers"]["profit"][1]["params"]["monitorTimeframe"] == "5m"
+    assert response.workflow.simulation_spec["profiles"][0]["timeframe"] == "5m"
+
+
+def test_validate_workflow_reports_inconsistent_node_timeframes(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-timeframe-conflict",
+        name="Timeframe Conflict",
+        executionProfile={"mode": "research", "symbol": "MNQ", "timeframe": "1m", "timezone": "America/New_York"},
+        universeSpec={"symbols": ["MNQ"], "instrumentType": "futures", "primaryTimeframe": "1m"},
+        nodes=[
+            {
+                "nodeId": "market_bars_mnq",
+                "type": "source.market_bars",
+                "title": "MNQ bars",
+                "config": {"symbol": "MNQ", "timeframe": "5m"},
+            },
+            {
+                "nodeId": "features",
+                "type": "feature.indicator_pack",
+                "title": "Features",
+                "config": {"timeframe": "1m", "indicators": []},
+            },
+        ],
+    )
+
+    response = service.validate_workflow(StrategyStudioWorkflowValidateRequest(workflow=workflow))
+
+    assert response.ok is False
+    issue = next(item for item in response.issues if item.path == "nodes")
+    assert "market data timeframe 5m" in issue.message
+    assert "nodes[1].config.timeframe (features)=1m" in issue.message
+
+
 def test_apply_spec_templates_uses_backend_builders_and_validates(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(

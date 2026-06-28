@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from datetime import datetime, UTC
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field
 
-from src.llm import LlmPromptTemplate, LlmProviderConfig, default_prompt_templates
+from src.llm import LlmPromptTemplate, LlmProviderConfig
 
 from .schemas import (
     AgentActionTriggerResponse,
@@ -203,11 +205,43 @@ async def readyz(request: Request) -> dict[str, object]:
 async def websocket_events(websocket: WebSocket) -> None:
     await websocket.accept()
     subscribed_topics: set[str] = set()
+    listener_tasks: dict[str, asyncio.Task[None]] = {}
+    send_lock = asyncio.Lock()
+
+    async def _send(payload: dict[str, object]) -> None:
+        async with send_lock:
+            await websocket.send_json(payload)
+
+    async def _stop_listener(topic: str) -> None:
+        task = listener_tasks.pop(topic, None)
+        if task is None:
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    async def _start_listener(topic: str) -> None:
+        if topic in listener_tasks:
+            return
+        publisher = getattr(websocket.app.state, "event_publisher", None)
+        if publisher is None:
+            return
+
+        async def _relay() -> None:
+            listener = await publisher.listen(topic)
+            try:
+                async for message in listener:
+                    await _send({"type": "event", "event": topic, "payload": message})
+            finally:
+                await listener.aclose()
+
+        listener_tasks[topic] = asyncio.create_task(_relay())
+
     try:
         while True:
             payload = await websocket.receive_json()
             if not isinstance(payload, dict):
-                await websocket.send_json({"type": "error", "message": "Payload must be an object"})
+                await _send({"type": "error", "message": "Payload must be an object"})
                 continue
             action = str(payload.get("action") or "").strip().lower()
             topics = [
@@ -217,19 +251,25 @@ async def websocket_events(websocket: WebSocket) -> None:
             ]
             if action == "subscribe":
                 subscribed_topics.update(topics)
-                await websocket.send_json({"type": "ack", "action": "subscribe", "topics": sorted(subscribed_topics)})
+                for topic in topics:
+                    await _start_listener(topic)
+                await _send({"type": "ack", "action": "subscribe", "topics": sorted(subscribed_topics)})
                 continue
             if action == "unsubscribe":
                 for topic in topics:
                     subscribed_topics.discard(topic)
-                await websocket.send_json({"type": "ack", "action": "unsubscribe", "topics": sorted(subscribed_topics)})
+                    await _stop_listener(topic)
+                await _send({"type": "ack", "action": "unsubscribe", "topics": sorted(subscribed_topics)})
                 continue
             if action == "ping":
-                await websocket.send_json({"type": "pong"})
+                await _send({"type": "pong"})
                 continue
-            await websocket.send_json({"type": "error", "message": "Unsupported action"})
+            await _send({"type": "error", "message": "Unsupported action"})
     except WebSocketDisconnect:
         return
+    finally:
+        for topic in list(listener_tasks):
+            await _stop_listener(topic)
 
 
 @router.get("/agents", response_model=AgentListResponse, summary="List registered agents")
@@ -451,7 +491,7 @@ async def test_llm_health(payload: LlmProviderHealthCheckRequest, request: Reque
 @router.get("/agents/llm/templates", summary="List unified LLM prompt templates")
 async def list_llm_templates(request: Request) -> dict[str, object]:
     store = _llm_template_store(request)
-    templates = store.list_templates() or default_prompt_templates()
+    templates = store.list_templates()
     return {"templates": [_serialize_llm_template(item) for item in templates], "updated_at": store.updated_at}
 
 

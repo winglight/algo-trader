@@ -116,6 +116,7 @@ Rules:
 - If data coverage is incomplete and `requireCompleteCoverage=true`, the run fails with `data_unavailable`.
 - The response must include missing ranges and suggested backfill/upload actions.
 - Requested timeframe must match a StrategySpec V2 `dataSubscriptionSpec` bars subscription or an explicit `timeframeOverride`.
+- Workflow timeframe is owned by the bars subscription. Runtime EE/Risk/Simulation timeframe fields are derived from that subscription and must be synchronized before a run is created; conflicting node timeframe fields must be reported as workflow validation errors with exact JSON paths.
 - No implicit downsampling/upsampling fallback is allowed without explicit request parameters.
 
 ## Backtest Request Contract

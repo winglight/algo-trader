@@ -41,7 +41,47 @@
 }
 
 .message {
+  display: flex;
+  gap: 0.4rem;
+  align-items: baseline;
   overflow-wrap: anywhere;
+}
+
+.statusCode {
+  border-radius: 999px;
+  background: rgba(220, 38, 38, 0.12);
+  color: #991b1b;
+  font-weight: 700;
+  padding: 0.1rem 0.35rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.actions button {
+  border: 1px solid rgba(148, 163, 184, 0.6);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #334155;
+  cursor: pointer;
+  font-size: 0.75rem;
+  min-height: 26px;
+  padding: 0 0.5rem;
+}
+
+.debug {
+  max-height: 240px;
+  max-width: min(560px, calc(100vw - 5rem));
+  overflow: auto;
+  white-space: pre-wrap;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.94);
+  color: #e2e8f0;
+  padding: 0.75rem;
+  margin: 0;
 }
 
 .close {
