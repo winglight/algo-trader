@@ -1291,6 +1291,50 @@ async def test_emit_runtime_signal_flow_prefers_cached_workflow_node_inputs() ->
 
 
 @pytest.mark.asyncio
+async def test_build_workflow_runtime_inputs_skips_stale_cached_bars() -> None:
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    stale_start = now - timedelta(hours=4)
+    cache_key = history_cache_bar_key("MNQ", "bar_1h")
+    redis_manager = _FakeRedisManager(
+        {
+            cache_key: [
+                {
+                    "timestamp": (stale_start + timedelta(hours=index)).isoformat(),
+                    "time": (stale_start + timedelta(hours=index)).isoformat(),
+                    "end": (stale_start + timedelta(hours=index + 1)).isoformat(),
+                    "is_closed": True,
+                    "open": 29980.0 + index,
+                    "high": 29982.0 + index,
+                    "low": 29978.0 + index,
+                    "close": 29981.0 + index,
+                    "volume": 1000 + index,
+                }
+                for index in range(2)
+            ]
+        }
+    )
+    service = StrategySpecService(repository=_FakeRepository(), redis_manager=redis_manager)  # type: ignore[arg-type]
+    workflow = SimpleNamespace(
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="1h"),
+        nodes=[
+            SimpleNamespace(
+                node_id="mnq_1h_bars",
+                type="source.market_bars",
+                config={"symbol": "MNQ", "timeframe": "1h", "lookbackBars": 300},
+            )
+        ],
+    )
+
+    inputs = await service._build_workflow_runtime_inputs(
+        workflow=workflow,  # type: ignore[arg-type]
+        deployment={"deployment_id": 17},
+        end_at=now,
+    )
+
+    assert inputs == {}
+
+
+@pytest.mark.asyncio
 async def test_emit_runtime_signal_flow_continues_when_workflow_cache_is_empty() -> None:
     repository = _RuntimeTriggerRepository(
         {

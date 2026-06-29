@@ -353,6 +353,73 @@ def _merge_bars_by_timestamp(*groups: Sequence[Mapping[str, Any]]) -> list[dict[
     return [*undated, *dated]
 
 
+def _latest_closed_bar_end_at(
+    bars: Sequence[Mapping[str, Any]],
+    *,
+    interval_seconds: int,
+    now: datetime,
+) -> datetime | None:
+    interval = timedelta(seconds=max(int(interval_seconds), 1))
+    latest_end: datetime | None = None
+    for bar in bars:
+        if not isinstance(bar, Mapping):
+            continue
+        if bar.get("is_closed") is False:
+            continue
+        timestamp = _parse_timestamp(bar.get("timestamp") or bar.get("time"))
+        if timestamp is None:
+            continue
+        end_at = _parse_timestamp(bar.get("end")) or (timestamp + interval)
+        if end_at > now:
+            continue
+        if latest_end is None or end_at > latest_end:
+            latest_end = end_at
+    return latest_end
+
+
+def _bars_are_current_for_realtime(
+    bars: Sequence[Mapping[str, Any]],
+    *,
+    symbol: str | None = None,
+    timeframe: str | None = None,
+    interval_seconds: int,
+    now: datetime,
+) -> bool:
+    latest_closed_end = _latest_closed_bar_end_at(
+        bars,
+        interval_seconds=interval_seconds,
+        now=now,
+    )
+    if latest_closed_end is None:
+        return False
+    if interval_seconds >= 86400 and _is_cme_index_future_symbol(symbol):
+        return latest_closed_end >= _latest_cme_daily_close_before(now)
+    return now - latest_closed_end < timedelta(seconds=max(interval_seconds, 1))
+
+
+_CME_INDEX_FUTURE_ROOTS = {"ES", "MES", "NQ", "MNQ", "YM", "MYM", "RTY", "M2K"}
+
+
+def _is_cme_index_future_symbol(symbol: str | None) -> bool:
+    token = str(symbol or "").strip().upper()
+    if token.startswith("FUT:"):
+        token = token[4:]
+    token = token.split()[0].split("-")[0].split("_")[0].split("/")[0]
+    return bool(token and any(token == root or token.startswith(root) for root in _CME_INDEX_FUTURE_ROOTS))
+
+
+def _latest_cme_daily_close_before(now: datetime) -> datetime:
+    market_tz = ZoneInfo("America/New_York")
+    current = now.astimezone(market_tz)
+    candidate_day = current.date()
+    candidate_close = datetime.combine(candidate_day, time(17, 0), tzinfo=market_tz)
+    if current < candidate_close:
+        candidate_day -= timedelta(days=1)
+    while candidate_day.weekday() >= 5:
+        candidate_day -= timedelta(days=1)
+    return datetime.combine(candidate_day, time(17, 0), tzinfo=market_tz).astimezone(UTC)
+
+
 def _infer_interval_seconds_from_timestamps(timestamps: Sequence[Any]) -> int | None:
     parsed = [
         item.astimezone(UTC)
@@ -1814,11 +1881,14 @@ class StrategyStudioWorkflowEngine:
         configured_lookback = max(_coerce_int(config.get("lookbackBars"), default=720), 50)
         required_lookback = self._required_lookback_for_node(context.workflow, node.node_id)
         lookback_bars = max(configured_lookback, required_lookback)
+        end = datetime.now(UTC)
+        interval_seconds = _interval_seconds(timeframe)
+        runtime_mode = str(context.variables.get("runtimeMode") or "").strip().lower()
         if isinstance(bars, Sequence) and not isinstance(bars, (str, bytes)):
             normalized_bars = _sort_bars_chronologically([dict(item) for item in bars if isinstance(item, Mapping)])
             if not normalized_bars:
                 raise RuntimeError("Inline bars input is empty.")
-            if str(context.variables.get("runtimeMode") or "").strip().lower() == "backtest":
+            if runtime_mode == "backtest":
                 return {
                     "symbol": symbol,
                     "timeframe": timeframe,
@@ -1828,7 +1898,16 @@ class StrategyStudioWorkflowEngine:
                     "effectiveBars": len(normalized_bars),
                     "minimumRequiredBars": required_lookback,
                 }
-            if len(normalized_bars) >= lookback_bars:
+            inline_current = True
+            if runtime_mode == "realtime":
+                inline_current = _bars_are_current_for_realtime(
+                    normalized_bars,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    interval_seconds=interval_seconds,
+                    now=end,
+                )
+            if inline_current and len(normalized_bars) >= lookback_bars:
                 return {
                     "symbol": symbol,
                     "timeframe": timeframe,
@@ -1839,8 +1918,6 @@ class StrategyStudioWorkflowEngine:
                     "minimumRequiredBars": required_lookback,
                 }
         prefer_local_threshold = max(_coerce_int(config.get("preferLocalAboveBars"), default=600), 1)
-        end = datetime.now(UTC)
-        interval_seconds = _interval_seconds(timeframe)
         requested_window_seconds = self._resolve_history_window_seconds(
             workflow=context.workflow,
             node=node,
@@ -1860,7 +1937,14 @@ class StrategyStudioWorkflowEngine:
                 end=end,
             )
             api_result = _sort_bars_chronologically(api_result)
-            if len(api_result) >= required_lookback:
+            api_current = runtime_mode != "realtime" or _bars_are_current_for_realtime(
+                api_result,
+                symbol=symbol,
+                timeframe=timeframe,
+                interval_seconds=interval_seconds,
+                now=end,
+            )
+            if api_current and len(api_result) >= required_lookback:
                 return {
                     "symbol": symbol,
                     "timeframe": timeframe,
@@ -1878,7 +1962,14 @@ class StrategyStudioWorkflowEngine:
             end=end,
         )
         local_result = _sort_bars_chronologically(local_result)
-        if len(local_result) >= required_lookback:
+        local_current = runtime_mode != "realtime" or _bars_are_current_for_realtime(
+            local_result,
+            symbol=symbol,
+            timeframe=timeframe,
+            interval_seconds=interval_seconds,
+            now=end,
+        )
+        if local_current and len(local_result) >= required_lookback:
             return {
                 "symbol": symbol,
                 "timeframe": timeframe,
@@ -1889,7 +1980,7 @@ class StrategyStudioWorkflowEngine:
                 "minimumRequiredBars": required_lookback,
             }
 
-        if context.market_data_client is None:
+        if self._market_data_client is None:
             raise RuntimeError("Market data client is not configured and local parquet data was insufficient.")
         api_result = await self._load_required_bars_from_api(
             symbol=symbol,
@@ -1901,7 +1992,14 @@ class StrategyStudioWorkflowEngine:
             source="ib",
         )
         api_result = _sort_bars_chronologically(api_result)
-        if len(api_result) < required_lookback:
+        api_current = runtime_mode != "realtime" or _bars_are_current_for_realtime(
+            api_result,
+            symbol=symbol,
+            timeframe=timeframe,
+            interval_seconds=interval_seconds,
+            now=end,
+        )
+        if len(api_result) < required_lookback or not api_current:
             raise RuntimeError(
                 f"Market bars are insufficient for workflow execution: required {required_lookback}, got {len(api_result)}."
             )
