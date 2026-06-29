@@ -12,7 +12,7 @@ import re
 import time as time_module
 import uuid
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
@@ -136,6 +136,7 @@ _SUBSCRIPTION_RECOVERY_RECOVERED = "recovered"
 LOGGER = logging.getLogger(__name__)
 _MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
 _TRADING_TIMEZONE = ZoneInfo("America/New_York")
+_CME_INDEX_FUTURE_ROOTS = {"ES", "MES", "NQ", "MNQ", "YM", "MYM", "RTY", "M2K"}
 _HISTORY_LOOKBACK_BARS_PATTERN = re.compile(r"^\s*(?P<value>\d+)\s*bars?\s*$", re.IGNORECASE)
 
 
@@ -534,6 +535,25 @@ class StrategySpecService:
         if latest_at is None or latest_at <= processed_at:
             return False
         return latest_at + interval > now
+
+    @classmethod
+    def _history_snapshot_update_due(
+        cls,
+        binding: Mapping[str, Any],
+        history_snapshot: Mapping[str, Any] | None,
+        *,
+        now: datetime,
+    ) -> bool:
+        if not isinstance(history_snapshot, Mapping):
+            return False
+        if int(history_snapshot.get("count") or 0) <= 0:
+            return False
+        latest_at = cls._parse_datetime(
+            history_snapshot.get("lastBarAt") or history_snapshot.get("last_bar_at")
+        )
+        if latest_at is None:
+            return False
+        return cls._bar_binding_update_due(binding, reference_at=latest_at, now=now)
 
     def _missing_market_data_subscription_bindings(
         self,
@@ -2809,6 +2829,36 @@ class StrategySpecService:
         return timedelta(seconds=value * factor)
 
     @classmethod
+    def _is_cme_index_future_binding(cls, binding: Mapping[str, Any]) -> bool:
+        symbol = str(binding.get("symbol") or "").strip().upper()
+        if symbol.startswith("FUT:"):
+            symbol = symbol[4:]
+        symbol = re.sub(r"[\s\-_/].*$", "", symbol)
+        return bool(
+            symbol
+            and any(symbol == root or symbol.startswith(root) for root in _CME_INDEX_FUTURE_ROOTS)
+        )
+
+    @staticmethod
+    def _latest_cme_daily_close_before(now: datetime) -> datetime:
+        current = now.astimezone(_TRADING_TIMEZONE)
+        candidate_day = current.date()
+        candidate_close = datetime.combine(
+            candidate_day,
+            time(17, 0),
+            tzinfo=_TRADING_TIMEZONE,
+        )
+        if current < candidate_close:
+            candidate_day -= timedelta(days=1)
+        while candidate_day.weekday() >= 5:
+            candidate_day -= timedelta(days=1)
+        return datetime.combine(
+            candidate_day,
+            time(17, 0),
+            tzinfo=_TRADING_TIMEZONE,
+        ).astimezone(timezone.utc)
+
+    @classmethod
     def _bar_binding_update_due(
         cls,
         binding: Mapping[str, Any],
@@ -2823,6 +2873,8 @@ class StrategySpecService:
         )
         if interval is None:
             return True
+        if interval >= timedelta(days=1) and cls._is_cme_index_future_binding(binding):
+            return reference_at < cls._latest_cme_daily_close_before(now)
         return now - reference_at >= interval
 
     def _runtime_projection_is_stale(self, deployment: Mapping[str, Any]) -> bool:
@@ -3711,6 +3763,51 @@ class StrategySpecService:
             bars = list(response or [])
             if not bars:
                 continue
+            node = next(
+                (
+                    candidate
+                    for candidate in list(getattr(workflow, "nodes", []) or [])
+                    if getattr(candidate, "node_id", None) == node_id
+                ),
+                None,
+            )
+            config = dict(getattr(node, "config", None) or {}) if node is not None else {}
+            timeframe = str(config.get("timeframe") or default_timeframe or "").strip()
+            if timeframe:
+                latest_end_at = self._latest_closed_workflow_bar_end(
+                    bars,
+                    timeframe=_normalize_runtime_timeframe(timeframe) or timeframe,
+                )
+                if latest_end_at is None:
+                    LOGGER.warning(
+                        "Skipping cached workflow bars without a closed latest bar",
+                        extra={
+                            "deployment_id": deployment.get("deployment_id"),
+                            "node_id": node_id,
+                            "timeframe": timeframe,
+                        },
+                    )
+                    continue
+                if self._bar_binding_update_due(
+                    {
+                        "symbol": config.get("symbol")
+                        or getattr(getattr(workflow, "execution_profile", None), "symbol", None),
+                        "timeframe": timeframe,
+                    },
+                    reference_at=latest_end_at,
+                    now=end,
+                ):
+                    LOGGER.warning(
+                        "Skipping stale cached workflow bars for Strategy Spec runtime",
+                        extra={
+                            "deployment_id": deployment.get("deployment_id"),
+                            "node_id": node_id,
+                            "timeframe": timeframe,
+                            "latest_bar_end_at": latest_end_at.isoformat(),
+                            "evaluation_end_at": end.isoformat(),
+                        },
+                    )
+                    continue
             workflow_inputs[node_id] = bars[-lookback_bars:]
         return workflow_inputs
 
@@ -6881,6 +6978,11 @@ class StrategySpecService:
             )
             if open_newer_bar_pending:
                 processed_update_due = False
+            history_update_due = self._history_snapshot_update_due(
+                binding,
+                cached_history if isinstance(cached_history, Mapping) else None,
+                now=now_utc,
+            )
             source_update_due = (
                 self._bar_binding_update_due(
                     binding,
@@ -6912,10 +7014,10 @@ class StrategySpecService:
                 severity = "warning"
                 event_name = "subscription.missing"
             elif stream == "bars":
-                if not processed_update_due:
+                if not processed_update_due and not history_update_due:
                     event_name = "subscription.active"
                     severity = "info"
-                elif has_live_push:
+                elif has_live_push or history_update_due:
                     severity = "warning"
                     event_name = "subscription.stale"
                 elif historical_count <= 0:
@@ -6929,7 +7031,7 @@ class StrategySpecService:
                 else "missing"
                 if snapshot is None and not inferred_from_processed_bar
                 else "stale"
-                if stream == "bars" and processed_update_due
+                if stream == "bars" and (processed_update_due or history_update_due)
                 else "active"
                 if has_live_push
                 else "idle"
@@ -6947,6 +7049,17 @@ class StrategySpecService:
                 update_due=source_update_due or processed_update_due,
                 recovery_status=effective_recovery_status,
             )
+            if reason is None and stream == "bars" and history_update_due:
+                last_bar_at = (
+                    cached_history.get("lastBarAt")
+                    if isinstance(cached_history, Mapping)
+                    else None
+                )
+                reason = (
+                    f"{timeframe or 'bars'} 的 market-data 推送仍在更新，但历史缓存最新 bar "
+                    f"停在 {last_bar_at or 'unknown'}；策略运行会跳过这份过期缓存并改从 "
+                    "market-data 历史接口刷新输入。"
+                )
             if (
                 reason is None
                 and stream == "bars"
@@ -7003,6 +7116,7 @@ class StrategySpecService:
                         "processingLagSeconds": processing_lag_seconds,
                         "sourceUpdateDue": source_update_due,
                         "processedUpdateDue": processed_update_due,
+                        "historyUpdateDue": history_update_due,
                         "openNewerBarPending": open_newer_bar_pending,
                         "status": status,
                         "reason": reason,
