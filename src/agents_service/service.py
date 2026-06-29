@@ -14,6 +14,7 @@ import httpx
 
 from src.common.discovery import ServiceDiscovery, ServiceDiscoveryError, build_service_url
 from src.common.node_semantics_registry import WORKFLOW_NODE_TYPES
+from src.common.schemas import build_subscription_item_id
 from src.common.ee_engine import SUPPORTED_EE_RULE_IDS
 from src.common.risk_ee_spec import (
     build_default_order_spec,
@@ -244,6 +245,8 @@ def _build_workflow_generation_hint(*, has_related_workflow: bool) -> str:
         " 以 strategy_intent.json 为权威需求来源；workflow_schema.json、node_registry.json、workflow_spec_summary.json 是字段、节点和运行规格约束来源。"
         " 约束细节已在附件和模板固定要求中声明，不要在输出中复述附件全文。"
         " timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步；发现不一致时输出具体 validation/migrationDiff 路径。"
+        " symbol 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步；executionProfile.symbol、universeSpec.symbols、subscriptionTargets 与 source/input.market_bars.config.symbol 必须一致。"
+        " 每个 decision.signal_rule_engine 必须显式设置 config.strategyType，不能留空或只用自然语言描述规则。"
         f"{related_workflow_hint}"
     )
 
@@ -3245,8 +3248,71 @@ class AgentsService:
             metadata_payload.update(dict(metadata))
         workflow["metadata"] = metadata_payload
         normalize_workflow_payload_timeframes(workflow)
+        self._normalize_workflow_payload_symbols(workflow)
         self._normalize_signal_rule_engine_feature_edges(workflow)
         return workflow
+
+    @staticmethod
+    def _normalize_symbol_value(value: Any) -> str | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return value.strip().upper()
+
+    @classmethod
+    def _workflow_primary_market_symbol(cls, workflow: Mapping[str, Any]) -> str | None:
+        candidates: list[str] = []
+        for node in workflow.get("nodes") or []:
+            if not isinstance(node, Mapping):
+                continue
+            if str(node.get("type") or "") not in {"source.market_bars", "input.market_bars"}:
+                continue
+            config = node.get("config")
+            if not isinstance(config, Mapping):
+                continue
+            symbol = cls._normalize_symbol_value(config.get("symbol"))
+            if symbol:
+                candidates.append(symbol)
+        data_subscription_spec = workflow.get("dataSubscriptionSpec")
+        if isinstance(data_subscription_spec, Mapping):
+            for item in data_subscription_spec.get("subscriptions") or []:
+                if isinstance(item, Mapping) and str(item.get("stream") or "bars") == "bars":
+                    symbol = cls._normalize_symbol_value(item.get("symbol"))
+                    if symbol:
+                        candidates.append(symbol)
+        unique = list(dict.fromkeys(candidates))
+        return unique[0] if len(unique) == 1 else None
+
+    @classmethod
+    def _normalize_workflow_payload_symbols(cls, workflow: dict[str, Any]) -> None:
+        symbol = cls._workflow_primary_market_symbol(workflow)
+        if not symbol:
+            return
+        execution_profile = workflow.get("executionProfile")
+        timeframe = None
+        if isinstance(execution_profile, dict):
+            execution_profile["symbol"] = symbol
+            timeframe = execution_profile.get("timeframe")
+            for item in execution_profile.get("subscriptionTargets") or []:
+                if isinstance(item, dict) and str(item.get("stream") or "bars") == "bars":
+                    item["symbol"] = symbol
+                    item_timeframe = item.get("timeframe") or timeframe
+                    item["subscriptionId"] = build_subscription_item_id("bars", symbol, item_timeframe)
+        universe_spec = workflow.get("universeSpec")
+        if isinstance(universe_spec, dict):
+            universe_spec["symbols"] = [symbol]
+        data_subscription_spec = workflow.get("dataSubscriptionSpec")
+        if isinstance(data_subscription_spec, dict):
+            for item in data_subscription_spec.get("subscriptions") or []:
+                if isinstance(item, dict) and str(item.get("stream") or "bars") == "bars":
+                    item["symbol"] = symbol
+                    item_timeframe = item.get("timeframe") or timeframe
+                    item["subscriptionId"] = build_subscription_item_id("bars", symbol, item_timeframe)
+        for node in workflow.get("nodes") or []:
+            if not isinstance(node, dict) or str(node.get("type") or "") not in {"source.market_bars", "input.market_bars"}:
+                continue
+            config = node.get("config")
+            if isinstance(config, dict):
+                config["symbol"] = symbol
 
     def _normalize_signal_rule_engine_feature_edges(self, workflow: dict[str, Any]) -> None:
         nodes = workflow.get("nodes")

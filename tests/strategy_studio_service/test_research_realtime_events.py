@@ -1821,7 +1821,7 @@ def test_youtube_subtitle_download_uses_ytdlp_auto_subtitle_command() -> None:
     args = service._youtube_subtitle_args(  # type: ignore[attr-defined]
         "yt-dlp",
         "/tmp/subtitle",
-        "https://www.youtube.com/watch?v=abc",
+        "https://www.youtube.com/watch?v=abc&list=playlist",
     )
 
     assert args[0] == "yt-dlp"
@@ -1830,6 +1830,21 @@ def test_youtube_subtitle_download_uses_ytdlp_auto_subtitle_command() -> None:
     assert "--write-auto-subs" in args
     assert args[args.index("--sub-langs") + 1] == "en.*,zh.*,zh-Hans,zh-Hant"
     assert args[args.index("--sub-format") + 1] == "srt/vtt/best"
+    assert args[-1] == "https://www.youtube.com/watch?v=abc&list=playlist"
+
+
+def test_youtube_subtitle_command_display_quotes_url() -> None:
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    args = service._youtube_subtitle_args(  # type: ignore[attr-defined]
+        "yt-dlp",
+        "/tmp/studio-youtube-subs-test/subtitle",
+        "https://www.youtube.com/watch?v=abc&list=playlist",
+    )
+
+    command_display = service._youtube_subtitle_command_display(args)  # type: ignore[attr-defined]
+
+    assert command_display.endswith('"https://www.youtube.com/watch?v=abc&list=playlist"')
+    assert " https://www.youtube.com/watch?v=abc&list=playlist" not in command_display
 
 
 def test_clean_subtitle_text_removes_timestamps_and_restores_sentences() -> None:

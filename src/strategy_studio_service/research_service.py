@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -3081,7 +3082,9 @@ class StudioResearchService:
             output = str(Path(tmp_dir) / "subtitle")
             args = self._youtube_subtitle_args(command, output, url)
             if progress_callback is not None:
-                await progress_callback(f"running yt-dlp subtitle command: {' '.join(args)}")
+                await progress_callback(
+                    f"running yt-dlp subtitle command: {self._youtube_subtitle_command_display(args)}"
+                )
             process = await asyncio.create_subprocess_exec(
                 *args,
                 stdout=asyncio.subprocess.PIPE,
@@ -3141,6 +3144,24 @@ class StudioResearchService:
             output,
             url,
         ]
+
+    @classmethod
+    def _youtube_subtitle_command_display(cls, args: list[str]) -> str:
+        if not args:
+            return ""
+        quoted_args = [shlex.quote(arg) for arg in args[:-1]]
+        quoted_args.append(cls._double_quote_shell_arg(args[-1]))
+        return " ".join(quoted_args)
+
+    @staticmethod
+    def _double_quote_shell_arg(value: str) -> str:
+        escaped = (
+            value.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("$", "\\$")
+            .replace("`", "\\`")
+        )
+        return f'"{escaped}"'
 
     def _subtitle_from_download_dir(self, directory: Path) -> dict[str, str] | None:
         files = sorted(directory.glob("subtitle.*"))

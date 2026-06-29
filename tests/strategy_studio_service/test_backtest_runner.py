@@ -997,6 +997,23 @@ def test_unknown_signal_rule_engine_strategy_does_not_use_generic_large_replay()
         )
 
 
+def test_missing_signal_rule_engine_strategy_type_fails_with_explicit_message() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars(20)
+
+    def _full_workflow_rows(*_args, **_kwargs):
+        return None
+
+    runner._try_compute_full_workflow_signal_rows = _full_workflow_rows  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match="config.strategyType is missing"):
+        runner._try_compute_fast_signals(
+            _generic_signal_workflow(""),
+            bars,
+            _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+        )
+
+
 def test_quadratic_projection_signal_rule_engine_uses_shared_semantics() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(120)

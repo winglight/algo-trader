@@ -60,14 +60,11 @@
 | 字段名 | 类型 | 说明 |
 | :--- | :--- | :--- |
 | `content` | String | 增量文本内容 (Delta) |
+| `id` | String | 请求 ID。最终完成帧包含该字段 |
+| `status` | String | 状态。最终完成帧成功为 "success" 或 "success_cached" |
+| `done` | Boolean | 是否为最终完成帧 |
+| `final` | Boolean | 是否为最终完整结果帧 |
 | `error` | String | 如果发生错误，会返回包含 error 字段的 JSON |
-| `type` | String | 控制事件类型，例如 `heartbeat` |
-| `event` | String | 扩展事件类型，例如 `full_content_chunk` |
-| `contentEncoding` | String | 完整内容分块编码方式；当前大对象场景使用 `gzip+base64` |
-| `chunkIndex` | Integer | 完整内容分块序号，从 `0` 开始 |
-| `chunkCount` | Integer | 完整内容总分块数 |
-| `contentChunk` | String | 完整内容的压缩分块数据 |
-| `replace` | Boolean | 为 `true` 时表示客户端应以解压后的完整内容覆盖已按 delta 拼接的内容 |
 
 示例数据流:
 ```json
@@ -75,14 +72,8 @@
 {"content": "，"}
 {"content": "我是"}
 {"content": "AI"}
+{"id": "...", "content": "你好，我是AI", "status": "success", "done": true, "final": true}
 ```
-
-大对象返回说明:
-
-- 对于较大的最终结果，服务端会在正常 delta 事件之外，额外发送 `event=full_content_chunk` 的完整内容分块事件。
-- 客户端需要按照 `chunkIndex` 顺序拼接 `contentChunk`，然后执行 `base64 decode -> gzip decompress -> utf-8 decode`，得到完整正文。
-- 当事件中 `replace=true` 时，客户端应使用这份完整正文覆盖之前按 delta 拼接得到的结果，以保证最终内容完整一致。
-- 心跳事件 `{"type":"heartbeat", ...}` 仅用于保活，应忽略。
 
 ### 2.2 服务健康检查
 
@@ -208,15 +199,13 @@ if __name__ == "__main__":
 ### 4.2 流式调用示例
 
 ```python
-import base64
-import gzip
+import requests
 import json
+import base64
 import mimetypes
 import os
-import requests
 
 API_URL = "http://localhost:8000/chat"
-
 
 def file_to_data_uri(file_path):
     if not file_path or not os.path.exists(file_path):
@@ -228,13 +217,6 @@ def file_to_data_uri(file_path):
         encoded = base64.b64encode(f.read()).decode("utf-8")
     return f"data:{mime_type};base64,{encoded}", mime_type
 
-
-def decode_full_content_chunks(chunks):
-    encoded = "".join(chunks[index] for index in sorted(chunks.keys()))
-    compressed = base64.b64decode(encoded)
-    return gzip.decompress(compressed).decode("utf-8")
-
-
 def chat_stream(text, file_path=None):
     attachments = []
     if file_path:
@@ -245,71 +227,36 @@ def chat_stream(text, file_path=None):
                 "mime_type": mime_type,
                 "data": data_uri
             })
-
     payload = {
         "messages": [{"role": "user", "content": text, "attachments": attachments}],
         "stream": True,
         "is_new_session": True
     }
-
-    delta_parts = []
-    full_content_chunks = {}
-    full_content_chunk_count = None
-    final_content = None
-
+    
     print(f"正在发送请求 (流式): {text}...")
     try:
-        with requests.post(API_URL, json=payload, stream=True, timeout=300) as response:
+        with requests.post(API_URL, json=payload, stream=True) as response:
             response.raise_for_status()
-
+            
             print("-" * 30)
             print("AI 回复:")
             for line in response.iter_lines():
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-
-                if data.get("type") == "heartbeat":
-                    continue
-
-                if "error" in data:
-                    print(f"\n[ERROR] {data['error']}")
-                    return None
-
-                event_name = data.get("event")
-                if event_name == "full_content_chunk":
-                    if data.get("contentEncoding") != "gzip+base64":
-                        raise RuntimeError(f"不支持的完整内容编码: {data.get('contentEncoding')}")
-                    chunk_index = int(data.get("chunkIndex", 0))
-                    full_content_chunk_count = int(data.get("chunkCount", 1))
-                    full_content_chunks[chunk_index] = str(data.get("contentChunk") or "")
-                    if len(full_content_chunks) == full_content_chunk_count:
-                        final_content = decode_full_content_chunks(full_content_chunks)
-                    continue
-
-                delta = data.get("content")
-                if isinstance(delta, str) and delta:
-                    delta_parts.append(delta)
-                    print(delta, end="", flush=True)
-
-            if final_content is None:
-                final_content = "".join(delta_parts)
-
+                if line:
+                    try:
+                        data = json.loads(line)
+                        if "content" in data:
+                            print(data["content"], end="", flush=True)
+                        elif "error" in data:
+                            print(f"\n[ERROR] {data['error']}")
+                    except json.JSONDecodeError:
+                        pass
             print("\n" + "-" * 30)
-            return final_content
-
+            
     except Exception as e:
         print(f"请求失败: {e}")
-        return None
-
 
 if __name__ == "__main__":
-    result = chat_stream("请根据文件内容进行总结", "sample.json")
-    if result:
-        print("\n最终完整内容长度:", len(result))
+    chat_stream("请根据文件内容进行总结", "sample.json")
 ```
 
 ## 5. 注意事项

@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.llm.service import LlmProviderConfig, LlmPromptTemplate, LlmService, _request_chat_completion
+from src.llm.service import LlmProviderConfig, LlmPromptTemplate, LlmService, _request_chat_completion, extract_json_payload
 from src.news_service import dependencies as news_dependencies
 from src.news_service.news_llm import NewsLlmPayload
 from src.news_service.news_llm_router import router as news_llm_router
@@ -412,6 +412,100 @@ async def test_request_chat_completion_prefers_success_content_event_over_partia
     )
 
     assert json.loads(result) == {"summary": "ok", "rules": {"entry": ["confirmed"]}}
+
+
+class _MockProviderContentJsonResponse:
+    def __init__(self) -> None:
+        self.status_code = 200
+
+    async def __aenter__(self) -> _MockProviderContentJsonResponse:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    async def aiter_bytes(self):
+        yield b'{"provider":"chatgpt","content":"ChatGPT said: stale partial"}\n'
+        yield (
+            json.dumps(
+                {
+                    "id": "response-1",
+                    "provider": "chatgpt",
+                    "content": json.dumps(
+                        {
+                            "workflow": {
+                                "workflowId": "agent-draft-test",
+                                "name": "Draft",
+                                "nodes": [],
+                                "edges": [],
+                            },
+                            "summary": "ok",
+                        },
+                        ensure_ascii=False,
+                    ),
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            + b"\n"
+        )
+
+
+class _MockProviderContentJsonClient:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _MockProviderContentJsonClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def stream(self, *args, **kwargs) -> _MockProviderContentJsonResponse:
+        return _MockProviderContentJsonResponse()
+
+
+@pytest.mark.asyncio
+async def test_request_chat_completion_prefers_provider_content_json_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(httpx, "AsyncClient", _MockProviderContentJsonClient)
+
+    result = await _request_chat_completion(
+        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+        prompt="hello",
+        attachments=None,
+    )
+
+    payload = json.loads(result)
+    assert payload["workflow"]["workflowId"] == "agent-draft-test"
+    assert payload["summary"] == "ok"
+
+
+def test_extract_json_payload_unwraps_provider_content_json() -> None:
+    payload = extract_json_payload(json.dumps({
+        "id": "response-1",
+        "provider": "chatgpt",
+        "content": json.dumps({
+            "workflow": {
+                "workflowId": "agent-draft-test",
+                "name": "Draft",
+                "nodes": [],
+                "edges": [],
+            }
+        }),
+    }))
+
+    assert payload == {
+        "workflow": {
+            "workflowId": "agent-draft-test",
+            "name": "Draft",
+            "nodes": [],
+            "edges": [],
+        }
+    }
 
 
 class _NoRetryResponse:

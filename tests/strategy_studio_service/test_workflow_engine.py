@@ -67,7 +67,7 @@ def test_normalize_workflow_definition_rewrites_signal_rule_engine_bars_edge() -
                     "type": "decision.signal_rule_engine",
                     "title": "Liquidity Signal Rules",
                     "enabled": True,
-                    "config": {},
+                    "config": {"strategyType": "liquidity_sweep_reversal"},
                 },
             ],
             "edges": [
@@ -91,6 +91,41 @@ def test_normalize_workflow_definition_rewrites_signal_rule_engine_bars_edge() -
     issues = StrategyStudioWorkflowEngine().validate(normalized)
     assert not [issue for issue in issues if issue.severity == "error"]
     assert not [issue for issue in issues if "unsupported input" in issue.message]
+
+
+def test_validate_workflow_rejects_signal_rule_engine_without_strategy_type() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-missing-strategy-type",
+            "name": "Missing Strategy Type",
+            "nodes": [
+                {
+                    "nodeId": "market_bars",
+                    "type": "source.market_bars",
+                    "title": "Market Bars",
+                    "enabled": True,
+                    "config": {"symbol": "MNQ", "timeframe": "5m"},
+                },
+                {
+                    "nodeId": "signal_rules",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Signal Rules",
+                    "enabled": True,
+                    "config": {"rules": {"long": {"all": ["close > open"]}}},
+                },
+            ],
+            "edges": [],
+        }
+    )
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    assert any(
+        issue.severity == "error"
+        and issue.path == "nodes[1].config.strategyType"
+        and "config.strategyType" in issue.message
+        for issue in issues
+    )
 
 
 def test_normalize_workflow_definition_syncs_primary_timeframe_from_market_bars_nodes() -> None:
@@ -128,6 +163,50 @@ def test_normalize_workflow_definition_syncs_primary_timeframe_from_market_bars_
         "bars_15m": "15m",
         "bars_5m": "5m",
     }
+
+
+def test_normalize_workflow_definition_syncs_primary_symbol_from_market_bars_node() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-symbol-sync",
+            "name": "Symbol Sync",
+            "executionProfile": {
+                "mode": "research",
+                "symbol": "NQ",
+                "timeframe": "5m",
+                "subscriptionTargets": [
+                    {"subscriptionId": "NQ|bar_5m", "symbol": "NQ", "stream": "bars", "timeframe": "5m"}
+                ],
+            },
+            "universeSpec": {"symbols": ["NQ"], "primaryTimeframe": "5m"},
+            "dataSubscriptionSpec": {
+                "subscriptions": [
+                    {"subscriptionId": "NQ|bar_5m", "symbol": "NQ", "stream": "bars", "timeframe": "5m"}
+                ]
+            },
+            "nodes": [
+                {
+                    "nodeId": "bars_mnq",
+                    "type": "source.market_bars",
+                    "title": "MNQ Bars",
+                    "enabled": True,
+                    "config": {"symbol": "MNQ", "timeframe": "5m"},
+                }
+            ],
+            "edges": [],
+        }
+    )
+
+    normalized = StrategyStudioService._normalize_workflow_definition(workflow)  # noqa: SLF001
+
+    assert normalized.execution_profile.symbol == "MNQ"
+    assert normalized.universe_spec.symbols == ["MNQ"]
+    assert [(item.symbol, item.subscription_id) for item in normalized.execution_profile.subscription_targets] == [
+        ("MNQ", "bars:MNQ:5m")
+    ]
+    assert [(item.symbol, item.subscription_id) for item in normalized.data_subscription_spec.subscriptions] == [
+        ("MNQ", "bars:MNQ:5m")
+    ]
 
 
 def test_workflow_list_response_paginates_with_total_metadata() -> None:
@@ -3301,7 +3380,7 @@ async def test_second_phase_nodes_can_run_signal_pipeline(tmp_path) -> None:
                 nodeId="decision",
                 type="decision.signal_rule_engine",
                 title="Decision",
-                config={},
+                config={"strategyType": "generic"},
             ),
             StrategyStudioWorkflowNode(
                 nodeId="signals",

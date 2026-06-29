@@ -2700,6 +2700,12 @@ class StudioBacktestRunner:
         signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
         if signals is not None:
             return signals
+        if not strategy_type:
+            raise ValueError(
+                "Backtest signal computation cannot identify decision.signal_rule_engine semantics because "
+                "config.strategyType is missing. Fix the workflow node by setting config.strategyType to the "
+                "shared strategy semantics key that matches its rules before running backtest."
+            )
         limit = self._configured_full_workflow_signal_max_bars()
         if limit > 0 and len(bars) > limit:
             raise ValueError(
