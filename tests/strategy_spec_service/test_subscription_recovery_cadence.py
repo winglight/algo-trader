@@ -152,6 +152,54 @@ def test_cme_daily_update_is_due_after_next_session_close() -> None:
     )
 
 
+def test_cme_daily_active_summary_zeroes_weekend_processing_lag(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = StrategySpecService(market_data_client=object())
+    friday_close = datetime(2026, 6, 26, 21, 0, tzinfo=timezone.utc)
+    sunday_evening = datetime(2026, 6, 29, 1, 20, tzinfo=timezone.utc)
+
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return sunday_evening.astimezone(tz) if tz else sunday_evening.replace(tzinfo=None)
+
+    monkeypatch.setattr("src.strategy_spec_service.service.datetime", _FixedDateTime)
+    deployment = {
+        "deployment_id": 8,
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_1d": friday_close.isoformat(),
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1d",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_1d": {
+            "symbol": "MNQ",
+            "timeframe": "bar_1d",
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "pushed_at": sunday_evening.isoformat(),
+                }
+            ],
+        }
+    }
+
+    summaries = service._build_live_subscription_summaries(deployment, snapshots=snapshots)
+
+    assert summaries[0]["event_name"] == "subscription.active"
+    assert summaries[0]["payload"]["stalenessSeconds"] == 0
+    assert summaries[0]["payload"]["processingLagSeconds"] == 0
+    assert summaries[0]["payload"]["processedUpdateDue"] is False
+
+
 def test_present_but_stale_subscription_is_not_current() -> None:
     service = StrategySpecService(market_data_client=object())
     pushed_at = datetime.now(timezone.utc) - timedelta(minutes=7)
