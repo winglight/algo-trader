@@ -44,6 +44,7 @@ from src.strategy_studio_service.workflow_engine import (
     StrategyStudioWorkflowEngine,
     WorkflowExecutionContext,
     _atr_series,
+    _bars_are_current_for_realtime,
     _coded_signal_import,
     _extract_runtime_signal_rows,
 )
@@ -854,6 +855,25 @@ def _build_bars_from(start: datetime, count: int) -> list[dict[str, object]]:
     return bars
 
 
+def test_daily_futures_bars_are_current_during_sunday_evening_session() -> None:
+    assert _bars_are_current_for_realtime(
+        [
+            {
+                "timestamp": "2026-06-26T21:00:00+00:00",
+                "end": "2026-06-26T21:00:00+00:00",
+                "open": 1.0,
+                "high": 2.0,
+                "low": 1.0,
+                "close": 1.5,
+            }
+        ],
+        symbol="MNQ",
+        timeframe="1d",
+        interval_seconds=86400,
+        now=datetime(2026, 6, 29, 1, 20, tzinfo=UTC),
+    )
+
+
 def test_intraday_atr_ignores_cross_session_timestamp_gap() -> None:
     start = datetime(2026, 6, 10, 14, 0, tzinfo=UTC)
     bars: list[dict[str, object]] = []
@@ -1134,6 +1154,84 @@ async def test_market_bars_source_sorts_inline_bars_before_slicing_lookback() ->
     assert len(output["bars"]) == 50
     assert output["bars"][0]["timestamp"] == bars[10]["timestamp"]
     assert output["bars"][-1]["timestamp"] == bars[-1]["timestamp"]
+
+
+@pytest.mark.asyncio
+async def test_market_bars_realtime_skips_stale_inline_bars() -> None:
+    stale_bars = _build_bars_from(datetime(2026, 6, 10, 14, 0, tzinfo=UTC), 60)
+    fresh_bars = _build_bars_from(datetime.now(UTC) - timedelta(minutes=60), 60)
+    market_data_client = _WorkflowBulkMarketDataClient(fresh_bars)
+    engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
+    node = StrategyStudioWorkflowNode(
+        nodeId="bars_5m",
+        type="source.market_bars",
+        title="5m Bars",
+        config={
+            "symbol": "MNQ",
+            "timeframe": "5m",
+            "lookbackBars": 50,
+            "bars": stale_bars,
+        },
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-test",
+        name="Bars Realtime Test",
+        executionProfile={"symbol": "MNQ", "timeframe": "5m"},
+        nodes=[node],
+    )
+
+    output = await engine._execute_market_bars(  # noqa: SLF001
+        node,
+        {},
+        WorkflowExecutionContext(
+            workflow=workflow,
+            inputs={},
+            variables={"runtimeMode": "realtime"},
+        ),
+    )
+
+    assert output["source"] == "market_data_service"
+    assert market_data_client.calls
+    assert output["bars"][-1]["timestamp"] == fresh_bars[-1]["timestamp"]
+
+
+@pytest.mark.asyncio
+async def test_market_bars_realtime_skips_stale_history_cache() -> None:
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    stale_cache_bars = _build_bars_from(now - timedelta(days=3), 300)
+    fresh_historical_bars = _build_bars_from(now - timedelta(minutes=300), 60)
+    market_data_client = _WorkflowSourceAwareMarketDataClient(
+        cache_bars=stale_cache_bars,
+        historical_bars=fresh_historical_bars,
+    )
+    engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
+    engine._get_local_bar_provider = lambda: None  # type: ignore[method-assign]
+    node = StrategyStudioWorkflowNode(
+        nodeId="bars_5m",
+        type="source.market_bars",
+        title="5m Bars",
+        config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 50},
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-test",
+        name="Bars Realtime Test",
+        executionProfile={"symbol": "MNQ", "timeframe": "5m"},
+        nodes=[node],
+    )
+
+    output = await engine._execute_market_bars(  # noqa: SLF001
+        node,
+        {},
+        WorkflowExecutionContext(
+            workflow=workflow,
+            inputs={},
+            variables={"runtimeMode": "realtime"},
+        ),
+    )
+
+    assert [call.get("source") for call in market_data_client.calls] == ["cache", "ib"]
+    assert output["source"] == "market_data_service"
+    assert output["bars"][-1]["timestamp"] == fresh_historical_bars[-1]["timestamp"]
 
 
 @pytest.mark.asyncio

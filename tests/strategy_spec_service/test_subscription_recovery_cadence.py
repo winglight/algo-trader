@@ -124,6 +124,34 @@ def test_bar_update_is_due_after_own_timeframe() -> None:
     )
 
 
+def test_cme_daily_update_is_not_due_during_sunday_evening_session() -> None:
+    friday_close = datetime(2026, 6, 26, 21, 0, tzinfo=timezone.utc)
+    sunday_evening = datetime(2026, 6, 29, 1, 20, tzinfo=timezone.utc)
+
+    assert (
+        StrategySpecService._bar_binding_update_due(
+            {"stream": "bars", "symbol": "MNQ", "timeframe": "1d"},
+            reference_at=friday_close,
+            now=sunday_evening,
+        )
+        is False
+    )
+
+
+def test_cme_daily_update_is_due_after_next_session_close() -> None:
+    friday_close = datetime(2026, 6, 26, 21, 0, tzinfo=timezone.utc)
+    monday_after_close = datetime(2026, 6, 29, 22, 1, tzinfo=timezone.utc)
+
+    assert (
+        StrategySpecService._bar_binding_update_due(
+            {"stream": "bars", "symbol": "MNQ", "timeframe": "1d"},
+            reference_at=friday_close,
+            now=monday_after_close,
+        )
+        is True
+    )
+
+
 def test_present_but_stale_subscription_is_not_current() -> None:
     service = StrategySpecService(market_data_client=object())
     pushed_at = datetime.now(timezone.utc) - timedelta(minutes=7)
@@ -221,6 +249,52 @@ def test_recent_push_is_not_current_when_runtime_has_not_processed_bar() -> None
     assert summaries[0]["payload"]["stalenessSeconds"] == 0
     assert summaries[0]["payload"]["processingLagSeconds"] >= 20 * 60
     assert summaries[0]["occurred_at"] == (now - timedelta(minutes=20)).isoformat()
+
+
+def test_recent_push_with_stale_history_snapshot_reports_stale() -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    deployment = {
+        "deployment_id": 8,
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_1h": {
+            "symbol": "MNQ",
+            "timeframe": "bar_1h",
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "pushed_at": now.isoformat(),
+                }
+            ],
+        }
+    }
+
+    summaries = service._build_live_subscription_summaries(
+        deployment,
+        snapshots=snapshots,
+        history_snapshots={
+            "MNQ|bar_1h": {
+                "count": 300,
+                "firstBarAt": (now - timedelta(days=14)).isoformat(),
+                "lastBarAt": (now - timedelta(hours=3)).isoformat(),
+            }
+        },
+    )
+
+    assert summaries[0]["event_name"] == "subscription.stale"
+    assert summaries[0]["payload"]["status"] == "stale"
+    assert summaries[0]["payload"]["lastPushedAt"] == now.isoformat()
+    assert summaries[0]["payload"]["historyUpdateDue"] is True
+    assert "历史缓存最新 bar" in summaries[0]["payload"]["reason"]
 
 
 def test_open_newer_hour_bar_does_not_make_processed_subscription_stale() -> None:
