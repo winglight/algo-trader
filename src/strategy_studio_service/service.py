@@ -2151,6 +2151,38 @@ class StrategyStudioService:
         return unique[0] if len(unique) == 1 else None
 
     @staticmethod
+    def _normalize_symbol_value(value: Any) -> str | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return value.strip().upper()
+
+    @classmethod
+    def _workflow_primary_market_symbol(cls, workflow: StrategyStudioWorkflowDefinition) -> str | None:
+        candidates: list[str] = []
+        for node in workflow.nodes:
+            if node.enabled and node.type in {"source.market_bars", "input.market_bars"}:
+                symbol = cls._normalize_symbol_value(node.config.get("symbol"))
+                if symbol:
+                    candidates.append(symbol)
+        unique = list(dict.fromkeys(candidates))
+        if len(unique) == 1:
+            return unique[0]
+        if len(unique) > 1:
+            return None
+        for item in workflow.data_subscription_spec.subscriptions:
+            if item.stream == "bars":
+                symbol = cls._normalize_symbol_value(item.symbol)
+                if symbol:
+                    candidates.append(symbol)
+        for item in workflow.execution_profile.subscription_targets:
+            if item.stream == "bars":
+                symbol = cls._normalize_symbol_value(item.symbol)
+                if symbol:
+                    candidates.append(symbol)
+        unique = list(dict.fromkeys(candidates))
+        return unique[0] if len(unique) == 1 else None
+
+    @staticmethod
     def _sync_mapping_timeframes(value: Any, timeframe: str) -> Any:
         if isinstance(value, list):
             return [StrategyStudioService._sync_mapping_timeframes(item, timeframe) for item in value]
@@ -2206,6 +2238,35 @@ class StrategyStudioService:
             payload["simulationSpec"] = StrategyStudioService._sync_mapping_timeframes(simulation_spec, timeframe)
 
     @staticmethod
+    def _sync_workflow_symbol_payload(payload: dict[str, Any], symbol: str) -> None:
+        execution_profile = payload.get("executionProfile")
+        timeframe = None
+        if isinstance(execution_profile, dict):
+            execution_profile["symbol"] = symbol
+            timeframe = execution_profile.get("timeframe")
+            for item in execution_profile.get("subscriptionTargets") or []:
+                if isinstance(item, dict) and str(item.get("stream") or "bars") == "bars":
+                    item["symbol"] = symbol
+                    item_timeframe = item.get("timeframe") or timeframe
+                    item["subscriptionId"] = build_subscription_item_id("bars", symbol, item_timeframe)
+        universe_spec = payload.get("universeSpec")
+        if isinstance(universe_spec, dict):
+            universe_spec["symbols"] = [symbol]
+        data_subscription_spec = payload.get("dataSubscriptionSpec")
+        if isinstance(data_subscription_spec, dict):
+            for item in data_subscription_spec.get("subscriptions") or []:
+                if isinstance(item, dict) and str(item.get("stream") or "bars") == "bars":
+                    item["symbol"] = symbol
+                    item_timeframe = item.get("timeframe") or timeframe
+                    item["subscriptionId"] = build_subscription_item_id("bars", symbol, item_timeframe)
+        for node in payload.get("nodes") or []:
+            if not isinstance(node, dict) or str(node.get("type") or "") not in {"source.market_bars", "input.market_bars"}:
+                continue
+            config = node.get("config")
+            if isinstance(config, dict):
+                config["symbol"] = symbol
+
+    @staticmethod
     def _normalize_workflow_definition(
         workflow: StrategyStudioWorkflowDefinition,
     ) -> StrategyStudioWorkflowDefinition:
@@ -2213,6 +2274,9 @@ class StrategyStudioService:
         primary_timeframe = StrategyStudioService._workflow_primary_market_timeframe(workflow)
         if primary_timeframe:
             StrategyStudioService._sync_workflow_timeframe_payload(payload, primary_timeframe)
+        primary_symbol = StrategyStudioService._workflow_primary_market_symbol(workflow)
+        if primary_symbol:
+            StrategyStudioService._sync_workflow_symbol_payload(payload, primary_symbol)
         normalize_workflow_payload_timeframes(payload)
         StrategyStudioService._normalize_signal_rule_engine_feature_edges(payload)
         normalized = StrategyStudioWorkflowDefinition.model_validate(

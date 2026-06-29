@@ -17,6 +17,7 @@ except Exception:  # pragma: no cover - redis is optional during generation
     redis_asyncio = None
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+CLOUD_ENV_PATH = ROOT_DIR / "cloud" / ".env"
 
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -202,6 +203,94 @@ def apply_docker_connection_overrides(
         )
         if normalized:
             set_value_from_template(target, template_values, key, normalized)
+
+
+def load_cloud_connection_values(*, keep_quotes: bool = False) -> dict[str, str]:
+    """Load cloud Redis/MariaDB URLs with cloud/.env taking precedence."""
+
+    cloud_env = _load_env_file(CLOUD_ENV_PATH, keep_quotes=keep_quotes)
+    root_env = _load_env_file(ROOT_DIR / ".env", keep_quotes=keep_quotes)
+    values: dict[str, str] = {}
+    redis_url = (
+        _value_from_environ("CLOUD_REDIS_URL")
+        or cloud_env.get("CLOUD_REDIS_URL")
+        or _value_from_environ("REDIS_URL")
+        or root_env.get("REDIS_URL")
+    )
+    mariadb_url = (
+        _value_from_environ("CLOUD_MARIADB_URL")
+        or cloud_env.get("CLOUD_MARIADB_URL")
+        or _value_from_environ("MARIADB_URL")
+        or root_env.get("MARIADB_URL")
+    )
+    if redis_url:
+        values["REDIS_URL"] = redis_url
+    if mariadb_url:
+        values["MARIADB_URL"] = mariadb_url
+    return values
+
+
+def _container_localhost_url(url: str | None) -> str | None:
+    if not url:
+        return None
+    cleaned = _strip_surrounding_quotes(str(url).strip())
+    if not cleaned:
+        return None
+    return (
+        cleaned.replace("127.0.0.1", "host.docker.internal")
+        .replace("localhost", "host.docker.internal")
+    )
+
+
+def apply_cloud_connection_overrides(
+    target: dict[str, str],
+    template_values: Mapping[str, str],
+    *,
+    redis_key: str = "REDIS_URL",
+    mariadb_key: str = "MARIADB_URL",
+    docker_network_hosts: bool = True,
+) -> None:
+    """Apply cloud connection URLs to a service env template.
+
+    Cloud services read CLOUD_REDIS_URL/CLOUD_MARIADB_URL from cloud/.env first,
+    then fall back to the repository root REDIS_URL/MARIADB_URL. Generated
+    service env files still expose the conventional REDIS_URL/MARIADB_URL keys.
+    """
+
+    cloud_env = _load_env_file(CLOUD_ENV_PATH, keep_quotes=True)
+    cloud_redis_url = _value_from_environ("CLOUD_REDIS_URL") or cloud_env.get(
+        "CLOUD_REDIS_URL"
+    )
+    cloud_mariadb_url = _value_from_environ("CLOUD_MARIADB_URL") or cloud_env.get(
+        "CLOUD_MARIADB_URL"
+    )
+    values = load_cloud_connection_values(keep_quotes=True)
+    redis_url = cloud_redis_url or values.get("REDIS_URL")
+    mariadb_url = cloud_mariadb_url or values.get("MARIADB_URL")
+    if cloud_redis_url:
+        redis_url = _container_localhost_url(redis_url)
+    elif docker_network_hosts:
+        redis_url = normalize_redis_url(redis_url)
+    if cloud_mariadb_url:
+        mariadb_url = _container_localhost_url(mariadb_url)
+    elif docker_network_hosts:
+        mariadb_url = normalize_mariadb_url(mariadb_url)
+    if redis_url:
+        set_value_from_template(
+            target,
+            template_values,
+            redis_key,
+            redis_url,
+            quote='"',
+        )
+    if mariadb_url:
+        set_value_from_template(
+            target,
+            template_values,
+            mariadb_key,
+            mariadb_url,
+            quote='"',
+        )
 
 
 class RegistryResolutionError(RuntimeError):

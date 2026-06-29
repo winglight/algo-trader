@@ -2734,6 +2734,49 @@ const buildSubscriptionId = (stream: string, symbol: string, timeframe?: string 
   return `${normalizedSymbol}|${normalizedStream}`;
 };
 
+const syncWorkflowPrimarySymbolFromMarketNode = (
+  workflow: StudioWorkflowDefinition,
+  node: StudioWorkflowNodeDefinition,
+  config: Record<string, unknown>
+): StudioWorkflowDefinition => {
+  if (!['source.market_bars', 'input.market_bars'].includes(node.type)) {
+    return workflow;
+  }
+  const symbol = String(config.symbol ?? '').trim().toUpperCase();
+  if (!symbol) {
+    return workflow;
+  }
+  const syncSubscription = (item: StudioSubscriptionTargetDefinition): StudioSubscriptionTargetDefinition => {
+    if (String(item.stream || 'bars') !== 'bars') {
+      return item;
+    }
+    const timeframe = item.timeframe ?? workflow.executionProfile.timeframe ?? null;
+    return {
+      ...item,
+      symbol,
+      subscriptionId: buildSubscriptionId('bars', symbol, timeframe)
+    };
+  };
+  return {
+    ...workflow,
+    executionProfile: {
+      ...workflow.executionProfile,
+      symbol,
+      subscriptionTargets: (workflow.executionProfile.subscriptionTargets ?? []).map(syncSubscription)
+    },
+    universeSpec: {
+      ...(workflow.universeSpec ?? { symbols: [] }),
+      symbols: [symbol]
+    },
+    dataSubscriptionSpec: workflow.dataSubscriptionSpec
+      ? {
+          ...workflow.dataSubscriptionSpec,
+          subscriptions: (workflow.dataSubscriptionSpec.subscriptions ?? []).map(syncSubscription)
+        }
+      : workflow.dataSubscriptionSpec
+  };
+};
+
 const deriveWorkflowSubscriptions = (workflow: StudioWorkflowDefinition | null): StudioSubscriptionTargetDefinition[] => {
   if (!workflow) {
     return [];
@@ -5100,17 +5143,21 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
     try {
       const parsed = parseNodeConfigFromEditor(nodeConfigText);
-      updateWorkflowDraft((current) => ({
-        ...current,
-        nodes: current.nodes.map((node) =>
-          node.nodeId === selectedEditorNodeId
-            ? {
-                ...node,
-                config: parsed
-              }
-            : node
-        )
-      }));
+      updateWorkflowDraft((current) => {
+        const selectedNode = current.nodes.find((node) => node.nodeId === selectedEditorNodeId);
+        const nextWorkflow = {
+          ...current,
+          nodes: current.nodes.map((node) =>
+            node.nodeId === selectedEditorNodeId
+              ? {
+                  ...node,
+                  config: parsed
+                }
+              : node
+          )
+        };
+        return selectedNode ? syncWorkflowPrimarySymbolFromMarketNode(nextWorkflow, selectedNode, parsed) : nextWorkflow;
+      });
       setError(null);
     } catch (parseError) {
       setError(parseError instanceof Error ? parseError.message : 'Invalid node config JSON');

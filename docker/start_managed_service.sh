@@ -15,6 +15,23 @@ shift 5
 
 cd /app
 
+if [[ -n "${CLOUD_REDIS_URL:-}" ]]; then
+  export REDIS_URL="${CLOUD_REDIS_URL}"
+fi
+if [[ -n "${CLOUD_MARIADB_URL:-}" ]]; then
+  export MARIADB_URL="${CLOUD_MARIADB_URL}"
+fi
+if [[ -n "${REDIS_URL:-}" ]]; then
+  REDIS_URL="${REDIS_URL//127.0.0.1/host.docker.internal}"
+  REDIS_URL="${REDIS_URL//localhost/host.docker.internal}"
+  export REDIS_URL
+fi
+if [[ -n "${MARIADB_URL:-}" ]]; then
+  MARIADB_URL="${MARIADB_URL//127.0.0.1/host.docker.internal}"
+  MARIADB_URL="${MARIADB_URL//localhost/host.docker.internal}"
+  export MARIADB_URL
+fi
+
 declare -A PRESERVED_ENV=()
 while IFS='=' read -r name value; do
   case "${name}" in

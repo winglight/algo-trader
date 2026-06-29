@@ -1232,6 +1232,19 @@ class StrategyStudioWorkflowEngine:
                         message=f"Unsupported node type `{node.type}`.",
                     )
                 )
+            if node.type == "decision.signal_rule_engine":
+                strategy_type = str(node.config.get("strategyType") or node.config.get("strategy") or "").strip()
+                if not strategy_type:
+                    issues.append(
+                        StrategyStudioWorkflowValidationIssue(
+                            severity="error",
+                            path=f"nodes[{index}].config.strategyType",
+                            message=(
+                                "decision.signal_rule_engine nodes must set config.strategyType so backtest, "
+                                "simulation, and shared strategy semantics can identify the rule implementation."
+                            ),
+                        )
+                    )
 
         for index, edge in enumerate(workflow.edges):
             if edge.from_node_id not in nodes_by_id:
