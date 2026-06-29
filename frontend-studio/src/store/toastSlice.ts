@@ -35,7 +35,7 @@ const initialState: ToastState = {
   items: []
 };
 
-const DEFAULT_DURATION = 3000;
+const DEFAULT_DURATION = 5000;
 
 const toastSlice = createSlice({
   name: 'toast',
