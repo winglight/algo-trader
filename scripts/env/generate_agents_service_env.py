@@ -12,8 +12,8 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from scripts.env._env_shared import (  # noqa: E402
+    apply_cloud_connection_overrides,
     apply_overrides,
-    apply_docker_connection_overrides,
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
@@ -79,12 +79,7 @@ def _default_content() -> str:
     )
     apply_overrides(config, shared_env)
     apply_root_env_overrides(config)
-    apply_docker_connection_overrides(
-        config,
-        template_values,
-        redis_keys=("REDIS_URL",),
-        mariadb_keys=("MARIADB_URL",),
-    )
+    apply_cloud_connection_overrides(config, template_values)
     return render_env_template(TEMPLATE_PATH, config)
 
 

@@ -11,6 +11,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from scripts.env._env_shared import (  # noqa: E402
+    apply_cloud_connection_overrides,
     load_env_file,
     resolve_service_registry_host,
     render_env_template,
@@ -71,6 +72,7 @@ def _default_content() -> str:
     }
     for key, value in computed.items():
         set_value_from_template(config, template_values, key, value)
+    apply_cloud_connection_overrides(config, template_values)
     return render_env_template(TEMPLATE_PATH, config)
 
 
