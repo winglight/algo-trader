@@ -595,12 +595,12 @@ function StudioResearchInboxPage({
     sourceId: string,
     status: EvaluationRunStatus,
     message: string,
-    options: { source?: StudioResearchSource | null; evaluation?: Record<string, unknown> | null } = {}
+    options: { source?: StudioResearchSource | null; evaluation?: Record<string, unknown> | null; resetLogs?: boolean } = {}
   ) => {
     const updatedAt = new Date().toISOString();
     const title = options.source?.title ?? sourceTitleById(sourceId);
     setActiveEvaluationRun((current) => {
-      const base: EvaluationRunState = current?.sourceId === sourceId ? current : {
+      const base: EvaluationRunState = current?.sourceId === sourceId && !options.resetLogs ? current : {
         sourceId,
         title,
         status,
@@ -1120,7 +1120,7 @@ function StudioResearchInboxPage({
     setFeedback(null);
     setEvaluatingSourceId(sourceId);
     setEvaluationModalOpen(true);
-    updateEvaluationRun(sourceId, 'queued', 'Queueing evaluation request.');
+    updateEvaluationRun(sourceId, 'queued', 'Queueing evaluation request.', { resetLogs: true });
     try {
       const result = await evaluateResearchSource(sourceId);
       if (!result.ok) {
