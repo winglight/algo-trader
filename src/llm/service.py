@@ -1097,6 +1097,9 @@ def _consume_stream_value(
             return
         status = value.get("status")
         direct_content = value.get("content")
+        if isinstance(direct_content, str) and _safe_parse_json(direct_content.strip()) is not None:
+            full_content_holder["value"] = direct_content
+            return
         if (
             isinstance(status, str)
             and status.strip().lower() in {"success", "completed", "done"}
@@ -1288,7 +1291,24 @@ def _unwrap_nested_json_text(value: Any) -> Any:
     if isinstance(value, str):
         nested = _safe_parse_json(value.strip())
         if nested is not None:
-            return nested
+            return _unwrap_nested_json_text(nested)
+    if isinstance(value, Mapping):
+        content = value.get("content")
+        if isinstance(content, str) and content.strip():
+            nested = _safe_parse_json(content.strip())
+            if nested is not None:
+                return _unwrap_nested_json_text(nested)
+        choices = value.get("choices")
+        if isinstance(choices, Sequence) and choices:
+            first = choices[0]
+            if isinstance(first, Mapping):
+                message = first.get("message")
+                if isinstance(message, Mapping):
+                    message_content = message.get("content")
+                    if isinstance(message_content, str) and message_content.strip():
+                        nested = _safe_parse_json(message_content.strip())
+                        if nested is not None:
+                            return _unwrap_nested_json_text(nested)
     return value
 
 
