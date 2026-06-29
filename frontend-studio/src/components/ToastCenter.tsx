@@ -19,6 +19,7 @@ interface ToastMessageProps {
   onDismiss: (id: string) => void;
 }
 
+const ERROR_AUTO_DISMISS_MS = 5000;
 const recentConsoleMessages: string[] = [];
 const MAX_CONSOLE_MESSAGES = 30;
 
@@ -114,16 +115,21 @@ const ToastMessage = ({ id, title, message, variant, statusCode, debug, duration
   const [copied, setCopied] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [submitFailed, setSubmitFailed] = useState(false);
+  const [autoDismissEnabled, setAutoDismissEnabled] = useState(true);
   const issuePayload = useMemo(
     () => buildIssuePayload(message, title, statusCode, debug),
     [debug, message, statusCode, title]
   );
   const detailText = useMemo(() => issueText(issuePayload), [issuePayload]);
+  const effectiveDuration = variant === 'error' ? ERROR_AUTO_DISMISS_MS : duration ?? ERROR_AUTO_DISMISS_MS;
 
   useEffect(() => {
-    const timer = window.setTimeout(() => onDismiss(id), duration ?? 3000);
+    if (!autoDismissEnabled) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => onDismiss(id), effectiveDuration);
     return () => window.clearTimeout(timer);
-  }, [duration, id, onDismiss]);
+  }, [autoDismissEnabled, effectiveDuration, id, onDismiss]);
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(detailText);
@@ -143,7 +149,14 @@ const ToastMessage = ({ id, title, message, variant, statusCode, debug, duration
   };
 
   return (
-    <div className={`${styles.toast} ${styles[variant]}`}>
+    <div
+      className={`${styles.toast} ${styles[variant]}`}
+      onClickCapture={() => {
+        if (variant === 'error') {
+          setAutoDismissEnabled(false);
+        }
+      }}
+    >
       <div className={styles.content}>
         {title ? <div className={styles.title}>{title}</div> : null}
         <div className={styles.message}>

@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type DragEvent, type ReactNode, type UIEvent } from 'react';
+import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type DragEvent, type ReactNode, type UIEvent } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
@@ -440,6 +440,16 @@ const buildAgentRunMessageGroups = (
   }
   const assignedRunIds = new Set<string>();
   const messages = session.messages.filter((message) => !isDefaultAgentWelcomeMessage(message));
+  const failureMessageActionIds = new Set(
+    messages
+      .filter((message) => message.role === 'assistant')
+      .map((message) => {
+        const match = message.content.match(/`([^`]+)` 执行失败/);
+        return typeof match?.[1] === 'string' ? match[1] : null;
+      })
+      .filter((actionId): actionId is string => Boolean(actionId))
+  );
+  const displayRuns = visibleRuns.filter((run) => !(run.status === 'failed' && failureMessageActionIds.has(run.actionId)));
   for (const message of messages) {
     const actionId = agentRunAnchorActionId(message);
     if (!actionId) {
@@ -449,7 +459,7 @@ const buildAgentRunMessageGroups = (
     if (!Number.isFinite(messageTime)) {
       continue;
     }
-    const candidate = visibleRuns
+    const candidate = displayRuns
       .filter((run) => run.actionId === actionId && !assignedRunIds.has(run.runId))
       .map((run) => ({ run, distance: Math.abs(new Date(run.createdAt).getTime() - messageTime) }))
       .filter((item) => Number.isFinite(item.distance) && item.distance <= 5 * 60 * 1000)
@@ -460,7 +470,7 @@ const buildAgentRunMessageGroups = (
     assignedRunIds.add(candidate.runId);
     byMessageId.set(message.messageId, [...(byMessageId.get(message.messageId) ?? []), candidate]);
   }
-  const unanchored = visibleRuns.filter((run) => !assignedRunIds.has(run.runId));
+  const unanchored = displayRuns.filter((run) => !assignedRunIds.has(run.runId));
   return { byMessageId, unanchored };
 };
 
@@ -3470,8 +3480,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     () => getVisibleAgentRunsForSession(agentRuns, agentSession),
     [agentRuns, agentSession]
   );
+  const agentRunMessageGroups = useMemo(
+    () => buildAgentRunMessageGroups(agentSession, visibleAgentRuns),
+    [agentSession, visibleAgentRuns]
+  );
   const visibleAgentRunScrollSignature = visibleAgentRuns
-    .slice(0, 3)
+    .filter(shouldShowAgentRunProgress)
     .map((run) => `${run.runId}:${run.status}:${Math.round(run.progress)}`)
     .join('|');
 
@@ -3521,6 +3535,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const visibleAgentHistoryRuns = useMemo(
     () => getVisibleAgentRunsForSession(agentRuns, selectedAgentHistorySession),
     [agentRuns, selectedAgentHistorySession]
+  );
+  const agentHistoryRunMessageGroups = useMemo(
+    () => buildAgentRunMessageGroups(selectedAgentHistorySession, visibleAgentHistoryRuns),
+    [selectedAgentHistorySession, visibleAgentHistoryRuns]
   );
   const visibleAgentHistorySessions = useMemo(
     () => agentSessions.slice(0, visibleAgentHistoryCount),
@@ -6374,6 +6392,59 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
   };
 
+  const renderAgentRunCard = (run: StudioAgentRun, scope: 'dialog' | 'history'): ReactNode => {
+    if (!shouldShowAgentRunProgress(run)) {
+      return null;
+    }
+    const retryWorkflow = scope === 'dialog'
+      ? () => void handleRunAgentAction({ actionId: 'generate_workflow', command: '/generate_workflow' })
+      : () => void handleRunAgentHistoryAction({ actionId: 'generate_workflow', command: '/generate_workflow' });
+    return (
+      <div className={styles.agentRunBubble}>
+        <div className={styles.agentRunHeader}>
+          <strong>{formatAgentRunAction(run.actionId)}</strong>
+          <span>{run.status} · {Math.round(run.progress)}%</span>
+        </div>
+        <div className={styles.agentRunProgressTrack}>
+          <div className={styles.agentRunProgressFill} style={{ width: `${Math.max(0, Math.min(run.progress, 100))}%` }} />
+        </div>
+        <div className={styles.agentRunSteps}>
+          {run.steps.map((step) => (
+            <span key={step.stepId} className={clsx(styles.agentRunStep, styles[`agentRunStep_${step.status}`])}>
+              {step.title}
+            </span>
+          ))}
+        </div>
+        {run.error ? <div className={styles.agentRunError}>{run.error}</div> : null}
+        {run.status === 'queued' || run.status === 'running' ? (
+          <div className={styles.agentRunActions}>
+            <button
+              type="button"
+              className={clsx(styles.secondaryButton, styles.agentRunCancelButton)}
+              onClick={() => void handleCancelAgentRun(run)}
+              aria-label="Cancel run"
+              title="Cancel run"
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
+        {run.status === 'failed' && run.actionId === 'generate_workflow' ? (
+          <div className={styles.agentRunActions}>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={retryWorkflow}
+              disabled={scope === 'dialog' ? agentBusy : agentHistoryBusy}
+            >
+              Regenerate Workflow
+            </button>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   const handleAgentHistoryScroll = (event: UIEvent<HTMLDivElement>) => {
     const target = event.currentTarget;
     if (target.scrollTop + target.clientHeight >= target.scrollHeight - 24) {
@@ -6694,108 +6765,77 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   {agentSession ? (
                     <>
                       {agentSession.messages.filter((message) => !isDefaultAgentWelcomeMessage(message)).map((message) => (
-                        <div
-                          key={message.messageId}
-                          className={clsx(
-                            styles.agentMessageRow,
-                            message.role === 'user' ? styles.agentMessageRowUser : styles.agentMessageRowAssistant
-                          )}
-                        >
-                          <div className={styles.agentMessageBubble}>
-                            <div className={styles.agentMessageMeta}>
-                              <strong>{message.role === 'user' ? 'user' : 'agent'}</strong>
-                              <span>{formatTime(message.createdAt)}</span>
-                            </div>
-                            <div
-                              className={clsx(
-                                styles.agentMessageContent,
-                                expandedAgentMessageIds.has(message.messageId)
-                                  ? styles.agentMessageContentExpanded
-                                  : styles.agentMessageContentCollapsed
-                              )}
-                              role="button"
-                              tabIndex={0}
-                              title={expandedAgentMessageIds.has(message.messageId) ? 'Collapse message' : 'Expand message'}
-                              onClick={() => toggleAgentMessageExpanded(message.messageId)}
-                              onKeyDown={(event) => {
-                                if (event.key === 'Enter' || event.key === ' ') {
-                                  event.preventDefault();
-                                  toggleAgentMessageExpanded(message.messageId);
-                                }
-                              }}
-                            >
-                              {message.content}
-                            </div>
-                            {message.attachments?.length ? (
-                              <div className={styles.agentMessageAttachmentList}>
-                                {message.attachments.map((attachment) => (
-                                  <span key={attachment.name} className={styles.agentMessageAttachment}>
-                                    {attachment.name}
-                                  </span>
-                                ))}
+                        <Fragment key={message.messageId}>
+                          <div
+                            className={clsx(
+                              styles.agentMessageRow,
+                              message.role === 'user' ? styles.agentMessageRowUser : styles.agentMessageRowAssistant
+                            )}
+                          >
+                            <div className={styles.agentMessageBubble}>
+                              <div className={styles.agentMessageMeta}>
+                                <strong>{message.role === 'user' ? 'user' : 'agent'}</strong>
+                                <span>{formatTime(message.createdAt)}</span>
                               </div>
-                            ) : null}
-                            {getAgentMessageActions(message).length ? (
-                              <div className={styles.cardActions}>
-                                {getAgentMessageActions(message).map((action) => (
-                                  <button
-                                    key={`${action.actionId}-${action.command}`}
-                                    type="button"
-                                    className={action.variant === 'primary' ? styles.primaryButton : styles.secondaryButton}
-                                    onClick={() => void handleRunAgentAction(action)}
-                                    disabled={agentBusy}
-                                  >
-                                    {getAgentActionLabel(agentSession, action)}
-                                  </button>
-                                ))}
+                              <div
+                                className={clsx(
+                                  styles.agentMessageContent,
+                                  expandedAgentMessageIds.has(message.messageId)
+                                    ? styles.agentMessageContentExpanded
+                                    : styles.agentMessageContentCollapsed
+                                )}
+                                role="button"
+                                tabIndex={0}
+                                title={expandedAgentMessageIds.has(message.messageId) ? 'Collapse message' : 'Expand message'}
+                                onClick={() => toggleAgentMessageExpanded(message.messageId)}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Enter' || event.key === ' ') {
+                                    event.preventDefault();
+                                    toggleAgentMessageExpanded(message.messageId);
+                                  }
+                                }}
+                              >
+                                {message.content}
                               </div>
-                            ) : null}
+                              {message.attachments?.length ? (
+                                <div className={styles.agentMessageAttachmentList}>
+                                  {message.attachments.map((attachment) => (
+                                    <span key={attachment.name} className={styles.agentMessageAttachment}>
+                                      {attachment.name}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {getAgentMessageActions(message).length ? (
+                                <div className={styles.cardActions}>
+                                  {getAgentMessageActions(message).map((action) => (
+                                    <button
+                                      key={`${action.actionId}-${action.command}`}
+                                      type="button"
+                                      className={action.variant === 'primary' ? styles.primaryButton : styles.secondaryButton}
+                                      onClick={() => void handleRunAgentAction(action)}
+                                      disabled={agentBusy}
+                                    >
+                                      {getAgentActionLabel(agentSession, action)}
+                                    </button>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
                           </div>
-                        </div>
+                          {(agentRunMessageGroups.byMessageId.get(message.messageId) ?? []).map((run) => (
+                            <div key={run.runId} className={clsx(styles.agentMessageRow, styles.agentMessageRowAssistant)}>
+                              <div className={styles.agentMessageBubble}>
+                                {renderAgentRunCard(run, 'dialog')}
+                              </div>
+                            </div>
+                          ))}
+                        </Fragment>
                       ))}
-                      {visibleAgentRuns.slice(0, 3).map((run) => (
+                      {agentRunMessageGroups.unanchored.map((run) => (
                         <div key={run.runId} className={clsx(styles.agentMessageRow, styles.agentMessageRowAssistant)}>
-                          <div className={clsx(styles.agentMessageBubble, styles.agentRunBubble)}>
-                            <div className={styles.agentRunHeader}>
-                              <strong>{formatAgentRunAction(run.actionId)}</strong>
-                              <span>{run.status} · {Math.round(run.progress)}%</span>
-                            </div>
-                            <div className={styles.agentRunProgressTrack}>
-                              <div className={styles.agentRunProgressFill} style={{ width: `${Math.max(0, Math.min(run.progress, 100))}%` }} />
-                            </div>
-                            <div className={styles.agentRunSteps}>
-                              {run.steps.map((step) => (
-                                <span key={step.stepId} className={clsx(styles.agentRunStep, styles[`agentRunStep_${step.status}`])}>
-                                  {step.title}
-                                </span>
-                              ))}
-                            </div>
-                            {run.error ? <div className={styles.agentRunError}>{run.error}</div> : null}
-                            {run.status === 'queued' || run.status === 'running' ? (
-                              <div className={styles.agentRunActions}>
-                                <button
-                                  type="button"
-                                  className={clsx(styles.secondaryButton, styles.agentRunCancelButton)}
-                                  onClick={() => void handleCancelAgentRun(run)}
-                                  aria-label="Cancel run"
-                                  title="Cancel run"
-                                >
-                                  ×
-                                </button>
-                              </div>
-                            ) : null}
-                            {run.status === 'failed' && run.actionId === 'generate_workflow' ? (
-                              <div className={styles.agentRunActions}>
-                                <button
-                                  type="button"
-                                  className={styles.secondaryButton}
-                                  onClick={() => void handleRunAgentAction({ actionId: 'generate_workflow', command: '/generate_workflow' })}
-                                  disabled={agentBusy}
-                                >
-                                  Regenerate Workflow
-                                </button>
-                              </div>
-                            ) : null}
+                          <div className={styles.agentMessageBubble}>
+                            {renderAgentRunCard(run, 'dialog')}
                           </div>
                         </div>
                       ))}
@@ -9853,70 +9893,38 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               </div>
               <div className={styles.timelineList}>
                   {selectedAgentHistorySession.messages.filter((message) => !isDefaultAgentWelcomeMessage(message)).map((message) => (
-                  <div key={message.messageId} className={styles.timelineItem}>
-                    <strong>{message.role}</strong>
-                    <div className={styles.agentMessageContent}>{message.content}</div>
-                    {getAgentMessageActions(message).length ? (
-                      <div className={styles.cardActions}>
-                        {getAgentMessageActions(message).map((action) => (
-                          <button
-                            key={`${action.actionId}-${action.command}`}
-                            type="button"
-                            className={action.variant === 'primary' ? styles.primaryButton : styles.secondaryButton}
-                            onClick={() => void handleRunAgentHistoryAction(action)}
-                            disabled={agentHistoryBusy}
-                          >
-                            {getAgentActionLabel(selectedAgentHistorySession, action)}
-                          </button>
-                        ))}
+                    <Fragment key={message.messageId}>
+                      <div className={styles.timelineItem}>
+                        <strong>{message.role}</strong>
+                        <div className={styles.agentMessageContent}>{message.content}</div>
+                        {getAgentMessageActions(message).length ? (
+                          <div className={styles.cardActions}>
+                            {getAgentMessageActions(message).map((action) => (
+                              <button
+                                key={`${action.actionId}-${action.command}`}
+                                type="button"
+                                className={action.variant === 'primary' ? styles.primaryButton : styles.secondaryButton}
+                                onClick={() => void handleRunAgentHistoryAction(action)}
+                                disabled={agentHistoryBusy}
+                              >
+                                {getAgentActionLabel(selectedAgentHistorySession, action)}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
-                    ) : null}
-                  </div>
-                ))}
-                {visibleAgentHistoryRuns.slice(0, 3).map((run) => (
-                  <div key={run.runId} className={clsx(styles.timelineItem, styles.agentRunBubble)}>
-                    <div className={styles.agentRunHeader}>
-                      <strong>{formatAgentRunAction(run.actionId)}</strong>
-                      <span>{run.status} · {Math.round(run.progress)}%</span>
-                    </div>
-                    <div className={styles.agentRunProgressTrack}>
-                      <div className={styles.agentRunProgressFill} style={{ width: `${Math.max(0, Math.min(run.progress, 100))}%` }} />
-                    </div>
-                    <div className={styles.agentRunSteps}>
-                      {run.steps.map((step) => (
-                        <span key={step.stepId} className={clsx(styles.agentRunStep, styles[`agentRunStep_${step.status}`])}>
-                          {step.title}
-                        </span>
+                      {(agentHistoryRunMessageGroups.byMessageId.get(message.messageId) ?? []).map((run) => (
+                        <div key={run.runId} className={styles.timelineItem}>
+                          {renderAgentRunCard(run, 'history')}
+                        </div>
                       ))}
+                    </Fragment>
+                  ))}
+                  {agentHistoryRunMessageGroups.unanchored.map((run) => (
+                    <div key={run.runId} className={styles.timelineItem}>
+                      {renderAgentRunCard(run, 'history')}
                     </div>
-                    {run.error ? <div className={styles.agentRunError}>{run.error}</div> : null}
-                    {run.status === 'queued' || run.status === 'running' ? (
-                      <div className={styles.agentRunActions}>
-                        <button
-                          type="button"
-                          className={clsx(styles.secondaryButton, styles.agentRunCancelButton)}
-                          onClick={() => void handleCancelAgentRun(run)}
-                          aria-label="Cancel run"
-                          title="Cancel run"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ) : null}
-                    {run.status === 'failed' && run.actionId === 'generate_workflow' ? (
-                      <div className={styles.agentRunActions}>
-                        <button
-                          type="button"
-                          className={styles.secondaryButton}
-                          onClick={() => void handleRunAgentHistoryAction({ actionId: 'generate_workflow', command: '/generate_workflow' })}
-                          disabled={agentHistoryBusy}
-                        >
-                          Regenerate Workflow
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
+                  ))}
               </div>
               <div className={styles.agentComposer}>
                 {agentHistoryError ? <div className={styles.errorBanner}>{agentHistoryError}</div> : null}
