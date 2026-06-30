@@ -101,6 +101,8 @@ class _FakeLatestPriceClient:
             "price": 30624.25,
             "last": 30624.25,
             "close": 30624.25,
+            "metadata": {"subscriptions": [{"subscription_id": symbol}]},
+            "subscriptions": [{"subscription_id": symbol}],
             "timestamp": "2026-06-22T01:13:09Z",
         }
 
@@ -131,8 +133,8 @@ def test_gateway_latest_price_route_exposes_market_data_service_path(tmp_path) -
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["symbol"] == "MNQ"
     assert payload["price"] == 30624.25
+    assert set(payload) == {"price"}
     assert client.symbols == ["MNQ"]
 
 

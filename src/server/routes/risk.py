@@ -98,6 +98,7 @@ async def list_risk_rules(
 @router.get(
     "/overview",
     response_model=RiskOverviewResponse,
+    response_model_exclude={"rules": {"items": {"__all__": {"notes"}}}},
     summary="Fetch risk rules, metrics, and recent events",
 )
 async def get_risk_overview(

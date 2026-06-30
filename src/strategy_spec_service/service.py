@@ -46,6 +46,7 @@ from src.common.market_data.api import MarketDataServiceUnavailable
 from src.common.market_data.api import MarketDataSubscriptionStartRequest
 from src.common.market_data.api import MarketDataSubscriptionStopRequest
 from src.common.market_data.history_cache import RedisHistoryBarCache
+from src.ib.contract_builder import ContractParams, IBContractFactory
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 from src.server.orders import OrderServiceClient, OrderServiceError
@@ -116,7 +117,6 @@ _DEFAULT_ENTRY_COOLDOWN_SECONDS = 120.0
 _RUNTIME_LOG_GROUP_FETCH_LIMIT = 50
 _RUNTIME_UPDATE_CHANNEL = "strategy_spec.runtime"
 _NOTIFICATIONS_CHANNEL = "notifications"
-_RISK_ALERT_CHANNEL = "risk.alert"
 _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
 _RUNTIME_CONTRACT_IDENTITY_TTL_SECONDS = 2 * 60 * 60.0
 _WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS = 8.0
@@ -1368,6 +1368,21 @@ class StrategySpecService:
                 by_alias=True,
             ),
         }
+        try:
+            payload["runtimeLogGroups"] = (
+                await self.get_runtime_log_groups(
+                    deployment_id,
+                    limit=1,
+                    recover_market_data=False,
+                    load_history_snapshots=True,
+                    compact_payload=True,
+                )
+            ).model_dump(mode="json", by_alias=True)
+        except Exception:
+            LOGGER.exception(
+                "Failed to attach runtime log groups to strategy spec runtime update for deployment %s",
+                deployment_id,
+            )
         signature = self._publish_signature(self._strip_runtime_publish_volatility(payload))
         if self._runtime_update_publish_signatures.get(deployment_id) == signature:
             return
@@ -1480,19 +1495,8 @@ class StrategySpecService:
             "read": False,
             "metadata": metadata,
         }
-        alert_payload = {
-            "id": f"strategy-spec-order-rejected:{intent_id}",
-            "rule_id": "strategy_spec.orders.rejected_after_risk",
-            "symbol": symbol,
-            "level": "critical",
-            "message": message,
-            "created_at": notification_payload["created_at"],
-            "timestamp": notification_payload["created_at"],
-            "metrics": metadata,
-        }
         try:
             await self._event_publisher.publish(_NOTIFICATIONS_CHANNEL, notification_payload)
-            await self._event_publisher.publish(_RISK_ALERT_CHANNEL, alert_payload)
         except Exception:
             LOGGER.exception(
                 "Failed to publish Strategy Spec order submission alert for deployment %s intent %s",
@@ -1566,19 +1570,8 @@ class StrategySpecService:
             "read": False,
             "metadata": metadata,
         }
-        alert_payload = {
-            "id": f"strategy-spec-order-blocked:{intent_id}",
-            "rule_id": "strategy_spec.orders.blocked_before_submission",
-            "symbol": symbol,
-            "level": "critical",
-            "message": message,
-            "created_at": notification_payload["created_at"],
-            "timestamp": notification_payload["created_at"],
-            "metrics": metadata,
-        }
         try:
             await self._event_publisher.publish(_NOTIFICATIONS_CHANNEL, notification_payload)
-            await self._event_publisher.publish(_RISK_ALERT_CHANNEL, alert_payload)
         except Exception:
             LOGGER.exception(
                 "Failed to publish Strategy Spec order pre-submission alert for deployment %s intent %s",
@@ -4084,9 +4077,11 @@ class StrategySpecService:
         contract_id = identity.get("contract_id") or identity.get("contractId")
         if contract_id is not None:
             try:
-                return f"conid:{int(contract_id)}"
+                normalized_contract_id = int(contract_id)
             except (TypeError, ValueError):
-                pass
+                normalized_contract_id = 0
+            if normalized_contract_id > 0:
+                return f"conid:{normalized_contract_id}"
         local_symbol = str(
             identity.get("local_symbol") or identity.get("localSymbol") or ""
         ).strip().upper()
@@ -4216,9 +4211,61 @@ class StrategySpecService:
             if expires_at > now_mono:
                 return dict(cached_identity)
             self._runtime_contract_identity_cache.pop(symbol, None)
+        spec_identity = self._resolve_spec_contract_identity_from_symbol(symbol)
+        self._populate_runtime_contract_identity(identity, [spec_identity])
+        if self._contract_identity_token(identity) is not None:
+            self._runtime_contract_identity_cache[symbol] = (
+                now_mono + self._runtime_contract_identity_ttl_seconds,
+                dict(identity),
+            )
+            return identity
         market_data_client = await self._ensure_market_data_client()
         if market_data_client is None:
             return identity
+        list_subscriptions = getattr(market_data_client, "list_subscriptions", None)
+        if callable(list_subscriptions):
+            try:
+                subscription_configs = await list_subscriptions(
+                    include_historical=False,
+                    symbols=[symbol],
+                    cache_ttl_seconds=2.0,
+                )
+            except Exception as exc:
+                LOGGER.warning(
+                    "Unable to inspect Strategy Spec runtime contract subscription identity for %s: %s",
+                    symbol,
+                    exc,
+                )
+            else:
+                subscription_sources: list[Mapping[str, Any]] = []
+                for config in subscription_configs or []:
+                    if hasattr(config, "model_dump"):
+                        payload = config.model_dump(mode="python", exclude_none=True)
+                    elif isinstance(config, Mapping):
+                        payload = dict(config)
+                    else:
+                        payload = {}
+                    config_symbol = self._string_or_none(payload.get("symbol"))
+                    if config_symbol is not None and config_symbol.strip().upper() != symbol:
+                        continue
+                    subscription_sources.append(payload)
+                    for key in (
+                        "metadata",
+                        "symbol_state",
+                        "symbol_metadata",
+                        "contract",
+                        "contractIdentity",
+                    ):
+                        nested = payload.get(key)
+                        if isinstance(nested, Mapping):
+                            subscription_sources.append(nested)
+                self._populate_runtime_contract_identity(identity, subscription_sources)
+                if self._contract_identity_token(identity) is not None:
+                    self._runtime_contract_identity_cache[symbol] = (
+                        now_mono + self._runtime_contract_identity_ttl_seconds,
+                        dict(identity),
+                    )
+                    return identity
         try:
             latest_price = await market_data_client.fetch_latest_price(symbol)
         except Exception as exc:
@@ -4243,12 +4290,86 @@ class StrategySpecService:
                 source_metadata = latest_metadata.get("metadata")
                 if isinstance(source_metadata, Mapping):
                     sources.append(source_metadata)
-        seen_source_ids = {id(source) for source in sources}
-        for source in list(sources):
-            for nested_key in ("latest_price", "metadata", "contract", "contractIdentity"):
+        self._populate_runtime_contract_identity(identity, sources)
+        if self._contract_identity_token(identity) is not None:
+            self._runtime_contract_identity_cache[symbol] = (
+                now_mono + self._runtime_contract_identity_ttl_seconds,
+                dict(identity),
+            )
+        return identity
+
+    def _resolve_spec_contract_identity_from_symbol(self, symbol: str) -> dict[str, Any]:
+        identity: dict[str, Any] = {"symbol": symbol}
+        if not self._is_index_future_symbol(symbol):
+            return identity
+        try:
+            built = IBContractFactory().build(
+                ContractParams(
+                    symbol=symbol,
+                    sec_type="FUT",
+                    exchange="CME",
+                    currency="USD",
+                )
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "Unable to resolve Strategy Spec contract identity from symbol %s: %s",
+                symbol,
+                exc,
+            )
+            return identity
+        contract = built.contract
+        sec_type = (
+            str(getattr(contract, "secType", None) or built.sec_type or "FUT").strip().upper()
+        )
+        exchange = self._string_or_none(getattr(contract, "exchange", None) or built.exchange)
+        currency = self._string_or_none(
+            getattr(contract, "currency", None) or built.currency or "USD"
+        )
+        local_symbol = self._string_or_none(
+            getattr(contract, "localSymbol", None) or built.local_symbol
+        )
+        last_trade_date = self._string_or_none(
+            getattr(contract, "lastTradeDateOrContractMonth", None)
+        )
+        contract_id = self._coerce_int(getattr(contract, "conId", None))
+        if contract_id is not None and contract_id <= 0:
+            contract_id = None
+        identity.update(
+            {
+                "sec_type": sec_type,
+                "secType": sec_type,
+                "exchange": exchange,
+                "currency": currency,
+                "local_symbol": local_symbol,
+                "localSymbol": local_symbol,
+                "contract_id": contract_id,
+                "contractId": contract_id,
+                "last_trade_date": last_trade_date,
+                "lastTradeDate": last_trade_date,
+            }
+        )
+        return identity
+
+    def _populate_runtime_contract_identity(
+        self,
+        identity: dict[str, Any],
+        sources: Iterable[Mapping[str, Any]],
+    ) -> None:
+        source_list = list(sources)
+        seen_source_ids = {id(source) for source in source_list}
+        for source in source_list:
+            for nested_key in (
+                "latest_price",
+                "metadata",
+                "contract",
+                "contractIdentity",
+                "symbol_state",
+                "symbol_metadata",
+            ):
                 nested = source.get(nested_key)
                 if isinstance(nested, Mapping) and id(nested) not in seen_source_ids:
-                    sources.append(nested)
+                    source_list.append(nested)
                     seen_source_ids.add(id(nested))
             for nested_key in ("attachments", "subscribers", "references"):
                 nested_items = source.get(nested_key)
@@ -4259,9 +4380,9 @@ class StrategySpecService:
                 for item in nested_items:
                     if not isinstance(item, Mapping) or id(item) in seen_source_ids:
                         continue
-                    sources.append(item)
+                    source_list.append(item)
                     seen_source_ids.add(id(item))
-        for source in sources:
+        for source in source_list:
             if identity.get("local_symbol") is None and identity.get("localSymbol") is None:
                 local_symbol = self._string_or_none(
                     source.get("local_symbol")
@@ -4308,12 +4429,6 @@ class StrategySpecService:
                 if sec_type is not None:
                     identity["sec_type"] = sec_type.strip().upper()
                     identity["secType"] = sec_type.strip().upper()
-        if self._contract_identity_token(identity) is not None:
-            self._runtime_contract_identity_cache[symbol] = (
-                now_mono + self._runtime_contract_identity_ttl_seconds,
-                dict(identity),
-            )
-        return identity
 
     @staticmethod
     def _resolve_daily_trade_limit_rule(effective_spec: Any) -> dict[str, Any] | None:
@@ -7790,6 +7905,7 @@ class StrategySpecService:
         limit: int = 4,
         recover_market_data: bool = False,
         load_history_snapshots: bool = True,
+        compact_payload: bool = True,
     ) -> StrategySpecRuntimeLogGroupsResponse:
         normalized_limit = max(1, min(int(limit), 20))
         deployment = await self.repository.get_deployment(deployment_id)
@@ -7854,17 +7970,17 @@ class StrategySpecService:
                 self.repository.list_runtime_events(
                     deployment_id=deployment_id,
                     event_type="signal",
-                    limit=normalized_limit,
+                    limit=group_fetch_limit,
                 ),
                 self.repository.list_runtime_events(
                     deployment_id=deployment_id,
                     event_type="risk",
-                    limit=normalized_limit,
+                    limit=group_fetch_limit,
                 ),
                 self.repository.list_runtime_events(
                     deployment_id=deployment_id,
                     event_type="order",
-                    limit=normalized_limit,
+                    limit=group_fetch_limit,
                 ),
             )
         )
@@ -7919,6 +8035,7 @@ class StrategySpecService:
                 *runtime_rows,
             ]
         )
+        risk_rows = self._prefer_runtime_business_risk_rows(risk_rows)
         if str(deployment.get("status") or "") == "running":
             latest_heartbeat_at = self._parse_datetime(deployment.get("last_heartbeat_at"))
             if latest_heartbeat_at is not None:
@@ -7948,6 +8065,15 @@ class StrategySpecService:
                     )
         processing_rows = processing_rows[:normalized_limit]
 
+        if compact_payload:
+            subscription_response_rows = [
+                self._compact_runtime_event_row(row) for row in subscription_response_rows
+            ]
+            processing_rows = [self._compact_runtime_event_row(row) for row in processing_rows]
+            signal_rows = [self._compact_runtime_event_row(row) for row in signal_rows]
+            risk_rows = [self._compact_runtime_event_row(row) for row in risk_rows]
+            order_rows = [self._compact_runtime_event_row(row) for row in order_rows]
+
         return StrategySpecRuntimeLogGroupsResponse(
             subscription=[
                 StrategySpecRuntimeEventSummary.model_validate(row)
@@ -7970,6 +8096,142 @@ class StrategySpecService:
                 for row in order_rows[:normalized_limit]
             ],
         )
+
+    @staticmethod
+    def _prefer_runtime_business_risk_rows(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        maintenance_events = {
+            "spec_runtime.registered",
+            "spec_runtime.unregistered",
+        }
+        business_rows = [
+            row
+            for row in rows
+            if str(row.get("event_name") or "").strip().lower() not in maintenance_events
+        ]
+        return business_rows or list(rows)
+
+    @classmethod
+    def _compact_runtime_event_row(cls, row: Mapping[str, Any]) -> dict[str, Any]:
+        compacted = dict(row)
+        payload = row.get("payload")
+        compacted["payload"] = (
+            cls._compact_runtime_event_payload(
+                str(row.get("event_type") or ""),
+                payload,
+            )
+            if isinstance(payload, Mapping)
+            else {}
+        )
+        return compacted
+
+    @classmethod
+    def _compact_runtime_event_payload(
+        cls,
+        event_type: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        common_keys = {
+            "action",
+            "error",
+            "eventName",
+            "message",
+            "reason",
+            "reasons",
+            "result",
+            "side",
+            "status",
+            "statusReason",
+            "status_reason",
+            "symbol",
+            "timeframe",
+            "timestamp",
+        }
+        event_keys: dict[str, set[str]] = {
+            "subscription": {
+                "barMinutes",
+                "bar_minutes",
+                "historyUpdateDue",
+                "history_update_due",
+                "interval",
+                "lastBarAt",
+                "lastProcessedBarAt",
+                "lastPushedAt",
+                "last_bar_at",
+                "last_processed_bar_at",
+                "last_pushed_at",
+                "processedUpdateDue",
+                "processed_update_due",
+                "pushedAt",
+                "pushed_at",
+                "refreshedAt",
+                "refreshed_at",
+                "stalenessSeconds",
+                "staleness_seconds",
+                "stream",
+                "subscribedAt",
+                "subscribed_at",
+                "subscriptionId",
+                "subscription_id",
+            },
+            "signal": {
+                "confidence",
+                "entryPrice",
+                "latestSignalAction",
+                "signalAction",
+                "signal_action",
+            },
+            "risk": {
+                "allow",
+                "block",
+                "degrade",
+                "riskDecision",
+            },
+            "order": {
+                "filledQuantity",
+                "filled_quantity",
+                "intentId",
+                "intentType",
+                "orderStatus",
+                "order_status",
+                "quantity",
+            },
+        }
+        allowed = common_keys | event_keys.get(event_type, set())
+        compacted = {key: payload[key] for key in allowed if key in payload}
+        for key in ("summary", "decision"):
+            value = payload.get(key)
+            if isinstance(value, Mapping):
+                nested = cls._compact_runtime_nested_payload(value)
+                if nested:
+                    compacted[key] = nested
+        guardrails = payload.get("guardrails")
+        if isinstance(guardrails, Mapping):
+            pre_entry = guardrails.get("preEntryRisk")
+            if isinstance(pre_entry, Mapping):
+                nested = cls._compact_runtime_nested_payload(pre_entry)
+                if nested:
+                    compacted["guardrails"] = {"preEntryRisk": nested}
+        return compacted
+
+    @staticmethod
+    def _compact_runtime_nested_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+        allowed = {
+            "action",
+            "blockedAction",
+            "blockedSide",
+            "decision",
+            "direction",
+            "intendedAction",
+            "intendedSide",
+            "message",
+            "reason",
+            "reasons",
+            "side",
+            "status",
+            "symbol",
+            "timeframe",
+        }
+        return {key: payload[key] for key in allowed if key in payload}
 
     async def get_runtime_summary(self) -> StrategySpecRuntimeSummaryResponse:
         packages = await self.repository.list_packages()
@@ -8178,6 +8440,7 @@ class StrategySpecService:
                 limit=runtime_log_limit,
                 recover_market_data=False,
                 load_history_snapshots=False,
+                compact_payload=False,
             ),
             self._build_performance_detail(
                 scope="deployment",

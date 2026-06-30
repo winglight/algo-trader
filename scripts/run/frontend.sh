@@ -8,6 +8,7 @@ Usage: scripts/run/frontend.sh <command>
 Commands:
   install        Install npm dependencies (uses npm ci when lockfile is present)
   dev            Run the Vite dev server on 0.0.0.0 (PORT env overrides default 5173)
+  serve          Build, then serve the production bundle on 0.0.0.0 (PORT env overrides default 5173)
   build          Build the production bundle
   preview        Serve the production bundle for inspection (PREVIEW_PORT env overrides default 4173)
   lint           Run ESLint against the source tree
@@ -70,6 +71,14 @@ case "$command" in
   dev)
     port="${PORT:-5173}"
     run_npm_script dev --host 0.0.0.0 --port "$port" "$@"
+    ;;
+  serve)
+    port="${PORT:-5173}"
+    ensure_npm
+    cd "$frontend_dir"
+    run_install
+    npm run build
+    npm run preview -- --host 0.0.0.0 --port "$port" "$@"
     ;;
   build)
     run_npm_script build "$@"
