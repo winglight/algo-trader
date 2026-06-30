@@ -321,10 +321,6 @@ class StrategySpecDeploymentListItem(BaseModel):
     run_id: str | None = Field(default=None, alias="runId")
     symbol_override: str | None = Field(default=None, alias="symbolOverride")
     symbol: str | None = None
-    subscription_bindings: list[dict[str, object]] = Field(
-        default_factory=list,
-        alias="subscriptionBindings",
-    )
     runtime_log_groups: dict[str, object] = Field(default_factory=dict, alias="runtimeLogGroups")
     created_at: str | None = Field(default=None, alias="createdAt")
     updated_at: str | None = Field(default=None, alias="updatedAt")

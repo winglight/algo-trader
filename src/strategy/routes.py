@@ -1311,9 +1311,6 @@ def _compact_strategy_payload(payload: Mapping[str, Any], *, sections: set[str])
         "spec_version_label",
     )
     compact = {key: payload.get(key) for key in keys if key in payload}
-    parameters = _compact_parameters(payload.get("parameters"))
-    if parameters is not None:
-        compact["parameters"] = parameters
     if "metrics" in sections:
         metrics = _compact_scalar_mapping(payload.get("metrics"))
         if metrics is not None:
