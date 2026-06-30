@@ -44,6 +44,14 @@ def _get_service(request: Request) -> MarketDataService:
     return service
 
 
+def _latest_price_payload(latest: Mapping[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    price = latest.get("price")
+    if price is not None:
+        payload["price"] = price
+    return payload
+
+
 def _split_query_tokens(values: Sequence[str] | None) -> list[str]:
     tokens: list[str] = []
     for value in values or []:
@@ -1408,7 +1416,7 @@ async def get_latest_price(
     currency: str | None = Query(None, description="Currency"),
     local_symbol: str | None = Query(None, description="Local symbol"),
     snapshot: bool = Query(
-        True,
+        False,
         description="Request an IB snapshot when no cached latest price is available",
     ),
     service: MarketDataService = Depends(_get_service),
@@ -1440,7 +1448,7 @@ async def get_latest_price(
                 exchange=exchange_value,
                 currency=currency_value,
                 local_symbol=local_symbol_value,
-                ensure_snapshot=True,
+                ensure_snapshot=snapshot,
                 snapshot=snapshot,
             )
     except SymbolSubscriptionAmbiguousError as exc:
@@ -1466,7 +1474,7 @@ async def get_latest_price(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No latest price data available for symbol",
         )
-    return dict(latest)
+    return _latest_price_payload(latest)
 
 
 @router.get("/dom/latest")

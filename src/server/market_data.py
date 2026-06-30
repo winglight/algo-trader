@@ -2794,22 +2794,9 @@ class MarketDataSubscriptionConfig(BaseModel):
 
 
 class MarketDataPriceResponse(BaseModel):
-    """Simplified price response returned by the market data latest-price feed."""
+    """Latest price response returned by the market data feed."""
 
-    subscription_id: str = Field(..., description="Subscription identifier")
-    symbol: str = Field(..., description="Instrument symbol")
-    price: float | None = Field(None, description="Derived price for the instrument")
-    price_source: str | None = Field(
-        None, description="Source field used when deriving the price"
-    )
-    timestamp: datetime | None = Field(
-        None, description="Timestamp associated with the derived price"
-    )
-    bid: float | None = Field(None, description="Last known bid price")
-    ask: float | None = Field(None, description="Last known ask price")
-    metadata: dict[str, Any] | None = Field(
-        None, description="Additional metadata supplied by the market data service"
-    )
+    price: float | None = Field(None, description="Latest price for the instrument")
 
 
 class MarketDataServiceError(RuntimeError):
@@ -3748,6 +3735,7 @@ class MarketDataServiceClient:
         symbol: str,
         *,
         subscription_id: str | None = None,
+        snapshot: bool = False,
     ) -> MarketDataPriceResponse:
         normalized_identifier = str(subscription_id or symbol).strip()
         params: dict[str, Any] = {}
@@ -3755,6 +3743,7 @@ class MarketDataServiceClient:
             params["subscription_id"] = normalized_identifier
         else:
             params["symbol"] = normalized_identifier
+        params["snapshot"] = "true" if snapshot else "false"
         payload = await self._request(
             "GET",
             "/market/price/latest",

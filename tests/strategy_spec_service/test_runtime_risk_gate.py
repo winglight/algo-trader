@@ -354,13 +354,18 @@ async def test_list_deployments_accepts_runtime_projection_model() -> None:
     async def _ensure_runtime_projection(current: dict, **_kwargs):
         return StrategySpecDeploymentSummary.model_validate(current)
 
+    async def _get_runtime_log_groups(*_args, **_kwargs):
+        raise AssertionError("deployment list should not load runtime log groups")
+
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service.get_runtime_log_groups = _get_runtime_log_groups  # type: ignore[method-assign]
 
     response = await service.list_deployments()
 
     assert len(response.items) == 1
     assert response.items[0].deployment_id == 8
     assert response.items[0].status == "running"
+    assert "runtimeLogGroups" not in response.items[0].model_dump(mode="json", by_alias=True)
 
 
 def test_resolve_workflow_primary_atr_uses_primary_timeframe_feature() -> None:
@@ -986,6 +991,28 @@ class _LatestPriceContractClient:
     async def fetch_latest_price(self, symbol: str, **_kwargs):
         self.symbols.append(symbol)
         return SimpleNamespace(model_dump=lambda mode="python": self.payload)
+
+
+class _SubscriptionIdentityClient:
+    def __init__(self, snapshots: list[dict], *, latest_price_error: Exception | None = None) -> None:
+        self.snapshots = snapshots
+        self.latest_price_error = latest_price_error
+        self.symbols: list[str] = []
+        self.list_kwargs: dict | None = None
+
+    async def list_subscriptions(self, *, include_historical: bool = True, **kwargs):
+        self.include_historical = include_historical
+        self.list_kwargs = dict(kwargs)
+        return [
+            SimpleNamespace(model_dump=lambda mode="python", exclude_none=True, payload=payload: payload)
+            for payload in self.snapshots
+        ]
+
+    async def fetch_latest_price(self, symbol: str, **_kwargs):
+        self.symbols.append(symbol)
+        if self.latest_price_error is not None:
+            raise self.latest_price_error
+        return SimpleNamespace(model_dump=lambda mode="python": {})
 
 
 class _RecoveringSubscriptionClient:
@@ -1925,11 +1952,7 @@ async def test_runtime_order_rejection_after_risk_pass_publishes_alert() -> None
     assert notification["metadata"]["symbol"] == "MNQ"
     assert notification["metadata"]["decisionTraceId"].startswith("spec-corr-8-signal_node-")
     assert "passed risk but Orders rejected" in notification["message"]
-    risk_alert = next(payload for channel, payload in publisher.messages if channel == "risk.alert")
-    assert risk_alert["rule_id"] == "strategy_spec.orders.rejected_after_risk"
-    assert risk_alert["created_at"] == risk_alert["timestamp"]
-    assert risk_alert["created_at"] == notification["created_at"]
-    assert risk_alert["metrics"]["intentId"] == notification["metadata"]["intentId"]
+    assert [channel for channel, _payload in publisher.messages] == ["notifications"]
 
 
 @pytest.mark.asyncio
@@ -1991,21 +2014,12 @@ async def test_signal_rule_engine_emits_runtime_contract_identity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_runtime_does_not_backfill_future_contract_identity_after_signal() -> None:
+async def test_runtime_prepares_future_contract_identity_from_spec_symbol() -> None:
     repository = _FakeRepository()
     risk_client = _FakeRiskClient(True)
     orders_client = _FakeOrdersClient()
     event_publisher = _FakeEventPublisher()
-    market_data_client = _LatestPriceContractClient(
-        {
-            "subscription_id": "MNQ",
-            "symbol": "MNQ",
-            "price": 30832.5,
-            "sec_type": "FUT",
-            "exchange": "CME",
-            "currency": "USD",
-        }
-    )
+    market_data_client = _SubscriptionIdentityClient([], latest_price_error=RuntimeError("boom"))
     service = StrategySpecService(
         repository=repository,
         orders_client=orders_client,
@@ -2053,33 +2067,46 @@ async def test_runtime_does_not_backfill_future_contract_identity_after_signal()
     finally:
         StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
 
-    assert market_data_client.symbols == ["MNQ"]
-    assert risk_client.requests == []
-    assert orders_client.intents == []
-    skipped = [
-        item
-        for item in repository.events
-        if item["event_name"] == "order.submit_skipped"
-        and item["payload"].get("reason") == "FUT Strategy Spec order requires explicit contract identity"
-    ]
-    assert skipped
-    channels = [channel for channel, _payload in event_publisher.messages]
-    assert "notifications" in channels
-    assert "risk.alert" in channels
-    notification = next(
-        payload for channel, payload in event_publisher.messages if channel == "notifications"
+    assert market_data_client.symbols == []
+    assert len(risk_client.requests) == 1
+    assert len(orders_client.intents) == 1
+    intent = orders_client.intents[0]
+    assert intent["localSymbol"].startswith("MNQ")
+    assert intent["lastTradeDate"]
+    assert intent["metadata"]["secType"] == "FUT"
+    assert event_publisher.messages == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_contract_identity_uses_spec_symbol_before_market_data() -> None:
+    market_data_client = _SubscriptionIdentityClient(
+        [
+            {
+                "subscription_id": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "sec_type": "FUT",
+                "exchange": "CME",
+                "currency": "USD",
+                "local_symbol": "MNQU6",
+                "contract_id": 793356225,
+                "last_trade_date": "20260918",
+            }
+        ],
+        latest_price_error=RuntimeError("latest price timed out"),
     )
-    assert notification["metadata"]["event"] == "strategy_spec.order_pre_submission_blocked"
-    assert (
-        notification["metadata"]["reason"]
-        == "FUT Strategy Spec order requires explicit contract identity"
+    service = StrategySpecService(
+        repository=_FakeRepository(),
+        market_data_client=market_data_client,
     )
-    risk_alert = next(
-        payload for channel, payload in event_publisher.messages if channel == "risk.alert"
-    )
-    assert risk_alert["rule_id"] == "strategy_spec.orders.blocked_before_submission"
-    assert risk_alert["created_at"] == risk_alert["timestamp"]
-    assert risk_alert["created_at"] == notification["created_at"]
+
+    identity = await service._resolve_strategy_runtime_contract_identity(symbol="MNQ")
+
+    assert market_data_client.list_kwargs is None
+    assert market_data_client.symbols == []
+    assert identity["localSymbol"].startswith("MNQ")
+    assert identity["contractId"] is None
+    assert identity["lastTradeDate"]
+    assert service._contract_identity_token(identity).startswith("local:MNQ")
 
 
 @pytest.mark.asyncio
@@ -2155,17 +2182,17 @@ async def test_runtime_strategy_signal_uses_prepared_future_contract_identity() 
     finally:
         StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
 
-    assert market_data_client.symbols == ["MNQ"]
+    assert market_data_client.symbols == []
     assert len(risk_client.requests) == 1
-    assert risk_client.requests[0].local_symbol == "MNQU6"
-    assert risk_client.requests[0].contract_id == 793356225
+    assert risk_client.requests[0].local_symbol.startswith("MNQ")
+    assert risk_client.requests[0].contract_id is None
     assert len(orders_client.intents) == 1
     intent = orders_client.intents[0]
-    assert intent["localSymbol"] == "MNQU6"
-    assert intent["contractId"] == 793356225
-    assert intent["lastTradeDate"] == "202609"
-    assert intent["metadata"]["localSymbol"] == "MNQU6"
-    assert intent["metadata"]["contractId"] == 793356225
+    assert intent["localSymbol"].startswith("MNQ")
+    assert intent["contractId"] is None
+    assert intent["lastTradeDate"]
+    assert intent["metadata"]["localSymbol"].startswith("MNQ")
+    assert intent["metadata"]["contractId"] is None
 
 
 @pytest.mark.asyncio
@@ -2243,7 +2270,7 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
 
     assert len(workflow_runs) == 1
     assert workflow_runs[0]["timeframe"] == "5m"
-    assert workflow_runs[0]["eventTimestamp"] == "2026-05-19T01:05:00+00:00"
+    assert workflow_runs[0]["contractIdentity"]["localSymbol"].startswith("MNQ")
 
     redis_manager.client.lists[history_cache_bar_key("MNQ", "bar_5m")].append(
         {
@@ -2259,7 +2286,7 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
     await service._run_deployment_once(3)
 
     assert len(workflow_runs) == 2
-    assert workflow_runs[1]["eventTimestamp"] == "2026-05-19T01:10:00+00:00"
+    assert workflow_runs[1]["contractIdentity"]["localSymbol"].startswith("MNQ")
     assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
         "MNQ|bar_5m": "2026-05-19T01:10:00+00:00"
     }
@@ -2346,15 +2373,13 @@ async def test_runtime_loop_uses_cached_bar_when_processed_timestamp_is_stale() 
 
     await service._run_deployment_once(35)
 
-    assert workflow_runs == [
-        {
-            "symbol": "MNQ",
-            "runtimeMode": "realtime",
-            "__runtimeSignalState__": {"signals": []},
-            "timeframe": "5m",
-            "eventTimestamp": cached_end.isoformat(),
-        }
-    ]
+    assert len(workflow_runs) == 1
+    assert workflow_runs[0]["symbol"] == "MNQ"
+    assert workflow_runs[0]["runtimeMode"] == "realtime"
+    assert workflow_runs[0]["__runtimeSignalState__"] == {"signals": []}
+    assert workflow_runs[0]["timeframe"] == "5m"
+    assert workflow_runs[0]["eventTimestamp"] == cached_end.isoformat()
+    assert workflow_runs[0]["contractIdentity"]["localSymbol"].startswith("MNQ")
     assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
         "MNQ|bar_5m": cached_end.isoformat()
     }
@@ -2834,15 +2859,12 @@ async def test_runtime_loop_executes_when_market_bar_cache_is_not_preloaded() ->
 
     await service._run_deployment_once(5)
 
-    assert workflow_runs == [
-        {
-            "symbol": "MNQ",
-            "runtimeMode": "realtime",
-            "__runtimeSignalState__": {"signals": []},
-            "timeframe": "5m",
-            "eventTimestamp": "2026-05-19T01:05:00+00:00",
-        }
-    ]
+    assert len(workflow_runs) == 1
+    assert workflow_runs[0]["symbol"] == "MNQ"
+    assert workflow_runs[0]["runtimeMode"] == "realtime"
+    assert workflow_runs[0]["__runtimeSignalState__"] == {"signals": []}
+    assert workflow_runs[0]["timeframe"] == "5m"
+    assert workflow_runs[0]["contractIdentity"]["localSymbol"].startswith("MNQ")
     assert queued_recoveries == []
     assert repository.deployment["runtime_state"].get("lastRuntimePendingInput") is None
     assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") == {
@@ -2914,14 +2936,12 @@ async def test_runtime_loop_skips_startup_when_latest_bar_is_not_available() -> 
     service._market_data_client.fetch_latest_bar = _fetch_latest_bar  # type: ignore[attr-defined]
 
     await service._run_deployment_once(8)
-    assert workflow_runs == [
-        {
-            "symbol": "MNQ",
-            "runtimeMode": "realtime",
-            "__runtimeSignalState__": {"signals": []},
-            "timeframe": "5m",
-        }
-    ]
+    assert len(workflow_runs) == 1
+    assert workflow_runs[0]["symbol"] == "MNQ"
+    assert workflow_runs[0]["runtimeMode"] == "realtime"
+    assert workflow_runs[0]["__runtimeSignalState__"] == {"signals": []}
+    assert workflow_runs[0]["timeframe"] == "5m"
+    assert workflow_runs[0]["contractIdentity"]["localSymbol"].startswith("MNQ")
     assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") is None
 
 

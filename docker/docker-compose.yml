@@ -252,9 +252,10 @@ services:
     image: node:20
     container_name: algo-trader-frontend
     working_dir: /app
-    command: ["bash", "-lc", "./scripts/run/frontend.sh dev"]
+    command: ["bash", "-lc", "./scripts/run/frontend.sh ${FRONTEND_MODE:-serve}"]
     environment:
       PORT: "5173"
+      FRONTEND_MODE: "${FRONTEND_MODE:-serve}"
       VITE_DEV_PROXY_TARGET: http://backend:8000
     ports:
       - "5173:5173"
