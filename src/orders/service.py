@@ -7537,7 +7537,10 @@ class OrderExecutionService:
         if merged_updates.get("rejection_reason") not in (None, ""):
             return False
         source = self._trade_update_source(latest_update)
-        if source not in _TRANSIENT_TERMINAL_STATUS_SOURCES:
+        if (
+            latest_update is not None
+            and source not in _TRANSIENT_TERMINAL_STATUS_SOURCES
+        ):
             return False
         if self._has_fill_signal(
             update=latest_update, merged_updates=merged_updates, order=order

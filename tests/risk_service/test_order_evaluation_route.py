@@ -365,6 +365,65 @@ async def test_evaluate_order_v2_blocks_when_max_open_positions_reached() -> Non
 
 
 @pytest.mark.asyncio
+async def test_evaluate_order_v2_blocks_opposite_entry_against_open_position() -> None:
+    risk_service = _RiskServiceV2Stub(positions_by_symbol={"MNQ": 1.0})
+    registry = _SpecRuntimeRegistryStub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=registry,
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.SELL,
+        quantity=1.0,
+        workflowId="wf-1",
+        strategyId="pkg-1",
+        specHash="hash-1",
+        decisionTraceId="dt-reverse-entry",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.pkg-1",
+            "enabled": True,
+            "rules": {
+                "order": [
+                    {
+                        "ruleId": "max_order_quantity.default",
+                        "type": "max_order_quantity",
+                        "enabled": True,
+                        "params": {"maxQuantity": 1},
+                    }
+                ],
+            },
+        },
+        exitEngineSpec={
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.pkg-1",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {"risk": [], "profit": [], "state": []},
+            },
+            "fallbackPolicy": {"whenRuleUnsupported": "reject_spec"},
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert response.permitted is False
+    assert "opposite to the current long position" in str(response.reason)
+    assert response.events[0].id == "risk.spec.reverse_signal_entry_blocked"
+    assert response.events[0].metrics["currentSymbolPosition"] == 1.0
+    assert response.events[0].metrics["requestedSide"] == "SELL"
+    assert response.events[0].metrics["decisionTraceId"] == "dt-reverse-entry"
+    assert risk_service.preview_calls == 1
+    assert risk_service.evaluate_calls == 0
+
+
+@pytest.mark.asyncio
 async def test_evaluate_order_v2_recognizes_cooldown_after_order_rule() -> None:
     risk_service = _RiskServiceV2Stub()
     registry = _SpecRuntimeRegistryStub()
