@@ -431,6 +431,7 @@ def _build_order_from_position(
 @router.get(
     "",
     response_model=OrderListResponse,
+    response_model_exclude={"items": {"__all__": {"notes"}}},
     response_model_exclude_none=True,
     summary="List orders",
 )

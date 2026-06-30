@@ -1371,15 +1371,6 @@ class StrategySpecRepository(BaseRepository):
         runtime_override = self._load_json(row.get("runtime_override_json"))
         deployment_validation = self._load_json(row.get("deployment_validation_json"))
         subscription_bindings = self._load_json_list(row.get("subscription_bindings_json"))
-        lightweight_bindings = [
-            {
-                key: binding[key]
-                for key in ("stream", "symbol", "Symbol", "timeframe", "interval", "barTimeframe")
-                if key in binding
-            }
-            for binding in subscription_bindings
-            if isinstance(binding, dict)
-        ]
         symbol = self._resolve_deployment_summary_symbol(
             symbol_override=row.get("symbol_override"),
             runtime_override=runtime_override,
@@ -1400,7 +1391,6 @@ class StrategySpecRepository(BaseRepository):
             "run_id": row.get("run_id"),
             "symbol_override": row.get("symbol_override"),
             "symbol": symbol,
-            "subscription_bindings": lightweight_bindings,
             "created_at": self._stringify_datetime(row.get("created_at")),
             "updated_at": self._stringify_datetime(row.get("updated_at")),
             "started_at": self._stringify_datetime(row.get("started_at")),
