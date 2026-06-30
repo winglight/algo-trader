@@ -741,6 +741,29 @@ async def test_server_market_data_client_fetch_latest_bar_forwards_timeframe_qua
     await client.aclose()
 
 
+@pytest.mark.asyncio
+async def test_server_market_data_client_fetch_latest_price_defaults_to_cached_lookup() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/market/price/latest":
+            assert request.url.params.get("symbol") == "MNQ"
+            assert request.url.params.get("snapshot") == "false"
+            return httpx.Response(200, json={"price": 30624.25})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = ServerMarketDataServiceClient(
+        "http://market-data-service:8102",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    payload = await client.fetch_latest_price("MNQ")
+    assert payload.price == 30624.25
+    await client.aclose()
+
+
 def test_server_market_data_client_normalize_base_url_strips_api_suffix() -> None:
     normalized = ServerMarketDataServiceClient._normalize_base_url(
         "http://market-data-service:8102/api"

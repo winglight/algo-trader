@@ -1999,9 +1999,6 @@ async def get_historical(
     timeframe_value = _coerce_query_timeframe(timeframe, default_timeframe)
     source_value = (source or "").strip().lower() or None
     cache_only = source_value == "cache"
-    prefer_ib_for_default_future = (
-        source_value is None and _is_default_index_future_root_symbol(symbol)
-    )
 
     try:
         if stream:
@@ -2013,13 +2010,13 @@ async def get_historical(
                     start=start,
                     end=end,
                     timezone=timezone,
-                    use_fallback=(source_value == "ib" or prefer_ib_for_default_future),
+                    use_fallback=(source_value == "ib"),
                     query_service=service
                 ),
                 media_type="application/json"
             )
 
-        if source_value == "ib" or prefer_ib_for_default_future:
+        if source_value == "ib":
             fetch_result = await _fetch_ib_bars(
                 request,
                 symbol=symbol,
@@ -2042,7 +2039,7 @@ async def get_historical(
                     ),
                     timezone=timezone,
                 )
-            elif items and not prefer_ib_for_default_future:
+            elif items:
                 await _cache_ib_historical_records(
                     request,
                     symbol=symbol,

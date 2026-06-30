@@ -2088,6 +2088,7 @@ class MarketDataServiceClient:
         symbol: str,
         *,
         subscription_id: str | None = None,
+        snapshot: bool = False,
     ) -> MarketDataPriceResponse:
         normalized_identifier = str(subscription_id or symbol).strip()
         params: dict[str, Any] = {}
@@ -2095,6 +2096,7 @@ class MarketDataServiceClient:
             params["subscription_id"] = normalized_identifier
         else:
             params["symbol"] = normalized_identifier
+        params["snapshot"] = "true" if snapshot else "false"
         payload = await self._request(
             "GET",
             "/market/price/latest",
