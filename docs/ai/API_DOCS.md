@@ -21,7 +21,7 @@
 | :--- | :--- | :--- | :--- |
 | `messages` | List[Object] | 是 | 消息列表，通常只需要包含最新的一条消息即可（因为网页端会自动保持上下文） |
 | `model` | String | 否 | 模型名称，默认为 "gpt-4" (目前仅作透传，具体取决于网页端选择的模型) |
-| `stream` | Boolean | 否 | 是否流式返回 (默认为 False)。如果为 True，将返回 `application/x-ndjson` 格式的流式数据。 |
+| `stream` | Boolean | 否 | 是否流式返回 (默认为 False)。单 AI provider 请求始终返回普通 JSON；多 AI provider 请求在 stream=True 时返回 `application/x-ndjson` 格式的流式数据。 |
 | `is_new_session` | Boolean | 否 | 是否开启新会话 (默认为 True)。如果为 True，插件会尝试点击网页上的 "New Chat" 按钮，开启一个新的对话上下文。 |
 
 **Message Object**:
@@ -54,7 +54,7 @@
 
 **Response (Stream)**:
 
-当 `stream=True` 时，接口返回 Content-Type 为 `application/x-ndjson` 的流式数据。
+当 `stream=True` 且请求包含多个 AI provider 时，接口返回 Content-Type 为 `application/x-ndjson` 的流式数据。单 AI provider 请求即使 `stream=True`，也返回上方普通 JSON 响应格式。
 每一行是一个独立的 JSON 对象。
 
 | 字段名 | 类型 | 说明 |
@@ -65,6 +65,9 @@
 | `done` | Boolean | 是否为最终完成帧 |
 | `final` | Boolean | 是否为最终完整结果帧 |
 | `error` | String | 如果发生错误，会返回包含 error 字段的 JSON |
+| `error_code` | String | 错误码。限频/暂停使用时为 `AI_PROVIDER_RATE_LIMITED` |
+| `retry_after` | Number | 建议等待秒数。限频/暂停使用时返回 |
+| `recommended_wait_seconds` | Number | 推荐等待秒数。限频/暂停使用时返回，语义与 `retry_after` 一致 |
 
 示例数据流:
 ```json
@@ -88,6 +91,59 @@
   "status": "ok"
 }
 ```
+
+### 2.3 错误处理
+
+调用方必须区分普通失败和 AI 网页端的可恢复限频错误。ChatGPT 超出使用频率或页面提示暂停使用时，后端会进入冷却期，避免继续向 ChatGPT 页面发送请求。
+
+#### ChatGPT 使用频率限制
+
+**HTTP Status**: `429 Too Many Requests`
+
+**Headers**:
+
+| Header | 说明 |
+| :--- | :--- |
+| `Retry-After` | 建议等待秒数，客户端在该时间前不应再次调用同一 provider |
+
+**Response (JSON)**:
+
+```json
+{
+  "detail": "ChatGPT usage limit reached. Please wait before sending another request.",
+  "error_code": "AI_PROVIDER_RATE_LIMITED",
+  "provider": "chatgpt",
+  "retry_after": 900,
+  "recommended_wait_seconds": 900,
+  "retry_at": "2026-06-30T06:45:00Z"
+}
+```
+
+客户端处理要求：
+
+1. 收到 `429` 且 `error_code=AI_PROVIDER_RATE_LIMITED` 时，不要立即重试。
+2. 按 `Retry-After`、`retry_after` 或 `recommended_wait_seconds` 设置冷却时间；冷却结束前应直接向用户显示“ChatGPT 使用频率已达上限，请稍后再试”。
+3. 如果客户端有任务队列，应暂停同一 provider 的后续任务，避免反复触发网页端限制。
+4. 冷却后可以重试一次；如果再次收到同样错误，继续按新的 `retry_after` 延长等待。
+
+等待时间由后端推荐，从 15 分钟起步并按同一 provider 的连续限频次数指数增长：
+
+| 连续限频次数 | 推荐等待时间 |
+| :--- | :--- |
+| 第 1 次 | 900 秒（15 分钟） |
+| 第 2 次 | 1800 秒（30 分钟） |
+| 第 3 次 | 3600 秒（60 分钟） |
+| 后续 | 继续翻倍，最高 86400 秒（24 小时） |
+
+只要该 provider 成功返回一次正常结果，后端会重置该 provider 的退避计数，下一次限频重新从 15 分钟开始。
+
+流式请求如果已经开始返回 NDJSON，错误会以数据帧返回：
+
+```json
+{"provider":"chatgpt","error":"ChatGPT usage limit reached. Please wait before sending another request.","error_code":"AI_PROVIDER_RATE_LIMITED","retry_after":900,"recommended_wait_seconds":900,"done":true}
+```
+
+流式客户端同样必须停止消费/调度后续同 provider 请求，并按 `recommended_wait_seconds` 或 `retry_after` 退避。
 
 ## 3. 会话管理 (Session)
 
@@ -163,6 +219,16 @@ def send_chat(text, file_path=None):
     try:
         print(f"正在发送请求: {text[:20]}...")
         response = requests.post(API_URL, json=payload, timeout=120) # 设置较长超时以等待网页生成
+        if response.status_code == 429:
+            error_body = response.json()
+            if error_body.get("error_code") == "AI_PROVIDER_RATE_LIMITED":
+                retry_after = int(
+                    error_body.get("recommended_wait_seconds")
+                    or error_body.get("retry_after")
+                    or response.headers.get("Retry-After", "900")
+                )
+                print(f"ChatGPT 使用频率已达上限，请 {retry_after} 秒后再试。")
+                return None
         response.raise_for_status()
         
         result = response.json()

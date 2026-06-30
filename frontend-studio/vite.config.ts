@@ -14,7 +14,7 @@ const studioDirectProxyTarget =
   'http://localhost:8112';
 const useStudioGatewayProxy = Boolean(process.env.VITE_DEV_GATEWAY_PROXY_TARGET);
 
-const studioProxyPrefixes = ['/strategy-studio'];
+const studioProxyPrefixes = ['/strategy-studio', '/notifications'];
 
 const isStudioProxyPath = (url: string | undefined): boolean => {
   if (!url) {
@@ -30,6 +30,9 @@ const isHtmlNavigationRequest = (req: IncomingMessage): boolean => {
 };
 
 const toGatewayStudioPath = (url: string): string => {
+  if (url.startsWith('/notifications')) {
+    return `/studio${url}`;
+  }
   if (url.startsWith('/strategy-studio')) {
     return `/studio${url}`;
   }
@@ -167,6 +170,10 @@ export default defineConfig({
       },
       '/studio': {
         target: gatewayProxyTarget,
+        changeOrigin: true
+      },
+      '/notifications': {
+        target: studioDirectProxyTarget,
         changeOrigin: true
       },
       '/ws/events': {

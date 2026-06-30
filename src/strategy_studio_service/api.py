@@ -108,10 +108,20 @@ async def internal_admin_studio_guest_migration(
     payload: StrategyStudioGuestMigrationRequest,
 ) -> dict[str, Any]:
     try:
-        return await _get_service(request).migrate_guest_resources_to_admin(
+        result = await _get_service(request).migrate_guest_resources_to_admin(
             target_user_id=payload.targetUserId,
             target_tenant_id=payload.targetTenantId,
         )
+        research_service = getattr(request.app.state, "strategy_studio_research_service", None)
+        if isinstance(research_service, StudioResearchService):
+            research_result = await research_service.migrate_guest_resources_to_admin(
+                target_user_id=payload.targetUserId,
+                target_tenant_id=payload.targetTenantId,
+            )
+            migrated = dict(result.get("migratedResources") or {})
+            migrated.update(research_result)
+            result = {**result, "migratedResources": migrated, "research": research_result}
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

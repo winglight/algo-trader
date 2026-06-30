@@ -1525,6 +1525,33 @@ CREATE TABLE IF NOT EXISTS studio_research_collect_runs (
     KEY idx_studio_research_collect_runs_status (status)
 );
 
+CREATE TABLE IF NOT EXISTS studio_research_batch_runs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
+    workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+    user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
+    status VARCHAR(64) NOT NULL,
+    started_at DATETIME NOT NULL,
+    finished_at DATETIME NULL,
+    current_source_id VARCHAR(191) NULL,
+    llm_paused_until DATETIME NULL,
+    total_ideas INT NOT NULL DEFAULT 0,
+    need_crawl INT NOT NULL DEFAULT 0,
+    need_evaluate INT NOT NULL DEFAULT 0,
+    need_workflow INT NOT NULL DEFAULT 0,
+    workflow_rate_over4 INT NOT NULL DEFAULT 0,
+    success_count INT NOT NULL DEFAULT 0,
+    failed_count INT NOT NULL DEFAULT 0,
+    run_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_research_batch_runs_run_id UNIQUE KEY (run_id),
+    KEY idx_studio_research_batch_runs_started_at (started_at),
+    KEY idx_studio_research_batch_runs_status (status),
+    KEY idx_studio_research_batch_runs_scope (tenant_id, workspace_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS studio_backtest_ai_evaluations (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     evaluation_id VARCHAR(191) NOT NULL,

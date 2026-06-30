@@ -131,6 +131,46 @@ class StudioResearchCollectRunListResponse(BaseModel):
     total: int
 
 
+class StudioResearchBatchRunSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    run_id: str = Field(alias="runId")
+    tenant_id: str | None = Field(default=None, alias="tenantId")
+    workspace_id: str | None = Field(default=None, alias="workspaceId")
+    user_id: str | None = Field(default=None, alias="userId")
+    status: str
+    started_at: str | None = Field(default=None, alias="startedAt")
+    finished_at: str | None = Field(default=None, alias="finishedAt")
+    initial: dict[str, Any] = Field(default_factory=dict)
+    totals: dict[str, Any] = Field(default_factory=dict)
+    evaluation_results: list[dict[str, Any]] = Field(default_factory=list, alias="evaluationResults")
+    errors: list[dict[str, Any]] = Field(default_factory=list)
+    logs: list[str] = Field(default_factory=list)
+    llm_paused_until: str | None = Field(default=None, alias="llmPausedUntil")
+    current_source_id: str | None = Field(default=None, alias="currentSourceId")
+
+
+class StudioResearchBatchRunResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    run: StudioResearchBatchRunSummary
+
+
+class StudioResearchBatchRunListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StudioResearchBatchRunSummary]
+    total: int
+
+
+class StudioResearchBatchSnapshotResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    status: str = "ready"
+    initial: dict[str, Any] = Field(default_factory=dict)
+    totals: dict[str, Any] = Field(default_factory=dict)
+
+
 class StudioResearchSourceSummary(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 

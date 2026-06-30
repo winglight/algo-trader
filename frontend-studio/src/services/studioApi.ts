@@ -820,17 +820,39 @@ export interface StudioIssueReportPayload {
   context?: Record<string, unknown>;
 }
 
-class StudioApiError extends Error {
+export class StudioApiError extends Error {
   constructor(
     message: string,
     public readonly status?: number,
     public readonly url?: string,
-    public readonly responseText?: string
+    public readonly responseText?: string,
+    public readonly method?: string
   ) {
     super(message);
     this.name = 'StudioApiError';
   }
 }
+
+export interface StudioApiFailureRecord {
+  timestamp: string;
+  method: string;
+  url: string;
+  path: string;
+  status: number;
+  message: string;
+  responseText: string;
+}
+
+const recentStudioApiFailures: StudioApiFailureRecord[] = [];
+
+const recordStudioApiFailure = (failure: StudioApiFailureRecord) => {
+  recentStudioApiFailures.push(failure);
+  if (recentStudioApiFailures.length > 20) {
+    recentStudioApiFailures.splice(0, recentStudioApiFailures.length - 20);
+  }
+};
+
+export const getRecentStudioApiFailures = (): StudioApiFailureRecord[] => [...recentStudioApiFailures];
 
 const parseErrorText = (raw: string): string => {
   const text = raw.trim();
@@ -885,7 +907,18 @@ async function requestJson<T>(path: string, init: StudioRequestInit = {}): Promi
     });
     if (!response.ok) {
       const text = await response.text();
-      throw new StudioApiError(parseErrorText(text), response.status, url, text);
+      const message = parseErrorText(text) || `Request failed: ${response.status}`;
+      recordStudioApiFailure({
+        timestamp: new Date().toISOString(),
+        method,
+        url,
+        path,
+        status: response.status,
+        message,
+        responseText: text
+      });
+      console.error(`[Studio API] ${method} ${url} failed ${response.status}: ${message}`);
+      throw new StudioApiError(message, response.status, url, text, method);
     }
     if (response.status === 204) {
       return undefined as T;
@@ -1627,6 +1660,26 @@ export interface StudioResearchCollectRun {
   logs: string[];
 }
 
+export interface StudioResearchBatchRun {
+  runId: string;
+  status: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  initial: Record<string, unknown>;
+  totals: Record<string, unknown>;
+  evaluationResults: Array<Record<string, unknown>>;
+  errors: Array<Record<string, unknown>>;
+  logs: string[];
+  llmPausedUntil?: string | null;
+  currentSourceId?: string | null;
+}
+
+export interface StudioResearchBatchSnapshot {
+  status: string;
+  initial: Record<string, unknown>;
+  totals: Record<string, unknown>;
+}
+
 export function fetchResearchSettings() {
   return requestJson<{ settings: StudioResearchSettings; updatedAt?: string | null }>(
     '/strategy-studio/research/settings'
@@ -1722,6 +1775,30 @@ export function fetchResearchCollectRuns(params: { page?: number; pageSize?: num
   return requestJson<{ items: StudioResearchCollectRun[]; total: number }>(
     `/strategy-studio/research/collect-runs${suffix}`
   );
+}
+
+export function fetchLatestResearchBatchRun() {
+  return requestJson<{ run: StudioResearchBatchRun }>('/strategy-studio/research/batch-runs/latest');
+}
+
+export function fetchResearchBatchRuns(params: { page?: number; pageSize?: number } = {}) {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.pageSize) search.set('page_size', String(params.pageSize));
+  const suffix = search.toString() ? `?${search.toString()}` : '';
+  return requestJson<{ items: StudioResearchBatchRun[]; total: number }>(
+    `/strategy-studio/research/batch-runs${suffix}`
+  );
+}
+
+export function fetchResearchBatchSnapshot() {
+  return requestJson<StudioResearchBatchSnapshot>('/strategy-studio/research/batch-runs/snapshot');
+}
+
+export function startResearchBatchRun() {
+  return requestJson<{ run: StudioResearchBatchRun }>('/strategy-studio/research/batch-runs', {
+    method: 'POST'
+  });
 }
 
 export function evaluateResearchSource(sourceId: string) {

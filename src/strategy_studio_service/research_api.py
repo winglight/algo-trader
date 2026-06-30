@@ -7,6 +7,9 @@ from fastapi import APIRouter, HTTPException, Request, status
 from .research_schemas import (
     StudioResearchActionRequest,
     StudioResearchActionResponse,
+    StudioResearchBatchRunListResponse,
+    StudioResearchBatchRunResponse,
+    StudioResearchBatchSnapshotResponse,
     StudioResearchCollectRunListResponse,
     StudioResearchCollectRunRequest,
     StudioResearchCollectRunResponse,
@@ -88,6 +91,47 @@ async def list_research_collect_runs(
         page_size=min(max(page_size, 1), 100),
     )
     return StudioResearchCollectRunListResponse(items=items, total=total)
+
+
+@router.get("/strategy-studio/research/batch-runs/latest", response_model=StudioResearchBatchRunResponse)
+async def get_latest_research_batch_run(request: Request) -> StudioResearchBatchRunResponse:
+    _tenant_id, user_id = _scope(request)
+    run = await _service(request).latest_batch_run(user_id=user_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No research batch run found")
+    return StudioResearchBatchRunResponse(run=run)
+
+
+@router.get("/strategy-studio/research/batch-runs", response_model=StudioResearchBatchRunListResponse)
+async def list_research_batch_runs(
+    request: Request,
+    page: int = 1,
+    page_size: int = 20,
+) -> StudioResearchBatchRunListResponse:
+    _tenant_id, user_id = _scope(request)
+    items, total = await _service(request).list_batch_runs(
+        page=max(page, 1),
+        page_size=min(max(page_size, 1), 100),
+        user_id=user_id,
+    )
+    return StudioResearchBatchRunListResponse(items=items, total=total)
+
+
+@router.get("/strategy-studio/research/batch-runs/snapshot", response_model=StudioResearchBatchSnapshotResponse)
+async def get_research_batch_snapshot(request: Request) -> StudioResearchBatchSnapshotResponse:
+    snapshot = await _service(request).batch_snapshot()
+    return StudioResearchBatchSnapshotResponse.model_validate(snapshot)
+
+
+@router.post(
+    "/strategy-studio/research/batch-runs",
+    response_model=StudioResearchBatchRunResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def start_research_batch_run(request: Request) -> StudioResearchBatchRunResponse:
+    tenant_id, user_id = _scope(request)
+    run = await _service(request).start_batch_run(tenant_id=tenant_id, user_id=user_id)
+    return StudioResearchBatchRunResponse(run=run)
 
 
 @router.post(
