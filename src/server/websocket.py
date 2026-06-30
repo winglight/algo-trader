@@ -27,6 +27,10 @@ LOGGER = logging.getLogger(__name__)
 MARKET_DATA_BACKFILL_TOPIC_PREFIX = "market_data.backfill"
 
 _DYNAMIC_TOPIC_BASE_PREFIXES = frozenset({MARKET_DATA_BACKFILL_TOPIC_PREFIX})
+_FRONTEND_BROADCAST_MIN_INTERVAL_SECONDS: Mapping[str, float] = {
+    "positions.pricing": 10.0,
+    "risk.exit.summary": 10.0,
+}
 
 __all__ = [
     "WebSocketHub",
@@ -56,6 +60,9 @@ class WebSocketHub:
         self._disconnect_listeners: set[
             Callable[[str], Awaitable[None] | None]
         ] = set()
+        self._last_frontend_broadcast_at: dict[str, float] = {}
+        self._pending_frontend_broadcasts: dict[str, tuple[Any, bool]] = {}
+        self._pending_frontend_broadcast_tasks: dict[str, asyncio.Task[None]] = {}
 
     @staticmethod
     def _normalize_allowed_topics(
@@ -238,6 +245,61 @@ class WebSocketHub:
     async def broadcast(self, event_type: str, payload: Any, *, include_metadata: bool = False) -> None:
         """Broadcast an event payload to all subscribers of ``event_type``."""
 
+        if self._should_throttle_frontend_broadcast(event_type):
+            if await self._queue_throttled_frontend_broadcast(
+                event_type,
+                payload,
+                include_metadata=include_metadata,
+            ):
+                return
+
+        await self._broadcast_now(event_type, payload, include_metadata=include_metadata)
+
+    def _should_throttle_frontend_broadcast(self, event_type: str) -> bool:
+        return event_type in _FRONTEND_BROADCAST_MIN_INTERVAL_SECONDS
+
+    async def _queue_throttled_frontend_broadcast(
+        self,
+        event_type: str,
+        payload: Any,
+        *,
+        include_metadata: bool,
+    ) -> bool:
+        interval = _FRONTEND_BROADCAST_MIN_INTERVAL_SECONDS.get(event_type)
+        if interval is None or interval <= 0:
+            return False
+        now = time.monotonic()
+        last_sent_at = self._last_frontend_broadcast_at.get(event_type)
+        if last_sent_at is None or now - last_sent_at >= interval:
+            self._last_frontend_broadcast_at[event_type] = now
+            return False
+
+        self._pending_frontend_broadcasts[event_type] = (payload, include_metadata)
+        existing = self._pending_frontend_broadcast_tasks.get(event_type)
+        if existing is None or existing.done():
+            delay = max(0.0, interval - (now - last_sent_at))
+            self._pending_frontend_broadcast_tasks[event_type] = asyncio.create_task(
+                self._flush_throttled_frontend_broadcast(event_type, delay),
+                name=f"websocket-throttled-broadcast:{event_type}",
+            )
+        return True
+
+    async def _flush_throttled_frontend_broadcast(self, event_type: str, delay: float) -> None:
+        try:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            pending = self._pending_frontend_broadcasts.pop(event_type, None)
+            if pending is None:
+                return
+            payload, include_metadata = pending
+            self._last_frontend_broadcast_at[event_type] = time.monotonic()
+            await self._broadcast_now(event_type, payload, include_metadata=include_metadata)
+        finally:
+            task = self._pending_frontend_broadcast_tasks.get(event_type)
+            if task is asyncio.current_task():
+                self._pending_frontend_broadcast_tasks.pop(event_type, None)
+
+    async def _broadcast_now(self, event_type: str, payload: Any, *, include_metadata: bool = False) -> None:
         async with self._lock:
             recipients = [
                 (client_id, self._clients.get(client_id))

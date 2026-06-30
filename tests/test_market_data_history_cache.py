@@ -12,6 +12,7 @@ from src.market_data.history_cache import (
     _normalise_bar,
     redis_bar_key,
 )
+from src.redis_client.serialization import serialize_message
 
 
 class _FakePipeline:
@@ -187,3 +188,48 @@ async def test_history_cache_sync_can_skip_warm_probe() -> None:
     assert calls == []
     assert manager._tasks == set()
     assert redis_bar_key("MNQ", "bar_5m") not in redis.lists
+
+
+@pytest.mark.asyncio
+async def test_history_cache_status_exposes_actual_bar_time_bounds() -> None:
+    redis = _FakeRedis()
+    redis.hashes["market:history_cache:targets"] = {
+        "MNQ:bar_1h": json.dumps(
+            {"symbol": "MNQ", "timeframe": "bar_1h", "owners": {}}
+        )
+    }
+    redis.lists[redis_bar_key("MNQ", "bar_1h")] = [
+        serialize_message(
+            {
+                "symbol": "MNQ",
+                "timestamp": "2026-06-30T08:00:00+00:00",
+                "open": 1,
+                "high": 2,
+                "low": 1,
+                "close": 2,
+                "volume": 1,
+            }
+        ),
+        serialize_message(
+            {
+                "symbol": "MNQ",
+                "timestamp": "2026-06-30T09:00:00+00:00",
+                "open": 2,
+                "high": 3,
+                "low": 2,
+                "close": 3,
+                "volume": 1,
+            }
+        ),
+    ]
+    manager = HistoryCacheManager(
+        redis_manager=_FakeRedisManager(redis),
+        provider=_FakeProvider(),
+        fetcher=None,
+    )
+
+    status = await manager.status()
+
+    assert status[0]["bar_count"] == 2
+    assert status[0]["first_bar_at"] == "2026-06-30T08:00:00+00:00"
+    assert status[0]["last_bar_at"] == "2026-06-30T09:00:00+00:00"
