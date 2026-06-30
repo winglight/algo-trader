@@ -265,6 +265,9 @@ services:
     depends_on:
       backend:
         condition: service_started
+    networks:
+      default:
+        ipv4_address: 172.21.0.21
 
   frontend-studio:
     profiles: ["studio"]
@@ -288,6 +291,9 @@ services:
         condition: service_started
       strategy-studio-service:
         condition: service_started
+    networks:
+      default:
+        ipv4_address: 172.21.0.23
 
   # Unified watchdog (service health + strategy stream probe)
   service-watchdog:
@@ -394,6 +400,9 @@ services:
         condition: service_started
       strategy-spec-service:
         condition: service_started
+    networks:
+      default:
+        ipv4_address: 172.21.0.24
 
 networks:
   default:

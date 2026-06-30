@@ -57,6 +57,7 @@ from src.common.trade_update import TradeUpdate
 LOGGER = logging.getLogger(__name__)
 _NOTIFICATIONS_CHANNEL = "notifications"
 _RISK_ALERT_CHANNEL = "risk.alert"
+_ACCOUNT_PAYLOAD_KEYS = {"account", "account_id", "accountid", "acct_number", "acctnumber"}
 
 _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
     {
@@ -100,6 +101,20 @@ _INDEX_FUTURE_CANONICAL_TO_ALIASES = {
     canonical: tuple(sorted(values, key=len, reverse=True))
     for canonical, values in _INDEX_FUTURE_CANONICAL_TO_ALIASES.items()
 }
+
+
+def _strip_account_fields(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            key: _strip_account_fields(item)
+            for key, item in value.items()
+            if str(key).replace("-", "_").lower() not in _ACCOUNT_PAYLOAD_KEYS
+        }
+    if isinstance(value, list):
+        return [_strip_account_fields(item) for item in value]
+    if isinstance(value, tuple):
+        return [_strip_account_fields(item) for item in value]
+    return value
 
 _TERMINAL_STATUSES: frozenset[OrderStatus] = frozenset(
     {
@@ -9383,7 +9398,7 @@ class OrderExecutionService:
             return
         payload = self._serialise_record(record, event_time)
         if update and update.message:
-            payload["event"] = dict(update.message)
+            payload["event"] = _strip_account_fields(dict(update.message))
         payload["status_changed"] = status_changed
         await self._publisher.publish(
             self._channel(self._settings.redis_status_channel), payload
@@ -9603,7 +9618,6 @@ class OrderExecutionService:
             "strategy_name": record.strategy_name,
             "rule_id": record.rule_id,
             "parent_order_id": record.parent_order_id,
-            "account": record.account,
             "metrics_owner_id": record.metrics_owner_id,
             "pnl_estimated": False,
             "timestamp": event_time.isoformat(),
