@@ -23,6 +23,7 @@ export interface StudioWorkflowSummary {
   description?: string | null;
   tags: string[];
   status?: 'draft' | 'active' | 'archived';
+  rate?: number | null;
   publishable: boolean;
   sourceWorkspaceId: string;
   boundStrategyId?: string | null;
@@ -78,7 +79,7 @@ export interface StudioUniverseSpecDefinition {
 export interface StudioSubscriptionTargetDefinition {
   subscriptionId?: string | null;
   symbol: string;
-  stream: 'bars' | 'ticker' | 'dom' | 'news' | 'calendar' | 'custom';
+  stream: 'bars' | 'ticker' | 'latest_price' | 'dom' | 'news' | 'calendar' | 'custom';
   timeframe?: string | null;
   historyLookback?: string | null;
   realtimeRequired?: boolean;
@@ -108,6 +109,7 @@ export interface StudioWorkflowDefinition {
   description?: string | null;
   tags: string[];
   status?: 'draft' | 'active' | 'archived';
+  rate?: number | null;
   executionProfile: {
     mode: 'research' | 'backtest' | 'paper' | 'live' | 'replay';
     symbol?: string | null;

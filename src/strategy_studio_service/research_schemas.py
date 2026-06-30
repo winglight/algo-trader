@@ -32,6 +32,7 @@ class StudioResearchLlmSettings(BaseModel):
     enabled: bool = True
     summary_template_id: str = Field(default="strategy-research-summary-default", alias="summaryTemplateId")
     evaluation_template_id: str = Field(default="strategy-research-evaluation-default", alias="evaluationTemplateId")
+    workflow_template_id: str = Field(default="strategy-research-workflow-default", alias="workflowTemplateId")
 
 
 class StudioResearchThresholdSettings(BaseModel):

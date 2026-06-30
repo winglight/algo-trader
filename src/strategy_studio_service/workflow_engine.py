@@ -1213,6 +1213,58 @@ class StrategyStudioWorkflowEngine:
                 )
             )
 
+        workflow_symbol = str(workflow.execution_profile.symbol or "").strip().upper()
+        workflow_timeframe = str(workflow.execution_profile.timeframe or "").strip()
+        universe_symbols = {str(item).strip().upper() for item in workflow.universe_spec.symbols if str(item).strip()}
+        primary_timeframe = str(workflow.universe_spec.primary_timeframe or "").strip()
+        if workflow_symbol and universe_symbols and workflow_symbol not in universe_symbols:
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="error",
+                    path="executionProfile.symbol",
+                    message=(
+                        f"Execution profile symbol `{workflow_symbol}` must be included in universeSpec.symbols "
+                        "so workflow run, backtest, and simulation use the same symbol."
+                    ),
+                )
+            )
+        if workflow_timeframe and primary_timeframe and workflow_timeframe != primary_timeframe:
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="error",
+                    path="universeSpec.primaryTimeframe",
+                    message=(
+                        f"Universe primary timeframe `{primary_timeframe}` must match executionProfile.timeframe "
+                        f"`{workflow_timeframe}`."
+                    ),
+                )
+            )
+        for index, subscription in enumerate(workflow.data_subscription_spec.subscriptions):
+            subscription_symbol = str(subscription.symbol or "").strip().upper()
+            subscription_timeframe = str(subscription.timeframe or "").strip()
+            if workflow_symbol and subscription.stream == "bars" and subscription_symbol and subscription_symbol != workflow_symbol:
+                issues.append(
+                    StrategyStudioWorkflowValidationIssue(
+                        severity="error",
+                        path=f"dataSubscriptionSpec.subscriptions[{index}].symbol",
+                        message=(
+                            f"Bar subscription symbol `{subscription_symbol}` must match executionProfile.symbol "
+                            f"`{workflow_symbol}`."
+                        ),
+                    )
+                )
+            if workflow_timeframe and subscription.stream == "bars" and subscription_timeframe and subscription_timeframe != workflow_timeframe:
+                issues.append(
+                    StrategyStudioWorkflowValidationIssue(
+                        severity="error",
+                        path=f"dataSubscriptionSpec.subscriptions[{index}].timeframe",
+                        message=(
+                            f"Bar subscription timeframe `{subscription_timeframe}` must match executionProfile.timeframe "
+                            f"`{workflow_timeframe}`."
+                        ),
+                    )
+                )
+
         for index, node in enumerate(workflow.nodes):
             if node.node_id in nodes_by_id:
                 issues.append(
@@ -1232,6 +1284,31 @@ class StrategyStudioWorkflowEngine:
                         message=f"Unsupported node type `{node.type}`.",
                     )
                 )
+            if node.type in {"source.market_bars", "input.market_bars"}:
+                node_symbol = str(node.config.get("symbol") or "").strip().upper()
+                node_timeframe = str(node.config.get("timeframe") or node.config.get("interval") or "").strip()
+                if workflow_symbol and node_symbol and node_symbol != workflow_symbol:
+                    issues.append(
+                        StrategyStudioWorkflowValidationIssue(
+                            severity="error",
+                            path=f"nodes[{index}].config.symbol",
+                            message=(
+                                f"Market bars node symbol `{node_symbol}` must match executionProfile.symbol "
+                                f"`{workflow_symbol}`."
+                            ),
+                        )
+                    )
+                if workflow_timeframe and node_timeframe and node_timeframe != workflow_timeframe:
+                    issues.append(
+                        StrategyStudioWorkflowValidationIssue(
+                            severity="error",
+                            path=f"nodes[{index}].config.timeframe",
+                            message=(
+                                f"Market bars node timeframe `{node_timeframe}` must match executionProfile.timeframe "
+                                f"`{workflow_timeframe}`."
+                            ),
+                        )
+                    )
             if node.type == "decision.signal_rule_engine":
                 strategy_type = str(node.config.get("strategyType") or node.config.get("strategy") or "").strip()
                 if not strategy_type:

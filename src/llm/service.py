@@ -45,7 +45,6 @@ _LLM_REQUEST_RETRYABLE_MESSAGE_FRAGMENTS = (
     "all connection attempts failed",
     "incomplete chunked read",
     "peer closed connection without sending complete message body",
-    "no valid response found for provider=",
 )
 
 
@@ -188,6 +187,78 @@ class LlmPromptTemplate:
             enabled=_coerce_bool(payload.get("enabled"), default=True),
             updated_at=_string_or_none(payload.get("updated_at", payload.get("updatedAt"))),
         )
+
+
+def _builtin_prompt_templates() -> list[LlmPromptTemplate]:
+    research_evaluation_template = """
+你是 Strategy Studio 的策略研究评估器。请只返回一个 JSON object。
+
+输入附件：
+- idea.json: 研究 idea 的标题、来源、描述、媒体和元信息。
+- pinescript.pine/subtitle.txt: 如存在，作为策略逻辑证据。
+
+输出字段：
+{
+  "overallScore": 0-100,
+  "researchValueScore": 0-100,
+  "clarityScore": 0-100,
+  "implementabilityScore": 0-100,
+  "riskScore": 0-100,
+  "overfittingRiskScore": 0-100,
+  "sourceReliabilityScore": 0-100,
+  "studioCompatibilityScore": 0-100,
+  "recommendedAction": "reject" | "watch" | "review" | "high_priority_review",
+  "strategySummary": "简短中文总结",
+  "reasoningSummary": "为什么值得或不值得继续",
+  "keyLogic": ["可测试的入场/出场/过滤逻辑"],
+  "missingInformation": ["缺失信息"],
+  "riskWarnings": ["风险"]
+}
+
+阈值参考：{{thresholds}}。
+如果规则不清晰、不可矢量化、无法形成可测试 workflow，recommendedAction 必须是 reject 或 watch。
+""".strip()
+    research_workflow_template = """
+你是 Strategy Studio SPEC V2 workflow 生成器。请只返回一个 JSON object，格式为 {"workflow": {...}}。
+
+要求：
+{{requiredContract}}
+
+输入：
+- idea.json: idea 原文摘要。
+- evaluation.json: 评估结果。
+- baseline_workflow_contract.json: 必须沿用的 workflowId、symbol/timeframe、订阅和输出合约摘要；后端会补齐默认 runtimeSpecs 与 simulationSpec。
+- pinescript.pine/subtitle.txt: 如存在，用于提取规则，但不要直接生成 decision.coded_signal。
+
+生成规则：
+1. workflowId 必须使用 {{workflowId}}，name 使用 {{workflowName}} 或更清晰的同义名称。
+2. 必须生成可发布的 trade_signal_batch workflow。
+3. 必须使用矢量化节点链路：source.market_bars 或 input.market_bars -> feature.indicator_pack/分析节点 -> decision.signal_rule_engine -> execution.trade_signal_batch。
+4. 禁止使用 decision.coded_signal；PineScript 细节只能体现在 signal_rule_engine 的 strategyType、thresholds、notes 或 metadata。
+5. executionProfile.symbol/timeframe、universeSpec.symbols/primaryTimeframe、dataSubscriptionSpec.subscriptions、market bars node config 必须一致。
+6. runtimeSpecs 和 simulationSpec 不得为空；没有更好选择时沿用 baseline_workflow.json。
+7. outputNodeId 必须指向 execution.trade_signal_batch，outputContract 必须是 {"type":"trade_signal_batch","publishable":true}。
+""".strip()
+    return [
+        LlmPromptTemplate(
+            id="strategy-research-evaluation-default",
+            module="strategy_research_evaluation",
+            group="research",
+            name="Strategy Research Evaluation Default",
+            template=research_evaluation_template,
+            description="Default Strategy Studio research idea evaluation prompt.",
+            output_schema_hint="JSON object with scores, recommendedAction, summaries, keyLogic, missingInformation, riskWarnings.",
+        ),
+        LlmPromptTemplate(
+            id="strategy-research-workflow-default",
+            module="strategy_research_workflow",
+            group="research",
+            name="Strategy Research Workflow Default",
+            template=research_workflow_template,
+            description="Default Strategy Studio SPEC V2 workflow generation prompt.",
+            output_schema_hint="JSON object with workflow containing a publishable vectorized SPEC V2 trade_signal_batch graph.",
+        ),
+    ]
 
 
 @dataclass(slots=True, frozen=True)
@@ -459,10 +530,10 @@ class LlmPromptTemplateStore:
             raise RuntimeError("LlmPromptTemplateStore requires a repository-backed database")
         loaded = await self._repository.load()
         if loaded is not None and loaded[0]:
-            self._templates = self._normalize_templates(list(loaded[0]))
+            self._templates = self._merge_builtin_templates(self._normalize_templates(list(loaded[0])))
             self._updated_at = loaded[1]
             return
-        self._templates = []
+        self._templates = self._merge_builtin_templates([])
 
     def find_template(self, module: str, template_id: str | None = None) -> LlmPromptTemplate | None:
         normalized_module = (module or "").strip().lower()
@@ -497,10 +568,10 @@ class LlmPromptTemplateStore:
         if self._repository is not None:
             loaded = await self._repository.load()
             if loaded is not None and loaded[0]:
-                self._templates = self._normalize_templates(list(loaded[0]))
+                self._templates = self._merge_builtin_templates(self._normalize_templates(list(loaded[0])))
                 self._updated_at = loaded[1]
                 return
-            self._templates = []
+            self._templates = self._merge_builtin_templates([])
 
     def _normalize_templates(self, templates: list[LlmPromptTemplate]) -> list[LlmPromptTemplate]:
         normalized: list[LlmPromptTemplate] = []
@@ -525,6 +596,17 @@ class LlmPromptTemplateStore:
                 seen[key] = len(normalized)
                 normalized.append(template)
         return normalized
+
+    @staticmethod
+    def _merge_builtin_templates(templates: list[LlmPromptTemplate]) -> list[LlmPromptTemplate]:
+        merged = list(templates)
+        existing_keys = {(item.module.strip().lower(), item.id.strip()) for item in merged}
+        for item in _builtin_prompt_templates():
+            key = (item.module.strip().lower(), item.id.strip())
+            if key not in existing_keys:
+                merged.append(item)
+                existing_keys.add(key)
+        return merged
 
 
 
@@ -669,8 +751,27 @@ class LlmService:
         self._config_store = config_store
         self._template_store = template_store
         self._log_store = log_store
+        self._run_lock = asyncio.Lock()
 
     async def run(
+        self,
+        *,
+        module: str,
+        variables: Mapping[str, Any],
+        template_id: str | None = None,
+        request_id: str | None = None,
+        max_attempts: int | None = None,
+    ) -> LlmRunResult:
+        async with self._run_lock:
+            return await self._run_once(
+                module=module,
+                variables=variables,
+                template_id=template_id,
+                request_id=request_id,
+                max_attempts=max_attempts,
+            )
+
+    async def _run_once(
         self,
         *,
         module: str,
@@ -750,7 +851,7 @@ class LlmService:
             json_payload = extract_json_payload(response_text)
             logged_response_payload = {"text": response_text, "json": json_payload}
         except Exception as exc:  # noqa: BLE001
-            error_message = str(exc)
+            error_message = str(exc).strip() or exc.__class__.__name__
             logged_response_payload = {"text": response_text, "json": json_payload}
 
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
@@ -897,12 +998,26 @@ async def _request_chat_completion(
     attachments: Sequence[Mapping[str, Any]] | None = None,
     max_attempts: int | None = None,
 ) -> str:
-    del max_attempts
-    return await _request_chat_completion_once(
-        config=config,
-        prompt=prompt,
-        attachments=attachments,
-    )
+    attempts = max(1, int(max_attempts or 1))
+    last_error: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            result = await _request_chat_completion_once(
+                config=config,
+                prompt=prompt,
+                attachments=attachments,
+            )
+            if not str(result or "").strip():
+                raise RuntimeError("No response found from upstream AI service")
+            return result
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            if attempt >= attempts or not _should_retry_llm_request(exc):
+                raise
+            await asyncio.sleep(min(2 ** (attempt - 1), 8))
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("No response found from upstream AI service")
 
 
 async def _request_chat_completion_once(
