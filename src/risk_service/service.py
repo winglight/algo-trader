@@ -515,6 +515,7 @@ class RiskService:
         )
         self._strategy_targets: dict[tuple[str, str], StrategyTargetState] = {}
         self._exit_summary_last_published_at: datetime | None = None
+        self._exit_summary_last_signature: str | None = None
         self._exit_summary_position_evaluation_active = False
         self._intent_confirm_cache: dict[str, tuple[int, datetime]] = {}
         self._intent_window_cache: dict[str, deque[datetime]] = {}
@@ -2415,11 +2416,99 @@ class RiskService:
             limit=limit,
             include_details=False,
         )
+        push_payload = self._build_exit_summary_push_payload(payload)
+        signature = self._publish_signature(
+            self._strip_publish_volatility(push_payload),
+        )
+        if not force and self._exit_summary_last_signature == signature:
+            self._exit_summary_last_published_at = now
+            return
         await publisher.publish(
             self.settings.exit_summary_channel,
-            payload,
+            push_payload,
         )
         self._exit_summary_last_published_at = now
+        self._exit_summary_last_signature = signature
+
+    def _build_exit_summary_push_payload(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        compact_items: list[dict[str, Any]] = []
+        raw_items = payload.get("items")
+        if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes, bytearray)):
+            for raw_item in raw_items:
+                if not isinstance(raw_item, Mapping):
+                    continue
+                settings = raw_item.get("settings") if isinstance(raw_item.get("settings"), Mapping) else {}
+                runtime = raw_item.get("runtime") if isinstance(raw_item.get("runtime"), Mapping) else {}
+                stats = raw_item.get("stats") if isinstance(raw_item.get("stats"), Mapping) else {}
+                compact_items.append(
+                    {
+                        "symbol": raw_item.get("symbol"),
+                        "settings": {
+                            "rule_id": settings.get("rule_id"),
+                            "active_rule_id": settings.get("active_rule_id"),
+                            "enabled": settings.get("enabled"),
+                            "rule_type": settings.get("rule_type"),
+                            "exit_mode": settings.get("exit_mode"),
+                            "template_id": settings.get("template_id"),
+                        },
+                        "runtime": {
+                            "position_qty": runtime.get("position_qty"),
+                            "aggregated_target_position": runtime.get("aggregated_target_position"),
+                            "target_gap": runtime.get("target_gap"),
+                            "local_symbol": runtime.get("local_symbol"),
+                            "contract_id": runtime.get("contract_id"),
+                            "atr_value": runtime.get("atr_value"),
+                            "atr_timeframe": runtime.get("atr_timeframe"),
+                            "stop_loss_price": runtime.get("stop_loss_price"),
+                            "take_profit_price": runtime.get("take_profit_price"),
+                            "daily_atr": runtime.get("daily_atr"),
+                        },
+                        "stats": {
+                            "strategy_signals_processed": stats.get("strategy_signals_processed"),
+                            "risk_events": stats.get("risk_events"),
+                            "triggered_orders": stats.get("triggered_orders"),
+                            "intercepted_orders": stats.get("intercepted_orders"),
+                            "blocked_orders": stats.get("blocked_orders"),
+                        },
+                    }
+                )
+        return {
+            "items": compact_items,
+            "logs": [],
+            "orders": [],
+            "intents": [],
+            "timestamp": payload.get("timestamp"),
+        }
+
+    def _publish_signature(self, payload: Any) -> str:
+        try:
+            return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+        except Exception:
+            return repr(payload)
+
+    def _strip_publish_volatility(self, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            volatile_keys = {
+                "timestamp",
+                "publishedAt",
+                "published_at",
+                "updatedAt",
+                "updated_at",
+                "generatedAt",
+                "generated_at",
+                "refreshedAt",
+                "refreshed_at",
+            }
+            return {
+                key: self._strip_publish_volatility(item)
+                for key, item in value.items()
+                if key not in volatile_keys
+            }
+        if isinstance(value, list):
+            return [self._strip_publish_volatility(item) for item in value]
+        if isinstance(value, tuple):
+            return [self._strip_publish_volatility(item) for item in value]
+        return value
 
     async def _evaluate_cached_positions_for_exit_summary(
         self,
