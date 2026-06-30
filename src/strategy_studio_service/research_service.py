@@ -1011,10 +1011,13 @@ class StudioResearchService:
             raise KeyError(run_id)
         if str(run.get("status") or "") not in {"queued", "running"}:
             return StudioResearchBatchRunSummary.model_validate(run)
+        task = self._batch_tasks.get(run_id)
         run["status"] = "paused"
         run["llmPausedUntil"] = None
         run = await self._append_batch_log(run, "batch run paused by user")
         await self._publish_batch_update(run, event_type="research.batch.paused")
+        if task is not None and not task.done():
+            task.cancel()
         return StudioResearchBatchRunSummary.model_validate(run)
 
     async def resume_batch_run(self, run_id: str) -> StudioResearchBatchRunSummary:
@@ -1151,9 +1154,9 @@ class StudioResearchService:
                     try:
                         run = await self._process_batch_source(run, source_id)
                     except Exception as exc:  # noqa: BLE001
-                        run = await self._record_batch_error(run, source_id, "retry_after_rate_limit", str(exc))
+                        run = await self._record_batch_error(run, source_id, "retry_after_rate_limit", exc)
                 except Exception as exc:  # noqa: BLE001
-                    run = await self._record_batch_error(run, source_id, "process_source", str(exc))
+                    run = await self._record_batch_error(run, source_id, "process_source", exc)
             latest_sources = await self._repository.list_sources_for_batch(
                 tenant_id=self._tenant_id,
                 workspace_id=self._workspace_id,
@@ -1181,10 +1184,16 @@ class StudioResearchService:
             )
             run = await self._save_batch_run(run)
             await self._publish_batch_update(run, event_type="research.batch.completed")
+        except asyncio.CancelledError:
+            latest = await self._repository.get_batch_run(run_id)
+            if latest is not None and str(latest.get("status") or "") in {"paused", "canceled"}:
+                await self._publish_batch_update(latest, event_type=f"research.batch.{latest.get('status')}")
+                return
+            raise
         except Exception as exc:  # noqa: BLE001
             run["status"] = "failed"
             run["finishedAt"] = datetime.now(UTC).replace(tzinfo=None)
-            run = await self._record_batch_error(run, str(run.get("currentSourceId") or ""), "batch", str(exc))
+            run = await self._record_batch_error(run, str(run.get("currentSourceId") or ""), "batch", exc)
             await self._push_task_notification(
                 title="Idea batch processing failed",
                 message=f"Idea batch {run_id} failed: {exc}",
@@ -1226,6 +1235,7 @@ class StudioResearchService:
         if source is None:
             return await self._record_batch_error(run, source_id, "load_source", "Source not found")
         if self._should_batch_crawl(source):
+            run["_batchCurrentOperation"] = "crawl_source"
             run = await self._append_batch_log(run, f"{source_id}: crawling source")
             await self._crawl_source_task(
                 source_id,
@@ -1235,6 +1245,7 @@ class StudioResearchService:
             self._increment_batch_total(run, "crawled")
             source = await self._repository.get_source(source_id) or source
         if self._should_batch_evaluate(source):
+            run["_batchCurrentOperation"] = "evaluate_source"
             run = await self._append_batch_log(run, f"{source_id}: evaluating idea")
             try:
                 evaluation = await self.evaluate_source(source_id)
@@ -1273,6 +1284,7 @@ class StudioResearchService:
                 return await self._append_batch_log(run, f"{source_id}: rejected after evaluation")
             source = await self._repository.get_source(source_id) or source
         if self._should_batch_generate_workflow(source):
+            run["_batchCurrentOperation"] = "generate_workflow"
             run = await self._append_batch_log(run, f"{source_id}: generating workflow")
             try:
                 result = await self.generate_workflow(
@@ -1395,26 +1407,147 @@ class StudioResearchService:
             },
         )
 
-    async def _record_batch_error(self, run: dict[str, Any], source_id: str, stage: str, error: str) -> dict[str, Any]:
+    async def _record_batch_error(self, run: dict[str, Any], source_id: str, stage: str, error: Any) -> dict[str, Any]:
+        source = await self._repository.get_source(source_id) if source_id else None
+        detail = self._batch_error_detail(
+            error,
+            stage=stage,
+            operation=str(run.get("_batchCurrentOperation") or stage),
+            source=source,
+        )
         errors = list(run.get("errors") or [])
-        errors.append({"sourceId": source_id or None, "stage": stage, "error": error, "timestamp": datetime.now(UTC).isoformat()})
+        errors.append(
+            {
+                "sourceId": source_id or None,
+                "stage": stage,
+                "operation": detail["operation"],
+                "error": detail["message"],
+                "errorType": detail["errorType"],
+                "endpoint": detail.get("endpoint"),
+                "httpStatus": detail.get("httpStatus"),
+                "sourceType": detail.get("sourceType"),
+                "sourceTitle": detail.get("sourceTitle"),
+                "sourceUrl": detail.get("sourceUrl"),
+                "timestamp": datetime.now(UTC).isoformat(),
+            }
+        )
         run["errors"] = errors[-200:]
         self._increment_batch_total(run, "failed")
-        run = await self._append_batch_log(run, f"{source_id or 'batch'}: {stage} failed: {error}")
+        context_bits = [
+            f"operation={detail['operation']}",
+            f"stage={stage}",
+            f"errorType={detail['errorType']}",
+        ]
+        if detail.get("httpStatus"):
+            context_bits.append(f"httpStatus={detail['httpStatus']}")
+        if detail.get("endpoint"):
+            context_bits.append(f"endpoint={detail['endpoint']}")
+        if detail.get("sourceType"):
+            context_bits.append(f"sourceType={detail['sourceType']}")
+        if detail.get("sourceTitle"):
+            context_bits.append(f"title={detail['sourceTitle']}")
+        if detail.get("sourceUrl"):
+            context_bits.append(f"url={detail['sourceUrl']}")
+        run = await self._append_batch_log(
+            run,
+            f"{source_id or 'batch'}: failed ({'; '.join(context_bits)}): {detail['message']}",
+        )
         await self._push_task_notification(
             title="Idea batch item failed",
-            message=f"{source_id or 'batch'} {stage} failed: {error}",
+            message=f"{source_id or 'batch'} {detail['operation']} failed: {detail['message']}",
             source_id=source_id or str(run.get("runId") or ""),
             event_type="research.batch.item_failed",
             level="error",
-            metadata={"status": "failed", "runId": run.get("runId"), "stage": stage, "error": error},
+            metadata={"status": "failed", "runId": run.get("runId"), "stage": stage, **detail},
             tenant_id=str(run.get("tenantId") or self._tenant_id),
             user_id=str(run.get("userId") or self._user_id or "guest"),
         )
         return run
 
     async def _save_batch_run(self, run: dict[str, Any]) -> dict[str, Any]:
-        return await self._repository.save_batch_run(run)
+        current_operation = run.get("_batchCurrentOperation")
+        run_id = str(run.get("runId") or "").strip()
+        if run_id:
+            latest = await self._repository.get_batch_run(run_id)
+            latest_status = str((latest or {}).get("status") or "")
+            incoming_status = str(run.get("status") or "")
+            if latest_status in {"paused", "canceled"} and incoming_status in {"queued", "running"}:
+                merged = dict(run)
+                merged["status"] = latest_status
+                merged["llmPausedUntil"] = (latest or {}).get("llmPausedUntil")
+                merged["logs"] = self._merge_batch_logs((latest or {}).get("logs"), run.get("logs"))
+                if latest_status == "canceled":
+                    merged["finishedAt"] = (latest or {}).get("finishedAt") or run.get("finishedAt")
+                    merged["currentSourceId"] = None
+                run = merged
+        stored_payload = dict(run)
+        stored_payload.pop("_batchCurrentOperation", None)
+        stored = await self._repository.save_batch_run(stored_payload)
+        if current_operation:
+            stored["_batchCurrentOperation"] = current_operation
+        return stored
+
+    @staticmethod
+    def _merge_batch_logs(first: Any, second: Any) -> list[str]:
+        merged: list[str] = []
+        seen: set[str] = set()
+        for value in list(first or []) + list(second or []):
+            text = str(value or "").strip()
+            if text and text not in seen:
+                merged.append(text)
+                seen.add(text)
+        return merged[-500:]
+
+    @staticmethod
+    def _batch_error_detail(
+        error: Any,
+        *,
+        stage: str,
+        operation: str,
+        source: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        error_type = type(error).__name__ if isinstance(error, BaseException) else "Error"
+        raw_message = str(error or "").strip() or error_type
+        request = getattr(error, "request", None)
+        response = getattr(error, "response", None)
+        endpoint = str(getattr(request, "url", "") or "").strip() or None
+        http_status = getattr(response, "status_code", None)
+        if endpoint is None:
+            endpoint_match = re.search(r"url ['\"]([^'\"]+)['\"]", raw_message)
+            if endpoint_match:
+                endpoint = endpoint_match.group(1)
+        if http_status is None:
+            status_match = re.search(r"\b([45]\d{2})\b", raw_message)
+            if status_match:
+                http_status = int(status_match.group(1))
+        response_text = str(getattr(response, "text", "") or "").strip()
+        source_json = dict((source or {}).get("source") or {})
+        source_type = str((source or {}).get("sourceType") or (source or {}).get("source_type") or "").strip() or None
+        source_title = str((source or {}).get("title") or "").strip() or None
+        source_url = str((source or {}).get("url") or source_json.get("contentUrl") or "").strip() or None
+
+        if error_type in {"ReadTimeout", "TimeoutError"} or raw_message == "ReadTimeout":
+            target = endpoint or "the configured provider endpoint"
+            message = (
+                f"{operation} timed out during batch stage {stage}; "
+                f"{target} did not return before the configured timeout."
+            )
+        elif http_status is not None:
+            message = f"{operation} failed during batch stage {stage}; HTTP {http_status}: {raw_message}"
+        else:
+            message = f"{operation} failed during batch stage {stage}: {raw_message}"
+        if response_text:
+            message = f"{message}; response={response_text[:500]}"
+        return {
+            "message": message,
+            "errorType": error_type,
+            "operation": operation,
+            "endpoint": endpoint,
+            "httpStatus": http_status,
+            "sourceType": source_type,
+            "sourceTitle": source_title,
+            "sourceUrl": source_url,
+        }
 
     @staticmethod
     def _increment_batch_total(run: dict[str, Any], key: str) -> None:
