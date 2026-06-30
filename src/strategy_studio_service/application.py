@@ -669,6 +669,7 @@ def create_app(
                 user_id=settings.default_owner_user_id,
                 workspace_id=settings.default_workspace_id,
             )
+            await app.state.strategy_studio_research_service.resume_active_batch_run()
             app.state.llm_config_store = llm_config_store
             app.state.llm_template_store = llm_template_store
             app.state.llm_log_store = llm_log_store

@@ -135,6 +135,42 @@ async def start_research_batch_run(request: Request) -> StudioResearchBatchRunRe
 
 
 @router.post(
+    "/strategy-studio/research/batch-runs/{run_id}/pause",
+    response_model=StudioResearchBatchRunResponse,
+)
+async def pause_research_batch_run(run_id: str, request: Request) -> StudioResearchBatchRunResponse:
+    try:
+        run = await _service(request).pause_batch_run(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research batch run not found") from exc
+    return StudioResearchBatchRunResponse(run=run)
+
+
+@router.post(
+    "/strategy-studio/research/batch-runs/{run_id}/resume",
+    response_model=StudioResearchBatchRunResponse,
+)
+async def resume_research_batch_run(run_id: str, request: Request) -> StudioResearchBatchRunResponse:
+    try:
+        run = await _service(request).resume_batch_run(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research batch run not found") from exc
+    return StudioResearchBatchRunResponse(run=run)
+
+
+@router.post(
+    "/strategy-studio/research/batch-runs/{run_id}/cancel",
+    response_model=StudioResearchBatchRunResponse,
+)
+async def cancel_research_batch_run(run_id: str, request: Request) -> StudioResearchBatchRunResponse:
+    try:
+        run = await _service(request).cancel_batch_run(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research batch run not found") from exc
+    return StudioResearchBatchRunResponse(run=run)
+
+
+@router.post(
     "/strategy-studio/research/collect-runs",
     response_model=StudioResearchCollectRunResponse,
     status_code=status.HTTP_201_CREATED,

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
 import {
   applyResearchSourceAction,
+  cancelResearchBatchRun,
   crawlResearchSource,
   createResearchCollectRun,
   deleteResearchSource,
@@ -15,6 +16,8 @@ import {
   fetchResearchSources,
   fetchWorkflowDetail,
   generateResearchSubtitles,
+  pauseResearchBatchRun,
+  resumeResearchBatchRun,
   saveResearchSettings,
   startResearchBatchRun,
   StudioApiError,
@@ -453,6 +456,11 @@ const isResearchBatchRun = (value: unknown): value is StudioResearchBatchRun =>
   && typeof value.status === 'string'
   && Array.isArray(value.logs)
   && Array.isArray(value.errors);
+const isResearchBatchSnapshot = (value: unknown): value is StudioResearchBatchSnapshot =>
+  isRecord(value)
+  && typeof value.status === 'string'
+  && isRecord(value.initial)
+  && isRecord(value.totals);
 const isResearchSource = (value: unknown): value is StudioResearchSource =>
   isRecord(value) && typeof value.sourceId === 'string' && typeof value.sourceType === 'string' && typeof value.title === 'string';
 const isResearchEventEnvelope = (envelope: Record<string, unknown>, topic: string): boolean => {
@@ -657,6 +665,7 @@ function StudioResearchInboxPage({
   const [activeBatchRun, setActiveBatchRun] = useState<StudioResearchBatchRun | null>(null);
   const [batchSnapshot, setBatchSnapshot] = useState<StudioResearchBatchSnapshot | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [batchActionBusy, setBatchActionBusy] = useState<'pause' | 'resume' | 'cancel' | null>(null);
   const [evaluationModalOpen, setEvaluationModalOpen] = useState(false);
   const [activeEvaluationRun, setActiveEvaluationRun] = useState<EvaluationRunState | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'ideas' | 'runs'>('ideas');
@@ -948,12 +957,25 @@ function StudioResearchInboxPage({
         if (envelope.type === 'event' && isResearchEventEnvelope(envelope, topic)) {
           const payload = researchEventPayload(envelope);
           const run = payload.run;
+          const batchSnapshotPayload = payload.batchSnapshot;
           const source = payload.source;
           const eventType = typeof payload.eventType === 'string' ? payload.eventType : '';
           if (isResearchBatchRun(run)) {
             setBatchRuns((current) => mergeBatchRun(current, run));
-            setActiveBatchRun((current) => current?.runId === run.runId || !current ? run : current);
+            setActiveBatchRun((current) => {
+              if (!current || current.runId === run.runId || ['queued', 'running', 'paused'].includes(run.status)) {
+                return run;
+              }
+              return current;
+            });
+            setBatchSnapshot({
+              status: run.status,
+              initial: run.initial,
+              totals: run.totals
+            });
             setBatchRunning(['queued', 'running', 'paused'].includes(run.status));
+          } else if (isResearchBatchSnapshot(batchSnapshotPayload)) {
+            setBatchSnapshot(batchSnapshotPayload);
           }
           const eventSourceId = typeof payload.sourceId === 'string'
             ? payload.sourceId
@@ -1284,6 +1306,61 @@ function StudioResearchInboxPage({
       setError(nextError instanceof Error ? nextError.message : 'Failed to start idea batch processing.');
     } finally {
       setBatchRunning(false);
+    }
+  };
+
+  const applyBatchRunUpdate = (run: StudioResearchBatchRun) => {
+    setActiveBatchRun(run);
+    setBatchRuns((current) => mergeBatchRun(current, run));
+    setBatchSnapshot({ status: run.status, initial: run.initial, totals: run.totals });
+    setBatchRunning(['queued', 'running', 'paused'].includes(run.status));
+  };
+
+  const pauseBatchProcessing = async () => {
+    if (!activeBatchRun) {
+      return;
+    }
+    setError(null);
+    setBatchActionBusy('pause');
+    try {
+      const result = await pauseResearchBatchRun(activeBatchRun.runId);
+      applyBatchRunUpdate(result.run);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to pause idea batch processing.');
+    } finally {
+      setBatchActionBusy(null);
+    }
+  };
+
+  const resumeBatchProcessing = async () => {
+    if (!activeBatchRun) {
+      return;
+    }
+    setError(null);
+    setBatchActionBusy('resume');
+    try {
+      const result = await resumeResearchBatchRun(activeBatchRun.runId);
+      applyBatchRunUpdate(result.run);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to resume idea batch processing.');
+    } finally {
+      setBatchActionBusy(null);
+    }
+  };
+
+  const cancelBatchProcessing = async () => {
+    if (!activeBatchRun) {
+      return;
+    }
+    setError(null);
+    setBatchActionBusy('cancel');
+    try {
+      const result = await cancelResearchBatchRun(activeBatchRun.runId);
+      applyBatchRunUpdate(result.run);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to cancel idea batch processing.');
+    } finally {
+      setBatchActionBusy(null);
     }
   };
 
@@ -1635,9 +1712,16 @@ function StudioResearchInboxPage({
   };
 
   const activeBatchIsRunning = ['queued', 'running', 'paused'].includes(activeBatchRun?.status ?? '');
+  const activeBatchCanPause = ['queued', 'running'].includes(activeBatchRun?.status ?? '');
+  const activeBatchCanResume = activeBatchRun?.status === 'paused';
+  const activeBatchCanCancel = ['queued', 'running', 'paused'].includes(activeBatchRun?.status ?? '');
   const batchSummaryStatus = activeBatchIsRunning ? activeBatchRun?.status : batchSnapshot?.status ?? activeBatchRun?.status;
-  const batchSummaryInitial = batchSnapshot?.initial ?? activeBatchRun?.initial ?? {};
-  const batchSummaryTotals = batchSnapshot?.totals ?? activeBatchRun?.totals ?? {};
+  const batchSummaryInitial = activeBatchIsRunning
+    ? activeBatchRun?.initial ?? {}
+    : batchSnapshot?.initial ?? activeBatchRun?.initial ?? {};
+  const batchSummaryTotals = activeBatchIsRunning
+    ? activeBatchRun?.totals ?? {}
+    : batchSnapshot?.totals ?? activeBatchRun?.totals ?? {};
 
   return (
     <section className={styles.shell}>
@@ -1735,14 +1819,48 @@ function StudioResearchInboxPage({
               <h3>Idea Batch Processing</h3>
               <p>Runs crawl, evaluation, workflow generation, and rejection decisions in the backend queue.</p>
             </div>
-            <button
-              type="button"
-              className={styles.primary}
-              onClick={() => void runBatchProcessing()}
-              disabled={batchRunning || ['queued', 'running', 'paused'].includes(activeBatchRun?.status ?? '')}
-            >
-              {['queued', 'running', 'paused'].includes(activeBatchRun?.status ?? '') ? 'Running...' : 'Start Batch'}
-            </button>
+            <div className={styles.batchActions}>
+              {activeBatchCanCancel ? (
+                <button
+                  type="button"
+                  className={styles.dangerButton}
+                  onClick={() => void cancelBatchProcessing()}
+                  disabled={batchActionBusy !== null}
+                >
+                  {batchActionBusy === 'cancel' ? 'Canceling...' : 'Cancel'}
+                </button>
+              ) : null}
+              {activeBatchCanPause ? (
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => void pauseBatchProcessing()}
+                  disabled={batchActionBusy !== null}
+                >
+                  {batchActionBusy === 'pause' ? 'Pausing...' : 'Pause'}
+                </button>
+              ) : null}
+              {activeBatchCanResume ? (
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => void resumeBatchProcessing()}
+                  disabled={batchActionBusy !== null}
+                >
+                  {batchActionBusy === 'resume' ? 'Resuming...' : 'Resume'}
+                </button>
+              ) : null}
+              {!activeBatchCanCancel ? (
+                <button
+                  type="button"
+                  className={styles.primary}
+                  onClick={() => void runBatchProcessing()}
+                  disabled={batchRunning}
+                >
+                  Start Batch
+                </button>
+              ) : null}
+            </div>
           </div>
           {batchSnapshot || activeBatchRun ? (
             <>

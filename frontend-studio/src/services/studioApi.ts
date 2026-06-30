@@ -1815,6 +1815,27 @@ export function startResearchBatchRun() {
   });
 }
 
+export function pauseResearchBatchRun(runId: string) {
+  return requestJson<{ run: StudioResearchBatchRun }>(
+    `/strategy-studio/research/batch-runs/${encodeURIComponent(runId)}/pause`,
+    { method: 'POST' }
+  );
+}
+
+export function resumeResearchBatchRun(runId: string) {
+  return requestJson<{ run: StudioResearchBatchRun }>(
+    `/strategy-studio/research/batch-runs/${encodeURIComponent(runId)}/resume`,
+    { method: 'POST' }
+  );
+}
+
+export function cancelResearchBatchRun(runId: string) {
+  return requestJson<{ run: StudioResearchBatchRun }>(
+    `/strategy-studio/research/batch-runs/${encodeURIComponent(runId)}/cancel`,
+    { method: 'POST' }
+  );
+}
+
 export function evaluateResearchSource(sourceId: string) {
   return requestJson<{
     ok: boolean;

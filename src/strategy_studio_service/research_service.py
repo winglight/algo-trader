@@ -965,6 +965,17 @@ class StudioResearchService:
         return [StudioResearchBatchRunSummary.model_validate(row) for row in rows], total
 
     async def batch_snapshot(self) -> dict[str, Any]:
+        active = await self._repository.latest_batch_run(
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            user_id=self._user_id or "guest",
+        )
+        if active is not None and str(active.get("status") or "") in {"queued", "running", "paused"}:
+            return {
+                "status": str(active.get("status") or "running"),
+                "initial": dict(active.get("initial") or {}),
+                "totals": dict(active.get("totals") or {}),
+            }
         sources = await self._repository.list_sources_for_batch(
             tenant_id=self._tenant_id,
             workspace_id=self._workspace_id,
@@ -976,6 +987,64 @@ class StudioResearchService:
                 "workflowRateOver4": await self._count_sources_with_workflow_rate_over4(sources),
             },
         }
+
+    async def resume_active_batch_run(self) -> None:
+        target_user_id = self._user_id or "guest"
+        active = await self._repository.latest_batch_run(
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            user_id=target_user_id,
+        )
+        if active is None:
+            return
+        if str(active.get("status") or "") not in {"queued", "running", "paused"}:
+            return
+        run_id = str(active.get("runId") or "").strip()
+        if not run_id:
+            return
+        await self._publish_batch_update(active, event_type="research.batch.resumed")
+        self._schedule_batch_run(run_id)
+
+    async def pause_batch_run(self, run_id: str) -> StudioResearchBatchRunSummary:
+        run = await self._repository.get_batch_run(run_id)
+        if run is None:
+            raise KeyError(run_id)
+        if str(run.get("status") or "") not in {"queued", "running"}:
+            return StudioResearchBatchRunSummary.model_validate(run)
+        run["status"] = "paused"
+        run["llmPausedUntil"] = None
+        run = await self._append_batch_log(run, "batch run paused by user")
+        await self._publish_batch_update(run, event_type="research.batch.paused")
+        return StudioResearchBatchRunSummary.model_validate(run)
+
+    async def resume_batch_run(self, run_id: str) -> StudioResearchBatchRunSummary:
+        run = await self._repository.get_batch_run(run_id)
+        if run is None:
+            raise KeyError(run_id)
+        if str(run.get("status") or "") != "paused":
+            return StudioResearchBatchRunSummary.model_validate(run)
+        run["status"] = "queued"
+        run["llmPausedUntil"] = None
+        run = await self._append_batch_log(run, "batch run resumed by user")
+        await self._publish_batch_update(run, event_type="research.batch.resumed")
+        self._schedule_batch_run(run_id)
+        return StudioResearchBatchRunSummary.model_validate(run)
+
+    async def cancel_batch_run(self, run_id: str) -> StudioResearchBatchRunSummary:
+        run = await self._repository.get_batch_run(run_id)
+        if run is None:
+            raise KeyError(run_id)
+        if str(run.get("status") or "") in {"completed", "completed_with_errors", "failed", "canceled"}:
+            return StudioResearchBatchRunSummary.model_validate(run)
+        task = self._batch_tasks.get(run_id)
+        if task is not None and not task.done():
+            task.cancel()
+        run["status"] = "canceled"
+        run["finishedAt"] = datetime.now(UTC).replace(tzinfo=None)
+        run["currentSourceId"] = None
+        run = await self._append_batch_log(run, "batch run canceled by user")
+        await self._publish_batch_update(run, event_type="research.batch.canceled")
+        return StudioResearchBatchRunSummary.model_validate(run)
 
     async def start_batch_run(
         self,
@@ -1024,6 +1093,7 @@ class StudioResearchService:
             "logs": [f"{self._format_batch_log_time()} queued batch run with {len(sources)} ideas"],
         }
         stored = await self._save_batch_run(run)
+        await self._publish_batch_update(stored, event_type="research.batch.queued")
         self._schedule_batch_run(str(stored["runId"]))
         return StudioResearchBatchRunSummary.model_validate(stored)
 
@@ -1045,6 +1115,10 @@ class StudioResearchService:
                 remaining = (paused_until - datetime.now(UTC)).total_seconds()
                 if remaining > 0:
                     await asyncio.sleep(max(1, int(remaining)))
+            if str(run.get("status") or "") == "paused":
+                run = await self._wait_if_batch_paused_or_stop(run_id, run)
+                if str(run.get("status") or "") == "canceled":
+                    return
             run["status"] = "running"
             run = await self._append_batch_log(run, "batch run started")
             sources = await self._repository.list_sources_for_batch(
@@ -1052,11 +1126,15 @@ class StudioResearchService:
                 workspace_id=self._workspace_id,
             )
             for source in sources:
+                run = await self._wait_if_batch_paused_or_stop(run_id, run)
+                if str(run.get("status") or "") == "canceled":
+                    return
                 source_id = str(source.get("sourceId") or "")
                 if not source_id:
                     continue
                 run["currentSourceId"] = source_id
-                await self._save_batch_run(run)
+                run = await self._save_batch_run(run)
+                await self._publish_batch_update(run, event_type="research.batch.progress")
                 try:
                     run = await self._process_batch_source(run, source_id)
                 except _ResearchBatchRateLimitPause as pause:
@@ -1101,7 +1179,8 @@ class StudioResearchService:
                 tenant_id=str(run.get("tenantId") or self._tenant_id),
                 user_id=str(run.get("userId") or self._user_id or "guest"),
             )
-            await self._save_batch_run(run)
+            run = await self._save_batch_run(run)
+            await self._publish_batch_update(run, event_type="research.batch.completed")
         except Exception as exc:  # noqa: BLE001
             run["status"] = "failed"
             run["finishedAt"] = datetime.now(UTC).replace(tzinfo=None)
@@ -1116,7 +1195,23 @@ class StudioResearchService:
                 tenant_id=str(run.get("tenantId") or self._tenant_id),
                 user_id=str(run.get("userId") or self._user_id or "guest"),
             )
-            await self._save_batch_run(run)
+            run = await self._save_batch_run(run)
+            await self._publish_batch_update(run, event_type="research.batch.failed")
+
+    async def _wait_if_batch_paused_or_stop(self, run_id: str, run: dict[str, Any]) -> dict[str, Any]:
+        while True:
+            latest = await self._repository.get_batch_run(run_id)
+            if latest is None:
+                return run
+            latest_status = str(latest.get("status") or "")
+            if latest_status == "canceled":
+                return latest
+            if latest_status != "paused":
+                if latest_status in {"queued", "running"} and str(run.get("status") or "") != "running":
+                    latest["status"] = "running"
+                    latest = await self._append_batch_log(latest, "batch run resumed")
+                return latest
+            await asyncio.sleep(5)
 
     async def get_source(self, source_id: str) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(source_id)
@@ -1278,8 +1373,27 @@ class StudioResearchService:
         logs.append(f"{self._format_batch_log_time()} {message}")
         run["logs"] = logs[-500:]
         stored = await self._save_batch_run(run)
-        await self._publish_research_event("research.batch.updated", {"runId": stored["runId"], "run": stored})
+        await self._publish_batch_update(stored)
         return stored
+
+    async def _publish_batch_update(
+        self,
+        run: dict[str, Any],
+        *,
+        event_type: str = "research.batch.updated",
+    ) -> None:
+        await self._publish_research_event(
+            event_type,
+            {
+                "runId": run.get("runId"),
+                "run": run,
+                "batchSnapshot": {
+                    "status": run.get("status") or "idle",
+                    "initial": dict(run.get("initial") or {}),
+                    "totals": dict(run.get("totals") or {}),
+                },
+            },
+        )
 
     async def _record_batch_error(self, run: dict[str, Any], source_id: str, stage: str, error: str) -> dict[str, Any]:
         errors = list(run.get("errors") or [])

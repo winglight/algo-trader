@@ -1115,6 +1115,41 @@
   align-items: center;
 }
 
+.batchActions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.secondaryButton,
+.dangerButton {
+  border-radius: 12px;
+  padding: 9px 12px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+}
+
+.secondaryButton {
+  border: 1px solid rgba(148, 163, 184, 0.58);
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.dangerButton {
+  border: 0;
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.secondaryButton:disabled,
+.dangerButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
 .batchHeader h3,
 .batchHeader p,
 .batchSection h4 {

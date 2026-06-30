@@ -59,6 +59,27 @@ def _format_ts(value: Any) -> str | None:
     return f"{text.replace(' ', 'T')}+00:00"
 
 
+def _db_ts(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                parsed = datetime.fromisoformat(text.replace(" ", "T"))
+            except ValueError:
+                return None
+    if parsed.tzinfo is None:
+        return parsed
+    return parsed.astimezone(UTC).replace(tzinfo=None)
+
+
 class StudioResearchRepository(BaseRepository):
     async def ensure_schema(self) -> None:
         await self.execute(
@@ -617,8 +638,8 @@ class StudioResearchRepository(BaseRepository):
             (
                 payload["runId"],
                 payload["status"],
-                payload["startedAt"],
-                payload.get("finishedAt"),
+                _db_ts(payload["startedAt"]),
+                _db_ts(payload.get("finishedAt")),
                 _json_dumps(payload.get("sourcesRequested") or []),
                 int(payload.get("totalFound") or 0),
                 int(payload.get("totalCreated") or 0),
@@ -679,10 +700,10 @@ class StudioResearchRepository(BaseRepository):
                 payload.get("workspaceId") or "guest-default-workspace",
                 payload.get("userId") or "guest",
                 payload["status"],
-                payload["startedAt"],
-                payload.get("finishedAt"),
+                _db_ts(payload["startedAt"]),
+                _db_ts(payload.get("finishedAt")),
                 payload.get("currentSourceId"),
-                payload.get("llmPausedUntil"),
+                _db_ts(payload.get("llmPausedUntil")),
                 int(initial.get("totalIdeas") or 0),
                 int(initial.get("needCrawl") or 0),
                 int(initial.get("needEvaluate") or 0),
