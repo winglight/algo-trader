@@ -345,6 +345,93 @@ def test_recent_push_with_stale_history_snapshot_reports_stale() -> None:
     assert "历史缓存最新 bar" in summaries[0]["payload"]["reason"]
 
 
+def test_current_subscription_requires_fresh_history_snapshot() -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    deployment = {
+        "deployment_id": 8,
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_1h": (now - timedelta(minutes=20)).isoformat()
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_1h": {
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "subscribed_at": (now - timedelta(hours=2)).isoformat(),
+                    "pushed_at": now.isoformat(),
+                }
+            ],
+        }
+    }
+
+    assert (
+        service._deployment_market_data_subscriptions_current(
+            deployment,
+            snapshots=snapshots,
+            history_snapshots={
+                "MNQ|bar_1h": {
+                    "count": 300,
+                    "lastBarAt": (now - timedelta(hours=3)).isoformat(),
+                }
+            },
+        )
+        is False
+    )
+
+
+def test_recoverable_subscription_includes_stale_history_snapshot_with_recent_push() -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    deployment = {
+        "deployment_id": 8,
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_1h": {
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "subscribed_at": (now - timedelta(hours=2)).isoformat(),
+                    "pushed_at": now.isoformat(),
+                }
+            ],
+        }
+    }
+
+    recoverable = service._recoverable_market_data_subscription_bindings(
+        deployment,
+        subscription_bindings=list(deployment["subscription_bindings"]),
+        snapshots=snapshots,
+        history_snapshots={
+            "MNQ|bar_1h": {
+                "count": 300,
+                "lastBarAt": (now - timedelta(hours=3)).isoformat(),
+            }
+        },
+    )
+
+    assert recoverable == deployment["subscription_bindings"]
+
+
 def test_open_newer_hour_bar_does_not_make_processed_subscription_stale() -> None:
     service = StrategySpecService(market_data_client=object())
     now = datetime.now(timezone.utc).replace(microsecond=0)
@@ -414,6 +501,52 @@ def test_open_newer_hour_bar_does_not_make_processed_subscription_stale() -> Non
     assert summaries[0]["payload"]["status"] == "active"
     assert summaries[0]["payload"]["processedUpdateDue"] is False
     assert summaries[0]["payload"]["openNewerBarPending"] is True
+
+
+def test_subscription_summary_clamps_processed_time_to_binding_latest_bar() -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime(2026, 6, 30, 10, 45, tzinfo=timezone.utc)
+    latest_hour_bar = datetime(2026, 6, 30, 10, 0, tzinfo=timezone.utc)
+    deployment = {
+        "deployment_id": 8,
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_1h": now.isoformat(),
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+            }
+        ],
+    }
+
+    summaries = service._build_live_subscription_summaries(
+        deployment,
+        snapshots={
+            "MNQ|bar_1h": {
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:8",
+                        "pushed_at": now.isoformat(),
+                    }
+                ]
+            }
+        },
+        history_snapshots={
+            "MNQ|bar_1h": {
+                "count": 300,
+                "firstBarAt": "2026-06-11T06:00:00+00:00",
+                "lastBarAt": latest_hour_bar.isoformat(),
+            }
+        },
+    )
+
+    assert summaries[0]["payload"]["lastBarAt"] == latest_hour_bar.isoformat()
+    assert summaries[0]["payload"]["lastProcessedBarAt"] == latest_hour_bar.isoformat()
 
 
 @pytest.mark.asyncio

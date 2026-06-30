@@ -642,11 +642,13 @@ async def get_runtime_log_groups(
     deployment_id: int,
     request: Request,
     limit: int = 4,
+    recover_market_data: bool = Query(False),
 ) -> StrategySpecRuntimeLogGroupsResponse:
     try:
         return await _get_service(request).get_runtime_log_groups(
             deployment_id,
             limit=limit,
+            recover_market_data=recover_market_data,
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc

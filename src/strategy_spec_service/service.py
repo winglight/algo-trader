@@ -442,6 +442,17 @@ class StrategySpecService:
                 ),
             ):
                 continue
+            history_snapshot = (
+                history_snapshots.get(subscription_id)
+                if history_snapshots is not None
+                else None
+            )
+            if self._history_snapshot_update_due(
+                binding,
+                history_snapshot if isinstance(history_snapshot, Mapping) else None,
+                now=now,
+            ):
+                return False
             if self._bar_binding_update_due(
                 binding,
                 reference_at=processed_at if processed_at is not None else pushed_at or subscribed_at,
@@ -462,6 +473,7 @@ class StrategySpecService:
         cls,
         deployment: Mapping[str, Any],
         binding: Mapping[str, Any],
+        latest_bar_at: datetime | None = None,
     ) -> datetime | None:
         runtime_state = deployment.get("runtime_state")
         if not isinstance(runtime_state, Mapping):
@@ -477,7 +489,36 @@ class StrategySpecService:
                 continue
             if latest_processed_at is None or processed_at > latest_processed_at:
                 latest_processed_at = processed_at
+        if (
+            latest_processed_at is not None
+            and latest_bar_at is not None
+            and latest_processed_at > latest_bar_at
+        ):
+            return latest_bar_at
         return latest_processed_at
+
+    @classmethod
+    def _latest_bar_timestamp_from_subscription_state(
+        cls,
+        *,
+        historical_bars: Sequence[Any],
+        cached_history: Mapping[str, Any] | None,
+    ) -> datetime | None:
+        if historical_bars:
+            latest = historical_bars[-1]
+            if isinstance(latest, Mapping):
+                return cls._parse_datetime(
+                    latest.get("end")
+                    or latest.get("timestamp")
+                    or latest.get("time")
+                )
+        if isinstance(cached_history, Mapping):
+            return cls._parse_datetime(
+                cached_history.get("lastBarAt")
+                or cached_history.get("last_bar_at")
+                or cached_history.get("last")
+            )
+        return None
 
     @classmethod
     def _binding_has_current_processed_bar(
@@ -597,6 +638,7 @@ class StrategySpecService:
         *,
         subscription_bindings: list[dict[str, Any]],
         snapshots: Mapping[str, Mapping[str, Any]],
+        history_snapshots: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         deployment_id = int(deployment.get("deployment_id") or 0)
         if deployment_id <= 0:
@@ -639,6 +681,18 @@ class StrategySpecService:
                 recoverable.append(dict(binding))
                 continue
             if stream != "bars":
+                continue
+            history_snapshot = (
+                history_snapshots.get(subscription_id)
+                if history_snapshots is not None
+                else None
+            )
+            if self._history_snapshot_update_due(
+                binding,
+                history_snapshot if isinstance(history_snapshot, Mapping) else None,
+                now=now,
+            ):
+                recoverable.append(dict(binding))
                 continue
             pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
             processed_at = self._processed_bar_timestamp_for_binding(deployment, binding)
@@ -2680,6 +2734,17 @@ class StrategySpecService:
                     break
             if latest_end_at is None:
                 continue
+            cached_latest_bar = await self._load_latest_closed_cached_bar(
+                symbol=symbol,
+                timeframe=timeframe,
+            )
+            cached_latest_end_at = (
+                self._parse_utc_datetime(cached_latest_bar.get("end"))
+                if isinstance(cached_latest_bar, Mapping)
+                else None
+            )
+            if cached_latest_end_at is not None and latest_end_at > cached_latest_end_at:
+                latest_end_at = cached_latest_end_at
             for binding in bindings:
                 binding_symbol = str(binding.get("symbol") or "").strip().upper()
                 binding_timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))
@@ -3478,11 +3543,20 @@ class StrategySpecService:
                     "Unable to verify Strategy Spec market-data subscriptions"
                 )
             return deployment
+        history_snapshots = (
+            await self._load_cached_history_snapshots(
+                deployment,
+                snapshots=snapshots,
+            )
+            if force
+            else None
+        )
         bindings_to_start = (
             self._recoverable_market_data_subscription_bindings(
                 deployment,
                 subscription_bindings=subscription_bindings,
                 snapshots=snapshots,
+                history_snapshots=history_snapshots,
             )
             if force
             else self._missing_market_data_subscription_bindings(
@@ -4483,6 +4557,24 @@ class StrategySpecService:
             "signalCount": len(self._extract_runtime_signal_list(workflow_run.output if isinstance(workflow_run.output, Mapping) else None)),
             "error": workflow_run.error,
         }
+        validation_issues = getattr(workflow_run, "validation_issues", None)
+        if validation_issues is None:
+            validation_issues = getattr(workflow_run, "validationIssues", None)
+        if validation_issues:
+            evaluation_payload["validationIssues"] = [
+                (
+                    item.model_dump(by_alias=True)
+                    if hasattr(item, "model_dump")
+                    else dict(item)
+                    if isinstance(item, Mapping)
+                    else {
+                        "severity": getattr(item, "severity", None),
+                        "path": getattr(item, "path", None),
+                        "message": getattr(item, "message", None),
+                    }
+                )
+                for item in validation_issues
+            ]
         await self.repository.record_event(
             package_id=int(deployment["package_id"]),
             version_id=int(deployment["version_id"]),
@@ -6974,13 +7066,21 @@ class StrategySpecService:
             )
             if historical_count <= 0 and isinstance(cached_history, Mapping):
                 historical_count = int(cached_history.get("count") or 0)
+            latest_bar_at = self._latest_bar_timestamp_from_subscription_state(
+                historical_bars=historical_bars,
+                cached_history=cached_history if isinstance(cached_history, Mapping) else None,
+            )
             subscribed_at = self._parse_datetime(
                 subscriber.get("subscribed_at") if isinstance(subscriber, Mapping) else None
             )
             pushed_at = self._parse_datetime(
                 subscriber.get("pushed_at") if isinstance(subscriber, Mapping) else None
             )
-            processed_at = self._processed_bar_timestamp_for_binding(deployment, binding)
+            processed_at = self._processed_bar_timestamp_for_binding(
+                deployment,
+                binding,
+                latest_bar_at=latest_bar_at,
+            )
             inferred_from_processed_bar = (
                 stream == "bars"
                 and pushed_at is None
@@ -7599,9 +7699,14 @@ class StrategySpecService:
                     ),
                 )
                 return
+            history_snapshots = await self._load_cached_history_snapshots(
+                deployment,
+                snapshots=snapshots,
+            )
             if self._deployment_market_data_subscriptions_current(
                 deployment,
                 snapshots=snapshots,
+                history_snapshots=history_snapshots,
             ):
                 deployment = await self._mark_market_data_subscriptions_ensured(
                     deployment,
