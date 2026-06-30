@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -1207,6 +1208,50 @@ def create_app(
                 client = getattr(app.state, "strategy_client", None)
                 if hub is None or client is None:
                     return
+                last_strategy_status_signatures: dict[str, str] = {}
+
+                def _strip_strategy_status_volatility(value: Any) -> Any:
+                    if isinstance(value, Mapping):
+                        volatile_keys = {
+                            "updated_at",
+                            "updatedAt",
+                            "refreshed_at",
+                            "refreshedAt",
+                            "last_heartbeat_at",
+                            "lastHeartbeatAt",
+                            "timestamp",
+                        }
+                        return {
+                            key: _strip_strategy_status_volatility(item)
+                            for key, item in value.items()
+                            if key not in volatile_keys
+                        }
+                    if isinstance(value, list):
+                        return [_strip_strategy_status_volatility(item) for item in value]
+                    if isinstance(value, tuple):
+                        return [_strip_strategy_status_volatility(item) for item in value]
+                    return value
+
+                def _strategy_status_signature(payload: Mapping[str, Any]) -> str:
+                    try:
+                        return json.dumps(
+                            _strip_strategy_status_volatility(payload),
+                            sort_keys=True,
+                            separators=(",", ":"),
+                            default=str,
+                        )
+                    except Exception:
+                        return repr(_strip_strategy_status_volatility(payload))
+
+                def _strategy_status_key(payload: Mapping[str, Any]) -> str:
+                    candidate = (
+                        payload.get("id")
+                        or payload.get("strategy_id")
+                        or payload.get("strategyId")
+                        or payload.get("name")
+                    )
+                    return str(candidate) if candidate is not None else repr(payload)
+
                 try:
                     try:
                         await asyncio.wait_for(strategy_push_stop.wait(), timeout=60.0)
@@ -1264,7 +1309,12 @@ def create_app(
                                 pass
                             for p in payloads:
                                 try:
+                                    key = _strategy_status_key(p)
+                                    signature = _strategy_status_signature(p)
+                                    if last_strategy_status_signatures.get(key) == signature:
+                                        continue
                                     await hub.broadcast("strategy.status", p)
+                                    last_strategy_status_signatures[key] = signature
                                 except Exception:
                                     continue
                         try:

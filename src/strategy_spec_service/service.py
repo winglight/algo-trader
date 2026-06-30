@@ -210,6 +210,7 @@ class StrategySpecService:
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_queued_at: dict[int, datetime] = {}
         self._subscription_recovery_states: dict[int, dict[str, Any]] = {}
+        self._runtime_update_publish_signatures: dict[int, str] = {}
         self._package_list_cache: StrategySpecPackageListResponse | None = None
         self._package_list_cache_expires_at = 0.0
         self._package_list_cache_lock = asyncio.Lock()
@@ -1313,13 +1314,48 @@ class StrategySpecService:
                 by_alias=True,
             ),
         }
+        signature = self._publish_signature(self._strip_runtime_publish_volatility(payload))
+        if self._runtime_update_publish_signatures.get(deployment_id) == signature:
+            return
         try:
             await self._event_publisher.publish(_RUNTIME_UPDATE_CHANNEL, payload)
+            self._runtime_update_publish_signatures[deployment_id] = signature
         except Exception:
             LOGGER.exception(
                 "Failed to publish strategy spec runtime update for deployment %s",
                 deployment_id,
             )
+
+    def _publish_signature(self, payload: Any) -> str:
+        try:
+            return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+        except Exception:
+            return repr(payload)
+
+    def _strip_runtime_publish_volatility(self, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            volatile_keys = {
+                "publishedAt",
+                "published_at",
+                "updatedAt",
+                "updated_at",
+                "refreshedAt",
+                "refreshed_at",
+                "lastHeartbeatAt",
+                "last_heartbeat_at",
+                "lastEvaluatedAt",
+                "last_evaluated_at",
+            }
+            return {
+                key: self._strip_runtime_publish_volatility(item)
+                for key, item in value.items()
+                if key not in volatile_keys
+            }
+        if isinstance(value, list):
+            return [self._strip_runtime_publish_volatility(item) for item in value]
+        if isinstance(value, tuple):
+            return [self._strip_runtime_publish_volatility(item) for item in value]
+        return value
 
     async def _publish_order_submission_alert(
         self,
