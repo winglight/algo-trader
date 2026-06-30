@@ -176,6 +176,7 @@ def _get_repository(request: Request) -> OrderRepository:
 
 def _record_payload(record: OrderRecord) -> dict[str, Any]:
     payload = record.as_dict()
+    payload.pop("account", None)
     payload["pnl_estimated"] = False
     raw_payload = payload.get("raw_payload")
     metadata: Mapping[str, Any] | None = None
@@ -1771,7 +1772,6 @@ async def list_orders(
         description="Filter by originating risk rule identifier",
         alias="rule_id",
     ),
-    account: str | None = Query(None, description="Filter by IB account"),
     start: datetime | None = Query(None, description="Filter orders created after this timestamp"),
     end: datetime | None = Query(None, description="Filter orders created before this timestamp"),
     page: int = Query(1, ge=1, description="Page number"),
@@ -1800,7 +1800,6 @@ async def list_orders(
         metrics_owner_id=metrics_owner_id,
         order_source=order_source,
         rule_id=rule_id,
-        account=account,
         created_from=start,
         created_to=end,
         include_deleted=include_deleted,

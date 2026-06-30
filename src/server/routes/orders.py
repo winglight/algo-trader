@@ -461,7 +461,6 @@ async def list_orders(
         alias="source",
     ),
     rule_id: str | None = Query(None, description="Filter by risk/exit rule id"),
-    account: str | None = Query(None, description="Filter by IB account"),
     start: datetime | None = Query(None, description="Created after this timestamp"),
     end: datetime | None = Query(None, description="Created before this timestamp"),
     page: int = Query(1, ge=1, description="Page number"),
@@ -498,8 +497,6 @@ async def list_orders(
         params["order_source"] = order_source
     if rule_id:
         params["rule_id"] = rule_id
-    if account:
-        params["account"] = account
     if start:
         params["start"] = start.isoformat()
     if end:

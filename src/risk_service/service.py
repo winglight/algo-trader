@@ -4886,8 +4886,6 @@ class RiskService:
         identities: set[str] = set()
         accumulated = 0.0
         params = dict(base_params)
-        if position.account:
-            params["account"] = position.account
         try:
             payload = await list_orders(params)
         except Exception:
@@ -4908,32 +4906,6 @@ class RiskService:
         )
         identities.update(loaded_identities)
         accumulated += loaded_quantity
-        if position.account and (
-            accumulated + self._exit_position_epsilon < remaining
-            or not identities
-        ):
-            try:
-                payload = await list_orders(dict(base_params))
-            except Exception:
-                LOGGER.warning(
-                    "Failed to refresh spec position management cache without account filter for %s",
-                    position.symbol,
-                    exc_info=True,
-                )
-                return identities, opened_at
-            items = payload.get("items") if isinstance(payload, Mapping) else None
-            if isinstance(items, list):
-                loaded_identities, _loaded_quantity, fallback_opened_at = self._collect_open_position_strategy_identities(
-                    items=items,
-                    side=side,
-                    remaining=remaining,
-                    account=position.account,
-                )
-                identities.update(loaded_identities)
-                if opened_at is None or (
-                    fallback_opened_at is not None and fallback_opened_at > opened_at
-                ):
-                    opened_at = fallback_opened_at
         return identities, opened_at
 
     def _collect_open_position_strategy_identities(
@@ -7017,8 +6989,6 @@ class RiskService:
             "page": 1,
             "page_size": 20,
         }
-        if account:
-            params["account"] = account
         try:
             payload = await list_orders(params)
         except Exception:
