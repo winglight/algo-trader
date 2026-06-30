@@ -44,6 +44,14 @@ def _get_service(request: Request) -> MarketDataService:
     return service
 
 
+def _latest_price_payload(latest: Mapping[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    price = latest.get("price")
+    if price is not None:
+        payload["price"] = price
+    return payload
+
+
 def _split_query_tokens(values: Sequence[str] | None) -> list[str]:
     tokens: list[str] = []
     for value in values or []:
@@ -1466,7 +1474,7 @@ async def get_latest_price(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No latest price data available for symbol",
         )
-    return dict(latest)
+    return _latest_price_payload(latest)
 
 
 @router.get("/dom/latest")

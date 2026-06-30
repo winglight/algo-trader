@@ -713,6 +713,9 @@ def test_latest_price_route_uses_latest_price_lookup_instead_of_ticker_lookup() 
                 "subscription_id": symbol,
                 "symbol": symbol,
                 "price": 29812.0,
+                "last": 29812.0,
+                "metadata": {"subscriptions": [{"subscription_id": symbol}]},
+                "subscriptions": [{"subscription_id": symbol}],
             }
 
     service = _LatestPriceService()
@@ -723,8 +726,8 @@ def test_latest_price_route_uses_latest_price_lookup_instead_of_ticker_lookup() 
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["symbol"] == "MNQ"
     assert payload["price"] == 29812.0
+    assert set(payload) == {"price"}
 
 
 def test_market_healthz_reports_disconnected_ib_as_degraded() -> None:
