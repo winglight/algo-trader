@@ -333,19 +333,58 @@ class HistoryCacheManager:
                         status_payload = decoded
                 except json.JSONDecodeError:
                     status_payload = {"status": "invalid_status_payload"}
-            bar_count = await client.llen(redis_bar_key(target["symbol"], target["timeframe"]))
+            bar_key = redis_bar_key(target["symbol"], target["timeframe"])
+            bar_count = await client.llen(bar_key)
+            first_bar_at, last_bar_at = await self._bar_time_bounds(
+                client,
+                key=bar_key,
+                symbol=str(target["symbol"]),
+            )
             results.append(
                 {
                     **target,
                     "key": key,
-                    "cache_key": redis_bar_key(target["symbol"], target["timeframe"]),
+                    "cache_key": bar_key,
                     "bar_count": int(bar_count or 0),
+                    "first_bar_at": first_bar_at,
+                    "last_bar_at": last_bar_at,
                     "max_bars": self._max_bars,
                     **status_payload,
                 }
             )
         results.sort(key=lambda item: (str(item.get("symbol")), str(item.get("timeframe"))))
         return results
+
+    async def _bar_time_bounds(
+        self,
+        client: Any,
+        *,
+        key: str,
+        symbol: str,
+    ) -> tuple[str | None, str | None]:
+        try:
+            payloads = await client.lrange(key, 0, -1)
+        except Exception:
+            LOGGER.exception("Failed to inspect history cache bar timestamps")
+            return None, None
+        timestamps: list[str] = []
+        for payload in payloads or []:
+            try:
+                decoded = deserialize_message(payload)
+            except Exception:
+                continue
+            if not isinstance(decoded, Mapping):
+                continue
+            normalised = _normalise_bar(decoded, symbol=symbol)
+            if normalised is None:
+                continue
+            timestamp = str(normalised.get("timestamp") or "").strip()
+            if timestamp:
+                timestamps.append(timestamp)
+        if not timestamps:
+            return None, None
+        timestamps.sort()
+        return timestamps[0], timestamps[-1]
 
     async def shutdown(self) -> None:
         for task in list(self._tasks):

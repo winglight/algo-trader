@@ -41,6 +41,59 @@ ACCOUNT_UPDATE_TOPICS = frozenset(
 )
 
 
+def _compact_exit_summary_payload(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, Mapping):
+        return {"items": [], "logs": [], "orders": [], "intents": [], "timestamp": None}
+    compact_items: list[dict[str, Any]] = []
+    raw_items = payload.get("items")
+    if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes, bytearray)):
+        for raw_item in raw_items:
+            if not isinstance(raw_item, Mapping):
+                continue
+            settings = raw_item.get("settings") if isinstance(raw_item.get("settings"), Mapping) else {}
+            runtime = raw_item.get("runtime") if isinstance(raw_item.get("runtime"), Mapping) else {}
+            stats = raw_item.get("stats") if isinstance(raw_item.get("stats"), Mapping) else {}
+            compact_items.append(
+                {
+                    "symbol": raw_item.get("symbol"),
+                    "settings": {
+                        "rule_id": settings.get("rule_id"),
+                        "active_rule_id": settings.get("active_rule_id"),
+                        "enabled": settings.get("enabled"),
+                        "rule_type": settings.get("rule_type"),
+                        "exit_mode": settings.get("exit_mode"),
+                        "template_id": settings.get("template_id"),
+                    },
+                    "runtime": {
+                        "position_qty": runtime.get("position_qty"),
+                        "aggregated_target_position": runtime.get("aggregated_target_position"),
+                        "target_gap": runtime.get("target_gap"),
+                        "local_symbol": runtime.get("local_symbol"),
+                        "contract_id": runtime.get("contract_id"),
+                        "atr_value": runtime.get("atr_value"),
+                        "atr_timeframe": runtime.get("atr_timeframe"),
+                        "stop_loss_price": runtime.get("stop_loss_price"),
+                        "take_profit_price": runtime.get("take_profit_price"),
+                        "daily_atr": runtime.get("daily_atr"),
+                    },
+                    "stats": {
+                        "strategy_signals_processed": stats.get("strategy_signals_processed"),
+                        "risk_events": stats.get("risk_events"),
+                        "triggered_orders": stats.get("triggered_orders"),
+                        "intercepted_orders": stats.get("intercepted_orders"),
+                        "blocked_orders": stats.get("blocked_orders"),
+                    },
+                }
+            )
+    return {
+        "items": compact_items,
+        "logs": [],
+        "orders": [],
+        "intents": [],
+        "timestamp": payload.get("timestamp"),
+    }
+
+
 async def _push_exit_summary_snapshot(app: Any, hub: WebSocketHub, client_id: str) -> None:
     risk_client = getattr(app.state, "risk_client", None)
     if risk_client is None:
@@ -58,7 +111,7 @@ async def _push_exit_summary_snapshot(app: Any, hub: WebSocketHub, client_id: st
         {
             "type": "event",
             "event": "risk.exit.summary",
-            "payload": payload,
+            "payload": _compact_exit_summary_payload(payload),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         },
     )

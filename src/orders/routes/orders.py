@@ -174,9 +174,25 @@ def _get_repository(request: Request) -> OrderRepository:
     return repository
 
 
+_ACCOUNT_PAYLOAD_KEYS = {"account", "account_id", "accountid", "acct_number", "acctnumber"}
+
+
+def _strip_account_fields(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            key: _strip_account_fields(item)
+            for key, item in value.items()
+            if str(key).replace("-", "_").lower() not in _ACCOUNT_PAYLOAD_KEYS
+        }
+    if isinstance(value, list):
+        return [_strip_account_fields(item) for item in value]
+    if isinstance(value, tuple):
+        return [_strip_account_fields(item) for item in value]
+    return value
+
+
 def _record_payload(record: OrderRecord) -> dict[str, Any]:
-    payload = record.as_dict()
-    payload.pop("account", None)
+    payload = _strip_account_fields(record.as_dict())
     payload["pnl_estimated"] = False
     raw_payload = payload.get("raw_payload")
     metadata: Mapping[str, Any] | None = None

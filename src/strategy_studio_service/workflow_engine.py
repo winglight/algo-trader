@@ -1253,17 +1253,6 @@ class StrategyStudioWorkflowEngine:
                         ),
                     )
                 )
-            if workflow_timeframe and subscription.stream == "bars" and subscription_timeframe and subscription_timeframe != workflow_timeframe:
-                issues.append(
-                    StrategyStudioWorkflowValidationIssue(
-                        severity="error",
-                        path=f"dataSubscriptionSpec.subscriptions[{index}].timeframe",
-                        message=(
-                            f"Bar subscription timeframe `{subscription_timeframe}` must match executionProfile.timeframe "
-                            f"`{workflow_timeframe}`."
-                        ),
-                    )
-                )
 
         for index, node in enumerate(workflow.nodes):
             if node.node_id in nodes_by_id:
@@ -1295,17 +1284,6 @@ class StrategyStudioWorkflowEngine:
                             message=(
                                 f"Market bars node symbol `{node_symbol}` must match executionProfile.symbol "
                                 f"`{workflow_symbol}`."
-                            ),
-                        )
-                    )
-                if workflow_timeframe and node_timeframe and node_timeframe != workflow_timeframe:
-                    issues.append(
-                        StrategyStudioWorkflowValidationIssue(
-                            severity="error",
-                            path=f"nodes[{index}].config.timeframe",
-                            message=(
-                                f"Market bars node timeframe `{node_timeframe}` must match executionProfile.timeframe "
-                                f"`{workflow_timeframe}`."
                             ),
                         )
                     )

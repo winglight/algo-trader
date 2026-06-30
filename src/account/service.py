@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+import json
 import logging
 import math
 import time
@@ -575,6 +576,7 @@ class AccountDataService:
         self._autonomous_watchdog_stop = asyncio.Event()
         self._last_ticker_publish_at: float = 0.0
         self._ticker_publish_lock = asyncio.Lock()
+        self._last_publish_signatures: dict[str, str] = {}
 
         prefix = settings.redis_channel_prefix or ""
         self._account_channel = f"{prefix}{settings.redis_account_channel}"
@@ -1440,7 +1442,7 @@ class AccountDataService:
             if snapshot is None:
                 return
             account, positions = snapshot
-            await self._publish(account, positions)
+            await self._publish(account, positions, force=True)
         except AccountDataUnavailable:
             LOGGER.warning("Account refresh failed after subscription", exc_info=True)
         except Exception:
@@ -1551,12 +1553,19 @@ class AccountDataService:
         self,
         account: AccountSnapshot,
         positions: Sequence[PositionSnapshot],
+        *,
+        force: bool = False,
     ) -> None:
         if self._pubsub is None:
             return
         payload = account.to_dict()
-        if not await self._publish_with_timeout(self._account_channel, payload):
-            return
+        account_signature_payload = {key: value for key, value in payload.items() if key != "updated_at"}
+        await self._publish_if_changed(
+            self._account_channel,
+            payload,
+            account_signature_payload,
+            force=force,
+        )
         positions_updated_at = max(
             (
                 position.updated_at
@@ -1572,8 +1581,13 @@ class AccountDataService:
             "positions": [position.to_dict() for position in positions],
             "count": len(positions),
         }
-        await self._publish_with_timeout(self._positions_channel, positions_payload)
-        await self._publish_position_prices(account, positions)
+        await self._publish_if_changed(
+            self._positions_channel,
+            positions_payload,
+            self._strip_position_update_volatility(positions_payload),
+            force=force,
+        )
+        await self._publish_position_prices(account, positions, force=force)
 
     def _start_publisher_loop(self) -> None:
         task = self._publisher_task
@@ -1601,6 +1615,8 @@ class AccountDataService:
         self,
         account: AccountSnapshot,
         positions: Sequence[PositionSnapshot],
+        *,
+        force: bool = False,
     ) -> None:
         if self._pubsub is None:
             return
@@ -1633,7 +1649,87 @@ class AccountDataService:
             "prices": prices,
             "count": len(prices),
         }
-        await self._publish_with_timeout(self._position_prices_channel, payload)
+        await self._publish_if_changed(
+            self._position_prices_channel,
+            payload,
+            self._strip_publish_timestamps(payload),
+            force=force,
+        )
+
+    async def _publish_if_changed(
+        self,
+        channel: str,
+        payload: Mapping[str, Any],
+        signature_payload: Mapping[str, Any],
+        *,
+        force: bool = False,
+    ) -> bool:
+        signature = self._publish_signature(signature_payload)
+        if not force and self._last_publish_signatures.get(channel) == signature:
+            LOGGER.debug("Skipping unchanged account publish payload on channel %s", channel)
+            return False
+        published = await self._publish_with_timeout(channel, payload)
+        if published:
+            self._last_publish_signatures[channel] = signature
+        return published
+
+    def _publish_signature(self, payload: Mapping[str, Any]) -> str:
+        try:
+            return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+        except Exception:
+            return repr(payload)
+
+    def _strip_publish_timestamps(self, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {
+                key: self._strip_publish_timestamps(item)
+                for key, item in value.items()
+                if key
+                not in {
+                    "updated_at",
+                    "updatedAt",
+                    "account_updated_at",
+                    "accountUpdatedAt",
+                    "market_price_updated_at",
+                    "marketPriceUpdatedAt",
+                }
+            }
+        if isinstance(value, list):
+            return [self._strip_publish_timestamps(item) for item in value]
+        if isinstance(value, tuple):
+            return [self._strip_publish_timestamps(item) for item in value]
+        return value
+
+    def _strip_position_update_volatility(self, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            volatile_keys = {
+                "updated_at",
+                "updatedAt",
+                "account_updated_at",
+                "accountUpdatedAt",
+                "market_price",
+                "marketPrice",
+                "mark_price",
+                "markPrice",
+                "market_price_updated_at",
+                "marketPriceUpdatedAt",
+                "unrealized_pnl",
+                "unrealizedPnl",
+                "loss_duration",
+                "lossDuration",
+                "loss_started_at",
+                "lossStartedAt",
+            }
+            return {
+                key: self._strip_position_update_volatility(item)
+                for key, item in value.items()
+                if key not in volatile_keys
+            }
+        if isinstance(value, list):
+            return [self._strip_position_update_volatility(item) for item in value]
+        if isinstance(value, tuple):
+            return [self._strip_position_update_volatility(item) for item in value]
+        return value
 
     async def _publish_with_timeout(
         self, channel: str, payload: Mapping[str, Any]

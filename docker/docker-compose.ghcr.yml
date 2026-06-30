@@ -191,6 +191,9 @@ services:
       STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     command: ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
     restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.20
 
   agents-service:
     profiles: ["agents"]
@@ -292,6 +295,9 @@ services:
         condition: service_started
       strategy-spec-service:
         condition: service_started
+    networks:
+      default:
+        ipv4_address: 172.21.0.24
 
   frontend:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/frontend:latest
@@ -305,6 +311,9 @@ services:
       backend:
         condition: service_started
     restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.21
 
 networks:
   default:
