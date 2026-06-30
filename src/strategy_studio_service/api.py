@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from typing import Any
+from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response, status
@@ -87,6 +91,145 @@ class StrategyStudioGuestMigrationRequest(BaseModel):
     targetTenantId: str
 
 
+def _extract_image_tag(image_ref: str) -> str | None:
+    ref = str(image_ref or "").strip()
+    if not ref:
+        return None
+    if "@" in ref:
+        ref = ref.split("@", 1)[0].strip()
+    if ":" not in ref:
+        return None
+    if "/" in ref and ref.rsplit("/", 1)[-1].count(":") == 0:
+        return None
+    tag = ref.rsplit(":", 1)[-1].strip()
+    return tag or None
+
+
+async def _fetch_container_image_tag() -> str | None:
+    for key in (
+        "STRATEGY_STUDIO_IMAGE_TAG",
+        "STRATEGY_STUDIO_IMAGE_VERSION",
+        "APP_IMAGE_TAG",
+        "IMAGE_TAG",
+        "DOCKER_IMAGE_TAG",
+    ):
+        value = os.environ.get(key)
+        if value and value.strip():
+            return value.strip()
+    socket_path = Path("/var/run/docker.sock")
+    if not socket_path.exists():
+        return None
+    container_id = os.environ.get("HOSTNAME")
+    if not container_id:
+        return None
+    transport = httpx.AsyncHTTPTransport(uds=str(socket_path))
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://docker", timeout=2.0) as client:
+            response = await client.get(f"/containers/{container_id}/json")
+    except Exception:
+        return None
+    if response.status_code >= 400:
+        return None
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    image_ref = None
+    config = payload.get("Config")
+    if isinstance(config, dict):
+        image_ref = config.get("Image")
+    if not image_ref:
+        image_ref = payload.get("Image")
+    return _extract_image_tag(image_ref) if isinstance(image_ref, str) else None
+
+
+def _project_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _format_update_time(value: datetime) -> str:
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _env_last_update_display() -> str | None:
+    for key in (
+        "STRATEGY_STUDIO_GIT_UPDATED_AT",
+        "GIT_COMMIT_DATE",
+        "SOURCE_DATE_EPOCH",
+        "BUILD_DATE",
+    ):
+        value = os.environ.get(key)
+        if not value or not value.strip():
+            continue
+        text = value.strip()
+        if key == "SOURCE_DATE_EPOCH":
+            try:
+                return _format_update_time(datetime.fromtimestamp(int(text), tz=timezone.utc))
+            except ValueError:
+                continue
+        try:
+            return _format_update_time(datetime.fromisoformat(text.replace("Z", "+00:00")))
+        except ValueError:
+            return text
+    return None
+
+
+def _git_last_update_display() -> str | None:
+    env_value = _env_last_update_display()
+    if env_value:
+        return env_value
+    root = _project_root()
+    if not (root / ".git").exists():
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "log", "-1", "--format=%cI"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except Exception:
+        return None
+    committed_at = result.stdout.strip()
+    if not committed_at:
+        return None
+    try:
+        parsed = datetime.fromisoformat(committed_at.replace("Z", "+00:00"))
+    except ValueError:
+        return committed_at
+    return _format_update_time(parsed)
+
+
+def _source_tree_last_update_display() -> str | None:
+    root = _project_root()
+    search_roots = [
+        root / "src" / "strategy_studio_service",
+        root / "frontend-studio" / "src",
+        root / "frontend-studio" / "package.json",
+    ]
+    latest: float | None = None
+    for search_root in search_roots:
+        if not search_root.exists():
+            continue
+        candidates = [search_root] if search_root.is_file() else search_root.rglob("*")
+        for path in candidates:
+            try:
+                if not path.is_file():
+                    continue
+                if path.suffix not in {".py", ".ts", ".tsx", ".css", ".json"}:
+                    continue
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            latest = mtime if latest is None else max(latest, mtime)
+    if latest is None:
+        return None
+    return _format_update_time(datetime.fromtimestamp(latest, tz=timezone.utc))
+
+
 def _get_service(request: Request) -> StrategyStudioService:
     service = getattr(request.app.state, "strategy_studio_service", None)
     if not isinstance(service, StrategyStudioService):
@@ -95,6 +238,25 @@ def _get_service(request: Request) -> StrategyStudioService:
             detail="Strategy Studio service unavailable",
         )
     return service
+
+
+@router.get("/strategy-studio/system/info")
+async def get_strategy_studio_system_info(request: Request) -> dict[str, Any]:
+    settings = getattr(request.app.state, "settings", None)
+    version = str(getattr(settings, "version", "") or "unknown")
+    image_tag = await _fetch_container_image_tag()
+    git_updated_at = _git_last_update_display()
+    source_updated_at = _source_tree_last_update_display()
+    display_version = image_tag or git_updated_at or source_updated_at or version
+    return {
+        "name": str(getattr(settings, "app_name", "") or "Strategy Studio Service"),
+        "version": version,
+        "displayVersion": display_version,
+        "imageTag": image_tag,
+        "gitUpdatedAt": git_updated_at,
+        "sourceUpdatedAt": source_updated_at,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 @router.get("/internal/admin/studio/resources/snapshot")

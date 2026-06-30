@@ -52,6 +52,7 @@ import {
   fetchArtifactPreview,
   fetchActiveWorkspace,
   fetchNodeRegistry,
+  fetchStudioSystemInfo,
   fetchStudioRiskSpecSummary,
   fetchStudioSimulationTemplates,
   fetchSpecSummary,
@@ -87,6 +88,7 @@ import {
   type StudioSimulationRecommendationPatch,
   type StudioSimulationRunSummary,
   type StudioSimulationTemplate,
+  type StudioSystemInfo,
   type StudioSpecTemplateListResponse,
   type StudioSpecSummaryResponse,
   type StudioStageJobStatusResponse,
@@ -3354,6 +3356,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
   const [workspace, setWorkspace] = useState<StudioWorkspaceDetail | null>(null);
   const workspaceOwnerLabel = workspace?.ownerUserId || workspace?.tenantId || 'unknown';
+  const [systemInfo, setSystemInfo] = useState<StudioSystemInfo | null>(null);
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
   const [workspaceWorkflowItems, setWorkspaceWorkflowItems] = useState<StudioWorkflowSummary[]>([]);
   const [workspaceWorkflowPage, setWorkspaceWorkflowPage] = useState(1);
@@ -3867,7 +3870,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       : await fetchActiveWorkspace();
     const effectiveWorkspace = workspaceResponse.workspace;
     const workspaceId = effectiveWorkspace.workspaceId || DEFAULT_WORKSPACE_ID;
-    const [workflowResponse, workflowListResponse, registryResponse] = await Promise.all([
+    const [workflowResponse, workflowListResponse, registryResponse, systemInfoResponse] = await Promise.all([
       fetchWorkflows(),
       fetchWorkflows({
         sourceWorkspaceId: workspaceId,
@@ -3876,7 +3879,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         page: 1,
         pageSize: WORKSPACE_WORKFLOW_PAGE_SIZE
       }),
-      fetchNodeRegistry()
+      fetchNodeRegistry(),
+      fetchStudioSystemInfo().catch(() => null)
     ]);
 
     const scopedWorkflows = workflowResponse.items.filter((item) => item.sourceWorkspaceId === workspaceId);
@@ -3901,6 +3905,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       });
     }
     setNodeRegistry(registryResponse.items);
+    setSystemInfo(systemInfoResponse);
     nodeRegistryRef.current = registryResponse.items;
     setSelectedWorkflowId((previous) => {
       if (preferredExistingWorkflowId) {
@@ -10094,6 +10099,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     </section>
   );
 
+  const versionLabel = systemInfo?.displayVersion || (systemInfo?.version ? `v${systemInfo.version}` : 'unknown');
+  const workspaceIdLabel = workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID;
+
   return (
     <div className={styles.page}>
       <aside className={styles.rail}>
@@ -10112,7 +10120,20 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             </button>
           ))}
         </div>
-        <div className={styles.railBadge}>{workspaceOwnerLabel} / {workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID}</div>
+        <div className={styles.railFooter}>
+          <div className={styles.railInfoBlock}>
+            <span>User</span>
+            <strong>{workspaceOwnerLabel}</strong>
+          </div>
+          <div className={styles.railInfoBlock}>
+            <span>Workspace</span>
+            <strong>{workspaceIdLabel}</strong>
+          </div>
+          <div className={styles.railInfoBlock}>
+            <span>Version</span>
+            <strong>{versionLabel}</strong>
+          </div>
+        </div>
       </aside>
 
       <main className={styles.main}>

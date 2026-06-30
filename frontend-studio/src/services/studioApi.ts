@@ -16,6 +16,16 @@ export interface StudioWorkspaceListResponse {
   selectedWorkspaceId?: string | null;
 }
 
+export interface StudioSystemInfo {
+  name: string;
+  version: string;
+  displayVersion?: string | null;
+  imageTag?: string | null;
+  gitUpdatedAt?: string | null;
+  sourceUpdatedAt?: string | null;
+  timestamp?: string | null;
+}
+
 export interface StudioWorkflowSummary {
   workflowId: string;
   name: string;
@@ -957,6 +967,10 @@ const buildQuery = (params: Record<string, string | null | undefined>): string =
 
 export function fetchWorkspaces() {
   return requestJson<StudioWorkspaceListResponse>('/strategy-studio/workspaces');
+}
+
+export function fetchStudioSystemInfo() {
+  return requestJson<StudioSystemInfo>('/strategy-studio/system/info');
 }
 
 export function submitStudioIssueReport(payload: StudioIssueReportPayload) {
