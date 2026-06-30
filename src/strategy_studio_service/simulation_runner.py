@@ -313,12 +313,19 @@ class StudioSimulationRunner:
         self._replay_workers = self._coerce_positive_int(os.getenv("STUDIO_SIM_REPLAY_PROCESS_WORKERS"), 1) or 1
         self._replay_executor = self._new_replay_executor()
         self._completion_callback: Callable[[str, StudioSimulationRunCreateRequest], Awaitable[None]] | None = None
+        self._credit_terminal_callback: Callable[[str, StudioSimulationRunCreateRequest, str, str | None], Awaitable[None]] | None = None
 
     def set_completion_callback(
         self,
         callback: Callable[[str, StudioSimulationRunCreateRequest], Awaitable[None]] | None,
     ) -> None:
         self._completion_callback = callback
+
+    def set_credit_terminal_callback(
+        self,
+        callback: Callable[[str, StudioSimulationRunCreateRequest, str, str | None], Awaitable[None]] | None,
+    ) -> None:
+        self._credit_terminal_callback = callback
 
     @property
     def repository(self) -> StudioSimulationRepository:
@@ -1043,6 +1050,7 @@ class StudioSimulationRunner:
                 finished_at=datetime.now(UTC),
             )
             await self._notify(run_id)
+            await self._credit_terminal_report(run_id, request, "cancelled", None)
             await self._push_result_notification(run_id)
         except Exception as exc:
             await self._repository.update_run(
@@ -1055,6 +1063,7 @@ class StudioSimulationRunner:
             )
             await self._log(run_id, "error", str(exc), {})
             await self._notify(run_id)
+            await self._credit_terminal_report(run_id, request, "failed", str(exc))
             await self._push_result_notification(run_id, error=str(exc))
 
     async def _run_completion_callback(self, run_id: str, request: StudioSimulationRunCreateRequest) -> None:
@@ -1068,6 +1077,25 @@ class StudioSimulationRunner:
                 "warning",
                 "Post-run analysis scheduling failed",
                 {"error": str(exc), "analysis": "monte_carlo_stress"},
+            )
+
+    async def _credit_terminal_report(
+        self,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+        status: str,
+        error: str | None,
+    ) -> None:
+        if self._credit_terminal_callback is None:
+            return
+        try:
+            await self._credit_terminal_callback(run_id, request, status, error)
+        except Exception as exc:  # noqa: BLE001
+            await self._log(
+                run_id,
+                "warning",
+                "Cloud credit terminal refund report failed",
+                {"error": str(exc)},
             )
 
     async def _persist_baseline_events(self, run_id: str, baseline: _ExperimentResult) -> None:

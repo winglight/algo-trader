@@ -38,6 +38,7 @@ from src.common.risk_ee_spec import (
 )
 from src.llm import LlmService
 
+from .cloud_credits import report_credit_terminal_failure
 from .research_repository import StudioResearchRepository
 from .research_schemas import (
     StudioResearchActionRequest,
@@ -98,6 +99,8 @@ class StudioResearchService:
         tenant_id: str = "public-cloud",
         user_id: str | None = "guest",
         workspace_id: str = "guest-default-workspace",
+        cloud_platform_url: str | None = None,
+        cloud_service_shared_secret: str | None = None,
     ) -> None:
         self._repository = repository
         self._llm_service = llm_service
@@ -108,6 +111,8 @@ class StudioResearchService:
         self._tenant_id = tenant_id
         self._user_id = user_id
         self._workspace_id = workspace_id
+        self._cloud_platform_url = cloud_platform_url
+        self._cloud_service_shared_secret = cloud_service_shared_secret
         self._crawl_tasks: set[asyncio.Task[None]] = set()
         self._crawl_run_tasks: dict[str, asyncio.Task[None]] = {}
         self._crawl_run_locks: dict[str, asyncio.Lock] = {}
@@ -116,6 +121,27 @@ class StudioResearchService:
         self._workflow_generation_tasks: dict[str, asyncio.Task[None]] = {}
         self._subtitle_tasks: set[asyncio.Task[None]] = set()
         self._batch_tasks: dict[str, asyncio.Task[None]] = {}
+
+    async def _report_credit_terminal_failure(
+        self,
+        *,
+        worker_context: dict[str, Any] | None,
+        status: str,
+        product: str,
+        run_id: str,
+        error: str | None = None,
+    ) -> None:
+        if not worker_context:
+            return
+        await report_credit_terminal_failure(
+            platform_url=self._cloud_platform_url,
+            service_secret=self._cloud_service_shared_secret,
+            worker_context=worker_context,
+            status=status,
+            product=product,
+            run_id=run_id,
+            error=error,
+        )
 
     @property
     def notification_manager(self) -> Any | None:
@@ -318,6 +344,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(source_id)
         if source is None:
@@ -364,7 +391,7 @@ class StudioResearchService:
                 "source": queued_source.model_dump(by_alias=True),
             },
         )
-        self._schedule_crawl_run(run_id, [source_id], tenant_id=tenant_id, user_id=user_id)
+        self._schedule_crawl_run(run_id, [source_id], tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
         refreshed = await self._repository.get_source(source_id)
         return await self._source_summary(refreshed or updated or source)
 
@@ -375,6 +402,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         source_ids = [source_id for source_id in source_ids if source_id]
         if not source_ids:
@@ -384,7 +412,7 @@ class StudioResearchService:
             return
         try:
             task = asyncio.create_task(
-                self._crawl_run_task(run_id, source_ids, tenant_id=tenant_id, user_id=user_id)
+                self._crawl_run_task(run_id, source_ids, tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
             )
         except RuntimeError:
             LOGGER.warning("Skipping research crawl run scheduling outside a running event loop: %s", run_id)
@@ -406,9 +434,16 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         for source_id in source_ids:
-            await self._crawl_source_task(source_id, crawl_run_id=run_id, tenant_id=tenant_id, user_id=user_id)
+            await self._crawl_source_task(
+                source_id,
+                crawl_run_id=run_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                credit_context=credit_context,
+            )
 
     def _schedule_source_crawl(
         self,
@@ -417,13 +452,20 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         if crawl_run_id:
-            self._schedule_crawl_run(crawl_run_id, [source_id], tenant_id=tenant_id, user_id=user_id)
+            self._schedule_crawl_run(crawl_run_id, [source_id], tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
             return
         try:
             task = asyncio.create_task(
-                self._crawl_source_task(source_id, crawl_run_id=crawl_run_id, tenant_id=tenant_id, user_id=user_id)
+                self._crawl_source_task(
+                    source_id,
+                    crawl_run_id=crawl_run_id,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    credit_context=credit_context,
+                )
             )
         except RuntimeError:
             LOGGER.warning("Skipping research crawl scheduling outside a running event loop: %s", source_id)
@@ -438,6 +480,7 @@ class StudioResearchService:
         crawl_run_id: str | None = None,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         await self._publish_research_event("research.crawl.started", {"sourceId": source_id})
         source = await self._repository.get_source(source_id)
@@ -602,6 +645,13 @@ class StudioResearchService:
                 },
                 tenant_id=tenant_id,
                 user_id=user_id,
+            )
+            await self._report_credit_terminal_failure(
+                worker_context=credit_context,
+                status="failed",
+                product="studio_research_crawl",
+                run_id=run_id or f"{source_id}:crawl",
+                error=str(exc),
             )
 
     async def _save_crawl_run(
@@ -818,6 +868,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchCollectRunSummary:
         settings, _ = await self.get_settings()
         allowed = [source for source in (payload.source_types or settings.allowed_sources) if source != "manual"]
@@ -934,6 +985,14 @@ class StudioResearchService:
             tenant_id=tenant_id,
             user_id=user_id,
         )
+        if status == "failed":
+            await self._report_credit_terminal_failure(
+                worker_context=credit_context,
+                status="failed",
+                product="studio_research_collect",
+                run_id=str(run["runId"]),
+                error="; ".join(logs[-3:]),
+            )
         return StudioResearchCollectRunSummary.model_validate(stored)
 
     async def list_collect_runs(self, *, page: int, page_size: int) -> tuple[list[StudioResearchCollectRunSummary], int]:
@@ -1047,6 +1106,13 @@ class StudioResearchService:
         run["currentSourceId"] = None
         run = await self._append_batch_log(run, "batch run canceled by user")
         await self._publish_batch_update(run, event_type="research.batch.canceled")
+        await self._report_credit_terminal_failure(
+            worker_context=dict(run.get("cloudCredit") or {}),
+            status="cancelled",
+            product="studio_research_batch",
+            run_id=run_id,
+            error=None,
+        )
         return StudioResearchBatchRunSummary.model_validate(run)
 
     async def start_batch_run(
@@ -1054,6 +1120,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchBatchRunSummary:
         target_user_id = user_id or self._user_id or "guest"
         active = await self._repository.latest_batch_run(
@@ -1094,6 +1161,7 @@ class StudioResearchService:
             "evaluationResults": [],
             "errors": [],
             "logs": [f"{self._format_batch_log_time()} queued batch run with {len(sources)} ideas"],
+            "cloudCredit": dict(credit_context or {}),
         }
         stored = await self._save_batch_run(run)
         await self._publish_batch_update(stored, event_type="research.batch.queued")
@@ -1206,6 +1274,13 @@ class StudioResearchService:
             )
             run = await self._save_batch_run(run)
             await self._publish_batch_update(run, event_type="research.batch.failed")
+            await self._report_credit_terminal_failure(
+                worker_context=dict(run.get("cloudCredit") or {}),
+                status="failed",
+                product="studio_research_batch",
+                run_id=run_id,
+                error=str(exc),
+            )
 
     async def _wait_if_batch_paused_or_stop(self, run_id: str, run: dict[str, Any]) -> dict[str, Any]:
         while True:
@@ -1819,6 +1894,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(source_id)
         if source is None:
@@ -1830,7 +1906,7 @@ class StudioResearchService:
             "research.evaluation.queued",
             {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
         )
-        self._schedule_source_evaluation(source_id, tenant_id=tenant_id, user_id=user_id)
+        self._schedule_source_evaluation(source_id, tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
         return summary
 
     def _schedule_source_evaluation(
@@ -1839,8 +1915,11 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
-        task = asyncio.create_task(self._evaluate_source_task(source_id, tenant_id=tenant_id, user_id=user_id))
+        task = asyncio.create_task(
+            self._evaluate_source_task(source_id, tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
+        )
         self._evaluation_tasks.add(task)
         task.add_done_callback(self._evaluation_tasks.discard)
 
@@ -1850,6 +1929,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         try:
             await self._repository.update_source_status(source_id, "evaluation_running")
@@ -1893,6 +1973,13 @@ class StudioResearchService:
                 "research.evaluation.failed",
                 {"sourceId": source_id, "status": "failed", "error": "Source not found"},
             )
+            await self._report_credit_terminal_failure(
+                worker_context=credit_context,
+                status="failed",
+                product="studio_research_evaluation",
+                run_id=f"{source_id}:evaluate",
+                error="Source not found",
+            )
         except Exception as exc:
             failure_status = getattr(exc, "status", "llm_request_failed")
             try:
@@ -1921,6 +2008,13 @@ class StudioResearchService:
                 },
                 tenant_id=tenant_id,
                 user_id=user_id,
+            )
+            await self._report_credit_terminal_failure(
+                worker_context=credit_context,
+                status="failed",
+                product="studio_research_evaluation",
+                run_id=f"{source_id}:evaluate",
+                error=str(exc) or str(failure_status),
             )
 
     async def _continue_after_evaluation(
@@ -1974,6 +2068,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str = "guest",
+        credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(source_id)
         if source is None:
@@ -1989,7 +2084,7 @@ class StudioResearchService:
             "research.workflow.queued",
             {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
         )
-        self._schedule_workflow_generation(source_id, payload, tenant_id=tenant_id, user_id=user_id)
+        self._schedule_workflow_generation(source_id, payload, tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
         return summary
 
     def _schedule_workflow_generation(
@@ -1999,12 +2094,19 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = "guest",
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         existing = self._workflow_generation_tasks.get(source_id)
         if existing is not None and not existing.done():
             return
         task = asyncio.create_task(
-            self._generate_workflow_task(source_id, payload, tenant_id=tenant_id, user_id=user_id)
+            self._generate_workflow_task(
+                source_id,
+                payload,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                credit_context=credit_context,
+            )
         )
         self._workflow_generation_tasks[source_id] = task
         task.add_done_callback(lambda _task: self._workflow_generation_tasks.pop(source_id, None))
@@ -2016,6 +2118,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = "guest",
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         try:
             await self._repository.update_source_status(source_id, "workflow_generation_running")
@@ -2075,6 +2178,13 @@ class StudioResearchService:
                 },
                 tenant_id=tenant_id,
                 user_id=target_user_id,
+            )
+            await self._report_credit_terminal_failure(
+                worker_context=credit_context,
+                status="failed",
+                product="studio_research_workflow",
+                run_id=f"{source_id}:generate-workflow",
+                error=str(exc),
             )
 
     @staticmethod

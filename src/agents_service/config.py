@@ -52,6 +52,8 @@ class AgentsServiceSettings:
     service_registry_docker_host: str | None = None
     session_updates_channel: str = "agents.session"
     run_updates_channel: str = "agents.run"
+    cloud_platform_url: str | None = None
+    cloud_service_shared_secret: str | None = None
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -163,4 +165,12 @@ def load_agents_service_settings(env: Mapping[str, object] | None = None) -> Age
         service_registry_docker_host=env_map.get("AGENTS_SERVICE_REGISTRY_DOCKER_HOST", defaults.service_registry_docker_host or "") or None,
         session_updates_channel=env_map.get("AGENTS_SESSION_UPDATES_CHANNEL", defaults.session_updates_channel),
         run_updates_channel=env_map.get("AGENTS_RUN_UPDATES_CHANNEL", defaults.run_updates_channel),
+        cloud_platform_url=(
+            (env_map.get("AGENTS_CLOUD_PLATFORM_URL") or env_map.get("CLOUD_PLATFORM_URL") or "").strip()
+            or None
+        ),
+        cloud_service_shared_secret=(
+            (env_map.get("AGENTS_CLOUD_SERVICE_SHARED_SECRET") or env_map.get("CLOUD_SERVICE_SHARED_SECRET") or "").strip()
+            or None
+        ),
     )

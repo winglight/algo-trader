@@ -71,6 +71,9 @@ def _cloud_worker_context(request: Request) -> dict[str, Any]:
     user_id = str(request.headers.get("x-cloud-user-id") or "").strip()
     roles = str(request.headers.get("x-cloud-roles") or "").strip()
     is_admin = str(request.headers.get("x-cloud-is-admin") or "").strip()
+    credit_reference_id = str(request.headers.get("x-cloud-credit-reference-id") or "").strip()
+    credit_reason = str(request.headers.get("x-cloud-credit-reason") or "").strip()
+    credit_amount = str(request.headers.get("x-cloud-credit-amount") or "").strip()
     if tenant_id:
         context["__cloudTenantId__"] = tenant_id
     if user_id:
@@ -79,6 +82,12 @@ def _cloud_worker_context(request: Request) -> dict[str, Any]:
         context["__cloudRoles__"] = roles
     if is_admin:
         context["__cloudIsAdmin__"] = is_admin
+    if credit_reference_id:
+        context["__cloudCreditReferenceId__"] = credit_reference_id
+    if credit_reason:
+        context["__cloudCreditReason__"] = credit_reason
+    if credit_amount:
+        context["__cloudCreditAmount__"] = credit_amount
     return context
 
 

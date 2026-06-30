@@ -31,6 +31,7 @@ from src.llm import LlmLogStore, LlmRunResult, LlmService
 from src.redis_client.pubsub import PubSubChannel
 
 from .config import AgentsServiceSettings
+from .cloud_credits import report_credit_terminal_failure
 from .repository import AgentChatSessionStore, AgentRunStore, AgentsRegistryStore
 from .schemas import (
     AgentActionRun,
@@ -485,10 +486,16 @@ class AgentsService:
         self._run_store.get_run(run_id)
         return AgentRunEventListResponse(items=self._run_store.list_events(run_id))
 
-    async def trigger_action(self, session_id: str, action_id: str) -> AgentActionTriggerResponse:
+    async def trigger_action(
+        self,
+        session_id: str,
+        action_id: str,
+        *,
+        credit_context: Mapping[str, Any] | None = None,
+    ) -> AgentActionTriggerResponse:
         session = self._session_store.get_session(session_id)
         self._registry_store.get_agent(session.agent_id)
-        run = await self._queue_action_run(session, action_id)
+        run = await self._queue_action_run(session, action_id, credit_context=credit_context)
         self._start_action_run(run.run_id)
         return AgentActionTriggerResponse(run=run)
 
@@ -633,7 +640,13 @@ class AgentsService:
             state=session.state,
         )
 
-    async def _queue_action_run(self, session: AgentChatSession, action_id: str) -> AgentActionRun:
+    async def _queue_action_run(
+        self,
+        session: AgentChatSession,
+        action_id: str,
+        *,
+        credit_context: Mapping[str, Any] | None = None,
+    ) -> AgentActionRun:
         existing_run = self._active_run_for_session_action(session.session_id, action_id)
         if existing_run is not None:
             return existing_run
@@ -659,12 +672,44 @@ class AgentsService:
                 "sessionId": session.session_id,
                 "agentId": session.agent_id,
                 "strategyStudioUrl": self.settings.strategy_studio_url,
+                "cloudCredit": dict(credit_context or {}),
             },
             createdAt=now,
         )
         saved = await self._run_store.save_run(run, [event])
         await self._publish_run_update(saved, event)
+        if status in {"failed", "cancelled"}:
+            await self._report_credit_terminal_state(saved, status=status, error=error_message or saved.error)
         return saved
+
+    async def _report_credit_terminal_state(
+        self,
+        run: AgentActionRun,
+        *,
+        status: str,
+        error: str | None,
+    ) -> None:
+        credit_context: Mapping[str, Any] | None = None
+        for event in self._run_store.list_events(run.run_id):
+            if event.kind == "run.created":
+                candidate = event.payload.get("cloudCredit")
+                if isinstance(candidate, Mapping):
+                    credit_context = candidate
+                break
+        if not credit_context:
+            return
+        try:
+            await report_credit_terminal_failure(
+                platform_url=self.settings.cloud_platform_url,
+                service_secret=self.settings.cloud_service_shared_secret,
+                credit_context=credit_context,
+                status=status,
+                run_id=run.run_id,
+                action_id=run.action_id,
+                error=error,
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("Agents credit terminal report failed: run_id=%s error=%s", run.run_id, str(exc), exc_info=True)
 
     def _active_run_for_session_action(self, session_id: str, action_id: str) -> AgentActionRun | None:
         for run in self._run_store.list_runs():

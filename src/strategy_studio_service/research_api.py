@@ -46,6 +46,20 @@ def _scope(request: Request) -> tuple[str | None, str | None]:
     return tenant_id, user_id
 
 
+def _cloud_credit_context(request: Request) -> dict[str, str]:
+    reference_id = str(request.headers.get("x-cloud-credit-reference-id") or "").strip()
+    if not reference_id:
+        return {}
+    context = {
+        "__cloudCreditReferenceId__": reference_id,
+        "__cloudTenantId__": str(request.headers.get("x-cloud-tenant-id") or "").strip(),
+        "__cloudUserId__": str(request.headers.get("x-cloud-user-id") or "").strip(),
+        "__cloudCreditReason__": str(request.headers.get("x-cloud-credit-reason") or "").strip(),
+        "__cloudCreditAmount__": str(request.headers.get("x-cloud-credit-amount") or "").strip(),
+    }
+    return {key: value for key, value in context.items() if value}
+
+
 @router.get("/strategy-studio/research/settings", response_model=StudioResearchSettingsResponse)
 async def get_research_settings(request: Request) -> StudioResearchSettingsResponse:
     settings, updated_at = await _service(request).get_settings()
@@ -130,7 +144,11 @@ async def get_research_batch_snapshot(request: Request) -> StudioResearchBatchSn
 )
 async def start_research_batch_run(request: Request) -> StudioResearchBatchRunResponse:
     tenant_id, user_id = _scope(request)
-    run = await _service(request).start_batch_run(tenant_id=tenant_id, user_id=user_id)
+    run = await _service(request).start_batch_run(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        credit_context=_cloud_credit_context(request),
+    )
     return StudioResearchBatchRunResponse(run=run)
 
 
@@ -180,7 +198,12 @@ async def create_research_collect_run(
     request: Request,
 ) -> StudioResearchCollectRunResponse:
     tenant_id, user_id = _scope(request)
-    run = await _service(request).run_collect(payload, tenant_id=tenant_id, user_id=user_id)
+    run = await _service(request).run_collect(
+        payload,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        credit_context=_cloud_credit_context(request),
+    )
     return StudioResearchCollectRunResponse(run=run)
 
 
@@ -243,7 +266,12 @@ async def get_research_source(source_id: str, request: Request) -> StudioResearc
 async def crawl_research_source(source_id: str, request: Request) -> StudioResearchSourceResponse:
     try:
         tenant_id, user_id = _scope(request)
-        source = await _service(request).enqueue_source_crawl(source_id, tenant_id=tenant_id, user_id=user_id)
+        source = await _service(request).enqueue_source_crawl(
+            source_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            credit_context=_cloud_credit_context(request),
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     except ValueError as exc:
@@ -285,7 +313,12 @@ async def apply_research_source_action(
 async def evaluate_research_source(source_id: str, request: Request) -> StudioResearchEvaluationResponse:
     try:
         tenant_id, user_id = _scope(request)
-        source = await _service(request).enqueue_source_evaluation(source_id, tenant_id=tenant_id, user_id=user_id)
+        source = await _service(request).enqueue_source_evaluation(
+            source_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            credit_context=_cloud_credit_context(request),
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     except ValueError as exc:
@@ -324,6 +357,7 @@ async def generate_research_workflow(
             payload,
             tenant_id=tenant_id,
             user_id=user_id,
+            credit_context=_cloud_credit_context(request),
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
