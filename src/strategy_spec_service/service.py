@@ -1368,6 +1368,21 @@ class StrategySpecService:
                 by_alias=True,
             ),
         }
+        try:
+            payload["runtimeLogGroups"] = (
+                await self.get_runtime_log_groups(
+                    deployment_id,
+                    limit=1,
+                    recover_market_data=False,
+                    load_history_snapshots=True,
+                    compact_payload=True,
+                )
+            ).model_dump(mode="json", by_alias=True)
+        except Exception:
+            LOGGER.exception(
+                "Failed to attach runtime log groups to strategy spec runtime update for deployment %s",
+                deployment_id,
+            )
         signature = self._publish_signature(self._strip_runtime_publish_volatility(payload))
         if self._runtime_update_publish_signatures.get(deployment_id) == signature:
             return
@@ -6169,9 +6184,37 @@ class StrategySpecService:
             if list_summaries is not None
             else self.repository.list_deployments()
         )
+        rows = await asyncio.gather(
+            *[self._deployment_list_row_with_runtime_log_groups(row) for row in rows]
+        )
         return StrategySpecDeploymentListResponse(
             items=[StrategySpecDeploymentListItem.model_validate(row) for row in rows]
         )
+
+    async def _deployment_list_row_with_runtime_log_groups(
+        self,
+        row: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        deployment_id = int(row.get("deployment_id") or row.get("deploymentId") or 0)
+        enriched = dict(row)
+        if deployment_id <= 0:
+            return enriched
+        try:
+            enriched["runtimeLogGroups"] = (
+                await self.get_runtime_log_groups(
+                    deployment_id,
+                    limit=1,
+                    recover_market_data=False,
+                    load_history_snapshots=True,
+                    compact_payload=True,
+                )
+            ).model_dump(mode="json", by_alias=True)
+        except Exception:
+            LOGGER.exception(
+                "Failed to attach runtime log groups to Strategy Spec deployment list row %s",
+                deployment_id,
+            )
+        return enriched
 
     async def get_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary | None:
         row = await self.repository.get_deployment(deployment_id)
@@ -7790,6 +7833,7 @@ class StrategySpecService:
         limit: int = 4,
         recover_market_data: bool = False,
         load_history_snapshots: bool = True,
+        compact_payload: bool = True,
     ) -> StrategySpecRuntimeLogGroupsResponse:
         normalized_limit = max(1, min(int(limit), 20))
         deployment = await self.repository.get_deployment(deployment_id)
@@ -7854,17 +7898,17 @@ class StrategySpecService:
                 self.repository.list_runtime_events(
                     deployment_id=deployment_id,
                     event_type="signal",
-                    limit=normalized_limit,
+                    limit=group_fetch_limit,
                 ),
                 self.repository.list_runtime_events(
                     deployment_id=deployment_id,
                     event_type="risk",
-                    limit=normalized_limit,
+                    limit=group_fetch_limit,
                 ),
                 self.repository.list_runtime_events(
                     deployment_id=deployment_id,
                     event_type="order",
-                    limit=normalized_limit,
+                    limit=group_fetch_limit,
                 ),
             )
         )
@@ -7919,6 +7963,7 @@ class StrategySpecService:
                 *runtime_rows,
             ]
         )
+        risk_rows = self._prefer_runtime_business_risk_rows(risk_rows)
         if str(deployment.get("status") or "") == "running":
             latest_heartbeat_at = self._parse_datetime(deployment.get("last_heartbeat_at"))
             if latest_heartbeat_at is not None:
@@ -7948,6 +7993,15 @@ class StrategySpecService:
                     )
         processing_rows = processing_rows[:normalized_limit]
 
+        if compact_payload:
+            subscription_response_rows = [
+                self._compact_runtime_event_row(row) for row in subscription_response_rows
+            ]
+            processing_rows = [self._compact_runtime_event_row(row) for row in processing_rows]
+            signal_rows = [self._compact_runtime_event_row(row) for row in signal_rows]
+            risk_rows = [self._compact_runtime_event_row(row) for row in risk_rows]
+            order_rows = [self._compact_runtime_event_row(row) for row in order_rows]
+
         return StrategySpecRuntimeLogGroupsResponse(
             subscription=[
                 StrategySpecRuntimeEventSummary.model_validate(row)
@@ -7970,6 +8024,142 @@ class StrategySpecService:
                 for row in order_rows[:normalized_limit]
             ],
         )
+
+    @staticmethod
+    def _prefer_runtime_business_risk_rows(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        maintenance_events = {
+            "spec_runtime.registered",
+            "spec_runtime.unregistered",
+        }
+        business_rows = [
+            row
+            for row in rows
+            if str(row.get("event_name") or "").strip().lower() not in maintenance_events
+        ]
+        return business_rows or list(rows)
+
+    @classmethod
+    def _compact_runtime_event_row(cls, row: Mapping[str, Any]) -> dict[str, Any]:
+        compacted = dict(row)
+        payload = row.get("payload")
+        compacted["payload"] = (
+            cls._compact_runtime_event_payload(
+                str(row.get("event_type") or ""),
+                payload,
+            )
+            if isinstance(payload, Mapping)
+            else {}
+        )
+        return compacted
+
+    @classmethod
+    def _compact_runtime_event_payload(
+        cls,
+        event_type: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        common_keys = {
+            "action",
+            "error",
+            "eventName",
+            "message",
+            "reason",
+            "reasons",
+            "result",
+            "side",
+            "status",
+            "statusReason",
+            "status_reason",
+            "symbol",
+            "timeframe",
+            "timestamp",
+        }
+        event_keys: dict[str, set[str]] = {
+            "subscription": {
+                "barMinutes",
+                "bar_minutes",
+                "historyUpdateDue",
+                "history_update_due",
+                "interval",
+                "lastBarAt",
+                "lastProcessedBarAt",
+                "lastPushedAt",
+                "last_bar_at",
+                "last_processed_bar_at",
+                "last_pushed_at",
+                "processedUpdateDue",
+                "processed_update_due",
+                "pushedAt",
+                "pushed_at",
+                "refreshedAt",
+                "refreshed_at",
+                "stalenessSeconds",
+                "staleness_seconds",
+                "stream",
+                "subscribedAt",
+                "subscribed_at",
+                "subscriptionId",
+                "subscription_id",
+            },
+            "signal": {
+                "confidence",
+                "entryPrice",
+                "latestSignalAction",
+                "signalAction",
+                "signal_action",
+            },
+            "risk": {
+                "allow",
+                "block",
+                "degrade",
+                "riskDecision",
+            },
+            "order": {
+                "filledQuantity",
+                "filled_quantity",
+                "intentId",
+                "intentType",
+                "orderStatus",
+                "order_status",
+                "quantity",
+            },
+        }
+        allowed = common_keys | event_keys.get(event_type, set())
+        compacted = {key: payload[key] for key in allowed if key in payload}
+        for key in ("summary", "decision"):
+            value = payload.get(key)
+            if isinstance(value, Mapping):
+                nested = cls._compact_runtime_nested_payload(value)
+                if nested:
+                    compacted[key] = nested
+        guardrails = payload.get("guardrails")
+        if isinstance(guardrails, Mapping):
+            pre_entry = guardrails.get("preEntryRisk")
+            if isinstance(pre_entry, Mapping):
+                nested = cls._compact_runtime_nested_payload(pre_entry)
+                if nested:
+                    compacted["guardrails"] = {"preEntryRisk": nested}
+        return compacted
+
+    @staticmethod
+    def _compact_runtime_nested_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+        allowed = {
+            "action",
+            "blockedAction",
+            "blockedSide",
+            "decision",
+            "direction",
+            "intendedAction",
+            "intendedSide",
+            "message",
+            "reason",
+            "reasons",
+            "side",
+            "status",
+            "symbol",
+            "timeframe",
+        }
+        return {key: payload[key] for key in allowed if key in payload}
 
     async def get_runtime_summary(self) -> StrategySpecRuntimeSummaryResponse:
         packages = await self.repository.list_packages()
@@ -8178,6 +8368,7 @@ class StrategySpecService:
                 limit=runtime_log_limit,
                 recover_market_data=False,
                 load_history_snapshots=False,
+                compact_payload=False,
             ),
             self._build_performance_detail(
                 scope="deployment",
