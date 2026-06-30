@@ -398,7 +398,7 @@ class LlmProviderConfigPayload(BaseModel):
     url: str = Field(default="", description="Unified LLM API URL")
     token: str = Field(default="", description="Unified LLM API token")
     model: str = Field(default="gpt-4o-mini", description="Model name")
-    timeout_seconds: int = Field(default=90, ge=1, le=600, description="Request timeout")
+    timeout_seconds: int = Field(default=300, ge=1, le=600, description="Request timeout")
     is_new_session: bool = Field(default=True, description="Whether to start a new upstream session")
 
 

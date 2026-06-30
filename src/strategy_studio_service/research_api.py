@@ -13,7 +13,7 @@ from .research_schemas import (
     StudioResearchEvaluationResponse,
     StudioResearchGenerateSubtitlesResponse,
     StudioResearchGenerateWorkflowRequest,
-    StudioResearchGenerateWorkflowResponse,
+    StudioResearchGenerateWorkflowQueuedResponse,
     StudioResearchInputRequest,
     StudioResearchManualSourceRequest,
     StudioResearchSettings,
@@ -35,6 +35,12 @@ def _service(request: Request) -> StudioResearchService:
             detail="Strategy Studio research service unavailable",
         )
     return service
+
+
+def _scope(request: Request) -> tuple[str | None, str | None]:
+    tenant_id = request.headers.get("x-cloud-tenant-id") or request.headers.get("x-tenant-id")
+    user_id = request.headers.get("x-cloud-user-id") or request.headers.get("x-user-id")
+    return tenant_id, user_id
 
 
 @router.get("/strategy-studio/research/settings", response_model=StudioResearchSettingsResponse)
@@ -93,7 +99,8 @@ async def create_research_collect_run(
     payload: StudioResearchCollectRunRequest,
     request: Request,
 ) -> StudioResearchCollectRunResponse:
-    run = await _service(request).run_collect(payload)
+    tenant_id, user_id = _scope(request)
+    run = await _service(request).run_collect(payload, tenant_id=tenant_id, user_id=user_id)
     return StudioResearchCollectRunResponse(run=run)
 
 
@@ -155,7 +162,8 @@ async def get_research_source(source_id: str, request: Request) -> StudioResearc
 @router.post("/strategy-studio/research/sources/{source_id}/crawl", response_model=StudioResearchSourceResponse)
 async def crawl_research_source(source_id: str, request: Request) -> StudioResearchSourceResponse:
     try:
-        source = await _service(request).enqueue_source_crawl(source_id)
+        tenant_id, user_id = _scope(request)
+        source = await _service(request).enqueue_source_crawl(source_id, tenant_id=tenant_id, user_id=user_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     except ValueError as exc:
@@ -196,7 +204,8 @@ async def apply_research_source_action(
 )
 async def evaluate_research_source(source_id: str, request: Request) -> StudioResearchEvaluationResponse:
     try:
-        source = await _service(request).enqueue_source_evaluation(source_id)
+        tenant_id, user_id = _scope(request)
+        source = await _service(request).enqueue_source_evaluation(source_id, tenant_id=tenant_id, user_id=user_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     except ValueError as exc:
@@ -210,7 +219,8 @@ async def evaluate_research_source(source_id: str, request: Request) -> StudioRe
 )
 async def generate_research_source_subtitles(source_id: str, request: Request) -> StudioResearchGenerateSubtitlesResponse:
     try:
-        source = await _service(request).enqueue_subtitle_generation(source_id)
+        tenant_id, user_id = _scope(request)
+        source = await _service(request).enqueue_subtitle_generation(source_id, tenant_id=tenant_id, user_id=user_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     except ValueError as exc:
@@ -220,19 +230,28 @@ async def generate_research_source_subtitles(source_id: str, request: Request) -
 
 @router.post(
     "/strategy-studio/research/sources/{source_id}/generate-workflow",
-    response_model=StudioResearchGenerateWorkflowResponse,
-    status_code=status.HTTP_201_CREATED,
+    response_model=StudioResearchGenerateWorkflowQueuedResponse,
 )
 async def generate_research_workflow(
     source_id: str,
     payload: StudioResearchGenerateWorkflowRequest,
     request: Request,
-) -> StudioResearchGenerateWorkflowResponse:
+) -> StudioResearchGenerateWorkflowQueuedResponse:
     try:
-        return await _service(request).generate_workflow(source_id, payload)
+        tenant_id, user_id = _scope(request)
+        source = await _service(request).enqueue_workflow_generation(
+            source_id,
+            payload,
+            tenant_id=tenant_id,
+            user_id=user_id,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    return StudioResearchGenerateWorkflowQueuedResponse(
+        ok=True,
+        sourceId=source_id,
+        status="queued",
+        source=source,
+    )

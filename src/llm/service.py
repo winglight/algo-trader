@@ -11,7 +11,7 @@ import re
 import time
 import base64
 import gzip
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timezone
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
@@ -40,6 +40,8 @@ _DEFAULT_USER_AGENT = (
     "Chrome/122.0.0.0 Safari/537.36"
 )
 _LLM_REQUEST_MAX_ATTEMPTS = 3
+_LLM_DEFAULT_TIMEOUT_SECONDS = 300
+_LLM_MIN_TIMEOUT_SECONDS = 300
 _LLM_REQUEST_RETRYABLE_STATUS_CODES = {502, 503, 504}
 _LLM_REQUEST_RETRYABLE_MESSAGE_FRAGMENTS = (
     "all connection attempts failed",
@@ -57,7 +59,7 @@ class LlmProviderConfig:
     url: str = ""
     token: str = ""
     model: str = "gpt-4o-mini"
-    timeout_seconds: int = 90
+    timeout_seconds: int = _LLM_DEFAULT_TIMEOUT_SECONDS
     is_new_session: bool = True
 
     def to_payload(self) -> dict[str, Any]:
@@ -80,11 +82,11 @@ class LlmProviderConfig:
     def from_payload(cls, payload: Mapping[str, Any] | None) -> "LlmProviderConfig":
         if not isinstance(payload, Mapping):
             return cls()
-        timeout_raw = payload.get("timeout_seconds", payload.get("timeoutSeconds", 90))
+        timeout_raw = payload.get("timeout_seconds", payload.get("timeoutSeconds", _LLM_DEFAULT_TIMEOUT_SECONDS))
         try:
             timeout_seconds = int(timeout_raw)
         except (TypeError, ValueError):
-            timeout_seconds = 90
+            timeout_seconds = _LLM_DEFAULT_TIMEOUT_SECONDS
         is_new_session_raw = payload.get("is_new_session", payload.get("isNewSession", True))
         provider_id = str(payload.get("providerId") or payload.get("provider_id") or "web-ai").strip() or "web-ai"
         provider = str(payload.get("provider") or payload.get("provider_type") or "local_http").strip().lower() or "local_http"
@@ -98,7 +100,7 @@ class LlmProviderConfig:
             url=url,
             token=str(payload.get("token") or "").strip(),
             model=str(payload.get("model") or "gpt-4o-mini").strip() or "gpt-4o-mini",
-            timeout_seconds=max(timeout_seconds, 1),
+            timeout_seconds=max(timeout_seconds, _LLM_MIN_TIMEOUT_SECONDS),
             is_new_session=_coerce_bool(is_new_session_raw, default=True),
         )
 
@@ -128,7 +130,7 @@ class LlmProviderRegistry:
                     url=item.url.strip(),
                     token=item.token.strip(),
                     model=item.model.strip() or "gpt-4o-mini",
-                    timeout_seconds=max(int(item.timeout_seconds or 90), 1),
+                    timeout_seconds=max(int(item.timeout_seconds or _LLM_DEFAULT_TIMEOUT_SECONDS), _LLM_MIN_TIMEOUT_SECONDS),
                     is_new_session=bool(item.is_new_session),
                 )
             )
@@ -217,27 +219,24 @@ def _builtin_prompt_templates() -> list[LlmPromptTemplate]:
 
 阈值参考：{{thresholds}}。
 如果规则不清晰、不可矢量化、无法形成可测试 workflow，recommendedAction 必须是 reject 或 watch。
+JSON 必须能被 JSON.parse 直接解析；任何字符串字段都不得包含未转义的真实换行，strategySummary/reasoningSummary 保持单行；字符串内部双引号必须写成 \"。
 """.strip()
     research_workflow_template = """
-你是 Strategy Studio SPEC V2 workflow 生成器。请只返回一个 JSON object，格式为 {"workflow": {...}}。
+你是 Strategy Studio SPEC V2 workflow 生成器。只返回一个 JSON object，顶层 key 是 workflow，禁止 Markdown 和解释文字。
 
-要求：
-{{requiredContract}}
+任务：根据 idea.json/evaluation.json 生成一个最小、可发布、矢量化的 research workflow 图。后端会补齐 runtimeSpecs、simulationSpec、workflowConfig 等协议默认字段。
 
-输入：
-- idea.json: idea 原文摘要。
-- evaluation.json: 评估结果。
-- baseline_workflow_contract.json: 必须沿用的 workflowId、symbol/timeframe、订阅和输出合约摘要；后端会补齐默认 runtimeSpecs 与 simulationSpec。
-- pinescript.pine/subtitle.txt: 如存在，用于提取规则，但不要直接生成 decision.coded_signal。
-
-生成规则：
-1. workflowId 必须使用 {{workflowId}}，name 使用 {{workflowName}} 或更清晰的同义名称。
-2. 必须生成可发布的 trade_signal_batch workflow。
-3. 必须使用矢量化节点链路：source.market_bars 或 input.market_bars -> feature.indicator_pack/分析节点 -> decision.signal_rule_engine -> execution.trade_signal_batch。
-4. 禁止使用 decision.coded_signal；PineScript 细节只能体现在 signal_rule_engine 的 strategyType、thresholds、notes 或 metadata。
-5. executionProfile.symbol/timeframe、universeSpec.symbols/primaryTimeframe、dataSubscriptionSpec.subscriptions、market bars node config 必须一致。
-6. runtimeSpecs 和 simulationSpec 不得为空；没有更好选择时沿用 baseline_workflow.json。
-7. outputNodeId 必须指向 execution.trade_signal_batch，outputContract 必须是 {"type":"trade_signal_batch","publishable":true}。
+必须满足：
+1. workflow.workflowId 必须等于 {{workflowId}}；workflow.name 使用 {{workflowName}}。
+2. 必须使用 baseline_workflow_contract.json 中的 executionProfile.symbol、executionProfile.timeframe、universeSpec.primaryTimeframe 和 dataSubscriptionSpec。不要改 symbol/timeframe。
+3. nodes 必须至少包含四个 enabled 节点：source.market_bars、feature.indicator_pack、decision.signal_rule_engine、execution.trade_signal_batch。
+4. source.market_bars 节点 config.symbol/config.timeframe 必须与 executionProfile 完全一致。
+5. feature.indicator_pack 从 market_bars 接收 bars 输入，输出 features。
+6. decision.signal_rule_engine 必须从 feature.indicator_pack 接收 features 输入；config 必须包含 strategyType、rules、thresholds、notes；不要使用 decision.coded_signal。
+7. execution.trade_signal_batch 必须从 decision.signal_rule_engine 接收 decision 输入。
+8. edges 必须使用字段 fromNodeId、toNodeId、toInputKey、fromPath。market_bars -> indicator_pack 使用 toInputKey=bars、fromPath=$.data.bars；indicator_pack -> signal_rule_engine 使用 toInputKey=features、fromPath=$.data；signal_rule_engine -> trade_signal_batch 使用 toInputKey=decision、fromPath=$。
+9. outputNodeId 必须指向 execution.trade_signal_batch 节点；outputContract.type 必须是 trade_signal_batch，publishable 必须是 true。
+10. JSON 必须能被 JSON.parse 直接解析；任何字符串字段不得包含未转义的真实换行；字符串内部双引号必须写成 \"。
 """.strip()
     return [
         LlmPromptTemplate(
@@ -761,6 +760,7 @@ class LlmService:
         template_id: str | None = None,
         request_id: str | None = None,
         max_attempts: int | None = None,
+        timeout_seconds: int | None = None,
     ) -> LlmRunResult:
         async with self._run_lock:
             return await self._run_once(
@@ -769,6 +769,7 @@ class LlmService:
                 template_id=template_id,
                 request_id=request_id,
                 max_attempts=max_attempts,
+                timeout_seconds=timeout_seconds,
             )
 
     async def _run_once(
@@ -779,10 +780,16 @@ class LlmService:
         template_id: str | None = None,
         request_id: str | None = None,
         max_attempts: int | None = None,
+        timeout_seconds: int | None = None,
     ) -> LlmRunResult:
         await self._config_store.refresh()
         await self._template_store.refresh()
         config = self._config_store.get_config()
+        if timeout_seconds is not None:
+            config = replace(
+                config,
+                timeout_seconds=max(int(timeout_seconds), _LLM_MIN_TIMEOUT_SECONDS),
+            )
         if not config.url:
             return LlmRunResult(
                 ok=False,

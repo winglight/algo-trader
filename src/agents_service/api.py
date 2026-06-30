@@ -35,7 +35,7 @@ class LlmProviderConfigRequest(BaseModel):
     base_url: str | None = Field(default=None, alias="baseUrl")
     token: str = Field(default="")
     model: str = Field(default="gpt-4o-mini")
-    timeout_seconds: int = Field(default=90, ge=1, le=600)
+    timeout_seconds: int = Field(default=300, ge=1, le=600)
     is_new_session: bool = Field(default=True)
 
 

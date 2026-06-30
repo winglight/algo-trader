@@ -146,6 +146,14 @@ def _signal_timestamp_value(row: Mapping[str, Any]) -> Any:
     return row.get("barTime") or row.get("bar_time") or row.get("time") or row.get("ts") or row.get("timestamp")
 
 
+def _worker_context_value(context: Mapping[str, Any], *keys: str, default: str) -> str:
+    for key in keys:
+        value = context.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return default
+
+
 def _run_workflow_replay_in_subprocess(
     workflow_payload: Mapping[str, Any],
     request_payload: Mapping[str, Any],
@@ -282,12 +290,16 @@ class StudioSimulationRunner:
         asset_simulation_service: SimulationService | None = None,
         backtest_runner: Any | None = None,
         monte_carlo_repository: StudioMonteCarloRepository | None = None,
+        notification_manager: Any | None = None,
+        publisher: Any | None = None,
     ) -> None:
         self._studio_service = studio_service
         self._repository = repository
         self._asset_simulation_service = asset_simulation_service
         self._backtest_runner = backtest_runner
         self._monte_carlo_repository = monte_carlo_repository
+        self._notification_manager = notification_manager
+        self._publisher = publisher
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._worker_processes: dict[str, subprocess.Popen[Any]] = {}
         self._worker_container_names: dict[str, str] = {}
@@ -395,6 +407,7 @@ class StudioSimulationRunner:
                 )
                 await self._log(run_id, "error", f"Simulation worker failed to start: {exc}", {})
                 await self._notify(run_id)
+                await self._push_result_notification(run_id, error=str(exc))
 
         await self._studio_service.enqueue_user_worker_job(
             user_key=user_key,
@@ -1020,6 +1033,7 @@ class StudioSimulationRunner:
             )
             await self._run_completion_callback(run_id, request)
             await self._notify(run_id)
+            await self._push_result_notification(run_id)
         except asyncio.CancelledError:
             await self._repository.update_run(
                 run_id,
@@ -1029,6 +1043,7 @@ class StudioSimulationRunner:
                 finished_at=datetime.now(UTC),
             )
             await self._notify(run_id)
+            await self._push_result_notification(run_id)
         except Exception as exc:
             await self._repository.update_run(
                 run_id,
@@ -1040,6 +1055,7 @@ class StudioSimulationRunner:
             )
             await self._log(run_id, "error", str(exc), {})
             await self._notify(run_id)
+            await self._push_result_notification(run_id, error=str(exc))
 
     async def _run_completion_callback(self, run_id: str, request: StudioSimulationRunCreateRequest) -> None:
         if self._completion_callback is None:
@@ -6360,6 +6376,49 @@ class StudioSimulationRunner:
         condition = self._condition(run_id)
         async with condition:
             condition.notify_all()
+
+    async def _push_result_notification(self, run_id: str, *, error: str | None = None) -> None:
+        manager = self._notification_manager
+        if manager is None:
+            return
+        run = await self._repository.get_run(run_id)
+        request = await self._repository.get_request(run_id)
+        if run is None:
+            return
+        status = str(run.status)
+        level = "error" if status == "failed" else ("warning" if status == "cancelled" else "info")
+        title = {
+            "failed": "Simulation failed",
+            "cancelled": "Simulation cancelled",
+            "completed": "Simulation completed",
+        }.get(status, "Simulation finished")
+        detail = error or getattr(run, "error", None)
+        message = f"{title}: {run_id}"
+        if detail:
+            message = f"{message} - {detail}"
+        notification = await manager.push(
+            message,
+            level=level,
+            category="strategy_studio.simulation",
+            title=title,
+            metadata={
+                "event": "simulation.run.finished",
+                "tenantId": _worker_context_value(getattr(request, "worker_context", {}) or {}, "__cloudTenantId__", "cloudTenantId", default="public-cloud"),
+                "userId": _worker_context_value(getattr(request, "worker_context", {}) or {}, "__cloudUserId__", "cloudUserId", default="guest"),
+                "runId": run_id,
+                "workflowId": getattr(run, "workflow_id", None) or getattr(request, "workflow_id", None),
+                "status": status,
+                "statusMessage": getattr(run, "status_message", None),
+                "error": detail,
+                "verdict": getattr(run, "verdict", None),
+                "confidenceScore": getattr(run, "confidence_score", None),
+                "symbols": list(getattr(request, "symbols", []) or []) if request is not None else [],
+                "timeframe": getattr(request, "timeframe", None),
+            },
+        )
+        if self._publisher is not None:
+            with contextlib.suppress(Exception):
+                await self._publisher.publish("notifications", notification.to_dict())
 
 
 __all__ = ["StudioSimulationRunner"]

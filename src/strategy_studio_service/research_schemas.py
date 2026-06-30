@@ -239,6 +239,16 @@ class StudioResearchGenerateWorkflowResponse(BaseModel):
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
+class StudioResearchGenerateWorkflowQueuedResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    ok: bool
+    source_id: str = Field(alias="sourceId")
+    status: str | None = None
+    source: StudioResearchSourceSummary | None = None
+    error: str | None = None
+
+
 class StudioResearchSettingsResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
