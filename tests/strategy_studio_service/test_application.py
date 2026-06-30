@@ -9,6 +9,7 @@ from src.strategy_studio_service.config import (
     StrategyStudioServiceSettings,
     load_strategy_studio_service_settings,
 )
+from src.strategy_studio_service.research_schemas import StudioResearchBatchRunSummary
 
 
 def test_worker_mode_enables_coded_signal_execution_inside_worker_container() -> None:
@@ -64,3 +65,22 @@ def test_workflow_metadata_research_source_id_extraction() -> None:
     assert _research_source_id_from_workflow_metadata({"researchSourceId": " src_abc "}) == "src_abc"
     assert _research_source_id_from_workflow_metadata({"research_source_id": "src_legacy"}) == "src_legacy"
     assert _research_source_id_from_workflow_metadata({"researchSourceId": ""}) is None
+
+
+def test_research_batch_run_summary_accepts_scope_fields() -> None:
+    summary = StudioResearchBatchRunSummary.model_validate({
+        "runId": "idea_batch_test",
+        "tenantId": "tenant_admin",
+        "workspaceId": "guest-default-workspace",
+        "userId": "user_admin",
+        "status": "queued",
+        "initial": {},
+        "totals": {},
+        "evaluationResults": [],
+        "errors": [],
+        "logs": [],
+    })
+
+    assert summary.tenant_id == "tenant_admin"
+    assert summary.workspace_id == "guest-default-workspace"
+    assert summary.user_id == "user_admin"

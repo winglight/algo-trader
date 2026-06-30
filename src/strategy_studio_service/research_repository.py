@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any, Mapping
 
@@ -15,6 +16,7 @@ _EVALUATION_TABLE = "studio_strategy_ai_evaluations"
 _ACTION_TABLE = "studio_strategy_idea_actions"
 _SETTINGS_TABLE = "studio_research_settings"
 _COLLECT_RUN_TABLE = "studio_research_collect_runs"
+_BATCH_RUN_TABLE = "studio_research_batch_runs"
 
 
 def _json_dumps(value: Any) -> str:
@@ -50,7 +52,32 @@ def _format_ts(value: Any) -> str | None:
     if isinstance(value, datetime):
         return value.replace(tzinfo=value.tzinfo or UTC).isoformat()
     text = str(value).strip()
-    return text or None
+    if not text:
+        return None
+    if text.endswith("Z") or re.search(r"[+-]\d{2}:?\d{2}$", text):
+        return text
+    return f"{text.replace(' ', 'T')}+00:00"
+
+
+def _db_ts(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                parsed = datetime.fromisoformat(text.replace(" ", "T"))
+            except ValueError:
+                return None
+    if parsed.tzinfo is None:
+        return parsed
+    return parsed.astimezone(UTC).replace(tzinfo=None)
 
 
 class StudioResearchRepository(BaseRepository):
@@ -164,6 +191,36 @@ class StudioResearchRepository(BaseRepository):
                 CONSTRAINT uq_studio_research_collect_runs_run_id UNIQUE KEY (run_id),
                 KEY idx_studio_research_collect_runs_started_at (started_at),
                 KEY idx_studio_research_collect_runs_status (status)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_BATCH_RUN_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                run_id VARCHAR(191) NOT NULL,
+                tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
+                workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+                user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
+                status VARCHAR(64) NOT NULL,
+                started_at DATETIME NOT NULL,
+                finished_at DATETIME NULL,
+                current_source_id VARCHAR(191) NULL,
+                llm_paused_until DATETIME NULL,
+                total_ideas INT NOT NULL DEFAULT 0,
+                need_crawl INT NOT NULL DEFAULT 0,
+                need_evaluate INT NOT NULL DEFAULT 0,
+                need_workflow INT NOT NULL DEFAULT 0,
+                workflow_rate_over4 INT NOT NULL DEFAULT 0,
+                success_count INT NOT NULL DEFAULT 0,
+                failed_count INT NOT NULL DEFAULT 0,
+                run_json LONGTEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                CONSTRAINT uq_studio_research_batch_runs_run_id UNIQUE KEY (run_id),
+                KEY idx_studio_research_batch_runs_started_at (started_at),
+                KEY idx_studio_research_batch_runs_status (status),
+                KEY idx_studio_research_batch_runs_scope (tenant_id, workspace_id, user_id)
             )
             """
         )
@@ -310,6 +367,92 @@ class StudioResearchRepository(BaseRepository):
             (*params, page_size, offset),
         )
         return [self._hydrate_source(row) for row in rows], int((count_row or {}).get("total") or 0)
+
+    async def list_sources_for_batch(self, *, tenant_id: str, workspace_id: str) -> list[dict[str, Any]]:
+        rows = await self.fetch_all(
+            f"""
+            SELECT * FROM {_SOURCE_TABLE}
+            WHERE tenant_id = ? AND workspace_id = ?
+            ORDER BY updated_at ASC, id ASC
+            """,
+            (tenant_id, workspace_id),
+        )
+        sources = [self._hydrate_source(row) for row in rows]
+        for source in sources:
+            source_id = str(source.get("sourceId") or "")
+            if not source_id:
+                continue
+            source["latestEvaluation"] = await self.latest_evaluation(source_id)
+            source["latestAction"] = await self.latest_action(source_id)
+        return sources
+
+    async def migrate_guest_resources_to_admin(
+        self,
+        *,
+        target_user_id: str,
+        target_tenant_id: str,
+        workspace_id: str,
+    ) -> dict[str, int]:
+        source_count = int(
+            (
+                await self.fetch_one(
+                    f"""
+                    SELECT COUNT(*) AS total FROM {_SOURCE_TABLE}
+                    WHERE tenant_id = 'public-cloud' AND workspace_id = ?
+                    """,
+                    (workspace_id,),
+                )
+                or {}
+            ).get("total")
+            or 0
+        )
+        await self.execute(
+            f"""
+            UPDATE {_SOURCE_TABLE}
+            SET tenant_id = ?
+            WHERE tenant_id = 'public-cloud' AND workspace_id = ?
+            """,
+            (target_tenant_id, workspace_id),
+        )
+        action_count = int(
+            (
+                await self.fetch_one(
+                    f"SELECT COUNT(*) AS total FROM {_ACTION_TABLE} WHERE user_id = 'guest'"
+                )
+                or {}
+            ).get("total")
+            or 0
+        )
+        await self.execute(
+            f"UPDATE {_ACTION_TABLE} SET user_id = ? WHERE user_id = 'guest'",
+            (target_user_id,),
+        )
+        batch_count = int(
+            (
+                await self.fetch_one(
+                    f"""
+                    SELECT COUNT(*) AS total FROM {_BATCH_RUN_TABLE}
+                    WHERE tenant_id = 'public-cloud' AND workspace_id = ?
+                    """,
+                    (workspace_id,),
+                )
+                or {}
+            ).get("total")
+            or 0
+        )
+        await self.execute(
+            f"""
+            UPDATE {_BATCH_RUN_TABLE}
+            SET tenant_id = ?, user_id = ?
+            WHERE tenant_id = 'public-cloud' AND workspace_id = ?
+            """,
+            (target_tenant_id, target_user_id, workspace_id),
+        )
+        return {
+            "researchSources": source_count,
+            "researchActions": action_count,
+            "researchBatchRuns": batch_count,
+        }
 
     async def save_evaluation(
         self,
@@ -495,8 +638,8 @@ class StudioResearchRepository(BaseRepository):
             (
                 payload["runId"],
                 payload["status"],
-                payload["startedAt"],
-                payload.get("finishedAt"),
+                _db_ts(payload["startedAt"]),
+                _db_ts(payload.get("finishedAt")),
                 _json_dumps(payload.get("sourcesRequested") or []),
                 int(payload.get("totalFound") or 0),
                 int(payload.get("totalCreated") or 0),
@@ -527,14 +670,156 @@ class StudioResearchRepository(BaseRepository):
         )
         return [self._hydrate_collect_run(row) for row in rows], int((count_row or {}).get("total") or 0)
 
+    async def save_batch_run(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        initial = payload.get("initial") if isinstance(payload.get("initial"), Mapping) else {}
+        totals = payload.get("totals") if isinstance(payload.get("totals"), Mapping) else {}
+        await self.execute(
+            f"""
+            INSERT INTO {_BATCH_RUN_TABLE}
+            (run_id, tenant_id, workspace_id, user_id, status, started_at, finished_at,
+             current_source_id, llm_paused_until, total_ideas, need_crawl, need_evaluate,
+             need_workflow, workflow_rate_over4, success_count, failed_count, run_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                status = VALUES(status),
+                finished_at = VALUES(finished_at),
+                current_source_id = VALUES(current_source_id),
+                llm_paused_until = VALUES(llm_paused_until),
+                total_ideas = VALUES(total_ideas),
+                need_crawl = VALUES(need_crawl),
+                need_evaluate = VALUES(need_evaluate),
+                need_workflow = VALUES(need_workflow),
+                workflow_rate_over4 = VALUES(workflow_rate_over4),
+                success_count = VALUES(success_count),
+                failed_count = VALUES(failed_count),
+                run_json = VALUES(run_json)
+            """,
+            (
+                payload["runId"],
+                payload.get("tenantId") or "public-cloud",
+                payload.get("workspaceId") or "guest-default-workspace",
+                payload.get("userId") or "guest",
+                payload["status"],
+                _db_ts(payload["startedAt"]),
+                _db_ts(payload.get("finishedAt")),
+                payload.get("currentSourceId"),
+                _db_ts(payload.get("llmPausedUntil")),
+                int(initial.get("totalIdeas") or 0),
+                int(initial.get("needCrawl") or 0),
+                int(initial.get("needEvaluate") or 0),
+                int(initial.get("needWorkflow") or 0),
+                int(totals.get("workflowRateOver4") or 0),
+                int(totals.get("success") or 0),
+                int(totals.get("failed") or 0),
+                _json_dumps(payload),
+            ),
+        )
+        return await self.get_batch_run(str(payload["runId"])) or dict(payload)
+
+    async def get_batch_run(self, run_id: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"SELECT * FROM {_BATCH_RUN_TABLE} WHERE run_id = ?",
+            (run_id,),
+        )
+        return self._hydrate_batch_run(row) if row else None
+
+    async def latest_batch_run(
+        self,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+        user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        filters = ["tenant_id = ?", "workspace_id = ?"]
+        params: list[Any] = [tenant_id, workspace_id]
+        if user_id:
+            filters.append("user_id = ?")
+            params.append(user_id)
+        row = await self.fetch_one(
+            f"""
+            SELECT * FROM {_BATCH_RUN_TABLE}
+            WHERE {' AND '.join(filters)}
+            ORDER BY started_at DESC, id DESC
+            LIMIT 1
+            """,
+            params,
+        )
+        return self._hydrate_batch_run(row) if row else None
+
+    async def list_batch_runs(
+        self,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+        user_id: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[dict[str, Any]], int]:
+        filters = ["tenant_id = ?", "workspace_id = ?"]
+        params: list[Any] = [tenant_id, workspace_id]
+        if user_id:
+            filters.append("user_id = ?")
+            params.append(user_id)
+        where_sql = f"WHERE {' AND '.join(filters)}"
+        count_row = await self.fetch_one(
+            f"SELECT COUNT(*) AS total FROM {_BATCH_RUN_TABLE} {where_sql}",
+            params,
+        )
+        offset = max(page - 1, 0) * page_size
+        rows = await self.fetch_all(
+            f"""
+            SELECT * FROM {_BATCH_RUN_TABLE}
+            {where_sql}
+            ORDER BY started_at DESC, id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (*params, page_size, offset),
+        )
+        return [self._hydrate_batch_run(row) for row in rows], int((count_row or {}).get("total") or 0)
+
+    def _hydrate_batch_run(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        payload = _json_loads(row.get("run_json"), {})
+        if not isinstance(payload, dict):
+            payload = {}
+        payload.setdefault("runId", row.get("run_id"))
+        payload.setdefault("tenantId", row.get("tenant_id"))
+        payload.setdefault("workspaceId", row.get("workspace_id"))
+        payload.setdefault("userId", row.get("user_id"))
+        payload.setdefault("status", row.get("status"))
+        payload["startedAt"] = _format_ts(payload.get("startedAt") or row.get("started_at"))
+        payload["finishedAt"] = _format_ts(payload.get("finishedAt") or row.get("finished_at"))
+        payload.setdefault("currentSourceId", row.get("current_source_id"))
+        payload["llmPausedUntil"] = _format_ts(payload.get("llmPausedUntil") or row.get("llm_paused_until"))
+        payload.setdefault(
+            "initial",
+            {
+                "totalIdeas": int(row.get("total_ideas") or 0),
+                "needCrawl": int(row.get("need_crawl") or 0),
+                "needEvaluate": int(row.get("need_evaluate") or 0),
+                "needWorkflow": int(row.get("need_workflow") or 0),
+            },
+        )
+        payload.setdefault(
+            "totals",
+            {
+                "success": int(row.get("success_count") or 0),
+                "failed": int(row.get("failed_count") or 0),
+                "workflowRateOver4": int(row.get("workflow_rate_over4") or 0),
+            },
+        )
+        payload.setdefault("evaluationResults", [])
+        payload.setdefault("errors", [])
+        payload.setdefault("logs", [])
+        return payload
+
     def _hydrate_collect_run(self, row: Mapping[str, Any]) -> dict[str, Any]:
         payload = _json_loads(row.get("run_json"), {})
         if not isinstance(payload, dict):
             payload = {}
         payload.setdefault("runId", row.get("run_id"))
         payload.setdefault("status", row.get("status"))
-        payload.setdefault("startedAt", _format_ts(row.get("started_at")))
-        payload.setdefault("finishedAt", _format_ts(row.get("finished_at")))
+        payload["startedAt"] = _format_ts(payload.get("startedAt") or row.get("started_at"))
+        payload["finishedAt"] = _format_ts(payload.get("finishedAt") or row.get("finished_at"))
         payload.setdefault("sourcesRequested", _json_loads(row.get("sources_requested_json"), []))
         payload.setdefault("totalFound", int(row.get("total_found") or 0))
         payload.setdefault("totalCreated", int(row.get("total_created") or 0))

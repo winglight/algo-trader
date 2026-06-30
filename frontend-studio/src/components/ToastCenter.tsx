@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { ToastDebugPayload, removeToast } from '@store/toastSlice';
-import { submitStudioIssueReport, StudioIssueReportPayload } from '@services/studioApi';
+import { getRecentStudioApiFailures, submitStudioIssueReport, StudioIssueReportPayload } from '@services/studioApi';
 import styles from './ToastCenter.module.css';
 
 interface ToastCenterProps {
@@ -48,8 +48,17 @@ const recordConsole = (level: string, args: unknown[]) => {
 });
 
 window.addEventListener('error', (event) => {
-  recordConsole('error', [event.error ?? event.message]);
-});
+  const target = event.target;
+  if (target && target !== window && target instanceof HTMLElement) {
+    const resourceUrl = target.getAttribute('src') || target.getAttribute('href') || target.getAttribute('data') || '';
+    recordConsole('error', [`resource load failed: ${target.tagName.toLowerCase()} ${resourceUrl || '(unknown resource)'}`]);
+    return;
+  }
+  recordConsole('error', [
+    event.error ?? event.message,
+    event.filename ? `at ${event.filename}:${event.lineno}:${event.colno}` : ''
+  ]);
+}, true);
 window.addEventListener('unhandledrejection', (event) => {
   recordConsole('error', [event.reason]);
 });
@@ -68,6 +77,8 @@ const buildIssuePayload = (
 ): StudioIssueReportPayload => {
   const path = window.location.pathname || '/';
   const segments = path.split('/').filter(Boolean);
+  const recentApiFailures = getRecentStudioApiFailures();
+  const latestApiFailure = recentApiFailures[recentApiFailures.length - 1] ?? null;
   return {
     source: 'studio',
     origin: 'user_submitted',
@@ -82,10 +93,19 @@ const buildIssuePayload = (
     backendError: debug?.response ?? null,
     consoleTrace: debug?.console || recentConsoleMessages.slice(-10).join('\n') || null,
     backendTrace: debug?.backendTrace ?? null,
-    request: debug?.request ? { text: debug.request } : {},
-    response: debug?.response ? { status: statusCode, text: debug.response } : {},
+    request: debug?.request
+      ? { text: debug.request }
+      : latestApiFailure
+        ? { method: latestApiFailure.method, url: latestApiFailure.url, path: latestApiFailure.path }
+        : {},
+    response: debug?.response
+      ? { status: statusCode, text: debug.response }
+      : latestApiFailure
+        ? { status: latestApiFailure.status, text: latestApiFailure.responseText, message: latestApiFailure.message }
+        : {},
     context: {
       expected: debug?.expected ?? null,
+      recentApiFailures,
       userAgent: window.navigator.userAgent,
       timestamp: new Date().toISOString()
     }

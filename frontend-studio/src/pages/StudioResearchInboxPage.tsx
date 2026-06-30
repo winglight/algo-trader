@@ -1,18 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
 import {
   applyResearchSourceAction,
+  cancelResearchBatchRun,
   crawlResearchSource,
   createResearchCollectRun,
   deleteResearchSource,
   createResearchSourcesFromInput,
   evaluateResearchSource,
+  fetchLatestResearchBatchRun,
+  fetchResearchBatchRuns,
+  fetchResearchBatchSnapshot,
   fetchResearchCollectRuns,
   fetchResearchSettings,
   fetchResearchSource,
   fetchResearchSources,
   fetchWorkflowDetail,
   generateResearchSubtitles,
+  pauseResearchBatchRun,
+  resumeResearchBatchRun,
   saveResearchSettings,
+  startResearchBatchRun,
+  StudioApiError,
+  type StudioResearchBatchSnapshot,
+  type StudioResearchBatchRun,
   type StudioResearchCollectRun,
   type StudioResearchSettings,
   type StudioResearchSource
@@ -106,7 +116,14 @@ const formatDateTime = (value: string | null | undefined): string => {
   if (!value) {
     return 'n/a';
   }
-  const parsed = new Date(value);
+  const trimmed = value.trim();
+  const hasExplicitTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  const utcValue = hasExplicitTimezone
+    ? trimmed
+    : trimmed.includes('T')
+      ? `${trimmed}Z`
+      : `${trimmed.replace(' ', 'T')}Z`;
+  const parsed = new Date(utcValue);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 };
 const youtubeEmbedUrl = (url: string | null | undefined): string | null => {
@@ -340,6 +357,34 @@ const runOutcomeText = (run: StudioResearchCollectRun): string | null => {
   const latestLog = run.logs[run.logs.length - 1]?.trim();
   return latestLog || null;
 };
+const batchNumber = (value: Record<string, unknown> | null | undefined, key: string): number => {
+  const raw = value?.[key];
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : Number(raw || 0) || 0;
+};
+const batchText = (value: Record<string, unknown>, key: string): string => {
+  const raw = value[key];
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : 'n/a';
+};
+const batchStatusLabel = (status: string | null | undefined): string => {
+  switch (status) {
+    case 'idle':
+      return 'not started';
+    case 'queued':
+      return 'queued';
+    case 'running':
+      return 'running';
+    case 'paused':
+      return 'paused';
+    case 'completed':
+      return 'completed';
+    case 'completed_with_errors':
+      return 'completed with errors';
+    case 'failed':
+      return 'failed';
+    default:
+      return status?.trim() || 'not started';
+  }
+};
 const sourceString = (source: Record<string, unknown>, key: string): string | null => {
   const value = source[key];
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -405,6 +450,17 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const isResearchCollectRun = (value: unknown): value is StudioResearchCollectRun =>
   isRecord(value) && typeof value.runId === 'string' && typeof value.status === 'string' && Array.isArray(value.items);
+const isResearchBatchRun = (value: unknown): value is StudioResearchBatchRun =>
+  isRecord(value)
+  && typeof value.runId === 'string'
+  && typeof value.status === 'string'
+  && Array.isArray(value.logs)
+  && Array.isArray(value.errors);
+const isResearchBatchSnapshot = (value: unknown): value is StudioResearchBatchSnapshot =>
+  isRecord(value)
+  && typeof value.status === 'string'
+  && isRecord(value.initial)
+  && isRecord(value.totals);
 const isResearchSource = (value: unknown): value is StudioResearchSource =>
   isRecord(value) && typeof value.sourceId === 'string' && typeof value.sourceType === 'string' && typeof value.title === 'string';
 const isResearchEventEnvelope = (envelope: Record<string, unknown>, topic: string): boolean => {
@@ -417,10 +473,24 @@ const researchEventPayload = (envelope: Record<string, unknown>): Record<string,
   }
   return envelope;
 };
+const isBatchRouteNotFound = (error: unknown): boolean =>
+  error instanceof StudioApiError
+  && error.status === 404
+  && typeof error.url === 'string'
+  && error.url.includes('/strategy-studio/research/batch-runs');
 const mergeCollectRun = (items: StudioResearchCollectRun[], run: StudioResearchCollectRun): StudioResearchCollectRun[] => {
   const existingIndex = items.findIndex((item) => item.runId === run.runId);
   if (existingIndex < 0) {
     return [run, ...items].slice(0, 5);
+  }
+  const next = [...items];
+  next[existingIndex] = run;
+  return next;
+};
+const mergeBatchRun = (items: StudioResearchBatchRun[], run: StudioResearchBatchRun): StudioResearchBatchRun[] => {
+  const existingIndex = items.findIndex((item) => item.runId === run.runId);
+  if (existingIndex < 0) {
+    return [run, ...items].slice(0, 10);
   }
   const next = [...items];
   next[existingIndex] = run;
@@ -449,11 +519,46 @@ const mergeSource = (items: StudioResearchSource[], source: StudioResearchSource
   next[existingIndex] = source;
   return next;
 };
-const markdownBlocks = (markdown: string): Array<{ kind: 'heading' | 'list' | 'paragraph' | 'code'; text: string; level?: number; items?: string[] }> => {
-  const blocks: Array<{ kind: 'heading' | 'list' | 'paragraph' | 'code'; text: string; level?: number; items?: string[] }> = [];
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+type MarkdownBlock = {
+  kind: 'heading' | 'list' | 'paragraph' | 'code';
+  text: string;
+  level?: number;
+  ordered?: boolean;
+  items?: string[];
+};
+
+const normalizeCompressedMarkdown = (markdown: string): string => {
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  if (normalized.includes('\n')) {
+    return normalized;
+  }
+  return normalized
+    .replace(/\s+(#{1,4})\s+/g, '\n$1 ')
+    .replace(/\s+(\d+\.)\s+(?=[A-Z0-9"'([])/g, '\n$1 ');
+};
+
+const splitCompressedHeading = (text: string): { title: string; rest: string } => {
+  const trimmed = text.trim();
+  const inlineEmphasis = /^(.+?)\s+(\*\*.+)$/.exec(trimmed);
+  if (inlineEmphasis) {
+    return { title: inlineEmphasis[1].trim(), rest: inlineEmphasis[2].trim() };
+  }
+  const sentenceStart = /^(.{3,80}?)\s+(This|The|It|Use|Uses|Open|Controls|Default|Lower|Higher|When|If|For)\b(.+)$/.exec(trimmed);
+  if (sentenceStart) {
+    return {
+      title: sentenceStart[1].trim(),
+      rest: `${sentenceStart[2]}${sentenceStart[3]}`.trim()
+    };
+  }
+  return { title: trimmed, rest: '' };
+};
+
+const markdownBlocks = (markdown: string): MarkdownBlock[] => {
+  const blocks: MarkdownBlock[] = [];
+  const lines = normalizeCompressedMarkdown(markdown).split('\n');
   let paragraph: string[] = [];
   let list: string[] = [];
+  let listOrdered = false;
   let code: string[] | null = null;
   const flushParagraph = () => {
     if (paragraph.length) {
@@ -463,8 +568,9 @@ const markdownBlocks = (markdown: string): Array<{ kind: 'heading' | 'list' | 'p
   };
   const flushList = () => {
     if (list.length) {
-      blocks.push({ kind: 'list', text: '', items: list });
+      blocks.push({ kind: 'list', text: '', ordered: listOrdered, items: list });
       list = [];
+      listOrdered = false;
     }
   };
   for (const rawLine of lines) {
@@ -493,13 +599,22 @@ const markdownBlocks = (markdown: string): Array<{ kind: 'heading' | 'list' | 'p
     if (heading) {
       flushParagraph();
       flushList();
-      blocks.push({ kind: 'heading', level: heading[1].length, text: heading[2].trim() });
+      const { title, rest } = splitCompressedHeading(heading[2]);
+      blocks.push({ kind: 'heading', level: heading[1].length, text: title });
+      if (rest) {
+        paragraph.push(rest);
+      }
       continue;
     }
-    const listItem = /^[-*]\s+(.+)$/.exec(line.trim());
+    const listItem = /^([-*]|\d+\.)\s+(.+)$/.exec(line.trim());
     if (listItem) {
       flushParagraph();
-      list.push(listItem[1].trim());
+      const ordered = /^\d+\.$/.test(listItem[1]);
+      if (list.length && listOrdered !== ordered) {
+        flushList();
+      }
+      listOrdered = ordered;
+      list.push(listItem[2].trim());
       continue;
     }
     flushList();
@@ -524,7 +639,7 @@ function StudioResearchInboxPage({
   const [loadingMore, setLoadingMore] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [settings, setSettings] = useState<StudioResearchSettings>(defaultSettings);
-  const [mode, setMode] = useState<'inbox' | 'settings'>('inbox');
+  const [mode, setMode] = useState<'inbox' | 'batch' | 'settings'>('inbox');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -546,6 +661,11 @@ function StudioResearchInboxPage({
   const [collecting, setCollecting] = useState(false);
   const [collectRuns, setCollectRuns] = useState<StudioResearchCollectRun[]>([]);
   const [activeCollectRun, setActiveCollectRun] = useState<StudioResearchCollectRun | null>(null);
+  const [batchRuns, setBatchRuns] = useState<StudioResearchBatchRun[]>([]);
+  const [activeBatchRun, setActiveBatchRun] = useState<StudioResearchBatchRun | null>(null);
+  const [batchSnapshot, setBatchSnapshot] = useState<StudioResearchBatchSnapshot | null>(null);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchActionBusy, setBatchActionBusy] = useState<'pause' | 'resume' | 'cancel' | null>(null);
   const [evaluationModalOpen, setEvaluationModalOpen] = useState(false);
   const [activeEvaluationRun, setActiveEvaluationRun] = useState<EvaluationRunState | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'ideas' | 'runs'>('ideas');
@@ -641,8 +761,7 @@ function StudioResearchInboxPage({
   );
   const selectedDescriptionMarkdown = useMemo(() => {
     const raw = selected?.source?.description;
-    const isMarkdown = selected?.source?.markdown === true || selected?.source?.contentFormat === 'markdown';
-    return isMarkdown && typeof raw === 'string' ? raw.trim() : '';
+    return typeof raw === 'string' ? raw.trim() : '';
   }, [selected]);
   const selectedDescriptionBlocks = useMemo(
     () => selectedDescriptionMarkdown ? markdownBlocks(selectedDescriptionMarkdown) : [],
@@ -730,12 +849,26 @@ function StudioResearchInboxPage({
   };
 
   const loadSettingsAndRuns = useCallback(async () => {
-    const [settingsPayload, collectRunsPayload] = await Promise.all([
+    const [settingsPayload, collectRunsPayload, batchSnapshotPayload] = await Promise.all([
       fetchResearchSettings(),
-      fetchResearchCollectRuns({ pageSize: 5 })
+      fetchResearchCollectRuns({ pageSize: 5 }),
+      fetchResearchBatchSnapshot()
     ]);
+    let batchRunsPayload: { items: StudioResearchBatchRun[]; total: number } = { items: [], total: 0 };
+    try {
+      batchRunsPayload = await fetchResearchBatchRuns({ pageSize: 10 });
+    } catch (nextError) {
+      if (!isBatchRouteNotFound(nextError)) {
+        throw nextError;
+      }
+    }
     setSettings(settingsPayload.settings);
     setCollectRuns(collectRunsPayload.items);
+    setBatchSnapshot(batchSnapshotPayload);
+    setBatchRuns(batchRunsPayload.items);
+    setActiveBatchRun((current) => current
+      ? batchRunsPayload.items.find((run) => run.runId === current.runId) ?? current
+      : batchRunsPayload.items[0] ?? null);
     setActiveCollectRun((current) => {
       if (!current) {
         return current;
@@ -758,6 +891,24 @@ function StudioResearchInboxPage({
       return next;
     });
     return collectRunsPayload.items;
+  }, []);
+
+  const loadBatchRuns = useCallback(async () => {
+    let batchRunsPayload: { items: StudioResearchBatchRun[]; total: number } = { items: [], total: 0 };
+    const batchSnapshotPayload = await fetchResearchBatchSnapshot();
+    try {
+      batchRunsPayload = await fetchResearchBatchRuns({ pageSize: 10 });
+    } catch (nextError) {
+      if (!isBatchRouteNotFound(nextError)) {
+        throw nextError;
+      }
+    }
+    setBatchSnapshot(batchSnapshotPayload);
+    setBatchRuns(batchRunsPayload.items);
+    setActiveBatchRun((current) => current
+      ? batchRunsPayload.items.find((run) => run.runId === current.runId) ?? batchRunsPayload.items[0] ?? current
+      : batchRunsPayload.items[0] ?? null);
+    return batchRunsPayload.items;
   }, []);
 
   const refreshInitial = useCallback(async () => {
@@ -806,8 +957,26 @@ function StudioResearchInboxPage({
         if (envelope.type === 'event' && isResearchEventEnvelope(envelope, topic)) {
           const payload = researchEventPayload(envelope);
           const run = payload.run;
+          const batchSnapshotPayload = payload.batchSnapshot;
           const source = payload.source;
           const eventType = typeof payload.eventType === 'string' ? payload.eventType : '';
+          if (isResearchBatchRun(run)) {
+            setBatchRuns((current) => mergeBatchRun(current, run));
+            setActiveBatchRun((current) => {
+              if (!current || current.runId === run.runId || ['queued', 'running', 'paused'].includes(run.status)) {
+                return run;
+              }
+              return current;
+            });
+            setBatchSnapshot({
+              status: run.status,
+              initial: run.initial,
+              totals: run.totals
+            });
+            setBatchRunning(['queued', 'running', 'paused'].includes(run.status));
+          } else if (isResearchBatchSnapshot(batchSnapshotPayload)) {
+            setBatchSnapshot(batchSnapshotPayload);
+          }
           const eventSourceId = typeof payload.sourceId === 'string'
             ? payload.sourceId
             : isResearchSource(source) ? source.sourceId : null;
@@ -1112,6 +1281,86 @@ function StudioResearchInboxPage({
       } : current);
     } finally {
       setCollecting(false);
+    }
+  };
+
+  const runBatchProcessing = async () => {
+    setError(null);
+    setFeedback(null);
+    setBatchRunning(true);
+    try {
+      const result = await startResearchBatchRun();
+      setActiveBatchRun(result.run);
+      setBatchSnapshot({ status: result.run.status, initial: result.run.initial, totals: result.run.totals });
+      setBatchRuns((current) => mergeBatchRun(current, result.run));
+      setFeedback('Idea batch processing started.');
+      try {
+        const latest = await fetchLatestResearchBatchRun();
+        setActiveBatchRun(latest.run);
+        setBatchSnapshot({ status: latest.run.status, initial: latest.run.initial, totals: latest.run.totals });
+        setBatchRuns((current) => mergeBatchRun(current, latest.run));
+      } catch {
+        // The start response already contains the batch run.
+      }
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to start idea batch processing.');
+    } finally {
+      setBatchRunning(false);
+    }
+  };
+
+  const applyBatchRunUpdate = (run: StudioResearchBatchRun) => {
+    setActiveBatchRun(run);
+    setBatchRuns((current) => mergeBatchRun(current, run));
+    setBatchSnapshot({ status: run.status, initial: run.initial, totals: run.totals });
+    setBatchRunning(['queued', 'running', 'paused'].includes(run.status));
+  };
+
+  const pauseBatchProcessing = async () => {
+    if (!activeBatchRun) {
+      return;
+    }
+    setError(null);
+    setBatchActionBusy('pause');
+    try {
+      const result = await pauseResearchBatchRun(activeBatchRun.runId);
+      applyBatchRunUpdate(result.run);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to pause idea batch processing.');
+    } finally {
+      setBatchActionBusy(null);
+    }
+  };
+
+  const resumeBatchProcessing = async () => {
+    if (!activeBatchRun) {
+      return;
+    }
+    setError(null);
+    setBatchActionBusy('resume');
+    try {
+      const result = await resumeResearchBatchRun(activeBatchRun.runId);
+      applyBatchRunUpdate(result.run);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to resume idea batch processing.');
+    } finally {
+      setBatchActionBusy(null);
+    }
+  };
+
+  const cancelBatchProcessing = async () => {
+    if (!activeBatchRun) {
+      return;
+    }
+    setError(null);
+    setBatchActionBusy('cancel');
+    try {
+      const result = await cancelResearchBatchRun(activeBatchRun.runId);
+      applyBatchRunUpdate(result.run);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to cancel idea batch processing.');
+    } finally {
+      setBatchActionBusy(null);
     }
   };
 
@@ -1462,6 +1711,18 @@ function StudioResearchInboxPage({
     }));
   };
 
+  const activeBatchIsRunning = ['queued', 'running', 'paused'].includes(activeBatchRun?.status ?? '');
+  const activeBatchCanPause = ['queued', 'running'].includes(activeBatchRun?.status ?? '');
+  const activeBatchCanResume = activeBatchRun?.status === 'paused';
+  const activeBatchCanCancel = ['queued', 'running', 'paused'].includes(activeBatchRun?.status ?? '');
+  const batchSummaryStatus = activeBatchIsRunning ? activeBatchRun?.status : batchSnapshot?.status ?? activeBatchRun?.status;
+  const batchSummaryInitial = activeBatchIsRunning
+    ? activeBatchRun?.initial ?? {}
+    : batchSnapshot?.initial ?? activeBatchRun?.initial ?? {};
+  const batchSummaryTotals = activeBatchIsRunning
+    ? activeBatchRun?.totals ?? {}
+    : batchSnapshot?.totals ?? activeBatchRun?.totals ?? {};
+
   return (
     <section className={styles.shell}>
       <div className={styles.header}>
@@ -1471,6 +1732,16 @@ function StudioResearchInboxPage({
         </div>
         <div className={styles.segmented}>
           <button type="button" className={mode === 'inbox' ? styles.active : ''} onClick={() => setMode('inbox')}>Inbox</button>
+          <button
+            type="button"
+            className={mode === 'batch' ? styles.active : ''}
+            onClick={() => {
+              setMode('batch');
+              void loadBatchRuns();
+            }}
+          >
+            Batch
+          </button>
           <button type="button" className={mode === 'settings' ? styles.active : ''} onClick={() => setMode('settings')}>Settings</button>
         </div>
       </div>
@@ -1539,6 +1810,150 @@ function StudioResearchInboxPage({
             <button type="button" className={styles.primary} onClick={saveSettings} disabled={settingsSaving}>
               {settingsSaving ? 'Saving...' : 'Save settings'}
             </button>
+          </div>
+        </div>
+      ) : mode === 'batch' ? (
+        <div className={styles.batchPanel}>
+          <div className={styles.batchHeader}>
+            <div>
+              <h3>Idea Batch Processing</h3>
+              <p>Runs crawl, evaluation, workflow generation, and rejection decisions in the backend queue.</p>
+            </div>
+            <div className={styles.batchActions}>
+              {activeBatchCanCancel ? (
+                <button
+                  type="button"
+                  className={styles.dangerButton}
+                  onClick={() => void cancelBatchProcessing()}
+                  disabled={batchActionBusy !== null}
+                >
+                  {batchActionBusy === 'cancel' ? 'Canceling...' : 'Cancel'}
+                </button>
+              ) : null}
+              {activeBatchCanPause ? (
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => void pauseBatchProcessing()}
+                  disabled={batchActionBusy !== null}
+                >
+                  {batchActionBusy === 'pause' ? 'Pausing...' : 'Pause'}
+                </button>
+              ) : null}
+              {activeBatchCanResume ? (
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => void resumeBatchProcessing()}
+                  disabled={batchActionBusy !== null}
+                >
+                  {batchActionBusy === 'resume' ? 'Resuming...' : 'Resume'}
+                </button>
+              ) : null}
+              {!activeBatchCanCancel ? (
+                <button
+                  type="button"
+                  className={styles.primary}
+                  onClick={() => void runBatchProcessing()}
+                  disabled={batchRunning}
+                >
+                  Start Batch
+                </button>
+              ) : null}
+            </div>
+          </div>
+          {batchSnapshot || activeBatchRun ? (
+            <>
+              <div className={styles.batchSummaryGrid}>
+                <div><span>Status</span><strong>{batchStatusLabel(batchSummaryStatus)}</strong></div>
+                <div><span>Total ideas</span><strong>{batchNumber(batchSummaryInitial, 'totalIdeas')}</strong></div>
+                <div><span>Need crawl</span><strong>{batchNumber(batchSummaryInitial, 'needCrawl')}</strong></div>
+                <div><span>Need evaluate</span><strong>{batchNumber(batchSummaryInitial, 'needEvaluate')}</strong></div>
+                <div><span>Need workflow</span><strong>{batchNumber(batchSummaryInitial, 'needWorkflow')}</strong></div>
+                <div><span>Workflow rate &gt; 4</span><strong>{batchNumber(batchSummaryTotals, 'workflowRateOver4') || batchNumber(batchSummaryInitial, 'workflowRateOver4')}</strong></div>
+                <div><span>Success</span><strong>{batchNumber(activeBatchRun?.totals ?? {}, 'success')}</strong></div>
+                <div><span>Failed</span><strong>{batchNumber(activeBatchRun?.totals ?? {}, 'failed')}</strong></div>
+                <div><span>Crawled</span><strong>{batchNumber(activeBatchRun?.totals ?? {}, 'crawled')}</strong></div>
+                <div><span>Evaluated</span><strong>{batchNumber(activeBatchRun?.totals ?? {}, 'evaluated')}</strong></div>
+                <div><span>Workflow generated</span><strong>{batchNumber(activeBatchRun?.totals ?? {}, 'workflowGenerated')}</strong></div>
+                <div><span>Rejected</span><strong>{batchNumber(activeBatchRun?.totals ?? {}, 'rejected')}</strong></div>
+              </div>
+              {activeBatchRun ? (
+                <>
+              <div className={styles.batchMeta}>
+                <span>Run</span>
+                <strong>{activeBatchRun.runId}</strong>
+                <span>Started</span>
+                <strong>{formatDateTime(activeBatchRun.startedAt)}</strong>
+                <span>Finished</span>
+                <strong>{formatDateTime(activeBatchRun.finishedAt)}</strong>
+                <span>Current idea</span>
+                <strong>{activeBatchRun.currentSourceId || 'n/a'}</strong>
+                <span>LLM paused until</span>
+                <strong>{formatDateTime(activeBatchRun.llmPausedUntil)}</strong>
+              </div>
+              <div className={styles.batchColumns}>
+                <div className={styles.batchSection}>
+                  <h4>Evaluation Results</h4>
+                  {activeBatchRun.evaluationResults.length ? (
+                    <div className={styles.batchResultList}>
+                      {activeBatchRun.evaluationResults.map((item, index) => (
+                        <div key={`${batchText(item, 'sourceId')}-${index}`}>
+                          <strong>{batchText(item, 'title')}</strong>
+                          <span>{batchText(item, 'sourceId')}</span>
+                          <span>{batchText(item, 'recommendedAction')}</span>
+                          <span>Overall {String(item.overallScore ?? 'n/a')} · Research {String(item.researchValueScore ?? 'n/a')}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className={styles.empty}>No evaluation results yet.</div>
+                  )}
+                </div>
+                <div className={styles.batchSection}>
+                  <h4>Errors</h4>
+                  {activeBatchRun.errors.length ? (
+                    <div className={styles.batchErrorList}>
+                      {activeBatchRun.errors.map((item, index) => (
+                        <div key={`${batchText(item, 'sourceId')}-${batchText(item, 'stage')}-${index}`}>
+                          <strong>{batchText(item, 'sourceId')}</strong>
+                          <span>{batchText(item, 'stage')}</span>
+                          <p>{batchText(item, 'error')}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className={styles.empty}>No errors recorded.</div>
+                  )}
+                </div>
+              </div>
+              <div className={styles.batchSection}>
+                <h4>Logs</h4>
+                <pre className={styles.batchLog}>{activeBatchRun.logs.join('\n') || 'No logs yet.'}</pre>
+              </div>
+                </>
+              ) : (
+                <div className={styles.empty}>No batch run yet.</div>
+              )}
+            </>
+          ) : (
+            <div className={styles.empty}>No batch run yet.</div>
+          )}
+          <div className={styles.batchSection}>
+            <h4>Recent Runs</h4>
+            {batchRuns.length ? (
+              <div className={styles.batchRunList}>
+                {batchRuns.map((run) => (
+                  <button key={run.runId} type="button" onClick={() => setActiveBatchRun(run)}>
+                    <strong>{batchStatusLabel(run.status)}</strong>
+                    <span>{run.runId}</span>
+                    <span>{formatDateTime(run.startedAt)}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className={styles.empty}>No batch history.</div>
+            )}
           </div>
         </div>
       ) : (
@@ -2160,8 +2575,6 @@ function StudioResearchInboxPage({
   );
 }
 
-type MarkdownBlock = ReturnType<typeof markdownBlocks>[number];
-
 function MarkdownContent({ blocks }: { blocks: MarkdownBlock[] }) {
   return (
     <>
@@ -2171,14 +2584,15 @@ function MarkdownContent({ blocks }: { blocks: MarkdownBlock[] }) {
           return <HeadingTag key={`${block.kind}-${index}`}>{block.text}</HeadingTag>;
         }
         if (block.kind === 'list') {
+          const ListTag = block.ordered ? 'ol' : 'ul';
           return (
-            <ul key={`${block.kind}-${index}`}>
+            <ListTag key={`${block.kind}-${index}`}>
               {(block.items ?? []).map((item, itemIndex) => (
                 <li key={`${item}-${itemIndex}`}>
                   <InlineMediaContent text={item} />
                 </li>
               ))}
-            </ul>
+            </ListTag>
           );
         }
         if (block.kind === 'code') {
@@ -2196,15 +2610,27 @@ function MarkdownContent({ blocks }: { blocks: MarkdownBlock[] }) {
 
 function InlineMediaContent({ text }: { text: string }) {
   const nodes: ReactNode[] = [];
-  const pattern = /(\[([^\]]+)\]\(([^)]+)\)|https?:\/\/[^\s<>\]]+)/g;
+  const pattern = /(\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)|https?:\/\/[^\s<>\]]+)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
     if (match.index > lastIndex) {
       nodes.push(text.slice(lastIndex, match.index));
     }
-    const markdownLabel = match[2];
-    const markdownUrl = match[3];
+    const boldText = match[2];
+    const codeText = match[3];
+    if (boldText) {
+      nodes.push(<strong key={`bold-${match.index}`}>{boldText}</strong>);
+      lastIndex = pattern.lastIndex;
+      continue;
+    }
+    if (codeText) {
+      nodes.push(<code key={`code-${match.index}`}>{codeText}</code>);
+      lastIndex = pattern.lastIndex;
+      continue;
+    }
+    const markdownLabel = match[4];
+    const markdownUrl = match[5];
     const rawToken = markdownUrl ?? match[0];
     const { url, trailing } = markdownUrl ? { url: rawToken, trailing: '' } : trimUrlPunctuation(rawToken);
     const decodedUrl = decodeHtmlEntities(url);

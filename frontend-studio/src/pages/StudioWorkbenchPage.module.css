@@ -1,7 +1,8 @@
 .page {
-  min-height: 100vh;
+  height: 100vh;
   display: grid;
   grid-template-columns: 92px minmax(0, 1fr);
+  overflow: hidden;
   background:
     radial-gradient(circle at top left, rgba(62, 132, 247, 0.14), transparent 28%),
     radial-gradient(circle at 82% 12%, rgba(23, 177, 164, 0.16), transparent 24%),
@@ -10,6 +11,11 @@
 }
 
 .rail {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  min-height: 0;
+  box-sizing: border-box;
   padding: 20px 14px;
   border-right: 1px solid rgba(141, 175, 210, 0.4);
   background: rgba(255, 255, 255, 0.78);
@@ -76,14 +82,18 @@
   margin-top: auto;
   display: inline-flex;
   justify-content: center;
+  align-items: center;
   width: 100%;
   padding: 10px 8px;
   border-radius: 14px;
   background: rgba(20, 184, 166, 0.12);
   color: #0f766e;
-  font-size: 11px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.25;
   border: 1px solid rgba(45, 212, 191, 0.18);
   text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .main {
@@ -91,6 +101,8 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-height: 0;
+  overflow: auto;
 }
 
 .headerBar {
@@ -2810,6 +2822,9 @@
 @media (max-width: 920px) {
   .page {
     display: block;
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
   }
 
   .agentComposerInputBar {
@@ -2825,6 +2840,8 @@
   }
 
   .rail {
+    position: static;
+    height: auto;
     border-right: 0;
     border-bottom: 1px solid rgba(141, 175, 210, 0.4);
   }
@@ -2836,6 +2853,7 @@
 
   .main {
     padding: 20px;
+    overflow: visible;
   }
 
   .headerBar,
