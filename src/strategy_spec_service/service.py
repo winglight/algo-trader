@@ -7004,6 +7004,8 @@ class StrategySpecService:
                 if stream == "bars" and processed_at is not None
                 else None
             )
+            if stream == "bars" and not processed_update_due:
+                processing_lag_seconds = 0
             occurred_at = processed_at or pushed_at or last_heartbeat_at or subscribed_at or now_utc
             severity = "info"
             event_name = "subscription.active"

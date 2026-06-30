@@ -348,6 +348,17 @@ def evaluate_order_v2(
             decision_trace_id=decision_trace_id,
             metrics=_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
         )
+    reverse_block = _block_opposite_position_entry(
+        record=record,
+        symbol=symbol,
+        side=side,
+        quantity=quantity,
+        decision_trace_id=decision_trace_id,
+        positions_by_symbol=positions_by_symbol or {},
+        shadowed_asset_rules=len(legacy_events),
+    )
+    if reverse_block is not None:
+        return reverse_block
     events: list[RiskEvent] = []
     unsupported: list[str] = []
     signal = _order_runtime_signal(
@@ -436,6 +447,58 @@ def evaluate_order_v2(
         if legacy_events and spec.fallback_policy.get("emitAuditEvent") is True
     )
     return RiskDecision(permitted=True, events=audit_events)
+
+
+def _block_opposite_position_entry(
+    *,
+    record: SpecRuntimeRecord,
+    symbol: str,
+    side: OrderSide,
+    quantity: float,
+    decision_trace_id: str | None,
+    positions_by_symbol: Mapping[str, float],
+    shadowed_asset_rules: int,
+) -> RiskDecision | None:
+    current_position = _position_for_symbol(symbol, positions_by_symbol)
+    if current_position is None or abs(current_position) <= 1e-9:
+        return None
+    if not (
+        (side is OrderSide.SELL and current_position > 0)
+        or (side is OrderSide.BUY and current_position < 0)
+    ):
+        return None
+    position_side = "long" if current_position > 0 else "short"
+    message = (
+        "strategy entry signal is opposite to the current "
+        f"{position_side} position and is blocked by Strategy EE reverse-signal policy"
+    )
+    return _blocked(
+        rule_id="risk.spec.reverse_signal_entry_blocked",
+        symbol=symbol,
+        message=message,
+        decision_trace_id=decision_trace_id,
+        metrics={
+            **_runtime_metrics(record, shadowed_asset_rules=shadowed_asset_rules),
+            "currentSymbolPosition": current_position,
+            "currentPositionSide": position_side,
+            "requestedSide": side.value,
+            "requestedQuantity": abs(float(quantity)),
+        },
+    )
+
+
+def _position_for_symbol(symbol: str, positions_by_symbol: Mapping[str, float]) -> float | None:
+    normalized = _normalize_token(symbol).upper()
+    if not normalized:
+        return None
+    for key, value in positions_by_symbol.items():
+        if _normalize_token(key).upper() != normalized:
+            continue
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def evaluate_exit_v2(
