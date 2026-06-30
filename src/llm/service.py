@@ -289,6 +289,28 @@ class LlmLogEntry:
     request_id: str | None
 
 
+class LlmProviderRateLimitError(RuntimeError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        provider: str | None = None,
+        retry_after: int | None = None,
+        retry_at: str | None = None,
+    ) -> None:
+        parts = [message.strip() or "AI provider rate limited", "error_code=AI_PROVIDER_RATE_LIMITED"]
+        if provider:
+            parts.append(f"provider={provider}")
+        if retry_after is not None:
+            parts.append(f"retry_after={int(retry_after)}")
+        if retry_at:
+            parts.append(f"retry_at={retry_at}")
+        super().__init__("; ".join(parts))
+        self.provider = provider
+        self.retry_after = retry_after
+        self.retry_at = retry_at
+
+
 class LlmProviderConfigRepository(BaseRepository):
     async def load(self) -> tuple[dict[str, Any], str | None] | None:
         row = await self.fetch_one(
@@ -1088,6 +1110,10 @@ async def _request_chat_completion_once(
     async with httpx.AsyncClient(timeout=timeout, http2=False, limits=limits) as client:
         try:
             async with client.stream("POST", target_url, headers=headers, json=request_payload) as response:
+                if response.status_code == 429:
+                    body = await response.aread()
+                    payload = _safe_parse_json(body.decode("utf-8", errors="replace"))
+                    raise _rate_limit_error_from_payload(payload, response=response)
                 response.raise_for_status()
                 try:
                     async for chunk in response.aiter_bytes():
@@ -1135,6 +1161,23 @@ async def _request_chat_completion_once(
     if not result and stream_error:
         raise RuntimeError(stream_error)
     return result
+
+
+def _rate_limit_error_from_payload(payload: Any, *, response: httpx.Response | None = None) -> LlmProviderRateLimitError:
+    data = payload if isinstance(payload, Mapping) else {}
+    retry_after_header = response.headers.get("Retry-After") if response is not None else None
+    retry_raw = data.get("recommended_wait_seconds") or data.get("retry_after") or retry_after_header
+    try:
+        retry_after = int(float(str(retry_raw))) if retry_raw is not None else None
+    except (TypeError, ValueError):
+        retry_after = None
+    message = str(data.get("detail") or data.get("error") or "AI provider rate limited")
+    return LlmProviderRateLimitError(
+        message,
+        provider=str(data.get("provider") or "").strip() or None,
+        retry_after=retry_after,
+        retry_at=str(data.get("retry_at") or "").strip() or None,
+    )
 
 
 def _should_retry_llm_request(exc: Exception) -> bool:
@@ -1208,7 +1251,12 @@ def _consume_stream_value(
     if isinstance(value, Mapping):
         error_text = value.get("error")
         if isinstance(error_text, str) and error_text.strip():
-            stream_error_holder["value"] = error_text.strip()
+            if value.get("error_code") == "AI_PROVIDER_RATE_LIMITED":
+                stream_error_holder["value"] = str(
+                    _rate_limit_error_from_payload(value)
+                )
+            else:
+                stream_error_holder["value"] = error_text.strip()
             return
         if _consume_replacement_content_event(
             value,
