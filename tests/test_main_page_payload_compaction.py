@@ -112,7 +112,7 @@ def test_compact_strategy_payload_omits_parameters() -> None:
     assert compact["metrics"] == {"trades": 3}
 
 
-def test_spec_deployment_list_item_omits_subscription_bindings() -> None:
+def test_spec_deployment_list_item_omits_card_hidden_fields() -> None:
     item = StrategySpecDeploymentListItem.model_validate(
         {
             "deployment_id": 8,
@@ -126,6 +126,8 @@ def test_spec_deployment_list_item_omits_subscription_bindings() -> None:
             "runtime_profile_key": "live",
             "status": "running",
             "subscription_bindings": [{"subscriptionId": "MNQ|bar_5m"}],
+            "runtime_log_groups": {"items": [{"message": "too large for cards"}]},
+            "runtimeLogGroups": {"items": [{"message": "too large for cards"}]},
         }
     )
 
@@ -133,3 +135,4 @@ def test_spec_deployment_list_item_omits_subscription_bindings() -> None:
 
     assert payload["deploymentId"] == 8
     assert "subscriptionBindings" not in payload
+    assert "runtimeLogGroups" not in payload

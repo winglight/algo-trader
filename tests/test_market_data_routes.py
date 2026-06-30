@@ -708,6 +708,8 @@ def test_latest_price_route_uses_latest_price_lookup_instead_of_ticker_lookup() 
             raise AssertionError("latest price route should not fall back to ticker lookup")
 
         async def get_latest_price_by_symbol(self, symbol: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+            assert kwargs.get("ensure_snapshot") is False
+            assert kwargs.get("snapshot") is False
             return {
                 "status": "ok",
                 "subscription_id": symbol,
@@ -906,9 +908,9 @@ async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_get_historical_default_index_future_bypasses_root_cache(monkeypatch) -> None:
+async def test_get_historical_default_index_future_uses_cache_without_ib_refresh(monkeypatch) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
-    ib_items = [
+    cached_items = [
         {
             "symbol": "AAPL",
             "timestamp": (now - timedelta(minutes=1)).isoformat(),
@@ -929,16 +931,16 @@ async def test_get_historical_default_index_future_bypasses_root_cache(monkeypat
             start: datetime | None = None,
             end: datetime | None = None,
         ) -> list[dict[str, object]]:
-            raise AssertionError("default index future root must bypass cached root bars")
+            assert symbol == "MNQ"
+            assert timeframe == "bar_1m"
+            return cached_items
 
     provider = SimpleNamespace(cache_bars=AsyncMock())
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(resources=SimpleNamespace(provider=provider)))
     )
     schedule_backfill = AsyncMock()
-    fetch_ib_bars = AsyncMock(
-        return_value=market_routes._IBHistoricalFetchResult(items=ib_items)
-    )
+    fetch_ib_bars = AsyncMock(return_value=market_routes._IBHistoricalFetchResult(items=[]))
     monkeypatch.setattr("src.market_data.routes.market._fetch_ib_bars", fetch_ib_bars)
     monkeypatch.setattr(
         "src.market_data.routes.market._schedule_historical_backfill_tasks",
@@ -960,9 +962,9 @@ async def test_get_historical_default_index_future_bypasses_root_cache(monkeypat
 
     assert payload["count"] == 1
     assert payload["items"][0]["close"] == 30525.0
-    fetch_ib_bars.assert_awaited_once()
+    fetch_ib_bars.assert_not_awaited()
     provider.cache_bars.assert_not_awaited()
-    schedule_backfill.assert_not_awaited()
+    schedule_backfill.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -1416,7 +1416,7 @@ async def get_latest_price(
     currency: str | None = Query(None, description="Currency"),
     local_symbol: str | None = Query(None, description="Local symbol"),
     snapshot: bool = Query(
-        True,
+        False,
         description="Request an IB snapshot when no cached latest price is available",
     ),
     service: MarketDataService = Depends(_get_service),
@@ -1448,7 +1448,7 @@ async def get_latest_price(
                 exchange=exchange_value,
                 currency=currency_value,
                 local_symbol=local_symbol_value,
-                ensure_snapshot=True,
+                ensure_snapshot=snapshot,
                 snapshot=snapshot,
             )
     except SymbolSubscriptionAmbiguousError as exc:
