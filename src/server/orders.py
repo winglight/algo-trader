@@ -45,7 +45,6 @@ class OrderRecordPayload(BaseModel):
     filled_quantity: float | None = Field(
         None, description="Total quantity filled so far",
     )
-    account: str | None = Field(None, description="Associated IB account identifier")
     order_type: str | None = Field(None, description="Order execution type")
     created_at: datetime | None = Field(
         None, description="Timestamp when the record was created",

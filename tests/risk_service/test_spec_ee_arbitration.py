@@ -553,7 +553,7 @@ async def test_spec_strategy_ee_shadows_anonymous_asset_strategy_exit(monkeypatc
     )
 
     assert orders.submissions == []
-    assert orders.list_calls == 2
+    assert orders.list_calls == 1
 
 
 @pytest.mark.asyncio
@@ -1383,7 +1383,7 @@ async def test_spec_position_attribution_uses_accountless_entry_order_metadata(m
         )
     )
 
-    assert orders.list_calls == 2
+    assert orders.list_calls == 1
     assert orders.submissions == []
 
 
@@ -1593,7 +1593,7 @@ async def test_spec_time_stop_does_not_use_state_counter_without_opened_at(monke
         )
     )
 
-    assert orders.list_calls == 2
+    assert orders.list_calls == 1
     assert all("time_stop.not_profitable" not in (submission.notes or "") for submission in orders.submissions)
     decision = service._evaluate_spec_exit_decision(
         PositionRiskContext(
