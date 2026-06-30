@@ -129,6 +129,53 @@ def test_validate_workflow_rejects_signal_rule_engine_without_strategy_type() ->
     )
 
 
+def test_validate_workflow_allows_multi_timeframe_bar_subscriptions_and_nodes() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-multi-timeframe",
+            "name": "Multi Timeframe",
+            "executionProfile": {"mode": "live", "symbol": "MNQ", "timeframe": "5m"},
+            "universeSpec": {"symbols": ["MNQ"], "primaryTimeframe": "5m"},
+            "dataSubscriptionSpec": {
+                "subscriptions": [
+                    {"subscriptionId": "MNQ|bar_5m", "symbol": "MNQ", "stream": "bars", "timeframe": "5m"},
+                    {"subscriptionId": "MNQ|bar_1h", "symbol": "MNQ", "stream": "bars", "timeframe": "1h"},
+                    {"subscriptionId": "MNQ|bar_1d", "symbol": "MNQ", "stream": "bars", "timeframe": "1d"},
+                ]
+            },
+            "nodes": [
+                {
+                    "nodeId": "bars_5m",
+                    "type": "source.market_bars",
+                    "title": "5m Bars",
+                    "enabled": True,
+                    "config": {"symbol": "MNQ", "timeframe": "5m"},
+                },
+                {
+                    "nodeId": "bars_1h",
+                    "type": "source.market_bars",
+                    "title": "1h Bars",
+                    "enabled": True,
+                    "config": {"symbol": "MNQ", "timeframe": "1h"},
+                },
+                {
+                    "nodeId": "bars_1d",
+                    "type": "source.market_bars",
+                    "title": "1d Bars",
+                    "enabled": True,
+                    "config": {"symbol": "MNQ", "timeframe": "1d"},
+                },
+            ],
+            "edges": [],
+        }
+    )
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    blocking = [issue for issue in issues if issue.severity == "error"]
+    assert not any("timeframe" in issue.message and "executionProfile.timeframe" in issue.message for issue in blocking)
+
+
 def test_normalize_workflow_definition_syncs_primary_timeframe_from_market_bars_nodes() -> None:
     workflow = StrategyStudioWorkflowDefinition.model_validate(
         {

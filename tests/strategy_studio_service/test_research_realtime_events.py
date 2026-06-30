@@ -1133,14 +1133,14 @@ def test_candidate_payload_saves_crawled_tradingview_pinescript() -> None:
     assert payload["pinescriptFetchedAt"] == "2026-06-25T00:00:00+00:00"
 
 
-def test_workflow_validator_rejects_symbol_timeframe_drift() -> None:
+def test_workflow_validator_allows_secondary_timeframe_market_bars() -> None:
     workflow = StrategyStudioWorkflowDefinition.model_validate(_vector_workflow_payload("wf_drift"))
     workflow.nodes[0].config["timeframe"] = "5m"
 
     issues = StrategyStudioWorkflowEngine().validate(workflow)
 
     blocking = [issue for issue in issues if issue.severity == "error"]
-    assert any("Market bars node timeframe `5m` must match executionProfile.timeframe `1d`" in issue.message for issue in blocking)
+    assert not any("timeframe `5m` must match executionProfile.timeframe `1d`" in issue.message for issue in blocking)
 
 
 def test_candidate_payload_saves_tradingview_pinescript_crawl_message() -> None:
