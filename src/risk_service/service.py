@@ -529,7 +529,7 @@ class RiskService:
             tuple[str, str | None], _SpecPositionManagementCacheEntry
         ] = {}
         self._spec_position_refresh_tasks: dict[tuple[str, str | None], asyncio.Task[None]] = {}
-        self._spec_position_cache_ttl = timedelta(seconds=2)
+        self._spec_position_cache_ttl = timedelta(seconds=60)
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -4835,12 +4835,19 @@ class RiskService:
             quantity=context.quantity,
             avg_cost=context.avg_cost,
         )
+        now = datetime.now(timezone.utc)
+        if cache_entry is not None and now - cache_entry.refreshed_at <= self._spec_position_cache_ttl:
+            return
         if records:
-            await self.refresh_spec_position_management(position)
+            current = self._spec_position_refresh_tasks.get(cache_key)
+            if current is not None and not current.done():
+                await asyncio.shield(current)
+            else:
+                await self.refresh_spec_position_management(position)
             return
         if (
             cache_entry is not None
-            and datetime.now(timezone.utc) - cache_entry.refreshed_at <= self._spec_position_cache_ttl
+            and now - cache_entry.refreshed_at <= self._spec_position_cache_ttl
         ):
             return
         identities, opened_at = await self._load_open_position_strategy_identity_snapshot(position)
