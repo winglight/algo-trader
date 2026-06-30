@@ -1078,16 +1078,9 @@ class MarketDataSubscriptionConfig(BaseModel):
 
 
 class MarketDataPriceResponse(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
 
-    subscription_id: str = Field(...)
-    symbol: str = Field(...)
     price: float | None = Field(None)
-    price_source: str | None = Field(None)
-    timestamp: datetime | None = Field(None)
-    bid: float | None = Field(None)
-    ask: float | None = Field(None)
-    metadata: dict[str, Any] | None = Field(None)
 
 
 class MarketDataServiceError(RuntimeError):
