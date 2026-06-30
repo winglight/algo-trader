@@ -1036,6 +1036,7 @@ class StudioResearchService:
                 summary = await self._source_summary(refreshed)
                 payload["source"] = summary.model_dump(by_alias=True)
             await self._publish_research_event("research.evaluation.completed", payload)
+            await self._continue_after_evaluation(source_id, evaluation)
         except KeyError:
             await self._publish_research_event(
                 "research.evaluation.failed",
@@ -1057,6 +1058,84 @@ class StudioResearchService:
                 payload["source"] = summary.model_dump(by_alias=True)
             await self._publish_research_event("research.evaluation.failed", payload)
 
+    async def _continue_after_evaluation(self, source_id: str, evaluation: dict[str, Any]) -> None:
+        if not self._evaluation_requires_workflow(evaluation):
+            await self.apply_action(
+                source_id,
+                StudioResearchActionRequest(
+                    actionType="reject",
+                    note="Automatically rejected after research evaluation; no workflow generation required.",
+                    metadata={
+                        "source": "research_evaluation_pipeline",
+                        "evaluationId": evaluation.get("evaluationId"),
+                        "recommendedAction": evaluation.get("recommendedAction"),
+                        "overallScore": evaluation.get("overallScore"),
+                    },
+                ),
+            )
+            await self._repository.update_source_status(source_id, "reject")
+            refreshed = await self._repository.get_source(source_id)
+            if refreshed is not None:
+                summary = await self._source_summary(refreshed)
+                await self._publish_research_event(
+                    "research.workflow.rejected",
+                    {
+                        "sourceId": source_id,
+                        "status": "reject",
+                        "source": summary.model_dump(by_alias=True),
+                        "evaluation": evaluation,
+                    },
+                )
+            return
+        await self._repository.update_source_status(source_id, "workflow_generation_pending")
+        refreshed = await self._repository.get_source(source_id)
+        if refreshed is not None:
+            summary = await self._source_summary(refreshed)
+            await self._publish_research_event(
+                "research.workflow.queued",
+                {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
+            )
+        try:
+            await self._repository.update_source_status(source_id, "workflow_generation_running")
+            refreshed = await self._repository.get_source(source_id)
+            if refreshed is not None:
+                summary = await self._source_summary(refreshed)
+                await self._publish_research_event(
+                    "research.workflow.started",
+                    {"sourceId": source_id, "status": "running", "source": summary.model_dump(by_alias=True)},
+                )
+            result = await self.generate_workflow(source_id, StudioResearchGenerateWorkflowRequest())
+            await self._repository.update_source_status(source_id, "workflow_generated")
+            refreshed = await self._repository.get_source(source_id)
+            source_summary = await self._source_summary(refreshed) if refreshed is not None else result.source
+            await self._publish_research_event(
+                "research.workflow.completed",
+                {
+                    "sourceId": source_id,
+                    "status": "completed",
+                    "workflowId": result.workflow.workflow_id,
+                    "source": source_summary.model_dump(by_alias=True),
+                },
+            )
+        except Exception as exc:
+            LOGGER.exception("Research workflow generation failed for %s", source_id)
+            await self._repository.update_source_status(source_id, "workflow_generation_failed")
+            refreshed = await self._repository.get_source(source_id)
+            payload: dict[str, Any] = {"sourceId": source_id, "status": "failed", "error": str(exc)}
+            if refreshed is not None:
+                summary = await self._source_summary(refreshed)
+                payload["source"] = summary.model_dump(by_alias=True)
+            await self._publish_research_event("research.workflow.failed", payload)
+
+    @staticmethod
+    def _evaluation_requires_workflow(evaluation: dict[str, Any]) -> bool:
+        action = str(evaluation.get("recommendedAction") or "").strip().lower()
+        if action in {"generate_workflow", "generate-workflow", "create_workflow", "create-workflow"}:
+            return True
+        if action in {"review", "high_priority_review", "high-priority-review", "accept", "approved"}:
+            return True
+        return False
+
     async def evaluate_source(self, source_id: str) -> dict[str, Any]:
         source = await self._repository.get_source(source_id)
         if source is None:
@@ -1076,6 +1155,7 @@ class StudioResearchService:
                 "thresholds": settings.thresholds.model_dump(by_alias=True),
             },
             request_id=source_id,
+            max_attempts=2,
         )
         if not result.ok:
             await self._repository.update_source_status(source_id, "llm_request_failed")
@@ -1476,8 +1556,15 @@ class StudioResearchService:
         source = await self._repository.get_source(source_id)
         if source is None:
             raise KeyError(source_id)
+        settings, _ = await self.get_settings()
+        if not settings.llm.enabled:
+            raise RuntimeError("Research workflow generation LLM is disabled")
+        if self._llm_service is None:
+            raise RuntimeError("LLM service is not configured")
         summary = await self._source_summary(source)
         evaluation = summary.latest_evaluation or {}
+        if evaluation and not self._evaluation_requires_workflow(evaluation):
+            raise ValueError("Research evaluation does not recommend workflow generation")
         evaluation_id = str(evaluation.get("evaluationId") or "").strip() or None
         linked_workflow_id = self._linked_id(summary, "linkedWorkflowId")
         generated_workflow_id = (
@@ -1485,11 +1572,37 @@ class StudioResearchService:
             or linked_workflow_id
             or f"wf-research-{self._slug(payload.name or summary.title or 'strategy-idea')}-{source_id[-6:]}"
         )
-        workflow_payload = self._build_workflow_payload(
+        baseline_payload = self._build_workflow_payload(
             summary,
             evaluation,
             name=payload.name or summary.title,
             workflow_id=generated_workflow_id,
+        )
+        result = await self._llm_service.run(
+            module="strategy_research_workflow",
+            template_id=settings.llm.workflow_template_id,
+            variables=self._workflow_generation_prompt_variables(
+                summary,
+                evaluation,
+                baseline_payload=baseline_payload,
+                workflow_id=generated_workflow_id,
+                name=payload.name or summary.title,
+            ),
+            request_id=f"{source_id}:generate_workflow",
+            max_attempts=2,
+        )
+        if not result.ok:
+            raise RuntimeError(result.error or "Workflow generation LLM request failed")
+        if not isinstance(result.json_payload, dict):
+            raise ValueError("Workflow generation LLM response did not contain a JSON object")
+        workflow_payload = self._extract_generated_workflow_payload(result.json_payload)
+        workflow_payload = self._normalize_generated_workflow_payload(
+            workflow_payload,
+            baseline_payload=baseline_payload,
+            source_id=source_id,
+            evaluation_id=evaluation_id,
+            generated_workflow_id=generated_workflow_id,
+            name=payload.name or summary.title,
         )
         workflow_payload["workflowId"] = generated_workflow_id
         workflow_payload["name"] = (payload.name or summary.title or workflow_payload.get("name") or "Research Workflow").strip()
@@ -1501,9 +1614,16 @@ class StudioResearchService:
             **dict(workflow_payload.get("metadata") or {}),
             "researchSourceId": source_id,
             "researchEvaluationId": evaluation_id,
+            "researchWorkflowLlmLogId": result.log_id,
             "generatedFromResearch": True,
         }
         workflow = StrategyStudioWorkflowDefinition.model_validate(workflow_payload)
+        consistency_errors = self._workflow_symbol_timeframe_consistency_errors(workflow)
+        if consistency_errors:
+            raise ValueError("workflow symbol/timeframe consistency failed: " + "; ".join(consistency_errors))
+        vector_errors = self._workflow_vectorization_errors(workflow)
+        if vector_errors:
+            raise ValueError("workflow vectorization check failed: " + "; ".join(vector_errors))
         issues = service._workflow_engine.validate(workflow)  # noqa: SLF001 - service owns canonical validation.
         blocking = [item for item in issues if item.severity == "error"]
         if blocking:
@@ -1525,6 +1645,7 @@ class StudioResearchService:
                     "generatedWorkflowId": saved.workflow.workflow_id,
                     "evaluationId": evaluation_id,
                     "sourceId": source_id,
+                    "llmLogId": result.log_id,
                 },
             ),
             user_id=user_id,
@@ -1537,6 +1658,175 @@ class StudioResearchService:
             issues=issues,
             updatedAt=saved.updated_at,
         )
+
+    def _workflow_generation_prompt_variables(
+        self,
+        source: StudioResearchSourceSummary,
+        evaluation: dict[str, Any],
+        *,
+        baseline_payload: dict[str, Any],
+        workflow_id: str,
+        name: str | None,
+    ) -> dict[str, Any]:
+        source_json = dict(source.source or {})
+        files = [
+            {
+                "name": "idea.json",
+                "mime_type": "application/json",
+                "content": json.dumps(self._evaluation_idea_payload(source.model_dump(by_alias=True)), ensure_ascii=False, indent=2),
+            },
+            {
+                "name": "evaluation.json",
+                "mime_type": "application/json",
+                "content": json.dumps(evaluation, ensure_ascii=False, indent=2),
+            },
+            {
+                "name": "baseline_workflow_contract.json",
+                "mime_type": "application/json",
+                "content": json.dumps(
+                    self._workflow_generation_baseline_contract(baseline_payload),
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+            },
+        ]
+        pinescript = str(source_json.get("pinescript") or "").strip()
+        subtitle_text = str(source_json.get("subtitleText") or "").strip()
+        if pinescript:
+            files.append({"name": "pinescript.pine", "mime_type": "text/plain", "content": self._llm_context_excerpt(pinescript)})
+        if subtitle_text:
+            files.append({"name": "subtitle.txt", "mime_type": "text/plain", "content": self._llm_context_excerpt(subtitle_text)})
+        return {
+            "workflowId": workflow_id,
+            "workflowName": name or source.title,
+            "ideaDescription": self._evaluation_target_summary(self._evaluation_idea_payload(source.model_dump(by_alias=True))),
+            "requiredContract": (
+                "Return one JSON object with key workflow. The workflow must be SPEC V2, publishable, "
+                "vectorized, and use source.market_bars or input.market_bars -> indicator/feature nodes -> "
+                "decision.signal_rule_engine -> execution.trade_signal_batch. Do not use decision.coded_signal. "
+                "Set outputNodeId to the execution.trade_signal_batch node and outputContract.type to trade_signal_batch. "
+                "Keep executionProfile.symbol/timeframe, universeSpec.primaryTimeframe, dataSubscriptionSpec subscriptions, "
+                "and market bar node config symbol/timeframe identical."
+            ),
+            "files": files,
+        }
+
+    @staticmethod
+    def _workflow_generation_baseline_contract(baseline_payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "workflowId": baseline_payload.get("workflowId"),
+            "name": baseline_payload.get("name"),
+            "executionProfile": baseline_payload.get("executionProfile"),
+            "workflowConfig": baseline_payload.get("workflowConfig"),
+            "universeSpec": baseline_payload.get("universeSpec"),
+            "dataSubscriptionSpec": baseline_payload.get("dataSubscriptionSpec"),
+            "outputContract": {"type": "trade_signal_batch", "publishable": True},
+            "requiredNodeTypes": [
+                "source.market_bars",
+                "decision.signal_rule_engine",
+                "execution.trade_signal_batch",
+            ],
+            "defaultRuntimeSpecsAvailable": bool(baseline_payload.get("runtimeSpecs")),
+            "defaultSimulationSpecAvailable": bool(baseline_payload.get("simulationSpec")),
+        }
+
+    @staticmethod
+    def _llm_context_excerpt(value: str, *, limit: int = 12000) -> str:
+        text = str(value or "").strip()
+        if len(text) <= limit:
+            return text
+        head = text[: limit // 2].rstrip()
+        tail = text[-(limit // 2) :].lstrip()
+        return f"{head}\n\n/* ... omitted middle for LLM context length; source is stored in full in research source ... */\n\n{tail}"
+
+    @staticmethod
+    def _extract_generated_workflow_payload(payload: dict[str, Any]) -> dict[str, Any]:
+        workflow = payload.get("workflow")
+        if isinstance(workflow, dict):
+            return dict(workflow)
+        if "workflowId" in payload or "nodes" in payload:
+            return dict(payload)
+        raise ValueError("Workflow generation LLM response must include a workflow object")
+
+    @staticmethod
+    def _normalize_generated_workflow_payload(
+        workflow_payload: dict[str, Any],
+        *,
+        baseline_payload: dict[str, Any],
+        source_id: str,
+        evaluation_id: str | None,
+        generated_workflow_id: str,
+        name: str | None,
+    ) -> dict[str, Any]:
+        normalized = dict(workflow_payload)
+        normalized["workflowId"] = generated_workflow_id
+        normalized.setdefault("name", name or baseline_payload.get("name") or "Research Workflow")
+        normalized.setdefault("category", "research")
+        normalized.setdefault("status", "draft")
+        normalized.setdefault("executionProfile", baseline_payload["executionProfile"])
+        normalized.setdefault("workflowConfig", baseline_payload["workflowConfig"])
+        normalized.setdefault("universeSpec", baseline_payload["universeSpec"])
+        normalized.setdefault("dataSubscriptionSpec", baseline_payload["dataSubscriptionSpec"])
+        normalized.setdefault("runtimeSpecs", baseline_payload["runtimeSpecs"])
+        normalized.setdefault("simulationSpec", baseline_payload["simulationSpec"])
+        normalized.setdefault("metadata", {})
+        metadata = dict(normalized.get("metadata") or {})
+        metadata.update(
+            {
+                "researchSourceId": source_id,
+                "researchEvaluationId": evaluation_id,
+                "generatedFromResearch": True,
+            }
+        )
+        normalized["metadata"] = metadata
+        normalized["outputContract"] = {"type": "trade_signal_batch", "publishable": True}
+        return normalized
+
+    @staticmethod
+    def _workflow_symbol_timeframe_consistency_errors(workflow: StrategyStudioWorkflowDefinition) -> list[str]:
+        errors: list[str] = []
+        symbol = str(workflow.execution_profile.symbol or "").strip().upper()
+        timeframe = str(workflow.execution_profile.timeframe or "").strip()
+        primary_timeframe = str(workflow.universe_spec.primary_timeframe or "").strip()
+        if primary_timeframe and timeframe and primary_timeframe != timeframe:
+            errors.append(f"executionProfile.timeframe={timeframe} differs from universeSpec.primaryTimeframe={primary_timeframe}")
+        universe_symbols = {str(item).strip().upper() for item in workflow.universe_spec.symbols if str(item).strip()}
+        if symbol and universe_symbols and symbol not in universe_symbols:
+            errors.append(f"executionProfile.symbol={symbol} is not in universeSpec.symbols")
+        for subscription in workflow.data_subscription_spec.subscriptions:
+            sub_symbol = str(subscription.symbol or "").strip().upper()
+            sub_timeframe = str(subscription.timeframe or "").strip()
+            if symbol and sub_symbol and sub_symbol != symbol:
+                errors.append(f"subscription {subscription.subscription_id} symbol={sub_symbol} differs from {symbol}")
+            if timeframe and sub_timeframe and sub_timeframe != timeframe:
+                errors.append(f"subscription {subscription.subscription_id} timeframe={sub_timeframe} differs from {timeframe}")
+        for node in workflow.nodes:
+            if node.type not in {"source.market_bars", "input.market_bars"}:
+                continue
+            node_symbol = str(node.config.get("symbol") or "").strip().upper()
+            node_timeframe = str(node.config.get("timeframe") or node.config.get("interval") or "").strip()
+            if symbol and node_symbol and node_symbol != symbol:
+                errors.append(f"node {node.node_id} symbol={node_symbol} differs from {symbol}")
+            if timeframe and node_timeframe and node_timeframe != timeframe:
+                errors.append(f"node {node.node_id} timeframe={node_timeframe} differs from {timeframe}")
+        return errors
+
+    @staticmethod
+    def _workflow_vectorization_errors(workflow: StrategyStudioWorkflowDefinition) -> list[str]:
+        node_types = {node.type for node in workflow.nodes if node.enabled}
+        errors: list[str] = []
+        if "decision.coded_signal" in node_types:
+            errors.append("generated research workflows must not use decision.coded_signal")
+        if not ({"source.market_bars", "input.market_bars"} & node_types):
+            errors.append("workflow must include source.market_bars or input.market_bars")
+        if "decision.signal_rule_engine" not in node_types:
+            errors.append("workflow must include decision.signal_rule_engine for vectorized signal computation")
+        if "execution.trade_signal_batch" not in node_types:
+            errors.append("workflow must include execution.trade_signal_batch")
+        output_node = next((node for node in workflow.nodes if node.node_id == workflow.output_node_id), None)
+        if output_node is None or output_node.type != "execution.trade_signal_batch":
+            errors.append("outputNodeId must point to execution.trade_signal_batch")
+        return errors
 
     @staticmethod
     def _linked_id(source: StudioResearchSourceSummary, key: str) -> str | None:

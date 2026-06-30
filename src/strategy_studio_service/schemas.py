@@ -589,6 +589,7 @@ class StrategyStudioWorkflowDefinition(BaseModel):
     description: str | None = None
     tags: list[str] = Field(default_factory=list)
     status: Literal["draft", "active", "archived"] = "draft"
+    rate: int | None = Field(default=None, ge=1, le=5)
     entry_workflow: bool = Field(default=True, alias="entryWorkflow")
     execution_profile: StrategyStudioWorkflowExecutionProfile = Field(
         default_factory=StrategyStudioWorkflowExecutionProfile,
