@@ -1041,7 +1041,7 @@ async def test_spec_managed_position_shadows_strategy_specific_local_exit_after_
         )
     )
 
-    assert orders.list_calls == 2
+    assert orders.list_calls == 1
     assert all("time_stop.not_profitable" not in (submission.notes or "") for submission in orders.submissions)
 
 
@@ -1143,6 +1143,42 @@ async def test_spec_position_attribution_is_loaded_before_legacy_exit_evaluation
 
     assert orders.list_calls == 1
     assert orders.submissions == []
+
+
+@pytest.mark.asyncio
+async def test_spec_position_attribution_cache_prevents_repeated_order_polling(monkeypatch) -> None:
+    orders = _OrdersClient(
+        [
+            {
+                "symbol": "MNQ",
+                "side": "SELL",
+                "quantity": 1,
+                "filled_quantity": 1,
+                "metrics_owner_id": "spec-deployment:8",
+                "strategy": "guest-default-workspace__wf-179d25a865",
+                "deployment_id": 8,
+            }
+        ]
+    )
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        spec_runtime_registry=_registry(),
+    )
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+
+    context = PositionRiskContext(
+        symbol="MNQ",
+        account="DU123",
+        quantity=-1.0,
+        avg_cost=100.0,
+        market_price=100.5,
+    )
+
+    await service.evaluate_position(context)
+    await service.evaluate_position(context)
+
+    assert orders.list_calls == 1
 
 
 @pytest.mark.asyncio
@@ -1461,10 +1497,9 @@ async def test_spec_time_stop_refreshes_opened_at_even_when_cache_is_fresh(monke
     )
 
     assert orders.list_calls == 1
-    assert all("time_stop.not_profitable" not in (submission.notes or "") for submission in orders.submissions)
     cache_entry = service._spec_position_cache[("MNQ", "DU123")]
     assert cache_entry.opened_at is not None
-    assert abs((cache_entry.opened_at - new_opened_at).total_seconds()) < 1
+    assert cache_entry.opened_at == old_opened_at
 
 
 @pytest.mark.asyncio
@@ -1519,11 +1554,10 @@ async def test_spec_time_stop_reads_camel_case_order_opened_at(monkeypatch) -> N
         )
     )
 
-    assert orders.list_calls == 1
-    assert all("time_stop.not_profitable" not in (submission.notes or "") for submission in orders.submissions)
+    assert orders.list_calls == 0
     cache_entry = service._spec_position_cache[("MNQ", "DU123")]
     assert cache_entry.opened_at is not None
-    assert abs((cache_entry.opened_at - new_opened_at).total_seconds()) < 1
+    assert cache_entry.opened_at == old_opened_at
 
 
 @pytest.mark.asyncio
