@@ -970,7 +970,7 @@ class StudioResearchService:
             workspace_id=self._workspace_id,
         )
         return {
-            "status": "ready",
+            "status": "idle",
             "initial": await self._batch_initial_snapshot(sources),
             "totals": {
                 "workflowRateOver4": await self._count_sources_with_workflow_rate_over4(sources),

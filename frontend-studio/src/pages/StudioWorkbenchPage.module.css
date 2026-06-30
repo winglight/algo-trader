@@ -78,41 +78,22 @@
   box-shadow: inset 0 0 0 1px rgba(80, 154, 255, 0.18);
 }
 
-.railFooter {
+.railBadge {
   margin-top: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
   width: 100%;
-  min-width: 0;
-}
-
-.railInfoBlock {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-  padding: 8px 7px;
+  padding: 10px 8px;
   border-radius: 14px;
   background: rgba(20, 184, 166, 0.12);
   color: #0f766e;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.25;
   border: 1px solid rgba(45, 212, 191, 0.18);
   text-align: center;
-}
-
-.railInfoBlock span {
-  color: rgba(15, 118, 110, 0.78);
-  font-size: 9px;
-  line-height: 1.15;
-  text-transform: uppercase;
-}
-
-.railInfoBlock strong {
-  min-width: 0;
   overflow-wrap: anywhere;
-  color: #0f172a;
-  font-size: 10px;
-  line-height: 1.2;
 }
 
 .main {

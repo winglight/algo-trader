@@ -113,7 +113,14 @@ const formatDateTime = (value: string | null | undefined): string => {
   if (!value) {
     return 'n/a';
   }
-  const parsed = new Date(value);
+  const trimmed = value.trim();
+  const hasExplicitTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  const utcValue = hasExplicitTimezone
+    ? trimmed
+    : trimmed.includes('T')
+      ? `${trimmed}Z`
+      : `${trimmed.replace(' ', 'T')}Z`;
+  const parsed = new Date(utcValue);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 };
 const youtubeEmbedUrl = (url: string | null | undefined): string | null => {
@@ -354,6 +361,26 @@ const batchNumber = (value: Record<string, unknown> | null | undefined, key: str
 const batchText = (value: Record<string, unknown>, key: string): string => {
   const raw = value[key];
   return typeof raw === 'string' && raw.trim() ? raw.trim() : 'n/a';
+};
+const batchStatusLabel = (status: string | null | undefined): string => {
+  switch (status) {
+    case 'idle':
+      return 'not started';
+    case 'queued':
+      return 'queued';
+    case 'running':
+      return 'running';
+    case 'paused':
+      return 'paused';
+    case 'completed':
+      return 'completed';
+    case 'completed_with_errors':
+      return 'completed with errors';
+    case 'failed':
+      return 'failed';
+    default:
+      return status?.trim() || 'not started';
+  }
 };
 const sourceString = (source: Record<string, unknown>, key: string): string | null => {
   const value = source[key];
@@ -1720,7 +1747,7 @@ function StudioResearchInboxPage({
           {batchSnapshot || activeBatchRun ? (
             <>
               <div className={styles.batchSummaryGrid}>
-                <div><span>Status</span><strong>{batchSummaryStatus ?? 'ready'}</strong></div>
+                <div><span>Status</span><strong>{batchStatusLabel(batchSummaryStatus)}</strong></div>
                 <div><span>Total ideas</span><strong>{batchNumber(batchSummaryInitial, 'totalIdeas')}</strong></div>
                 <div><span>Need crawl</span><strong>{batchNumber(batchSummaryInitial, 'needCrawl')}</strong></div>
                 <div><span>Need evaluate</span><strong>{batchNumber(batchSummaryInitial, 'needEvaluate')}</strong></div>
@@ -1800,7 +1827,7 @@ function StudioResearchInboxPage({
               <div className={styles.batchRunList}>
                 {batchRuns.map((run) => (
                   <button key={run.runId} type="button" onClick={() => setActiveBatchRun(run)}>
-                    <strong>{run.status}</strong>
+                    <strong>{batchStatusLabel(run.status)}</strong>
                     <span>{run.runId}</span>
                     <span>{formatDateTime(run.startedAt)}</span>
                   </button>

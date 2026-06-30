@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any, Mapping
 
@@ -51,7 +52,11 @@ def _format_ts(value: Any) -> str | None:
     if isinstance(value, datetime):
         return value.replace(tzinfo=value.tzinfo or UTC).isoformat()
     text = str(value).strip()
-    return text or None
+    if not text:
+        return None
+    if text.endswith("Z") or re.search(r"[+-]\d{2}:?\d{2}$", text):
+        return text
+    return f"{text.replace(' ', 'T')}+00:00"
 
 
 class StudioResearchRepository(BaseRepository):
@@ -760,10 +765,10 @@ class StudioResearchRepository(BaseRepository):
         payload.setdefault("workspaceId", row.get("workspace_id"))
         payload.setdefault("userId", row.get("user_id"))
         payload.setdefault("status", row.get("status"))
-        payload.setdefault("startedAt", _format_ts(row.get("started_at")))
-        payload.setdefault("finishedAt", _format_ts(row.get("finished_at")))
+        payload["startedAt"] = _format_ts(payload.get("startedAt") or row.get("started_at"))
+        payload["finishedAt"] = _format_ts(payload.get("finishedAt") or row.get("finished_at"))
         payload.setdefault("currentSourceId", row.get("current_source_id"))
-        payload.setdefault("llmPausedUntil", _format_ts(row.get("llm_paused_until")))
+        payload["llmPausedUntil"] = _format_ts(payload.get("llmPausedUntil") or row.get("llm_paused_until"))
         payload.setdefault(
             "initial",
             {
@@ -792,8 +797,8 @@ class StudioResearchRepository(BaseRepository):
             payload = {}
         payload.setdefault("runId", row.get("run_id"))
         payload.setdefault("status", row.get("status"))
-        payload.setdefault("startedAt", _format_ts(row.get("started_at")))
-        payload.setdefault("finishedAt", _format_ts(row.get("finished_at")))
+        payload["startedAt"] = _format_ts(payload.get("startedAt") or row.get("started_at"))
+        payload["finishedAt"] = _format_ts(payload.get("finishedAt") or row.get("finished_at"))
         payload.setdefault("sourcesRequested", _json_loads(row.get("sources_requested_json"), []))
         payload.setdefault("totalFound", int(row.get("total_found") or 0))
         payload.setdefault("totalCreated", int(row.get("total_created") or 0))

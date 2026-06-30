@@ -10120,20 +10120,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             </button>
           ))}
         </div>
-        <div className={styles.railFooter}>
-          <div className={styles.railInfoBlock}>
-            <span>User</span>
-            <strong>{workspaceOwnerLabel}</strong>
-          </div>
-          <div className={styles.railInfoBlock}>
-            <span>Workspace</span>
-            <strong>{workspaceIdLabel}</strong>
-          </div>
-          <div className={styles.railInfoBlock}>
-            <span>Version</span>
-            <strong>{versionLabel}</strong>
-          </div>
-        </div>
+        <div className={styles.railBadge}>{workspaceOwnerLabel} / {workspaceIdLabel} / {versionLabel}</div>
       </aside>
 
       <main className={styles.main}>
