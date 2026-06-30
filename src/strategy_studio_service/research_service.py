@@ -84,23 +84,32 @@ class StudioResearchService:
         llm_service: LlmService | None = None,
         studio_service: Any | None = None,
         publisher: Any | None = None,
+        notification_manager: Any | None = None,
         research_event_channel: str = _RESEARCH_EVENT_CHANNEL,
         tenant_id: str = "public-cloud",
+        user_id: str | None = "guest",
         workspace_id: str = "guest-default-workspace",
     ) -> None:
         self._repository = repository
         self._llm_service = llm_service
         self._studio_service = studio_service
         self._publisher = publisher
+        self._notification_manager = notification_manager
         self._research_event_channel = research_event_channel
         self._tenant_id = tenant_id
+        self._user_id = user_id
         self._workspace_id = workspace_id
         self._crawl_tasks: set[asyncio.Task[None]] = set()
         self._crawl_run_tasks: dict[str, asyncio.Task[None]] = {}
         self._crawl_run_locks: dict[str, asyncio.Lock] = {}
         self._crawl_progress_local = threading.local()
         self._evaluation_tasks: set[asyncio.Task[None]] = set()
+        self._workflow_generation_tasks: dict[str, asyncio.Task[None]] = {}
         self._subtitle_tasks: set[asyncio.Task[None]] = set()
+
+    @property
+    def notification_manager(self) -> Any | None:
+        return self._notification_manager
 
     async def get_settings(self) -> tuple[StudioResearchSettings, str | None]:
         return await self._repository.load_settings(
@@ -159,16 +168,7 @@ class StudioResearchService:
         }
         source = await self._repository.create_source(source_payload)
         if settings.manual_entry_auto_evaluate and settings.llm.enabled and not source.get("duplicateOfSourceId"):
-            try:
-                await self.evaluate_source(source_id)
-                refreshed = await self._repository.get_source(source_id)
-                if refreshed is not None:
-                    source = refreshed
-            except Exception:
-                await self._repository.update_source_status(source_id, "llm_request_failed")
-                refreshed = await self._repository.get_source(source_id)
-                if refreshed is not None:
-                    source = refreshed
+            source = (await self.enqueue_source_evaluation(source_id)).model_dump(by_alias=True)
         return await self._source_summary(source)
 
     async def create_sources_from_input(self, payload: StudioResearchInputRequest) -> list[StudioResearchSourceSummary]:
@@ -286,7 +286,13 @@ class StudioResearchService:
         )
         return await self._source_summary(source)
 
-    async def enqueue_source_crawl(self, source_id: str) -> StudioResearchSourceSummary:
+    async def enqueue_source_crawl(
+        self,
+        source_id: str,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(source_id)
         if source is None:
             raise KeyError(source_id)
@@ -332,11 +338,18 @@ class StudioResearchService:
                 "source": queued_source.model_dump(by_alias=True),
             },
         )
-        self._schedule_crawl_run(run_id, [source_id])
+        self._schedule_crawl_run(run_id, [source_id], tenant_id=tenant_id, user_id=user_id)
         refreshed = await self._repository.get_source(source_id)
         return await self._source_summary(refreshed or updated or source)
 
-    def _schedule_crawl_run(self, run_id: str, source_ids: list[str]) -> None:
+    def _schedule_crawl_run(
+        self,
+        run_id: str,
+        source_ids: list[str],
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> None:
         source_ids = [source_id for source_id in source_ids if source_id]
         if not source_ids:
             return
@@ -344,7 +357,9 @@ class StudioResearchService:
         if existing is not None and not existing.done():
             return
         try:
-            task = asyncio.create_task(self._crawl_run_task(run_id, source_ids))
+            task = asyncio.create_task(
+                self._crawl_run_task(run_id, source_ids, tenant_id=tenant_id, user_id=user_id)
+            )
         except RuntimeError:
             LOGGER.warning("Skipping research crawl run scheduling outside a running event loop: %s", run_id)
             return
@@ -358,27 +373,60 @@ class StudioResearchService:
 
         task.add_done_callback(_discard)
 
-    async def _crawl_run_task(self, run_id: str, source_ids: list[str]) -> None:
+    async def _crawl_run_task(
+        self,
+        run_id: str,
+        source_ids: list[str],
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> None:
         for source_id in source_ids:
-            await self._crawl_source_task(source_id, crawl_run_id=run_id)
+            await self._crawl_source_task(source_id, crawl_run_id=run_id, tenant_id=tenant_id, user_id=user_id)
 
-    def _schedule_source_crawl(self, source_id: str, crawl_run_id: str | None = None) -> None:
+    def _schedule_source_crawl(
+        self,
+        source_id: str,
+        crawl_run_id: str | None = None,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> None:
         if crawl_run_id:
-            self._schedule_crawl_run(crawl_run_id, [source_id])
+            self._schedule_crawl_run(crawl_run_id, [source_id], tenant_id=tenant_id, user_id=user_id)
             return
         try:
-            task = asyncio.create_task(self._crawl_source_task(source_id, crawl_run_id=crawl_run_id))
+            task = asyncio.create_task(
+                self._crawl_source_task(source_id, crawl_run_id=crawl_run_id, tenant_id=tenant_id, user_id=user_id)
+            )
         except RuntimeError:
             LOGGER.warning("Skipping research crawl scheduling outside a running event loop: %s", source_id)
             return
         self._crawl_tasks.add(task)
         task.add_done_callback(self._crawl_tasks.discard)
 
-    async def _crawl_source_task(self, source_id: str, *, crawl_run_id: str | None = None) -> None:
+    async def _crawl_source_task(
+        self,
+        source_id: str,
+        *,
+        crawl_run_id: str | None = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> None:
         await self._publish_research_event("research.crawl.started", {"sourceId": source_id})
         source = await self._repository.get_source(source_id)
         if source is None:
             await self._publish_research_event("research.crawl.failed", {"sourceId": source_id, "error": "Source not found"})
+            await self._push_task_notification(
+                title="Idea crawl failed",
+                message=f"Crawl failed for {source_id}: Source not found",
+                source_id=source_id,
+                event_type="research.crawl.failed",
+                level="error",
+                metadata={"status": "failed", "error": "Source not found"},
+                tenant_id=tenant_id,
+                user_id=user_id,
+            )
             return
         source_json = dict(source.get("source") or {})
         url = str(source.get("url") or source_json.get("contentUrl") or "").strip()
@@ -465,6 +513,22 @@ class StudioResearchService:
                     "title": updated_source.get("title"),
                 },
             )
+            await self._push_task_notification(
+                title="Idea crawl completed",
+                message=f"Crawl completed for {source_id}: {updated_source.get('title') or source_type}",
+                source_id=source_id,
+                event_type="research.crawl.completed",
+                level="info",
+                metadata={
+                    "status": "completed",
+                    "runId": run_id,
+                    "sourceType": source_type,
+                    "title": updated_source.get("title"),
+                    "url": url,
+                },
+                tenant_id=tenant_id,
+                user_id=user_id,
+            )
         except Exception as exc:
             LOGGER.exception("Research source crawl failed for %s", source_id)
             source_json = dict(source_json)
@@ -497,6 +561,21 @@ class StudioResearchService:
                     "source": source_summary.model_dump(by_alias=True) if source_summary is not None else None,
                     "error": str(exc),
                 },
+            )
+            await self._push_task_notification(
+                title="Idea crawl failed",
+                message=f"Crawl failed for {source_id}: {str(exc)}",
+                source_id=source_id,
+                event_type="research.crawl.failed",
+                level="error",
+                metadata={
+                    "status": "failed",
+                    "runId": run_id,
+                    "url": url,
+                    "error": str(exc),
+                },
+                tenant_id=tenant_id,
+                user_id=user_id,
             )
 
     async def _save_crawl_run(
@@ -647,6 +726,48 @@ class StudioResearchService:
         except Exception:
             LOGGER.exception("Failed to publish research event %s", event_type)
 
+    async def _push_task_notification(
+        self,
+        *,
+        title: str,
+        message: str,
+        source_id: str,
+        event_type: str,
+        level: str = "info",
+        category: str = "strategy_studio.research",
+        metadata: dict[str, Any] | None = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> None:
+        manager = self._notification_manager
+        if manager is None:
+            LOGGER.warning(
+                "Research failure notification dropped because notification manager is not configured",
+                extra={"source_id": source_id, "event_type": event_type},
+            )
+            return
+        target_tenant_id = tenant_id or self._tenant_id
+        target_user_id = user_id or self._user_id
+        notification = await manager.push(
+            message,
+            level=level,
+            category=category,
+            title=title,
+            metadata={
+                "event": event_type,
+                "sourceId": source_id,
+                "tenantId": target_tenant_id,
+                "userId": target_user_id,
+                "workspaceId": self._workspace_id,
+                **dict(metadata or {}),
+            },
+        )
+        if self._publisher is not None:
+            try:
+                await self._publisher.publish("notifications", notification.to_dict())
+            except Exception:
+                LOGGER.exception("Failed to publish notification event %s", event_type)
+
     async def list_sources(
         self,
         *,
@@ -665,7 +786,13 @@ class StudioResearchService:
         )
         return [await self._source_summary(item) for item in items], total
 
-    async def run_collect(self, payload: StudioResearchCollectRunRequest) -> StudioResearchCollectRunSummary:
+    async def run_collect(
+        self,
+        payload: StudioResearchCollectRunRequest,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> StudioResearchCollectRunSummary:
         settings, _ = await self.get_settings()
         allowed = [source for source in (payload.source_types or settings.allowed_sources) if source != "manual"]
         allowed = [source for source in allowed if source in settings.allowed_sources]
@@ -753,6 +880,34 @@ class StudioResearchService:
             }
         )
         stored = await self._repository.save_collect_run(run)
+        failed_items = [item for item in items if item.get("status") == "failed"]
+        level = "error" if status == "failed" else ("warning" if failed_items else "info")
+        title = {
+            "failed": "Idea scheduled crawl failed",
+            "completed_with_errors": "Idea scheduled crawl completed with errors",
+            "completed": "Idea scheduled crawl completed",
+        }.get(status, "Idea scheduled crawl finished")
+        await self._push_task_notification(
+            title=title,
+            message=(
+                f"{title}: {run['runId']} "
+                f"created={created}, duplicates={duplicates}, failed={failed}"
+            ),
+            source_id=str(run["runId"]),
+            event_type="research.collect.failed" if status == "failed" else "research.collect.completed",
+            level=level,
+            metadata={
+                "status": status,
+                "runId": run["runId"],
+                "totalFound": len(items),
+                "totalCreated": created,
+                "totalDuplicates": duplicates,
+                "totalFailed": failed,
+                "failedItems": failed_items,
+            },
+            tenant_id=tenant_id,
+            user_id=user_id,
+        )
         return StudioResearchCollectRunSummary.model_validate(stored)
 
     async def list_collect_runs(self, *, page: int, page_size: int) -> tuple[list[StudioResearchCollectRunSummary], int]:
@@ -996,7 +1151,13 @@ class StudioResearchService:
         )
         return updated or source
 
-    async def enqueue_source_evaluation(self, source_id: str) -> StudioResearchSourceSummary:
+    async def enqueue_source_evaluation(
+        self,
+        source_id: str,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(source_id)
         if source is None:
             raise KeyError(source_id)
@@ -1007,15 +1168,27 @@ class StudioResearchService:
             "research.evaluation.queued",
             {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
         )
-        self._schedule_source_evaluation(source_id)
+        self._schedule_source_evaluation(source_id, tenant_id=tenant_id, user_id=user_id)
         return summary
 
-    def _schedule_source_evaluation(self, source_id: str) -> None:
-        task = asyncio.create_task(self._evaluate_source_task(source_id))
+    def _schedule_source_evaluation(
+        self,
+        source_id: str,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> None:
+        task = asyncio.create_task(self._evaluate_source_task(source_id, tenant_id=tenant_id, user_id=user_id))
         self._evaluation_tasks.add(task)
         task.add_done_callback(self._evaluation_tasks.discard)
 
-    async def _evaluate_source_task(self, source_id: str) -> None:
+    async def _evaluate_source_task(
+        self,
+        source_id: str,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> None:
         try:
             await self._repository.update_source_status(source_id, "evaluation_running")
             source = await self._repository.get_source(source_id)
@@ -1036,7 +1209,23 @@ class StudioResearchService:
                 summary = await self._source_summary(refreshed)
                 payload["source"] = summary.model_dump(by_alias=True)
             await self._publish_research_event("research.evaluation.completed", payload)
-            await self._continue_after_evaluation(source_id, evaluation)
+            await self._push_task_notification(
+                title="Research evaluation completed",
+                message=f"Evaluation completed for {source_id}: {evaluation.get('recommendedAction') or 'review'}",
+                source_id=source_id,
+                event_type="research.evaluation.completed",
+                level="info",
+                metadata={
+                    "status": "completed",
+                    "evaluationId": evaluation.get("evaluationId"),
+                    "recommendedAction": evaluation.get("recommendedAction"),
+                    "overallScore": evaluation.get("overallScore"),
+                    "llmLogId": evaluation.get("llmLogId"),
+                },
+                tenant_id=tenant_id,
+                user_id=user_id,
+            )
+            await self._continue_after_evaluation(source_id, evaluation, tenant_id=tenant_id, user_id=user_id)
         except KeyError:
             await self._publish_research_event(
                 "research.evaluation.failed",
@@ -1057,8 +1246,29 @@ class StudioResearchService:
                 summary = await self._source_summary(refreshed)
                 payload["source"] = summary.model_dump(by_alias=True)
             await self._publish_research_event("research.evaluation.failed", payload)
+            await self._push_task_notification(
+                title="Research evaluation failed",
+                message=f"Evaluation failed for {source_id}: {str(exc) or failure_status}",
+                source_id=source_id,
+                event_type="research.evaluation.failed",
+                level="error",
+                metadata={
+                    "status": failure_status,
+                    "error": str(exc),
+                    **({"llmLogId": llm_log_id} if llm_log_id else {}),
+                },
+                tenant_id=tenant_id,
+                user_id=user_id,
+            )
 
-    async def _continue_after_evaluation(self, source_id: str, evaluation: dict[str, Any]) -> None:
+    async def _continue_after_evaluation(
+        self,
+        source_id: str,
+        evaluation: dict[str, Any],
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> None:
         if not self._evaluation_requires_workflow(evaluation):
             await self.apply_action(
                 source_id,
@@ -1072,6 +1282,7 @@ class StudioResearchService:
                         "overallScore": evaluation.get("overallScore"),
                     },
                 ),
+                user_id=user_id or self._user_id,
             )
             await self._repository.update_source_status(source_id, "reject")
             refreshed = await self._repository.get_source(source_id)
@@ -1087,14 +1298,63 @@ class StudioResearchService:
                     },
                 )
             return
+        await self.enqueue_workflow_generation(
+            source_id,
+            StudioResearchGenerateWorkflowRequest(),
+            tenant_id=tenant_id,
+            user_id=user_id,
+        )
+
+    async def enqueue_workflow_generation(
+        self,
+        source_id: str,
+        payload: StudioResearchGenerateWorkflowRequest,
+        *,
+        tenant_id: str | None = None,
+        user_id: str = "guest",
+    ) -> StudioResearchSourceSummary:
+        source = await self._repository.get_source(source_id)
+        if source is None:
+            raise KeyError(source_id)
+        summary = await self._source_summary(source)
+        evaluation = summary.latest_evaluation or {}
+        if evaluation and not self._evaluation_requires_workflow(evaluation):
+            raise ValueError("Research evaluation does not recommend workflow generation")
         await self._repository.update_source_status(source_id, "workflow_generation_pending")
-        refreshed = await self._repository.get_source(source_id)
-        if refreshed is not None:
-            summary = await self._source_summary(refreshed)
-            await self._publish_research_event(
-                "research.workflow.queued",
-                {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
-            )
+        refreshed = await self._repository.get_source(source_id) or source
+        summary = await self._source_summary(refreshed)
+        await self._publish_research_event(
+            "research.workflow.queued",
+            {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
+        )
+        self._schedule_workflow_generation(source_id, payload, tenant_id=tenant_id, user_id=user_id)
+        return summary
+
+    def _schedule_workflow_generation(
+        self,
+        source_id: str,
+        payload: StudioResearchGenerateWorkflowRequest,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = "guest",
+    ) -> None:
+        existing = self._workflow_generation_tasks.get(source_id)
+        if existing is not None and not existing.done():
+            return
+        task = asyncio.create_task(
+            self._generate_workflow_task(source_id, payload, tenant_id=tenant_id, user_id=user_id)
+        )
+        self._workflow_generation_tasks[source_id] = task
+        task.add_done_callback(lambda _task: self._workflow_generation_tasks.pop(source_id, None))
+
+    async def _generate_workflow_task(
+        self,
+        source_id: str,
+        payload: StudioResearchGenerateWorkflowRequest,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = "guest",
+    ) -> None:
         try:
             await self._repository.update_source_status(source_id, "workflow_generation_running")
             refreshed = await self._repository.get_source(source_id)
@@ -1104,7 +1364,8 @@ class StudioResearchService:
                     "research.workflow.started",
                     {"sourceId": source_id, "status": "running", "source": summary.model_dump(by_alias=True)},
                 )
-            result = await self.generate_workflow(source_id, StudioResearchGenerateWorkflowRequest())
+            target_user_id = user_id or self._user_id
+            result = await self.generate_workflow(source_id, payload, user_id=target_user_id)
             await self._repository.update_source_status(source_id, "workflow_generated")
             refreshed = await self._repository.get_source(source_id)
             source_summary = await self._source_summary(refreshed) if refreshed is not None else result.source
@@ -1117,6 +1378,20 @@ class StudioResearchService:
                     "source": source_summary.model_dump(by_alias=True),
                 },
             )
+            await self._push_task_notification(
+                title="Workflow generation completed",
+                message=f"Workflow generation completed for {source_id}: {result.workflow.workflow_id}",
+                source_id=source_id,
+                event_type="research.workflow.completed",
+                level="info",
+                metadata={
+                    "status": "completed",
+                    "workflowId": result.workflow.workflow_id,
+                    "workflowName": result.workflow.name,
+                },
+                tenant_id=tenant_id,
+                user_id=target_user_id,
+            )
         except Exception as exc:
             LOGGER.exception("Research workflow generation failed for %s", source_id)
             await self._repository.update_source_status(source_id, "workflow_generation_failed")
@@ -1126,6 +1401,19 @@ class StudioResearchService:
                 summary = await self._source_summary(refreshed)
                 payload["source"] = summary.model_dump(by_alias=True)
             await self._publish_research_event("research.workflow.failed", payload)
+            await self._push_task_notification(
+                title="Workflow generation failed",
+                message=f"Workflow generation failed for {source_id}: {str(exc) or 'unknown error'}",
+                source_id=source_id,
+                event_type="research.workflow.failed",
+                level="error",
+                metadata={
+                    "status": "workflow_generation_failed",
+                    "error": str(exc),
+                },
+                tenant_id=tenant_id,
+                user_id=target_user_id,
+            )
 
     @staticmethod
     def _evaluation_requires_workflow(evaluation: dict[str, Any]) -> bool:
@@ -1155,7 +1443,8 @@ class StudioResearchService:
                 "thresholds": settings.thresholds.model_dump(by_alias=True),
             },
             request_id=source_id,
-            max_attempts=2,
+            max_attempts=1,
+            timeout_seconds=300,
         )
         if not result.ok:
             await self._repository.update_source_status(source_id, "llm_request_failed")
@@ -1407,7 +1696,13 @@ class StudioResearchService:
                 merged.append(clean)
         return merged[:24]
 
-    async def enqueue_subtitle_generation(self, source_id: str) -> StudioResearchSourceSummary:
+    async def enqueue_subtitle_generation(
+        self,
+        source_id: str,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(source_id)
         if source is None:
             raise KeyError(source_id)
@@ -1430,15 +1725,27 @@ class StudioResearchService:
             "research.subtitles.queued",
             {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
         )
-        self._schedule_subtitle_generation(source_id)
+        self._schedule_subtitle_generation(source_id, tenant_id=tenant_id, user_id=user_id)
         return summary
 
-    def _schedule_subtitle_generation(self, source_id: str) -> None:
-        task = asyncio.create_task(self._generate_subtitles_task(source_id))
+    def _schedule_subtitle_generation(
+        self,
+        source_id: str,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> None:
+        task = asyncio.create_task(self._generate_subtitles_task(source_id, tenant_id=tenant_id, user_id=user_id))
         self._subtitle_tasks.add(task)
         task.add_done_callback(self._subtitle_tasks.discard)
 
-    async def _generate_subtitles_task(self, source_id: str) -> None:
+    async def _generate_subtitles_task(
+        self,
+        source_id: str,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> None:
         try:
             source = await self._repository.get_source(source_id)
             if source is None:
@@ -1470,10 +1777,35 @@ class StudioResearchService:
                     "subtitleSource": result.get("subtitleSource"),
                 },
             )
+            await self._push_task_notification(
+                title="YouTube subtitles completed",
+                message=f"Subtitle crawl completed for {source_id}: {result.get('subtitleLanguage') or 'unknown language'}",
+                source_id=source_id,
+                event_type="research.subtitles.completed",
+                level="info",
+                metadata={
+                    "status": "completed",
+                    "subtitleLanguage": result.get("subtitleLanguage"),
+                    "subtitleFormat": result.get("subtitleFormat"),
+                    "subtitleSource": result.get("subtitleSource"),
+                },
+                tenant_id=tenant_id,
+                user_id=user_id,
+            )
         except KeyError:
             await self._publish_research_event(
                 "research.subtitles.failed",
                 {"sourceId": source_id, "status": "failed", "error": "Source not found"},
+            )
+            await self._push_task_notification(
+                title="YouTube subtitles failed",
+                message=f"Subtitle crawl failed for {source_id}: Source not found",
+                source_id=source_id,
+                event_type="research.subtitles.failed",
+                level="error",
+                metadata={"status": "failed", "error": "Source not found"},
+                tenant_id=tenant_id,
+                user_id=user_id,
             )
         except Exception as exc:
             try:
@@ -1497,6 +1829,16 @@ class StudioResearchService:
             if summary is not None:
                 payload["source"] = summary.model_dump(by_alias=True)
             await self._publish_research_event("research.subtitles.failed", payload)
+            await self._push_task_notification(
+                title="YouTube subtitles failed",
+                message=f"Subtitle crawl failed for {source_id}: {str(exc)}",
+                source_id=source_id,
+                event_type="research.subtitles.failed",
+                level="error",
+                metadata={"status": "failed", "error": str(exc)},
+                tenant_id=tenant_id,
+                user_id=user_id,
+            )
 
     async def generate_subtitles(self, source_id: str) -> dict[str, Any]:
         source = await self._repository.get_source(source_id)
@@ -1589,7 +1931,8 @@ class StudioResearchService:
                 name=payload.name or summary.title,
             ),
             request_id=f"{source_id}:generate_workflow",
-            max_attempts=2,
+            max_attempts=1,
+            timeout_seconds=300,
         )
         if not result.ok:
             raise RuntimeError(result.error or "Workflow generation LLM request failed")
@@ -1770,6 +2113,16 @@ class StudioResearchService:
         normalized.setdefault("runtimeSpecs", baseline_payload["runtimeSpecs"])
         normalized.setdefault("simulationSpec", baseline_payload["simulationSpec"])
         normalized.setdefault("metadata", {})
+        normalized["nodes"] = [
+            StudioResearchService._normalize_generated_workflow_node(item)
+            for item in normalized.get("nodes", [])
+            if isinstance(item, dict)
+        ]
+        normalized["edges"] = [
+            StudioResearchService._normalize_generated_workflow_edge(item)
+            for item in normalized.get("edges", [])
+            if isinstance(item, dict)
+        ]
         metadata = dict(normalized.get("metadata") or {})
         metadata.update(
             {
@@ -1780,6 +2133,32 @@ class StudioResearchService:
         )
         normalized["metadata"] = metadata
         normalized["outputContract"] = {"type": "trade_signal_batch", "publishable": True}
+        return normalized
+
+    @staticmethod
+    def _normalize_generated_workflow_node(node: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(node)
+        if "type" not in normalized and isinstance(normalized.get("nodeType"), str):
+            normalized["type"] = normalized["nodeType"]
+        normalized.pop("nodeType", None)
+        normalized.setdefault("title", str(normalized.get("nodeId") or normalized.get("type") or "Node"))
+        normalized.setdefault("config", {})
+        return normalized
+
+    @staticmethod
+    def _normalize_generated_workflow_edge(edge: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(edge)
+        if "fromNodeId" not in normalized and isinstance(normalized.get("sourceNodeId"), str):
+            normalized["fromNodeId"] = normalized["sourceNodeId"]
+        if "toNodeId" not in normalized and isinstance(normalized.get("targetNodeId"), str):
+            normalized["toNodeId"] = normalized["targetNodeId"]
+        normalized.pop("edgeId", None)
+        normalized.pop("sourceNodeId", None)
+        normalized.pop("targetNodeId", None)
+        if normalized.get("fromPath") == "bars":
+            normalized["fromPath"] = "$.data.bars"
+        elif normalized.get("fromPath") == "decision":
+            normalized["fromPath"] = "$"
         return normalized
 
     @staticmethod

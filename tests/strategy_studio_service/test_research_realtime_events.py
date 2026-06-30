@@ -10,7 +10,11 @@ from typing import Any, Mapping
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from src.strategy_studio_service.research_schemas import StudioResearchActionRequest, StudioResearchSettings
+from src.strategy_studio_service.research_schemas import (
+    StudioResearchActionRequest,
+    StudioResearchGenerateWorkflowRequest,
+    StudioResearchSettings,
+)
 from src.strategy_studio_service.research_service import StudioResearchService
 from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition
 from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
@@ -23,6 +27,20 @@ class _CapturePublisher:
     async def publish(self, channel: str, message: Mapping[str, Any]) -> int:
         self.messages.append((channel, deepcopy(dict(message))))
         return 1
+
+
+class _CaptureNotification:
+    def __init__(self) -> None:
+        self.items: list[dict[str, Any]] = []
+
+    async def push(self, message: str, **kwargs: Any) -> Any:
+        item = {
+            "id": f"ntf_{len(self.items) + 1}",
+            "message": message,
+            **deepcopy(kwargs),
+        }
+        self.items.append(item)
+        return SimpleNamespace(to_dict=lambda: deepcopy(item))
 
 
 class _ResearchLlm:
@@ -635,7 +653,7 @@ def test_enqueue_source_crawl_pushes_queued_run_snapshot() -> None:
         repository = _ResearchRepository()
         publisher = _CapturePublisher()
         service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
-        service._schedule_crawl_run = lambda _run_id, _source_ids: None  # type: ignore[method-assign]
+        service._schedule_crawl_run = lambda _run_id, _source_ids, **_kwargs: None  # type: ignore[method-assign]
 
         source = await service.enqueue_source_crawl("src_realtime")
 
@@ -660,7 +678,7 @@ def test_enqueue_source_evaluation_pushes_queued_source_snapshot() -> None:
         repository = _ResearchRepository()
         publisher = _CapturePublisher()
         service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
-        service._schedule_source_evaluation = lambda _source_id: None  # type: ignore[method-assign]
+        service._schedule_source_evaluation = lambda _source_id, **_kwargs: None  # type: ignore[method-assign]
 
         source = await service.enqueue_source_evaluation("src_realtime")
 
@@ -685,7 +703,7 @@ def test_enqueue_subtitle_generation_pushes_queued_source_snapshot() -> None:
         repository = _ResearchRepository()
         publisher = _CapturePublisher()
         service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
-        service._schedule_subtitle_generation = lambda _source_id: None  # type: ignore[method-assign]
+        service._schedule_subtitle_generation = lambda _source_id, **_kwargs: None  # type: ignore[method-assign]
 
         source = await service.enqueue_subtitle_generation("src_realtime")
 
@@ -915,6 +933,8 @@ def test_evaluate_source_sends_brief_target_and_idea_json_attachment() -> None:
 
         assert evaluation["sourceId"] == "src_realtime"
         assert len(llm.calls) == 1
+        assert llm.calls[0]["max_attempts"] == 1
+        assert llm.calls[0]["timeout_seconds"] == 300
         variables = llm.calls[0]["variables"]
         assert variables["ideaDescription"] == (
             "Evaluate the research idea in idea.json "
@@ -936,8 +956,14 @@ def test_evaluate_source_task_keeps_parse_failed_status_for_array_payload() -> N
     async def scenario() -> None:
         repository = _ResearchRepository()
         publisher = _CapturePublisher()
+        notifications = _CaptureNotification()
         llm = _ArrayResearchLlm()
-        service = StudioResearchService(repository, llm_service=llm, publisher=publisher)  # type: ignore[arg-type]
+        service = StudioResearchService(
+            repository,
+            llm_service=llm,
+            publisher=publisher,
+            notification_manager=notifications,
+        )  # type: ignore[arg-type]
 
         await service._evaluate_source_task("src_realtime")
 
@@ -952,6 +978,15 @@ def test_evaluate_source_task_keeps_parse_failed_status_for_array_payload() -> N
         assert event["llmLogId"] == "llm_log_array"
         assert "parsed array" in event["error"]
         assert event["source"]["processingStatus"] == "llm_parse_failed"
+        assert notifications.items[0]["level"] == "error"
+        assert notifications.items[0]["category"] == "strategy_studio.research"
+        assert notifications.items[0]["metadata"]["llmLogId"] == "llm_log_array"
+        notification_event = next(
+            payload
+            for channel, payload in publisher.messages
+            if channel == "notifications"
+        )
+        assert notification_event["metadata"]["event"] == "research.evaluation.failed"
 
     asyncio.run(scenario())
 
@@ -1001,6 +1036,8 @@ def test_evaluate_source_task_generates_and_links_workflow_when_recommended() ->
         }
 
         await service._continue_after_evaluation("src_realtime", repository.evaluation)
+        while service._workflow_generation_tasks:  # type: ignore[attr-defined]
+            await asyncio.sleep(0)
 
         assert studio.saved_workflow is not None
         assert studio.saved_workflow.output_contract.type == "trade_signal_batch"
@@ -1011,6 +1048,8 @@ def test_evaluate_source_task_generates_and_links_workflow_when_recommended() ->
         assert repository.action["linkedWorkflowId"] == studio.saved_workflow.workflow_id
         assert repository.source["source"]["linkedWorkflowId"] == studio.saved_workflow.workflow_id
         assert [call["module"] for call in llm.calls] == ["strategy_research_workflow"]
+        assert llm.calls[0]["max_attempts"] == 1
+        assert llm.calls[0]["timeout_seconds"] == 300
         event = next(
             payload
             for channel, payload in publisher.messages
@@ -1018,6 +1057,37 @@ def test_evaluate_source_task_generates_and_links_workflow_when_recommended() ->
             and payload.get("eventType") == "research.workflow.completed"
         )
         assert event["workflowId"] == studio.saved_workflow.workflow_id
+
+    asyncio.run(scenario())
+
+
+def test_enqueue_workflow_generation_returns_before_llm_runs() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        publisher = _CapturePublisher()
+        llm = _WorkflowResearchLlm()
+        service = StudioResearchService(repository, llm_service=llm, publisher=publisher)  # type: ignore[arg-type]
+        service._schedule_workflow_generation = lambda _source_id, _payload, **_kwargs: None  # type: ignore[method-assign]
+        repository.evaluation = {
+            "evaluationId": "eval_existing",
+            "sourceId": "src_realtime",
+            "overallScore": 82,
+            "recommendedAction": "review",
+            "strategySummary": "Vector strategy",
+        }
+
+        source = await service.enqueue_workflow_generation("src_realtime", StudioResearchGenerateWorkflowRequest())
+
+        assert source.processing_status == "workflow_generation_pending"
+        assert llm.calls == []
+        queued_event = next(
+            payload
+            for channel, payload in publisher.messages
+            if channel == "strategy_studio.research"
+            and payload.get("eventType") == "research.workflow.queued"
+        )
+        assert queued_event["status"] == "queued"
+        assert queued_event["source"]["processingStatus"] == "workflow_generation_pending"
 
     asyncio.run(scenario())
 

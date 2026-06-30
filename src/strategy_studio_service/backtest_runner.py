@@ -135,6 +135,14 @@ def _trade_sequence_number(trade: "StudioBacktestTradeRecord") -> int:
     return int(match.group(1)) if match else 0
 
 
+def _worker_context_value(context: Mapping[str, Any], *keys: str, default: str) -> str:
+    for key in keys:
+        value = context.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return default
+
+
 def _trade_sort_value(value: Any) -> tuple[int, Any]:
     if value is None:
         return (1, "")
@@ -202,9 +210,18 @@ class _RunState:
 class StudioBacktestRunner:
     """Runs Studio workflow backtests and persists run artifacts to MariaDB."""
 
-    def __init__(self, studio_service: Any, repository: StudioBacktestRepository | None = None) -> None:
+    def __init__(
+        self,
+        studio_service: Any,
+        repository: StudioBacktestRepository | None = None,
+        *,
+        notification_manager: Any | None = None,
+        publisher: Any | None = None,
+    ) -> None:
         self._studio_service = studio_service
         self._repository = repository
+        self._notification_manager = notification_manager
+        self._publisher = publisher
         self._runs: dict[str, _RunState] = {}
         self._run_semaphore = asyncio.Semaphore(self._configured_concurrency())
         self._bars_cache: dict[str, list[dict[str, Any]]] = {}
@@ -1189,6 +1206,7 @@ class StudioBacktestRunner:
             await self._run_completion_callback(run_id, request)
             state.report = None
             await self._notify(run_id)
+            await self._push_result_notification(run_id)
         except asyncio.CancelledError:
             state.summary.status = "cancelled"
             state.summary.finished_at = datetime.now(UTC)
@@ -1196,6 +1214,7 @@ class StudioBacktestRunner:
             state.summary.status_message = "Backtest cancelled."
             await self._persist_run_now(run_id)
             await self._notify(run_id)
+            await self._push_result_notification(run_id)
         except Exception as exc:
             state.summary.status = "failed"
             state.summary.progress = 1.0
@@ -1206,6 +1225,7 @@ class StudioBacktestRunner:
             await self._append_log(run_id, "error", str(exc), {})
             await self._persist_run_now(run_id)
             await self._notify(run_id)
+            await self._push_result_notification(run_id, error=str(exc))
 
     async def _run_completion_callback(self, run_id: str, request: StudioBacktestRunCreateRequest) -> None:
         if self._completion_callback is None:
@@ -3733,6 +3753,51 @@ class StudioBacktestRunner:
         state.stream_version += 1
         async with state.condition:
             state.condition.notify_all()
+
+    async def _push_result_notification(self, run_id: str, *, error: str | None = None) -> None:
+        manager = self._notification_manager
+        if manager is None:
+            return
+        state = self._state(run_id)
+        summary = state.summary
+        request = state.request
+        status = str(summary.status)
+        level = "error" if status == "failed" else ("warning" if status == "cancelled" else "info")
+        title = {
+            "failed": "Backtest failed",
+            "cancelled": "Backtest cancelled",
+            "passed": "Backtest passed",
+            "completed": "Backtest completed",
+        }.get(status, "Backtest finished")
+        message = f"{title}: {run_id}"
+        detail = error or getattr(summary, "error", None)
+        if detail:
+            message = f"{message} - {detail}"
+        notification = await manager.push(
+            message,
+            level=level,
+            category="strategy_studio.backtest",
+            title=title,
+            metadata={
+                "event": "backtest.run.finished",
+                "tenantId": _worker_context_value(request.worker_context, "__cloudTenantId__", "cloudTenantId", default="public-cloud"),
+                "userId": _worker_context_value(request.worker_context, "__cloudUserId__", "cloudUserId", default="guest"),
+                "runId": run_id,
+                "workflowId": request.workflow_id,
+                "batchId": getattr(request, "batch_id", None),
+                "symbols": list(request.symbols or []),
+                "timeframe": request.timeframe,
+                "status": status,
+                "statusMessage": summary.status_message,
+                "error": detail,
+                "totalPnl": summary.total_pnl,
+                "winRate": summary.win_rate,
+                "tradeCount": summary.live_trade_count,
+            },
+        )
+        if self._publisher is not None:
+            with contextlib.suppress(Exception):
+                await self._publisher.publish("notifications", notification.to_dict())
 
     async def _load_persisted_runs(self) -> None:
         if self._repository is None:

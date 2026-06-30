@@ -1759,7 +1759,13 @@ export function generateResearchWorkflow(
   sourceId: string,
   payload: { workflowId?: string | null; name?: string | null } = {}
 ) {
-  return requestJson<{ workflow: StudioWorkflowDefinition; source: StudioResearchSource; created: boolean; issues: StudioWorkflowValidationIssue[]; updatedAt?: string | null }>(
+  return requestJson<{
+    ok: boolean;
+    sourceId: string;
+    status?: string | null;
+    source?: StudioResearchSource | null;
+    error?: string | null;
+  }>(
     `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/generate-workflow`,
     { method: 'POST', body: JSON.stringify(payload) }
   );

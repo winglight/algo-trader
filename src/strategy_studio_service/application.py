@@ -52,6 +52,8 @@ from src.redis_client.service_registry import (
 )
 from src.redis_client.settings import RedisSettings
 from src.server.middleware import RequestIdMiddleware
+from src.server.notification_settings import NotificationDispatcher, NotificationSettingsManager
+from src.server.notifications import NOTIFICATIONS_SCHEMA, NotificationManager, NotificationRepository
 from src.server.routes.websocket import router as websocket_router
 from src.server.websocket import RedisForwarderStatus, WebSocketHub, forward_redis_events
 from src.shared.service_config import ServiceConfigResolver
@@ -75,6 +77,7 @@ from .monte_carlo_api import router as monte_carlo_router
 from .monte_carlo_repository import StudioMonteCarloRepository
 from .monte_carlo_runner import StudioMonteCarloRunner
 from .monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
+from .notification_api import router as notification_router
 from .repository import (
     StrategyStudioBindingStore,
     StrategyStudioBindingRepository,
@@ -316,6 +319,7 @@ def create_app(
         llm_config_store: LlmProviderConfigStore | None = None
         llm_template_store: LlmPromptTemplateStore | None = None
         llm_log_store: LlmLogStore | None = None
+        notification_dispatcher: NotificationDispatcher | None = None
         market_data_client: MarketDataServiceClient | None = None
         registrar: ServiceRegistrar | None = None
         simulation_runner: StudioSimulationRunner | None = None
@@ -341,6 +345,30 @@ def create_app(
                 database_engine.session_factory()
             )
             research_repository = StudioResearchRepository(database_engine.session_factory())
+            notification_repository = NotificationRepository(database_engine.session_factory())
+            notification_settings = NotificationSettingsManager(
+                module_definitions={
+                    "strategy_studio.research": "Studio Research",
+                    "strategy_studio.backtest": "Studio Backtest",
+                    "strategy_studio.simulation": "Studio Simulation",
+                    "research.crawl.completed": "Idea Crawl Completed",
+                    "research.crawl.failed": "Idea Crawl Failed",
+                    "research.collect.completed": "Idea Scheduled Crawl Completed",
+                    "research.collect.failed": "Idea Scheduled Crawl Failed",
+                    "research.evaluation.completed": "Idea Evaluation Completed",
+                    "research.evaluation.failed": "Idea Evaluation Failed",
+                    "research.workflow.completed": "Workflow Generation Completed",
+                    "research.workflow.failed": "Workflow Generation Failed",
+                    "backtest.run.finished": "Backtest Finished",
+                    "simulation.run.finished": "Simulation Finished",
+                },
+                settings_path=None,
+            )
+            notification_dispatcher = NotificationDispatcher(notification_settings)
+            notification_manager = NotificationManager(
+                repository=notification_repository,
+                dispatcher=notification_dispatcher,
+            )
             backtest_repository = StudioBacktestRepository(database_engine.session_factory())
             backtest_ai_evaluation_repository = StudioBacktestAiEvaluationRepository(database_engine.session_factory())
             simulation_repository = StudioSimulationRepository(database_engine.session_factory())
@@ -348,6 +376,7 @@ def create_app(
             monte_carlo_repository = StudioMonteCarloRepository(database_engine.session_factory())
             asset_sim_repository = SimulationRepository(database_engine.session_factory())
             await research_repository.ensure_schema()
+            await notification_repository.execute(NOTIFICATIONS_SCHEMA)
             await backtest_repository.ensure_schema()
             await backtest_ai_evaluation_repository.ensure_schema()
             await simulation_repository.ensure_schema()
@@ -418,6 +447,7 @@ def create_app(
                         redis_manager = RedisClientManager(_redis_settings_from_url(redis_url))
                         await redis_manager.init_pool()
                         publisher = PubSubChannel(redis_manager)
+                        app.state.redis_publisher = publisher
                         if settings.service_registry_enabled and not worker_mode:
                             registrar = ServiceRegistrar(
                                 redis_manager,
@@ -532,7 +562,14 @@ def create_app(
                 _run_workflow_run_cleanup_loop(service, stop_event=workflow_run_cleanup_stop),
                 name="strategy-studio-workflow-run-cleanup",
             )
-            backtest_runner = StudioBacktestRunner(service, repository=backtest_repository)
+            app.state.notifications = notification_manager
+            app.state.notification_settings = notification_settings
+            backtest_runner = StudioBacktestRunner(
+                service,
+                repository=backtest_repository,
+                notification_manager=notification_manager,
+                publisher=publisher,
+            )
             await backtest_runner.initialize()
             app.state.strategy_studio_backtest_runner = backtest_runner
             monte_carlo_runner = StudioMonteCarloRunner(
@@ -599,6 +636,8 @@ def create_app(
                 asset_simulation_service=SimulationService(repository=asset_sim_repository),
                 backtest_runner=backtest_runner,
                 monte_carlo_repository=monte_carlo_repository,
+                notification_manager=notification_manager,
+                publisher=publisher,
             )
             app.state.strategy_studio_simulation_runner = simulation_runner
             if not worker_mode:
@@ -625,7 +664,9 @@ def create_app(
                 llm_service=llm_service,
                 studio_service=service,
                 publisher=publisher,
-                tenant_id="public-cloud",
+                notification_manager=notification_manager,
+                tenant_id=settings.default_tenant_id,
+                user_id=settings.default_owner_user_id,
                 workspace_id=settings.default_workspace_id,
             )
             app.state.llm_config_store = llm_config_store
@@ -660,6 +701,8 @@ def create_app(
             await stop_discovered_service_clients(client_bootstrap_task, client_bootstrap)
             if redis_manager is not None:
                 await redis_manager.close()
+            if notification_dispatcher is not None:
+                await notification_dispatcher.aclose()
             if audit_reporter is not None:
                 await audit_reporter.aclose()
             if database_engine is not None:
@@ -691,6 +734,7 @@ def create_app(
     app.include_router(simulation_router, prefix=settings.api_prefix)
     app.include_router(monte_carlo_router, prefix=settings.api_prefix)
     app.include_router(research_router, prefix=settings.api_prefix)
+    app.include_router(notification_router, prefix=settings.api_prefix)
     app.include_router(websocket_router)
     install_audit_http_middleware(app, service="strategy_studio", reporter=audit_reporter)
     return app

@@ -47,6 +47,7 @@ class StrategyStudioServiceSettings:
         "strategy_studio.research",
         "strategy_studio.run",
         "strategy_studio.job",
+        "notifications",
     )
     bundle_signature_key_id: str = "studio-default"
     bundle_signature_secret: str = "strategy-studio-dev-signing-secret"
