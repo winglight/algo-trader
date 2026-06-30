@@ -8,9 +8,12 @@ import os
 import threading
 from typing import Any, Mapping
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from src.strategy_studio_service.research_schemas import StudioResearchActionRequest, StudioResearchSettings
 from src.strategy_studio_service.research_service import StudioResearchService
+from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition
+from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
 
 
 class _CapturePublisher:
@@ -58,6 +61,78 @@ class _ArrayResearchLlm(_ResearchLlm):
                 "log_id": "llm_log_array",
             },
         )()
+
+
+class _WorkflowResearchLlm(_ResearchLlm):
+    async def run(self, **kwargs: Any) -> Any:
+        self.calls.append(deepcopy(kwargs))
+        workflow_id = kwargs["variables"]["workflowId"]
+        return type(
+            "Result",
+            (),
+            {
+                "ok": True,
+                "json_payload": {
+                    "workflow": _vector_workflow_payload(workflow_id),
+                },
+                "error": None,
+                "log_id": "llm_log_workflow",
+            },
+        )()
+
+
+def _vector_workflow_payload(workflow_id: str) -> dict[str, Any]:
+    return {
+        "workflowId": workflow_id,
+        "name": "Research Vector Workflow",
+        "category": "research",
+        "status": "draft",
+        "executionProfile": {"mode": "research", "symbol": "SPY", "timeframe": "1d", "duration": "180d", "timezone": "America/New_York"},
+        "workflowConfig": {"runtimeMode": "research", "timezone": "America/New_York", "liveTradingEnabled": False},
+        "universeSpec": {"symbols": ["SPY"], "primaryTimeframe": "1d", "currency": "USD"},
+        "dataSubscriptionSpec": {
+            "subscriptions": [
+                {
+                    "subscriptionId": "bars:SPY:1d",
+                    "symbol": "SPY",
+                    "stream": "bars",
+                    "timeframe": "1d",
+                    "historyLookback": "180d",
+                    "realtimeRequired": True,
+                }
+            ]
+        },
+        "runtimeSpecs": {
+            "riskSpec": {"schemaVersion": "risk.v2"},
+            "eeSpec": {"schemaVersion": "ee.v2"},
+            "orderSpec": {"schemaVersion": "order.v2"},
+        },
+        "simulationSpec": {"schemaVersion": "simulation.v2", "enabled": True},
+        "outputContract": {"type": "trade_signal_batch", "publishable": True},
+        "nodes": [
+            {"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {"symbol": "SPY", "timeframe": "1d", "lookbackBars": 180}},
+            {"nodeId": "features", "type": "feature.indicator_pack", "title": "Features", "config": {"rsiLen": 14}},
+            {"nodeId": "decision", "type": "decision.signal_rule_engine", "title": "Decision", "config": {"strategyType": "stock_swing_trend_breakout_research"}},
+            {"nodeId": "signals", "type": "execution.trade_signal_batch", "title": "Signals", "config": {}},
+        ],
+        "edges": [
+            {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data.bars"},
+            {"fromNodeId": "features", "toNodeId": "decision", "toInputKey": "features", "fromPath": "$.data"},
+            {"fromNodeId": "decision", "toNodeId": "signals", "toInputKey": "decision", "fromPath": "$"},
+        ],
+        "outputNodeId": "signals",
+    }
+
+
+class _StudioService:
+    def __init__(self) -> None:
+        self._workflow_engine = StrategyStudioWorkflowEngine()
+        self._workspace_store = SimpleNamespace(get_workspace=lambda: SimpleNamespace(workspace_id="workspace-test"))
+        self.saved_workflow: StrategyStudioWorkflowDefinition | None = None
+
+    async def save_workflow(self, workflow: StrategyStudioWorkflowDefinition, **_kwargs: Any) -> Any:
+        self.saved_workflow = workflow
+        return SimpleNamespace(workflow=workflow, updated_at="2026-06-30T00:00:00+00:00")
 
 
 class _ResearchRepository:
@@ -881,6 +956,72 @@ def test_evaluate_source_task_keeps_parse_failed_status_for_array_payload() -> N
     asyncio.run(scenario())
 
 
+def test_evaluate_source_task_rejects_when_evaluation_does_not_require_workflow() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        publisher = _CapturePublisher()
+        llm = _ResearchLlm()
+        service = StudioResearchService(repository, llm_service=llm, publisher=publisher)  # type: ignore[arg-type]
+
+        await service._evaluate_source_task("src_realtime")
+
+        assert repository.source["processingStatus"] == "reject"
+        assert repository.action is not None
+        assert repository.action["actionType"] == "reject"
+        event = next(
+            payload
+            for channel, payload in publisher.messages
+            if channel == "strategy_studio.research"
+            and payload.get("eventType") == "research.workflow.rejected"
+        )
+        assert event["status"] == "reject"
+        assert event["source"]["processingStatus"] == "reject"
+
+    asyncio.run(scenario())
+
+
+def test_evaluate_source_task_generates_and_links_workflow_when_recommended() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        publisher = _CapturePublisher()
+        llm = _WorkflowResearchLlm()
+        studio = _StudioService()
+        service = StudioResearchService(
+            repository,
+            llm_service=llm,  # type: ignore[arg-type]
+            studio_service=studio,
+            publisher=publisher,
+        )
+        repository.evaluation = {
+            "evaluationId": "eval_existing",
+            "sourceId": "src_realtime",
+            "overallScore": 82,
+            "recommendedAction": "review",
+            "strategySummary": "Vector strategy",
+        }
+
+        await service._continue_after_evaluation("src_realtime", repository.evaluation)
+
+        assert studio.saved_workflow is not None
+        assert studio.saved_workflow.output_contract.type == "trade_signal_batch"
+        assert studio.saved_workflow.output_node_id == "signals"
+        assert repository.source["processingStatus"] == "workflow_generated"
+        assert repository.action is not None
+        assert repository.action["actionType"] == "link_strategy"
+        assert repository.action["linkedWorkflowId"] == studio.saved_workflow.workflow_id
+        assert repository.source["source"]["linkedWorkflowId"] == studio.saved_workflow.workflow_id
+        assert [call["module"] for call in llm.calls] == ["strategy_research_workflow"]
+        event = next(
+            payload
+            for channel, payload in publisher.messages
+            if channel == "strategy_studio.research"
+            and payload.get("eventType") == "research.workflow.completed"
+        )
+        assert event["workflowId"] == studio.saved_workflow.workflow_id
+
+    asyncio.run(scenario())
+
+
 def test_manual_input_action_saves_pinescript_without_displaying_as_description() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
@@ -920,6 +1061,16 @@ def test_candidate_payload_saves_crawled_tradingview_pinescript() -> None:
     assert payload["pinescript"] == "//@version=5\nindicator(\"EMA\")\nplot(ta.ema(close, 20))"
     assert payload["pinescriptSourceUrl"] == "https://www.tradingview.com/script/example/"
     assert payload["pinescriptFetchedAt"] == "2026-06-25T00:00:00+00:00"
+
+
+def test_workflow_validator_rejects_symbol_timeframe_drift() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(_vector_workflow_payload("wf_drift"))
+    workflow.nodes[0].config["timeframe"] = "5m"
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    blocking = [issue for issue in issues if issue.severity == "error"]
+    assert any("Market bars node timeframe `5m` must match executionProfile.timeframe `1d`" in issue.message for issue in blocking)
 
 
 def test_candidate_payload_saves_tradingview_pinescript_crawl_message() -> None:

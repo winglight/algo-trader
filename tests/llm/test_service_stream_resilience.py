@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import gzip
 import json
@@ -10,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import src.llm.service as llm_service_module
 from src.llm.service import LlmProviderConfig, LlmPromptTemplate, LlmService, _request_chat_completion, extract_json_payload
 from src.news_service import dependencies as news_dependencies
 from src.news_service.news_llm import NewsLlmPayload
@@ -749,6 +751,36 @@ class _DummyRepository:
 class _DummyRunStore:
     def save_run(self, payload):
         return payload
+
+
+@pytest.mark.asyncio
+async def test_llm_service_run_serializes_upstream_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    active = 0
+    max_active = 0
+
+    async def fake_request_chat_completion(**_kwargs):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return '{"ok": true}'
+
+    monkeypatch.setattr(llm_service_module, "_request_chat_completion", fake_request_chat_completion)
+    service = LlmService(
+        config_store=_DummyConfigStore(),
+        template_store=_DummyTemplateStore(),
+        log_store=_DummyLogStore(),
+    )
+
+    first, second = await asyncio.gather(
+        service.run(module="news", template_id="news-llm-trade-default", variables={"symbol": "NQ"}),
+        service.run(module="news", template_id="news-llm-trade-default", variables={"symbol": "ES"}),
+    )
+
+    assert first.ok is True
+    assert second.ok is True
+    assert max_active == 1
 
 
 @pytest.mark.asyncio
