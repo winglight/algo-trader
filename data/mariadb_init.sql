@@ -1330,6 +1330,18 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'sim_runs'
+      AND INDEX_NAME = 'idx_sim_runs_created_run_id'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_sim_runs_created_run_id ON sim_runs (created_at, sim_run_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 CREATE TABLE IF NOT EXISTS sim_results (
     sim_run_id VARCHAR(191) NOT NULL PRIMARY KEY,
     status VARCHAR(32) NOT NULL DEFAULT 'completed',

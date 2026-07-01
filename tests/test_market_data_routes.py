@@ -10,13 +10,17 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.market_data.config import MarketDataSubscription
+from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
 from src.market_data.query import MarketDataQueryError
 from src.market_data.routes import market as market_routes
 from src.market_data.routes.market import get_historical
 from src.market_data.routes.subscription import router as subscription_router
 from src.market_data.routes.system import router as system_router
-from src.market_data.service import ActiveSubscriptionSnapshot, SubscriptionUpsertResult
+from src.market_data.service import (
+    ActiveSubscriptionSnapshot,
+    MarketDataService,
+    SubscriptionUpsertResult,
+)
 
 
 class _FakeSubscriptionService:
@@ -730,6 +734,76 @@ def test_latest_price_route_uses_latest_price_lookup_instead_of_ticker_lookup() 
     payload = response.json()
     assert payload["price"] == 29812.0
     assert set(payload) == {"price"}
+
+
+def test_latest_price_route_checks_subscription_cache_before_snapshot() -> None:
+    class _LatestPriceService(_FakeSubscriptionService):
+        def __init__(self) -> None:
+            super().__init__()
+            self.price_calls: list[dict[str, object]] = []
+
+        async def get_latest_price(
+            self,
+            subscription_id: str,
+            *,
+            force_refresh: bool = False,
+            snapshot: bool | None = None,
+        ) -> dict[str, object]:
+            self.price_calls.append(
+                {
+                    "subscription_id": subscription_id,
+                    "force_refresh": force_refresh,
+                    "snapshot": snapshot,
+                }
+            )
+            return {
+                "status": "ok",
+                "subscription_id": subscription_id,
+                "symbol": "MNQ",
+                "price": 29812.0,
+            }
+
+    service = _LatestPriceService()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.get("/market/price/latest?subscription_id=MNQ")
+
+    assert response.status_code == 200
+    assert response.json() == {"price": 29812.0}
+    assert service.price_calls == [
+        {"subscription_id": "MNQ", "force_refresh": False, "snapshot": True}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_latest_price_symbol_lookup_returns_cached_subscription_price() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        enable_latest_price=True,
+    )
+    service._latest_price[config.subscription_id] = {
+        "status": "ok",
+        "subscription_id": config.subscription_id,
+        "symbol": "MNQ",
+        "price": 29812.0,
+    }
+
+    async def _resolve_subscription(*args, **kwargs):  # type: ignore[no-untyped-def]
+        return config, True
+
+    async def _fetch_latest_price_snapshot(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("cached latest price should avoid broker snapshot")
+
+    service._resolve_subscription = _resolve_subscription  # type: ignore[method-assign]
+    service._fetch_latest_price_snapshot = _fetch_latest_price_snapshot  # type: ignore[method-assign]
+
+    latest = await service.get_latest_price_by_symbol("MNQ", ensure_snapshot=True)
+
+    assert latest is not None
+    assert latest["price"] == 29812.0
 
 
 def test_market_healthz_reports_disconnected_ib_as_degraded() -> None:

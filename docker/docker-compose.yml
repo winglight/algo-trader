@@ -388,6 +388,17 @@ services:
             "runWindowSeconds": 300
           },
           {
+            "name": "purge_old_sim_runs",
+            "enabled": true,
+            "type": "command",
+            "cron": "15 2 * * *",
+            "timezone": "America/New_York",
+            "command": "python3 scripts/maintenance/purge_old_sim_runs.py",
+            "cwd": "/app",
+            "timeoutSeconds": 600,
+            "runWindowSeconds": 300
+          },
+          {
             "name": "cleanup_old_logs",
             "enabled": true,
             "type": "command",

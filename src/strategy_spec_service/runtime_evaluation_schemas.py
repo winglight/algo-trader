@@ -198,6 +198,7 @@ class StrategySpecRuntimePeriodReportSummary(BaseModel):
     local_analysis: dict[str, Any] = Field(default_factory=dict, alias="localAnalysis")
     llm_evaluation: dict[str, Any] = Field(default_factory=dict, alias="llmEvaluation")
     appendix: dict[str, Any] = Field(default_factory=dict)
+    execution_quality: dict[str, Any] = Field(default_factory=dict, alias="executionQuality")
     skip_reason: str | None = Field(default=None, alias="skipReason")
     created_at: str | None = Field(default=None, alias="createdAt")
 

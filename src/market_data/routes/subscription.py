@@ -1447,9 +1447,15 @@ async def get_latest_price(
         if subscription_id_value:
             latest = await service.get_latest_price(
                 subscription_id_value,
-                force_refresh=snapshot,
+                force_refresh=False,
                 snapshot=snapshot,
             )
+            if latest is None and snapshot:
+                latest = await service.get_latest_price(
+                    subscription_id_value,
+                    force_refresh=True,
+                    snapshot=snapshot,
+                )
         else:
             latest = await service.get_latest_price_by_symbol(
                 symbol_value,
