@@ -190,7 +190,9 @@ class IBKRPaperAdapter:
         model_code: str | None = None,
         timeout: float = 5.0,
     ) -> dict[str, float | None] | None:
-        return await self._client.get_account_pnl(account, model_code=model_code, timeout=timeout)
+        # Let IBAsyncClient resolve the managed account. Passing account IDs
+        # through broker_runner creates noisy URLs and does not improve reqPnL.
+        return await self._client.get_account_pnl(None, model_code=model_code, timeout=timeout)
 
     async def get_positions(self) -> list[PositionItem]:
         return await self._client.get_positions()  # type: ignore[return-value]

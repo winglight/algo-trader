@@ -148,6 +148,14 @@ def _default_content() -> str:
             "MARKET_DATA_BROKER_RUNNER_URL",
             os.environ.get("BROKER_RUNNER_URL", "http://broker-runner-service:8115"),
         ),
+        "MARKET_DATA_BROKER_RUNNER_REQUEST_TIMEOUT_SECONDS": os.environ.get(
+            "MARKET_DATA_BROKER_RUNNER_REQUEST_TIMEOUT_SECONDS",
+            config.get("MARKET_DATA_BROKER_RUNNER_REQUEST_TIMEOUT_SECONDS", "20.0"),
+        ),
+        "MARKET_DATA_BROKER_RUNNER_MARKET_DATA_TIMEOUT_SECONDS": os.environ.get(
+            "MARKET_DATA_BROKER_RUNNER_MARKET_DATA_TIMEOUT_SECONDS",
+            config.get("MARKET_DATA_BROKER_RUNNER_MARKET_DATA_TIMEOUT_SECONDS", "330.0"),
+        ),
         "BROKER_RUNNER_EVENT_CHANNEL_PREFIX": os.environ.get(
             "BROKER_RUNNER_EVENT_CHANNEL_PREFIX",
             "broker_runner",

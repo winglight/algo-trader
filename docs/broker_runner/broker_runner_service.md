@@ -79,10 +79,16 @@ ORDERS_AUTO_CONFIGURE_BROKER_RUNNER=1
 ORDERS_BROKER_RUNNER_URL="http://broker-runner-service:8115"
 
 MARKET_DATA_BROKER_RUNNER_URL="http://broker-runner-service:8115"
+MARKET_DATA_BROKER_RUNNER_REQUEST_TIMEOUT_SECONDS=20.0
+MARKET_DATA_BROKER_RUNNER_MARKET_DATA_TIMEOUT_SECONDS=330.0
 BROKER_RUNNER_EVENT_CHANNEL_PREFIX="broker_runner"
 ```
 
 这些服务不再配置 `IB_GATEWAY_*`、`IB_CLIENT_ID`、`IB_MARKET_DATA_*`。真实 broker 连接参数只属于 Broker Runner。
+
+使用 IBKR adapter 时，IB historical data / keep-up-to-date 订阅创建可能需要几十秒甚至更久。Market Data 到 Broker Runner 的普通 REST 超时仍应保持较短，但 historical bars/ticks 和远端 stream 创建必须使用 `MARKET_DATA_BROKER_RUNNER_MARKET_DATA_TIMEOUT_SECONDS`，并且该值应大于 `BROKER_RUNNER_IB_HISTORICAL_TIMEOUT`，建议至少多 30 秒。否则会出现 Broker Runner 仍在等待 IB 响应，但 Market Data 侧 HTTP 客户端已 20 秒超时并重建订阅的情况。
+
+在 IB Gateway/TWS 中只看到一个 API client 连接是预期行为：只有 Broker Runner 连接 IB，Account、Orders、Market Data 都通过 Broker Runner 调用。若同时看到多个来自这些服务的 IB clientId，说明仍有服务绕过了 Broker Runner。
 
 ## REST 接口
 

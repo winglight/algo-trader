@@ -19,10 +19,11 @@
 - **订阅默认值**：`MARKET_DATA_PRICE_THROTTLE_SECONDS`、`MARKET_DATA_BAR_THROTTLE_SECONDS`、`MARKET_DATA_AUTO_RESTART`、`MARKET_DATA_RESTART_DELAY_SECONDS` 以及默认 K 线参数（`MARKET_DATA_DEFAULT_BAR_SIZE`、`MARKET_DATA_DEFAULT_BAR_DURATION`、`MARKET_DATA_DEFAULT_BAR_WHAT_TO_SHOW`、`MARKET_DATA_DEFAULT_BAR_USE_RTH`）决定订阅任务节流与自动重启策略。`MARKET_DATA_DEFAULT_DEPTH_ROWS`、`MARKET_DATA_DOM_THROTTLE_SECONDS`、`MARKET_DATA_MAX_CONCURRENT_DOM_STREAMS` 仅为旧 DOM 配置兼容保留；通过 Broker Runner 的 DOM 请求必须返回 `dom_not_supported`。
 - **落盘配置**：`MARKET_DATA_PERSISTENCE_ENABLED` 控制是否开启 Parquet 持久化，`MARKET_DATA_PERSISTENCE_BASE_PATH`、`MARKET_DATA_PERSISTENCE_BARS_SUBDIR`（默认留空写入 `data/market-data/<timeframe>`，实际文件位于 `<symbol>/<YYYY>/<MM>/<DD>` 分区下）、`MARKET_DATA_PERSISTENCE_DOM_SUBDIR` 指定存储路径，`MARKET_DATA_PERSISTENCE_FLUSH_INTERVAL_SECONDS`、`MARKET_DATA_PERSISTENCE_MAX_BATCH_SIZE`、`MARKET_DATA_PERSISTENCE_MAX_QUEUE_SIZE` 控制后台写入批量与队列大小。
 - **共享配置**：`REDIS_URL` 指向发布/订阅总线，`MARKET_DATA_PATH` 定义历史行情落盘目录，需确保部署节点具备读写权限并与主程序配置一致。若 `.env` 未指定这些键，脚本会使用 `.env.example` 的 `REDIS_URL=redis://127.0.0.1:6379/0` 与缺省 `MARKET_DATA_PATH` 作为填充值，方便本地快速启动。
-- **Broker Runner**：`MARKET_DATA_BROKER_RUNNER_URL` 指向 Broker Runner。容器默认值为 `http://broker-runner-service:8115`，本地命令行调试可显式覆盖为 `http://127.0.0.1:8115`。`BROKER_RUNNER_EVENT_CHANNEL_PREFIX` 必须与 Broker Runner 的 `BROKER_RUNNER_EVENT_CHANNEL_PREFIX` 一致。
+- **Broker Runner**：`MARKET_DATA_BROKER_RUNNER_URL` 指向 Broker Runner。容器默认值为 `http://broker-runner-service:8115`，本地命令行调试可显式覆盖为 `http://127.0.0.1:8115`。`BROKER_RUNNER_EVENT_CHANNEL_PREFIX` 必须与 Broker Runner 的 `BROKER_RUNNER_EVENT_CHANNEL_PREFIX` 一致。`MARKET_DATA_BROKER_RUNNER_REQUEST_TIMEOUT_SECONDS` 用于普通 REST 调用，默认 `20.0`；`MARKET_DATA_BROKER_RUNNER_MARKET_DATA_TIMEOUT_SECONDS` 用于 historical bars/ticks 与远端 stream 创建，默认 `330.0`，必须大于 IBKR adapter 的 historical timeout，否则 IB 慢响应时会导致 broker runner stream 创建被客户端提前断开。
 
 ## 4. 部署建议
 - 生成模板后，请确认 `MARKET_DATA_BROKER_RUNNER_URL` 在当前网络中可达。容器部署使用服务名，宿主机命令行调试使用 `127.0.0.1`。
+- 使用 IBKR adapter 时，请确认 `MARKET_DATA_BROKER_RUNNER_MARKET_DATA_TIMEOUT_SECONDS >= BROKER_RUNNER_IB_HISTORICAL_TIMEOUT`，建议至少多预留 30 秒。不要通过缩短该值来判断订阅是否“新鲜”；订阅健康必须以 bar payload 的 `timestamp` 与下游处理日志共同验证。
 - 生产环境建议为 `MARKET_DATA_REDIS_CHANNEL_PREFIX` 设置明确前缀（如 `prod.`）以区隔多套环境的数据通道。
 - 若 Market Data 服务与主程序共用同一 Redis/MariaDB/文件系统，可通过在主 `.env` 中配置共享变量并在脚本执行前加载，确保脚本输出保持一致。
 - 若启用了持久化，请为 `MARKET_DATA_PERSISTENCE_BASE_PATH` 提前创建挂载目录并保证写入权限；在容器部署时需把该目录映射到共享存储。

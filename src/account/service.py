@@ -1417,7 +1417,12 @@ class AccountDataService:
         return max(0.1, min(1.0, remaining - 0.25))
 
     async def _cancel_pending_task(self, task: asyncio.Task[Any] | None) -> None:
-        if task is None or task.done():
+        if task is None:
+            return
+        if task.done():
+            if not task.cancelled():
+                with suppress(Exception):
+                    task.exception()
             return
         task.cancel()
         try:
@@ -1538,10 +1543,11 @@ class AccountDataService:
         try:
             while not self._publisher_stop.is_set():
                 try:
-                    account, positions = await self.refresh()
-                    await self._publish(account, positions)
+                    account, positions = await self._cache.get()
+                    if account is not None:
+                        await self._publish(account, positions)
                 except AccountServiceError:
-                    LOGGER.warning("Account refresh failed during publish loop", exc_info=True)
+                    LOGGER.warning("Account publish failed during publish loop", exc_info=True)
                 except Exception:  # pragma: no cover - defensive logging
                     LOGGER.exception("Unexpected error in account publish loop")
                 try:
