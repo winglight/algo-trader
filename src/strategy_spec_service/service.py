@@ -37,6 +37,10 @@ from src.common.schemas import (
 )
 from src.common.risk_ee_spec import validate_strategy_spec_risk_ee
 from src.common.risk_runtime import evaluate_runtime_risk_rule
+from src.common.strategy_runtime_simulation import (
+    RuntimeSimulationDecision,
+    evaluate_strategy_runtime_simulation,
+)
 from src.common.market_hours import is_market_open, next_market_open
 from src.common.market_data.api import MarketDataServiceClient
 from src.common.market_data.api import MarketDataHistoryCacheSyncRequest
@@ -2610,6 +2614,125 @@ class StrategySpecService:
             if value is not None:
                 return value
         return None
+
+    def _evaluate_runtime_simulation_for_order(
+        self,
+        *,
+        effective_spec: Any,
+        signal: Mapping[str, Any],
+        symbol: str,
+        side: str,
+        quantity: float,
+        order_type: str,
+        limit_price: float | None,
+        stop_price: float | None,
+    ) -> RuntimeSimulationDecision:
+        simulation_spec = self._runtime_simulation_spec_payload(effective_spec)
+        invoker_price = self._runtime_simulation_invoker_price(signal)
+        return evaluate_strategy_runtime_simulation(
+            simulation_spec=simulation_spec,
+            order={
+                "metadata": dict(signal),
+                "markPrice": invoker_price,
+                "lastPrice": invoker_price,
+                "price": invoker_price,
+            },
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            order_type=order_type,
+            limit_price=limit_price,
+            stop_price=stop_price,
+            invoker_price=invoker_price,
+        )
+
+    def _runtime_simulation_spec_payload(self, effective_spec: Any) -> Mapping[str, Any] | None:
+        simulation_spec = self._mapping_or_attr(
+            effective_spec,
+            "simulation_spec",
+            "simulationSpec",
+        )
+        if simulation_spec is None:
+            return None
+        if isinstance(simulation_spec, Mapping):
+            return simulation_spec
+        model_dump = getattr(simulation_spec, "model_dump", None)
+        if callable(model_dump):
+            dumped = model_dump(by_alias=True, exclude_none=True, mode="json")
+            return dumped if isinstance(dumped, Mapping) else None
+        return None
+
+    def _runtime_simulation_invoker_price(self, signal: Mapping[str, Any]) -> float | None:
+        for key in (
+            "entryPrice",
+            "entry_price",
+            "limitPrice",
+            "limit_price",
+            "price",
+            "markPrice",
+            "mark_price",
+            "lastPrice",
+            "last_price",
+            "close",
+        ):
+            value = self._coerce_float(signal.get(key))
+            if value is not None:
+                return value
+        features = signal.get("features")
+        if isinstance(features, Mapping):
+            for key in ("entryPrice", "price", "markPrice", "lastPrice", "close"):
+                value = self._coerce_float(features.get(key))
+                if value is not None:
+                    return value
+        return None
+
+    @staticmethod
+    def _runtime_simulation_exec_plan_id(
+        decision: RuntimeSimulationDecision,
+    ) -> str | None:
+        if decision.trace.get("enabled") is not True:
+            return None
+        estimate = decision.trace.get("estimate")
+        recommendations = estimate.get("recommendations") if isinstance(estimate, Mapping) else None
+        exec_plan = (
+            recommendations.get("suggested_exec_plan")
+            if isinstance(recommendations, Mapping)
+            else None
+        )
+        trace_id = str(decision.trace.get("traceId") or "").strip()
+        if isinstance(exec_plan, Mapping) and trace_id:
+            return f"{trace_id}:exec_plan"
+        return None
+
+    @staticmethod
+    def _runtime_simulation_note(decision: RuntimeSimulationDecision) -> str | None:
+        if decision.trace.get("enabled") is not True:
+            return None
+        parts = [
+            "Strategy runtime simulation",
+            f"status={decision.status}",
+            f"action={decision.action}",
+            f"mode={decision.enforcement_mode}",
+            f"reason={decision.reason}",
+        ]
+        trace_id = decision.trace.get("traceId")
+        if trace_id:
+            parts.append(f"traceId={trace_id}")
+        estimate = decision.trace.get("estimate")
+        summary = estimate.get("summary") if isinstance(estimate, Mapping) else None
+        if isinstance(summary, Mapping):
+            for key, label in (
+                ("p_loss", "pLoss"),
+                ("fill_prob_30s", "fillProb30s"),
+                ("expected_slippage", "expectedSlippage"),
+            ):
+                value = summary.get(key)
+                if isinstance(value, (int, float)):
+                    parts.append(f"{label}={value:.6g}")
+        breaches = decision.trace.get("breaches")
+        if isinstance(breaches, list) and breaches:
+            parts.append(f"breaches={len(breaches)}")
+        return "; ".join(parts)
 
     async def _resolve_pending_bar_triggers(
         self,
@@ -5445,6 +5568,73 @@ class StrategySpecService:
                     },
                 )
                 continue
+            simulation_decision = self._evaluate_runtime_simulation_for_order(
+                effective_spec=effective_spec,
+                signal=signal,
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                order_type=order_type,
+                limit_price=limit_price if order_type in {"limit", "stop_limit"} else None,
+                stop_price=stop_price if order_type in {"stop", "stop_limit"} else None,
+            )
+            simulation_trace = simulation_decision.trace
+            simulation_note = self._runtime_simulation_note(simulation_decision)
+            if simulation_decision.trace.get("enabled") is True:
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="simulation",
+                    event_name="simulation.checked",
+                    trace_type="strategy_runtime_simulation",
+                    trace_id=str(simulation_trace.get("traceId") or intent_id),
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="warning"
+                    if simulation_decision.action in {"block", "degrade"}
+                    else "info",
+                    payload={
+                        "status": simulation_decision.status,
+                        "action": simulation_decision.action,
+                        "reason": simulation_decision.reason,
+                        "enforcementMode": simulation_decision.enforcement_mode,
+                        "trace": simulation_trace,
+                    },
+                )
+            if simulation_decision.action == "block":
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_blocked",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="warning",
+                    payload={
+                        "reason": simulation_decision.reason,
+                        "simulationTrace": simulation_trace,
+                        "notes": simulation_note,
+                    },
+                )
+                continue
+            if simulation_decision.action == "degrade":
+                if simulation_decision.adjusted_quantity is not None:
+                    quantity = simulation_decision.adjusted_quantity
+                if simulation_decision.adjusted_order_type:
+                    adjusted_order_type = simulation_decision.adjusted_order_type.lower()
+                    if adjusted_order_type in {"market", "limit", "stop", "stop_limit"}:
+                        order_type = adjusted_order_type
+                limit_price = simulation_decision.adjusted_limit_price
             intent_payload = OrderIntent(
                 intentId=intent_id,
                 symbol=symbol,
@@ -5487,7 +5677,17 @@ class StrategySpecService:
                     "positionEffect": "OPEN",
                     "ibOpenClose": "O",
                     "eeRuleId": risk_rule_id,
-                    "pricingPolicy": "DIRECT_MARKET",
+                    "pricingPolicy": "strategy_runtime_simulation"
+                    if simulation_decision.trace.get("enabled") is True
+                    else "DIRECT_MARKET",
+                    "pricingTrace": simulation_trace
+                    if simulation_decision.trace.get("enabled") is True
+                    else None,
+                    "simRunId": simulation_trace.get("traceId")
+                    if simulation_decision.trace.get("enabled") is True
+                    else None,
+                    "execPlanId": self._runtime_simulation_exec_plan_id(simulation_decision),
+                    "notes": simulation_note,
                     "metricsOwnerId": f"spec-deployment:{deployment['deployment_id']}",
                     "strategyName": package_display_name,
                     **contract_identity,

@@ -131,6 +131,37 @@ __all__ = [
 
 LOGGER = logging.getLogger(__name__)
 
+_SPEC_STRATEGY_ORIGINS = {
+    "spec",
+    "strategy_spec",
+    "strategy-spec",
+    "studio",
+    "strategy_studio",
+    "strategy-studio",
+}
+_SPEC_CONFIG_KEYS = {
+    "riskManagementSpec",
+    "exitEngineSpec",
+    "orderSpec",
+    "simulationSpec",
+    "runtimeSpecs",
+    "executionWiringSpec",
+}
+
+
+def _is_spec_strategy_config(config: StrategyConfigModel) -> bool:
+    origin = str(getattr(config, "strategy_origin", "") or "").strip().lower()
+    if origin in _SPEC_STRATEGY_ORIGINS:
+        return True
+    parameters = getattr(config, "parameters", None)
+    if not isinstance(parameters, Mapping):
+        return False
+    if str(parameters.get("kind") or "").strip() == "StrategySpec":
+        return True
+    if any(key in parameters for key in _SPEC_CONFIG_KEYS):
+        return True
+    return False
+
 _MARKET_DATA_OWNER_ID = "strategy-service"
 _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP = 20.0
 _MARKET_DATA_COORDINATOR_CALL_TIMEOUT_CAP = 20.0
@@ -6216,18 +6247,6 @@ class StrategyServiceResources:
                 exit_intent_recorder = _record_exit_intent
                 if self.stop_handler is not None:
                     self.stop_handler._exit_intent_recorder = _record_exit_intent
-            runtime_simulation_recorder = None
-            if self.runtime_simulation_repository is not None:
-                async def _record_runtime_simulation(payload: Mapping[str, Any]) -> None:
-                    await self.runtime_simulation_repository.record_decision(
-                        strategy_id=str(payload.get("strategy_id") or ""),
-                        strategy_name=payload.get("strategy_name"),
-                        order=payload.get("order") if isinstance(payload.get("order"), Mapping) else {},
-                        decision=payload.get("decision") if isinstance(payload.get("decision"), Mapping) else {},
-                        order_status=str(payload.get("order_status") or ""),
-                    )
-
-                runtime_simulation_recorder = _record_runtime_simulation
             self.order_executor = StrategyOrderExecutor(
                 self.orders_client,
                 risk_manager=self.risk_manager,
@@ -6241,7 +6260,6 @@ class StrategyServiceResources:
                 news_trade_execution_repository=self.news_trade_execution_repository,
                 exit_position_epsilon=getattr(settings, "exit_position_epsilon", 1e-4),
                 exit_intent_recorder=exit_intent_recorder,
-                strategy_runtime_simulation_recorder=runtime_simulation_recorder,
             )
         if (
             self.stop_handler is None
@@ -6575,15 +6593,10 @@ class StrategyServiceResources:
         for target, keys in {
             "workflow_id": ("workflow_id", "workflowId"),
             "spec_hash": ("spec_hash", "specHash"),
-            "simulationSpec": ("simulationSpec", "simulation_spec"),
         }.items():
             for key in keys:
                 value = parameters.get(key)
                 if value is None:
-                    continue
-                if target == "simulationSpec":
-                    if isinstance(value, Mapping):
-                        metadata[target] = dict(value)
                     continue
                 normalised = _normalise(value)
                 if normalised is not None:
@@ -6757,6 +6770,17 @@ class StrategyServiceResources:
         records = await self.repository.list()
         for record in records:
             config = record.to_config()
+            if _is_spec_strategy_config(config):
+                LOGGER.info(
+                    "Skipping StrategySpec-owned config in legacy strategy service",
+                    extra={
+                        "event": "strategy.legacy.skip_spec_config",
+                        "strategy_id": record.id,
+                        "strategy_name": record.name,
+                        "strategy_origin": config.strategy_origin,
+                    },
+                )
+                continue
             try:
                 strategy = self.registry.create_instance(config)
             except StrategyRegistrationError:

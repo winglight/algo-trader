@@ -1790,6 +1790,12 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
       usage: 'Point this to the profile that best matches the current validation workflow.',
       strategyTypes: 'Example: default_historical_replay, shadow_live, counterfactual_batch.'
     },
+    'simulation.mode': {
+      summary: 'Runtime enforcement mode for order-impact simulation.',
+      goal: 'Controls whether simulation only records impact or may block/degrade an order before submission.',
+      usage: 'Use shadow to record notes and traces without changing orders; use block or degrade only after review.',
+      strategyTypes: 'Default: shadow. Options: advisory, block, degrade.'
+    },
     'simulation.profileName': {
       summary: 'Human-readable name for the first simulation profile.',
       goal: 'Makes simulation runs easier to identify in reports and review screens.',
@@ -3007,6 +3013,8 @@ const DEFAULT_ORDER_SPEC = {
 const DEFAULT_SIMULATION_SPEC = {
   schemaVersion: 'simulation.v2',
   enabled: true,
+  mode: 'shadow',
+  enforcementMode: 'shadow',
   defaultProfileId: 'default_historical_replay',
   profiles: [
     {
@@ -3020,6 +3028,41 @@ const DEFAULT_SIMULATION_SPEC = {
       orderModel: { useOrderSpec: true }
     }
   ]
+};
+
+const normalizeSimulationMode = (value: unknown): string => {
+  const token = String(value ?? '').trim().toLowerCase().replace(/-/g, '_');
+  if (['shadow', 'dry_run', 'dry_run_shadow'].includes(token)) {
+    return 'shadow';
+  }
+  if (['advisory', 'advise', 'warn', 'warning'].includes(token)) {
+    return 'advisory';
+  }
+  if (['block', 'blocking'].includes(token)) {
+    return 'block';
+  }
+  if (['degrade', 'degraded'].includes(token)) {
+    return 'degrade';
+  }
+  return 'shadow';
+};
+
+const normalizeSimulationSpec = (spec?: Record<string, unknown> | null): Record<string, unknown> => {
+  const current = asRecord(spec);
+  const mode = normalizeSimulationMode(current.mode ?? current.enforcementMode);
+  const profiles = Array.isArray(current.profiles) && current.profiles.length
+    ? current.profiles
+    : cloneJson(DEFAULT_SIMULATION_SPEC.profiles);
+  return {
+    ...cloneJson(DEFAULT_SIMULATION_SPEC),
+    ...current,
+    schemaVersion: String(current.schemaVersion ?? DEFAULT_SIMULATION_SPEC.schemaVersion),
+    enabled: current.enabled ?? DEFAULT_SIMULATION_SPEC.enabled,
+    mode,
+    enforcementMode: mode,
+    defaultProfileId: current.defaultProfileId ?? DEFAULT_SIMULATION_SPEC.defaultProfileId,
+    profiles
+  };
 };
 
 const mergeOrderSpecDefaults = (spec?: Record<string, unknown> | null): Record<string, unknown> => {
@@ -3726,7 +3769,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const currentRiskSpec = (workflowDraft?.runtimeSpecs?.riskSpec ?? DEFAULT_RISK_SPEC) as Record<string, unknown>;
   const currentEeSpec = (workflowDraft?.runtimeSpecs?.eeSpec ?? DEFAULT_EE_SPEC) as Record<string, unknown>;
   const currentOrderSpec = mergeOrderSpecDefaults(workflowDraft?.runtimeSpecs?.orderSpec as Record<string, unknown> | undefined);
-  const currentSimulationSpec = (workflowDraft?.simulationSpec ?? DEFAULT_SIMULATION_SPEC) as Record<string, unknown>;
+  const currentSimulationSpec = normalizeSimulationSpec(workflowDraft?.simulationSpec as Record<string, unknown> | undefined);
   const openSpecEditor = useCallback(
     (kind: SpecEditorKind) => {
       const nextDraft =
@@ -5174,7 +5217,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       if (kind === 'simulation') {
         return {
           ...current,
-          simulationSpec: cloneJson(draft)
+          simulationSpec: cloneJson(normalizeSimulationSpec(draft))
         };
       }
       return {
@@ -6659,9 +6702,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       }
     });
   const applyWorkflowTickSizeToSimulationSpec = (spec: Record<string, unknown>): Record<string, unknown> => {
-    const profiles = Array.isArray(spec.profiles) ? (spec.profiles as Array<Record<string, unknown>>) : [];
-    return {
-      ...spec,
+    const normalized = normalizeSimulationSpec(spec);
+    const profiles = Array.isArray(normalized.profiles) ? (normalized.profiles as Array<Record<string, unknown>>) : [];
+    return normalizeSimulationSpec({
+      ...normalized,
       profiles: profiles.map((profile) => ({
         ...profile,
         executionModel: {
@@ -6669,7 +6713,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           tickSize: workflowSuggestedOrderTick.tickSize
         }
       }))
-    };
+    });
   };
   const simulationProfilesDraft = Array.isArray(specEditorDraft.profiles) ? (specEditorDraft.profiles as Array<Record<string, unknown>>) : [];
   const simulationProfileDraft = asRecord(simulationProfilesDraft[0]);
@@ -8062,6 +8106,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                       setSpecEditorDraft(
                         cloneJson(applyWorkflowTickSizeToSimulationSpec({
                           enabled: true,
+                          mode: 'shadow',
+                          enforcementMode: 'shadow',
                           defaultProfileId: 'default_historical_replay',
                           profiles: [
                             {
@@ -8093,6 +8139,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                       setSpecEditorDraft(
                         cloneJson(applyWorkflowTickSizeToSimulationSpec({
                           enabled: true,
+                          mode: 'shadow',
+                          enforcementMode: 'shadow',
                           defaultProfileId: 'shadow_live',
                           profiles: [
                             {
@@ -8124,6 +8172,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                       setSpecEditorDraft(
                         cloneJson(applyWorkflowTickSizeToSimulationSpec({
                           enabled: true,
+                          mode: 'shadow',
+                          enforcementMode: 'shadow',
                           defaultProfileId: 'counterfactual_batch',
                           profiles: [
                             {
@@ -8172,6 +8222,21 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         onChange={(event) => setSpecEditorDraft((current) => ({ ...current, defaultProfileId: event.target.value }))}
                         placeholder="default_historical_replay"
                       />
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Runtime mode" detail={getSpecFieldDetail('simulation.mode')}>
+                      <select
+                        className={styles.formInput}
+                        value={normalizeSimulationMode(specEditorDraft.mode ?? specEditorDraft.enforcementMode)}
+                        onChange={(event) => {
+                          const mode = normalizeSimulationMode(event.target.value);
+                          setSpecEditorDraft((current) => ({ ...current, mode, enforcementMode: mode }));
+                        }}
+                      >
+                        <option value="shadow">Shadow</option>
+                        <option value="advisory">Advisory</option>
+                        <option value="block">Block</option>
+                        <option value="degrade">Degrade</option>
+                      </select>
                     </FieldInfoWrap>
                   </div>
                 </div>

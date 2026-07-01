@@ -48,6 +48,9 @@ def test_default_simulation_spec_shape_is_schema_valid() -> None:
 
     assert parsed.schema_version == "simulation.v2"
     assert parsed.enabled is True
+    assert parsed.mode == "shadow"
+    assert parsed.enforcement_mode == "shadow"
+    assert parsed.model_dump(by_alias=True)["enforcementMode"] == "shadow"
 
 
 def test_risk_service_ignores_order_runner_exit_protection_env_rollout_settings() -> None:

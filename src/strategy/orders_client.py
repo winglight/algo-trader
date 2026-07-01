@@ -19,10 +19,6 @@ import httpx
 
 from src.common.orders import OrderSide
 from src.common.order_submission_validation import normalize_order_submission_payload
-from src.common.strategy_runtime_simulation import (
-    RuntimeSimulationDecision,
-    evaluate_strategy_runtime_simulation,
-)
 from src.common import risk_runtime
 from src.orders.models import OrderSource, OrderType
 from src.database import StrategyFeedbackRepository
@@ -773,7 +769,6 @@ SnapshotPositionLookup = Callable[
 StrategyMetadataProvider = Callable[[BaseStrategy], Mapping[str, Any]]
 ManualInterventionCallback = Callable[[Mapping[str, Any]], Awaitable[None] | None]
 ExitIntentRecorder = Callable[[Mapping[str, Any]], Awaitable[None] | None]
-StrategyRuntimeSimulationRecorder = Callable[[Mapping[str, Any]], Awaitable[None] | None]
 
 
 class StrategyOrderExecutor:
@@ -794,7 +789,6 @@ class StrategyOrderExecutor:
         news_trade_execution_repository: NewsTradeExecutionRepository | None = None,
         exit_position_epsilon: float = 1e-4,
         exit_intent_recorder: ExitIntentRecorder | None = None,
-        strategy_runtime_simulation_recorder: StrategyRuntimeSimulationRecorder | None = None,
     ) -> None:
         self._client = client
         self._risk_manager = risk_manager
@@ -814,7 +808,6 @@ class StrategyOrderExecutor:
         self._exit_cooldown_cache: dict[str, datetime] = {}
         self._entry_submission_cache: dict[str, datetime] = {}
         self._exit_intent_recorder = exit_intent_recorder
-        self._strategy_runtime_simulation_recorder = strategy_runtime_simulation_recorder
 
     @property
     def logger(self) -> logging.Logger:
@@ -897,40 +890,6 @@ class StrategyOrderExecutor:
                     status="rejected",
                     order_id=None,
                     reason=risk_reason or "risk_blocked",
-                )
-                continue
-
-            simulation_decision = self._apply_strategy_runtime_simulation(
-                strategy,
-                submission=submission,
-                order=order,
-            )
-            await self._record_strategy_runtime_simulation(
-                strategy,
-                submission=submission,
-                order=order,
-                decision=simulation_decision,
-                order_status="blocked" if simulation_decision.action == "block" else "pre_submit",
-            )
-            if simulation_decision.action == "block":
-                self.logger.info(
-                    "Order %d/%d for %s blocked by strategy runtime simulation",
-                    index,
-                    order_count,
-                    strategy.name,
-                )
-                await self._record_execution_result(
-                    strategy,
-                    order=order,
-                    submission=submission,
-                    status="rejected",
-                    reason=simulation_decision.reason,
-                )
-                await self._record_news_trade_execution(
-                    order,
-                    status="rejected",
-                    order_id=None,
-                    reason=simulation_decision.reason,
                 )
                 continue
 
@@ -2834,14 +2793,6 @@ class StrategyOrderExecutor:
         if invoker_price is not None:
             submission.invoker_price = invoker_price
             raw_payload["invoker_price"] = invoker_price
-        simulation_spec = _first_metadata_value(
-            order,
-            metadata_overrides,
-            "simulationSpec",
-            "simulation_spec",
-        )
-        if isinstance(simulation_spec, Mapping):
-            raw_payload["simulationSpec"] = dict(simulation_spec)
         runtime_config = getattr(strategy, "runtime_config", None)
         runtime_name = getattr(runtime_config, "name", None) if runtime_config else None
         if isinstance(runtime_name, str):
@@ -2977,156 +2928,6 @@ class StrategyOrderExecutor:
         if isinstance(spec_risk_notes, str) and spec_risk_notes.strip() and spec_risk_notes.strip() not in final_notes:
             final_notes = f"{final_notes} | {spec_risk_notes.strip()}"
         submission.notes = final_notes[:1024]
-
-    def _apply_strategy_runtime_simulation(
-        self,
-        strategy: BaseStrategy,
-        *,
-        submission: OrderSubmissionRequest,
-        order: Mapping[str, Any],
-    ) -> RuntimeSimulationDecision:
-        simulation_spec = self._resolve_strategy_simulation_spec(
-            strategy,
-            submission=submission,
-            order=order,
-        )
-        decision = evaluate_strategy_runtime_simulation(
-            simulation_spec=simulation_spec,
-            order=order,
-            symbol=submission.symbol,
-            side=submission.side.value,
-            quantity=submission.quantity,
-            order_type=submission.order_type.value,
-            limit_price=submission.limit_price,
-            stop_price=submission.stop_price,
-            invoker_price=submission.invoker_price,
-        )
-        if decision.trace.get("enabled") is True:
-            submission.pricing_policy = "strategy_runtime_simulation"
-            submission.pricing_trace_json = decision.trace
-            exec_plan = (
-                decision.trace.get("estimate", {})
-                .get("recommendations", {})
-                .get("suggested_exec_plan")
-            )
-            if isinstance(exec_plan, Mapping) and submission.exec_plan_id is None:
-                trace_id = str(decision.trace.get("traceId") or "")
-                if trace_id:
-                    submission.exec_plan_id = f"{trace_id}:exec_plan"
-            if submission.sim_run_id is None:
-                trace_id = str(decision.trace.get("traceId") or "")
-                if trace_id:
-                    submission.sim_run_id = trace_id
-
-        if decision.action == "degrade":
-            if decision.adjusted_quantity is not None:
-                submission.quantity = decision.adjusted_quantity
-            if decision.adjusted_order_type:
-                try:
-                    submission.order_type = OrderType(decision.adjusted_order_type.upper())
-                except ValueError:
-                    self.logger.warning(
-                        "Strategy runtime simulation suggested unsupported order type %s",
-                        decision.adjusted_order_type,
-                    )
-            submission.limit_price = decision.adjusted_limit_price
-
-        if decision.status not in {"disabled"}:
-            self._log_telemetry_event(
-                strategy,
-                f"Strategy runtime simulation {decision.status}: {decision.reason}",
-                level="WARN" if decision.action == "block" else "INFO",
-                tone="warning" if decision.action in {"block", "degrade"} else "neutral",
-                details=decision.trace,
-            )
-        return decision
-
-    def _resolve_strategy_simulation_spec(
-        self,
-        strategy: BaseStrategy,
-        *,
-        submission: OrderSubmissionRequest,
-        order: Mapping[str, Any],
-    ) -> Mapping[str, Any] | None:
-        for value in (
-            order.get("simulationSpec"),
-            order.get("simulation_spec"),
-            _get_metadata_value(order, "simulationSpec"),
-            _get_metadata_value(order, "simulation_spec"),
-        ):
-            if isinstance(value, Mapping):
-                return value
-        raw_payload = submission.raw_payload
-        if isinstance(raw_payload, Mapping):
-            for key in ("simulationSpec", "simulation_spec"):
-                value = raw_payload.get(key)
-                if isinstance(value, Mapping):
-                    return value
-            metadata = raw_payload.get("metadata")
-            if isinstance(metadata, Mapping):
-                for key in ("simulationSpec", "simulation_spec"):
-                    value = metadata.get(key)
-                    if isinstance(value, Mapping):
-                        return value
-        for attr in ("simulation_spec", "simulationSpec"):
-            value = getattr(strategy, attr, None)
-            if isinstance(value, Mapping):
-                return value
-            model_dump = getattr(value, "model_dump", None)
-            if callable(model_dump):
-                try:
-                    dumped = model_dump(by_alias=True, exclude_none=True, mode="json")
-                except TypeError:
-                    dumped = model_dump()
-                if isinstance(dumped, Mapping):
-                    return dumped
-        return None
-
-    async def _record_strategy_runtime_simulation(
-        self,
-        strategy: BaseStrategy,
-        *,
-        submission: OrderSubmissionRequest,
-        order: Mapping[str, Any],
-        decision: RuntimeSimulationDecision,
-        order_status: str | None,
-    ) -> None:
-        recorder = self._strategy_runtime_simulation_recorder
-        if recorder is None or decision.trace.get("enabled") is not True:
-            return
-        payload = {
-            "strategy_id": str(getattr(submission, "strategy", None) or getattr(strategy, "identifier", None) or getattr(strategy, "name", "")),
-            "strategy_name": getattr(submission, "strategy_name", None) or getattr(strategy, "name", None),
-            "order": submission.as_payload(),
-            "raw_order": dict(order),
-            "order_status": order_status,
-            "decision": {
-                "status": decision.status,
-                "action": decision.action,
-                "reason": decision.reason,
-                "enforcement_mode": decision.enforcement_mode,
-                "trace": decision.trace,
-                "sim_run_id": submission.sim_run_id,
-                "exec_plan_id": submission.exec_plan_id,
-                "decision_trace_id": submission.decision_trace_id,
-                "workflow_id": submission.workflow_id,
-                "spec_hash": submission.spec_hash,
-            },
-        }
-        try:
-            result = recorder(payload)
-            if inspect.isawaitable(result):
-                await result
-        except Exception:
-            self.logger.exception(
-                "Failed to persist strategy runtime simulation decision",
-                extra={
-                    "event": "strategy.runtime_simulation.persist_failed",
-                    "strategy": getattr(strategy, "name", None),
-                    "symbol": submission.symbol,
-                    "trace_id": decision.trace.get("traceId"),
-                },
-            )
 
     def _resolve_annotation_position(
         self,
