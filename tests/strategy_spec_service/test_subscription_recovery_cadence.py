@@ -577,8 +577,21 @@ def test_subscription_summary_clamps_processed_time_to_binding_latest_bar() -> N
     assert summaries[0]["payload"]["lastProcessedBarAt"] == latest_hour_bar.isoformat()
 
 
+def test_history_item_timestamp_prefers_closed_bar_end() -> None:
+    start_at = datetime(2026, 7, 1, 7, 40, tzinfo=timezone.utc)
+    end_at = datetime(2026, 7, 1, 7, 45, tzinfo=timezone.utc)
+
+    assert StrategySpecService._history_item_timestamp(
+        {
+            "timestamp": start_at.isoformat(),
+            "end": end_at.isoformat(),
+            "is_closed": True,
+        }
+    ) == end_at.isoformat()
+
+
 @pytest.mark.asyncio
-async def test_unprocessed_live_push_wakes_runtime_without_redis_manager() -> None:
+async def test_unprocessed_live_push_recovers_subscription_without_event_wakeup() -> None:
     service = StrategySpecService()
     calls: list[tuple[str, int]] = []
 
@@ -614,11 +627,11 @@ async def test_unprocessed_live_push_wakes_runtime_without_redis_manager() -> No
         ],
     )
 
-    assert calls == [("ensure", 8), ("wake", 8), ("recover", 8), ("run_once", 8)]
+    assert calls == [("ensure", 8), ("recover", 8), ("run_once", 8)]
 
 
 @pytest.mark.asyncio
-async def test_background_subscription_sync_wakes_unprocessed_live_push() -> None:
+async def test_background_subscription_sync_does_not_execute_unprocessed_live_push() -> None:
     now = datetime.now(timezone.utc)
     deployment = {
         "deployment_id": 8,
@@ -689,7 +702,6 @@ async def test_background_subscription_sync_wakes_unprocessed_live_push() -> Non
     assert await service.synchronize_running_market_data_subscriptions() is True
 
     assert calls == [
-        ("wake_unprocessed", 8),
         ("sync_history", 8),
         ("ensure_subscriptions", 8),
     ]

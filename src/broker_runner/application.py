@@ -274,35 +274,60 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     @app.post("/broker/streams/historical-bars")
     async def historical_bar_stream(payload: Mapping[str, Any]) -> dict[str, Any]:
         manager = _stream_manager(app)
-        stream = await adapter.stream_historical_bars(**_market_kwargs(payload))
+        market_kwargs = _market_kwargs(payload)
+
+        async def stream_factory() -> Any:
+            return await adapter.stream_historical_bars(**market_kwargs)
+
+        stream = await stream_factory()
         handle = await manager.start_stream(
-            "historical_bars", stream, req_id=getattr(stream, "req_id", None)
+            "historical_bars",
+            stream,
+            req_id=getattr(stream, "req_id", None),
+            retry_factory=stream_factory,
         )
         return dataclass_to_payload(handle)
 
     @app.post("/broker/streams/realtime-price")
     async def realtime_price_stream(payload: Mapping[str, Any]) -> dict[str, Any]:
         manager = _stream_manager(app)
-        stream = await adapter.stream_real_time_price(
-            payload.get("contract", payload),
-            snapshot=bool(payload.get("snapshot", False)),
-        )
+        contract = payload.get("contract", payload)
+        snapshot = bool(payload.get("snapshot", False))
+
+        async def stream_factory() -> Any:
+            return await adapter.stream_real_time_price(contract, snapshot=snapshot)
+
+        stream = await stream_factory()
         handle = await manager.start_stream(
-            "realtime_price", stream, req_id=getattr(stream, "req_id", None)
+            "realtime_price",
+            stream,
+            req_id=getattr(stream, "req_id", None),
+            retry_factory=stream_factory,
         )
         return dataclass_to_payload(handle)
 
     @app.post("/broker/streams/tick-by-tick")
     async def tick_by_tick_stream(payload: Mapping[str, Any]) -> dict[str, Any]:
         manager = _stream_manager(app)
-        stream = await adapter.stream_tick_by_tick_data(
-            payload.get("contract", payload),
-            tick_type=str(payload.get("tick_type") or "BidAsk"),
-            number_of_ticks=int(payload.get("number_of_ticks") or 0),
-            ignore_size=bool(payload.get("ignore_size", False)),
-        )
+        contract = payload.get("contract", payload)
+        tick_type = str(payload.get("tick_type") or "BidAsk")
+        number_of_ticks = int(payload.get("number_of_ticks") or 0)
+        ignore_size = bool(payload.get("ignore_size", False))
+
+        async def stream_factory() -> Any:
+            return await adapter.stream_tick_by_tick_data(
+                contract,
+                tick_type=tick_type,
+                number_of_ticks=number_of_ticks,
+                ignore_size=ignore_size,
+            )
+
+        stream = await stream_factory()
         handle = await manager.start_stream(
-            "tick_by_tick", stream, req_id=getattr(stream, "req_id", None)
+            "tick_by_tick",
+            stream,
+            req_id=getattr(stream, "req_id", None),
+            retry_factory=stream_factory,
         )
         return dataclass_to_payload(handle)
 

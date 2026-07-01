@@ -7,7 +7,24 @@ import pytest
 from src.ib.client import IBAsyncClient
 from src.ib import client as ib_client_module
 from src.common.ib_gateway import IBGatewaySettings
-from src.ib.exceptions import IBConnectionError
+from src.ib.exceptions import IBConnectionError, IBMarketDataError
+
+
+class _Event:
+    def __init__(self):
+        self.handlers = []
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def __isub__(self, handler):
+        self.handlers.remove(handler)
+        return self
+
+    def emit(self, *args):
+        for handler in list(self.handlers):
+            handler(*args)
 
 
 class _IBWithTimeout:
@@ -44,6 +61,43 @@ class _ConnectedIB:
 class _DisconnectedIB:
     def isConnected(self) -> bool:
         return False
+
+
+class _HistoricalBars(list):
+    def __init__(self, *items, req_id: int = 1, ib=None):
+        super().__init__(items)
+        self.reqId = req_id
+        self.ib = ib
+        self.updateEvent = _Event()
+
+
+class _IBWithHistoricalStream:
+    def __init__(self):
+        self.errorEvent = _Event()
+        self.bars = _HistoricalBars(
+            SimpleNamespace(
+                time=datetime(2026, 7, 1, 4, 45, tzinfo=timezone.utc),
+                open=1.0,
+                high=2.0,
+                low=0.5,
+                close=1.5,
+                volume=10,
+                wap=None,
+                barCount=None,
+            ),
+            req_id=77,
+            ib=self,
+        )
+        self.cancelled = False
+
+    def isConnected(self) -> bool:
+        return True
+
+    async def reqHistoricalDataAsync(self, *args, **kwargs):
+        return self.bars
+
+    def cancelHistoricalData(self, _bars):
+        self.cancelled = True
 
 
 @pytest.mark.asyncio
@@ -121,6 +175,33 @@ async def test_async_timeout_reconnects_when_client_is_disconnected(monkeypatch)
         await client._execute_with_reconnect_async(timeout_call)
 
     assert reconnect_reasons == ["async_call_timeout:timeout_call"]
+
+
+@pytest.mark.asyncio
+async def test_historical_stream_raises_when_live_updates_disconnect(monkeypatch):
+    client = IBAsyncClient(IBGatewaySettings())
+    fake = _IBWithHistoricalStream()
+
+    async def fake_ensure_connected():
+        client._ib = fake
+        return fake
+
+    async def fake_run(func):
+        return await func(fake)
+
+    monkeypatch.setattr(client, "ensure_connected", fake_ensure_connected)
+    monkeypatch.setattr(client, "_run_with_ib_async", fake_run)
+
+    stream = await client.stream_historical_bars(object(), keep_up_to_date=True)
+    first = await asyncio.wait_for(stream.__anext__(), timeout=1)
+    assert first.close == 1.5
+
+    fake.errorEvent.emit(77, 10182, "Failed to request live updates (disconnected).", None)
+
+    with pytest.raises(IBMarketDataError, match="live updates disconnected"):
+        await asyncio.wait_for(stream.__anext__(), timeout=1)
+
+    assert fake.cancelled is True
 
 
 def test_build_historical_bar_falls_back_to_time_attribute() -> None:

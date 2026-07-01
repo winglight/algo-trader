@@ -80,6 +80,24 @@ async def test_client_pnl_request_does_not_forward_account_query_param() -> None
     ]
 
 
+@pytest.mark.asyncio
+async def test_client_runs_registered_resubscribe_tasks_on_connection_restore() -> None:
+    client = BrokerRunnerClient(_FakeResolver())
+    calls = 0
+
+    async def resubscribe() -> None:
+        nonlocal calls
+        calls += 1
+
+    client.add_resub_task(resubscribe)
+    client._schedule_resubscribe(reason="connection_state:connected")
+    task = client._resub_task
+    assert task is not None
+    await task
+
+    assert calls == 1
+
+
 def test_sim_historical_bars_are_valid_ohlcv() -> None:
     with TestClient(create_app()) as client:
         bars = client.post(
