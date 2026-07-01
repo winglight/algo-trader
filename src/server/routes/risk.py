@@ -66,6 +66,14 @@ def _handle_response_error(exc: RiskServiceResponseError) -> HTTPException:
     )
 
 
+def _is_disabled_legacy_global_rule(rule: RiskRulePayload) -> bool:
+    if rule.enabled:
+        return False
+    if rule.symbol is not None:
+        return False
+    return (rule.rule_type or "").strip().lower() != "exit_template"
+
+
 async def _maybe_fetch_guardrails(request: Request) -> dict[str, object] | None:
     strategy_client = getattr(request.app.state, "strategy_client", None)
     if strategy_client is None or not hasattr(strategy_client, "get_guardrails_config"):
@@ -118,7 +126,14 @@ async def get_risk_overview(
             client.metrics_summary(),
             client.list_events(limit=limit),
         )
-        return RiskOverviewResponse(rules=rules, metrics=metrics, events=events)
+        visible_rules = RiskRuleListResponse(
+            items=[
+                rule
+                for rule in rules.items
+                if not _is_disabled_legacy_global_rule(rule)
+            ]
+        )
+        return RiskOverviewResponse(rules=visible_rules, metrics=metrics, events=events)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

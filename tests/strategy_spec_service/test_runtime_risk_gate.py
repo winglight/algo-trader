@@ -166,6 +166,17 @@ class _DeploymentListRepository(_FakeRepository):
         return list(self.deployments)
 
 
+class _RuntimeLogPublishRepository(_FakeRepository):
+    def __init__(self, deployment: dict) -> None:
+        super().__init__()
+        self.deployment = deployment
+
+    async def get_deployment(self, deployment_id: int):
+        if int(self.deployment.get("deployment_id") or 0) == deployment_id:
+            return dict(self.deployment)
+        return None
+
+
 class _ExitCooldownRepository(_FakeRepository):
     async def find_latest_attributed_exit_order_for_spec(self, **_kwargs):
         return {
@@ -861,6 +872,70 @@ class _RuntimeTriggerRepository(_FakeRepository):
 
     async def list_runtime_events(self, **_kwargs):
         return await super().list_runtime_events(**_kwargs)
+
+
+class _HistoryBarCache:
+    def __init__(self, bars: list[dict]) -> None:
+        self.bars = bars
+
+    async def read_bars(self, **_kwargs):
+        limit = _kwargs.get("limit")
+        if limit is not None:
+            return self.bars[-int(limit) :]
+        return list(self.bars)
+
+
+@pytest.mark.asyncio
+async def test_pending_bar_triggers_use_latest_closed_bar_only() -> None:
+    deployment = {
+        "deployment_id": 8,
+        "package_id": 7,
+        "version_id": 31,
+        "status": "running",
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_5m": "2026-07-01T09:15:00+00:00",
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+    }
+    service = StrategySpecService(repository=_RuntimeTriggerRepository(deployment))
+    service._history_bar_cache = _HistoryBarCache(  # type: ignore[assignment]
+        [
+            {
+                "timestamp": "2026-07-01T08:55:00+00:00",
+                "start": "2026-07-01T08:55:00+00:00",
+                "end": "2026-07-01T09:00:00+00:00",
+                "is_closed": True,
+            },
+            {
+                "timestamp": "2026-07-01T09:15:00+00:00",
+                "start": "2026-07-01T09:15:00+00:00",
+                "end": "2026-07-01T09:20:00+00:00",
+                "is_closed": True,
+            },
+            {
+                "timestamp": "2026-07-01T09:20:00+00:00",
+                "start": "2026-07-01T09:20:00+00:00",
+                "end": "2026-07-01T09:25:00+00:00",
+                "is_closed": True,
+            },
+        ]
+    )
+
+    triggers = await service._resolve_pending_bar_triggers(  # noqa: SLF001
+        deployment=deployment,
+        bundle=SimpleNamespace(),
+    )
+
+    assert [item["barEnd"] for item in triggers or []] == ["2026-07-01T09:25:00+00:00"]
 
 
 class _StartDeploymentRepository(_RuntimeTriggerRepository):
@@ -1728,6 +1803,46 @@ async def test_record_workflow_runtime_events_writes_risk_node_log() -> None:
     assert risk_event["payload"]["decision"]["reason"] == "trend_guardrails blocked entry"
     assert risk_event["payload"]["stats"]["block"] == 1
     assert risk_event["payload"]["guardrails"]["preEntryRisk"]["decision"] == "block"
+
+
+@pytest.mark.asyncio
+async def test_record_workflow_runtime_events_publishes_updated_log_groups() -> None:
+    repository = _RuntimeLogPublishRepository(_deployment_row(deployment_id=8))
+    publisher = _FakeEventPublisher()
+    service = StrategySpecService(repository=repository, event_publisher=publisher)
+
+    await service._record_workflow_runtime_events(
+        deployment={"deployment_id": 8, "package_id": 3, "version_id": 5},
+        run_id="run-1",
+        workflow_events=[
+            {
+                "nodeId": "trend_guardrails",
+                "nodeType": "risk.trend_guardrails",
+                "kind": "node_completed",
+                "timestamp": "2026-06-03T11:40:15Z",
+                "metrics": {
+                    "explain": {
+                        "decision": {
+                            "action": "HOLD",
+                            "reason": "trend_guardrails blocked entry",
+                        },
+                        "summary": {"message": "risk gate evaluated"},
+                    }
+                },
+            }
+        ],
+    )
+
+    runtime_messages = [
+        payload for channel, payload in publisher.messages if channel == "strategy_spec.runtime"
+    ]
+    assert len(runtime_messages) == 1
+    payload = runtime_messages[0]
+    assert payload["deploymentId"] == 8
+    assert payload["reason"] == "runtime_events_recorded"
+    risk_logs = payload["runtimeLogGroups"]["risk"]
+    assert risk_logs[0]["eventName"] == "workflow.risk_node_evaluated"
+    assert risk_logs[0]["payload"]["summary"]["message"] == "risk gate evaluated"
 
 
 @pytest.mark.asyncio

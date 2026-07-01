@@ -4692,7 +4692,7 @@ class MarketDataService:
         if watermark is not None and matched_timestamp <= watermark:
             return
         await self._handle_bar_update(handle, matched)
-        LOGGER.warning(
+        LOGGER.info(
             "Closed bar confirmed from precise historical fetch",
             extra={
                 "event": "market_data.bar.close_confirmation_published",

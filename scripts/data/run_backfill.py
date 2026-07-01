@@ -187,16 +187,26 @@ def _resolve_ib_settings(args: argparse.Namespace) -> IBGatewaySettings:
     env_path = ROOT_DIR / ".env"
     if env_path.exists():
         env_map.update(load_env_file(env_path))
+    broker_runner_path = ROOT_DIR / "config" / "broker_runner_service.env"
+    if broker_runner_path.exists():
+        env_map.update(load_env_file(broker_runner_path))
     else:
-        fallback_path = ROOT_DIR / "config" / "market_data_service.env"
-        if fallback_path.exists():
-            env_map.update(load_env_file(fallback_path))
-        else:
-            example_path = ROOT_DIR / ".env.example"
-            if example_path.exists():
-                env_map.update(load_env_file(example_path))
+        broker_runner_example_path = ROOT_DIR / "config" / "broker_runner_service.env.example"
+        if broker_runner_example_path.exists():
+            env_map.update(load_env_file(broker_runner_example_path))
+    fallback_path = ROOT_DIR / "config" / "market_data_service.env"
+    if fallback_path.exists():
+        env_map.update(load_env_file(fallback_path))
+    elif not env_path.exists():
+        example_path = ROOT_DIR / ".env.example"
+        if example_path.exists():
+            env_map.update(load_env_file(example_path))
     env_map.update(os.environ)
-    settings = IBGatewaySettings.from_env(env=env_map)
+    broker_runner_ib_configured = any(key.startswith("BROKER_RUNNER_IB_") for key in env_map)
+    if broker_runner_ib_configured:
+        settings = IBGatewaySettings.from_env(prefix="BROKER_RUNNER_IB_", env=env_map)
+    else:
+        settings = IBGatewaySettings.from_env(env=env_map)
     if args.ib_host:
         settings.host = args.ib_host
     if args.ib_port:
@@ -212,30 +222,37 @@ def _resolve_ib_settings(args: argparse.Namespace) -> IBGatewaySettings:
 
     client_id = args.ib_client_id
     if client_id is None:
-        env_id = os.getenv("IB_BACKFILL_CLIENT_ID")
+        env_id = env_map.get("IB_BACKFILL_CLIENT_ID")
         if env_id:
             try:
                 client_id = int(env_id)
             except ValueError:
                 client_id = None
-    if client_id is None:
-        env_id = os.getenv("IB_CLIENT_ID")
+    if client_id is None and not broker_runner_ib_configured:
+        env_id = env_map.get("IB_CLIENT_ID")
         if env_id:
             try:
                 client_id = int(env_id) + 1
             except ValueError:
                 client_id = None
-    if client_id is None:
-        client_id = 101
-    settings.client_id = client_id
+    if client_id is None and broker_runner_ib_configured:
+        client_id = (
+            settings.client_id_fallbacks[0]
+            if settings.client_id_fallbacks
+            else settings.client_id + 1
+        )
+    if client_id is not None:
+        settings.client_id = client_id
 
     fallback_value = args.ib_client_id_fallbacks
     if not fallback_value:
-        fallback_value = os.getenv("IB_BACKFILL_CLIENT_ID_FALLBACKS")
+        fallback_value = env_map.get("IB_BACKFILL_CLIENT_ID_FALLBACKS")
     if fallback_value:
         settings.client_id_fallbacks = _parse_client_id_fallbacks(fallback_value)
-    else:
-        settings.client_id_fallbacks = tuple(range(client_id + 1, client_id + 6))
+    elif not settings.client_id_fallbacks:
+        settings.client_id_fallbacks = tuple(
+            range(settings.client_id + 1, settings.client_id + 6)
+        )
 
     settings.validate()
     return settings
@@ -1078,14 +1095,27 @@ def main() -> None:
     env_path = ROOT_DIR / ".env"
     if env_path.exists():
         env_map.update(load_env_file(env_path))
+    broker_runner_path = ROOT_DIR / "config" / "broker_runner_service.env"
+    if broker_runner_path.exists():
+        env_map.update(load_env_file(broker_runner_path))
     else:
-        fallback_path = ROOT_DIR / "config" / "market_data_service.env"
-        if fallback_path.exists():
-            env_map.update(load_env_file(fallback_path))
+        broker_runner_example_path = ROOT_DIR / "config" / "broker_runner_service.env.example"
+        if broker_runner_example_path.exists():
+            env_map.update(load_env_file(broker_runner_example_path))
+    fallback_path = ROOT_DIR / "config" / "market_data_service.env"
+    if fallback_path.exists():
+        env_map.update(load_env_file(fallback_path))
 
     # Resolve defaults
-    def_ib_host = env_map.get("IB_GATEWAY_HOST")
-    def_ib_port = int(env_map.get("IB_GATEWAY_PORT", "4004"))
+    if any(key.startswith("BROKER_RUNNER_IB_") for key in env_map):
+        default_ib_settings = IBGatewaySettings.from_env(
+            prefix="BROKER_RUNNER_IB_",
+            env={**env_map, **os.environ},
+        )
+    else:
+        default_ib_settings = IBGatewaySettings.from_env(env={**env_map, **os.environ})
+    def_ib_host = default_ib_settings.host
+    def_ib_port = default_ib_settings.port
     def_service_url = env_map.get("MARKET_DATA_SERVICE_URL")
     if not def_service_url:
         reg_host = env_map.get("MARKET_DATA_SERVICE_REGISTRY_HOST", "127.0.0.1")

@@ -1385,6 +1385,26 @@ class StrategySpecService:
                 deployment_id,
             )
 
+    async def _publish_runtime_update_for_event_logs(
+        self,
+        deployment_id: int,
+        *,
+        reason: str,
+    ) -> None:
+        if self._event_publisher is None or deployment_id <= 0:
+            return
+        try:
+            deployment = await self.repository.get_deployment(deployment_id)
+        except Exception:
+            LOGGER.exception(
+                "Failed to load deployment %s for strategy spec runtime log push",
+                deployment_id,
+            )
+            return
+        if deployment is None:
+            return
+        await self._publish_runtime_update(deployment, reason=reason)
+
     def _publish_signature(self, payload: Any) -> str:
         try:
             return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
@@ -2620,16 +2640,13 @@ class StrategySpecService:
             market_data_subscription_id = (
                 self._canonical_market_data_subscription_id(binding) or subscription_id
             )
-            latest_bar = await self._load_latest_closed_cached_bar(
+            processed_at = self._parse_utc_datetime(processed_timestamps.get(subscription_id))
+            closed_bars = await self._load_pending_closed_cached_bars(
                 symbol=symbol,
                 timeframe=str(binding.get("timeframe") or ""),
+                processed_at=processed_at,
             )
-            latest_at = (
-                self._parse_utc_datetime(latest_bar.get("timestamp"))
-                if latest_bar is not None
-                else None
-            )
-            if latest_at is None:
+            if not closed_bars:
                 LOGGER.info(
                     "Skipping strategy spec trigger because no cached latest bar is available yet",
                     extra={
@@ -2642,34 +2659,33 @@ class StrategySpecService:
                 )
                 continue
             resolved_latest_bar = True
-            latest_at = (
-                latest_at.replace(tzinfo=timezone.utc)
-                if latest_at.tzinfo is None
-                else latest_at.astimezone(timezone.utc)
-            )
-            processed_at = self._parse_utc_datetime(processed_timestamps.get(subscription_id))
-            latest_end_at = self._parse_utc_datetime(latest_bar.get("end"))
-            if latest_end_at is None:
-                continue
-            if processed_at is not None and latest_end_at <= processed_at:
-                continue
-            pending.append(
-                {
-                    "subscriptionId": subscription_id,
-                    "symbol": symbol,
-                    "timeframe": binding.get("timeframe"),
-                    "timestamp": latest_end_at.isoformat(),
-                    "barTimestamp": latest_at.isoformat(),
-                    "barStart": latest_bar.get("start") if latest_bar is not None else None,
-                    "barEnd": latest_end_at.isoformat(),
-                    "isClosed": latest_bar.get("is_closed") if latest_bar is not None else None,
-                    "barSource": (
-                        latest_bar.get("source") or latest_bar.get("data_source")
-                        if latest_bar is not None
-                        else None
-                    ),
-                }
-            )
+            for latest_bar in closed_bars:
+                latest_at = self._parse_utc_datetime(latest_bar.get("timestamp"))
+                if latest_at is None:
+                    continue
+                latest_at = (
+                    latest_at.replace(tzinfo=timezone.utc)
+                    if latest_at.tzinfo is None
+                    else latest_at.astimezone(timezone.utc)
+                )
+                latest_end_at = self._parse_utc_datetime(latest_bar.get("end"))
+                if latest_end_at is None:
+                    continue
+                if processed_at is not None and latest_end_at <= processed_at:
+                    continue
+                pending.append(
+                    {
+                        "subscriptionId": subscription_id,
+                        "symbol": symbol,
+                        "timeframe": binding.get("timeframe"),
+                        "timestamp": latest_end_at.isoformat(),
+                        "barTimestamp": latest_at.isoformat(),
+                        "barStart": latest_bar.get("start"),
+                        "barEnd": latest_end_at.isoformat(),
+                        "isClosed": latest_bar.get("is_closed"),
+                        "barSource": latest_bar.get("source") or latest_bar.get("data_source"),
+                    }
+                )
         pending.sort(
             key=lambda item: (
                 self._parse_utc_datetime(item.get("timestamp")) or datetime.min.replace(tzinfo=timezone.utc),
@@ -2679,6 +2695,51 @@ class StrategySpecService:
         if not pending and not resolved_latest_bar and not processed_timestamps and bootstrap_evaluated_at is None:
             return None
         return pending
+
+    async def _load_pending_closed_cached_bars(
+        self,
+        *,
+        symbol: str,
+        timeframe: str,
+        processed_at: datetime | None,
+    ) -> list[dict[str, Any]]:
+        bars = await self._history_bar_cache.read_bars(
+            symbol=symbol,
+            timeframe=timeframe,
+            limit=5,
+        )
+        if not bars:
+            return []
+        now = datetime.now(timezone.utc)
+        interval = self._timeframe_interval_delta(timeframe)
+        if interval is None:
+            return []
+        closed: list[dict[str, Any]] = []
+        for bar in bars:
+            if not isinstance(bar, Mapping):
+                continue
+            if bar.get("is_closed") is not True:
+                continue
+            timestamp_at = self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
+            end_at = self._parse_utc_datetime(bar.get("end"))
+            if timestamp_at is None or end_at is None:
+                continue
+            if end_at > now:
+                continue
+            if timestamp_at + interval != end_at:
+                continue
+            if processed_at is not None and end_at <= processed_at:
+                continue
+            closed.append(dict(bar))
+        closed.sort(
+            key=lambda item: (
+                self._parse_utc_datetime(item.get("end"))
+                or datetime.min.replace(tzinfo=timezone.utc)
+            )
+        )
+        if closed:
+            return [closed[-1]]
+        return []
 
     async def _load_latest_closed_cached_bar(
         self,
@@ -2724,6 +2785,10 @@ class StrategySpecService:
             return deployment
         runtime_state = dict(deployment.get("runtime_state") or {})
         processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
+        previous = self._parse_utc_datetime(processed_timestamps.get(subscription_id))
+        timestamp_at = self._parse_utc_datetime(timestamp)
+        if previous is not None and timestamp_at is not None and previous >= timestamp_at:
+            return deployment
         processed_timestamps[subscription_id] = timestamp
         runtime_state["lastProcessedBarTimestamps"] = processed_timestamps
         updated = await self.repository.update_deployment_runtime(
@@ -3852,6 +3917,10 @@ class StrategySpecService:
                         "error": event.get("error"),
                     },
                 )
+        await self._publish_runtime_update_for_event_logs(
+            deployment_id,
+            reason="runtime_events_recorded",
+        )
 
     @staticmethod
     def _workflow_event_trace_token(timestamp: str | None, *, index: int) -> str:

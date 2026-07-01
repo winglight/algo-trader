@@ -497,6 +497,62 @@ class DomRuntimeTelemetryService:
         session.upsert_subscription(entry)
         self._notify_update()
 
+    def record_data_status_issue(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        message: str,
+        code: str,
+        symbol: str | None = None,
+        interval: str | None = None,
+        subscription_id: str | None = None,
+        timestamp: datetime | None = None,
+        data_label: str | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Record a backend-detected data ingestion issue for live push snapshots."""
+
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
+        ts = self._normalise_timestamp(timestamp)
+        normalised_label = self._normalise_data_label(data_label)
+        if normalised_label is not None:
+            previous_label = session.data_label
+            session.data_label = normalised_label
+            if previous_label != normalised_label:
+                self._update_session_label_logs(session, previous_label)
+        if symbol is not None:
+            session.symbol = symbol
+            data_state = session.get_data_push_state(symbol, interval)
+            data_state.status_reason = message
+            data_state.status_cause = message
+            data_state.status_cause_code = code
+            data_state.status_cause_at = ts
+            data_state.last_event_at = ts
+            if subscription_id is not None:
+                data_state.subscription_id = subscription_id
+            if interval is not None:
+                data_state.interval = interval
+        elif session.symbol is not None:
+            data_state = session.get_data_push_state(session.symbol, interval)
+            data_state.status_reason = message
+            data_state.status_cause = message
+            data_state.status_cause_code = code
+            data_state.status_cause_at = ts
+            data_state.last_event_at = ts
+        session.status_reason = message
+        self._set_status_cause(session, message, code, ts)
+        entry = _LogEntry(
+            id=session.next_log_id(),
+            level="WARN",
+            tone="warning",
+            timestamp=ts,
+            message=message,
+            details=details,
+        )
+        session.append_log(entry, max_logs=self._max_logs)
+        self._notify_update()
+
     def record_threshold_hit(self, strategy_id: StrategyIdentifier) -> None:
         key = self._normalise_strategy_id(strategy_id)
         session = self._require_session(key)

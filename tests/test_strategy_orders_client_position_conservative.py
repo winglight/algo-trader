@@ -119,6 +119,33 @@ def test_log_telemetry_event_falls_back_to_strategy_name_when_identifier_session
     )
 
 
+def test_risk_evaluation_summary_is_recorded_in_runtime_telemetry() -> None:
+    telemetry = DomRuntimeTelemetryService()
+    strategy = SimpleNamespace(
+        name="Mrs",
+        identifier=3,
+        runtime_telemetry=telemetry,
+        logger=SimpleNamespace(info=lambda *args, **kwargs: None),
+    )
+    telemetry.start_session(strategy.name)
+    executor = StrategyOrderExecutor(AsyncOrdersClient("http://127.0.0.1:8101"))
+
+    executor._log_risk_evaluation(
+        strategy,  # type: ignore[arg-type]
+        permitted=True,
+        reason=None,
+        order={"symbol": "MES", "side": "BUY", "quantity": 1.0},
+        current_position=0.0,
+        risk_checks={"strategy_risk_manager": {"decision": "permitted"}},
+    )
+
+    snapshot = telemetry.snapshot(strategy.name)
+    latest = snapshot["logs"][-1]
+    assert latest["message"].startswith("Risk evaluation summary (permitted)")
+    assert latest["details"]["risk_status"] == "permitted"
+    assert latest["details"]["risk_checks"]["strategy_risk_manager"]["decision"] == "permitted"
+
+
 @pytest.mark.asyncio
 async def test_local_strategy_position_limit_blocks_before_remote_evaluator() -> None:
     strategy = BaseStrategy(name="Stock Swing Trend Breakout Research")
