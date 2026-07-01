@@ -75,6 +75,7 @@ class SimOrder:
     filled: float = 0.0
     remaining: float = 0.0
     avg_fill_price: float | None = None
+    realized_pnl: float | None = None
     account: str | None = None
     contract: dict[str, Any] | None = None
     created_at: datetime | None = None
@@ -394,7 +395,13 @@ class SimBrokerAdapter:
         instrument = self._resolve_instrument(contract)
         timeframe = _bar_size_to_timeframe(bar_size)
         bars = self._aggregate_bars(instrument.symbol, timeframe)
-        return list(bars[-_duration_limit(duration, timeframe):])
+        end_at = _parse_request_datetime(end_datetime)
+        if end_at is None:
+            return list(bars[-_duration_limit(duration, timeframe):])
+        self._ensure_market_generated_until(end_at.astimezone(NY).date() + timedelta(days=1))
+        bars = self._aggregate_bars(instrument.symbol, timeframe)
+        start_at = end_at - _duration_delta(duration, timeframe)
+        return [bar for bar in bars if start_at <= bar.time <= end_at]
 
     async def get_historical_ticks(
         self,
@@ -596,7 +603,7 @@ class SimBrokerAdapter:
         notional = signed_qty * price * multiplier
         self._cash -= notional
         self._cash -= self._commission_per_order
-        self._apply_position(order, instrument, price, signed_qty)
+        order.realized_pnl = self._apply_position(order, instrument, price, signed_qty)
         status_update = self._order_update(order, "orderStatusEvent")
         await self._emit_trade_update(status_update)
         execution = self._order_update(order, "execDetailsEvent")
@@ -606,14 +613,14 @@ class SimBrokerAdapter:
         await self._emit_trade_update(execution)
         commission = self._order_update(order, "commissionReportEvent")
         commission.commission = self._commission_per_order
-        commission.realized_pnl = 0.0
-        commission.unrealized_pnl = self._unrealized_pnl()
+        commission.realized_pnl = order.realized_pnl
+        commission.unrealized_pnl = None
         await self._emit_trade_update(commission)
         await self._emit_position_update()
 
     def _apply_position(
         self, order: SimOrder, instrument: SimInstrument, price: float, signed_qty: float
-    ) -> None:
+    ) -> float | None:
         existing = self._positions.get(instrument.symbol)
         if existing is None:
             self._positions[instrument.symbol] = SimPosition(
@@ -627,16 +634,24 @@ class SimBrokerAdapter:
                 local_symbol=order.contract.get("localSymbol") if order.contract else None,
                 trading_class=order.contract.get("tradingClass") if order.contract else None,
             )
-            return
+            return None
+        realized_pnl: float | None = None
+        if existing.quantity and (existing.quantity > 0) != (signed_qty > 0):
+            closed_qty = min(abs(existing.quantity), abs(signed_qty))
+            direction = 1.0 if existing.quantity > 0 else -1.0
+            realized_pnl = (price - existing.avg_cost) * closed_qty * instrument.point_value * direction
         new_qty = existing.quantity + signed_qty
         if abs(new_qty) <= 1e-9:
             self._positions.pop(instrument.symbol, None)
-            return
+            return realized_pnl
         if existing.quantity == 0 or (existing.quantity > 0) == (signed_qty > 0):
             existing.avg_cost = (
                 abs(existing.quantity) * existing.avg_cost + abs(signed_qty) * price
             ) / abs(new_qty)
+        elif (existing.quantity > 0) != (new_qty > 0):
+            existing.avg_cost = price
         existing.quantity = new_qty
+        return realized_pnl
 
     def _is_fillable(self, order: SimOrder, instrument: SimInstrument) -> bool:
         last = self._latest_price(instrument).last or instrument.base_price
@@ -693,21 +708,29 @@ class SimBrokerAdapter:
             last_fill_price=order.avg_fill_price,
             last_fill_quantity=order.filled if order.status == "Filled" else None,
             commission=self._commission_per_order if source == "commissionReportEvent" else None,
-            realized_pnl=0.0 if source == "commissionReportEvent" else None,
-            unrealized_pnl=self._unrealized_pnl() if source == "commissionReportEvent" else None,
+            realized_pnl=order.realized_pnl if source == "commissionReportEvent" else None,
+            unrealized_pnl=None,
             event_time=order.updated_at or datetime.now(timezone.utc),
             message={
                 "source": source,
                 "order": order_payload,
                 "status": status_payload,
                 "contract": dict(order.contract or {}),
-                "commissionReport": {
-                    "commission": self._commission_per_order,
-                    "currency": self._currency,
-                } if source == "commissionReportEvent" else {},
+                "commissionReport": self._commission_report_payload(order, source),
             },
             client_order_id=order.client_order_id,
         )
+
+    def _commission_report_payload(self, order: SimOrder, source: str) -> dict[str, Any]:
+        if source != "commissionReportEvent":
+            return {}
+        payload: dict[str, Any] = {
+            "commission": self._commission_per_order,
+            "currency": self._currency,
+        }
+        if order.realized_pnl is not None:
+            payload["realizedPNL"] = order.realized_pnl
+        return payload
 
     async def _emit_trade_update(self, update: TradeUpdate) -> None:
         handler = self._trade_update_handler
@@ -734,16 +757,23 @@ class SimBrokerAdapter:
     def _ensure_market_generated(self) -> None:
         if self._bars:
             return
-        end_date = datetime.now(NY).date()
+        end_date = datetime.now(NY).date() + timedelta(days=1)
+        self._ensure_market_generated_until(end_date)
+
+    def _ensure_market_generated_until(self, end_date: Any) -> None:
         start_date = end_date - timedelta(days=15)
         current = start_date
         while current <= end_date:
             if current.weekday() < 5:
                 for instrument in self._instruments.values():
                     existing = self._bars.setdefault(instrument.symbol, [])
+                    if any(bar.time.astimezone(NY).date() == current for bar in existing):
+                        continue
                     previous_close = existing[-1].close if existing else instrument.base_price
                     existing.extend(_generate_session_bars(instrument, current, previous_close, self._rng))
             current += timedelta(days=1)
+        for symbol in list(self._bars):
+            self._bars[symbol].sort(key=lambda bar: bar.time)
 
     def _aggregate_bars(self, symbol: str, timeframe: str) -> list[HistoricalBar]:
         bars = self._bars[symbol]
@@ -903,18 +933,23 @@ def _generate_session_bars(
     previous_close: float,
     rng: random.Random,
 ) -> list[HistoricalBar]:
-    start = datetime.combine(session_date, dt_time(9, 30), NY)
+    if instrument.asset_class == "future":
+        start = datetime.combine(session_date - timedelta(days=1), dt_time(18, 0), NY)
+        total_minutes = 23 * 60
+    else:
+        start = datetime.combine(session_date, dt_time(9, 30), NY)
+        total_minutes = 390
     bars: list[HistoricalBar] = []
     gap = 0.0
     if rng.random() < instrument.gap_probability:
         gap = rng.gauss(0.0, instrument.daily_volatility * instrument.gap_sigma_multiplier)
     price = max(instrument.tick_size, previous_close * math.exp(gap))
-    minute_sigma = instrument.daily_volatility / math.sqrt(390)
-    for minute in range(390):
+    minute_sigma = instrument.daily_volatility / math.sqrt(total_minutes)
+    for minute in range(total_minutes):
         timestamp = (start + timedelta(minutes=minute)).astimezone(timezone.utc)
-        profile = _u_shape(minute, 390)
+        profile = _u_shape(minute, total_minutes)
         sigma = minute_sigma * (0.65 + 0.75 * profile)
-        drift = -0.02 * math.log(max(price, instrument.tick_size) / instrument.base_price) / 390
+        drift = -0.02 * math.log(max(price, instrument.tick_size) / instrument.base_price) / total_minutes
         open_price = price
         close_price = max(instrument.tick_size, open_price * math.exp(drift + rng.gauss(0.0, sigma)))
         wick = abs(close_price - open_price) + open_price * abs(rng.lognormvariate(-7.2, 0.55))
@@ -971,6 +1006,55 @@ def _bar_size_to_timeframe(bar_size: str) -> str:
     return mapping.get(text, "1m")
 
 
+def _parse_request_datetime(value: datetime | str | None) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = f"{text[:-1]}+00:00"
+        if " " in text:
+            token, _, tz_name = text.partition(" ")
+            if "-" in token:
+                date_token, time_token = token.split("-", 1)
+                for fmt in ("%Y%m%d %H:%M:%S", "%Y%m%d %H:%M"):
+                    with suppress(ValueError):
+                        parsed = datetime.strptime(f"{date_token} {time_token}", fmt)
+                        zone = timezone.utc if tz_name.strip().upper() == "UTC" else ZoneInfo(tz_name.strip())
+                        return parsed.replace(tzinfo=zone).astimezone(timezone.utc)
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _duration_delta(duration: str, timeframe: str) -> timedelta:
+    text = str(duration or "").strip().upper()
+    parts = text.split()
+    if len(parts) >= 2:
+        with suppress(Exception):
+            amount = max(1, int(float(parts[0])))
+            unit = parts[1]
+            if unit.startswith("S"):
+                return timedelta(seconds=amount)
+            if unit.startswith("D"):
+                return timedelta(days=amount)
+            if unit.startswith("W"):
+                return timedelta(weeks=amount)
+            if unit.startswith("M"):
+                return timedelta(days=amount * 30)
+            if unit.startswith("Y"):
+                return timedelta(days=amount * 365)
+    return timedelta(minutes=_duration_limit(duration, timeframe))
+
+
 def _duration_limit(duration: str, timeframe: str) -> int:
     text = str(duration or "").strip().upper()
     multiplier = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "1d": 390}.get(timeframe, 1)
@@ -985,4 +1069,3 @@ def _duration_limit(duration: str, timeframe: str) -> int:
 
 def _stable_con_id(symbol: str) -> int:
     return 900000 + sum((idx + 1) * ord(char) for idx, char in enumerate(symbol.upper()))
-

@@ -192,7 +192,7 @@ def _build_broker_runner_client_factory(
     base_url = (
         env.get("MARKET_DATA_BROKER_RUNNER_URL")
         or env.get("BROKER_RUNNER_URL")
-        or "http://127.0.0.1:8115"
+        or "http://broker-runner-service:8115"
     )
     resolver = ServiceConfigResolver(
         "broker-runner",

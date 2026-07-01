@@ -1421,8 +1421,8 @@ async def get_latest_price(
     currency: str | None = Query(None, description="Currency"),
     local_symbol: str | None = Query(None, description="Local symbol"),
     snapshot: bool = Query(
-        False,
-        description="Request an IB snapshot when no cached latest price is available",
+        True,
+        description="Request a broker snapshot when no cached latest price is available",
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
