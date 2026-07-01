@@ -1956,6 +1956,27 @@ async def test_runtime_order_rejection_after_risk_pass_publishes_alert() -> None
 
 
 @pytest.mark.asyncio
+async def test_runtime_update_payload_recovers_market_data_subscription_state() -> None:
+    publisher = _FakeEventPublisher()
+    service = StrategySpecService(event_publisher=publisher)
+    captured_runtime_log_kwargs: dict[str, object] = {}
+
+    async def _get_runtime_log_groups(deployment_id: int, **kwargs):
+        captured_runtime_log_kwargs.update(kwargs)
+        assert deployment_id == 8
+        return StrategySpecRuntimeLogGroupsResponse()
+
+    service.get_runtime_log_groups = _get_runtime_log_groups  # type: ignore[method-assign]
+    deployment = _deployment_row(deployment_id=8)
+
+    await service._publish_runtime_update(deployment, reason="test")
+
+    assert captured_runtime_log_kwargs["recover_market_data"] is True
+    assert captured_runtime_log_kwargs["load_history_snapshots"] is True
+    assert publisher.messages
+
+
+@pytest.mark.asyncio
 async def test_signal_rule_engine_emits_runtime_contract_identity() -> None:
     engine = StrategyStudioWorkflowEngine()
     workflow = StrategyStudioWorkflowDefinition(
@@ -4081,8 +4102,8 @@ async def test_deployment_detail_runtime_logs_enable_market_data_recovery() -> N
     response = await service.get_deployment_detail(45)
 
     assert response.deployment.deployment_id == 45
-    assert captured_runtime_log_kwargs["recover_market_data"] is False
-    assert captured_runtime_log_kwargs["load_history_snapshots"] is False
+    assert captured_runtime_log_kwargs["recover_market_data"] is True
+    assert captured_runtime_log_kwargs["load_history_snapshots"] is True
 
 
 @pytest.mark.asyncio

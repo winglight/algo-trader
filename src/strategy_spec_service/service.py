@@ -1373,7 +1373,7 @@ class StrategySpecService:
                 await self.get_runtime_log_groups(
                     deployment_id,
                     limit=1,
-                    recover_market_data=False,
+                    recover_market_data=True,
                     load_history_snapshots=True,
                     compact_payload=True,
                 )
@@ -8443,8 +8443,8 @@ class StrategySpecService:
             self.get_runtime_log_groups(
                 deployment_id,
                 limit=runtime_log_limit,
-                recover_market_data=False,
-                load_history_snapshots=False,
+                recover_market_data=True,
+                load_history_snapshots=True,
                 compact_payload=False,
             ),
             self._build_performance_detail(
