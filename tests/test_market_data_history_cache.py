@@ -167,6 +167,47 @@ async def test_history_cache_sync_warms_existing_target_without_status_once() ->
 
 
 @pytest.mark.asyncio
+async def test_history_cache_sync_warms_stale_existing_bars() -> None:
+    redis = _FakeRedis()
+    redis.hashes["market:history_cache:targets"] = {
+        "MNQ:bar_5m": json.dumps(
+            {"symbol": "MNQ", "timeframe": "bar_5m", "owners": {}}
+        )
+    }
+    redis.hashes["market:history_cache:status"] = {"MNQ:bar_5m": "{}"}
+    redis.lists[redis_bar_key("MNQ", "bar_5m")] = [
+        serialize_message(
+            {
+                "symbol": "MNQ",
+                "timestamp": "2026-01-01T00:00:00+00:00",
+                "open": 1,
+                "high": 2,
+                "low": 1,
+                "close": 2,
+                "volume": 1,
+            }
+        )
+    ]
+    manager = HistoryCacheManager(
+        redis_manager=_FakeRedisManager(redis),
+        provider=_FakeProvider(),
+        fetcher=None,
+    )
+    calls: list[tuple[str, str]] = []
+
+    async def _warm(symbol: str, timeframe: str) -> None:
+        calls.append((symbol, timeframe))
+
+    manager._warm_target = _warm  # type: ignore[method-assign]
+
+    target = HistoryCacheTarget(symbol="MNQ", timeframe="bar_5m", owner_id="spec:1")
+    await manager.sync_targets([target], owner_id="spec:1")
+    await asyncio.gather(*list(manager._tasks))
+
+    assert calls == [("MNQ", "bar_5m")]
+
+
+@pytest.mark.asyncio
 async def test_history_cache_sync_can_skip_warm_probe() -> None:
     redis = _FakeRedis()
     manager = HistoryCacheManager(

@@ -254,11 +254,19 @@ class HistoryCacheManager:
         except Exception:
             LOGGER.exception("Failed to inspect history cache bar count")
             return False
-        if bar_count > 0:
-            return False
-        if key not in existing_keys:
+        if bar_count <= 0:
+            if key not in existing_keys:
+                return True
+            return key not in status_keys
+        _, last_bar_at = await self._bar_time_bounds(
+            client,
+            key=redis_bar_key(target.symbol, target.timeframe),
+            symbol=target.symbol,
+        )
+        latest_at = _parse_timestamp(last_bar_at)
+        if latest_at is None:
             return True
-        return key not in status_keys
+        return datetime.now(UTC) - latest_at >= _timeframe_interval(target.timeframe)
 
     async def append_bars(
         self,

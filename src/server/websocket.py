@@ -57,6 +57,9 @@ class WebSocketHub:
         self._broadcast_listeners: set[
             Callable[[str, Any], Awaitable[None] | None]
         ] = set()
+        self._subscription_listeners: set[
+            Callable[[str], Awaitable[None] | None]
+        ] = set()
         self._disconnect_listeners: set[
             Callable[[str], Awaitable[None] | None]
         ] = set()
@@ -153,11 +156,18 @@ class WebSocketHub:
     async def unregister_client(self, client_id: str) -> None:
         """Remove a WebSocket client from the hub."""
 
+        removed_topics: list[str] = []
         async with self._lock:
             if client_id not in self._clients:
                 LOGGER.debug("Skipping unregister; client not found: %s", client_id)
                 return
+            removed_topics = [
+                topic
+                for topic, subscribers in self._subscriptions.items()
+                if client_id in subscribers
+            ]
             await self._disconnect_locked(client_id)
+        await self._notify_subscription_change(removed_topics)
         await self._notify_disconnect(client_id)
 
     async def _disconnect_locked(self, client_id: str) -> None:
@@ -196,6 +206,7 @@ class WebSocketHub:
                 self._subscriptions.setdefault(topic, set()).add(client_id)
         if normalized:
             LOGGER.debug("Client %s subscribed to topics: %s", client_id, ", ".join(sorted(normalized)))
+            await self._notify_subscription_change(normalized)
         return normalized
 
     async def unsubscribe(self, client_id: str, topics: Iterable[str] | None = None) -> list[str]:
@@ -206,6 +217,7 @@ class WebSocketHub:
                 removed = list(self._collect_and_remove(client_id))
             if removed:
                 LOGGER.debug("Client %s unsubscribed from all topics: %s", client_id, ", ".join(sorted(removed)))
+                await self._notify_subscription_change(removed)
             return removed
 
         normalized, _ = self._filter_topics(topics)
@@ -219,6 +231,7 @@ class WebSocketHub:
                     self._subscriptions.pop(topic, None)
         if normalized:
             LOGGER.debug("Client %s unsubscribed from topics: %s", client_id, ", ".join(sorted(normalized)))
+            await self._notify_subscription_change(normalized)
         return normalized
 
     def _collect_and_remove(self, client_id: str) -> Iterable[str]:
@@ -241,6 +254,34 @@ class WebSocketHub:
 
         subscribers = self._subscriptions.get(event_type)
         return bool(subscribers)
+
+    def add_subscription_listener(
+        self,
+        listener: Callable[[str], Awaitable[None] | None],
+    ) -> None:
+        self._subscription_listeners.add(listener)
+
+    def remove_subscription_listener(
+        self,
+        listener: Callable[[str], Awaitable[None] | None],
+    ) -> None:
+        self._subscription_listeners.discard(listener)
+
+    async def _notify_subscription_change(self, topics: Iterable[str]) -> None:
+        changed_topics = tuple(dict.fromkeys(str(topic) for topic in topics if topic))
+        if not changed_topics:
+            return
+        listeners = tuple(self._subscription_listeners)
+        if not listeners:
+            return
+        for topic in changed_topics:
+            for listener in listeners:
+                try:
+                    result = listener(topic)
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception:
+                    LOGGER.exception("WebSocket subscription listener failed for %s", topic)
 
     async def broadcast(self, event_type: str, payload: Any, *, include_metadata: bool = False) -> None:
         """Broadcast an event payload to all subscribers of ``event_type``."""
