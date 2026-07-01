@@ -3468,7 +3468,7 @@ async def test_force_ensure_market_data_subscriptions_starts_when_snapshots_unav
     request = subscription_client.started[0]
     assert request.subscription_id == "MNQ|bar_5m"
     assert request.bar_timeframe == "5m"
-    assert request.force_restart is True
+    assert request.force_restart is False
     assert updated["runtime_state"]["subscriptionsEnsuredAt"]
 
 

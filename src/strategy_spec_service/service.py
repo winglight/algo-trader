@@ -3529,7 +3529,7 @@ class StrategySpecService:
                     bindings_to_start=subscription_bindings,
                     raise_on_failure=raise_on_failure,
                     collect_history_snapshot=collect_history_snapshot,
-                    force_restart=True,
+                    force_restart=False,
                 )
             if raise_on_failure:
                 raise MarketDataServiceUnavailable(
@@ -3570,7 +3570,7 @@ class StrategySpecService:
             bindings_to_start=bindings_to_start,
             raise_on_failure=raise_on_failure,
             collect_history_snapshot=collect_history_snapshot,
-            force_restart=force,
+            force_restart=False,
         )
 
     async def _stop_market_data_subscriptions(
@@ -7591,7 +7591,10 @@ class StrategySpecService:
         deployment_id = int(deployment.get("deployment_id") or 0)
         if deployment_id <= 0:
             return _SUBSCRIPTION_RECOVERY_NONE
-        return self._queue_market_data_subscription_recovery(deployment)
+        return self._queue_market_data_subscription_recovery(
+            deployment,
+            bypass_cooldown=True,
+        )
 
     def _trigger_missing_historical_bars_recovery(
         self,
@@ -7648,6 +7651,8 @@ class StrategySpecService:
     def _queue_market_data_subscription_recovery(
         self,
         deployment: Mapping[str, Any],
+        *,
+        bypass_cooldown: bool = False,
     ) -> str:
         if self._market_data_client is None:
             return _SUBSCRIPTION_RECOVERY_NONE
@@ -7674,7 +7679,7 @@ class StrategySpecService:
             deployment
         )
         last_queued_at = self._subscription_recovery_queued_at.get(deployment_id)
-        if last_queued_at is not None:
+        if not bypass_cooldown and last_queued_at is not None:
             elapsed = (now - last_queued_at).total_seconds()
             if elapsed < cooldown_seconds:
                 next_allowed_at = last_queued_at + timedelta(seconds=cooldown_seconds)

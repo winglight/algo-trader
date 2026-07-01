@@ -98,6 +98,34 @@ async def test_subscription_recovery_queue_is_throttled_by_timeframe() -> None:
     assert calls == [7]
 
 
+@pytest.mark.asyncio
+async def test_missing_subscription_recovery_bypasses_cooldown_for_owner_attach() -> None:
+    service = StrategySpecService(market_data_client=object())
+    calls: list[int] = []
+
+    async def _recover(deployment_id: int) -> None:
+        calls.append(deployment_id)
+
+    service._recover_missing_market_data_subscriptions = _recover  # type: ignore[method-assign]
+    deployment = {
+        "deployment_id": 7,
+        "subscription_bindings": [{"stream": "bars", "timeframe": "1h"}],
+    }
+
+    assert service._queue_market_data_subscription_recovery(deployment) == "queued"
+    await asyncio.sleep(0)
+    assert (
+        service._queue_market_data_subscription_recovery(
+            deployment,
+            bypass_cooldown=True,
+        )
+        == "queued"
+    )
+    await asyncio.sleep(0)
+
+    assert calls == [7, 7]
+
+
 def test_bar_update_is_not_due_before_own_timeframe() -> None:
     reference = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -764,7 +792,7 @@ def test_missing_realtime_subscription_is_not_current_even_when_bar_processed() 
 
 
 @pytest.mark.asyncio
-async def test_force_recovery_restarts_present_but_stale_subscription() -> None:
+async def test_force_recovery_attaches_present_but_stale_subscription_without_restart() -> None:
     pushed_at = datetime.now(timezone.utc) - timedelta(minutes=7)
     deployment = {
         "deployment_id": 8,
@@ -817,4 +845,4 @@ async def test_force_recovery_restarts_present_but_stale_subscription() -> None:
 
     assert len(client.requests) == 1
     assert client.requests[0].subscription_id == "MNQ|bar_5m"
-    assert client.requests[0].force_restart is True
+    assert client.requests[0].force_restart is False
