@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import suppress
 from datetime import datetime
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping
@@ -40,6 +41,9 @@ from .errors import (
     BrokerOrderError,
     options_trading_not_supported,
 )
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class _RemoteStream:
@@ -106,6 +110,9 @@ class BrokerRunnerClient:
         self._connection_listeners: list[
             Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
         ] = []
+        self._resub_tasks: list[Callable[[], Awaitable[None]]] = []
+        self._resub_lock = asyncio.Lock()
+        self._resub_task: asyncio.Task[None] | None = None
         self._event_tasks: list[asyncio.Task[None]] = []
         self._pubsub = PubSubChannel(redis_manager) if redis_manager is not None else None
         self._explicit_channels = dict(explicit_channels or {})
@@ -179,8 +186,7 @@ class BrokerRunnerClient:
             self._connection_listeners.remove(listener)
 
     def add_resub_task(self, coro_factory: Callable[[], Awaitable[None]]) -> None:
-        # Runner owns remote stream lifecycle; callers can still register without failure.
-        return None
+        self._resub_tasks.append(coro_factory)
 
     async def get_account_summary(self, account: str | None = None) -> list[AccountSummaryItem]:
         payload = await self._get("/broker/account/summary", params={"account": account})
@@ -467,6 +473,31 @@ class BrokerRunnerClient:
                 result = listener_cb(state, message)
                 if asyncio.iscoroutine(result):
                     await result
+            if state in {"connected", "restored"}:
+                self._schedule_resubscribe(reason=f"connection_state:{state}")
+
+    def _schedule_resubscribe(self, *, reason: str) -> None:
+        if not self._resub_tasks:
+            return
+        task = self._resub_task
+        if task is not None and not task.done():
+            return
+        self._resub_task = asyncio.create_task(
+            self._resubscribe_after_reconnect(reason=reason),
+            name="broker_runner_client.resubscribe",
+        )
+
+    async def _resubscribe_after_reconnect(self, *, reason: str) -> None:
+        async with self._resub_lock:
+            for fn in list(self._resub_tasks):
+                try:
+                    await fn()
+                except Exception as exc:  # pragma: no cover - subscription failure
+                    LOGGER.error(
+                        "Broker runner resubscribe task failed: %r",
+                        exc,
+                        extra={"event": "broker_runner_client.resubscribe_failed", "reason": reason},
+                    )
 
     def _channel(self, key: str, default: str) -> str:
         return self._explicit_channels.get(key) or self._resolver.current.channel(key, default) or default

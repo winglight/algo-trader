@@ -15,7 +15,7 @@ import weakref
 from collections import defaultdict, deque
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, TypeVar, Generic
 
@@ -1596,7 +1596,7 @@ class IBAsyncClient:
 
         contract = _require_contract(contract)
 
-        queue: asyncio.Queue[HistoricalBar] = asyncio.Queue(
+        queue: asyncio.Queue[HistoricalBar | BaseException] = asyncio.Queue(
             self._settings.market_data_queue_size
         )
         await self.ensure_connected()
@@ -1652,43 +1652,127 @@ class IBAsyncClient:
             raise IBMarketDataError("Failed to subscribe to historical bars") from last_exc
 
         initial_bars = list(bars)
+        last_stream_bar: HistoricalBar | None = None
+        last_emitted_bar_time: datetime | None = None
         if emit_history:
             for bar in initial_bars:
-                loop.call_soon_threadsafe(_queue_offer, queue, _build_historical_bar(bar))
+                built_bar = _build_historical_bar(bar)
+                last_stream_bar = built_bar
+                last_emitted_bar_time = _normalise_utc_datetime(built_bar.time)
+                loop.call_soon_threadsafe(_queue_offer, queue, built_bar)
         elif keep_up_to_date and initial_bars:
             # IB returns the latest in-progress/completed bar together with the
-            # keepUpToDate subscription. Surface that bar immediately so downstream
-            # stream health logic does not treat a healthy subscription as idle
-            # while waiting for the next update event.
-            loop.call_soon_threadsafe(
-                _queue_offer,
-                queue,
-                _build_historical_bar(initial_bars[-1]),
-            )
+            # keepUpToDate subscription. Prefer the newest closed bar so downstream
+            # strategy/risk consumers do not treat an open bar as a trigger.
+            initial_bar = _latest_closed_historical_bar(initial_bars, bar_size)
+            if initial_bar is None and _historical_stream_allows_open_updates(bar_size):
+                initial_bar = initial_bars[-1]
+            if initial_bar is not None:
+                loop.call_soon_threadsafe(
+                    _queue_offer,
+                    queue,
+                    _build_historical_bar(initial_bar),
+                )
+                last_emitted_bar_time = _normalise_utc_datetime(_build_historical_bar(initial_bar).time)
+            last_stream_bar = _build_historical_bar(initial_bars[-1])
 
         def handle(updated_bars: Any, has_new_bar: bool | None = None) -> None:
+            nonlocal last_stream_bar, last_emitted_bar_time
             try:
                 if not updated_bars:
                     return
-                latest = updated_bars[-1]
+                if has_new_bar is True:
+                    latest = _latest_closed_historical_bar(updated_bars, bar_size)
+                    if latest is None:
+                        latest = updated_bars[-2] if len(updated_bars) >= 2 else updated_bars[-1]
+                else:
+                    latest = updated_bars[-1]
             except Exception:  # pragma: no cover - defensive
                 latest = getattr(bars, "last", None) or getattr(updated_bars, "last", None)
             if latest is None:
                 return
+            payload = _build_historical_bar(latest)
+            if keep_up_to_date and not _historical_stream_allows_open_updates(bar_size):
+                payload_time = _normalise_utc_datetime(payload.time)
+                previous = last_stream_bar
+                previous_time = (
+                    _normalise_utc_datetime(previous.time) if previous is not None else None
+                )
+                if not _historical_bar_is_closed(payload, bar_size):
+                    last_stream_bar = payload
+                    if (
+                        previous is not None
+                        and previous_time is not None
+                        and payload_time > previous_time
+                        and last_emitted_bar_time != previous_time
+                    ):
+                        last_emitted_bar_time = previous_time
+                        loop.call_soon_threadsafe(_queue_offer, queue, previous)
+                    return
+                last_stream_bar = payload
+                if last_emitted_bar_time == payload_time:
+                    return
+                last_emitted_bar_time = payload_time
             loop.call_soon_threadsafe(
                 _queue_offer,
                 queue,
-                _build_historical_bar(latest),
+                payload,
             )
 
         bars.updateEvent += handle  # type: ignore[attr-defined]
+        req_id = _optional_int(getattr(bars, "reqId", None))
+        error_event = getattr(getattr(bars, "ib", None), "errorEvent", None)
+        if error_event is None:
+            ib_ref = self._ib
+            error_event = getattr(ib_ref, "errorEvent", None) if ib_ref is not None else None
+        error_handler: Callable[..., None] | None = None
+
+        if error_event is not None and req_id is not None:
+
+            def _handle_stream_error(*args: Any) -> None:
+                if len(args) >= 4:
+                    raw_req_id, code, message, _misc = args[:4]
+                elif len(args) >= 3:
+                    raw_req_id, code, message = args[:3]
+                else:
+                    return
+                try:
+                    event_req_id = int(raw_req_id)
+                    event_code = int(code)
+                except (TypeError, ValueError):
+                    return
+                if event_req_id != req_id:
+                    return
+                if event_code != _DISCONNECTED_LIVE_UPDATES_ERROR_CODE:
+                    return
+                loop.call_soon_threadsafe(
+                    _queue_offer,
+                    queue,
+                    IBMarketDataError(
+                        f"IB historical bar live updates disconnected for reqId {req_id}: {message}"
+                    ),
+                )
+
+            try:
+                error_event += _handle_stream_error  # type: ignore[operator]
+                error_handler = _handle_stream_error
+            except Exception:  # pragma: no cover - defensive; errorEvent may be immutable
+                LOGGER.exception("Failed to attach historical bar stream error handler")
 
         async def iterator() -> AsyncIterator[HistoricalBar]:
             try:
                 while True:
-                    yield await queue.get()
+                    item = await queue.get()
+                    if isinstance(item, BaseException):
+                        raise item
+                    yield item
             finally:
                 bars.updateEvent -= handle  # type: ignore[attr-defined]
+                bound_error_event = error_event
+                bound_error_handler = error_handler
+                if bound_error_event is not None and bound_error_handler is not None:
+                    with suppress(Exception):
+                        bound_error_event -= bound_error_handler  # type: ignore[operator]
                 if bars is not None:
                     async def _cancel(
                         ib: IB,
@@ -1700,7 +1784,7 @@ class IBAsyncClient:
 
                     await self._run_with_ib_async(_cancel)
 
-        return _AsyncIteratorWithReqId(iterator(), getattr(bars, "reqId", None))
+        return _AsyncIteratorWithReqId(iterator(), req_id)
 
     async def stream_market_depth(
         self,
@@ -4007,6 +4091,83 @@ def _build_historical_bar(bar: Any) -> HistoricalBar:
         wap=_optional_float(getattr(bar, "wap", None)),
         count=_optional_int(getattr(bar, "barCount", None)),
     )
+
+
+def _bar_size_delta(bar_size: str | None) -> timedelta | None:
+    if not bar_size:
+        return None
+    parts = str(bar_size).strip().lower().split()
+    if not parts:
+        return None
+    try:
+        amount = int(float(parts[0]))
+    except (TypeError, ValueError):
+        return None
+    if amount <= 0:
+        return None
+    unit = parts[1] if len(parts) > 1 else ""
+    if unit.startswith("sec"):
+        return timedelta(seconds=amount)
+    if unit.startswith("min"):
+        return timedelta(minutes=amount)
+    if unit.startswith("hour"):
+        return timedelta(hours=amount)
+    if unit.startswith("day"):
+        return timedelta(days=amount)
+    if unit.startswith("week"):
+        return timedelta(weeks=amount)
+    return None
+
+
+def _historical_bar_is_closed(
+    bar: HistoricalBar,
+    bar_size: str | None,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    delta = _bar_size_delta(bar_size)
+    if delta is None:
+        return True
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    else:
+        current = current.astimezone(timezone.utc)
+    timestamp = bar.time
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    else:
+        timestamp = timestamp.astimezone(timezone.utc)
+    return timestamp + delta <= current + timedelta(seconds=1)
+
+
+def _normalise_utc_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _historical_stream_allows_open_updates(bar_size: str | None) -> bool:
+    delta = _bar_size_delta(bar_size)
+    if delta is None:
+        return False
+    return delta < timedelta(seconds=60)
+
+
+def _latest_closed_historical_bar(
+    bars: Any,
+    bar_size: str | None,
+    *,
+    now: datetime | None = None,
+) -> Any | None:
+    for raw_bar in reversed(list(bars)):
+        try:
+            bar = _build_historical_bar(raw_bar)
+        except Exception:  # pragma: no cover - defensive
+            continue
+        if _historical_bar_is_closed(bar, bar_size, now=now):
+            return raw_bar
+    return None
 
 
 def _build_dom_snapshot(

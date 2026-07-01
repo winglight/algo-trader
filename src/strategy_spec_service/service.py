@@ -839,16 +839,6 @@ class StrategySpecService:
                         snapshots_available=True,
                         history_snapshots=history_snapshots,
                     )
-                    recovered_unprocessed_push = (
-                        await self._wake_runtime_for_unprocessed_live_pushes(
-                            projected,
-                            live_subscription_rows,
-                        )
-                    )
-                    if recovered_unprocessed_push:
-                        refreshed = await self.repository.get_deployment(deployment_id)
-                        if refreshed is not None:
-                            projected = refreshed
                     if self._deployment_market_data_subscriptions_current(
                         projected,
                         snapshots=snapshots,
@@ -1645,19 +1635,25 @@ class StrategySpecService:
     async def _run_deployment_bar_wakeup_loop(self, deployment_id: int) -> None:
         if self._redis_manager is None:
             return
-        channel = PubSubChannel(self._redis_manager)
+        channel = PubSubChannel(self._redis_manager, heartbeat_interval=0.0)
         listener = None
         try:
             while True:
                 try:
-                    listener = await channel.listen("market.bar-*")
+                    channels = await self._bar_wakeup_channels_for_deployment(
+                        deployment_id
+                    )
+                    if not channels:
+                        await asyncio.sleep(1.0)
+                        continue
+                    listener = await channel.listen(channels)
                     async for payload in listener:
                         if await self._bar_payload_matches_running_deployment(
                             deployment_id,
                             payload,
                         ):
                             self._log_bar_wakeup_match(deployment_id, payload)
-                            self._wake_deployment_runtime(deployment_id)
+                            await self._run_deployment_for_bar_wakeup(deployment_id)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -1679,9 +1675,71 @@ class StrategySpecService:
                 if current is asyncio.current_task():
                     self._deployment_bar_wakeup_tasks.pop(deployment_id, None)
 
+    async def _bar_wakeup_channels_for_deployment(
+        self,
+        deployment_id: int,
+    ) -> list[str]:
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None or str(deployment.get("status") or "") != "running":
+            return []
+        channels: list[str] = []
+        seen: set[str] = set()
+        for binding in list(deployment.get("subscription_bindings") or []):
+            if not isinstance(binding, Mapping):
+                continue
+            if str(binding.get("stream") or "").strip().lower() != "bars":
+                continue
+            symbol = str(binding.get("symbol") or "").strip().upper()
+            timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))
+            if not symbol or not timeframe:
+                continue
+            channel_name = f"market.bar-{symbol}-{timeframe}"
+            if channel_name not in seen:
+                seen.add(channel_name)
+                channels.append(channel_name)
+        return channels
+
     def _wake_deployment_runtime(self, deployment_id: int) -> None:
         event = self._deployment_wakeup_events.setdefault(deployment_id, asyncio.Event())
         event.set()
+
+    async def _run_deployment_for_bar_wakeup(self, deployment_id: int) -> None:
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None or str(deployment.get("status") or "") != "running":
+            return
+        run_lock = self._deployment_run_locks.setdefault(deployment_id, asyncio.Lock())
+        try:
+            async with run_lock:
+                await self._run_deployment_once(deployment_id)
+        except asyncio.CancelledError:
+            raise
+        except (MarketDataServiceResponseError, MarketDataServiceUnavailable) as exc:
+            if not self._is_recoverable_runtime_error(exc):
+                raise
+            await self._record_recoverable_runtime_error(deployment, exc)
+        except Exception:
+            LOGGER.exception(
+                "Failed to run Strategy Spec deployment %s after bar wakeup",
+                deployment_id,
+            )
+
+    def _bar_trigger_already_processed(
+        self,
+        deployment: Mapping[str, Any],
+        trigger: Mapping[str, Any],
+    ) -> bool:
+        subscription_id = str(trigger.get("subscriptionId") or "").strip()
+        timestamp_at = self._parse_utc_datetime(trigger.get("timestamp"))
+        if not subscription_id or timestamp_at is None:
+            return False
+        runtime_state = deployment.get("runtime_state")
+        if not isinstance(runtime_state, Mapping):
+            return False
+        processed_timestamps = runtime_state.get("lastProcessedBarTimestamps")
+        if not isinstance(processed_timestamps, Mapping):
+            return False
+        processed_at = self._parse_utc_datetime(processed_timestamps.get(subscription_id))
+        return processed_at is not None and processed_at >= timestamp_at
 
     def _log_bar_wakeup_match(self, deployment_id: int, payload: Mapping[str, Any]) -> None:
         payload_bar = payload.get("bar")
@@ -1940,6 +1998,12 @@ class StrategySpecService:
             )
             return
         for trigger in pending_triggers:
+            latest_deployment = await self.repository.get_deployment(deployment_id)
+            if latest_deployment is None:
+                return
+            deployment = latest_deployment
+            if self._bar_trigger_already_processed(deployment, trigger):
+                continue
             deployment = await self._emit_runtime_signal_flow(
                 deployment=deployment,
                 bundle=bundle,
@@ -3038,9 +3102,9 @@ class StrategySpecService:
     @staticmethod
     def _history_item_timestamp(item: Any) -> str | None:
         if isinstance(item, Mapping):
-            timestamp = item.get("timestamp") or item.get("time")
+            timestamp = item.get("end") or item.get("timestamp") or item.get("time")
         else:
-            timestamp = getattr(item, "timestamp", None)
+            timestamp = getattr(item, "end", None) or getattr(item, "timestamp", None)
         if isinstance(timestamp, datetime):
             return timestamp.isoformat()
         text = str(timestamp or "").strip()
@@ -7439,11 +7503,10 @@ class StrategySpecService:
             ).total_seconds()
             >= _UNPROCESSED_LIVE_PUSH_RUNTIME_RECOVERY_COOLDOWN_SECONDS
         )
-        await self._ensure_runtime_task(deployment_id)
-        self._wake_deployment_runtime(deployment_id)
-        self._queue_market_data_subscription_recovery(deployment)
         if not recovery_due:
             return False
+        await self._ensure_runtime_task(deployment_id)
+        self._queue_market_data_subscription_recovery(deployment)
         self._deployment_unprocessed_live_push_recovery_at[deployment_id] = now
         run_lock = self._deployment_run_locks.setdefault(deployment_id, asyncio.Lock())
         try:
@@ -8000,24 +8063,6 @@ class StrategySpecService:
             else []
         )
         if live_subscription_rows:
-            recovered_unprocessed_push = await self._wake_runtime_for_unprocessed_live_pushes(
-                deployment,
-                live_subscription_rows,
-            )
-            if recovered_unprocessed_push:
-                refreshed_deployment = await self.repository.get_deployment(deployment_id)
-                if refreshed_deployment is not None:
-                    deployment = refreshed_deployment
-                    live_subscription_rows = (
-                        self._build_live_subscription_summaries(
-                            deployment,
-                            snapshots=subscription_snapshots,
-                            snapshots_available=subscription_snapshots_available,
-                            history_snapshots=history_snapshots,
-                        )
-                        if str(deployment.get("status") or "") == "running"
-                        else []
-                    )
             subscription_rows = self._filter_subscription_rows_shadowed_by_live_state(
                 subscription_rows,
                 live_rows=live_subscription_rows,
