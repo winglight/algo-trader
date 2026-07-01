@@ -84,7 +84,12 @@ def _default_content() -> str:
         "ACCOUNT_SERVICE_REGISTRY_RESTART_MODE": account_settings.service_registry_restart_mode or "",
         "ACCOUNT_SERVICE_REGISTRY_DOCKER_CONTAINER": account_settings.service_registry_docker_container or "",
         "ACCOUNT_SERVICE_REGISTRY_DOCKER_HOST": account_settings.service_registry_docker_host or "",
-        "ACCOUNT_AUTO_CONFIGURE_IB": 1,
+        "ACCOUNT_AUTO_CONFIGURE_BROKER_RUNNER": 1,
+        "ACCOUNT_BROKER_RUNNER_URL": os.environ.get(
+            "ACCOUNT_BROKER_RUNNER_URL",
+            os.environ.get("BROKER_RUNNER_URL", "http://broker-runner-service:8115"),
+        ),
+        "ACCOUNT_BROKER_POSITION_PUSH_ENABLED": account_settings.ib_position_push_enabled,
         "ACCOUNT_MARKET_DATA_SERVICE_NAME": account_settings.market_data_service_name or "",
         "ACCOUNT_MARKET_DATA_BASE_URL": account_settings.market_data_rest_base_url or "",
         "ACCOUNT_MARKET_DATA_TIMEOUT": account_settings.market_data_rest_timeout,
@@ -115,23 +120,11 @@ def _default_content() -> str:
             "MARIADB_POOL_RECYCLE",
             "MARIADB_RETRY_ATTEMPTS",
             "MARIADB_RETRY_BASE_DELAY",
-            "IB_GATEWAY_HOST",
-            "IB_GATEWAY_PORT",
-            "IB_CONNECT_TIMEOUT",
-            "IB_READ_ONLY",
-            "IB_ACCOUNT",
-            "IB_MARKET_DATA_DEPTH_ROWS",
-            "IB_MARKET_DATA_QUEUE_SIZE",
+            "BROKER_RUNNER_EVENT_CHANNEL_PREFIX",
         ),
         keep_quotes=True,
         prefer_env=False,
     )
-    # Keep per-service client ids isolated from root .env defaults.
-    ib_client_id = os.environ.get("ACCOUNT_IB_CLIENT_ID")
-    if ib_client_id is None or ib_client_id == "":
-        ib_client_id = template_values.get("IB_CLIENT_ID")
-    if ib_client_id is not None and ib_client_id != "":
-        shared_overrides["IB_CLIENT_ID"] = ib_client_id
     apply_overrides(config, shared_overrides)
 
     apply_root_env_overrides(config)

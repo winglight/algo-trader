@@ -35,7 +35,7 @@ from src.common.broker import (
     RealTimePrice,
 )
 IBMarketDataError = BrokerCapabilityError
-from src.ib.contract_builder import (
+from src.common.broker.contracts import (
     ContractDefaults,
     ContractParams,
     FUTURE_EXCHANGE_FALLBACKS,
