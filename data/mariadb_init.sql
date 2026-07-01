@@ -308,6 +308,7 @@ CREATE TABLE IF NOT EXISTS orders (
     account VARCHAR(191) NULL,
     source VARCHAR(191) NULL,
     raw_payload JSON NULL,
+    pricing_trace_json LONGTEXT NULL,
     decision_trace_id VARCHAR(191) NULL,
     sim_run_id VARCHAR(191) NULL,
     exec_plan_id VARCHAR(191) NULL,
@@ -324,6 +325,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS primary_exchange VARCHAR(64) NULL;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS local_symbol VARCHAR(191) NULL;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS trading_class VARCHAR(64) NULL;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS contract_fingerprint VARCHAR(191) NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS pricing_trace_json LONGTEXT NULL;
 
 SET @idx_exists = (
     SELECT COUNT(*)

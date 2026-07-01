@@ -78,6 +78,10 @@ from .monte_carlo_api import router as monte_carlo_router
 from .monte_carlo_repository import StudioMonteCarloRepository
 from .monte_carlo_runner import StudioMonteCarloRunner
 from .monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
+from .notification_channels import (
+    STUDIO_NOTIFICATIONS_REDIS_CHANNEL,
+    STUDIO_NOTIFICATIONS_WEBSOCKET_TOPIC,
+)
 from .notification_api import router as notification_router
 from .repository import (
     StrategyStudioBindingStore,
@@ -140,6 +144,31 @@ async def _run_workflow_run_cleanup_loop(
         except asyncio.TimeoutError:
             continue
 _TRUTHY = {"1", "true", "yes", "on"}
+
+
+def _studio_websocket_allowed_topics(channels: tuple[str, ...]) -> tuple[str, ...]:
+    topics = {item for item in channels if item}
+    topics.add(STUDIO_NOTIFICATIONS_WEBSOCKET_TOPIC)
+    return tuple(sorted(topics))
+
+
+def _studio_redis_forward_channels(channels: tuple[str, ...]) -> tuple[str, ...]:
+    redis_channels: set[str] = set()
+    for item in channels:
+        if not item:
+            continue
+        if item == STUDIO_NOTIFICATIONS_WEBSOCKET_TOPIC:
+            redis_channels.add(STUDIO_NOTIFICATIONS_REDIS_CHANNEL)
+        else:
+            redis_channels.add(item)
+    redis_channels.add(STUDIO_NOTIFICATIONS_REDIS_CHANNEL)
+    return tuple(sorted(redis_channels))
+
+
+def _studio_redis_channel_mappings() -> dict[str, str]:
+    return {
+        STUDIO_NOTIFICATIONS_REDIS_CHANNEL: STUDIO_NOTIFICATIONS_WEBSOCKET_TOPIC,
+    }
 
 
 def _parse_bool(value: str | None) -> bool | None:
@@ -478,9 +507,10 @@ def create_app(
                     forward_redis_events(
                         redis_manager,
                         app.state.websocket_hub,
-                        settings.websocket_channels,
+                        _studio_redis_forward_channels(settings.websocket_channels),
                         stop_event=websocket_forwarder_stop,
                         status=websocket_forwarder_status,
+                        channel_mappings=_studio_redis_channel_mappings(),
                     ),
                     name="strategy-studio-websocket-forwarder",
                 )
@@ -754,7 +784,9 @@ def create_app(
     app.state.auth_optional = bool(settings.websocket_auth_optional)
     app.state.anonymous_username = settings.default_owner_user_id
     app.state.anonymous_roles = ("strategy_studio",)
-    app.state.websocket_hub = WebSocketHub(allowed_topics=settings.websocket_channels)
+    app.state.websocket_hub = WebSocketHub(
+        allowed_topics=_studio_websocket_allowed_topics(settings.websocket_channels)
+    )
     app.include_router(router, prefix=settings.api_prefix)
     app.include_router(backtest_router, prefix=settings.api_prefix)
     app.include_router(simulation_router, prefix=settings.api_prefix)

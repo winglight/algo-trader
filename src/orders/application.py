@@ -95,6 +95,7 @@ def _build_broker_runner_client_factory(
         explicit_channel_prefix=env.get("BROKER_RUNNER_EVENT_CHANNEL_PREFIX", "broker_runner"),
         explicit_channels={
             "trade_updates": "broker_runner.trade_updates",
+            "account_summaries": "broker_runner.account_summaries",
             "position_snapshots": "broker_runner.position_snapshots",
             "connection_state": "broker_runner.connection_state",
         },

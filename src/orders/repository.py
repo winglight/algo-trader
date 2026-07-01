@@ -101,6 +101,7 @@ class OrderRepository(BaseRepository):
         "intent_type",
         "correlation_id",
         "pricing_policy",
+        "pricing_trace_json",
         "is_deleted",
     )
     _PNL_CALENDAR_COLUMNS = (

@@ -53,6 +53,7 @@ from .research_schemas import (
     StudioResearchSourceSummary,
 )
 from .schemas import StrategyStudioWorkflowDefinition
+from .notification_channels import STUDIO_NOTIFICATIONS_REDIS_CHANNEL
 
 _DEFAULT_COLLECT_URLS: dict[str, list[str]] = {
     "github": ["https://github.com/search?q=trading+strategy+language%3APython&type=repositories&s=updated&o=desc"],
@@ -840,7 +841,7 @@ class StudioResearchService:
         )
         if self._publisher is not None:
             try:
-                await self._publisher.publish("notifications", notification.to_dict())
+                await self._publisher.publish(STUDIO_NOTIFICATIONS_REDIS_CHANNEL, notification.to_dict())
             except Exception:
                 LOGGER.exception("Failed to publish notification event %s", event_type)
 

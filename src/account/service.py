@@ -1105,12 +1105,13 @@ class AccountDataService:
 
     def _configure_ib_streams(self, client: BrokerRunnerClient) -> None:
         setter = getattr(client, "set_position_update_handler", None)
-        if not callable(setter):
-            return
-        if self._settings.ib_position_push_enabled:
+        if callable(setter) and self._settings.ib_position_push_enabled:
             setter(self._handle_ib_position_update)
-        else:
+        elif callable(setter):
             setter(None)
+        account_setter = getattr(client, "set_account_update_handler", None)
+        if callable(account_setter):
+            account_setter(self._handle_ib_account_update)
 
     def _build_position_snapshots(
         self,
@@ -1190,6 +1191,30 @@ class AccountDataService:
             refresh_stale_tickers=False,
             publish=True,
         )
+
+    async def _handle_ib_account_update(
+        self, summary: Sequence[AccountSummaryItem]
+    ) -> None:
+        if not summary:
+            return
+        cached_account, cached_positions = await self._cache.get()
+        incoming = AccountSnapshot.from_summary(summary)
+        if cached_account is None:
+            account_snapshot = incoming
+        else:
+            fields = dict(cached_account.fields)
+            fields.update(incoming.fields)
+            metrics = dict(cached_account.metrics)
+            metrics.update(incoming.metrics)
+            account_snapshot = AccountSnapshot(
+                account=incoming.account or cached_account.account,
+                currency=incoming.currency or cached_account.currency,
+                fields=fields,
+                metrics=metrics,
+                updated_at=_now(),
+            )
+        await self._cache.update(account_snapshot, cached_positions)
+        await self._publish(account_snapshot, cached_positions)
 
     async def refresh(
         self,

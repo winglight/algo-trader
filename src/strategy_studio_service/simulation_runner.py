@@ -45,6 +45,7 @@ from src.risk.pre_entry import evaluate_pre_entry_trend_risk
 from src.sim_service.schemas import SimEstimateRequest
 from src.sim_service.service import SimulationService
 
+from .notification_channels import STUDIO_NOTIFICATIONS_REDIS_CHANNEL
 from .monte_carlo_repository import StudioMonteCarloRepository
 from .monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
 from .simulation_repository import StudioSimulationRepository
@@ -6446,7 +6447,7 @@ class StudioSimulationRunner:
         )
         if self._publisher is not None:
             with contextlib.suppress(Exception):
-                await self._publisher.publish("notifications", notification.to_dict())
+                await self._publisher.publish(STUDIO_NOTIFICATIONS_REDIS_CHANNEL, notification.to_dict())
 
 
 __all__ = ["StudioSimulationRunner"]

@@ -3637,17 +3637,14 @@ class RiskService:
 
         now = datetime.now(timezone.utc)
         if self.is_position_snapshot_stale(position, now=now):
-            stats = self._stats_for_symbol(symbol)
-            stats.blocked_orders += 1
-            stats.intercepted_orders += 1
             age_seconds = self._position_snapshot_age_seconds(position, now=now)
             self._append_exit_log(
                 symbol=symbol,
-                event="exit.order.blocked",
+                event="exit.order.position_snapshot_stale_close_allowed",
                 level="WARN",
                 details={
                     "rule_id": pending.event.rule_id,
-                    "reason": "position_snapshot_stale",
+                    "reason": "position_snapshot_stale_close_allowed",
                     "current_position": current_position,
                     "position_updated_at": (
                         position.updated_at.isoformat() if position.updated_at else None
@@ -3658,14 +3655,14 @@ class RiskService:
                     ),
                 },
             )
-            LOGGER.warning(
-                "Skipping risk close for %s; position snapshot is stale",
+            LOGGER.error(
+                "Allowing risk close for %s with stale position snapshot; broker/account stream must recover",
                 symbol,
                 extra={
-                    "event": "risk.close.blocked",
+                    "event": "risk.close.position_snapshot_stale_allowed",
                     "rule_id": pending.event.rule_id,
                     "symbol": symbol,
-                    "reason": "position_snapshot_stale",
+                    "reason": "position_snapshot_stale_close_allowed",
                     "current_position": current_position,
                     "position_updated_at": (
                         position.updated_at.isoformat() if position.updated_at else None
@@ -3676,7 +3673,6 @@ class RiskService:
                     ),
                 },
             )
-            return False, "position_snapshot_stale", position.account
 
         expected_side = OrderSide.SELL if current_position > 0 else OrderSide.BUY
         close_quantity = abs(current_position)
@@ -6737,6 +6733,23 @@ class RiskService:
 
     def _alert_signature(self, event: RiskEvent) -> str:
         actions_key = ",".join(sorted(action.action.value for action in event.actions))
+        if any(
+            action.action in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}
+            for action in event.actions
+        ):
+            metrics = event.metrics or {}
+            stable_parts = [
+                str(event.rule_id or "").strip(),
+                self._normalize_symbol(event.symbol),
+                event.level.value,
+                actions_key,
+                self._to_text(metrics.get("ee_rule_id")) or "",
+                self._to_text(metrics.get("ee_action_type")) or "",
+                self._to_text(metrics.get("ee_reason")) or "",
+                self._to_text(metrics.get("origin_metrics_owner_id")) or "",
+                self._to_text(metrics.get("deployment_id")) or "",
+            ]
+            return ":".join(stable_parts)
         return f"{event.rule_id}:{event.symbol}:{event.level.value}:{event.message}:{actions_key}"
 
     def _has_close_action(self, event: RiskEvent) -> bool:

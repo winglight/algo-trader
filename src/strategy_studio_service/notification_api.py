@@ -10,6 +10,11 @@ from pydantic import BaseModel, Field
 from src.server.notification_settings import NotificationSettings
 from src.server.notifications import NotificationManager
 
+from .notification_channels import (
+    STUDIO_NOTIFICATIONS_REDIS_CHANNEL,
+    STUDIO_NOTIFICATIONS_WEBSOCKET_TOPIC,
+)
+
 router = APIRouter(prefix="/notifications", tags=["strategy-studio-notifications"])
 
 
@@ -74,10 +79,10 @@ def _is_visible(item: Any, tenant_id: str, user_id: str) -> bool:
 async def _broadcast(request: Request, payload: dict[str, Any]) -> None:
     hub = getattr(request.app.state, "websocket_hub", None)
     if hub is not None:
-        await hub.broadcast("notifications", payload)
+        await hub.broadcast(STUDIO_NOTIFICATIONS_WEBSOCKET_TOPIC, payload)
     publisher = getattr(request.app.state, "redis_publisher", None)
     if publisher is not None:
-        await publisher.publish("notifications", payload)
+        await publisher.publish(STUDIO_NOTIFICATIONS_REDIS_CHANNEL, payload)
 
 
 @router.get("")

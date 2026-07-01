@@ -161,11 +161,14 @@ class IBAsyncClient:
         self._client_id = settings.client_id
         self._trade_update_handler: Callable[[TradeUpdate], Awaitable[None]] | None = None
         self._position_update_handler: Callable[[list[PositionItem]], Awaitable[None]] | None = None
+        self._account_update_handler: Callable[[list[AccountSummaryItem]], Awaitable[None]] | None = None
         self._order_status_listener: Callable[..., None] | None = None
         self._order_error_listener: Callable[..., None] | None = None
         self._exec_details_listener: Callable[..., None] | None = None
         self._commission_report_listener: Callable[..., None] | None = None
         self._position_listener: Callable[..., None] | None = None
+        self._account_value_listener: Callable[..., None] | None = None
+        self._account_updates_subscribed = False
         self._pnl_listener: Callable[[Any], None] | None = None
         self._pnl_subscription_lock = asyncio.Lock()
         self._pnl_subscriptions: dict[tuple[str, str], tuple[str, str | None]] = {}
@@ -246,6 +249,18 @@ class IBAsyncClient:
             self._install_position_listeners(ib)
         elif ib is not None and handler is None:
             self._remove_position_listeners(ib)
+
+    def set_account_update_handler(
+        self, handler: Callable[[list[AccountSummaryItem]], Awaitable[None]] | None
+    ) -> None:
+        """Register a coroutine callback to receive live account value updates."""
+
+        self._account_update_handler = handler
+        ib = self._ib
+        if ib is not None and handler is not None:
+            self._install_account_listeners(ib)
+        elif ib is not None and handler is None:
+            self._remove_account_listeners(ib)
 
     def add_connection_listener(
         self, listener: Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
@@ -340,6 +355,8 @@ class IBAsyncClient:
             self._remove_order_listeners(ib)
         with suppress(Exception):
             self._remove_position_listeners(ib)
+        with suppress(Exception):
+            self._remove_account_listeners(ib)
         with suppress(Exception):
             self._remove_core_listeners(ib)
         with suppress(Exception):
@@ -517,6 +534,8 @@ class IBAsyncClient:
                         self._install_order_listeners(ib)
                     if self._position_update_handler is not None:
                         self._install_position_listeners(ib)
+                    if self._account_update_handler is not None:
+                        self._install_account_listeners(ib)
 
                     # Attach core listeners once connected
                     self._install_core_listeners_once(ib)
@@ -563,6 +582,7 @@ class IBAsyncClient:
             await self._reset_pnl_state(ib)
             self._remove_order_listeners(ib)
             self._remove_position_listeners(ib)
+            self._remove_account_listeners(ib)
             self._remove_core_listeners(ib)
             await self._run_in_sync_executor(lambda client: client.disconnect(), ib)
             LOGGER.debug(
@@ -1192,6 +1212,7 @@ class IBAsyncClient:
                         trading_class=_safe_get(contract, "tradingClass"),
                     )
                 )
+            self._dispatch_position_snapshot(result)
             return result
 
         return await self._run_with_ib_async(fetch)
@@ -2466,6 +2487,8 @@ class IBAsyncClient:
         if callable(req_positions):
             with suppress(Exception):
                 req_positions()
+        self._schedule_position_snapshot_emit(ib, "position_listener_install", delay=0.0)
+        self._schedule_position_snapshot_emit(ib, "position_listener_install", delay=0.5)
 
     def _remove_position_listeners(self, ib: IB) -> None:
         if self._position_listener is not None:
@@ -2479,6 +2502,93 @@ class IBAsyncClient:
         if callable(cancel_positions):
             with suppress(Exception):
                 cancel_positions()
+
+    def _install_account_listeners(self, ib: IB) -> None:
+        if self._account_update_handler is None:
+            return
+        if self._account_value_listener is None:
+            account_value_event = getattr(ib, "accountValueEvent", None)
+            if account_value_event is not None:
+
+                def _handle_account_value_event(*args: Any) -> None:
+                    item = self._account_summary_item_from_event(*args)
+                    if item is not None:
+                        self._dispatch_account_summary([item])
+
+                try:
+                    account_value_event += _handle_account_value_event  # type: ignore[operator]
+                except Exception:  # pragma: no cover - event binding failures
+                    LOGGER.exception("Failed to attach accountValueEvent handler")
+                else:
+                    self._account_value_listener = _handle_account_value_event
+
+        req_account_updates = getattr(ib, "reqAccountUpdates", None)
+        if callable(req_account_updates) and not self._account_updates_subscribed:
+            account = None
+            with suppress(Exception):
+                accounts = ib.managedAccounts()
+                account = accounts[0] if accounts else None
+            with suppress(Exception):
+                req_account_updates(True, account or "")
+                self._account_updates_subscribed = True
+
+    def _remove_account_listeners(self, ib: IB) -> None:
+        if self._account_value_listener is not None:
+            account_value_event = getattr(ib, "accountValueEvent", None)
+            if account_value_event is not None:
+                with suppress(Exception):
+                    account_value_event -= self._account_value_listener  # type: ignore[operator]
+            self._account_value_listener = None
+
+        req_account_updates = getattr(ib, "reqAccountUpdates", None)
+        if callable(req_account_updates):
+            account = None
+            with suppress(Exception):
+                accounts = ib.managedAccounts()
+                account = accounts[0] if accounts else None
+            with suppress(Exception):
+                req_account_updates(False, account or "")
+        self._account_updates_subscribed = False
+
+    def _account_summary_item_from_event(self, *args: Any) -> AccountSummaryItem | None:
+        source = args[0] if args else None
+        account = _safe_get(source, "account")
+        tag = _safe_get(source, "tag")
+        value = _safe_get(source, "value")
+        currency = _safe_get(source, "currency")
+        if tag is None and len(args) >= 2:
+            tag = args[0]
+            value = args[1]
+            currency = args[2] if len(args) >= 3 else None
+            account = args[3] if len(args) >= 4 else account
+        if not tag:
+            return None
+        return AccountSummaryItem(
+            account=str(account or ""),
+            tag=str(tag),
+            value=str(value if value is not None else ""),
+            currency=str(currency) if currency not in (None, "") else None,
+        )
+
+    def _dispatch_account_summary(self, summary: list[AccountSummaryItem]) -> None:
+        handler = self._account_update_handler
+        if handler is None or not summary:
+            return
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            with suppress(RuntimeError):
+                loop = asyncio.get_running_loop()
+        if loop is None or loop.is_closed():
+            LOGGER.debug("Dropping live account summary update; event loop unavailable")
+            return
+
+        async def _invoke() -> None:
+            try:
+                await handler(list(summary))
+            except Exception:  # pragma: no cover - consumer failures
+                LOGGER.exception("Account summary update handler raised an exception")
+
+        asyncio.run_coroutine_threadsafe(_invoke(), loop)
 
     def _snapshot_positions(self, ib: IB) -> list[PositionItem]:
         positions_accessor = getattr(ib, "positions", None)
@@ -2536,6 +2646,23 @@ class IBAsyncClient:
             LOGGER.exception("Failed to snapshot live positions from %s", source)
             return
         self._dispatch_position_snapshot(positions)
+
+    def _schedule_position_snapshot_emit(self, ib: IB, source: str, *, delay: float) -> None:
+        if self._position_update_handler is None:
+            return
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            with suppress(RuntimeError):
+                loop = asyncio.get_running_loop()
+        if loop is None or loop.is_closed():
+            return
+
+        async def _emit_later() -> None:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._emit_position_snapshot(ib, source)
+
+        loop.create_task(_emit_later())
 
     def _dispatch_trade_update(self, update: TradeUpdate) -> None:
         handler = self._trade_update_handler
@@ -2826,6 +2953,8 @@ class IBAsyncClient:
             ib = await self.ensure_connected()
             if self._trade_update_handler is not None:
                 self._install_order_listeners(ib)
+            if self._account_update_handler is not None:
+                self._install_account_listeners(ib)
             try:
                 if self._call_runner is not None:
                     return await self._call_runner(func, ib)
@@ -2847,6 +2976,8 @@ class IBAsyncClient:
             ib = await self.ensure_connected()
             if self._trade_update_handler is not None:
                 self._install_order_listeners(ib)
+            if self._account_update_handler is not None:
+                self._install_account_listeners(ib)
             try:
                 # For async functions, we can call them directly since we're already in an async context
                 return await func(ib)

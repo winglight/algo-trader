@@ -13,6 +13,7 @@ class FakeIBClient:
         self.historical_kwargs: list[dict[str, object]] = []
         self.trade_handler = None
         self.position_handler = None
+        self.account_handler = None
         self.connection_listeners = []
         self.resub_tasks = []
 
@@ -43,6 +44,9 @@ class FakeIBClient:
 
     def set_position_update_handler(self, handler) -> None:
         self.position_handler = handler
+
+    def set_account_update_handler(self, handler) -> None:
+        self.account_handler = handler
 
     def add_connection_listener(self, listener) -> None:
         self.connection_listeners.append(listener)
@@ -177,12 +181,14 @@ def test_ibkr_paper_adapter_delegates_event_registration() -> None:
 
     adapter.set_trade_update_handler(trade_handler)  # type: ignore[arg-type]
     adapter.set_position_update_handler(position_handler)  # type: ignore[arg-type]
+    adapter.set_account_update_handler(trade_handler)  # type: ignore[arg-type]
     adapter.add_connection_listener(listener)
     adapter.add_resub_task(resub)  # type: ignore[arg-type]
     adapter.remove_connection_listener(listener)
 
     assert client.trade_handler is trade_handler
     assert client.position_handler is position_handler
+    assert client.account_handler is trade_handler
     assert client.connection_listeners == []
     assert client.resub_tasks == [resub]
 

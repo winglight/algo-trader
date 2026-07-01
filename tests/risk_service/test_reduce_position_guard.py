@@ -470,7 +470,7 @@ async def test_close_position_skips_duplicate_when_position_is_unchanged() -> No
 
 
 @pytest.mark.asyncio
-async def test_close_position_blocks_when_position_snapshot_is_stale() -> None:
+async def test_close_position_allows_stale_position_snapshot_with_diagnostic() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     updated_at = datetime.now(timezone.utc) - timedelta(seconds=45)
     await state_store.update_positions(
@@ -499,9 +499,55 @@ async def test_close_position_blocks_when_position_snapshot_is_stale() -> None:
 
     await service._process_order_queue(orders)
 
-    assert orders.submissions == []
-    summary = await service.exit_engine_summary(symbol="M2K", limit=1)
-    assert summary["logs"][0]["details"]["reason"] == "position_snapshot_stale"
+    assert len(orders.submissions) == 1
+    submission = orders.submissions[0]
+    assert submission.side is OrderSide.SELL
+    assert submission.quantity == 2.0
+    assert submission.account == "DU123"
+    summary = await service.exit_engine_summary(symbol="M2K", limit=5)
+    stale_log = next(
+        item
+        for item in summary["logs"]
+        if item["event"] == "exit.order.position_snapshot_stale_close_allowed"
+    )
+    assert stale_log["details"]["reason"] == "position_snapshot_stale_close_allowed"
+
+
+def test_exit_alert_signature_is_stable_across_price_updates() -> None:
+    service = RiskService(RiskServiceSettings())
+
+    def _event_at(price: float) -> RiskEvent:
+        action = RiskAction(
+            action=RiskActionType.CLOSE_POSITION,
+            symbol="MNQ",
+            side=OrderSide.BUY,
+            quantity=1.0,
+            description=f"current_stop_crossed at {price}",
+        )
+        return RiskEvent(
+            rule_id="spec-ee:deployment-1:strategy_ee",
+            symbol="MNQ",
+            message=(
+                "Strategy EE strategy_ee requested EXIT_POSITION: "
+                f"current_stop_crossed. SHORT market price {price} >= target threshold 30160.5"
+            ),
+            level=RiskEventLevel.CRITICAL,
+            created_at=datetime.now(timezone.utc),
+            metrics={
+                "origin_metrics_owner_id": "spec-deployment:1",
+                "deployment_id": 1,
+                "ee_rule_id": "strategy_ee",
+                "ee_action_type": "EXIT_POSITION",
+                "ee_reason": "current_stop_crossed",
+                "market_price": price,
+                "breach_points": price - 30160.5,
+            },
+            actions=(action,),
+        )
+
+    assert service._alert_signature(_event_at(30202.5)) == service._alert_signature(  # noqa: SLF001
+        _event_at(30230.0)
+    )
 
 
 @pytest.mark.asyncio

@@ -134,6 +134,7 @@ class SimBrokerAdapter:
         self._executions: list[TradeUpdate] = []
         self._trade_update_handler: Callable[[TradeUpdate], Awaitable[None]] | None = None
         self._position_update_handler: Callable[[list[PositionItem]], Awaitable[None]] | None = None
+        self._account_update_handler: Callable[[list[AccountSummaryItem]], Awaitable[None]] | None = None
         self._connection_listeners: list[
             Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
         ] = []
@@ -215,6 +216,11 @@ class SimBrokerAdapter:
         self, handler: Callable[[list[PositionItem]], Awaitable[None]] | None
     ) -> None:
         self._position_update_handler = handler
+
+    def set_account_update_handler(
+        self, handler: Callable[[list[AccountSummaryItem]], Awaitable[None]] | None
+    ) -> None:
+        self._account_update_handler = handler
 
     def add_connection_listener(
         self, listener: Callable[[str, Mapping[str, Any]], Awaitable[None] | None]

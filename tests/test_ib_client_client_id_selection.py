@@ -93,6 +93,50 @@ class _FakeStreamingIB:
         self.cancelled.append(getattr(contract, "conId", -1))
 
 
+class _FakePositionsIB:
+    def __init__(self) -> None:
+        self._connected = True
+        self._positions = [
+            SimpleNamespace(
+                account="DU123",
+                position=-1.0,
+                avgCost=30216.25,
+                contract=SimpleNamespace(
+                    conId=793356225,
+                    symbol="MNQ",
+                    secType="FUT",
+                    exchange="CME",
+                    currency="USD",
+                    localSymbol="MNQU6",
+                    primaryExchange="CME",
+                    tradingClass="MNQ",
+                ),
+            )
+        ]
+
+    def isConnected(self) -> bool:
+        return self._connected
+
+    async def reqPositionsAsync(self):
+        return list(self._positions)
+
+
+class _FakeAccountEventsIB:
+    def __init__(self) -> None:
+        self._connected = True
+        self.accountValueEvent = _Event()
+        self.account_updates: list[tuple[bool, str]] = []
+
+    def isConnected(self) -> bool:
+        return self._connected
+
+    def managedAccounts(self):
+        return ["DU123"]
+
+    def reqAccountUpdates(self, subscribe: bool, account: str) -> None:
+        self.account_updates.append((subscribe, account))
+
+
 @pytest.mark.asyncio
 async def test_connect_reuses_last_successful_client_id_on_reconnect() -> None:
     attempts: list[int] = []
@@ -140,6 +184,68 @@ def test_client_id_fallback_predicate_requires_conflict_signal() -> None:
         )
         is True
     )
+
+
+@pytest.mark.asyncio
+async def test_get_positions_dispatches_live_position_snapshot() -> None:
+    ib = _FakePositionsIB()
+    client = IBAsyncClient(IBGatewaySettings(client_id=20))
+    client._ib = ib  # noqa: SLF001
+    client._connected.set()  # noqa: SLF001
+    client._loop = asyncio.get_running_loop()  # noqa: SLF001
+
+    snapshots: list[list] = []
+
+    async def _handle_positions(positions):
+        snapshots.append(list(positions))
+
+    client._position_update_handler = _handle_positions  # noqa: SLF001
+
+    positions = await client.get_positions()
+    for _ in range(10):
+        if snapshots:
+            break
+        await asyncio.sleep(0.01)
+
+    assert len(positions) == 1
+    assert positions[0].symbol == "MNQ"
+    assert snapshots
+    assert snapshots[-1][0].symbol == "MNQ"
+    assert snapshots[-1][0].position == -1.0
+
+
+@pytest.mark.asyncio
+async def test_account_value_event_dispatches_account_summary_update() -> None:
+    ib = _FakeAccountEventsIB()
+    client = IBAsyncClient(IBGatewaySettings(client_id=20))
+    client._ib = ib  # noqa: SLF001
+    client._connected.set()  # noqa: SLF001
+    client._loop = asyncio.get_running_loop()  # noqa: SLF001
+
+    updates: list[list] = []
+
+    async def _handle_account(summary):
+        updates.append(list(summary))
+
+    client.set_account_update_handler(_handle_account)
+    client._install_account_listeners(ib)  # noqa: SLF001
+    ib.accountValueEvent.emit(
+        SimpleNamespace(
+            account="DU123",
+            tag="NetLiquidation",
+            value="101000",
+            currency="USD",
+        )
+    )
+    for _ in range(10):
+        if updates:
+            break
+        await asyncio.sleep(0.01)
+
+    assert ib.account_updates == [(True, "DU123")]
+    assert updates
+    assert updates[-1][0].tag == "NetLiquidation"
+    assert updates[-1][0].value == "101000"
 
 
 def test_competing_live_session_predicate_matches_code_or_message() -> None:

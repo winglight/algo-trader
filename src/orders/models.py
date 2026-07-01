@@ -292,6 +292,13 @@ class OrderRecord(BaseModel):
         "metrics_owner_id": "metrics_owner_id",
         "is_deleted": "is_deleted",
     }
+    _JSON_FIELDS: ClassVar[set[str]] = {
+        "raw_payload",
+        "entry_order_links",
+        "entry_strategy_ids",
+        "entry_strategy_names",
+        "pricing_trace_json",
+    }
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]):
@@ -334,12 +341,7 @@ class OrderRecord(BaseModel):
                     data[field_name] = PositionEffect(str(value).strip().upper())
                 except ValueError:
                     data[field_name] = None
-            elif field_name in {
-                "raw_payload",
-                "entry_order_links",
-                "entry_strategy_ids",
-                "entry_strategy_names",
-            }:
+            elif field_name in cls._JSON_FIELDS:
                 data[field_name] = _load_json(value)
             elif field_name == "is_deleted":
                 data[field_name] = bool(value)
@@ -364,12 +366,7 @@ class OrderRecord(BaseModel):
                 payload[column] = value.value
             elif isinstance(value, datetime):
                 payload[column] = _format_datetime(value)
-            elif field_name in {
-                "raw_payload",
-                "entry_order_links",
-                "entry_strategy_ids",
-                "entry_strategy_names",
-            }:
+            elif field_name in self._JSON_FIELDS:
                 if value is None:
                     payload[column] = None
                 else:
@@ -394,12 +391,7 @@ class OrderRecord(BaseModel):
                 value = value.value
             elif isinstance(value, datetime):
                 value = _format_datetime(value)
-            elif field_name in {
-                "raw_payload",
-                "entry_order_links",
-                "entry_strategy_ids",
-                "entry_strategy_names",
-            }:
+            elif field_name in self._JSON_FIELDS:
                 value = _dump_json(value)
             elif field_name == "is_deleted":
                 value = int(bool(value))
