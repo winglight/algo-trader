@@ -7547,7 +7547,20 @@ class OrderExecutionService:
             is not OrderStatus.INACTIVE
         ):
             return False
-        if self._is_terminal_order_status(order.status):
+        existing_empty_inactive_submission_ack = (
+            latest_update is None
+            and order.status is OrderStatus.INACTIVE
+            and order.rejection_reason in (None, "")
+            and not self._has_fill_signal(update=None, order=order)
+            and not self._has_commission_evidence(
+                order=order,
+                merged_updates=merged_updates,
+            )
+        )
+        if (
+            self._is_terminal_order_status(order.status)
+            and not existing_empty_inactive_submission_ack
+        ):
             return False
         if merged_updates.get("rejection_reason") not in (None, ""):
             return False

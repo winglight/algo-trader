@@ -698,6 +698,38 @@ def test_empty_inactive_market_submission_result_is_unconfirmed() -> None:
     )
 
 
+def test_existing_empty_inactive_submission_ack_is_dropped() -> None:
+    service = OrderExecutionService(
+        repository=_EmptyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    order = OrderRecord(
+        id=161,
+        symbol="MNQ",
+        side=OrderSide.SELL,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.INACTIVE,
+        filled_quantity=0.0,
+        remaining_quantity=0.0,
+    )
+    updates = {
+        "status": OrderStatus.INACTIVE,
+        "filled_quantity": 0.0,
+        "remaining_quantity": 0.0,
+        "avg_fill_price": None,
+        "fill_price": None,
+    }
+
+    service._drop_unconfirmed_empty_inactive_update_fields(
+        order,
+        updates,
+        latest_update=None,
+    )
+
+    assert updates == {"status": OrderStatus.SUBMITTED}
+
+
 def test_empty_inactive_trade_update_without_commission_is_unconfirmed() -> None:
     service = OrderExecutionService(
         repository=_EmptyRepository(),  # type: ignore[arg-type]
