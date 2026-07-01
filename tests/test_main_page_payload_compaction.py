@@ -72,7 +72,21 @@ def test_gateway_risk_overview_omits_rule_notes() -> None:
                         id="rule-1",
                         symbol="MNQ",
                         notes="large detail-only notes",
-                    )
+                    ),
+                    RiskRulePayload(
+                        id="legacy-global",
+                        symbol=None,
+                        enabled=False,
+                        rule_type="fixed",
+                        notes="old global risk rule",
+                    ),
+                    RiskRulePayload(
+                        id="template-1",
+                        symbol=None,
+                        enabled=False,
+                        rule_type="exit_template",
+                        notes="exit template",
+                    ),
                 ]
             )
 
@@ -91,7 +105,9 @@ def test_gateway_risk_overview_omits_rule_notes() -> None:
     response = TestClient(app).get("/risk/overview", params={"limit": 30})
 
     assert response.status_code == 200
-    assert "notes" not in response.json()["rules"]["items"][0]
+    items = response.json()["rules"]["items"]
+    assert [item["id"] for item in items] == ["rule-1", "template-1"]
+    assert "notes" not in items[0]
 
 
 def test_compact_strategy_payload_omits_parameters() -> None:

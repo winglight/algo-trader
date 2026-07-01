@@ -41,3 +41,32 @@ def test_snapshot_timestamps_normalise_naive_local_to_utc():
     entry = next(entry for entry in snapshot["logs"] if entry["message"] == "naive")
     assert entry["timestamp"] == expected_iso
     assert entry["timestamp"].endswith("+00:00")
+
+
+def test_data_status_issue_updates_snapshot_and_logs():
+    service = DomRuntimeTelemetryService()
+    service.start_session("mrs", symbol="MES")
+
+    timestamp = datetime(2026, 7, 1, 9, 18, 58, tzinfo=timezone.utc)
+    service.record_data_status_issue(
+        "mrs",
+        symbol="MES",
+        interval="bar_5m",
+        message="Market data subscription rejected for MES (bar_5m): rejected",
+        code="market_data/rejected",
+        timestamp=timestamp,
+        data_label="bar",
+        details={"event": "strategy.market_data.subscription_failure"},
+    )
+
+    snapshot = service.snapshot("mrs")
+
+    assert snapshot["data_push"]["symbol"] == "MES"
+    assert snapshot["data_push"]["interval"] == "bar_5m"
+    assert snapshot["data_push"]["status_cause_code"] == "market_data/rejected"
+    assert snapshot["data_push"]["status_cause_at"] == timestamp.isoformat()
+    assert snapshot["summary"]["data_label"] == "bar"
+    latest = snapshot["logs"][-1]
+    assert latest["level"] == "WARN"
+    assert latest["message"].startswith("Market data subscription rejected")
+    assert latest["details"]["event"] == "strategy.market_data.subscription_failure"

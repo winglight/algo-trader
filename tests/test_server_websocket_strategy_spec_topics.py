@@ -1,0 +1,32 @@
+from __future__ import annotations
+
+import pytest
+
+from src.server.config import AppSettings
+from src.server.websocket import WebSocketHub
+
+
+@pytest.mark.asyncio
+async def test_strategy_spec_dashboard_topics_are_subscribable() -> None:
+    settings = AppSettings(strategy_service_url="http://strategy-service:8104")
+    hub = WebSocketHub(allowed_topics=settings.websocket_channels)
+
+    response = await hub.route_message(
+        "client-1",
+        {
+            "action": "subscribe",
+            "topics": [
+                "strategy_spec.runtime",
+                "strategy_spec.subscription_status",
+            ],
+        },
+    )
+
+    assert response == {
+        "type": "ack",
+        "action": "subscribe",
+        "topics": [
+            "strategy_spec.runtime",
+            "strategy_spec.subscription_status",
+        ],
+    }

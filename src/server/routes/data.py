@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, date, datetime, timedelta, timezone
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -14,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from scripts.env._env_shared import load_env_file
 from src.common.ib_gateway import IBGatewaySettings
 from src.server.market_data import (
     BackfillJobNotFound,
@@ -785,6 +787,24 @@ def _format_timestamp(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _resolve_backfill_ib_settings(root_dir: Path) -> IBGatewaySettings:
+    env_map: dict[str, str] = {}
+    for relative_path in (
+        ".env",
+        "config/broker_runner_service.env",
+        "config/broker_runner_service.env.example",
+    ):
+        path = root_dir / relative_path
+        if path.exists():
+            env_map.update(load_env_file(path))
+            if relative_path == "config/broker_runner_service.env":
+                break
+    env_map.update(os.environ)
+    if any(key.startswith("BROKER_RUNNER_IB_") for key in env_map):
+        return IBGatewaySettings.from_env(prefix="BROKER_RUNNER_IB_", env=env_map)
+    return IBGatewaySettings.from_env(env=env_map)
+
+
 def _build_run_backfill_command(
     *,
     symbol: str,
@@ -1228,13 +1248,6 @@ async def enqueue_history_backfill(
                 ),
             )
 
-    backfill_client_id = payload.ib_client_id if payload.ib_client_id is not None else 101
-    fallback_ids = payload.ib_client_id_fallbacks
-    if not fallback_ids:
-        fallback_ids = list(range(backfill_client_id + 1, backfill_client_id + 6))
-
-    settings = IBGatewaySettings.from_env()
-
     root_dir = Path(__file__).resolve().parents[3]
     script_path = root_dir / "scripts" / "data" / "run_backfill.py"
     if not script_path.exists():
@@ -1242,6 +1255,13 @@ async def enqueue_history_backfill(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Backfill script not found: {script_path}",
         )
+
+    backfill_client_id = payload.ib_client_id if payload.ib_client_id is not None else 101
+    fallback_ids = payload.ib_client_id_fallbacks
+    if not fallback_ids:
+        fallback_ids = list(range(backfill_client_id + 1, backfill_client_id + 6))
+
+    settings = _resolve_backfill_ib_settings(root_dir)
 
     command = _build_run_backfill_command(
         symbol=symbol,

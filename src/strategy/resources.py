@@ -1287,6 +1287,18 @@ class StrategyMarketDataCoordinator:
         self._subscription_status_callback: Callable[
             [str, str | None, str | None, datetime | None, datetime | None], None
         ] | None = None
+        self._data_issue_callback: Callable[
+            [
+                str,
+                str | None,
+                str | None,
+                str,
+                str,
+                datetime | None,
+                Mapping[str, Any] | None,
+            ],
+            None,
+        ] | None = None
         self._event_loop: asyncio.AbstractEventLoop | None = None
         self._event_loop_thread: threading.Thread | None = None
 
@@ -1643,6 +1655,24 @@ class StrategyMarketDataCoordinator:
     ) -> None:
         self._subscription_status_callback = callback
 
+    def set_data_issue_callback(
+        self,
+        callback: Callable[
+            [
+                str,
+                str | None,
+                str | None,
+                str,
+                str,
+                datetime | None,
+                Mapping[str, Any] | None,
+            ],
+            None,
+        ]
+        | None,
+    ) -> None:
+        self._data_issue_callback = callback
+
     def _record_subscription_status(
         self,
         strategy_id: str,
@@ -1660,6 +1690,32 @@ class StrategyMarketDataCoordinator:
         except Exception:
             LOGGER.exception(
                 "Failed to record subscription status for strategy %s (%s, %s)",
+                strategy_id,
+                symbol,
+                timeframe,
+            )
+
+    def _record_data_issue(
+        self,
+        strategy_id: str | None,
+        symbol: str | None,
+        timeframe: str | None,
+        *,
+        message: str,
+        code: str,
+        timestamp: datetime | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        if not strategy_id:
+            return
+        callback = self._data_issue_callback
+        if callback is None:
+            return
+        try:
+            callback(strategy_id, symbol, timeframe, message, code, timestamp, details)
+        except Exception:
+            LOGGER.exception(
+                "Failed to record data issue for strategy %s (%s, %s)",
                 strategy_id,
                 symbol,
                 timeframe,
@@ -1994,6 +2050,19 @@ class StrategyMarketDataCoordinator:
             if isinstance(payload, Mapping):
                 ready, reason = _market_data_health_payload_ready(payload)
                 if not ready:
+                    message = f"Market data health check failed: {payload.get('status') or 'unknown'}"
+                    self._record_data_issue(
+                        strategy_id,
+                        None,
+                        None,
+                        message=message,
+                        code=reason or "market_data/health_failed",
+                        details={
+                            "event": "strategy.market_data.health_failed",
+                            "status": payload.get("status"),
+                            "reason": reason,
+                        },
+                    )
                     LOGGER.warning(
                         "Market data health check failed for %s: %s, payload: %s",
                         strategy_id,
@@ -2010,6 +2079,18 @@ class StrategyMarketDataCoordinator:
                 ready = False
                 reason = "market_data_unknown"
         except Exception as e:
+            self._record_data_issue(
+                strategy_id,
+                None,
+                None,
+                message=f"Market data health check exception: {e}",
+                code="market_data/health_request_failed",
+                details={
+                    "event": "strategy.market_data.health_request_failed",
+                    "error": str(e),
+                    "exception_type": type(e).__name__,
+                },
+            )
             LOGGER.warning(f"Market data health check exception for {strategy_id}: {e}")
             ready = False
             reason = "market_data_health_request_failed"
@@ -3287,6 +3368,22 @@ class StrategyMarketDataCoordinator:
             self._record_failure_locked(strategy_id, timestamp)
             self._last_failure_at = timestamp
             self._notify_state_change_from_sync()
+            message = f"Market data subscription rejected for {symbol} ({timeframe or 'default'}): {exc}"
+            self._record_data_issue(
+                strategy_id,
+                symbol,
+                timeframe,
+                message=message,
+                code="market_data/rejected",
+                timestamp=timestamp,
+                details={
+                    "event": "strategy.market_data.subscription_failure",
+                    "reason": "rejected",
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "error": str(exc),
+                },
+            )
             LOGGER.warning(
                 "Failed to ensure strategy market data for %s (%s): %s",
                 symbol,
@@ -3382,6 +3479,22 @@ class StrategyMarketDataCoordinator:
             self._record_failure_locked(strategy_id, timestamp)
             self._last_failure_at = timestamp
             self._notify_state_change_from_sync()
+            message = f"Market data service unavailable for {symbol} ({timeframe or 'default'}): {exc}"
+            self._record_data_issue(
+                strategy_id,
+                symbol,
+                timeframe,
+                message=message,
+                code="market_data/unavailable",
+                timestamp=timestamp,
+                details={
+                    "event": "strategy.market_data.subscription_failure",
+                    "reason": "unavailable",
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "error": str(exc),
+                },
+            )
             LOGGER.warning(
                 "Market data service unavailable when ensuring strategy market data for %s (%s): %s",
                 symbol,
@@ -3421,6 +3534,23 @@ class StrategyMarketDataCoordinator:
             self._record_failure_locked(strategy_id, timestamp)
             self._last_failure_at = timestamp
             self._notify_state_change_from_sync()
+            message = f"Market data subscription failed for {symbol} ({timeframe or 'default'}): {exc}"
+            self._record_data_issue(
+                strategy_id,
+                symbol,
+                timeframe,
+                message=message,
+                code="market_data/unexpected_error",
+                timestamp=timestamp,
+                details={
+                    "event": "strategy.market_data.subscription_failure",
+                    "reason": "unexpected_error",
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "error": str(exc),
+                    "exception_type": type(exc).__name__,
+                },
+            )
             LOGGER.exception(
                 "Failed to ensure strategy market data for %s (%s)",
                 symbol,
@@ -3497,6 +3627,25 @@ class StrategyMarketDataCoordinator:
                 "unavailable"
                 if isinstance(result.error, MarketDataServiceUnavailable)
                 else "rejected"
+            )
+            message = (
+                f"Market data subscription {_reason} for {symbol} "
+                f"({timeframe or 'default'}): {result.error or 'subscription rejected'}"
+            )
+            self._record_data_issue(
+                strategy_id,
+                symbol,
+                timeframe,
+                message=message,
+                code=f"market_data/{_reason}",
+                timestamp=timestamp,
+                details={
+                    "event": "strategy.market_data.subscription_failure",
+                    "reason": _reason,
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "error": str(result.error or "subscription rejected"),
+                },
             )
             LOGGER.warning(
                 "Failed to ensure strategy market data for %s (%s): %s",
@@ -6477,6 +6626,22 @@ class StrategyServiceResources:
                         interval=timeframe,
                         subscribed_at=subscribed_at,
                         refreshed_at=refreshed_at,
+                    )
+                    if self.runtime_telemetry is not None
+                    else None
+                )
+            )
+            coordinator.set_data_issue_callback(
+                lambda strategy_id, symbol, timeframe, message, code, timestamp, details: (
+                    self.runtime_telemetry.record_data_status_issue(
+                        strategy_id,
+                        symbol=symbol,
+                        interval=timeframe,
+                        message=message,
+                        code=code,
+                        timestamp=timestamp,
+                        data_label="bar" if timeframe else None,
+                        details=details,
                     )
                     if self.runtime_telemetry is not None
                     else None

@@ -74,7 +74,10 @@ from src.redis_client.service_registry import (
     ServiceRegistrationError,
 )
 from src.common.discovery import RedisServiceDiscovery
-from src.common.market_data.api import MarketDataServiceClient, MarketDataServiceUnavailable
+from src.common.market_data.api import (
+    MarketDataServiceClient,
+    MarketDataServiceUnavailable,
+)
 from src.data_layer import reset_data_source_manager
 from src.strategy.resources import StrategyServiceResources, ProtectiveStopHandler
 from src.strategy.runner import StrategyRunner
@@ -186,7 +189,9 @@ async def _configure_risk_client(
         try:
             risk_client.set_base_url_resolver(risk_resolver)
         except Exception:
-            LOGGER.debug("Failed to update risk service base URL resolver", exc_info=True)
+            LOGGER.debug(
+                "Failed to update risk service base URL resolver", exc_info=True
+            )
 
     resources.risk_config_resolver = risk_config_resolver
     app.state.risk_client = risk_client
@@ -243,7 +248,9 @@ async def _retry_risk_client_binding(
         except asyncio.CancelledError:
             raise
         except Exception:
-            LOGGER.exception("Unexpected failure while retrying risk service client binding")
+            LOGGER.exception(
+                "Unexpected failure while retrying risk service client binding"
+            )
         await asyncio.sleep(interval)
 
 
@@ -441,7 +448,9 @@ def _describe_order_executor_gap(
     if error is not None:
         reasons.append(str(error))
     base_url = (
-        orders_config.base_url if orders_config is not None else settings.orders_service_base_url
+        orders_config.base_url
+        if orders_config is not None
+        else settings.orders_service_base_url
     )
     if not base_url:
         reasons.append("orders service base URL unresolved")
@@ -710,7 +719,7 @@ def create_app(
             await audit_reporter.start()
             install_audit_log_handler(audit_reporter, service="strategy")
         app.state.audit_reporter = audit_reporter
-        
+
         LOGGER.warning("DEBUG_LIFESPAN: Logging setup complete")
         LOGGER.warning(
             "Loaded DOM guardrails settings",
@@ -822,8 +831,14 @@ def create_app(
                         try:
                             await resources.ensure_pubsub_channel()
                         except Exception:
-                            LOGGER.debug("Failed to refresh pubsub channel after redis reconnect", exc_info=True)
-                        if settings.service_discovery_enabled and service_discovery is None:
+                            LOGGER.debug(
+                                "Failed to refresh pubsub channel after redis reconnect",
+                                exc_info=True,
+                            )
+                        if (
+                            settings.service_discovery_enabled
+                            and service_discovery is None
+                        ):
                             service_discovery = RedisServiceDiscovery(
                                 resources.redis_manager,
                                 registry_key=settings.service_discovery_registry_key,
@@ -881,7 +896,9 @@ def create_app(
             if value
         }
 
-        async def _resolve_endpoint_url(endpoint: object, fallback: str | None) -> str | None:
+        async def _resolve_endpoint_url(
+            endpoint: object, fallback: str | None
+        ) -> str | None:
             candidate_url = None
             if endpoint is not None:
                 current_fn = getattr(endpoint, "current", None)
@@ -908,6 +925,7 @@ def create_app(
             settings.orders_service_name,
             discovery=discovery_for_resolvers,
             metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
+            explicit_base_url=settings.orders_service_base_url,
             explicit_channel_prefix=settings.orders_channel_prefix,
             explicit_channels=orders_channels,
         )
@@ -920,6 +938,7 @@ def create_app(
                 "api_url",
                 "url",
             ),
+            explicit_base_url=settings.market_data_rest_base_url,
             explicit_channel_prefix=settings.market_data_channel_prefix,
             explicit_channels=market_data_channels,
         )
@@ -1038,6 +1057,7 @@ def create_app(
             settings.account_service_name,
             discovery=discovery_for_resolvers,
             metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
+            explicit_base_url=settings.account_service_base_url,
             explicit_channel_prefix=settings.account_channel_prefix,
             explicit_channels=account_channels,
         )
@@ -1046,6 +1066,7 @@ def create_app(
             settings.risk_service_name,
             discovery=discovery_for_resolvers,
             metadata_keys=("risk_base_url", "rest_base_url", "api_url", "url"),
+            explicit_base_url=settings.risk_service_base_url,
         )
 
         app.state.orders_config_resolver = orders_config_resolver
@@ -1062,7 +1083,9 @@ def create_app(
         last_reason: str | None = None
         force_resolve = True
         orders_config = await orders_config_resolver.resolve(force=force_resolve)
-        market_data_config = await market_data_config_resolver.resolve(force=force_resolve)
+        market_data_config = await market_data_config_resolver.resolve(
+            force=force_resolve
+        )
         account_config = await account_config_resolver.resolve(force=force_resolve)
         risk_config = await risk_config_resolver.resolve(force=force_resolve)
         LOGGER.info(
@@ -1072,96 +1095,105 @@ def create_app(
                 "orders_base_url": orders_config.base_url,
                 "market_data_base_url": market_data_config.base_url,
                 "account_base_url": account_config.base_url,
-                "risk_base_url": risk_config.base_url if risk_config is not None else None,
+                "risk_base_url": risk_config.base_url
+                if risk_config is not None
+                else None,
                 "orders_channels": dict(orders_config.redis.channels),
                 "market_data_channels": dict(market_data_config.redis.channels),
                 "account_channels": dict(account_config.redis.channels),
             },
         )
 
-        if not market_data_config.base_url:
+        effective_settings = replace(
+            settings,
+            orders_service_base_url=orders_config.base_url,
+            orders_channel_prefix=(
+                orders_config.redis.channel_prefix
+                if orders_config.redis.channel_prefix is not None
+                else settings.orders_channel_prefix
+            ),
+            orders_status_channel=(
+                orders_config.redis.channels.get("status")
+                if orders_config.redis.channels.get("status") is not None
+                else settings.orders_status_channel
+            ),
+            orders_fill_channel=(
+                orders_config.redis.channels.get("fills")
+                if orders_config.redis.channels.get("fills") is not None
+                else settings.orders_fill_channel
+            ),
+            market_data_rest_base_url=(
+                market_data_config.base_url or settings.market_data_rest_base_url
+            ),
+            market_data_channel_prefix=(
+                market_data_config.redis.channel_prefix
+                if market_data_config.redis.channel_prefix is not None
+                else settings.market_data_channel_prefix
+            ),
+            market_data_dom_channel=(
+                market_data_config.redis.channels.get("dom")
+                if market_data_config.redis.channels.get("dom") is not None
+                else settings.market_data_dom_channel
+            ),
+            market_data_ticker_channel=(
+                market_data_config.redis.channels.get("ticker")
+                if market_data_config.redis.channels.get("ticker") is not None
+                else settings.market_data_ticker_channel
+            ),
+            market_data_bar_channel=(
+                market_data_config.redis.channels.get("bar")
+                if market_data_config.redis.channels.get("bar") is not None
+                else settings.market_data_bar_channel
+            ),
+            account_channel_prefix=(
+                account_config.redis.channel_prefix
+                if account_config.redis.channel_prefix is not None
+                else settings.account_channel_prefix
+            ),
+            account_positions_channel=(
+                account_config.redis.channels.get("positions")
+                if account_config.redis.channels.get("positions") is not None
+                else settings.account_positions_channel
+            ),
+            account_service_base_url=account_config.base_url,
+            risk_service_base_url=(
+                risk_config.base_url
+                if risk_config is not None
+                else settings.risk_service_base_url
+            ),
+        )
+
+        settings = effective_settings
+        if not settings.market_data_rest_base_url:
             last_reason = "market_data_base_url_unresolved"
             _set_runner_status(False, last_reason)
             LOGGER.warning(
                 "Market Data Service unavailable at startup: base URL unresolved",
             )
-        else:
-            effective_settings = replace(
-                settings,
-                orders_service_base_url=orders_config.base_url,
-                orders_channel_prefix=(
-                    orders_config.redis.channel_prefix
-                    if orders_config.redis.channel_prefix is not None
-                    else settings.orders_channel_prefix
-                ),
-                orders_status_channel=(
-                    orders_config.redis.channels.get("status")
-                    if orders_config.redis.channels.get("status") is not None
-                    else settings.orders_status_channel
-                ),
-                orders_fill_channel=(
-                    orders_config.redis.channels.get("fills")
-                    if orders_config.redis.channels.get("fills") is not None
-                    else settings.orders_fill_channel
-                ),
-                market_data_rest_base_url=market_data_config.base_url,
-                market_data_channel_prefix=(
-                    market_data_config.redis.channel_prefix
-                    if market_data_config.redis.channel_prefix is not None
-                    else settings.market_data_channel_prefix
-                ),
-                market_data_dom_channel=(
-                    market_data_config.redis.channels.get("dom")
-                    if market_data_config.redis.channels.get("dom") is not None
-                    else settings.market_data_dom_channel
-                ),
-                market_data_ticker_channel=(
-                    market_data_config.redis.channels.get("ticker")
-                    if market_data_config.redis.channels.get("ticker") is not None
-                    else settings.market_data_ticker_channel
-                ),
-                market_data_bar_channel=(
-                    market_data_config.redis.channels.get("bar")
-                    if market_data_config.redis.channels.get("bar") is not None
-                    else settings.market_data_bar_channel
-                ),
-                account_channel_prefix=(
-                    account_config.redis.channel_prefix
-                    if account_config.redis.channel_prefix is not None
-                    else settings.account_channel_prefix
-                ),
-                account_positions_channel=(
-                    account_config.redis.channels.get("positions")
-                    if account_config.redis.channels.get("positions") is not None
-                    else settings.account_positions_channel
-                ),
-                account_service_base_url=account_config.base_url,
+
+        resources.runner_factory = None
+        init_error: Exception | None = None
+        try:
+            resources.initialise(settings)
+        except Exception as exc:  # pragma: no cover - defensive logging
+            init_error = exc
+            LOGGER.exception(
+                "Failed to initialise strategy resources (attempt %d)",
+                attempt,
             )
 
-            settings = effective_settings
-            resources.runner_factory = None
-            init_error: Exception | None = None
-            try:
-                resources.initialise(settings)
-            except Exception as exc:  # pragma: no cover - defensive logging
-                init_error = exc
-                LOGGER.exception(
-                    "Failed to initialise strategy resources (attempt %d)",
-                    attempt,
-                )
-
-            if init_error is None and resources.order_executor is not None:
-                runner = resources.create_runner()
-                _set_runner_status(True, None)
-            else:
-                last_reason = _describe_order_executor_gap(
-                    resources, settings, orders_config, error=init_error
-                )
-                _set_runner_status(False, last_reason)
-                LOGGER.warning(
-                    "Strategy order executor unavailable at startup: %s",
-                    last_reason,
-                )
+        if init_error is None and resources.order_executor is not None:
+            runner = resources.create_runner()
+            _set_runner_status(True, None)
+        else:
+            last_reason = _describe_order_executor_gap(
+                resources, settings, orders_config, error=init_error
+            )
+            _set_runner_status(False, last_reason)
+            LOGGER.warning(
+                "Strategy order executor unavailable at startup: %s",
+                last_reason,
+            )
 
         metrics_scheduler = resources.metrics_scheduler
         performance_service = resources.performance_service
@@ -1171,7 +1203,9 @@ def create_app(
         app.state.settings = settings
 
         orders_endpoint = (
-            orders_config_resolver.endpoint if orders_config_resolver is not None else None
+            orders_config_resolver.endpoint
+            if orders_config_resolver is not None
+            else None
         )
         market_data_endpoint = (
             market_data_config_resolver.endpoint
@@ -1210,6 +1244,20 @@ def create_app(
             app.state.orders_client = orders_client
             if resources.order_executor is not None:
                 resources.order_executor._client = orders_client
+            if runner is None:
+                try:
+                    resources.initialise(settings)
+                    if resources.order_executor is not None:
+                        runner = resources.create_runner()
+                        _set_runner_status(True, None)
+                except Exception as exc:  # pragma: no cover - defensive logging
+                    last_reason = _describe_order_executor_gap(
+                        resources, settings, orders_config, error=exc
+                    )
+                    _set_runner_status(False, last_reason)
+                    LOGGER.exception(
+                        "Failed to initialise strategy runner after orders client binding",
+                    )
         rm = resources.risk_manager
         if (
             rm is not None
@@ -1220,6 +1268,7 @@ def create_app(
             try:
                 stop_exit_intent_recorder = None
                 if resources.risk_client is not None:
+
                     async def _record_protective_stop_exit_intent(
                         payload: Mapping[str, Any]
                     ) -> None:
@@ -1236,7 +1285,9 @@ def create_app(
                 )
                 rm.set_stop_handler(resources.stop_handler)
             except Exception:
-                LOGGER.debug("Failed to initialise protective stop handler", exc_info=True)
+                LOGGER.debug(
+                    "Failed to initialise protective stop handler", exc_info=True
+                )
 
         if market_data_endpoint is not None:
             await market_data_endpoint.refresh(force=True)
@@ -1264,6 +1315,7 @@ def create_app(
         async def _seed_market_data_subscriptions() -> bool:
             try:
                 seeded = await resources.seed_market_data_subscriptions()
+
                 async def _sync_history_cache_targets() -> None:
                     try:
                         await resources.sync_history_cache_targets()
@@ -1319,9 +1371,7 @@ def create_app(
             for strategy_name, action in actions.items():
                 try:
                     if action == "started":
-                        await runner.start_strategy(
-                            strategy_name, ignore_schedule=True
-                        )
+                        await runner.start_strategy(strategy_name, ignore_schedule=True)
                     elif action == "stopped":
                         await runner.stop_strategy(strategy_name)
                 except Exception:
@@ -1430,7 +1480,9 @@ def create_app(
                 account_client = AccountServiceClient(
                     candidate_url,
                     timeout=getattr(settings, "account_service_timeout", 30.0),
-                    base_url_resolver=(account_endpoint.resolve if account_endpoint else None),
+                    base_url_resolver=(
+                        account_endpoint.resolve if account_endpoint else None
+                    ),
                 )
                 resources.account_client = account_client
         elif account_client is not None:
@@ -1442,9 +1494,7 @@ def create_app(
             try:
                 resources._ensure_account_observers()
             except Exception:
-                LOGGER.debug(
-                    "Failed to initialise account observers", exc_info=True
-                )
+                LOGGER.debug("Failed to initialise account observers", exc_info=True)
             try:
                 position_provider = resources._create_position_provider()
             except Exception:
@@ -1463,11 +1513,12 @@ def create_app(
             try:
                 resources._ensure_account_observers()
             except Exception:
-                LOGGER.debug(
-                    "Failed to initialise account observers", exc_info=True
-                )
+                LOGGER.debug("Failed to initialise account observers", exc_info=True)
 
-        if market_data_helper is not None and "market_data_bootstrapper" not in resources.shared_dependencies:
+        if (
+            market_data_helper is not None
+            and "market_data_bootstrapper" not in resources.shared_dependencies
+        ):
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)
             app.state.market_data_bootstrapper = market_data_helper
         resources.ensure_data_layer_manager(settings)
@@ -1503,7 +1554,9 @@ def create_app(
         app.state.strategy_repository = repository
         app.state.strategy_risk_repository = risk_repository
         app.state.strategy_feedback_repository = resources.feedback_repository
-        app.state.strategy_runtime_simulation_repository = resources.runtime_simulation_repository
+        app.state.strategy_runtime_simulation_repository = (
+            resources.runtime_simulation_repository
+        )
         app.state.strategy_resources = resources
         app.state.strategy_settings = settings
         app.state.strategy_runtime_telemetry = resources.runtime_telemetry
@@ -1523,12 +1576,17 @@ def create_app(
             try:
                 await resources._maybe_retry_position_subscriber()
             except Exception:
-                LOGGER.debug("Position subscriber retry skipped after risk refresh", exc_info=True)
+                LOGGER.debug(
+                    "Position subscriber retry skipped after risk refresh",
+                    exc_info=True,
+                )
 
         if resources.position_subscriber is not None:
             try:
                 await resources.start_position_subscriber()
-                LOGGER.info("Position subscriber started successfully after strategy load")
+                LOGGER.info(
+                    "Position subscriber started successfully after strategy load"
+                )
             except Exception:
                 LOGGER.exception("Failed to start position subscriber")
 
@@ -1560,14 +1618,20 @@ def create_app(
                         if isinstance(parsed, dict):
                             config_payload = parsed.get("config")
                             if isinstance(config_payload, dict):
-                                merged = _default_dom_guardrails_config_payload(settings)
+                                merged = _default_dom_guardrails_config_payload(
+                                    settings
+                                )
                                 merged.update(config_payload)
                                 if resources.guardrails is not None:
                                     resources.guardrails.set_config(
                                         _build_dom_guardrails_runtime_config(merged)
                                     )
                                 app.state.strategy_command_service.set_enabled(
-                                    bool(merged.get("dom_guardrails_intent_enabled", True))
+                                    bool(
+                                        merged.get(
+                                            "dom_guardrails_intent_enabled", True
+                                        )
+                                    )
                                 )
                 except Exception:
                     LOGGER.exception("Failed to load persisted DOM guardrails config")
@@ -1578,9 +1642,9 @@ def create_app(
         else:
             resources.shared_dependencies.pop("orders_service_endpoint", None)
         if market_data_endpoint is not None:
-            resources.shared_dependencies["market_data_service_endpoint"] = (
-                market_data_endpoint
-            )
+            resources.shared_dependencies[
+                "market_data_service_endpoint"
+            ] = market_data_endpoint
         else:
             resources.shared_dependencies.pop("market_data_service_endpoint", None)
         resources.manager.set_shared_dependencies(**resources.shared_dependencies)
@@ -1697,9 +1761,7 @@ def create_app(
             if normalized_action == "hold":
                 signal_id_value = payload.get("signal_id") or payload.get("signalId")
                 signal_id = (
-                    str(signal_id_value).strip()
-                    if signal_id_value is not None
-                    else ""
+                    str(signal_id_value).strip() if signal_id_value is not None else ""
                 )
                 if signal_id and news_trade_execution_repository is not None:
                     try:
@@ -1733,7 +1795,10 @@ def create_app(
             normalized_identifier = normalize_strategy_identifier(strategy_id)
             if normalized_identifier is not None:
                 for strategy in resources.manager.iter_strategies():
-                    if normalize_strategy_identifier(strategy.identifier) == normalized_identifier:
+                    if (
+                        normalize_strategy_identifier(strategy.identifier)
+                        == normalized_identifier
+                    ):
                         targets.append(strategy.name)
 
             if not targets:
@@ -1850,9 +1915,13 @@ def create_app(
                 except asyncio.CancelledError:
                     raise
                 except StrategyRegistrationError:
-                    LOGGER.exception("Failed to synchronize strategies in schedule loop")
+                    LOGGER.exception(
+                        "Failed to synchronize strategies in schedule loop"
+                    )
                 except Exception:
-                    LOGGER.exception("Unexpected failure in schedule synchronization loop")
+                    LOGGER.exception(
+                        "Unexpected failure in schedule synchronization loop"
+                    )
 
         schedule_sync_task = asyncio.create_task(
             _synchronize_strategies_with_schedule(),
@@ -1906,7 +1975,9 @@ def create_app(
                     else:
                         resources.subscription_metrics.record_retry()
                     await asyncio.sleep(retry_interval)
-            except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
+            except (
+                asyncio.CancelledError
+            ):  # pragma: no cover - cooperative cancellation
                 raise
 
         async def _monitor_dom_streams() -> None:
@@ -1937,7 +2008,9 @@ def create_app(
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    LOGGER.exception("DOM stream monitor encountered an unexpected error")
+                    LOGGER.exception(
+                        "DOM stream monitor encountered an unexpected error"
+                    )
 
         try:
             seeded = await asyncio.wait_for(
@@ -2019,6 +2092,7 @@ def create_app(
             and settings.orders_fill_channel
             and settings.orders_status_channel
         ):
+
             async def _on_manual_intervention(payload: Mapping[str, Any]) -> None:
                 if runner is None:
                     return
@@ -2223,7 +2297,9 @@ def create_app(
                     await resources.stop_position_subscriber()
                     LOGGER.info("Position subscriber stopped successfully")
                 except asyncio.CancelledError:
-                    LOGGER.info("Position subscriber shutdown cancelled; continuing teardown")
+                    LOGGER.info(
+                        "Position subscriber shutdown cancelled; continuing teardown"
+                    )
                 except Exception:
                     LOGGER.exception("Failed to stop position subscriber")
             if resources.account_snapshot_listener is not None:
@@ -2231,7 +2307,9 @@ def create_app(
                     await resources.stop_account_snapshot_listener()
                     LOGGER.info("Account snapshot listener stopped successfully")
                 except asyncio.CancelledError:
-                    LOGGER.info("Account snapshot listener shutdown cancelled; continuing teardown")
+                    LOGGER.info(
+                        "Account snapshot listener shutdown cancelled; continuing teardown"
+                    )
                 except Exception:
                     LOGGER.exception("Failed to stop account snapshot listener")
             if resources.subscription_coordinator is not None:

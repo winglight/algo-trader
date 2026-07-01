@@ -2518,6 +2518,18 @@ class StrategyOrderExecutor:
                 payload=payload,
                 risk_log_level=risk_log_level,
             )
+        telemetry = getattr(strategy, "runtime_telemetry", None)
+        if telemetry is not None:
+            tone = "success" if permitted else "warning"
+            self._log_telemetry_event(
+                strategy,
+                message,
+                level=risk_log_level,
+                tone=tone,
+                details=payload,
+                telemetry=telemetry,
+                strategy_id=identifier,
+            )
 
     @staticmethod
     def _serialize_strategy_risk_decision(
