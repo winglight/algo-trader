@@ -1279,8 +1279,9 @@ async def get_latest_bar(
     exchange: str | None = Query(None, description="Exchange"),
     currency: str | None = Query(None, description="Currency"),
     local_symbol: str | None = Query(None, description="Local symbol"),
+    timeframe: str | None = Query(None, description="Bar timeframe selector"),
     force_refresh: bool = Query(
-        False,
+        True,
         description="Force refresh from the downstream provider when possible",
     ),
     service: MarketDataService = Depends(_get_service),
@@ -1298,20 +1299,22 @@ async def get_latest_bar(
         currency=currency,
         local_symbol=local_symbol,
     )
+    force_refresh_value = bool(force_refresh)
     try:
         if subscription_id_value:
             latest = await service.get_latest_bar(
                 subscription_id_value,
-                force_refresh=force_refresh,
+                force_refresh=force_refresh_value,
             )
         else:
             latest = await service.get_latest_bar_by_symbol(
                 symbol_value,
+                timeframe=timeframe,
                 sec_type=sec_type_value,
                 exchange=exchange_value,
                 currency=currency_value,
                 local_symbol=local_symbol_value,
-                ensure_snapshot=force_refresh,
+                ensure_snapshot=force_refresh_value,
             )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -1320,11 +1323,12 @@ async def get_latest_bar(
             try:
                 latest = await service.get_latest_bar_by_symbol(
                     symbol_value,
+                    timeframe=timeframe,
                     sec_type=sec_type_value,
                     exchange=exchange_value,
                     currency=currency_value,
                     local_symbol=local_symbol_value,
-                    ensure_snapshot=force_refresh,
+                    ensure_snapshot=force_refresh_value,
                 )
             except RealTimeDataUnavailableError as fallback_exc:
                 _raise_realtime_unavailable_http(fallback_exc)

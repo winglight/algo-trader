@@ -84,6 +84,17 @@ def _get_historical_provider(request: Request):
     return getattr(resources, "provider", None)
 
 
+async def _broker_adapter_is_simulated(request: Request) -> bool:
+    service = getattr(request.app.state, "market_data_service", None)
+    checker = getattr(service, "_broker_adapter_is_simulated", None)
+    if not callable(checker):
+        return False
+    try:
+        return bool(await checker())
+    except Exception:
+        return False
+
+
 def _get_default_timeframe(request: Request) -> str:
     settings = getattr(request.app.state, "settings", None)
     return getattr(settings, "default_timeframe", "bar_1s")
@@ -1360,7 +1371,7 @@ async def _historical_ib_fallback(
             else:
                 continue
             normalized.append(record)
-        if normalized:
+        if normalized and not await _broker_adapter_is_simulated(request):
             try:
                 await provider.cache_bars(symbol, normalized, timeframe=timeframe)
             except Exception:
@@ -1458,6 +1469,8 @@ async def _cache_ib_historical_records(
 ) -> None:
     provider = _get_historical_provider(request)
     if provider is None or not items:
+        return
+    if await _broker_adapter_is_simulated(request):
         return
     normalized = _normalize_ib_cache_records(items)
     if not normalized:
@@ -1927,7 +1940,7 @@ async def _stream_historical_generator(
                     continue
                 normalized.append(record)
             
-            if normalized:
+            if normalized and not await _broker_adapter_is_simulated(request):
                 try:
                     await provider.cache_bars(symbol, normalized, timeframe=timeframe)
                 except Exception:

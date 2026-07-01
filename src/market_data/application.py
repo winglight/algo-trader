@@ -439,10 +439,14 @@ def create_app(
         app.state.ib_client_supervisor = resources.ib_client_supervisor
         history_cache_manager = resources.history_cache_manager
         if history_cache_manager is None:
+            async def _disk_cache_enabled() -> bool:
+                return not await market_service._broker_adapter_is_simulated()
+
             history_cache_manager = HistoryCacheManager(
                 redis_manager=active_redis_manager,
                 provider=provider,
                 fetcher=market_service.fetch_direct_bars,
+                disk_cache_enabled=_disk_cache_enabled,
             )
             resources.history_cache_manager = history_cache_manager
         setattr(market_service, "_history_cache_manager", history_cache_manager)

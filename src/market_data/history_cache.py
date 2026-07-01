@@ -125,11 +125,13 @@ class HistoryCacheManager:
         provider: HistoricalDataProvider,
         max_bars: int = _DEFAULT_MAX_BARS,
         fetcher: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None,
+        disk_cache_enabled: Callable[[], Awaitable[bool] | bool] | None = None,
     ) -> None:
         self._redis_manager = redis_manager
         self._provider = provider
         self._max_bars = max(1, int(max_bars or _DEFAULT_MAX_BARS))
         self._fetcher = fetcher
+        self._disk_cache_enabled = disk_cache_enabled
         self._tasks: set[asyncio.Task[None]] = set()
         self._warm_tasks_by_key: dict[str, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
@@ -393,6 +395,18 @@ class HistoryCacheManager:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
 
+    async def _can_use_disk_cache(self) -> bool:
+        checker = self._disk_cache_enabled
+        if checker is None:
+            return True
+        try:
+            result = checker()
+            if asyncio.iscoroutine(result):
+                result = await result
+            return bool(result)
+        except Exception:
+            return True
+
     async def _warm_target(self, symbol: str, timeframe: str) -> None:
         client = await self._redis_client()
         if client is None:
@@ -403,25 +417,29 @@ class HistoryCacheManager:
             start = now - (interval * (self._max_bars + 5))
             records: list[dict[str, Any]] = []
             source = "parquet"
-            try:
-                cached = await self._provider.fetch_bars(symbol, timeframe, start=start, end=now)
-                records = [
-                    normalised
-                    for item in cached
-                    if (normalised := _normalise_bar(item, symbol=symbol)) is not None
-                ]
-            except DataUnavailableError:
-                records = []
-            except Exception:
-                LOGGER.exception("Failed to load parquet bars for history cache")
-                records = []
+            disk_cache_enabled = await self._can_use_disk_cache()
+            if disk_cache_enabled:
+                try:
+                    cached = await self._provider.fetch_bars(symbol, timeframe, start=start, end=now)
+                    records = [
+                        normalised
+                        for item in cached
+                        if (normalised := _normalise_bar(item, symbol=symbol)) is not None
+                    ]
+                except DataUnavailableError:
+                    records = []
+                except Exception:
+                    LOGGER.exception("Failed to load parquet bars for history cache")
+                    records = []
+            else:
+                source = "broker"
 
             if len(records) < self._max_bars and self._fetcher is not None:
                 source = "ib"
                 try:
                     fetched = await self._fetcher(symbol, timeframe=timeframe, start=start, end=now)
                     records = _merge_bars(records, fetched, max_bars=self._max_bars, symbol=symbol)
-                    if fetched:
+                    if fetched and disk_cache_enabled:
                         parquet_records = []
                         for item in fetched:
                             normalised = _normalise_bar(item, symbol=symbol)

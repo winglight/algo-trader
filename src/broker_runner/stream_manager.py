@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator
@@ -10,6 +11,9 @@ from uuid import uuid4
 
 from src.common.broker.dto import dataclass_to_payload
 from src.redis_client.pubsub import PubSubChannel
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -66,6 +70,8 @@ class BrokerStreamManager:
             await task
         except asyncio.CancelledError:
             pass
+        except Exception:
+            LOGGER.debug("Broker stream task ended with error during stop", exc_info=True)
         return True
 
     async def stop_all(self) -> None:
@@ -92,10 +98,21 @@ class BrokerStreamManager:
                 }
                 if self._publisher is not None:
                     await self._publisher.publish(channel, envelope)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.warning(
+                "Broker stream task stopped after iterator error",
+                extra={"stream_id": stream_id, "stream_type": stream_type},
+                exc_info=True,
+            )
         finally:
+            task = asyncio.current_task()
+            if task is not None and self._tasks.get(stream_id) is task:
+                self._tasks.pop(stream_id, None)
+                self._sequence.pop(stream_id, None)
             close = getattr(iterator, "aclose", None)
             if callable(close):
                 result = close()
                 if asyncio.iscoroutine(result):
                     await result
-

@@ -2509,6 +2509,7 @@ class MarketDataService:
         self._contract_factory = contract_factory or IBContractFactory(defaults)
         self._historical_provider = historical_provider
         self._ib_client: Any | None = None
+        self._broker_manifest_cache: Mapping[str, Any] | None = None
         self._ib_lock = asyncio.Lock()
         self._ib_supervisor = ib_client_supervisor
         self._resubscription_registered = False
@@ -3875,7 +3876,12 @@ class MarketDataService:
     ) -> Mapping[str, Any] | None:
         if not force_refresh:
             async with self._state_lock:
-                return self._latest_bar.get(subscription_id)
+                latest = self._latest_bar.get(subscription_id)
+                if latest is not None:
+                    return latest
+                history = self._historical_bars.get(subscription_id)
+                if history:
+                    return history[-1]
 
         config, is_active = await self._get_subscription_config(subscription_id)
         if config is None or not config.symbol:
@@ -3951,6 +3957,7 @@ class MarketDataService:
                 currency=currency,
                 local_symbol=local_symbol,
                 require_active=False,
+                required_capability="bars",
             )
         except SymbolSubscriptionNotFoundError:
             pass
@@ -4998,7 +5005,8 @@ class MarketDataService:
 
         await self._write_bars_to_redis(handle, trimmed_bars, timeframe)
         history_cache_manager = getattr(self, "_history_cache_manager", None)
-        if history_cache_manager is not None and trimmed_bars:
+        simulated_adapter = await self._broker_adapter_is_simulated()
+        if history_cache_manager is not None and trimmed_bars and not simulated_adapter:
             with suppress(Exception):
                 await history_cache_manager.append_bars(
                     symbol=handle.config.symbol,
@@ -5006,7 +5014,7 @@ class MarketDataService:
                     bars=trimmed_bars,
                 )
 
-        if new_bars:
+        if new_bars and not simulated_adapter:
             await self._persist_bars(handle, new_bars)
 
         if trimmed_bars:
@@ -5112,6 +5120,27 @@ class MarketDataService:
                 client = self._ib_client
 
         return client
+
+    async def _broker_adapter_is_simulated(self) -> bool:
+        manifest = self._broker_manifest_cache
+        if manifest is None:
+            client = self._ib_client
+            if client is None:
+                try:
+                    client = await self._ensure_ib_client()
+                except Exception:
+                    return False
+            getter = getattr(client, "get_manifest", None)
+            if not callable(getter):
+                return False
+            try:
+                manifest = await getter()
+            except Exception:
+                return False
+            self._broker_manifest_cache = manifest
+        adapter_id = str(manifest.get("adapter_id") or "").strip().lower()
+        environment = str(manifest.get("environment") or "").strip().upper()
+        return adapter_id == "sim" or environment == "SIMULATED"
 
     async def _resubscribe_active_streams(self) -> None:
         """Restart all live subscriptions after an IB reconnect."""
@@ -5368,11 +5397,12 @@ class MarketDataService:
             else:
                 history.append(dict(bar_dict))
             self._bar_watermarks[handle.config.subscription_id] = timestamp
-        if is_new_bar:
+        simulated_adapter = await self._broker_adapter_is_simulated()
+        if is_new_bar and not simulated_adapter:
             await self._persist_bars(handle, [bar_dict])
         await self._append_bars_to_redis(handle, [cached_bar], timeframe=timeframe)
         history_cache_manager = getattr(self, "_history_cache_manager", None)
-        if history_cache_manager is not None:
+        if history_cache_manager is not None and not simulated_adapter:
             with suppress(Exception):
                 await history_cache_manager.append_bars(
                     symbol=handle.config.symbol,
@@ -5638,6 +5668,15 @@ class MarketDataService:
                 )
             )
         if len(matches) > 1:
+            if timeframe_key is not None:
+                exact_subscription_id = f"{symbol_key}|{timeframe_key}"
+                exact_matches = [
+                    (config, is_active)
+                    for config, is_active in zip(matches, active_flags, strict=False)
+                    if config.subscription_id.upper() == exact_subscription_id.upper()
+                ]
+                if len(exact_matches) == 1:
+                    return exact_matches[0]
             raise SymbolSubscriptionAmbiguousError(
                 _format_ambiguous_message(
                     symbol_key,

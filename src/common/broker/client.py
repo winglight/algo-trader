@@ -142,6 +142,12 @@ class BrokerRunnerClient:
     def connection_state_snapshot(self) -> Mapping[str, Any]:
         return {"connected": True, "adapter": "broker-runner"}
 
+    async def get_manifest(self) -> Mapping[str, Any]:
+        return await self._get("/broker/manifest")
+
+    async def get_capabilities(self) -> Mapping[str, Any]:
+        return await self._get("/broker/capabilities")
+
     def set_trade_update_handler(
         self, handler: Callable[[TradeUpdate], Awaitable[None]] | None
     ) -> None:

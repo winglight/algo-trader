@@ -7,7 +7,7 @@ wrapper only when the plugin entrypoint is selected.
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping
 
 from src.common.broker.adapter import (
@@ -33,6 +33,33 @@ from src.common.broker.dto import (
 )
 from src.common.broker.errors import dom_not_supported, options_trading_not_supported
 from src.common.trade_update import TradeUpdate
+
+
+def _ib_datetime_payload(value: Any) -> Any:
+    if value is None or isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
+        return value
+    token = value.strip()
+    if not token:
+        return value
+    try:
+        parsed = datetime.fromisoformat(token.replace("Z", "+00:00"))
+    except ValueError:
+        return value
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    else:
+        parsed = parsed.astimezone(UTC)
+    return parsed.strftime("%Y%m%d-%H:%M:%S")
+
+
+def _ib_market_kwargs(kwargs: Mapping[str, Any]) -> dict[str, Any]:
+    normalized = dict(kwargs)
+    for key in ("start_datetime", "end_datetime"):
+        if key in normalized:
+            normalized[key] = _ib_datetime_payload(normalized[key])
+    return normalized
 
 
 class IBKRPaperAdapter:
@@ -193,7 +220,9 @@ class IBKRPaperAdapter:
     async def request_completed_orders(self) -> list[TradeUpdate]:
         return await self._client.request_completed_orders()
 
-    async def qualify_contract(self, contract: Mapping[str, Any]) -> dict[str, Any]:
+    def _build_contract(self, contract: Mapping[str, Any] | Any) -> Any:
+        if not isinstance(contract, Mapping):
+            return contract
         from src.ib.contract_builder import ContractParams, IBContractFactory
 
         params = ContractParams(
@@ -205,13 +234,29 @@ class IBKRPaperAdapter:
             local_symbol=contract.get("localSymbol") or contract.get("local_symbol"),
             trading_class=contract.get("tradingClass") or contract.get("trading_class"),
             con_id=contract.get("conId") or contract.get("contract_id"),
+            last_trade_date_or_contract_month=(
+                contract.get("lastTradeDateOrContractMonth")
+                or contract.get("last_trade_date")
+                or contract.get("contractMonth")
+                or contract.get("contract_month")
+            ),
+            include_expired=contract.get("includeExpired") or contract.get("include_expired"),
+            multiplier=contract.get("multiplier"),
+            metadata=contract,
         )
-        built = IBContractFactory().build(params).contract
+        return IBContractFactory().build(params).contract
+
+    async def _qualify_contract_object(self, contract: Mapping[str, Any] | Any) -> Any:
+        built = self._build_contract(contract)
         qualified = await self._client.qualify_contract(built)
+        return qualified
+
+    async def qualify_contract(self, contract: Mapping[str, Any]) -> dict[str, Any]:
+        qualified = await self._qualify_contract_object(contract)
         return _contract_to_payload(qualified)
 
     async def request_contract_details(self, contract: Mapping[str, Any]) -> list[dict[str, Any]]:
-        qualified = await self.qualify_contract(contract)
+        qualified = await self._qualify_contract_object(contract)
         return await self._client.request_contract_details(qualified)
 
     async def request_option_parameters(
@@ -240,7 +285,7 @@ class IBKRPaperAdapter:
         generic_tick_list: str = "",
         snapshot_timeout: float | None = None,
     ) -> dict[str, Any]:
-        qualified = await self.qualify_contract(contract)
+        qualified = await self._qualify_contract_object(contract)
         return await self._client.request_market_snapshot(
             qualified,
             generic_tick_list=generic_tick_list,
@@ -258,28 +303,28 @@ class IBKRPaperAdapter:
         raise options_trading_not_supported()
 
     async def get_historical_data(self, contract: Mapping[str, Any], **kwargs: Any) -> list[HistoricalBar]:
-        qualified = await self.qualify_contract(contract)
-        return await self._client.get_historical_data(qualified, **kwargs)  # type: ignore[return-value]
+        qualified = await self._qualify_contract_object(contract)
+        return await self._client.get_historical_data(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
 
     async def get_historical_ticks(
         self, contract: Mapping[str, Any], **kwargs: Any
     ) -> list[HistoricalTickBidAsk | HistoricalTickLast]:
-        qualified = await self.qualify_contract(contract)
-        return await self._client.get_historical_ticks(qualified, **kwargs)  # type: ignore[return-value]
+        qualified = await self._qualify_contract_object(contract)
+        return await self._client.get_historical_ticks(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
 
     async def stream_historical_bars(self, contract: Mapping[str, Any], **kwargs: Any) -> AsyncIterator[HistoricalBar]:
-        qualified = await self.qualify_contract(contract)
-        return await self._client.stream_historical_bars(qualified, **kwargs)  # type: ignore[return-value]
+        qualified = await self._qualify_contract_object(contract)
+        return await self._client.stream_historical_bars(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
 
     async def stream_real_time_price(
         self, contract: Mapping[str, Any], *, snapshot: bool = False
     ) -> AsyncIterator[RealTimePrice]:
-        qualified = await self.qualify_contract(contract)
+        qualified = await self._qualify_contract_object(contract)
         return await self._client.stream_real_time_price(qualified, snapshot=snapshot)  # type: ignore[return-value]
 
     async def stream_tick_by_tick_data(self, contract: Mapping[str, Any], **kwargs: Any) -> AsyncIterator[TickByTickBidAsk | TickByTickLast | TickByTickMidPoint]:
-        qualified = await self.qualify_contract(contract)
-        return await self._client.stream_tick_by_tick_data(qualified, **kwargs)  # type: ignore[return-value]
+        qualified = await self._qualify_contract_object(contract)
+        return await self._client.stream_tick_by_tick_data(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
 
     async def stream_market_depth(
         self, contract: Mapping[str, Any], *, depth: int | None = None
