@@ -88,6 +88,9 @@ class BrokerAdapter(Protocol):
     def set_position_update_handler(
         self, handler: Callable[[list[PositionItem]], Awaitable[None]] | None
     ) -> None: ...
+    def set_account_update_handler(
+        self, handler: Callable[[list[AccountSummaryItem]], Awaitable[None]] | None
+    ) -> None: ...
     def add_connection_listener(
         self, listener: Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
     ) -> None: ...
@@ -188,4 +191,3 @@ class BrokerAdapter(Protocol):
     async def stream_market_depth(
         self, contract: Mapping[str, Any], *, depth: int | None = None
     ) -> AsyncIterator[DOMSnapshot]: ...
-

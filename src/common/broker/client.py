@@ -107,6 +107,7 @@ class BrokerRunnerClient:
         self._base_url: str | None = None
         self._trade_update_handler: Callable[[TradeUpdate], Awaitable[None]] | None = None
         self._position_update_handler: Callable[[list[PositionItem]], Awaitable[None]] | None = None
+        self._account_update_handler: Callable[[list[AccountSummaryItem]], Awaitable[None]] | None = None
         self._connection_listeners: list[
             Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
         ] = []
@@ -171,6 +172,12 @@ class BrokerRunnerClient:
         self, handler: Callable[[list[PositionItem]], Awaitable[None]] | None
     ) -> None:
         self._position_update_handler = handler
+        self._ensure_event_tasks()
+
+    def set_account_update_handler(
+        self, handler: Callable[[list[AccountSummaryItem]], Awaitable[None]] | None
+    ) -> None:
+        self._account_update_handler = handler
         self._ensure_event_tasks()
 
     def add_connection_listener(
@@ -435,10 +442,12 @@ class BrokerRunnerClient:
             return
         channels = {
             "trade_updates": self._channel("trade_updates", "broker_runner.trade_updates"),
+            "account_summaries": self._channel("account_summaries", "broker_runner.account_summaries"),
             "position_snapshots": self._channel("position_snapshots", "broker_runner.position_snapshots"),
             "connection_state": self._channel("connection_state", "broker_runner.connection_state"),
         }
         self._event_tasks.append(asyncio.create_task(self._listen_trade_updates(channels["trade_updates"])))
+        self._event_tasks.append(asyncio.create_task(self._listen_account_summaries(channels["account_summaries"])))
         self._event_tasks.append(asyncio.create_task(self._listen_positions(channels["position_snapshots"])))
         self._event_tasks.append(asyncio.create_task(self._listen_connection(channels["connection_state"])))
 
@@ -448,6 +457,21 @@ class BrokerRunnerClient:
             handler = self._trade_update_handler
             if handler is not None and isinstance(message, Mapping):
                 await handler(trade_update_from_payload(message))
+
+    async def _listen_account_summaries(self, channel: str) -> None:
+        listener = await self._pubsub.listen(channel)  # type: ignore[union-attr]
+        async for message in listener:
+            handler = self._account_update_handler
+            if handler is None or not isinstance(message, Mapping):
+                continue
+            raw_summary = message.get("summary") or []
+            items = [
+                dataclass_from_payload(AccountSummaryItem, item)
+                for item in raw_summary
+                if isinstance(item, Mapping)
+            ]
+            if items:
+                await handler(items)
 
     async def _listen_positions(self, channel: str) -> None:
         listener = await self._pubsub.listen(channel)  # type: ignore[union-attr]

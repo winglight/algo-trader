@@ -3,6 +3,9 @@ from fastapi.testclient import TestClient
 from src.strategy_studio_service.api import _research_source_id_from_workflow_metadata
 from src.strategy_studio_service.application import (
     _effective_coded_signal_execution_mode,
+    _studio_redis_channel_mappings,
+    _studio_redis_forward_channels,
+    _studio_websocket_allowed_topics,
     create_app,
 )
 from src.strategy_studio_service.config import (
@@ -48,6 +51,36 @@ def test_strategy_studio_research_websocket_accepts_anonymous_subscription() -> 
         "type": "ack",
         "action": "subscribe",
         "topics": ["strategy_studio.research"],
+    }
+
+
+def test_strategy_studio_notifications_use_isolated_redis_channel() -> None:
+    channels = ("strategy_studio.research", "strategy_studio.run", "notifications")
+
+    assert "notifications" in _studio_websocket_allowed_topics(channels)
+    assert "notifications" not in _studio_redis_forward_channels(channels)
+    assert "strategy_studio.notifications" in _studio_redis_forward_channels(channels)
+    assert _studio_redis_channel_mappings() == {
+        "strategy_studio.notifications": "notifications",
+    }
+
+
+def test_strategy_studio_websocket_accepts_notifications_subscription() -> None:
+    settings = StrategyStudioServiceSettings(
+        websocket_channels=("strategy_studio.research", "strategy_studio.run")
+    )
+    app = create_app(settings)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/events") as websocket:
+        websocket.receive_json()
+        websocket.send_json({"action": "subscribe", "topics": ["notifications"]})
+        ack = websocket.receive_json()
+
+    assert ack == {
+        "type": "ack",
+        "action": "subscribe",
+        "topics": ["notifications"],
     }
 
 

@@ -167,6 +167,11 @@ class IBKRPaperAdapter:
     ) -> None:
         self._client.set_position_update_handler(handler)  # type: ignore[arg-type]
 
+    def set_account_update_handler(
+        self, handler: Callable[[list[AccountSummaryItem]], Awaitable[None]] | None
+    ) -> None:
+        self._client.set_account_update_handler(handler)  # type: ignore[arg-type]
+
     def add_connection_listener(
         self, listener: Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
     ) -> None:

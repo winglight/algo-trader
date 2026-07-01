@@ -1108,6 +1108,57 @@ def test_account_publisher_loop_publishes_cache_without_refreshing_broker() -> N
     asyncio.run(_run())
 
 
+def test_account_summary_event_updates_cached_account_without_refreshing_positions() -> None:
+    async def _run() -> None:
+        service = AccountDataService(
+            AccountServiceSettings(subscription_poll_interval=0.05),
+            ib_client_factory=None,
+        )
+        account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={
+                "NetLiquidation": {"value": "100000", "currency": "USD"},
+                "AvailableFunds": {"value": "99000", "currency": "USD"},
+            },
+            metrics={"NetLiquidation": 100000.0, "AvailableFunds": 99000.0},
+            updated_at=datetime.now(timezone.utc),
+        )
+        position = PositionSnapshot(
+            account="DU123456",
+            contract_id=1,
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+            position=1.0,
+            avg_cost=30550.0,
+            price_scale=1.0,
+            price_scale_source="test",
+            updated_at=datetime.now(timezone.utc),
+        )
+        await service._cache.update(account, (position,))
+
+        await service._handle_ib_account_update(
+            [
+                AccountSummaryItem(
+                    account="DU123456",
+                    tag="NetLiquidation",
+                    value="101000",
+                    currency="USD",
+                )
+            ]
+        )
+
+        cached_account, cached_positions = await service._cache.get()
+        assert cached_account is not None
+        assert cached_account.metrics["NetLiquidation"] == 101000.0
+        assert cached_account.metrics["AvailableFunds"] == 99000.0
+        assert cached_positions[0] is position
+
+    asyncio.run(_run())
+
+
 def test_latest_price_update_allows_symbol_fallback_for_single_position() -> None:
     async def _run() -> None:
         service = AccountDataService(

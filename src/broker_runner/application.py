@@ -71,6 +71,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     async def _handle_positions(positions: list[Any]) -> None:
         await _publish("position_snapshots", {"positions": dataclass_to_payload(positions)})
 
+    async def _handle_account_summary(summary: list[Any]) -> None:
+        await _publish("account_summaries", {"summary": dataclass_to_payload(summary)})
+
     def _handle_connection(state: str, payload: Mapping[str, Any]) -> None:
         asyncio.create_task(
             _publish(
@@ -106,6 +109,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 await registrar.start()
         adapter.set_trade_update_handler(_handle_trade_update)
         adapter.set_position_update_handler(_handle_positions)
+        account_setter = getattr(adapter, "set_account_update_handler", None)
+        if callable(account_setter):
+            account_setter(_handle_account_summary)
         adapter.add_connection_listener(_handle_connection)
         stream_manager = BrokerStreamManager(
             adapter_id=adapter.adapter_id,
@@ -123,6 +129,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             adapter.remove_connection_listener(_handle_connection)
             adapter.set_trade_update_handler(None)
             adapter.set_position_update_handler(None)
+            account_setter = getattr(adapter, "set_account_update_handler", None)
+            if callable(account_setter):
+                account_setter(None)
             await adapter.close()
             if registrar is not None:
                 await registrar.stop()
@@ -375,6 +384,7 @@ def _registration_metadata(settings: BrokerRunnerSettings) -> dict[str, Any]:
         channel_prefix=settings.event_channel_prefix,
         channels={
             "trade_updates": f"{settings.event_channel_prefix}.trade_updates",
+            "account_summaries": f"{settings.event_channel_prefix}.account_summaries",
             "position_snapshots": f"{settings.event_channel_prefix}.position_snapshots",
             "connection_state": f"{settings.event_channel_prefix}.connection_state",
         },
