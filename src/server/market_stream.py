@@ -6,6 +6,7 @@ import asyncio
 import logging
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
 from .market_data import MarketDataServiceClient, MarketDataServiceError
@@ -402,7 +403,12 @@ class MarketSubscriptionStreamManager:
                             timeframe=timeframe,
                         )
                         bar_payload = bar_snapshot.model_dump()
-                        bar_broadcast = dict(bar_payload)
+                        bar_broadcast = await self._repair_bar_gap_payload(
+                            handle,
+                            dict(bar_payload),
+                            symbol=symbol,
+                            timeframe=timeframe,
+                        )
                         updates.append(("market.bar", bar_broadcast))
                 except MarketDataServiceError as exc:
                     error = exc
@@ -538,7 +544,7 @@ class MarketSubscriptionStreamManager:
                         for target in targets:
                             broadcasts.append((target, payload))
                 elif event == "market.bar":
-                    if handle.last_bar == payload:
+                    if handle.last_bar == payload or _bar_payload_equivalent(handle.last_bar, payload):
                         continue
                     handle.last_bar = dict(payload)
                     targets = topic_groups.get(event)
@@ -561,6 +567,94 @@ class MarketSubscriptionStreamManager:
             await self._hub.broadcast(event, enriched)
 
         return True
+
+    async def _repair_bar_gap_payload(
+        self,
+        handle: _StreamHandle,
+        payload: dict[str, Any],
+        *,
+        symbol: str,
+        timeframe: str | None,
+    ) -> dict[str, Any]:
+        previous_ts = _parse_bar_timestamp(handle.last_bar)
+        latest_ts = _parse_bar_timestamp(payload)
+        if previous_ts is None or latest_ts is None or latest_ts <= previous_ts:
+            return payload
+
+        interval_seconds = _resolve_bar_interval_seconds(
+            timeframe,
+            payload=payload,
+            previous=handle.last_bar,
+        )
+        if interval_seconds is None or interval_seconds <= 0:
+            return payload
+        if (latest_ts - previous_ts).total_seconds() <= interval_seconds * 1.5:
+            return payload
+
+        duration_seconds = max(
+            interval_seconds * 12,
+            int((latest_ts - previous_ts).total_seconds()) + interval_seconds * 2,
+        )
+        try:
+            snapshot = await self._client.fetch_kline(
+                symbol=symbol,
+                interval_seconds=interval_seconds,
+                duration_seconds=duration_seconds,
+                timeframe=timeframe,
+                end=latest_ts,
+            )
+        except MarketDataServiceError as exc:
+            LOGGER.debug(
+                "Unable to repair bar gap for %s: %s",
+                handle.subscription_id,
+                exc,
+            )
+            return payload
+        except Exception:
+            LOGGER.exception(
+                "Unexpected error while repairing bar gap for %s",
+                handle.subscription_id,
+            )
+            return payload
+
+        repaired_bars: list[dict[str, Any]] = []
+        for item in getattr(snapshot, "items", []) or []:
+            if hasattr(item, "model_dump"):
+                record = item.model_dump()
+            elif isinstance(item, Mapping):
+                record = dict(item)
+            else:
+                continue
+            record_ts = _parse_bar_timestamp(record)
+            if record_ts is None:
+                continue
+            if previous_ts < record_ts <= latest_ts:
+                repaired_bars.append(record)
+
+        if len(repaired_bars) <= 1:
+            return payload
+
+        repaired_bars.sort(key=lambda item: _parse_bar_timestamp(item) or latest_ts)
+        enriched = dict(payload)
+        enriched["bars"] = repaired_bars
+        enriched["is_snapshot"] = True
+        enriched.setdefault("interval_seconds", interval_seconds)
+        enriched.setdefault("duration_seconds", duration_seconds)
+        LOGGER.info(
+            "Repaired market bar gap for %s with %s bars",
+            handle.subscription_id,
+            len(repaired_bars),
+            extra={
+                "event": "market_stream.bar_gap_repaired",
+                "subscription_id": handle.subscription_id,
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "previous_timestamp": previous_ts.isoformat(),
+                "latest_timestamp": latest_ts.isoformat(),
+                "bar_count": len(repaired_bars),
+            },
+        )
+        return enriched
 
     async def _record_poll_outcome(
         self,
@@ -615,3 +709,82 @@ class MarketSubscriptionStreamManager:
                 key: replace(diagnostics)
                 for key, diagnostics in self._diagnostics.items()
             }
+
+
+def _parse_bar_timestamp(payload: Mapping[str, Any] | None) -> datetime | None:
+    if not isinstance(payload, Mapping):
+        return None
+    value = payload.get("timestamp")
+    if isinstance(value, datetime):
+        timestamp = value
+    elif isinstance(value, str):
+        token = value.strip()
+        if not token:
+            return None
+        if token.endswith("Z"):
+            token = f"{token[:-1]}+00:00"
+        try:
+            timestamp = datetime.fromisoformat(token)
+        except ValueError:
+            return None
+    else:
+        return None
+    if timestamp.tzinfo is None:
+        return timestamp.replace(tzinfo=timezone.utc)
+    return timestamp.astimezone(timezone.utc)
+
+
+def _resolve_bar_interval_seconds(
+    timeframe: str | None,
+    *,
+    payload: Mapping[str, Any] | None = None,
+    previous: Mapping[str, Any] | None = None,
+) -> int | None:
+    for source in (payload, previous):
+        if isinstance(source, Mapping):
+            value = source.get("interval_seconds") or source.get("intervalSeconds")
+            if isinstance(value, (int, float)) and value > 0:
+                return int(value)
+            if isinstance(value, str):
+                try:
+                    parsed = int(float(value))
+                except ValueError:
+                    parsed = 0
+                if parsed > 0:
+                    return parsed
+
+    token = str(timeframe or "").strip().lower()
+    if token.startswith("bar_"):
+        token = token[4:]
+    if not token:
+        return None
+    unit = token[-1]
+    number = token[:-1]
+    if not number.isdigit():
+        return None
+    value = int(number)
+    factors = {
+        "s": 1,
+        "m": 60,
+        "h": 3600,
+        "d": 86400,
+        "w": 604800,
+    }
+    factor = factors.get(unit)
+    if factor is None:
+        return None
+    return max(1, value * factor)
+
+
+def _bar_payload_equivalent(
+    left: Mapping[str, Any] | None,
+    right: Mapping[str, Any] | None,
+) -> bool:
+    if not isinstance(left, Mapping) or not isinstance(right, Mapping):
+        return False
+    if _parse_bar_timestamp(left) != _parse_bar_timestamp(right):
+        return False
+    for field in ("open", "high", "low", "close", "volume"):
+        if left.get(field) != right.get(field):
+            return False
+    return True

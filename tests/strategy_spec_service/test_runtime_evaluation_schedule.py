@@ -10,6 +10,7 @@ import pytest
 from src.strategy_spec_service.runtime_evaluation_schemas import (
     StrategySpecRuntimeEvaluationSettings,
     StrategySpecRuntimeManualLlmEvaluationRequest,
+    StrategySpecRuntimePeriodReportSummary,
 )
 from src.strategy_spec_service.runtime_evaluation_scheduler import (
     StrategySpecRuntimeEvaluationScheduler,
@@ -121,6 +122,46 @@ class _TestService(StrategySpecRuntimeEvaluationService):
         )
 
 
+def test_period_report_summary_accepts_repository_execution_quality_projection() -> None:
+    report = StrategySpecRuntimePeriodReportSummary.model_validate(
+        {
+            "reportId": "spec-report-daily",
+            "schemaVersion": "spec-runtime-report-v1",
+            "periodType": "daily",
+            "period": {
+                "label": "Daily",
+                "start": "2026-06-01T04:00:00+00:00",
+                "end": "2026-06-02T04:00:00+00:00",
+            },
+            "periodLabel": "Daily",
+            "status": "completed",
+            "dataStatus": "has_trades",
+            "tradeCount": 1,
+            "strategyCount": 1,
+            "netPnl": 10.0,
+            "finalRecommendation": "keep",
+            "llmStatus": "not_requested",
+            "llmLogId": None,
+            "overall": {},
+            "strategies": [],
+            "comparison": {},
+            "localAnalysis": {},
+            "llmEvaluation": {},
+            "appendix": {
+                "executionQuality": {
+                    "dailyReport": {"summary": {"exitOrderCount": 2}},
+                },
+            },
+            "executionQuality": {
+                "dailyReport": {"summary": {"exitOrderCount": 2}},
+            },
+            "createdAt": "2026-06-02T04:05:00+00:00",
+        }
+    )
+
+    assert report.execution_quality["dailyReport"]["summary"]["exitOrderCount"] == 2
+
+
 def test_daily_schedule_uses_previous_new_york_trading_day_and_utc_boundaries() -> None:
     settings = StrategySpecRuntimeEvaluationSettings(dailyReportTime="01:00")
 
@@ -182,6 +223,32 @@ def test_monthly_schedule_generates_previous_new_york_month_on_first_day() -> No
     assert start == _utc("2026-06-01T04:00:00Z")
     assert end == _utc("2026-07-01T04:00:00Z")
     assert metadata["localMonth"] == "2026-06"
+
+
+def test_weekly_period_report_label_uses_monday_to_friday_trading_dates() -> None:
+    service = StrategySpecRuntimeEvaluationService(object(), spec_service=object())  # type: ignore[arg-type]
+
+    _start, _end, period = service._resolve_period_range(  # noqa: SLF001
+        "weekly",
+        period_start="2026-06-15T04:00:00Z",
+        period_end="2026-06-22T04:00:00Z",
+    )
+
+    assert period["label"] == "2026-06-15 - 2026-06-19"
+
+
+def test_catalog_period_label_derives_weekly_trading_dates_from_utc_range() -> None:
+    service = StrategySpecRuntimeEvaluationService(object(), spec_service=object())  # type: ignore[arg-type]
+
+    label = service._catalog_period_label(  # noqa: SLF001
+        "weekly",
+        period={},
+        period_start="2026-06-01T04:00:00+00:00",
+        period_end="2026-06-08T04:00:00+00:00",
+        fallback="2026-06-01 - 2026-06-08",
+    )
+
+    assert label == "2026-06-01 - 2026-06-05"
 
 
 @pytest.mark.asyncio

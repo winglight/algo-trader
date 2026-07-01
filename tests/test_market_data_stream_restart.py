@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 from types import SimpleNamespace
@@ -37,6 +38,121 @@ def test_live_bar_stream_duration_uses_small_runtime_window() -> None:
     assert _live_bar_stream_duration("bar_5m") == "86400 S"
     assert _live_bar_stream_duration("bar_1h") == "86400 S"
     assert _live_bar_stream_duration("bar_1d") == "2 W"
+
+
+@pytest.mark.asyncio
+async def test_throttled_same_timestamp_bar_update_still_updates_in_memory_history(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+        bar_throttle_seconds=60.0,
+    )
+    handle = _SubscriptionHandle(service=service, config=config, contract=object())
+    service._subscriptions[config.subscription_id] = handle
+    handle.last_bar_monotonic = asyncio.get_running_loop().time()
+    service._bar_watermarks[config.subscription_id] = "2026-06-22T10:05:00+00:00"
+    bar = HistoricalBar(
+        time=datetime(2026, 6, 22, 10, 5, tzinfo=timezone.utc),
+        open=30340.0,
+        high=30350.0,
+        low=30335.0,
+        close=30348.0,
+        volume=12.0,
+        wap=None,
+        count=None,
+    )
+
+    publish = AsyncMock()
+    append_redis = AsyncMock()
+    persist = AsyncMock()
+    monkeypatch.setattr(service, "_publish", publish)
+    monkeypatch.setattr(service, "_append_bars_to_redis", append_redis)
+    monkeypatch.setattr(service, "_persist_bars", persist)
+    monkeypatch.setattr(service, "_broker_adapter_is_simulated", AsyncMock(return_value=False))
+    monkeypatch.setattr(service, "_schedule_bar_close_confirmation", Mock())
+
+    await service._handle_bar_update(handle, bar)
+
+    history = await service.get_historical_bars(config.subscription_id)
+    assert history is not None
+    assert [item["timestamp"] for item in history] == ["2026-06-22T10:05:00+00:00"]
+    assert service._latest_bar[config.subscription_id]["timestamp"] == "2026-06-22T10:05:00+00:00"
+    assert service._bar_watermarks[config.subscription_id] == "2026-06-22T10:05:00+00:00"
+    append_redis.assert_awaited_once()
+    persist.assert_not_awaited()
+    publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_throttled_new_timestamp_bar_update_is_published(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+        bar_throttle_seconds=60.0,
+    )
+    handle = _SubscriptionHandle(service=service, config=config, contract=object())
+    service._subscriptions[config.subscription_id] = handle
+    handle.last_bar_monotonic = asyncio.get_running_loop().time()
+    service._bar_watermarks[config.subscription_id] = "2026-06-22T10:00:00+00:00"
+    service._historical_bars[config.subscription_id] = deque(
+        [
+            {
+                "timestamp": "2026-06-22T10:00:00+00:00",
+                "open": 30330.0,
+                "high": 30342.0,
+                "low": 30329.0,
+                "close": 30340.0,
+                "volume": 10.0,
+            }
+        ],
+        maxlen=32,
+    )
+    bar = HistoricalBar(
+        time=datetime(2026, 6, 22, 10, 5, tzinfo=timezone.utc),
+        open=30340.0,
+        high=30350.0,
+        low=30335.0,
+        close=30348.0,
+        volume=12.0,
+        wap=None,
+        count=None,
+    )
+
+    publish = AsyncMock()
+    monkeypatch.setattr(service, "_publish", publish)
+    monkeypatch.setattr(service, "_append_bars_to_redis", AsyncMock())
+    monkeypatch.setattr(service, "_persist_bars", AsyncMock())
+    monkeypatch.setattr(service, "_broker_adapter_is_simulated", AsyncMock(return_value=False))
+    monkeypatch.setattr(service, "_schedule_bar_close_confirmation", Mock())
+    monkeypatch.setattr(service, "_mark_stream_push", AsyncMock())
+
+    await service._handle_bar_update(handle, bar)
+
+    history = await service.get_historical_bars(config.subscription_id)
+    assert history is not None
+    assert [item["timestamp"] for item in history] == [
+        "2026-06-22T10:00:00+00:00",
+        "2026-06-22T10:05:00+00:00",
+    ]
+    publish.assert_awaited_once()
+    published_payload = publish.await_args.args[1]
+    assert published_payload["is_snapshot"] is True
+    assert [item["timestamp"] for item in published_payload["bars"]] == [
+        "2026-06-22T10:00:00+00:00",
+        "2026-06-22T10:05:00+00:00",
+    ]
 
 
 @pytest.mark.asyncio

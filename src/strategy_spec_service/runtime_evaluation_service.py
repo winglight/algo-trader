@@ -297,7 +297,11 @@ class StrategySpecRuntimeEvaluationService:
         for item in period_items:
             names = self._catalog_strategy_names(item.strategies)
             strategies.update(names)
-            period_label = item.period_label or item.report_id
+            period_label = self._catalog_period_label(
+                item.period_type,
+                period=item.period,
+                fallback=item.period_label or item.report_id,
+            )
             catalog.append(
                 {
                     "id": f"spec_runtime:{item.report_id}",
@@ -368,6 +372,14 @@ class StrategySpecRuntimeEvaluationService:
                 )
         for item in evaluation_items:
             report = item.report or {}
+            report_period = report.get("period") if isinstance(report.get("period"), dict) else {}
+            period_label = self._catalog_period_label(
+                item.period_type,
+                period=report_period,
+                period_start=item.period_start,
+                period_end=item.period_end,
+                fallback=f"{item.period_start[:10]} - {item.period_end[:10]}",
+            )
             perf = report.get("performance") if isinstance(report.get("performance"), dict) else {}
             strategy_name = str(perf.get("strategyName") or item.package_id or item.deployment_id or "").strip()
             names = [strategy_name] if strategy_name else []
@@ -379,7 +391,7 @@ class StrategySpecRuntimeEvaluationService:
                     "category": "spec_evaluation",
                     "detailType": "evaluation",
                     "periodType": item.period_type,
-                    "periodLabel": f"{item.period_start[:10]} - {item.period_end[:10]}",
+                    "periodLabel": period_label,
                     "title": "SPEC Evaluation Report",
                     "subtitle": f"{item.recommendation} · {item.drift_type or 'no_drift_type'}",
                     "metric": f"deployment {item.deployment_id or '—'}",
@@ -400,6 +412,47 @@ class StrategySpecRuntimeEvaluationService:
         size = max(1, min(int(limit), 50))
         page = filtered[start:start + size]
         return [StrategySpecRuntimeReportCatalogItem.model_validate(item) for item in page], len(filtered), sorted(strategies)
+
+    def _catalog_period_label(
+        self,
+        period_type: str,
+        *,
+        period: dict[str, Any],
+        fallback: str,
+        period_start: str | None = None,
+        period_end: str | None = None,
+    ) -> str:
+        if period_type == "monthly":
+            local_month = period.get("localMonth")
+            if isinstance(local_month, str) and local_month.strip():
+                return local_month
+        if period_type == "daily":
+            local_date = period.get("localDate")
+            if isinstance(local_date, str) and local_date.strip():
+                return local_date
+        trading_dates = [
+            str(item)
+            for item in period.get("tradingDates", [])
+            if isinstance(item, str) and item.strip()
+        ]
+        if period_type == "weekly" and trading_dates:
+            return f"{trading_dates[0]} - {trading_dates[-1]}"
+        if period_start and period_end:
+            start = self._parse_dt(period_start).astimezone(_REPORT_TZ)
+            end = self._parse_dt(period_end).astimezone(_REPORT_TZ)
+            dates: list[str] = []
+            current = start.date()
+            while current < end.date():
+                if period_type != "weekly" or current.weekday() < 5:
+                    dates.append(current.isoformat())
+                current += timedelta(days=1)
+            if period_type == "weekly" and dates:
+                return f"{dates[0]} - {dates[-1]}"
+            if period_type == "daily" and dates:
+                return dates[0]
+            if period_type == "monthly":
+                return start.strftime("%Y-%m")
+        return fallback
 
     async def get_period_report(self, report_id: str) -> StrategySpecRuntimePeriodReportSummary:
         report = await self._repository.get_period_report(report_id)
@@ -998,12 +1051,6 @@ class StrategySpecRuntimeEvaluationService:
         metadata = self._period_metadata(period_type, start, end)
         local_start = start.astimezone(_REPORT_TZ)
         local_end = end.astimezone(_REPORT_TZ)
-        label = local_start.date().isoformat()
-        if period_type == "weekly":
-            inclusive_end = (local_end - timedelta(microseconds=1)).date()
-            label = f"{local_start.date().isoformat()} - {inclusive_end.isoformat()}"
-        elif period_type == "monthly":
-            label = local_start.strftime("%Y-%m")
         trading_dates: list[str] = []
         current = local_start.date()
         end_date = local_end.date()
@@ -1011,6 +1058,15 @@ class StrategySpecRuntimeEvaluationService:
             if current.weekday() < 5:
                 trading_dates.append(current.isoformat())
             current += timedelta(days=1)
+        label = local_start.date().isoformat()
+        if period_type == "weekly":
+            label = (
+                f"{trading_dates[0]} - {trading_dates[-1]}"
+                if trading_dates
+                else local_start.date().isoformat()
+            )
+        elif period_type == "monthly":
+            label = local_start.strftime("%Y-%m")
         return start, end, {
             **metadata,
             "label": label,

@@ -4174,13 +4174,15 @@ class MarketDataService:
                 "Symbol is required to fetch latest price data",
                 reason="symbol_missing",
             )
-        if config is not None and not ensure_snapshot:
-            return await self.get_latest_price(
+        if config is not None:
+            latest = await self.get_latest_price(
                 config.subscription_id,
                 force_refresh=False,
                 snapshot=snapshot,
             )
-        if not ensure_snapshot and config is None:
+            if latest is not None or not ensure_snapshot:
+                return latest
+        if not ensure_snapshot:
             return None
         return await self._fetch_latest_price_snapshot(
             config=config,
@@ -5376,8 +5378,6 @@ class MarketDataService:
         received_at = datetime.now(UTC)
         started_at = monotonic()
         throttle = handle.config.bar_throttle(self.settings)
-        if not self._should_publish(handle, "bar", throttle):
-            return
         bar_dict = _bar_to_dict(bar)
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         timestamp = bar_dict["timestamp"]
@@ -5389,6 +5389,7 @@ class MarketDataService:
         payload_bar = payload.get("bar")
         if isinstance(payload_bar, Mapping):
             cached_bar = {**cached_bar, **dict(payload_bar)}
+        history_tail: list[Mapping[str, Any]] = []
         async with self._state_lock:
             self._latest_bar[handle.config.subscription_id] = dict(bar_dict)
             history = self._enforce_bar_history_limit(handle.config)
@@ -5396,6 +5397,8 @@ class MarketDataService:
                 history[-1] = dict(bar_dict)
             else:
                 history.append(dict(bar_dict))
+            if is_new_bar:
+                history_tail = list(history)[-12:]
             self._bar_watermarks[handle.config.subscription_id] = timestamp
         simulated_adapter = await self._broker_adapter_is_simulated()
         if is_new_bar and not simulated_adapter:
@@ -5409,6 +5412,17 @@ class MarketDataService:
                     timeframe=timeframe,
                     bars=[cached_bar],
                 )
+        should_publish = self._should_publish(handle, "bar", throttle)
+        if is_new_bar and not should_publish:
+            handle.last_bar_monotonic = asyncio.get_running_loop().time()
+            should_publish = True
+        if not should_publish:
+            self._schedule_bar_close_confirmation(handle)
+            return
+        if is_new_bar and len(history_tail) > 1:
+            payload = dict(payload)
+            payload["bars"] = [dict(record) for record in history_tail]
+            payload["is_snapshot"] = True
         await self._publish(handle.config.bar_channel_name(self.settings), payload)
         finished_at = monotonic()
         payload_bar = payload.get("bar")

@@ -83,6 +83,7 @@ class SimulationRepository(BaseRepository):
         await self._get_table_columns("sim_runs")
         await self._get_table_columns("sim_templates")
         await self._get_table_columns("sim_results")
+        await self._ensure_indexes()
 
     async def create_completed_run(
         self,
@@ -456,13 +457,15 @@ class SimulationRepository(BaseRepository):
         for row in rows:
             sim_run_id = str(row.get("sim_run_id") or "")
             status = str(row.get("status") or "failed")
+            exec_plan_id = self._clean_text(row.get("exec_plan_id"))
             trade_candidate = self._load_json(row.get("trade_candidate_json"))
             summary = self._load_json(row.get("summary_json"))
             recommendations = self._load_json(row.get("recommendations_json"))
             diagnostics = self._load_json(row.get("diagnostics_json"))
             result: SimEstimateResponse | None = None
             if isinstance(summary, Mapping) or isinstance(recommendations, Mapping) or isinstance(diagnostics, Mapping):
-                exec_plan_id = await self._load_exec_plan_id(sim_run_id)
+                if not exec_plan_id:
+                    exec_plan_id = await self._load_exec_plan_id(sim_run_id)
                 result = SimEstimateResponse(
                     status="ok" if status == "completed" else status,
                     sim_run_id=sim_run_id,
@@ -479,7 +482,7 @@ class SimulationRepository(BaseRepository):
                     created_at=self._parse_datetime(row.get("created_at")),
                     updated_at=self._parse_datetime(row.get("updated_at")),
                     decision_trace_id=self._clean_text(row.get("decision_trace_id")),
-                    exec_plan_id=self._clean_text(row.get("exec_plan_id")),
+                    exec_plan_id=exec_plan_id,
                     trade_candidate=dict(trade_candidate) if isinstance(trade_candidate, Mapping) else {},
                     result=result,
                 )
@@ -604,6 +607,41 @@ class SimulationRepository(BaseRepository):
         if row is None:
             return None
         return self._clean_text(row.get("exec_plan_id"))
+
+    async def _list_indexes(self, table_name: str) -> set[str]:
+        try:
+            rows = await self.fetch_all(f"SHOW INDEX FROM {table_name}")
+        except Exception:
+            return set()
+        indexes: set[str] = set()
+        for row in rows:
+            key_name = row.get("Key_name") or row.get("key_name")
+            if isinstance(key_name, str) and key_name:
+                indexes.add(key_name)
+        return indexes
+
+    async def _ensure_index(
+        self,
+        table_name: str,
+        index_name: str,
+        definition: str,
+    ) -> None:
+        indexes = await self._list_indexes(table_name)
+        if index_name in indexes:
+            return
+        try:
+            await self.execute(
+                f"CREATE INDEX {index_name} ON {table_name} ({definition})"
+            )
+        except Exception:
+            return
+
+    async def _ensure_indexes(self) -> None:
+        await self._ensure_index(
+            "sim_runs",
+            "idx_sim_runs_created_run_id",
+            "created_at, sim_run_id",
+        )
 
     @staticmethod
     def _dump_json(value: Mapping[str, Any]) -> str:
