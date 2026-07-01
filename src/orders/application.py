@@ -22,11 +22,9 @@ from src.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
-from src.common.ib_gateway import IBGatewaySettings
+from src.common.broker import BrokerClientSupervisor, BrokerRunnerClient
 from src.database.engine import AsyncEngine, create_async_engine
 from src.database.settings import DatabaseSettings
-from src.ib.client import IBAsyncClient
-from src.ib.supervisor import IBClientSupervisor
 from src.redis_client.manager import RedisDependencyError
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.settings import RedisSettings
@@ -38,6 +36,7 @@ from src.redis_client.service_registry import (
 from src.redis_client.pubsub import PubSubChannel
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
+from src.shared import ServiceConfigResolver
 from .config import (
     OrdersServiceSettings,
     load_orders_example_defaults,
@@ -57,8 +56,8 @@ LOGGER = logging.getLogger(__name__)
 _TRUTHY = {"1", "true", "yes", "on"}
 
 
-def _should_auto_configure_ib(env: Mapping[str, str]) -> bool:
-    raw = env.get("ORDERS_AUTO_CONFIGURE_IB")
+def _should_auto_configure_broker_runner(env: Mapping[str, str]) -> bool:
+    raw = env.get("ORDERS_AUTO_CONFIGURE_BROKER_RUNNER")
     if raw is None:
         return True
     return raw.strip().lower() in _TRUTHY
@@ -81,15 +80,28 @@ def _build_database_factory_from_env(env: Mapping[str, str]) -> Callable[[], Asy
     return factory
 
 
-def _build_ib_client_factory_from_env(env: Mapping[str, str]) -> Callable[[], IBAsyncClient] | None:
-    try:
-        settings = IBGatewaySettings.from_env(env=env)
-    except Exception as exc:  # pragma: no cover - configuration failure
-        LOGGER.warning("Failed to load IB gateway settings from environment: %s", exc)
-        return None
+def _build_broker_runner_client_factory(
+    env: Mapping[str, str],
+    redis_manager: RedisClientManager | None,
+) -> Callable[[], BrokerRunnerClient]:
+    base_url = (
+        env.get("ORDERS_BROKER_RUNNER_URL")
+        or env.get("BROKER_RUNNER_URL")
+        or "http://127.0.0.1:8115"
+    )
+    resolver = ServiceConfigResolver(
+        "broker-runner",
+        explicit_base_url=base_url,
+        explicit_channel_prefix=env.get("BROKER_RUNNER_EVENT_CHANNEL_PREFIX", "broker_runner"),
+        explicit_channels={
+            "trade_updates": "broker_runner.trade_updates",
+            "position_snapshots": "broker_runner.position_snapshots",
+            "connection_state": "broker_runner.connection_state",
+        },
+    )
 
-    def factory() -> IBAsyncClient:
-        return IBAsyncClient(settings)
+    def factory() -> BrokerRunnerClient:
+        return BrokerRunnerClient(resolver, redis_manager=redis_manager)
 
     return factory
 
@@ -281,20 +293,16 @@ def create_app(
                 "Database factory was not provided and automatic configuration failed"
             )
 
-    if resources.ib_client_factory is None and _should_auto_configure_ib(env_map):
-        auto_factory = _build_ib_client_factory_from_env(env_map)
-        if auto_factory is not None:
-            resources.ib_client_factory = auto_factory
-        else:
-            LOGGER.warning(
-                "IB client factory was not provided and automatic configuration failed"
-            )
+    if resources.ib_client_factory is None and _should_auto_configure_broker_runner(env_map):
+        resources.ib_client_factory = _build_broker_runner_client_factory(
+            env_map, resources.redis_manager
+        )
 
     if (
         resources.ib_client_supervisor is None
         and resources.ib_client_factory is not None
     ):
-        resources.ib_client_supervisor = IBClientSupervisor(
+        resources.ib_client_supervisor = BrokerClientSupervisor(
             resources.ib_client_factory,
             name="orders-service",
         )

@@ -123,6 +123,7 @@ service_last_start_epoch=()
 RELOAD_ENABLED=0
 
 SERVICE_ORDER=(
+  broker_runner
   market_data
   account
   orders
@@ -223,7 +224,7 @@ next_service_restart_backoff_seconds() {
 
 is_service_key() {
   case "$1" in
-    api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents) return 0 ;;
+    api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -255,6 +256,9 @@ canonical_service_key() {
       ;;
     ai_model_ops_service)
       candidate="ai_model_ops"
+      ;;
+    broker_runner_service)
+      candidate="broker_runner"
       ;;
   esac
   if is_service_key "$candidate"; then
@@ -386,6 +390,7 @@ remove_pid_file() {
 get_service_module() {
   case "$1" in
     api) echo "src.server.application:create_app" ;;
+    broker_runner) echo "src.broker_runner.application:create_app" ;;
     account) echo "src.account.application:create_app" ;;
     orders) echo "src.orders.application:create_app" ;;
     market_data) echo "src.market_data.application:create_app" ;;
@@ -406,6 +411,7 @@ get_service_module() {
 get_service_default_port() {
   case "$1" in
     api) echo 8000 ;;
+    broker_runner) echo 8115 ;;
     account) echo 8100 ;;
     orders) echo 8101 ;;
     market_data) echo 8102 ;;
@@ -426,6 +432,7 @@ get_service_default_port() {
 get_service_display_name() {
   case "$1" in
     api) echo "API Gateway" ;;
+    broker_runner) echo "Broker Runner Service" ;;
     account) echo "Account Service" ;;
     orders) echo "Orders Service" ;;
     market_data) echo "Market Data Service" ;;
@@ -446,6 +453,7 @@ get_service_display_name() {
 get_service_default_env() {
   case "$1" in
     api) echo "${project_root}/.env" ;;
+    broker_runner) echo "${project_root}/config/broker_runner_service.env" ;;
     account) echo "${project_root}/config/account_service.env" ;;
     orders) echo "${project_root}/config/orders_service.env" ;;
     market_data) echo "${project_root}/config/market_data_service.env" ;;
@@ -466,6 +474,7 @@ get_service_default_env() {
 get_service_fallback_env() {
   case "$1" in
     api) echo "${project_root}/.env.example" ;;
+    broker_runner) echo "${project_root}/config/broker_runner_service.env.example" ;;
     account) echo "${project_root}/config/account_service.env.example" ;;
     orders) echo "${project_root}/config/orders_service.env.example" ;;
     market_data) echo "${project_root}/config/market_data_service.env.example" ;;
@@ -496,6 +505,7 @@ get_service_default_log() {
   local log_path=""
   case "$1" in
     api) log_path="${project_root}/logs/algo_trader_backend/algo_trader_backend.log" ;;
+    broker_runner) log_path="${project_root}/logs/broker_runner/broker_runner.log" ;;
     account) log_path="${project_root}/logs/account_service/account_service.log" ;;
     orders) log_path="${project_root}/logs/orders_service/orders_service.log" ;;
     market_data) log_path="${project_root}/logs/market_data_service/market_data_service.log" ;;
@@ -1550,7 +1560,7 @@ start_selected_services_in_background() {
   for key in "${SERVICE_ORDER[@]}"; do
     local should_start=0
     case "$key" in
-      api|account|orders|market_data|risk|strategy|audit|sim|strategy_studio|strategy_spec|agents)
+      api|broker_runner|account|orders|market_data|risk|strategy|audit|sim|strategy_studio|strategy_spec|agents)
         if [ "${#requested_services[@]}" -eq 0 ]; then
           should_start=1
         else
@@ -1582,6 +1592,7 @@ start_selected_services_in_background() {
 
 start_main_services_in_background() {
   local -a main_order=(
+    broker_runner
     market_data
     account
     strategy
@@ -2130,7 +2141,7 @@ fi
 
 need_runtime_tools=1
 case "$command" in
-  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents)
+  api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents)
     if [ "${1:-}" = "status" ]; then
       need_runtime_tools=0
     fi
@@ -2191,7 +2202,7 @@ case "$command" in
     monitor_services
     exit $?
     ;;
-  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents)
+  api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents)
     if [ "${1:-}" = "status" ]; then
       service_status "$command"
       exit $?

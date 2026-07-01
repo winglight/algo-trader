@@ -4,7 +4,7 @@
 
 ## 1. 总体目标与技术栈
 - 平台需与 Interactive Brokers (IB) 网关集成，覆盖行情获取、策略执行、订单处理、风控与通知的闭环自动化交易能力。
-- 后端整体基于 FastAPI 架构，采用微服务拆分：主程序网关、Account、Orders、Market Data、Strategy、Risk 等服务通过 REST API 与消息总线协同。
+- 后端整体基于 FastAPI 架构，采用微服务拆分：主程序网关、Broker Runner、Account、Orders、Market Data、Strategy、Risk 等服务通过 REST API 与消息总线协同。
 - 前端采用 React.js 构建单页应用，侧重实时可视化（K 线、行情深度、账户与订单面板等）以及策略/风控配置交互。
 - 微服务间使用 Redis 发布/订阅作为实时消息总线，同时配合 MariaDB 持久化结构化数据，必要时补充本地 Parquet/数据缓存。
 
@@ -30,9 +30,10 @@
   - 功能开关：`ENABLE_NOTIFICATIONS`、`ENABLE_WEBSOCKET_PUSH`。
   - 队列管理：`QUEUE_VISIBILITY_TIMEOUT`（秒）、`QUEUE_MAX_ATTEMPTS`、`QUEUE_BASE_DELAY`、`QUEUE_BACKOFF_MULTIPLIER`、`QUEUE_MAX_DELAY`，用于统一调整任务重试与可见性超时策略。
 - 后续新增服务需同步在规范中登记新的环境变量含义与默认值建议。
+- Broker Runner 服务提供 `src.broker_runner.application:create_app`，默认端口 `8115`，服务发现注册名为 `broker-runner`。Account、Orders、Market Data 不再直接创建 IB 客户端；默认通过服务发现访问 Broker Runner，并通过 `BrokerRunnerClient` 使用统一 broker 协议。`BROKER_RUNNER_ADAPTER_ENTRYPOINT` 默认值为 `src.broker_adapters.sim:create_adapter`；IBKR Paper 等真实 broker adapter 必须作为可选插件入口配置在 Broker Runner 环境中，不得放回 Account、Orders、Market Data 的 env。
 - Strategy Studio 服务提供 `scripts/env/generate_strategy_studio_service_env.py` 与 `config/strategy_studio_service.env.example`，用于生成独立工作台服务环境；运行时不得加载根目录 `.env`，必须在 `config/strategy_studio_service.env` 或进程环境中显式提供 `REDIS_URL` 与 `MARIADB_URL`。工作区、workflow、binding 与 run 数据均存储在 MariaDB，不再读取 `STRATEGY_STUDIO_WORKSPACE_PATH` 或 `STRATEGY_STUDIO_TEMPLATE_PATH`。市场数据地址通过 Redis 服务发现解析，关键变量包括 `STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT`、`STRATEGY_STUDIO_SIGNAL_CHANNEL` 与服务注册/发现配置。
 - Strategy Spec 服务的 `/spec-runtime` 云端 workflow 导入必须通过 `STRATEGY_SPEC_STUDIO_BASE_URL` 显式配置云端 Studio 地址；不得通过 Redis 服务发现或本地 compose 服务注册自动推断 Studio 地址。旧 `STRATEGY_SPEC_CLOUD_BASE_URL` 仅保留为兼容读取，不再写入 env 模板。
-- Orders 服务提供 `scripts/env/generate_orders_env.py` 脚本与 `config/orders_service.env.example` 模板，涵盖 `ORDERS_*`、`REDIS_URL`、`ORDERS_DATABASE_DSN` 及 `IB_*` 等变量，部署前应基于模板复制并调整。
+- Orders 服务提供 `scripts/env/generate_orders_env.py` 脚本与 `config/orders_service.env.example` 模板，涵盖 `ORDERS_*`、`REDIS_URL`、`ORDERS_DATABASE_DSN` 及 Broker Runner 地址/发现变量，部署前应基于模板复制并调整。旧 `IB_*` 变量不得作为 Orders 运行时 broker 连接配置。
 - Risk 服务依赖以下环境变量：`RISK_APP_NAME`、`RISK_APP_VERSION`、`RISK_APP_DEBUG`、`RISK_DOCS_URL`、`RISK_REDOC_URL`、`RISK_OPENAPI_URL`、`RISK_CORS_ENABLED`、`RISK_CORS_ALLOW_ORIGINS`、`RISK_CORS_ALLOW_METHODS`、`RISK_CORS_ALLOW_HEADERS`、`RISK_REQUEST_ID_HEADER`、`RISK_ALERTS_CHANNEL`、`RISK_METRICS_CHANNEL`、`RISK_PUBLISH_METRICS`、`RISK_EVENT_HISTORY_LIMIT`、`RISK_PERFORMANCE_METRICS`；如需定制风控事件发布或统计维度，可在部署环境中覆盖这些变量。
 - 风险引擎支持通过环境变量调整追踪止损与告警等级：`RISK_TRAILING_COOLDOWN`、`RISK_DEFAULT_REDUCE_FRACTION`、`RISK_VIOLATION_EVENT_LEVEL`、`RISK_WARNING_EVENT_LEVEL`、`RISK_INFO_EVENT_LEVEL`。
 - Risk 服务提供 `scripts/env/generate_risk_env.py` 脚本与 `config/risk_service.env.example` 模板，统一生成 `.env.risk` 配置；脚本会保留 `IB_*` 字段以便与 Account/Orders/Market Data 服务共享同一组 IB 连接参数。生成流程复用 `load_shared_env_values()`、`load_risk_example_defaults()` 与相关助手函数，按照 `.env.example` → 服务模板 → 本地 `.env` → `os.environ` 的顺序合并，避免多环境默认值漂移。【F:scripts/env/generate_risk_env.py†L15-L156】
@@ -42,7 +43,7 @@
 - 主程序支持通过 `STRATEGY_STUDIO_SERVICE_URL` 与 `STRATEGY_STUDIO_SERVICE_TIMEOUT` 代理 `strategy_studio_service`；当显式地址为空或为本机地址时，可回退到服务发现中的 `strategy-studio` / `strategy_studio` 实例。
 - 主程序通过服务发现解析 `optimizer` 实例并使用默认超时，启动时聚合 `/optimizer` OpenAPI，并在 WebSocket 网关注册 `optimizer.progress`、`optimizer.result` 频道以转发寻优进度与结果（详见《Optimizer 服务主程序聚合与推送对接说明》）。
 - Account 服务的独立环境文件固定命名为 `config/.env.account`，通过 `python scripts/env/generate_account_env.py` 自动生成。
-  - 生成脚本会读取主程序 `.env`（如不存在则回退至 `.env.example`）中的 `REDIS_URL`、`MARIADB_*` 与 `IB_*` 等连接配置，写入到 `config/.env.account`，确保所有服务共用一致的 Redis、MariaDB 与 IB 网关参数。
+  - 生成脚本会读取主程序 `.env`（如不存在则回退至 `.env.example`）中的 `REDIS_URL`、`MARIADB_*` 与 Broker Runner 连接/发现配置，写入到 `config/.env.account`，确保 Account 只依赖统一 broker runner 接入层。
   - Account 服务在启动时会优先加载 `config/.env.account`（若存在则补全环境变量），再与主 `.env` 合并，使得 `.env.account` 中仅需维护账户服务专属的 `ACCOUNT_*` 配置。
 
 ## 4. 日志与监控约定
@@ -90,10 +91,12 @@
 
 ## 5. 微服务职责与交互
 - **主程序**：统一对前端暴露 API、聚合下游服务数据、承担 WebSocket 推送、配置管理与文档汇总。
-- **Account 服务**：负责账户资产、持仓查询与订阅，按需将账户更新发布到消息总线。
-- **Orders 服务**：处理下单、撤单、订单持久化，记录订单来源、成交信息与盈亏，并将结果事件推送到消息总线。
-- **Market Data 服务**：管理行情订阅、推送 DOM 深度/逐笔/实时价格至 Redis 通道，并提供历史 K 线查询接口（详见《Market Data 服务订阅与数据处理实现说明》《Market Data 服务本地索引与补数协作实现说明》《Market Data 服务 API 与历史查询实现说明》《Market Data 服务主程序聚合与推送对接说明》《Market Data 服务前端集成与回退策略说明》与《Market Data 服务 IB 配置与环境生成说明》）。
+- **Broker Runner 服务**：统一加载 broker adapter，默认使用 `SimBrokerAdapter`，对 Account、Orders、Market Data 暴露 REST 与 Redis pub/sub 接口。Runner 核心不得直接 import IBKR adapter；真实 broker adapter 通过 env entrypoint 动态加载。V1 不支持 DOM 与期权交易，必须返回 `dom_not_supported` / `options_trading_not_supported` 明确错误。
+- **Account 服务**：负责账户资产、持仓查询与订阅，按需将账户更新发布到消息总线；broker 能力通过 Broker Runner 获取。
+- **Orders 服务**：处理下单、撤单、订单持久化，记录订单来源、成交信息与盈亏，并将结果事件推送到消息总线；下单与订单查询通过 Broker Runner 获取。
+- **Market Data 服务**：管理行情订阅、推送逐笔/实时价格至 Redis 通道，并提供历史 K 线查询接口（详见《Market Data 服务订阅与数据处理实现说明》《Market Data 服务本地索引与补数协作实现说明》《Market Data 服务 API 与历史查询实现说明》《Market Data 服务主程序聚合与推送对接说明》《Market Data 服务前端集成与回退策略说明》）。
   - `GET /healthz` 的 `status` 字段用于服务间就绪探测，当前仅反映服务本地依赖（如 provider/indexer）是否完成初始化；上游 IB 连接状态以诊断字段返回，不得直接改变 `status` 的就绪语义，避免主程序/Risk/Strategy 客户端将暂时性的上游波动误判为服务整体不可用。
+  - DOM 深度行情在 Broker Runner V1 下明确废弃且不兼容。Market Data 可保留旧 endpoint/配置字段以兼容前端或旧调用方，但任何通过 Broker Runner 的 DOM 订阅或快照请求必须返回 `dom_not_supported` / `deprecated_incompatible` 语义，不得生成假 DOM、不得写入 DOM placeholder、不得进入后台重试循环。旧策略中依赖 DOM 的路径必须标记为 deprecated / incompatible with broker runner v1。
   - `POST /market/history-cache/sync` 由 Strategy 服务启动阶段与 Strategy Spec 服务 deployment 生命周期调用，用于同步 Spec 策略所需的历史 K 线缓存目标；Market Data 服务按 `symbol + timeframe` 在 Redis 维护最近 1000 根 bars，并继续将新 bars 写入本地 Parquet。`GET /market/history-cache/status` 返回当前缓存目标、bar 数量与维护状态，主程序通过同名 `/market/history-cache/status` 代理给前端 DKT 弹窗展示。
   - `GET /market/historical?source=cache` 是 Strategy Spec workflow 获取历史 K 线的热缓存接口，只读取 Redis history-cache，不触发本地 Parquet 查询、IB fallback 或 backfill 调度；当缓存为空时返回空 bars，由 workflow 节点按无数据输入继续执行或产出明确的节点结果。
   - `POST /market/subscription/start` 需保持幂等；当相同 `symbol + owner/source + stream` 的订阅已存在时，应优先复用并返回当前订阅状态，不得因重复“开始订阅”请求无条件强制重启已有流。

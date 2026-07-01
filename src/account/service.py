@@ -24,8 +24,12 @@ from src.common.pricing_defaults import (
     resolve_crypto_future_multiplier,
     extract_index_future_root,
 )
-from src.ib.client import AccountSummaryItem, IBAsyncClient, PositionItem
-from src.ib.supervisor import IBClientSupervisor
+from src.common.broker import (
+    AccountSummaryItem,
+    BrokerClientSupervisor,
+    BrokerRunnerClient,
+    PositionItem,
+)
 from src.market_data.pricing import PriceNormalizationContext, PriceNormalizer
 from src.queue_manager.queue import QueueMessage, TaskQueue
 from src.queue_manager.worker import QueueWorker
@@ -521,10 +525,10 @@ class AccountDataService:
         self,
         settings: AccountServiceSettings,
         *,
-        ib_client_factory: Callable[[], IBAsyncClient] | None,
+        ib_client_factory: Callable[[], BrokerRunnerClient] | None,
         redis_manager: RedisClientManager | None = None,
         command_queue: TaskQueue | None = None,
-        ib_client_supervisor: IBClientSupervisor | None = None,
+        ib_client_supervisor: BrokerClientSupervisor | None = None,
     ) -> None:
         self._settings = settings
         self._ib_factory = ib_client_factory
@@ -539,7 +543,7 @@ class AccountDataService:
                 publish_callback=self.publish_once,
             )
         self._cache = _AccountCache()
-        self._ib_client: IBAsyncClient | None = None
+        self._ib_client: BrokerRunnerClient | None = None
         self._ib_supervisor = ib_client_supervisor
         self._resubscription_registered = False
         self._refresh_lock = asyncio.Lock()
@@ -1099,7 +1103,7 @@ class AccountDataService:
         warning = self._last_refresh_warning or "Account snapshot is not available"
         raise AccountDataUnavailable(warning)
 
-    def _configure_ib_streams(self, client: IBAsyncClient) -> None:
+    def _configure_ib_streams(self, client: BrokerRunnerClient) -> None:
         setter = getattr(client, "set_position_update_handler", None)
         if not callable(setter):
             return
@@ -2739,7 +2743,7 @@ class AccountDataService:
                     self._settings.ib_connection_retry_attempts)
         return False
 
-    async def _ensure_ib_client(self) -> IBAsyncClient:
+    async def _ensure_ib_client(self) -> BrokerRunnerClient:
         if self._ib_client is None:
             supervisor = self._ib_supervisor
             if supervisor is not None:
@@ -2770,11 +2774,7 @@ class AccountDataService:
                     client = self._ib_factory()
                     if client is None:
                         raise AccountDataUnavailable("IB client factory returned None")
-                    LOGGER.debug(
-                        "Created IBAsyncClient using factory: settings_host=%s settings_port=%s",
-                        getattr(getattr(client, "_settings", None), "host", None),
-                        getattr(getattr(client, "_settings", None), "port", None),
-                    )
+                    LOGGER.debug("Created broker client using configured factory")
                     self._ib_client = client
 
         if self._ib_client is None:

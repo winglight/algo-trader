@@ -6,13 +6,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Mapping
 
 from src.app_logging.config import LoggingConfig
+from src.common.broker import BrokerClientSupervisor, BrokerRunnerClient
 from src.queue_manager.queue import TaskQueue
 from src.redis_client.manager import RedisClientManager
-from src.ib.supervisor import IBClientSupervisor
 
 if TYPE_CHECKING:  # pragma: no cover - for type hints only
     from src.database.engine import AsyncEngine
-    from src.ib.client import IBAsyncClient
     from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 
 __all__ = ["AccountServiceResources"]
@@ -26,6 +25,6 @@ class AccountServiceResources:
     redis_manager: RedisClientManager | None = None
     database_factory: Callable[[], "AsyncEngine"] | None = None
     queues: Mapping[str, TaskQueue] = field(default_factory=dict)
-    ib_client_factory: Callable[[], "IBAsyncClient"] | None = None
-    ib_client_supervisor: IBClientSupervisor | None = None
+    ib_client_factory: Callable[[], BrokerRunnerClient] | None = None
+    ib_client_supervisor: BrokerClientSupervisor | None = None
     market_data_helper: "MarketDataSubscriptionBootstrapper | None" = None

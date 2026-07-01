@@ -1,0 +1,2 @@
+"""Broker adapter plugin namespace."""
+

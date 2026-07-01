@@ -21,6 +21,28 @@ services:
         ipv4_address: 172.21.0.10
 
   # Account service
+  broker-runner-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.broker_runner
+    container_name: algo-trader-broker-runner
+    ports:
+      - "8115:8115"
+    volumes:
+      - ../:/app
+    environment:
+      BROKER_RUNNER_SERVICE_REGISTRY_RESTART_MODE: docker
+      BROKER_RUNNER_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-broker-runner
+      BROKER_RUNNER_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
+      BROKER_RUNNER_SERVICE_REGISTRY_HOST: broker-runner-service
+      BROKER_RUNNER_REDIS_URL: redis://redis:6379/0
+    command: ["./scripts/run/backend.sh", "--no-reload", "broker_runner"]
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.25
+
+  # Account service
   account-service:
     build:
       context: ..
@@ -36,6 +58,9 @@ services:
       ACCOUNT_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     command: ["./scripts/run/backend.sh", "--no-reload", "account"]
+    depends_on:
+      broker-runner-service:
+        condition: service_started
     restart: unless-stopped
     networks:
       default:
@@ -61,6 +86,9 @@ services:
       ORDERS_IB_GATEWAY_RESTART_BASE_URL: "http://backend:8000"
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     command: ["./scripts/run/backend.sh", "--no-reload", "orders"]
+    depends_on:
+      broker-runner-service:
+        condition: service_started
     restart: unless-stopped
     networks:
       default:
@@ -89,6 +117,9 @@ services:
       MARKET_DATA_IB_RESTART_URL: "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart"
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
+    depends_on:
+      broker-runner-service:
+        condition: service_started
     restart: unless-stopped
     networks:
       default:
