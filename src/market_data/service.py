@@ -25,10 +25,16 @@ import httpx
 from ib_async import Contract, TagValue, ScannerSubscription
 
 from src.common.runtime_control import DockerRuntimeController, invoke_runtime_action
-from src.ib.client import IBAsyncClient
-from src.ib.supervisor import IBClientSupervisor
-from src.ib.exceptions import IBMarketDataError
-from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
+from src.common.broker import (
+    BrokerCapabilityError,
+    BrokerClientSupervisor,
+    BrokerRunnerClient,
+    DOMLevel,
+    DOMSnapshot,
+    HistoricalBar,
+    RealTimePrice,
+)
+IBMarketDataError = BrokerCapabilityError
 from src.ib.contract_builder import (
     ContractDefaults,
     ContractParams,
@@ -691,7 +697,10 @@ def _infer_security_type(
 
 
 def _detect_dom_unsupported(exc: BaseException) -> str | None:
+    if isinstance(exc, BrokerCapabilityError) and exc.code == "dom_not_supported":
+        return str(exc)
     markers = (
+        "dom_not_supported",
         "Error 10092",
         "Error 10089",
         "deep market data is not supported",
@@ -2130,22 +2139,6 @@ class _SubscriptionHandle:
                             self.config.symbol,
                             unsupported_detail,
                         )
-                        placeholder = self.service._build_placeholder_snapshot(
-                            self.config,
-                            kind="dom",
-                            reason="ib_dom_unsupported",
-                        )
-                        async with self.service._state_lock:
-                            self.service._latest_dom[
-                                self.config.subscription_id
-                            ] = dict(placeholder)
-                        await self.service._publish(
-                            self.config.dom_channel_name(self.service.settings),
-                            placeholder,
-                        )
-                        await self.service._mark_stream_push(
-                            self.config.subscription_id, "dom"
-                        )
                         await self.service._disable_dom_capability(
                             self.config.subscription_id
                         )
@@ -2488,13 +2481,13 @@ class MarketDataService:
         self,
         settings: MarketDataServiceSettings,
         *,
-        ib_client_factory: Callable[[], IBAsyncClient] | None = None,
+        ib_client_factory: Callable[[], BrokerRunnerClient] | None = None,
         publisher: PubSubChannel | None = None,
         persistence: ParquetPersistenceWorker | None = None,
         historical_provider: HistoricalDataProvider | None = None,
         contract_resolver: Callable[[MarketDataSubscription], Awaitable[Any] | Any] | None = None,
         contract_factory: IBContractFactory | None = None,
-        ib_client_supervisor: IBClientSupervisor | None = None,
+        ib_client_supervisor: BrokerClientSupervisor | None = None,
         redis_manager: RedisClientManager | None = None,
     ) -> None:
         self.settings = settings
@@ -6178,19 +6171,13 @@ class MarketDataService:
                     snapshot_config.symbol,
                     unsupported_detail,
                 )
-                placeholder = self._build_placeholder_snapshot(
-                    snapshot_config,
-                    kind="dom",
-                    reason="ib_dom_unsupported",
-                )
-                async with self._state_lock:
-                    self._latest_dom[snapshot_config.subscription_id] = dict(
-                        placeholder
-                    )
                 snapshot_config.enable_dom = False
                 await self._disable_dom_capability(snapshot_config.subscription_id)
                 await self._store_passive_config(snapshot_config)
-                return placeholder
+                raise RealTimeDataUnavailableError(
+                    "DOM strategies are deprecated and incompatible with broker runner v1",
+                    reason="dom_not_supported",
+                ) from exc
             LOGGER.exception(
                 "Failed to fetch DOM snapshot for symbol lookup: %s",
                 snapshot_config.subscription_id,

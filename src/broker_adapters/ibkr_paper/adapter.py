@@ -1,0 +1,322 @@
+"""IBKR Paper adapter plugin.
+
+This module is intentionally outside broker_runner core and imports the IB
+wrapper only when the plugin entrypoint is selected.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import datetime
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping
+
+from src.common.broker.adapter import (
+    BrokerAdapterManifest,
+    BrokerCapabilities,
+    BrokerConnectionState,
+)
+from src.common.broker.dto import (
+    AccountSummaryItem,
+    DOMSnapshot,
+    FutureOrderRequest,
+    HistoricalBar,
+    HistoricalTickBidAsk,
+    HistoricalTickLast,
+    OptionOrderRequest,
+    OrderResult,
+    PositionItem,
+    RealTimePrice,
+    StockOrderRequest,
+    TickByTickBidAsk,
+    TickByTickLast,
+    TickByTickMidPoint,
+)
+from src.common.broker.errors import dom_not_supported, options_trading_not_supported
+from src.common.trade_update import TradeUpdate
+
+
+class IBKRPaperAdapter:
+    adapter_id = "ibkr_paper"
+
+    def __init__(self, settings: Mapping[str, Any]) -> None:
+        from src.common.ib_gateway import IBGatewaySettings
+        from src.ib.client import IBAsyncClient
+        from src.ib.supervisor import IBClientSupervisor
+
+        ib_settings = IBGatewaySettings(
+            host=str(settings.get("ib_gateway_host") or settings.get("ib_host") or "127.0.0.1"),
+            port=_int(settings.get("ib_gateway_port") or settings.get("ib_port"), 4002),
+            client_id=_int(settings.get("ib_client_id"), 40),
+            connect_timeout=_float(settings.get("ib_connect_timeout"), 15.0),
+            read_only=_bool(settings.get("ib_read_only"), False),
+            account=_optional_str(settings.get("ib_account")),
+            market_data_depth_rows=_int(settings.get("ib_market_data_depth_rows"), 10),
+            market_data_queue_size=_int(settings.get("ib_market_data_queue_size"), 64),
+            historical_timeout=_float(settings.get("ib_historical_timeout"), 300.0),
+        )
+        ib_settings.validate()
+        self._settings = ib_settings
+        self._client = IBAsyncClient(ib_settings)
+        self._supervisor = IBClientSupervisor(lambda: self._client, name="broker-runner-ibkr-paper")
+
+    async def start(self) -> None:
+        await self._supervisor.start()
+
+    async def close(self) -> None:
+        await self._supervisor.stop()
+
+    async def connect(self) -> None:
+        await self._client.connect()
+
+    async def disconnect(self, reason: str | None = None) -> None:
+        await self._client.disconnect(reason=reason)
+
+    async def reconnect(self, *, reason: str | None = None) -> None:
+        await self._client.reconnect(reason=reason)
+
+    async def ensure_connected(self) -> None:
+        await self._client.ensure_connected()
+
+    def manifest(self) -> BrokerAdapterManifest:
+        return BrokerAdapterManifest(
+            adapter_id=self.adapter_id,
+            display_name="IBKR Paper Adapter",
+            version="0.1.0",
+            environment="PAPER",
+            entrypoint="src.broker_adapters.ibkr_paper:create_adapter",
+            capabilities=self.capabilities(),
+        )
+
+    def capabilities(self) -> BrokerCapabilities:
+        return BrokerCapabilities(
+            adapter_name=self.adapter_id,
+            environment="PAPER",
+            asset_classes={"STK", "FUT"},
+            order_types={"MKT", "LMT", "STP", "STP LMT"},
+            time_in_force={"DAY", "GTC"},
+            market_data_streams={"historical_bars", "realtime_price", "tick_by_tick"},
+            account_features={"summary", "positions", "pnl", "position_updates"},
+            supports_fractional=False,
+            supports_shorting=True,
+            supports_replace=False,
+            supports_partial_fills=True,
+            supports_scanner=True,
+            supports_options=False,
+            supports_futures=True,
+        )
+
+    def connection_state_snapshot(self) -> BrokerConnectionState:
+        snapshot = self._client.connection_state_snapshot()
+        return BrokerConnectionState(
+            connected=bool(snapshot.get("connected")),
+            adapter=self.adapter_id,
+            state="connected" if snapshot.get("connected") else "disconnected",
+            connected_since=snapshot.get("connected_since"),
+            reconnect_reason=snapshot.get("reconnect_reason"),
+            host=snapshot.get("host"),
+            port=snapshot.get("port"),
+            client_id=snapshot.get("client_id"),
+        )
+
+    def set_trade_update_handler(
+        self, handler: Callable[[TradeUpdate], Awaitable[None]] | None
+    ) -> None:
+        self._client.set_trade_update_handler(handler)
+
+    def set_position_update_handler(
+        self, handler: Callable[[list[PositionItem]], Awaitable[None]] | None
+    ) -> None:
+        self._client.set_position_update_handler(handler)  # type: ignore[arg-type]
+
+    def add_connection_listener(
+        self, listener: Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
+    ) -> None:
+        self._client.add_connection_listener(listener)
+
+    def remove_connection_listener(
+        self, listener: Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
+    ) -> None:
+        self._client.remove_connection_listener(listener)
+
+    def add_resub_task(self, coro_factory: Callable[[], Awaitable[None]]) -> None:
+        self._client.add_resub_task(coro_factory)
+
+    async def get_account_summary(self, account: str | None = None) -> list[AccountSummaryItem]:
+        return await self._client.get_account_summary(account)  # type: ignore[return-value]
+
+    async def get_account_pnl(
+        self,
+        account: str | None = None,
+        *,
+        model_code: str | None = None,
+        timeout: float = 5.0,
+    ) -> dict[str, float | None] | None:
+        return await self._client.get_account_pnl(account, model_code=model_code, timeout=timeout)
+
+    async def get_positions(self) -> list[PositionItem]:
+        return await self._client.get_positions()  # type: ignore[return-value]
+
+    async def place_stock_order(self, request: StockOrderRequest) -> OrderResult:
+        from src.ib.orders import StockOrderRequest as IBStockOrderRequest
+
+        return await self._client.place_stock_order(IBStockOrderRequest(**asdict(request)))  # type: ignore[return-value]
+
+    async def place_future_order(self, request: FutureOrderRequest) -> OrderResult:
+        from src.ib.orders import FutureOrderRequest as IBFutureOrderRequest
+
+        return await self._client.place_future_order(IBFutureOrderRequest(**asdict(request)))  # type: ignore[return-value]
+
+    async def place_option_order(self, request: OptionOrderRequest) -> OrderResult:
+        raise options_trading_not_supported()
+
+    async def cancel_order(self, order_id: int | str) -> None:
+        await self._client.cancel_order(order_id)
+
+    async def request_open_orders(self) -> list[TradeUpdate]:
+        return await self._client.request_open_orders()
+
+    async def request_executions(self, since: datetime | str | None = None) -> list[TradeUpdate]:
+        return await self._client.request_executions(since)
+
+    async def request_completed_orders(self) -> list[TradeUpdate]:
+        return await self._client.request_completed_orders()
+
+    async def qualify_contract(self, contract: Mapping[str, Any]) -> dict[str, Any]:
+        from src.ib.contract_builder import ContractParams, IBContractFactory
+
+        params = ContractParams(
+            symbol=str(contract.get("symbol") or ""),
+            sec_type=str(contract.get("secType") or contract.get("sec_type") or "STK"),
+            exchange=str(contract.get("exchange") or "SMART"),
+            currency=str(contract.get("currency") or "USD"),
+            primary_exchange=contract.get("primaryExchange") or contract.get("primary_exchange"),
+            local_symbol=contract.get("localSymbol") or contract.get("local_symbol"),
+            trading_class=contract.get("tradingClass") or contract.get("trading_class"),
+            con_id=contract.get("conId") or contract.get("contract_id"),
+        )
+        built = IBContractFactory().build(params).contract
+        qualified = await self._client.qualify_contract(built)
+        return _contract_to_payload(qualified)
+
+    async def request_contract_details(self, contract: Mapping[str, Any]) -> list[dict[str, Any]]:
+        qualified = await self.qualify_contract(contract)
+        return await self._client.request_contract_details(qualified)
+
+    async def request_option_parameters(
+        self, *, symbol: str, con_id: int, sec_type: str = "STK", exchange: str = ""
+    ) -> list[dict[str, Any]]:
+        raise options_trading_not_supported()
+
+    async def request_scanner_parameters(self) -> str:
+        return await self._client.request_scanner_parameters()
+
+    async def request_scanner_data(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        tag_filters: Iterable[Mapping[str, Any]] | None = None,
+        stream_seconds: float | None = None,
+    ) -> list[dict[str, Any]]:
+        return await self._client.request_scanner_data(
+            payload, tag_filters=tag_filters, stream_seconds=stream_seconds
+        )
+
+    async def request_market_snapshot(
+        self,
+        contract: Mapping[str, Any],
+        *,
+        generic_tick_list: str = "",
+        snapshot_timeout: float | None = None,
+    ) -> dict[str, Any]:
+        qualified = await self.qualify_contract(contract)
+        return await self._client.request_market_snapshot(
+            qualified,
+            generic_tick_list=generic_tick_list,
+            snapshot_timeout=snapshot_timeout,
+        )
+
+    async def request_option_snapshot(
+        self, contract: Mapping[str, Any], *, snapshot_timeout: float | None = None
+    ) -> dict[str, Any]:
+        raise options_trading_not_supported()
+
+    async def request_option_greeks(
+        self, contract: Mapping[str, Any], *, snapshot_timeout: float | None = None
+    ) -> dict[str, Any]:
+        raise options_trading_not_supported()
+
+    async def get_historical_data(self, contract: Mapping[str, Any], **kwargs: Any) -> list[HistoricalBar]:
+        qualified = await self.qualify_contract(contract)
+        return await self._client.get_historical_data(qualified, **kwargs)  # type: ignore[return-value]
+
+    async def get_historical_ticks(
+        self, contract: Mapping[str, Any], **kwargs: Any
+    ) -> list[HistoricalTickBidAsk | HistoricalTickLast]:
+        qualified = await self.qualify_contract(contract)
+        return await self._client.get_historical_ticks(qualified, **kwargs)  # type: ignore[return-value]
+
+    async def stream_historical_bars(self, contract: Mapping[str, Any], **kwargs: Any) -> AsyncIterator[HistoricalBar]:
+        qualified = await self.qualify_contract(contract)
+        return await self._client.stream_historical_bars(qualified, **kwargs)  # type: ignore[return-value]
+
+    async def stream_real_time_price(
+        self, contract: Mapping[str, Any], *, snapshot: bool = False
+    ) -> AsyncIterator[RealTimePrice]:
+        qualified = await self.qualify_contract(contract)
+        return await self._client.stream_real_time_price(qualified, snapshot=snapshot)  # type: ignore[return-value]
+
+    async def stream_tick_by_tick_data(self, contract: Mapping[str, Any], **kwargs: Any) -> AsyncIterator[TickByTickBidAsk | TickByTickLast | TickByTickMidPoint]:
+        qualified = await self.qualify_contract(contract)
+        return await self._client.stream_tick_by_tick_data(qualified, **kwargs)  # type: ignore[return-value]
+
+    async def stream_market_depth(
+        self, contract: Mapping[str, Any], *, depth: int | None = None
+    ) -> AsyncIterator[DOMSnapshot]:
+        raise dom_not_supported()
+
+
+def create_adapter(settings: Mapping[str, Any]) -> IBKRPaperAdapter:
+    return IBKRPaperAdapter(settings)
+
+
+def _contract_to_payload(contract: Any) -> dict[str, Any]:
+    return {
+        "conId": getattr(contract, "conId", None),
+        "symbol": getattr(contract, "symbol", None),
+        "secType": getattr(contract, "secType", None),
+        "exchange": getattr(contract, "exchange", None),
+        "currency": getattr(contract, "currency", None),
+        "localSymbol": getattr(contract, "localSymbol", None),
+        "tradingClass": getattr(contract, "tradingClass", None),
+        "primaryExchange": getattr(contract, "primaryExchange", None),
+    }
+
+
+def _optional_str(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    return str(value)
+
+
+def _int(value: Any, default: int) -> int:
+    try:
+        if value in (None, ""):
+            return default
+        return int(value)
+    except Exception:
+        return default
+
+
+def _float(value: Any, default: float) -> float:
+    try:
+        if value in (None, ""):
+            return default
+        return float(value)
+    except Exception:
+        return default
+
+
+def _bool(value: Any, default: bool) -> bool:
+    if value in (None, ""):
+        return default
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}

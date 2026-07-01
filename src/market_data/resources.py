@@ -7,12 +7,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from src.app_logging.config import LoggingConfig
+from src.common.broker import BrokerClientSupervisor, BrokerRunnerClient
 from src.redis_client.manager import RedisClientManager
-from src.ib.supervisor import IBClientSupervisor
 from .storage import HistoricalDataProvider, LocalDataIndexer
 
 if TYPE_CHECKING:  # pragma: no cover - hints only
-    from src.ib.client import IBAsyncClient
     from src.common.ib_gateway import IBGatewaySettings
     from src.redis_client.pubsub import PubSubChannel
     from .config import MarketDataServiceSettings
@@ -35,8 +34,8 @@ class MarketDataApiResources:
     market_data_service: "MarketDataService | None" = None
     market_data_service_settings: "MarketDataServiceSettings | None" = None
     ib_gateway_settings: "IBGatewaySettings | None" = None
-    ib_client_factory: Callable[[], "IBAsyncClient"] | None = None
-    ib_client_supervisor: IBClientSupervisor | None = None
+    ib_client_factory: Callable[[], BrokerRunnerClient] | None = None
+    ib_client_supervisor: BrokerClientSupervisor | None = None
     redis_pubsub: "PubSubChannel | None" = None
     persistence_worker: "ParquetPersistenceWorker | None" = None
     history_cache_manager: "HistoryCacheManager | None" = None

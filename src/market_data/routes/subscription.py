@@ -473,8 +473,13 @@ def _raise_realtime_unavailable_http(exc: RealTimeDataUnavailableError) -> None:
     detail: dict[str, Any] = {"message": str(exc)}
     if exc.reason:
         detail["reason"] = exc.reason
+    status_code = (
+        status.HTTP_409_CONFLICT
+        if exc.reason in {"dom_not_supported", "ib_dom_unsupported"}
+        else status.HTTP_503_SERVICE_UNAVAILABLE
+    )
     raise HTTPException(
-        status.HTTP_503_SERVICE_UNAVAILABLE,
+        status_code,
         detail=detail,
     ) from exc
 

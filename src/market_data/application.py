@@ -17,7 +17,7 @@ from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
 from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_middleware import install_audit_http_middleware
-from src.common.ib_gateway import IBGatewaySettings
+from src.common.broker import BrokerClientSupervisor, BrokerRunnerClient
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -25,7 +25,6 @@ from src.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
-from src.ib import IBAsyncClient, IBClientSupervisor
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
 from src.redis_client.service_registry import (
     ServiceRegistrar,
@@ -36,6 +35,7 @@ from src.redis_client.pubsub import PubSubChannel
 from src.redis_client.settings import RedisSettings
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
+from src.shared import ServiceConfigResolver
 from .config import (
     MarketDataApiSettings,
     MarketDataServiceSettings,
@@ -183,6 +183,28 @@ def _auto_configure_redis_manager(
 
     resources.redis_manager = RedisClientManager(settings)
     LOGGER.info("Configured RedisClientManager from %s", redis_url)
+
+
+def _build_broker_runner_client_factory(
+    env: Mapping[str, str],
+    redis_manager: RedisClientManager | None,
+) -> BrokerRunnerClient:
+    base_url = (
+        env.get("MARKET_DATA_BROKER_RUNNER_URL")
+        or env.get("BROKER_RUNNER_URL")
+        or "http://127.0.0.1:8115"
+    )
+    resolver = ServiceConfigResolver(
+        "broker-runner",
+        explicit_base_url=base_url,
+        explicit_channel_prefix=env.get("BROKER_RUNNER_EVENT_CHANNEL_PREFIX", "broker_runner"),
+        explicit_channels={
+            "trade_updates": "broker_runner.trade_updates",
+            "position_snapshots": "broker_runner.position_snapshots",
+            "connection_state": "broker_runner.connection_state",
+        },
+    )
+    return BrokerRunnerClient(resolver, redis_manager=redis_manager)
 
 
 def _ensure_indexer(resources: MarketDataApiResources) -> LocalDataIndexer:
@@ -387,18 +409,14 @@ def create_app(
         app.state.resources = resources
         app.state.settings = settings
 
-        # Ensure IBGatewaySettings picks up the historical timeout from market settings
-        # if not explicitly set via IB_HISTORICAL_TIMEOUT
-        if "IB_HISTORICAL_TIMEOUT" not in env_map and market_settings.ib_historical_timeout_seconds > 0:
-            env_map["IB_HISTORICAL_TIMEOUT"] = str(market_settings.ib_historical_timeout_seconds)
-
-        ib_settings = resources.ib_gateway_settings or IBGatewaySettings.from_env(env=env_map)
         publisher = resources.redis_pubsub
         if publisher is None and active_redis_manager is not None:
             publisher = PubSubChannel(active_redis_manager)
-        ib_factory = resources.ib_client_factory or (lambda: IBAsyncClient(ib_settings))
+        ib_factory = resources.ib_client_factory or (
+            lambda: _build_broker_runner_client_factory(env_map, active_redis_manager)
+        )
         if resources.ib_client_supervisor is None and ib_factory is not None:
-            resources.ib_client_supervisor = IBClientSupervisor(
+            resources.ib_client_supervisor = BrokerClientSupervisor(
                 ib_factory,
                 name="market-data-service",
             )

@@ -20,16 +20,16 @@ from uuid import uuid4
 import httpx
 
 from src.common.runtime_control import invoke_runtime_action
-from src.ib.client import IBAsyncClient
-from src.ib.supervisor import IBClientSupervisor
-from src.ib.exceptions import IBOrderError
-from src.ib.contract_builder import normalize_index_future_exchange
-from src.ib.orders import (
+from src.common.broker import (
+    BrokerClientSupervisor,
+    BrokerOrderError as IBOrderError,
+    BrokerRunnerClient,
     FutureOrderRequest,
     OptionOrderRequest,
     OrderResult,
     StockOrderRequest,
 )
+from src.ib.contract_builder import normalize_index_future_exchange
 from src.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
 from src.common.orders import OrderSide
@@ -336,10 +336,10 @@ class OrderExecutionService:
         repository: OrderRepository,
         settings: OrdersServiceSettings,
         *,
-        ib_client_factory: Callable[[], IBAsyncClient] | None = None,
+        ib_client_factory: Callable[[], BrokerRunnerClient] | None = None,
         publisher: PubSubChannel | None = None,
         flush_interval: float = 2.5,
-        ib_client_supervisor: IBClientSupervisor | None = None,
+        ib_client_supervisor: BrokerClientSupervisor | None = None,
         redis_manager: object | None = None,
         market_auto_cancel_delay: float = 1.0,
     ) -> None:
@@ -347,7 +347,7 @@ class OrderExecutionService:
         self._settings = settings
         self._ib_client_factory = ib_client_factory
         self._publisher = publisher
-        self._ib_client: IBAsyncClient | None = None
+        self._ib_client: BrokerRunnerClient | None = None
         self._ib_lock = asyncio.Lock()
         self._ib_supervisor = ib_client_supervisor
         self._resubscription_registered = False
@@ -9235,7 +9235,7 @@ class OrderExecutionService:
         self._cancel_market_timeout(order.id)
         return updated
 
-    async def _ensure_ib_client(self) -> IBAsyncClient:
+    async def _ensure_ib_client(self) -> BrokerRunnerClient:
         client = self._ib_client
         if client is not None:
             return client

@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
+
+WORKDIR /app
+
+COPY src/__init__.py ./src/__init__.py
+COPY src/config.py ./src/config.py
+COPY src/broker_runner ./src/broker_runner
+COPY src/broker_adapters ./src/broker_adapters
+COPY src/common ./src/common
+COPY src/app_logging ./src/app_logging
+COPY src/redis_client ./src/redis_client
+COPY src/server ./src/server
+COPY src/shared ./src/shared
+COPY src/ib ./src/ib
+RUN rm -rf ./src/server/routes
+
+RUN mkdir -p ./config
+COPY .env.example ./.env.example
+COPY config/*.env.example ./config/
+
+COPY docker/cleanup_source.py ./cleanup_source.py
+RUN python ./cleanup_source.py
+
+COPY scripts/run/backend.sh ./scripts/run/backend.sh
+COPY docker/replace_localhost.sh ./replace_localhost.sh
+RUN chmod +x ./replace_localhost.sh ./scripts/run/backend.sh
+RUN ./replace_localhost.sh /app
+
+ENV PYTHONPATH=/app/src \
+    LOG_DIR=/app/logs \
+    DATA_DIR=/app/data
+
+EXPOSE 8115
+
+CMD ["./scripts/run/backend.sh", "broker_runner"]
