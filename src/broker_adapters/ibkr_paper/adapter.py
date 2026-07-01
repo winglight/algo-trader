@@ -38,7 +38,19 @@ from src.common.trade_update import TradeUpdate
 class IBKRPaperAdapter:
     adapter_id = "ibkr_paper"
 
-    def __init__(self, settings: Mapping[str, Any]) -> None:
+    def __init__(
+        self,
+        settings: Mapping[str, Any],
+        *,
+        client: Any | None = None,
+        supervisor: Any | None = None,
+    ) -> None:
+        if client is not None:
+            self._settings = settings
+            self._client = client
+            self._supervisor = supervisor or _NoopSupervisor()
+            return
+
         from src.common.ib_gateway import IBGatewaySettings
         from src.ib.client import IBAsyncClient
         from src.ib.supervisor import IBClientSupervisor
@@ -277,6 +289,14 @@ class IBKRPaperAdapter:
 
 def create_adapter(settings: Mapping[str, Any]) -> IBKRPaperAdapter:
     return IBKRPaperAdapter(settings)
+
+
+class _NoopSupervisor:
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
 
 
 def _contract_to_payload(contract: Any) -> dict[str, Any]:

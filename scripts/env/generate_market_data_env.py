@@ -144,6 +144,14 @@ def _default_content() -> str:
         "MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE": service_settings.service_registry_restart_mode or "",
         "MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER": service_settings.service_registry_docker_container or "",
         "MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST": service_settings.service_registry_docker_host or "",
+        "MARKET_DATA_BROKER_RUNNER_URL": os.environ.get(
+            "MARKET_DATA_BROKER_RUNNER_URL",
+            os.environ.get("BROKER_RUNNER_URL", "http://broker-runner-service:8115"),
+        ),
+        "BROKER_RUNNER_EVENT_CHANNEL_PREFIX": os.environ.get(
+            "BROKER_RUNNER_EVENT_CHANNEL_PREFIX",
+            "broker_runner",
+        ),
         "MARKET_DATA_PATH": env.get("MARKET_DATA_PATH", config.get("MARKET_DATA_PATH", "")),
     }
 
@@ -156,23 +164,11 @@ def _default_content() -> str:
             "LOG_LEVEL",
             "LOG_STREAM",
             "REDIS_URL",
-            "IB_GATEWAY_HOST",
-            "IB_GATEWAY_PORT",
-            "IB_CONNECT_TIMEOUT",
-            "IB_READ_ONLY",
-            "IB_ACCOUNT",
-            "IB_MARKET_DATA_DEPTH_ROWS",
-            "IB_MARKET_DATA_QUEUE_SIZE",
+            "BROKER_RUNNER_EVENT_CHANNEL_PREFIX",
         ),
         keep_quotes=True,
         prefer_env=False,
     )
-    # Keep per-service client ids isolated from root .env defaults.
-    ib_client_id = os.environ.get("MARKET_DATA_IB_CLIENT_ID")
-    if ib_client_id is None or ib_client_id == "":
-        ib_client_id = template_values.get("IB_CLIENT_ID")
-    if ib_client_id is not None and ib_client_id != "":
-        shared_env["IB_CLIENT_ID"] = ib_client_id
     apply_overrides(config, shared_env)
 
     apply_root_env_overrides(config)

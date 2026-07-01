@@ -12,7 +12,6 @@ from src.redis_client.manager import RedisClientManager
 from .storage import HistoricalDataProvider, LocalDataIndexer
 
 if TYPE_CHECKING:  # pragma: no cover - hints only
-    from src.common.ib_gateway import IBGatewaySettings
     from src.redis_client.pubsub import PubSubChannel
     from .config import MarketDataServiceSettings
     from .persistence import ParquetPersistenceWorker
@@ -33,7 +32,6 @@ class MarketDataApiResources:
     redis_manager: RedisClientManager | None = None
     market_data_service: "MarketDataService | None" = None
     market_data_service_settings: "MarketDataServiceSettings | None" = None
-    ib_gateway_settings: "IBGatewaySettings | None" = None
     ib_client_factory: Callable[[], BrokerRunnerClient] | None = None
     ib_client_supervisor: BrokerClientSupervisor | None = None
     redis_pubsub: "PubSubChannel | None" = None

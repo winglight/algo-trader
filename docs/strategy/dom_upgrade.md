@@ -1,5 +1,11 @@
 # 基于 winglight/algo-trader 的 DOM 策略自动化增强方案
 
+> Deprecated with Broker Runner V1: Broker Runner V1 does not support DOM market depth.
+> DOM-based strategies are incompatible with the broker runner path and must not
+> rely on simulated DOM, placeholder DOM snapshots, or background retry loops.
+> Keep this document only as legacy design/reference material until a future
+> broker runner version explicitly restores DOM capability.
+
 > 实施进度、默认配置、操作步骤与人工验证流程请见：`docs/strategy/dom_upgrade_execution_guide.md`。
 
 ## 执行摘要

@@ -1366,6 +1366,9 @@ run_service() {
 
   generate_service_env() {
     case "$1" in
+      broker_runner)
+        "$PYTHON_BIN" ./scripts/env/generate_broker_runner_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
       account)
         "$PYTHON_BIN" ./scripts/env/generate_account_env.py --overwrite >/dev/null 2>&1 || true
         ;;

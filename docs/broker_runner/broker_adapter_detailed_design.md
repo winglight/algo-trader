@@ -4,15 +4,15 @@
 
 | Phase | Status | Updated At (UTC) | Evidence |
 | --- | --- | --- | --- |
-| Phase 0 | completed | 2026-06-30T17:22:00Z | Branch `broker_adapter` created; `docs/broker_adapter_detailed_design.md` added. |
+| Phase 0 | completed | 2026-06-30T17:22:00Z | Branch `broker_adapter` created; `docs/broker_runner/broker_adapter_detailed_design.md` added. |
 | Phase 1 | completed | 2026-06-30T17:22:00Z | Added `src/common/broker/*`, `src/broker_runner/plugin_loader.py`; `conda run -n py311 python -m compileall -q src/common/broker src/broker_runner src/broker_adapters/sim`. |
 | Phase 2 | completed | 2026-06-30T17:22:00Z | Added `src/broker_runner/application.py`; TestClient verified `/broker/capabilities` and `/broker/streams/dom`; backend script recognizes `broker_runner status`. |
 | Phase 3 | completed | 2026-06-30T17:22:00Z | Added fixed sim instrument universe, OHLCV generation, historical bars/ticks, realtime/tick streams; `pytest tests/broker_runner/test_sim_broker_runner.py -q` passed. |
 | Phase 4 | completed | 2026-06-30T17:22:00Z | Added sim account summary, positions, stock/future orders, fills, cancels, executions, compatible `TradeUpdate` sources; focused test passed. |
 | Phase 5 | completed | 2026-07-01T01:34:05Z | Added `src/common/broker/client.py`; preserves remote `BrokerCapabilityError` codes; focused test `pytest tests/broker_runner/test_sim_broker_runner.py -q` passed. |
-| Phase 6 | in_progress | 2026-07-01T01:34:05Z | Account/orders/market_data app factories now create `BrokerRunnerClient` and use `BrokerClientSupervisor`; DOM unsupported path returns 409 without placeholder/fake data; app factories import successfully. Residual direct IB imports remain for contract-building compatibility. |
-| Phase 7 | in_progress | 2026-06-30T17:25:00Z | Added optional `src/broker_adapters/ibkr_paper/` plugin skeleton; not yet covered by fake IB delegation tests. |
-| Phase 8 | in_progress | 2026-07-01T01:34:05Z | Added `config/broker_runner_service.env.example`, `docker/Dockerfile.broker_runner`, compose service, backend script mapping, and `docs/specification.md` broker runner/DOM contract updates; E2E compose validation not yet run. |
+| Phase 6 | completed | 2026-07-01T01:48:56Z | Account/orders/market_data app factories create `BrokerRunnerClient`; old service env examples/generators no longer emit direct `IB_*`; services no longer directly import `src.ib`; DOM unsupported path returns 409 without placeholder/fake data; app factories import successfully. |
+| Phase 7 | completed | 2026-07-01T01:48:56Z | Added optional `src/broker_adapters/ibkr_paper/` plugin and fake delegation tests; `pytest tests/broker_runner -q` passed. |
+| Phase 8 | completed | 2026-07-01T01:48:56Z | Added broker runner env generator, compose service, backend script mapping, service docs, adapter docs, specification updates, DOM deprecation docs; `generate_all_envs.sh --output-dir /private/tmp/broker-env-check-2` passed; `docker compose -f docker/docker-compose.yml config --services` includes `broker-runner-service`. |
 
 ## 1. Architecture Boundaries
 
@@ -323,7 +323,7 @@ Tasks:
 Validation:
 
 - `git branch --show-current`
-- `test -f docs/broker_adapter_detailed_design.md`
+- `test -f docs/broker_runner/broker_adapter_detailed_design.md`
 
 ### Phase 1: Shared Broker Types and Plugin Loader
 
@@ -450,7 +450,7 @@ Tasks:
 - Update docker compose.
 - Update env examples/generators.
 - Update `docs/specification.md`.
-- Update `docs/broker_adapter_plan.md`.
+- Update `docs/broker_runner/broker_adapter_plan.md`.
 
 Validation:
 

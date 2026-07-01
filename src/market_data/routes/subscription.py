@@ -23,7 +23,7 @@ from src.market_data.service import (
     SymbolSubscriptionAmbiguousError,
     SymbolSubscriptionNotFoundError,
 )
-from src.ib.contract_builder import ContractParams
+from src.common.broker.contracts import ContractParams
 
 __all__ = ["router"]
 

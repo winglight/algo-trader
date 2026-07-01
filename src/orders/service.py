@@ -29,7 +29,7 @@ from src.common.broker import (
     OrderResult,
     StockOrderRequest,
 )
-from src.ib.contract_builder import normalize_index_future_exchange
+from src.common.broker.contracts import normalize_index_future_exchange
 from src.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
 from src.common.orders import OrderSide

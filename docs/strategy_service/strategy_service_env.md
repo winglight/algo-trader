@@ -26,13 +26,13 @@
 ## 4. 部署建议
 - 生成模板后，可根据策略运行规模调整推送频道前缀（如 `prod.strategy.status`）以隔离多环境消息。
 - 若 Strategy 服务需与主程序共用 Redis，可在执行脚本前通过 `.env` 预设 `REDIS_URL` 确保输出一致。
-- 建议将最终 `.env.strategy` 纳入部署管道（systemd、Docker Compose、Kubernetes Secret 等），并与主程序共享的 `.env` 一并加载，确保 Redis 与 IB 连接参数一致。
+- 建议将最终 `.env.strategy` 纳入部署管道（systemd、Docker Compose、Kubernetes Secret 等），并与主程序共享的 `.env` 一并加载，确保 Redis 与服务发现配置一致。
 - 当新增策略指标或自定义统计周期时，同步更新 `STRATEGY_PERFORMANCE_PERIODS`，减少前端/服务端字段不一致的风险。
 
 ## 5. 市场数据集成与凭据管理
-- Strategy 服务不再维护独立的 IB 连接字段，改为依赖 Market Data 服务统一管理行情订阅与底层网关会话。`.env.strategy` 中只保留市场数据的 REST / Redis 入口以及调度参数，减少重复配置。
-- 若部署仍需要直接访问 IB（例如历史测试工具或遗留的扫描器），请在根目录 `.env` 中维护共享的 `IB_GATEWAY_*` 字段，由 Market Data 服务或专用 Gateway 组件读取。Strategy 服务会在检测到这些共享变量且市场数据辅助组件可用时自动复用，无需在策略专用环境中重复声明。
-- 建议使用 Kubernetes Secret、HashiCorp Vault 或云密钥管理服务托管 IB 凭据，并由负责连接的服务（通常是 Market Data 或独立 Gateway）在启动时注入。Strategy 服务无需持有账号密码，只需保证能够发现 Market Data 服务即可。
+- Strategy 服务不维护 broker 连接字段，改为依赖 Market Data / Orders，并由它们通过 Broker Runner 访问具体 broker adapter。`.env.strategy` 中只保留市场数据的 REST / Redis 入口以及调度参数，减少重复配置。
+- 若部署使用 IBKR Paper 插件，请在 `config/broker_runner_service.env` 中维护 `BROKER_RUNNER_IB_*` 字段。不要在 Strategy、Market Data、Orders 或 Account 专用 env 中重复声明 `IB_GATEWAY_*`。
+- 建议使用 Kubernetes Secret、HashiCorp Vault 或云密钥管理服务托管 IB 凭据，并由 Broker Runner 在启动时注入。Strategy 服务无需持有账号密码，只需保证能够发现 Market Data 与 Orders 服务即可。
 
 ## 6. 调度与回收监控指标
 - Strategy 服务会在运行时构建 `StrategyServiceMonitor`，聚合以下指标并写入结构化日志：

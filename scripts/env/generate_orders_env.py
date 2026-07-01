@@ -75,7 +75,11 @@ def _default_content() -> str:
         "ORDERS_SERVICE_REGISTRY_RESTART_MODE": orders_settings.service_registry_restart_mode or "",
         "ORDERS_SERVICE_REGISTRY_DOCKER_CONTAINER": orders_settings.service_registry_docker_container or "",
         "ORDERS_SERVICE_REGISTRY_DOCKER_HOST": orders_settings.service_registry_docker_host or "",
-        "ORDERS_AUTO_CONFIGURE_IB": 1,
+        "ORDERS_AUTO_CONFIGURE_BROKER_RUNNER": 1,
+        "ORDERS_BROKER_RUNNER_URL": os.environ.get(
+            "ORDERS_BROKER_RUNNER_URL",
+            os.environ.get("BROKER_RUNNER_URL", "http://broker-runner-service:8115"),
+        ),
         "ORDERS_SYNC_TIMEOUT_SECONDS": orders_settings.sync_timeout_seconds,
     }
 
@@ -89,23 +93,11 @@ def _default_content() -> str:
             "LOG_STREAM",
             "REDIS_URL",
             "MARIADB_URL",
-            "IB_GATEWAY_HOST",
-            "IB_GATEWAY_PORT",
-            "IB_CONNECT_TIMEOUT",
-            "IB_READ_ONLY",
-            "IB_ACCOUNT",
-            "IB_MARKET_DATA_DEPTH_ROWS",
-            "IB_MARKET_DATA_QUEUE_SIZE",
+            "BROKER_RUNNER_EVENT_CHANNEL_PREFIX",
         ),
         keep_quotes=True,
         prefer_env=False,
     )
-    # Keep per-service client ids isolated from root .env defaults.
-    ib_client_id = os.environ.get("ORDERS_IB_CLIENT_ID")
-    if ib_client_id is None or ib_client_id == "":
-        ib_client_id = template_values.get("IB_CLIENT_ID")
-    if ib_client_id is not None and ib_client_id != "":
-        shared_env["IB_CLIENT_ID"] = ib_client_id
     apply_overrides(config, shared_env)
 
     apply_root_env_overrides(config)

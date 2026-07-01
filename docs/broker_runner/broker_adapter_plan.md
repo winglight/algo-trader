@@ -2,6 +2,10 @@
 
 详细设计与真实开发进度见：[broker_adapter_detailed_design.md](broker_adapter_detailed_design.md)。
 
+运行与配置说明见：[broker_runner_service.md](broker_runner_service.md)。
+
+Adapter 开发说明见：[broker_adapter_development.md](broker_adapter_development.md)。
+
 也就是说，Runner 只有一套，Simulator、IBKR Paper/live、Alpaca Paper/live 等都是不同 Adapter。
 
 QuantConnect LEAN 已经验证了这种架构的可行性：它通过统一的 brokerage interface 抽象连接、账户、持仓、现金、下单、改单和撤单，再为 IBKR 等券商提供独立插件。([GitHub][1])

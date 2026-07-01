@@ -28,6 +28,7 @@ DEFAULT_GENERATORS: tuple[str, ...] = (
     "generate_ai_model_ops_env.py",
     "generate_news_service_env.py",
     "generate_audit_service_env.py",
+    "generate_broker_runner_env.py",
     "generate_account_env.py",
     "generate_market_data_env.py",
     "generate_optimizer_env.py",
@@ -44,6 +45,7 @@ GENERATOR_OUTPUTS: dict[str, str] = {
     "generate_ai_model_ops_env.py": "config/ai_model_ops_service.env",
     "generate_news_service_env.py": "config/news_service.env",
     "generate_audit_service_env.py": "config/audit_service.env",
+    "generate_broker_runner_env.py": "config/broker_runner_service.env",
     "generate_account_env.py": "config/account_service.env",
     "generate_market_data_env.py": "config/market_data_service.env",
     "generate_optimizer_env.py": "config/optimizer_service.env",
@@ -389,13 +391,18 @@ def _synchronise_url_hosts_in_file(path: pathlib.Path) -> None:
             content = new_content
             changed = True
 
-    if ib_host is not None:
-        content, upserted = _upsert_env_key(content, "IB_GATEWAY_HOST", ib_host)
-        changed = changed or upserted
+    if path.name == "broker_runner_service.env":
+        if ib_host is not None:
+            content, upserted = _upsert_env_key(
+                content, "BROKER_RUNNER_IB_GATEWAY_HOST", ib_host
+            )
+            changed = changed or upserted
 
-    if ib_port is not None:
-        content, upserted = _upsert_env_key(content, "IB_GATEWAY_PORT", ib_port)
-        changed = changed or upserted
+        if ib_port is not None:
+            content, upserted = _upsert_env_key(
+                content, "BROKER_RUNNER_IB_GATEWAY_PORT", ib_port
+            )
+            changed = changed or upserted
 
     if changed:
         path.write_text(content, encoding="utf-8")
