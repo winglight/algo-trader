@@ -252,6 +252,36 @@ def _bundle_with_exit_engine() -> StrategyPackageBundle:
     )
 
 
+def _bundle_with_simulation_spec() -> StrategyPackageBundle:
+    spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "wf-179d25a865", "name": "TrendTracker 2.1 Pro"},
+            "simulationSpec": {
+                "schemaVersion": "simulation.v2",
+                "enabled": True,
+                "profileId": "default_historical_replay",
+                "executionModel": {"fillModel": "next_bar_open"},
+            },
+        }
+    )
+    spec.spec_hash = compute_strategy_spec_hash(spec)
+    return StrategyPackageBundle(
+        manifest=StrategyPackageManifest(metadata={"workflowId": spec.metadata.workflow_id}),
+        normalizedSpec=spec,
+        compiledSpec={"workflowId": spec.metadata.workflow_id, "specHash": spec.spec_hash},
+        uiLayout={},
+        releaseMetadata=StrategySpecReleaseMetadata(
+            packageKey="guest-default-workspace__wf-179d25a865",
+            versionLabel="v1",
+            specHash=spec.spec_hash,
+            compilerVersion="test",
+            exportedAt="2026-06-12T00:00:00+00:00",
+            exportedBy="test",
+        ),
+        compatibilityReports=[],
+    )
+
+
 def test_effective_risk_ee_summary_uses_effective_spec_hash() -> None:
     service = StrategySpecService(repository=_FakeRepository())
     bundle = _bundle_with_exit_engine()
@@ -1600,6 +1630,76 @@ async def test_runtime_order_is_blocked_when_daily_trade_limit_reached() -> None
     assert risk_event["payload"]["events"][0]["metrics"]["currentTrades"] == 5
     blocked_event = next(event for event in repository.events if event["event_name"] == "order.submit_blocked")
     assert "daily trade limit reached" in blocked_event["payload"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_order_records_simulation_spec_result_in_order_notes() -> None:
+    repository = _FakeRepository()
+    risk_client = _FakeRiskClient(True)
+    orders_client = _FakeOrdersClient()
+    service = StrategySpecService(
+        repository=repository,
+        orders_client=orders_client,
+        risk_client=risk_client,
+    )
+
+    async def _workflow_run(*_args, **_kwargs):
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={
+                "runtimeSignals": [
+                    {
+                        "action": "buy",
+                        "symbol": "MNQ",
+                        "timestamp": "2026-06-11T11:00:19Z",
+                        "price": 20250.25,
+                        "reason": "trendtracker entry",
+                    }
+                ]
+            },
+        )
+
+    original_run = StrategyStudioWorkflowEngine.run
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-179d25a865",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+    service._resolve_signal_node_id = lambda *_args, **_kwargs: "signal_node"  # type: ignore[method-assign]
+    service._resolve_runtime_quantity = lambda *_args, **_kwargs: 1.0  # type: ignore[method-assign]
+    service._normalize_order_type = lambda *_args, **_kwargs: "market"  # type: ignore[method-assign]
+    try:
+        deployment = {
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "package_key": "pkg-key",
+            "package_name": "TrendTracker 2.1 Pro",
+            "runtime_override": {},
+            "symbol_override": "MNQ",
+        }
+
+        await service._emit_runtime_signal_flow(
+            deployment=deployment,
+            bundle=_bundle_with_simulation_spec(),
+        )
+    finally:
+        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+
+    assert len(orders_client.intents) == 1
+    intent = orders_client.intents[0]
+    metadata = intent["metadata"]
+    assert metadata["pricingPolicy"] == "strategy_runtime_simulation"
+    assert metadata["simRunId"].startswith("srsim_")
+    assert metadata["pricingTrace"]["kind"] == "strategy_runtime_simulation"
+    assert metadata["pricingTrace"]["enforcementMode"] == "shadow"
+    assert "Strategy runtime simulation" in metadata["notes"]
+    assert "mode=shadow" in metadata["notes"]
+    simulation_event = next(
+        event for event in repository.events if event["event_name"] == "simulation.checked"
+    )
+    assert simulation_event["payload"]["action"] == "allow"
 
 
 @pytest.mark.asyncio

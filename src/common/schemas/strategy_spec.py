@@ -263,6 +263,8 @@ class SimulationSpec(BaseModel):
 
     schema_version: str | None = Field(default=None, alias="schemaVersion")
     enabled: bool = False
+    mode: str = "shadow"
+    enforcement_mode: str = Field(default="shadow", alias="enforcementMode")
 
 
 class ExecutionWiringSpec(BaseModel):
