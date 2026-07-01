@@ -10,6 +10,7 @@ from src.common.broker.errors import BrokerCapabilityError
 class FakeIBClient:
     def __init__(self) -> None:
         self.calls: list[tuple[str, object]] = []
+        self.historical_kwargs: list[dict[str, object]] = []
         self.trade_handler = None
         self.position_handler = None
         self.connection_listeners = []
@@ -87,6 +88,28 @@ class FakeIBClient:
         self.calls.append(("request_scanner_data", (payload, tag_filters, stream_seconds)))
         return [{"symbol": "AAPL"}]
 
+    async def qualify_contract(self, contract):
+        self.calls.append(("qualify_contract", contract))
+        return contract
+
+    async def request_market_snapshot(self, contract, *, generic_tick_list="", snapshot_timeout=None):
+        self.calls.append(("request_market_snapshot", contract))
+        return {"symbol": getattr(contract, "symbol", None)}
+
+    async def get_historical_data(self, contract, **kwargs):
+        self.calls.append(("get_historical_data", contract))
+        self.historical_kwargs.append(dict(kwargs))
+        return []
+
+    async def stream_real_time_price(self, contract, *, snapshot=False):
+        self.calls.append(("stream_real_time_price", contract))
+        return _FakeStream()
+
+    async def stream_historical_bars(self, contract, **kwargs):
+        self.calls.append(("stream_historical_bars", contract))
+        self.historical_kwargs.append(dict(kwargs))
+        return _FakeStream()
+
 
 class FakeSupervisor:
     def __init__(self) -> None:
@@ -98,6 +121,16 @@ class FakeSupervisor:
 
     async def stop(self) -> None:
         self.stopped = True
+
+
+class _FakeStream:
+    req_id = 42
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        raise StopAsyncIteration
 
 
 @pytest.mark.asyncio
@@ -174,3 +207,54 @@ async def test_ibkr_paper_adapter_rejects_options_and_dom_without_delegation() -
     assert option_exc.value.code == "options_trading_not_supported"
     assert dom_exc.value.code == "dom_not_supported"
     assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_ibkr_paper_adapter_passes_contract_objects_to_ib_client() -> None:
+    client = FakeIBClient()
+    adapter = IBKRPaperAdapter({}, client=client, supervisor=FakeSupervisor())
+    payload = {"symbol": "MNQ", "secType": "FUT", "exchange": "CME", "currency": "USD"}
+
+    await adapter.request_market_snapshot(payload)
+    await adapter.get_historical_data(payload, duration="1 D", bar_size="5 mins")
+    await adapter.stream_real_time_price(payload)
+    await adapter.stream_historical_bars(payload, duration="1 D", bar_size="5 mins")
+
+    delegated = [
+        call
+        for call in client.calls
+        if call[0]
+        in {
+            "request_market_snapshot",
+            "get_historical_data",
+            "stream_real_time_price",
+            "stream_historical_bars",
+        }
+    ]
+    assert delegated
+    for _, contract in delegated:
+        assert not isinstance(contract, dict)
+        assert getattr(contract, "symbol", None) == "MNQ"
+        assert getattr(contract, "secType", None) == "FUT"
+        assert hasattr(contract, "includeExpired")
+
+
+@pytest.mark.asyncio
+async def test_ibkr_paper_adapter_normalizes_iso_datetimes_for_ib_client() -> None:
+    client = FakeIBClient()
+    adapter = IBKRPaperAdapter({}, client=client, supervisor=FakeSupervisor())
+    payload = {"symbol": "MNQ", "secType": "FUT", "exchange": "CME", "currency": "USD"}
+
+    await adapter.get_historical_data(
+        payload,
+        end_datetime="2026-07-01T03:01:37.131Z",
+        duration="1 D",
+    )
+    await adapter.stream_historical_bars(
+        payload,
+        end_datetime="2026-07-01T03:01:37.131+00:00",
+        duration="1 D",
+    )
+
+    assert client.historical_kwargs[0]["end_datetime"] == "20260701-03:01:37"
+    assert client.historical_kwargs[1]["end_datetime"] == "20260701-03:01:37"

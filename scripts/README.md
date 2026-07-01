@@ -44,7 +44,7 @@ Scripts for debugging, testing, and benchmarking.
 Scripts for system maintenance, cleanup, and migration.
 - `cleanup_old_logs.sh`: Rotate and clean logs.
 - `migrate_*.py`: Database or configuration migration scripts.
-- `switch_ib_account_mode.sh`: Switch the broker runner IB adapter between `paper` and `live` by updating only `config/broker_runner_service.env`, then restart `broker-runner-service`.
+- `switch_ib_account_mode.sh`: Switch the broker runner IB adapter between `paper` and `live` by updating only `config/broker_runner_service.env`, then restart `broker-runner-service` and `market-data-service`. It preserves disk market-data cache by default; pass `--clear-redis-cache` only when market_data Redis history cache must be cleared explicitly.
 
 ## Usage
 

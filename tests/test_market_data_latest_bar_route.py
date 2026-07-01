@@ -25,6 +25,7 @@ async def test_get_latest_bar_symbol_lookup_maps_force_refresh_to_ensure_snapsho
         exchange=None,
         currency=None,
         local_symbol=None,
+        timeframe="bar_1h",
         force_refresh=False,
         service=service,  # type: ignore[arg-type]
     )
@@ -32,11 +33,39 @@ async def test_get_latest_bar_symbol_lookup_maps_force_refresh_to_ensure_snapsho
     assert payload["subscription_id"] == "MNQ"
     service.get_latest_bar_by_symbol.assert_awaited_once_with(
         "MNQ",
+        timeframe="bar_1h",
         sec_type=None,
         exchange=None,
         currency=None,
         local_symbol=None,
         ensure_snapshot=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_latest_bar_symbol_lookup_defaults_to_snapshot() -> None:
+    service = _Service()
+    service.get_latest_bar_by_symbol.return_value = {"subscription_id": "MNQ|bar_1h", "close": 1.0}
+
+    payload = await get_latest_bar(
+        symbol="MNQ",
+        sec_type=None,
+        exchange=None,
+        currency=None,
+        local_symbol=None,
+        timeframe="bar_1h",
+        service=service,  # type: ignore[arg-type]
+    )
+
+    assert payload["subscription_id"] == "MNQ|bar_1h"
+    service.get_latest_bar_by_symbol.assert_awaited_once_with(
+        "MNQ",
+        timeframe="bar_1h",
+        sec_type=None,
+        exchange=None,
+        currency=None,
+        local_symbol=None,
+        ensure_snapshot=True,
     )
 
 
@@ -55,6 +84,7 @@ async def test_get_latest_bar_symbol_missing_maps_to_503() -> None:
             exchange=None,
             currency=None,
             local_symbol=None,
+            timeframe=None,
             force_refresh=False,
             service=service,  # type: ignore[arg-type]
         )

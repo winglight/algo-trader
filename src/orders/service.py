@@ -348,6 +348,7 @@ class OrderExecutionService:
         self._ib_client_factory = ib_client_factory
         self._publisher = publisher
         self._ib_client: BrokerRunnerClient | None = None
+        self._broker_manifest_cache: Mapping[str, Any] | None = None
         self._ib_lock = asyncio.Lock()
         self._ib_supervisor = ib_client_supervisor
         self._resubscription_registered = False
@@ -2126,6 +2127,12 @@ class OrderExecutionService:
         submission.stop_price = normalized_payload.get("stop_price")
         submission.exchange = normalized_payload.get("exchange")
         submission.currency = normalized_payload.get("currency")
+
+        if await self._broker_adapter_is_simulated():
+            raise OrderExecutionError(
+                "Sim broker adapter orders are not persisted to the live orders database; "
+                "switch broker_runner to an IB adapter before submitting orders."
+            )
 
         # Global risk gate check from Redis
         await self._enforce_global_risk_gate(submission)
@@ -9255,6 +9262,25 @@ class OrderExecutionService:
             self._configure_ib_client_handlers(client)
             self._ib_client = client
         return self._ib_client
+
+    async def _broker_adapter_is_simulated(self) -> bool:
+        manifest = self._broker_manifest_cache
+        if manifest is None:
+            try:
+                client = await self._ensure_ib_client()
+            except Exception:
+                return False
+            getter = getattr(client, "get_manifest", None)
+            if not callable(getter):
+                return False
+            try:
+                manifest = await getter()
+            except Exception:
+                return False
+            self._broker_manifest_cache = manifest
+        adapter_id = str(manifest.get("adapter_id") or "").strip().lower()
+        environment = str(manifest.get("environment") or "").strip().upper()
+        return adapter_id == "sim" or environment == "SIMULATED"
 
     async def _warmup_ib_client(self) -> None:
         try:

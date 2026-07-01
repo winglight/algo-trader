@@ -30,7 +30,7 @@ BROKER_RUNNER_ADAPTER_ENTRYPOINT="src.broker_adapters.sim:create_adapter"
 ```env
 BROKER_RUNNER_ADAPTER_ENTRYPOINT="src.broker_adapters.ibkr_paper:create_adapter"
 BROKER_RUNNER_IB_GATEWAY_HOST=ib-gateway
-BROKER_RUNNER_IB_GATEWAY_PORT=4002
+BROKER_RUNNER_IB_GATEWAY_PORT=4004
 BROKER_RUNNER_IB_CLIENT_ID=40
 BROKER_RUNNER_IB_ACCOUNT=""
 ```
@@ -46,12 +46,26 @@ BROKER_RUNNER_IB_ACCOUNT=""
 ./scripts/maintenance/switch_ib_account_mode.sh live
 ```
 
-该脚本只更新 `config/broker_runner_service.env` 中的 `BROKER_RUNNER_ADAPTER_ENTRYPOINT`、`BROKER_RUNNER_IB_GATEWAY_HOST`、`BROKER_RUNNER_IB_GATEWAY_PORT`、`BROKER_RUNNER_IB_CLIENT_ID`、`BROKER_RUNNER_IB_ACCOUNT`，然后只重启 `broker-runner-service`。它不再修改 Account、Orders、Market Data 的 env，也不再运行全量 env generator。
+该脚本只更新 `config/broker_runner_service.env` 中的 `BROKER_RUNNER_ADAPTER_ENTRYPOINT`、`BROKER_RUNNER_IB_GATEWAY_HOST`、`BROKER_RUNNER_IB_GATEWAY_PORT`、`BROKER_RUNNER_IB_CLIENT_ID`、`BROKER_RUNNER_IB_ACCOUNT`。它不再修改 Account、Orders、Market Data 的 env，也不再运行全量 env generator。
+
+默认只重启 `broker-runner-service` 和 `market-data-service`，用于让进程内 adapter 状态、连接状态和本地内存缓存失效。脚本默认不会清理磁盘行情缓存，也不会清理 Redis 缓存。
+
+如果人工确认需要清理 market_data 的 Redis 历史缓存，可以显式使用：
+
+```bash
+./scripts/maintenance/switch_ib_account_mode.sh paper --clear-redis-cache
+```
+
+该选项只删除 market_data 自有的 Redis 历史缓存键，例如 `market:history_cache:*`；不会删除 `data/market-data` 磁盘缓存、服务发现注册表、broker runner 事件流或订单相关数据。
 
 默认端口：
 
-- `paper`: `BROKER_RUNNER_IB_GATEWAY_PORT=4002`
-- `live`: `BROKER_RUNNER_IB_GATEWAY_PORT=4001`
+- `paper`: `BROKER_RUNNER_IB_GATEWAY_PORT=4004`
+- `live`: `BROKER_RUNNER_IB_GATEWAY_PORT=4003`
+
+Sim adapter 生成的数据不得写入磁盘行情缓存；market_data 在检测到 broker manifest 为 `adapter_id=sim` 或 `environment=SIMULATED` 时会跳过 Parquet/history-cache 磁盘写入，因此切换脚本不需要、也不应该默认删除已有磁盘行情缓存。
+
+Sim adapter 也不得写入正式订单库；orders 服务在提交订单前检测到 broker manifest 为 Sim 时会拒绝提交，避免模拟订单污染正式订单表。切换到 IB adapter 后订单按正常 live/paper 流程持久化。
 
 ## 下游服务配置
 

@@ -157,6 +157,73 @@ async def test_force_refresh_latest_bar_uses_subscription_timeframe(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_latest_bar_uses_cached_history_when_latest_slot_empty() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        bar_timeframe="bar_1h",
+    )
+    subscription_id = config.subscription_id
+    cached = {
+        "subscription_id": subscription_id,
+        "symbol": "MNQ",
+        "timeframe": "bar_1h",
+        "timestamp": "2026-07-01T03:00:00+00:00",
+        "open": 1.0,
+        "high": 2.0,
+        "low": 0.5,
+        "close": 1.5,
+        "volume": 10.0,
+    }
+
+    service._enforce_bar_history_limit(config, [cached])
+
+    payload = await service.get_latest_bar(subscription_id, force_refresh=False)
+
+    assert payload == cached
+
+
+@pytest.mark.asyncio
+async def test_latest_bar_symbol_lookup_ignores_non_bar_subscription_with_same_timeframe(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    bare = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=False,
+        bar_timeframe="bar_5m",
+    )
+    explicit = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        bar_timeframe="bar_5m",
+    )
+    service._subscriptions[bare.subscription_id] = SimpleNamespace(config=bare)
+    service._subscriptions[explicit.subscription_id] = SimpleNamespace(config=explicit)
+
+    async def _fetch_bar_snapshot(**kwargs):
+        return {
+            "subscription_id": kwargs["config"].subscription_id,
+            "timeframe": kwargs["timeframe"],
+        }
+
+    monkeypatch.setattr(service, "_fetch_bar_snapshot", _fetch_bar_snapshot)
+
+    payload = await service.get_latest_bar_by_symbol(
+        "MNQ",
+        timeframe="bar_5m",
+        ensure_snapshot=True,
+    )
+
+    assert payload == {"subscription_id": "MNQ|bar_5m", "timeframe": "bar_5m"}
+
+
+@pytest.mark.asyncio
 async def test_restart_stream_does_not_mark_push_without_new_data(monkeypatch) -> None:
     service = MarketDataService(MarketDataServiceSettings())
     config = MarketDataSubscription(
