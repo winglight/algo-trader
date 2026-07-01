@@ -11,6 +11,31 @@ from src.common.broker.client import BrokerRunnerClient
 from src.common.broker.errors import BrokerCapabilityError
 
 
+class _FakeResolver:
+    @property
+    def current(self):
+        class _Current:
+            base_url = "http://broker-runner"
+
+            def channel(self, _key, default):
+                return default
+
+        return _Current()
+
+    async def resolve(self):
+        return self.current
+
+
+class _RecordingGetBrokerRunnerClient(BrokerRunnerClient):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.gets = []
+
+    async def _get(self, path, *, params=None):
+        self.gets.append((path, dict(params or {})))
+        return None
+
+
 def test_broker_runner_sim_capabilities_exclude_dom() -> None:
     with TestClient(create_app()) as client:
         payload = client.get("/broker/capabilities").json()
@@ -42,6 +67,17 @@ def test_client_preserves_dom_capability_error_code() -> None:
         BrokerRunnerClient._handle_response(response)
 
     assert exc_info.value.code == "dom_not_supported"
+
+
+@pytest.mark.asyncio
+async def test_client_pnl_request_does_not_forward_account_query_param() -> None:
+    client = _RecordingGetBrokerRunnerClient(_FakeResolver())
+
+    await client.get_account_pnl("DU123456", timeout=1.0)
+
+    assert client.gets == [
+        ("/broker/account/pnl", {"model_code": None, "timeout": 1.0})
+    ]
 
 
 def test_sim_historical_bars_are_valid_ohlcv() -> None:

@@ -150,7 +150,7 @@ async def test_ibkr_paper_adapter_delegates_lifecycle_and_account_calls() -> Non
     assert supervisor.stopped is True
     assert ("connect", None) in client.calls
     assert ("get_account_summary", "DU123") in client.calls
-    assert ("get_account_pnl", ("DU123", "M", 1.5)) in client.calls
+    assert ("get_account_pnl", (None, "M", 1.5)) in client.calls
     assert ("cancel_order", 42) in client.calls
 
 

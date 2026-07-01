@@ -88,11 +88,17 @@ class BrokerRunnerClient:
         *,
         redis_manager: RedisClientManager | None = None,
         timeout: float = 20.0,
+        market_data_timeout: float | None = None,
         explicit_channels: Mapping[str, str] | None = None,
     ) -> None:
         self._resolver = resolver
         self._redis_manager = redis_manager
         self._timeout = timeout
+        self._market_data_timeout = (
+            max(float(market_data_timeout), float(timeout))
+            if market_data_timeout is not None
+            else float(timeout)
+        )
         self._client: httpx.AsyncClient | None = None
         self._base_url: str | None = None
         self._trade_update_handler: Callable[[TradeUpdate], Awaitable[None]] | None = None
@@ -189,7 +195,7 @@ class BrokerRunnerClient:
     ) -> dict[str, float | None] | None:
         return await self._get(
             "/broker/account/pnl",
-            params={"account": account, "model_code": model_code, "timeout": timeout},
+            params={"model_code": model_code, "timeout": timeout},
         )
 
     async def get_positions(self) -> list[PositionItem]:
@@ -307,6 +313,7 @@ class BrokerRunnerClient:
                 "what_to_show": what_to_show,
                 "use_rth": use_rth,
             },
+            timeout=self._market_data_timeout,
         )
         return [dataclass_from_payload(HistoricalBar, item) for item in payload]
 
@@ -332,6 +339,7 @@ class BrokerRunnerClient:
                 "use_rth": use_rth,
                 "ignore_size": ignore_size,
             },
+            timeout=self._market_data_timeout,
         )
         result: list[HistoricalTickBidAsk | HistoricalTickLast] = []
         for item in payload:
@@ -365,6 +373,7 @@ class BrokerRunnerClient:
                 "keep_up_to_date": keep_up_to_date,
                 "emit_history": emit_history,
             },
+            timeout=self._market_data_timeout,
         )
         return await self._remote_stream(handle, HistoricalBar)
 
@@ -374,6 +383,7 @@ class BrokerRunnerClient:
         handle = await self._post(
             "/broker/streams/realtime-price",
             {"contract": _contract_payload(contract), "snapshot": snapshot},
+            timeout=self._market_data_timeout,
         )
         return await self._remote_stream(handle, RealTimePrice)
 
@@ -393,6 +403,7 @@ class BrokerRunnerClient:
                 "number_of_ticks": number_of_ticks,
                 "ignore_size": ignore_size,
             },
+            timeout=self._market_data_timeout,
         )
         return await self._remote_stream(handle, None)
 
@@ -465,9 +476,19 @@ class BrokerRunnerClient:
         response = await client.get(path, params=_filter_params(params))
         return self._handle_response(response)
 
-    async def _post(self, path: str, payload: Mapping[str, Any]) -> Any:
+    async def _post(
+        self,
+        path: str,
+        payload: Mapping[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> Any:
         client = await self._ensure_client()
-        response = await client.post(path, json=dataclass_to_payload(payload))
+        response = await client.post(
+            path,
+            json=dataclass_to_payload(payload),
+            timeout=timeout if timeout is not None else self._timeout,
+        )
         return self._handle_response(response)
 
     async def _delete(self, path: str) -> Any:

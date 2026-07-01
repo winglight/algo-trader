@@ -620,6 +620,8 @@ def test_ib_position_push_updates_cached_positions_and_publishes_snapshot() -> N
         async def _capture_publish(
             published_account: AccountSnapshot,
             positions: tuple[PositionSnapshot, ...],
+            *,
+            force: bool = False,
         ) -> None:
             published.append((published_account, positions))
 
@@ -799,6 +801,8 @@ def test_orders_fill_event_triggers_immediate_refresh() -> None:
         async def _capture_publish(
             published_account: AccountSnapshot,
             positions: tuple[PositionSnapshot, ...],
+            *,
+            force: bool = False,
         ) -> None:
             published.append((published_account, positions))
 
@@ -878,6 +882,8 @@ def test_subscribe_schedules_refresh_without_waiting_for_snapshot() -> None:
         async def _capture_publish(
             published_account: AccountSnapshot,
             positions: tuple[PositionSnapshot, ...],
+            *,
+            force: bool = False,
         ) -> None:
             published.append((published_account, positions))
 
@@ -1055,6 +1061,49 @@ def test_latest_price_update_uses_price_contract_and_ignores_ticker_fields() -> 
         assert cached_positions[0].market_price == 5003.0
         assert cached_positions[0].market_price_updated_at == observed_at
         assert cached_positions[0].unrealized_pnl == 15.0
+
+    asyncio.run(_run())
+
+
+def test_account_publisher_loop_publishes_cache_without_refreshing_broker() -> None:
+    async def _run() -> None:
+        service = AccountDataService(
+            AccountServiceSettings(subscription_poll_interval=0.05),
+            ib_client_factory=None,
+        )
+        account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={},
+            metrics={},
+            updated_at=datetime.now(timezone.utc),
+        )
+        position = PositionSnapshot(
+            account="DU123456",
+            contract_id=1,
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+            position=1.0,
+            avg_cost=30550.0,
+            price_scale=1.0,
+            price_scale_source="test",
+        )
+        await service._cache.update(account, (position,))
+        refresh_calls = 0
+
+        async def _unexpected_refresh():
+            nonlocal refresh_calls
+            refresh_calls += 1
+            raise AssertionError("publisher loop must not refresh broker snapshots")
+
+        service.refresh = _unexpected_refresh  # type: ignore[method-assign]
+        service._start_publisher_loop()
+        await asyncio.sleep(0.12)
+        await service._stop_publisher()
+
+        assert refresh_calls == 0
 
     asyncio.run(_run())
 

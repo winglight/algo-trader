@@ -61,6 +61,26 @@ _TRUTHY = {"1", "true", "yes", "on"}
 _FALSY = {"0", "false", "no", "off"}
 
 
+def _float_env(
+    env: Mapping[str, str],
+    key: str,
+    default: float,
+    *,
+    minimum: float | None = None,
+) -> float:
+    value = env.get(key)
+    if value is None or not str(value).strip():
+        return default
+    try:
+        parsed = float(str(value).strip())
+    except (TypeError, ValueError):
+        LOGGER.warning("Invalid float value for %s: %s", key, value)
+        return default
+    if minimum is not None:
+        return max(minimum, parsed)
+    return parsed
+
+
 def _redis_settings_from_url(url: str) -> RedisSettings:
     parsed = urlparse(url)
     if parsed.scheme not in {"redis", "rediss"}:
@@ -204,7 +224,30 @@ def _build_broker_runner_client_factory(
             "connection_state": "broker_runner.connection_state",
         },
     )
-    return BrokerRunnerClient(resolver, redis_manager=redis_manager)
+    request_timeout = _float_env(
+        env,
+        "MARKET_DATA_BROKER_RUNNER_REQUEST_TIMEOUT_SECONDS",
+        20.0,
+        minimum=1.0,
+    )
+    historical_timeout = _float_env(
+        env,
+        "MARKET_DATA_IB_HISTORICAL_TIMEOUT_SECONDS",
+        300.0,
+        minimum=request_timeout,
+    )
+    market_data_timeout = _float_env(
+        env,
+        "MARKET_DATA_BROKER_RUNNER_MARKET_DATA_TIMEOUT_SECONDS",
+        historical_timeout + 30.0,
+        minimum=historical_timeout,
+    )
+    return BrokerRunnerClient(
+        resolver,
+        redis_manager=redis_manager,
+        timeout=request_timeout,
+        market_data_timeout=market_data_timeout,
+    )
 
 
 def _ensure_indexer(resources: MarketDataApiResources) -> LocalDataIndexer:
