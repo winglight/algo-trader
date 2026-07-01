@@ -223,11 +223,12 @@ class BrokerRunnerClient:
         payload = await self._get("/broker/orders/completed")
         return [trade_update_from_payload(item) for item in payload]
 
-    async def qualify_contract(self, contract: Mapping[str, Any]) -> dict[str, Any]:
-        return await self._post("/broker/contracts/qualify", dict(contract))
+    async def qualify_contract(self, contract: Mapping[str, Any] | Any) -> dict[str, Any] | Any:
+        payload = await self._post("/broker/contracts/qualify", _contract_payload(contract))
+        return _contract_result(payload, like=contract)
 
-    async def request_contract_details(self, contract: Mapping[str, Any]) -> list[dict[str, Any]]:
-        return await self._post("/broker/contracts/details", dict(contract))
+    async def request_contract_details(self, contract: Mapping[str, Any] | Any) -> list[dict[str, Any]]:
+        return await self._post("/broker/contracts/details", _contract_payload(contract))
 
     async def request_option_parameters(
         self, *, symbol: str, con_id: int, sec_type: str = "STK", exchange: str = ""
@@ -256,7 +257,7 @@ class BrokerRunnerClient:
 
     async def request_market_snapshot(
         self,
-        contract: Mapping[str, Any],
+        contract: Mapping[str, Any] | Any,
         *,
         generic_tick_list: str = "",
         snapshot_timeout: float | None = None,
@@ -264,25 +265,25 @@ class BrokerRunnerClient:
         return await self._post(
             "/broker/market/snapshot",
             {
-                "contract": dict(contract),
+                "contract": _contract_payload(contract),
                 "generic_tick_list": generic_tick_list,
                 "snapshot_timeout": snapshot_timeout,
             },
         )
 
     async def request_option_snapshot(
-        self, contract: Mapping[str, Any], *, snapshot_timeout: float | None = None
+        self, contract: Mapping[str, Any] | Any, *, snapshot_timeout: float | None = None
     ) -> dict[str, Any]:
         raise options_trading_not_supported()
 
     async def request_option_greeks(
-        self, contract: Mapping[str, Any], *, snapshot_timeout: float | None = None
+        self, contract: Mapping[str, Any] | Any, *, snapshot_timeout: float | None = None
     ) -> dict[str, Any]:
         raise options_trading_not_supported()
 
     async def get_historical_data(
         self,
-        contract: Mapping[str, Any],
+        contract: Mapping[str, Any] | Any,
         *,
         end_datetime: datetime | str | None = None,
         duration: str = "1 D",
@@ -293,7 +294,7 @@ class BrokerRunnerClient:
         payload = await self._post(
             "/broker/market/historical-bars",
             {
-                "contract": dict(contract),
+                "contract": _contract_payload(contract),
                 "end_datetime": _datetime_payload(end_datetime),
                 "duration": duration,
                 "bar_size": bar_size,
@@ -305,7 +306,7 @@ class BrokerRunnerClient:
 
     async def get_historical_ticks(
         self,
-        contract: Mapping[str, Any],
+        contract: Mapping[str, Any] | Any,
         *,
         start_datetime: datetime | str | None = None,
         end_datetime: datetime | str | None = None,
@@ -317,7 +318,7 @@ class BrokerRunnerClient:
         payload = await self._post(
             "/broker/market/historical-ticks",
             {
-                "contract": dict(contract),
+                "contract": _contract_payload(contract),
                 "start_datetime": _datetime_payload(start_datetime),
                 "end_datetime": _datetime_payload(end_datetime),
                 "number_of_ticks": number_of_ticks,
@@ -336,7 +337,7 @@ class BrokerRunnerClient:
 
     async def stream_historical_bars(
         self,
-        contract: Mapping[str, Any],
+        contract: Mapping[str, Any] | Any,
         *,
         end_datetime: datetime | str | None = None,
         duration: str = "1 D",
@@ -349,7 +350,7 @@ class BrokerRunnerClient:
         handle = await self._post(
             "/broker/streams/historical-bars",
             {
-                "contract": dict(contract),
+                "contract": _contract_payload(contract),
                 "end_datetime": _datetime_payload(end_datetime),
                 "duration": duration,
                 "bar_size": bar_size,
@@ -362,17 +363,17 @@ class BrokerRunnerClient:
         return await self._remote_stream(handle, HistoricalBar)
 
     async def stream_real_time_price(
-        self, contract: Mapping[str, Any], *, snapshot: bool = False
+        self, contract: Mapping[str, Any] | Any, *, snapshot: bool = False
     ) -> AsyncIterator[RealTimePrice]:
         handle = await self._post(
             "/broker/streams/realtime-price",
-            {"contract": dict(contract), "snapshot": snapshot},
+            {"contract": _contract_payload(contract), "snapshot": snapshot},
         )
         return await self._remote_stream(handle, RealTimePrice)
 
     async def stream_tick_by_tick_data(
         self,
-        contract: Mapping[str, Any],
+        contract: Mapping[str, Any] | Any,
         *,
         tick_type: str = "BidAsk",
         number_of_ticks: int = 0,
@@ -381,7 +382,7 @@ class BrokerRunnerClient:
         handle = await self._post(
             "/broker/streams/tick-by-tick",
             {
-                "contract": dict(contract),
+                "contract": _contract_payload(contract),
                 "tick_type": tick_type,
                 "number_of_ticks": number_of_ticks,
                 "ignore_size": ignore_size,
@@ -389,8 +390,8 @@ class BrokerRunnerClient:
         )
         return await self._remote_stream(handle, None)
 
-    async def stream_market_depth(self, contract: Mapping[str, Any], *, depth: int | None = None):
-        await self._post("/broker/streams/dom", {"contract": dict(contract), "depth": depth})
+    async def stream_market_depth(self, contract: Mapping[str, Any] | Any, *, depth: int | None = None):
+        await self._post("/broker/streams/dom", {"contract": _contract_payload(contract), "depth": depth})
 
     async def _remote_stream(self, handle: Mapping[str, Any], item_cls: type[Any] | None):
         if self._pubsub is None:
@@ -511,3 +512,49 @@ def _datetime_payload(value: datetime | str | None) -> str | None:
     if isinstance(value, datetime):
         return value.isoformat()
     return value
+
+
+def _contract_payload(contract: Mapping[str, Any] | Any) -> dict[str, Any]:
+    if isinstance(contract, Mapping):
+        return {str(key): dataclass_to_payload(value) for key, value in contract.items()}
+    fields = (
+        "conId",
+        "symbol",
+        "secType",
+        "exchange",
+        "primaryExchange",
+        "currency",
+        "localSymbol",
+        "tradingClass",
+        "lastTradeDateOrContractMonth",
+        "strike",
+        "right",
+        "multiplier",
+        "includeExpired",
+        "secIdType",
+        "secId",
+    )
+    payload: dict[str, Any] = {}
+    for field in fields:
+        value = getattr(contract, field, None)
+        if value not in (None, ""):
+            payload[field] = dataclass_to_payload(value)
+    return payload
+
+
+def _contract_result(payload: Any, *, like: Any) -> Any:
+    if isinstance(like, Mapping) or not isinstance(payload, Mapping):
+        return payload
+    try:
+        from ib_async import Contract
+    except Exception:
+        return payload
+    allowed = set(getattr(Contract, "__dataclass_fields__", {}) or {})
+    values = {key: value for key, value in payload.items() if key in allowed}
+    try:
+        return Contract.create(**values)
+    except Exception:
+        try:
+            return Contract(**values)
+        except Exception:
+            return payload

@@ -35,7 +35,6 @@ services:
       BROKER_RUNNER_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-broker-runner
       BROKER_RUNNER_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
       BROKER_RUNNER_SERVICE_REGISTRY_HOST: broker-runner-service
-      BROKER_RUNNER_REDIS_URL: redis://redis:6379/0
     command: ["./scripts/run/backend.sh", "--no-reload", "broker_runner"]
     restart: unless-stopped
     networks:

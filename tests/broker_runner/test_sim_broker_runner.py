@@ -4,7 +4,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from src.broker_adapters.sim import create_adapter
 from src.broker_runner.application import create_app
+from src.common.broker.dto import FutureOrderRequest
 from src.common.broker.client import BrokerRunnerClient
 from src.common.broker.errors import BrokerCapabilityError
 
@@ -56,6 +58,27 @@ def test_sim_historical_bars_are_valid_ohlcv() -> None:
         assert bar["volume"] > 0
 
 
+def test_sim_historical_bars_respect_requested_recent_window() -> None:
+    with TestClient(create_app()) as client:
+        bars = client.post(
+            "/broker/market/historical-bars",
+            json={
+                "contract": {"symbol": "MNQ"},
+                "end_datetime": "20260701-02:43:52",
+                "duration": "1800 S",
+                "bar_size": "1 min",
+            },
+        ).json()
+
+    assert bars
+    assert bars[0]["time"] >= "2026-07-01T02:13:52"
+    assert bars[-1]["time"] <= "2026-07-01T02:43:52"
+    for bar in bars:
+        assert bar["low"] <= min(bar["open"], bar["close"])
+        assert bar["high"] >= max(bar["open"], bar["close"])
+        assert bar["volume"] > 0
+
+
 def test_sim_market_order_fills_and_creates_position() -> None:
     with TestClient(create_app()) as client:
         order = client.post(
@@ -67,3 +90,65 @@ def test_sim_market_order_fills_and_creates_position() -> None:
     assert order["status"] == "Filled"
     assert order["filled"] == 2
     assert any(item["symbol"] == "AAPL" and item["position"] == 2 for item in positions)
+
+
+@pytest.mark.asyncio
+async def test_sim_opening_order_commission_event_does_not_include_order_pnl() -> None:
+    adapter = create_adapter({})
+    updates = []
+
+    async def record(update):
+        updates.append(update)
+
+    adapter.set_trade_update_handler(record)
+
+    await adapter.start()
+    await adapter.place_future_order(
+        FutureOrderRequest(symbol="MNQ", side="BUY", quantity=1, order_type="MKT")
+    )
+
+    commission_updates = [
+        update
+        for update in updates
+        if isinstance(update.message, dict)
+        and update.message.get("source") == "commissionReportEvent"
+    ]
+    assert commission_updates
+    assert commission_updates[-1].realized_pnl is None
+    assert commission_updates[-1].unrealized_pnl is None
+    assert "realizedPNL" not in commission_updates[-1].message["commissionReport"]
+
+
+@pytest.mark.asyncio
+async def test_sim_closing_order_commission_event_includes_realized_pnl_only() -> None:
+    adapter = create_adapter({})
+    updates = []
+
+    async def record(update):
+        updates.append(update)
+
+    adapter.set_trade_update_handler(record)
+
+    await adapter.start()
+    entry = await adapter.place_future_order(
+        FutureOrderRequest(symbol="MNQ", side="BUY", quantity=1, order_type="MKT")
+    )
+    adapter._bars["MNQ"][-1].close = entry.avg_fill_price + 10.0
+    await adapter.place_future_order(
+        FutureOrderRequest(symbol="MNQ", side="SELL", quantity=1, order_type="MKT")
+    )
+
+    commission_updates = [
+        update
+        for update in updates
+        if isinstance(update.message, dict)
+        and update.message.get("source") == "commissionReportEvent"
+    ]
+    assert len(commission_updates) == 2
+    assert commission_updates[0].realized_pnl is None
+    assert commission_updates[-1].realized_pnl is not None
+    assert commission_updates[-1].realized_pnl > 0
+    assert commission_updates[-1].unrealized_pnl is None
+    assert commission_updates[-1].message["commissionReport"]["realizedPNL"] == pytest.approx(
+        commission_updates[-1].realized_pnl
+    )

@@ -1410,6 +1410,28 @@ run_service() {
         ;;
     esac
   }
+  service_env_is_stale() {
+    local stale_key="$1"
+    local stale_path="$2"
+    [ -f "$stale_path" ] || return 1
+    case "$stale_key" in
+      account)
+        grep -Eq '^(ACCOUNT_AUTO_CONFIGURE_IB|ACCOUNT_IB_CONNECTION_|IB_GATEWAY_|IB_CLIENT_ID=|IB_MARKET_DATA_)' "$stale_path"
+        ;;
+      orders)
+        grep -Eq '^(ORDERS_AUTO_CONFIGURE_IB|ORDERS_IB_GATEWAY_|IB_GATEWAY_|IB_CLIENT_ID=|IB_MARKET_DATA_)' "$stale_path"
+        ;;
+      market_data)
+        grep -Eq '^(MARKET_DATA_IB_|IB_GATEWAY_|IB_CLIENT_ID=|IB_MARKET_DATA_)' "$stale_path"
+        ;;
+      broker_runner)
+        ! grep -q '^REDIS_URL=.*@redis:6379' "$stale_path"
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  }
   if [ "$key" != "api" ]; then
     local upper_key
     upper_key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
@@ -1418,7 +1440,7 @@ run_service() {
     local override_path="${!override_var:-}"
     local default_path
     default_path="$(get_service_default_env "$key" 2>/dev/null || true)"
-    if [ -z "$override_path" ] && { [ -z "$default_path" ] || [ ! -f "$default_path" ]; }; then
+    if [ -z "$override_path" ] && { [ -z "$default_path" ] || [ ! -f "$default_path" ] || service_env_is_stale "$key" "$default_path"; }; then
       generate_service_env "$key"
     fi
   fi

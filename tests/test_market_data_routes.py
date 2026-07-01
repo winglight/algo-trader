@@ -708,8 +708,8 @@ def test_latest_price_route_uses_latest_price_lookup_instead_of_ticker_lookup() 
             raise AssertionError("latest price route should not fall back to ticker lookup")
 
         async def get_latest_price_by_symbol(self, symbol: str, *args, **kwargs):  # type: ignore[no-untyped-def]
-            assert kwargs.get("ensure_snapshot") is False
-            assert kwargs.get("snapshot") is False
+            assert kwargs.get("ensure_snapshot") is True
+            assert kwargs.get("snapshot") is True
             return {
                 "status": "ok",
                 "subscription_id": symbol,
@@ -1125,10 +1125,12 @@ async def test_get_historical_schedules_backfill_when_latest_window_missing_from
         default_timeframe="bar_1m",
     )
 
-    assert payload["count"] == 0
-    assert payload["items"] == []
-    provider.cache_bars.assert_not_awaited()
-    schedule_backfill.assert_awaited_once()
+    assert payload["count"] == len(ib_items)
+    assert payload["items"][0]["symbol"] == "AAPL"
+    assert payload["items"][0]["close"] == 200.5
+    assert payload["items"][0]["timeframe"] == "bar_5m"
+    provider.cache_bars.assert_awaited_once()
+    schedule_backfill.assert_not_awaited()
 
 
 @pytest.mark.asyncio

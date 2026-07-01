@@ -1423,7 +1423,7 @@ def _targets_latest_historical_window(
     interval: timedelta,
 ) -> tuple[bool, datetime]:
     end_point = ensure_utc_datetime(end) or datetime.now(UTC)
-    latest_threshold = datetime.now(UTC) - (interval * 3)
+    latest_threshold = datetime.now(UTC) - max(interval * 3, timedelta(hours=1))
     return end is None or end_point >= latest_threshold, end_point
 
 
@@ -2094,6 +2094,16 @@ async def get_historical(
                 start=start,
                 end=end,
             )
+            if not cache_only:
+                items = await _supplement_latest_historical_bars(
+                    request,
+                    symbol=symbol,
+                    timeframe=timeframe_value,
+                    cached_items=items,
+                    start=start,
+                    end=end,
+                    timezone=timezone,
+                )
             if cache_only:
                 missing_ranges = _detect_historical_gap_ranges(
                     timeframe=timeframe_value,
@@ -2166,6 +2176,22 @@ async def get_historical(
                     end=end,
                 )
             if _should_use_ib_fallback(exc):
+                interval = _resolve_bar_interval(timeframe_value)
+                targets_latest_window = False
+                if interval is not None:
+                    targets_latest_window, _ = _targets_latest_historical_window(
+                        end=end,
+                        interval=interval,
+                    )
+                if targets_latest_window:
+                    return await _historical_ib_fallback(
+                        request,
+                        symbol=symbol,
+                        timeframe=timeframe_value,
+                        start=start,
+                        end=end,
+                        timezone=timezone,
+                    )
                 if schedule_backfill:
                     await _schedule_historical_backfill_tasks(
                         request,

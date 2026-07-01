@@ -742,13 +742,13 @@ async def test_server_market_data_client_fetch_latest_bar_forwards_timeframe_qua
 
 
 @pytest.mark.asyncio
-async def test_server_market_data_client_fetch_latest_price_defaults_to_cached_lookup() -> None:
+async def test_server_market_data_client_fetch_latest_price_defaults_to_snapshot_lookup() -> None:
     async def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/healthz":
             return httpx.Response(200, json={"status": "ok"})
         if request.url.path == "/market/price/latest":
             assert request.url.params.get("symbol") == "MNQ"
-            assert request.url.params.get("snapshot") == "false"
+            assert request.url.params.get("snapshot") == "true"
             return httpx.Response(200, json={"price": 30624.25})
         return httpx.Response(404, json={"detail": "not found"})
 

@@ -3735,7 +3735,7 @@ class MarketDataServiceClient:
         symbol: str,
         *,
         subscription_id: str | None = None,
-        snapshot: bool = False,
+        snapshot: bool = True,
     ) -> MarketDataPriceResponse:
         normalized_identifier = str(subscription_id or symbol).strip()
         params: dict[str, Any] = {}

@@ -37,6 +37,22 @@ BROKER_RUNNER_IB_ACCOUNT=""
 
 `broker_runner` 核心不直接 import IBKR adapter。只有当 entrypoint 指向 `src.broker_adapters.ibkr_paper:create_adapter` 时，插件内部才加载 `src.ib`。
 
+### IB Paper / Live 切换
+
+使用维护脚本切换 broker runner 连接端口：
+
+```bash
+./scripts/maintenance/switch_ib_account_mode.sh paper
+./scripts/maintenance/switch_ib_account_mode.sh live
+```
+
+该脚本只更新 `config/broker_runner_service.env` 中的 `BROKER_RUNNER_ADAPTER_ENTRYPOINT`、`BROKER_RUNNER_IB_GATEWAY_HOST`、`BROKER_RUNNER_IB_GATEWAY_PORT`、`BROKER_RUNNER_IB_CLIENT_ID`、`BROKER_RUNNER_IB_ACCOUNT`，然后只重启 `broker-runner-service`。它不再修改 Account、Orders、Market Data 的 env，也不再运行全量 env generator。
+
+默认端口：
+
+- `paper`: `BROKER_RUNNER_IB_GATEWAY_PORT=4002`
+- `live`: `BROKER_RUNNER_IB_GATEWAY_PORT=4001`
+
 ## 下游服务配置
 
 Account、Orders、Market Data 的 env 只保留 Broker Runner 访问配置：
