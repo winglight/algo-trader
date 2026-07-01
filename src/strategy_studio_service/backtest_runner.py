@@ -229,6 +229,7 @@ class StudioBacktestRunner:
         self._signal_locks: dict[str, asyncio.Lock] = {}
         self._persist_tasks: set[asyncio.Task[None]] = set()
         self._completion_callback: Callable[[str, StudioBacktestRunCreateRequest], Awaitable[None]] | None = None
+        self._credit_terminal_callback: Callable[[str, StudioBacktestRunCreateRequest, str, str | None], Awaitable[None]] | None = None
 
     @staticmethod
     def _configured_concurrency() -> int:
@@ -244,6 +245,12 @@ class StudioBacktestRunner:
         callback: Callable[[str, StudioBacktestRunCreateRequest], Awaitable[None]] | None,
     ) -> None:
         self._completion_callback = callback
+
+    def set_credit_terminal_callback(
+        self,
+        callback: Callable[[str, StudioBacktestRunCreateRequest, str, str | None], Awaitable[None]] | None,
+    ) -> None:
+        self._credit_terminal_callback = callback
 
     async def initialize(self) -> None:
         if self._repository is None:
@@ -1214,6 +1221,7 @@ class StudioBacktestRunner:
             state.summary.status_message = "Backtest cancelled."
             await self._persist_run_now(run_id)
             await self._notify(run_id)
+            await self._credit_terminal_report(run_id, request, "cancelled", None)
             await self._push_result_notification(run_id)
         except Exception as exc:
             state.summary.status = "failed"
@@ -1225,7 +1233,28 @@ class StudioBacktestRunner:
             await self._append_log(run_id, "error", str(exc), {})
             await self._persist_run_now(run_id)
             await self._notify(run_id)
+            await self._credit_terminal_report(run_id, request, "failed", str(exc))
             await self._push_result_notification(run_id, error=str(exc))
+
+    async def _credit_terminal_report(
+        self,
+        run_id: str,
+        request: StudioBacktestRunCreateRequest,
+        status: str,
+        error: str | None,
+    ) -> None:
+        if self._credit_terminal_callback is None:
+            return
+        try:
+            await self._credit_terminal_callback(run_id, request, status, error)
+        except Exception as exc:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                await self._append_log(
+                    run_id,
+                    "warning",
+                    "Cloud credit terminal refund report failed",
+                    {"error": str(exc)},
+                )
 
     async def _run_completion_callback(self, run_id: str, request: StudioBacktestRunCreateRequest) -> None:
         if self._completion_callback is None:

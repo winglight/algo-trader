@@ -22,6 +22,7 @@ from .schemas import (
     HealthResponse,
 )
 from .service import AgentsService
+from .cloud_credits import cloud_credit_context_from_headers
 
 router = APIRouter(tags=["agents"])
 
@@ -366,7 +367,11 @@ async def trigger_action(
     request: Request,
 ) -> AgentActionTriggerResponse:
     try:
-        return await _service(request).trigger_action(session_id, action_id)
+        return await _service(request).trigger_action(
+            session_id,
+            action_id,
+            credit_context=cloud_credit_context_from_headers(request.headers),
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found") from exc
 

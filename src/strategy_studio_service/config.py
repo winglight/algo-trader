@@ -65,6 +65,8 @@ class StrategyStudioServiceSettings:
     worker_pool_base_url_template: str = "http://cloud-strategy-studio-worker-{index}:8112"
     user_worker_concurrency: int = 1
     admin_user_worker_concurrency: int = 0
+    cloud_platform_url: str | None = None
+    cloud_service_shared_secret: str | None = None
 
 
 def _parse_bool(value: str | None) -> bool | None:
@@ -322,5 +324,17 @@ def load_strategy_studio_service_settings(
         admin_user_worker_concurrency=_coerce_non_negative_int(
             env_map.get("STRATEGY_STUDIO_ADMIN_USER_WORKER_CONCURRENCY"),
             defaults.admin_user_worker_concurrency,
+        ),
+        cloud_platform_url=(
+            (env_map.get("STRATEGY_STUDIO_CLOUD_PLATFORM_URL") or env_map.get("CLOUD_PLATFORM_URL") or "").strip()
+            or None
+        ),
+        cloud_service_shared_secret=(
+            (
+                env_map.get("STRATEGY_STUDIO_CLOUD_SERVICE_SHARED_SECRET")
+                or env_map.get("CLOUD_SERVICE_SHARED_SECRET")
+                or ""
+            ).strip()
+            or None
         ),
     )

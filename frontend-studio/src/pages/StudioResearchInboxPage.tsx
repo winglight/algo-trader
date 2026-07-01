@@ -1917,7 +1917,26 @@ function StudioResearchInboxPage({
                       {activeBatchRun.errors.map((item, index) => (
                         <div key={`${batchText(item, 'sourceId')}-${batchText(item, 'stage')}-${index}`}>
                           <strong>{batchText(item, 'sourceId')}</strong>
-                          <span>{batchText(item, 'stage')}</span>
+                          <span>
+                            {[batchText(item, 'operation'), batchText(item, 'stage'), batchText(item, 'errorType')]
+                              .filter((value) => value && value !== 'n/a')
+                              .join(' / ') || 'n/a'}
+                          </span>
+                          {batchText(item, 'sourceTitle') !== 'n/a' || batchText(item, 'sourceType') !== 'n/a' ? (
+                            <span>
+                              {[batchText(item, 'sourceType'), batchText(item, 'sourceTitle')]
+                                .filter((value) => value && value !== 'n/a')
+                                .join(' / ')}
+                            </span>
+                          ) : null}
+                          {batchText(item, 'httpStatus') !== 'n/a' || batchText(item, 'endpoint') !== 'n/a' ? (
+                            <span>
+                              {[batchText(item, 'httpStatus') !== 'n/a' ? `HTTP ${batchText(item, 'httpStatus')}` : '', batchText(item, 'endpoint')]
+                                .filter(Boolean)
+                                .join(' / ')}
+                            </span>
+                          ) : null}
+                          {batchText(item, 'sourceUrl') !== 'n/a' ? <span>{batchText(item, 'sourceUrl')}</span> : null}
                           <p>{batchText(item, 'error')}</p>
                         </div>
                       ))}

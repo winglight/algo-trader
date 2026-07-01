@@ -38,6 +38,7 @@ from src.common.risk_ee_spec import (
 )
 from src.llm import LlmService
 
+from .cloud_credits import report_credit_terminal_failure
 from .research_repository import StudioResearchRepository
 from .research_schemas import (
     StudioResearchActionRequest,
@@ -98,6 +99,8 @@ class StudioResearchService:
         tenant_id: str = "public-cloud",
         user_id: str | None = "guest",
         workspace_id: str = "guest-default-workspace",
+        cloud_platform_url: str | None = None,
+        cloud_service_shared_secret: str | None = None,
     ) -> None:
         self._repository = repository
         self._llm_service = llm_service
@@ -108,6 +111,8 @@ class StudioResearchService:
         self._tenant_id = tenant_id
         self._user_id = user_id
         self._workspace_id = workspace_id
+        self._cloud_platform_url = cloud_platform_url
+        self._cloud_service_shared_secret = cloud_service_shared_secret
         self._crawl_tasks: set[asyncio.Task[None]] = set()
         self._crawl_run_tasks: dict[str, asyncio.Task[None]] = {}
         self._crawl_run_locks: dict[str, asyncio.Lock] = {}
@@ -116,6 +121,27 @@ class StudioResearchService:
         self._workflow_generation_tasks: dict[str, asyncio.Task[None]] = {}
         self._subtitle_tasks: set[asyncio.Task[None]] = set()
         self._batch_tasks: dict[str, asyncio.Task[None]] = {}
+
+    async def _report_credit_terminal_failure(
+        self,
+        *,
+        worker_context: dict[str, Any] | None,
+        status: str,
+        product: str,
+        run_id: str,
+        error: str | None = None,
+    ) -> None:
+        if not worker_context:
+            return
+        await report_credit_terminal_failure(
+            platform_url=self._cloud_platform_url,
+            service_secret=self._cloud_service_shared_secret,
+            worker_context=worker_context,
+            status=status,
+            product=product,
+            run_id=run_id,
+            error=error,
+        )
 
     @property
     def notification_manager(self) -> Any | None:
@@ -318,6 +344,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(source_id)
         if source is None:
@@ -364,7 +391,7 @@ class StudioResearchService:
                 "source": queued_source.model_dump(by_alias=True),
             },
         )
-        self._schedule_crawl_run(run_id, [source_id], tenant_id=tenant_id, user_id=user_id)
+        self._schedule_crawl_run(run_id, [source_id], tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
         refreshed = await self._repository.get_source(source_id)
         return await self._source_summary(refreshed or updated or source)
 
@@ -375,6 +402,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         source_ids = [source_id for source_id in source_ids if source_id]
         if not source_ids:
@@ -384,7 +412,7 @@ class StudioResearchService:
             return
         try:
             task = asyncio.create_task(
-                self._crawl_run_task(run_id, source_ids, tenant_id=tenant_id, user_id=user_id)
+                self._crawl_run_task(run_id, source_ids, tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
             )
         except RuntimeError:
             LOGGER.warning("Skipping research crawl run scheduling outside a running event loop: %s", run_id)
@@ -406,9 +434,16 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         for source_id in source_ids:
-            await self._crawl_source_task(source_id, crawl_run_id=run_id, tenant_id=tenant_id, user_id=user_id)
+            await self._crawl_source_task(
+                source_id,
+                crawl_run_id=run_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                credit_context=credit_context,
+            )
 
     def _schedule_source_crawl(
         self,
@@ -417,13 +452,20 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         if crawl_run_id:
-            self._schedule_crawl_run(crawl_run_id, [source_id], tenant_id=tenant_id, user_id=user_id)
+            self._schedule_crawl_run(crawl_run_id, [source_id], tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
             return
         try:
             task = asyncio.create_task(
-                self._crawl_source_task(source_id, crawl_run_id=crawl_run_id, tenant_id=tenant_id, user_id=user_id)
+                self._crawl_source_task(
+                    source_id,
+                    crawl_run_id=crawl_run_id,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    credit_context=credit_context,
+                )
             )
         except RuntimeError:
             LOGGER.warning("Skipping research crawl scheduling outside a running event loop: %s", source_id)
@@ -438,6 +480,7 @@ class StudioResearchService:
         crawl_run_id: str | None = None,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         await self._publish_research_event("research.crawl.started", {"sourceId": source_id})
         source = await self._repository.get_source(source_id)
@@ -602,6 +645,13 @@ class StudioResearchService:
                 },
                 tenant_id=tenant_id,
                 user_id=user_id,
+            )
+            await self._report_credit_terminal_failure(
+                worker_context=credit_context,
+                status="failed",
+                product="studio_research_crawl",
+                run_id=run_id or f"{source_id}:crawl",
+                error=str(exc),
             )
 
     async def _save_crawl_run(
@@ -818,6 +868,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchCollectRunSummary:
         settings, _ = await self.get_settings()
         allowed = [source for source in (payload.source_types or settings.allowed_sources) if source != "manual"]
@@ -934,6 +985,14 @@ class StudioResearchService:
             tenant_id=tenant_id,
             user_id=user_id,
         )
+        if status == "failed":
+            await self._report_credit_terminal_failure(
+                worker_context=credit_context,
+                status="failed",
+                product="studio_research_collect",
+                run_id=str(run["runId"]),
+                error="; ".join(logs[-3:]),
+            )
         return StudioResearchCollectRunSummary.model_validate(stored)
 
     async def list_collect_runs(self, *, page: int, page_size: int) -> tuple[list[StudioResearchCollectRunSummary], int]:
@@ -1011,10 +1070,13 @@ class StudioResearchService:
             raise KeyError(run_id)
         if str(run.get("status") or "") not in {"queued", "running"}:
             return StudioResearchBatchRunSummary.model_validate(run)
+        task = self._batch_tasks.get(run_id)
         run["status"] = "paused"
         run["llmPausedUntil"] = None
         run = await self._append_batch_log(run, "batch run paused by user")
         await self._publish_batch_update(run, event_type="research.batch.paused")
+        if task is not None and not task.done():
+            task.cancel()
         return StudioResearchBatchRunSummary.model_validate(run)
 
     async def resume_batch_run(self, run_id: str) -> StudioResearchBatchRunSummary:
@@ -1044,6 +1106,13 @@ class StudioResearchService:
         run["currentSourceId"] = None
         run = await self._append_batch_log(run, "batch run canceled by user")
         await self._publish_batch_update(run, event_type="research.batch.canceled")
+        await self._report_credit_terminal_failure(
+            worker_context=dict(run.get("cloudCredit") or {}),
+            status="cancelled",
+            product="studio_research_batch",
+            run_id=run_id,
+            error=None,
+        )
         return StudioResearchBatchRunSummary.model_validate(run)
 
     async def start_batch_run(
@@ -1051,6 +1120,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchBatchRunSummary:
         target_user_id = user_id or self._user_id or "guest"
         active = await self._repository.latest_batch_run(
@@ -1091,6 +1161,7 @@ class StudioResearchService:
             "evaluationResults": [],
             "errors": [],
             "logs": [f"{self._format_batch_log_time()} queued batch run with {len(sources)} ideas"],
+            "cloudCredit": dict(credit_context or {}),
         }
         stored = await self._save_batch_run(run)
         await self._publish_batch_update(stored, event_type="research.batch.queued")
@@ -1151,9 +1222,9 @@ class StudioResearchService:
                     try:
                         run = await self._process_batch_source(run, source_id)
                     except Exception as exc:  # noqa: BLE001
-                        run = await self._record_batch_error(run, source_id, "retry_after_rate_limit", str(exc))
+                        run = await self._record_batch_error(run, source_id, "retry_after_rate_limit", exc)
                 except Exception as exc:  # noqa: BLE001
-                    run = await self._record_batch_error(run, source_id, "process_source", str(exc))
+                    run = await self._record_batch_error(run, source_id, "process_source", exc)
             latest_sources = await self._repository.list_sources_for_batch(
                 tenant_id=self._tenant_id,
                 workspace_id=self._workspace_id,
@@ -1181,10 +1252,16 @@ class StudioResearchService:
             )
             run = await self._save_batch_run(run)
             await self._publish_batch_update(run, event_type="research.batch.completed")
+        except asyncio.CancelledError:
+            latest = await self._repository.get_batch_run(run_id)
+            if latest is not None and str(latest.get("status") or "") in {"paused", "canceled"}:
+                await self._publish_batch_update(latest, event_type=f"research.batch.{latest.get('status')}")
+                return
+            raise
         except Exception as exc:  # noqa: BLE001
             run["status"] = "failed"
             run["finishedAt"] = datetime.now(UTC).replace(tzinfo=None)
-            run = await self._record_batch_error(run, str(run.get("currentSourceId") or ""), "batch", str(exc))
+            run = await self._record_batch_error(run, str(run.get("currentSourceId") or ""), "batch", exc)
             await self._push_task_notification(
                 title="Idea batch processing failed",
                 message=f"Idea batch {run_id} failed: {exc}",
@@ -1197,6 +1274,13 @@ class StudioResearchService:
             )
             run = await self._save_batch_run(run)
             await self._publish_batch_update(run, event_type="research.batch.failed")
+            await self._report_credit_terminal_failure(
+                worker_context=dict(run.get("cloudCredit") or {}),
+                status="failed",
+                product="studio_research_batch",
+                run_id=run_id,
+                error=str(exc),
+            )
 
     async def _wait_if_batch_paused_or_stop(self, run_id: str, run: dict[str, Any]) -> dict[str, Any]:
         while True:
@@ -1226,6 +1310,7 @@ class StudioResearchService:
         if source is None:
             return await self._record_batch_error(run, source_id, "load_source", "Source not found")
         if self._should_batch_crawl(source):
+            run["_batchCurrentOperation"] = "crawl_source"
             run = await self._append_batch_log(run, f"{source_id}: crawling source")
             await self._crawl_source_task(
                 source_id,
@@ -1235,6 +1320,7 @@ class StudioResearchService:
             self._increment_batch_total(run, "crawled")
             source = await self._repository.get_source(source_id) or source
         if self._should_batch_evaluate(source):
+            run["_batchCurrentOperation"] = "evaluate_source"
             run = await self._append_batch_log(run, f"{source_id}: evaluating idea")
             try:
                 evaluation = await self.evaluate_source(source_id)
@@ -1273,6 +1359,7 @@ class StudioResearchService:
                 return await self._append_batch_log(run, f"{source_id}: rejected after evaluation")
             source = await self._repository.get_source(source_id) or source
         if self._should_batch_generate_workflow(source):
+            run["_batchCurrentOperation"] = "generate_workflow"
             run = await self._append_batch_log(run, f"{source_id}: generating workflow")
             try:
                 result = await self.generate_workflow(
@@ -1395,26 +1482,147 @@ class StudioResearchService:
             },
         )
 
-    async def _record_batch_error(self, run: dict[str, Any], source_id: str, stage: str, error: str) -> dict[str, Any]:
+    async def _record_batch_error(self, run: dict[str, Any], source_id: str, stage: str, error: Any) -> dict[str, Any]:
+        source = await self._repository.get_source(source_id) if source_id else None
+        detail = self._batch_error_detail(
+            error,
+            stage=stage,
+            operation=str(run.get("_batchCurrentOperation") or stage),
+            source=source,
+        )
         errors = list(run.get("errors") or [])
-        errors.append({"sourceId": source_id or None, "stage": stage, "error": error, "timestamp": datetime.now(UTC).isoformat()})
+        errors.append(
+            {
+                "sourceId": source_id or None,
+                "stage": stage,
+                "operation": detail["operation"],
+                "error": detail["message"],
+                "errorType": detail["errorType"],
+                "endpoint": detail.get("endpoint"),
+                "httpStatus": detail.get("httpStatus"),
+                "sourceType": detail.get("sourceType"),
+                "sourceTitle": detail.get("sourceTitle"),
+                "sourceUrl": detail.get("sourceUrl"),
+                "timestamp": datetime.now(UTC).isoformat(),
+            }
+        )
         run["errors"] = errors[-200:]
         self._increment_batch_total(run, "failed")
-        run = await self._append_batch_log(run, f"{source_id or 'batch'}: {stage} failed: {error}")
+        context_bits = [
+            f"operation={detail['operation']}",
+            f"stage={stage}",
+            f"errorType={detail['errorType']}",
+        ]
+        if detail.get("httpStatus"):
+            context_bits.append(f"httpStatus={detail['httpStatus']}")
+        if detail.get("endpoint"):
+            context_bits.append(f"endpoint={detail['endpoint']}")
+        if detail.get("sourceType"):
+            context_bits.append(f"sourceType={detail['sourceType']}")
+        if detail.get("sourceTitle"):
+            context_bits.append(f"title={detail['sourceTitle']}")
+        if detail.get("sourceUrl"):
+            context_bits.append(f"url={detail['sourceUrl']}")
+        run = await self._append_batch_log(
+            run,
+            f"{source_id or 'batch'}: failed ({'; '.join(context_bits)}): {detail['message']}",
+        )
         await self._push_task_notification(
             title="Idea batch item failed",
-            message=f"{source_id or 'batch'} {stage} failed: {error}",
+            message=f"{source_id or 'batch'} {detail['operation']} failed: {detail['message']}",
             source_id=source_id or str(run.get("runId") or ""),
             event_type="research.batch.item_failed",
             level="error",
-            metadata={"status": "failed", "runId": run.get("runId"), "stage": stage, "error": error},
+            metadata={"status": "failed", "runId": run.get("runId"), "stage": stage, **detail},
             tenant_id=str(run.get("tenantId") or self._tenant_id),
             user_id=str(run.get("userId") or self._user_id or "guest"),
         )
         return run
 
     async def _save_batch_run(self, run: dict[str, Any]) -> dict[str, Any]:
-        return await self._repository.save_batch_run(run)
+        current_operation = run.get("_batchCurrentOperation")
+        run_id = str(run.get("runId") or "").strip()
+        if run_id:
+            latest = await self._repository.get_batch_run(run_id)
+            latest_status = str((latest or {}).get("status") or "")
+            incoming_status = str(run.get("status") or "")
+            if latest_status in {"paused", "canceled"} and incoming_status in {"queued", "running"}:
+                merged = dict(run)
+                merged["status"] = latest_status
+                merged["llmPausedUntil"] = (latest or {}).get("llmPausedUntil")
+                merged["logs"] = self._merge_batch_logs((latest or {}).get("logs"), run.get("logs"))
+                if latest_status == "canceled":
+                    merged["finishedAt"] = (latest or {}).get("finishedAt") or run.get("finishedAt")
+                    merged["currentSourceId"] = None
+                run = merged
+        stored_payload = dict(run)
+        stored_payload.pop("_batchCurrentOperation", None)
+        stored = await self._repository.save_batch_run(stored_payload)
+        if current_operation:
+            stored["_batchCurrentOperation"] = current_operation
+        return stored
+
+    @staticmethod
+    def _merge_batch_logs(first: Any, second: Any) -> list[str]:
+        merged: list[str] = []
+        seen: set[str] = set()
+        for value in list(first or []) + list(second or []):
+            text = str(value or "").strip()
+            if text and text not in seen:
+                merged.append(text)
+                seen.add(text)
+        return merged[-500:]
+
+    @staticmethod
+    def _batch_error_detail(
+        error: Any,
+        *,
+        stage: str,
+        operation: str,
+        source: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        error_type = type(error).__name__ if isinstance(error, BaseException) else "Error"
+        raw_message = str(error or "").strip() or error_type
+        request = getattr(error, "request", None)
+        response = getattr(error, "response", None)
+        endpoint = str(getattr(request, "url", "") or "").strip() or None
+        http_status = getattr(response, "status_code", None)
+        if endpoint is None:
+            endpoint_match = re.search(r"url ['\"]([^'\"]+)['\"]", raw_message)
+            if endpoint_match:
+                endpoint = endpoint_match.group(1)
+        if http_status is None:
+            status_match = re.search(r"\b([45]\d{2})\b", raw_message)
+            if status_match:
+                http_status = int(status_match.group(1))
+        response_text = str(getattr(response, "text", "") or "").strip()
+        source_json = dict((source or {}).get("source") or {})
+        source_type = str((source or {}).get("sourceType") or (source or {}).get("source_type") or "").strip() or None
+        source_title = str((source or {}).get("title") or "").strip() or None
+        source_url = str((source or {}).get("url") or source_json.get("contentUrl") or "").strip() or None
+
+        if error_type in {"ReadTimeout", "TimeoutError"} or raw_message == "ReadTimeout":
+            target = endpoint or "the configured provider endpoint"
+            message = (
+                f"{operation} timed out during batch stage {stage}; "
+                f"{target} did not return before the configured timeout."
+            )
+        elif http_status is not None:
+            message = f"{operation} failed during batch stage {stage}; HTTP {http_status}: {raw_message}"
+        else:
+            message = f"{operation} failed during batch stage {stage}: {raw_message}"
+        if response_text:
+            message = f"{message}; response={response_text[:500]}"
+        return {
+            "message": message,
+            "errorType": error_type,
+            "operation": operation,
+            "endpoint": endpoint,
+            "httpStatus": http_status,
+            "sourceType": source_type,
+            "sourceTitle": source_title,
+            "sourceUrl": source_url,
+        }
 
     @staticmethod
     def _increment_batch_total(run: dict[str, Any], key: str) -> None:
@@ -1686,6 +1894,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(source_id)
         if source is None:
@@ -1697,7 +1906,7 @@ class StudioResearchService:
             "research.evaluation.queued",
             {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
         )
-        self._schedule_source_evaluation(source_id, tenant_id=tenant_id, user_id=user_id)
+        self._schedule_source_evaluation(source_id, tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
         return summary
 
     def _schedule_source_evaluation(
@@ -1706,8 +1915,11 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
-        task = asyncio.create_task(self._evaluate_source_task(source_id, tenant_id=tenant_id, user_id=user_id))
+        task = asyncio.create_task(
+            self._evaluate_source_task(source_id, tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
+        )
         self._evaluation_tasks.add(task)
         task.add_done_callback(self._evaluation_tasks.discard)
 
@@ -1717,6 +1929,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         try:
             await self._repository.update_source_status(source_id, "evaluation_running")
@@ -1760,6 +1973,13 @@ class StudioResearchService:
                 "research.evaluation.failed",
                 {"sourceId": source_id, "status": "failed", "error": "Source not found"},
             )
+            await self._report_credit_terminal_failure(
+                worker_context=credit_context,
+                status="failed",
+                product="studio_research_evaluation",
+                run_id=f"{source_id}:evaluate",
+                error="Source not found",
+            )
         except Exception as exc:
             failure_status = getattr(exc, "status", "llm_request_failed")
             try:
@@ -1788,6 +2008,13 @@ class StudioResearchService:
                 },
                 tenant_id=tenant_id,
                 user_id=user_id,
+            )
+            await self._report_credit_terminal_failure(
+                worker_context=credit_context,
+                status="failed",
+                product="studio_research_evaluation",
+                run_id=f"{source_id}:evaluate",
+                error=str(exc) or str(failure_status),
             )
 
     async def _continue_after_evaluation(
@@ -1841,6 +2068,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str = "guest",
+        credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(source_id)
         if source is None:
@@ -1856,7 +2084,7 @@ class StudioResearchService:
             "research.workflow.queued",
             {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
         )
-        self._schedule_workflow_generation(source_id, payload, tenant_id=tenant_id, user_id=user_id)
+        self._schedule_workflow_generation(source_id, payload, tenant_id=tenant_id, user_id=user_id, credit_context=credit_context)
         return summary
 
     def _schedule_workflow_generation(
@@ -1866,12 +2094,19 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = "guest",
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         existing = self._workflow_generation_tasks.get(source_id)
         if existing is not None and not existing.done():
             return
         task = asyncio.create_task(
-            self._generate_workflow_task(source_id, payload, tenant_id=tenant_id, user_id=user_id)
+            self._generate_workflow_task(
+                source_id,
+                payload,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                credit_context=credit_context,
+            )
         )
         self._workflow_generation_tasks[source_id] = task
         task.add_done_callback(lambda _task: self._workflow_generation_tasks.pop(source_id, None))
@@ -1883,6 +2118,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = "guest",
+        credit_context: dict[str, Any] | None = None,
     ) -> None:
         try:
             await self._repository.update_source_status(source_id, "workflow_generation_running")
@@ -1942,6 +2178,13 @@ class StudioResearchService:
                 },
                 tenant_id=tenant_id,
                 user_id=target_user_id,
+            )
+            await self._report_credit_terminal_failure(
+                worker_context=credit_context,
+                status="failed",
+                product="studio_research_workflow",
+                run_id=f"{source_id}:generate-workflow",
+                error=str(exc),
             )
 
     @staticmethod

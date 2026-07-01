@@ -66,6 +66,7 @@ from .backtest_evaluation_repository import StudioBacktestAiEvaluationRepository
 from .backtest_evaluation_service import StudioBacktestAiEvaluationService
 from .backtest_repository import StudioBacktestRepository
 from .backtest_runner import StudioBacktestRunner
+from .cloud_credits import report_credit_terminal_failure
 from .config import (
     StrategyStudioServiceSettings,
     load_strategy_studio_service_settings,
@@ -630,6 +631,17 @@ def create_app(
                     )
                 )
             backtest_runner.set_completion_callback(_schedule_backtest_post_run_mc)
+            async def _report_backtest_credit_terminal(run_id: str, request: Any, status: str, error: str | None) -> None:
+                await report_credit_terminal_failure(
+                    platform_url=settings.cloud_platform_url,
+                    service_secret=settings.cloud_service_shared_secret,
+                    worker_context=getattr(request, "worker_context", None),
+                    status=status,
+                    product="studio_backtest",
+                    run_id=run_id,
+                    error=error,
+                )
+            backtest_runner.set_credit_terminal_callback(_report_backtest_credit_terminal)
             simulation_runner = StudioSimulationRunner(
                 service,
                 simulation_repository,
@@ -639,6 +651,17 @@ def create_app(
                 notification_manager=notification_manager,
                 publisher=publisher,
             )
+            async def _report_simulation_credit_terminal(run_id: str, request: Any, status: str, error: str | None) -> None:
+                await report_credit_terminal_failure(
+                    platform_url=settings.cloud_platform_url,
+                    service_secret=settings.cloud_service_shared_secret,
+                    worker_context=getattr(request, "worker_context", None),
+                    status=status,
+                    product="studio_simulation",
+                    run_id=run_id,
+                    error=error,
+                )
+            simulation_runner.set_credit_terminal_callback(_report_simulation_credit_terminal)
             app.state.strategy_studio_simulation_runner = simulation_runner
             if not worker_mode:
                 recovered_simulations = await simulation_runner.recover_interrupted_runs()
@@ -668,6 +691,8 @@ def create_app(
                 tenant_id=settings.default_tenant_id,
                 user_id=settings.default_owner_user_id,
                 workspace_id=settings.default_workspace_id,
+                cloud_platform_url=settings.cloud_platform_url,
+                cloud_service_shared_secret=settings.cloud_service_shared_secret,
             )
             await app.state.strategy_studio_research_service.resume_active_batch_run()
             app.state.llm_config_store = llm_config_store
