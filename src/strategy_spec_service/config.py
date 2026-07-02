@@ -226,7 +226,10 @@ def load_strategy_spec_service_settings(
             or None
         ),
         cloud_base_url=(
-            env_map.get("STRATEGY_SPEC_STUDIO_BASE_URL")
+            env_map.get("CLOUD_GATEWAY_URL")
+            or env_map.get("ATI_CLOUD_GATEWAY_URL")
+            or env_map.get("STRATEGY_SPEC_CLOUD_GATEWAY_URL")
+            or env_map.get("STRATEGY_SPEC_STUDIO_BASE_URL")
             or env_map.get("STRATEGY_SPEC_CLOUD_BASE_URL")
             or defaults.cloud_base_url
             or None

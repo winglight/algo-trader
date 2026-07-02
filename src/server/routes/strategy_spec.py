@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from src.server.discovery import ServiceDiscoveryError
 from src.server.license import require_service_license
+from src.server.routes.cloud_gateway import cloud_context_headers_from_request
 from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["strategy-spec"])
@@ -127,6 +128,7 @@ async def _proxy_request(request: Request, path: str) -> Response:
     upstream_path = _strategy_spec_upstream_path(path)
     payload = await request.body()
     headers = _filter_headers(request.headers)
+    headers.update(cloud_context_headers_from_request(request))
     cache_key = (upstream_path, str(request.query_params))
     if request.method.upper() == "GET" and upstream_path == "/spec/packages":
         cached = _GET_CACHE.get(cache_key)

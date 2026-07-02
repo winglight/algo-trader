@@ -7,11 +7,11 @@ import json
 import re
 import statistics
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Protocol
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from src.llm import LlmService
+from src.llm import LlmRunResult
 
 from .runtime_drift import classify_runtime_drift
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
@@ -57,13 +57,25 @@ _POINT_VALUE_BY_ROOT = {
 }
 
 
+class RuntimeEvaluationLlmService(Protocol):
+    async def run(
+        self,
+        *,
+        module: str,
+        variables: dict[str, Any],
+        template_id: str | None = None,
+        request_id: str | None = None,
+    ) -> LlmRunResult:
+        ...
+
+
 class StrategySpecRuntimeEvaluationService:
     def __init__(
         self,
         repository: StrategySpecRuntimeEvaluationRepository,
         *,
         spec_service: StrategySpecService,
-        llm_service: LlmService | None = None,
+        llm_service: RuntimeEvaluationLlmService | None = None,
     ) -> None:
         self._repository = repository
         self._spec_service = spec_service

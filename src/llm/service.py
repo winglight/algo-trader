@@ -61,6 +61,7 @@ class LlmProviderConfig:
     model: str = "gpt-4o-mini"
     timeout_seconds: int = _LLM_DEFAULT_TIMEOUT_SECONDS
     is_new_session: bool = True
+    llm_tokens_per_credit: int = 1000
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -76,6 +77,7 @@ class LlmProviderConfig:
             "timeoutSeconds": int(max(self.timeout_seconds, 1)),
             "is_new_session": bool(self.is_new_session),
             "isNewSession": bool(self.is_new_session),
+            "llmTokensPerCredit": int(max(self.llm_tokens_per_credit, 1)),
         }
 
     @classmethod
@@ -102,6 +104,10 @@ class LlmProviderConfig:
             model=str(payload.get("model") or "gpt-4o-mini").strip() or "gpt-4o-mini",
             timeout_seconds=max(timeout_seconds, _LLM_MIN_TIMEOUT_SECONDS),
             is_new_session=_coerce_bool(is_new_session_raw, default=True),
+            llm_tokens_per_credit=_coerce_positive_int(
+                payload.get("llmTokensPerCredit", payload.get("llm_tokens_per_credit")),
+                1000,
+            ),
         )
 
 
@@ -132,6 +138,7 @@ class LlmProviderRegistry:
                     model=item.model.strip() or "gpt-4o-mini",
                     timeout_seconds=max(int(item.timeout_seconds or _LLM_DEFAULT_TIMEOUT_SECONDS), _LLM_MIN_TIMEOUT_SECONDS),
                     is_new_session=bool(item.is_new_session),
+                    llm_tokens_per_credit=max(int(item.llm_tokens_per_credit or 1000), 1),
                 )
             )
         active_provider_id = (self.active_provider_id or "").strip()
@@ -271,6 +278,7 @@ class LlmRunResult:
     log_id: str | None
     request_payload: Any = None
     response_payload: Any = None
+    token_usage: dict[str, int] | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -287,6 +295,7 @@ class LlmLogEntry:
     error: str | None
     model: str | None
     request_id: str | None
+    token_usage: dict[str, int] | None = None
 
 
 class LlmProviderRateLimitError(RuntimeError):
@@ -656,6 +665,7 @@ class LlmLogStore:
         duration_ms: float | None,
         model: str | None,
         request_id: str | None = None,
+        token_usage: Mapping[str, int] | None = None,
     ) -> str:
         log_id = str(uuid4())
         entry = {
@@ -671,6 +681,7 @@ class LlmLogStore:
             "error": error,
             "model": model,
             "request_id": request_id,
+            "token_usage": dict(token_usage or {}),
         }
         self._logger.info(json.dumps(entry, ensure_ascii=False))
         return log_id
@@ -823,6 +834,7 @@ class LlmService:
                 log_id=None,
                 request_payload=None,
                 response_payload=None,
+                token_usage=None,
             )
 
         template = self._template_store.find_template(module, template_id)
@@ -837,6 +849,7 @@ class LlmService:
                 log_id=None,
                 request_payload=None,
                 response_payload=None,
+                token_usage=None,
             )
 
         attachments, rendered_files = _extract_attachments_from_variables(variables)
@@ -867,7 +880,7 @@ class LlmService:
         error_message: str | None = None
         logged_response_payload: Any = None
         try:
-            response_text = await _request_chat_completion(
+            response_text, upstream_token_usage = await _request_chat_completion(
                 config=config,
                 prompt=prompt,
                 attachments=attachments,
@@ -884,6 +897,7 @@ class LlmService:
             logged_response_payload = {"text": response_text, "json": json_payload}
 
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        token_usage = upstream_token_usage or _estimate_token_usage(prompt, response_text)
         log_id = self._log_store.log_request(
             module=module,
             template_group=template.group,
@@ -894,6 +908,7 @@ class LlmService:
             duration_ms=duration_ms,
             model=config.model or None,
             request_id=request_id,
+            token_usage=token_usage,
         )
 
         return LlmRunResult(
@@ -906,6 +921,7 @@ class LlmService:
             log_id=log_id,
             request_payload=request_payload,
             response_payload=logged_response_payload,
+            token_usage=token_usage,
         )
 
     async def check_health(
@@ -1026,7 +1042,7 @@ async def _request_chat_completion(
     prompt: str,
     attachments: Sequence[Mapping[str, Any]] | None = None,
     max_attempts: int | None = None,
-) -> str:
+) -> tuple[str, dict[str, int] | None]:
     attempts = max(1, int(max_attempts or 1))
     last_error: Exception | None = None
     for attempt in range(1, attempts + 1):
@@ -1036,7 +1052,7 @@ async def _request_chat_completion(
                 prompt=prompt,
                 attachments=attachments,
             )
-            if not str(result or "").strip():
+            if not str(result[0] or "").strip():
                 raise RuntimeError("No response found from upstream AI service")
             return result
         except Exception as exc:  # noqa: BLE001
@@ -1054,7 +1070,7 @@ async def _request_chat_completion_once(
     config: LlmProviderConfig,
     prompt: str,
     attachments: Sequence[Mapping[str, Any]] | None = None,
-) -> str:
+) -> tuple[str, dict[str, int] | None]:
     target_url = _resolve_upstream_chat_url(config.url)
     headers = _build_upstream_headers(token=config.token)
     message: dict[str, Any] = {"role": "user", "content": prompt}
@@ -1080,6 +1096,7 @@ async def _request_chat_completion_once(
     raw_segments: list[str] = []
     full_content_holder: dict[str, str | None] = {"value": None}
     replacement_chunk_holder: dict[str, Any] = {}
+    usage_holder: dict[str, int] = {}
 
     def _consume_text_buffer(*, flush: bool = False) -> None:
         nonlocal text_buffer, stream_error
@@ -1102,6 +1119,7 @@ async def _request_chat_completion_once(
                 stream_error_holder=holder,
                 full_content_holder=full_content_holder,
                 replacement_chunk_holder=replacement_chunk_holder,
+                usage_holder=usage_holder,
             )
             stream_error = holder["value"]
 
@@ -1153,6 +1171,7 @@ async def _request_chat_completion_once(
                 stream_error_holder=holder,
                 full_content_holder=full_content_holder,
                 replacement_chunk_holder=replacement_chunk_holder,
+                usage_holder=usage_holder,
             )
             stream_error = holder["value"]
         if not chunks and raw_text and not parsed_any:
@@ -1160,7 +1179,7 @@ async def _request_chat_completion_once(
     result = full_content_holder["value"] if isinstance(full_content_holder["value"], str) else "".join(chunks).strip()
     if not result and stream_error:
         raise RuntimeError(stream_error)
-    return result
+    return result, _normalize_token_usage(usage_holder)
 
 
 def _rate_limit_error_from_payload(payload: Any, *, response: httpx.Response | None = None) -> LlmProviderRateLimitError:
@@ -1206,6 +1225,7 @@ def _consume_stream_line(
     stream_error_holder: dict[str, str | None],
     full_content_holder: dict[str, str | None],
     replacement_chunk_holder: dict[str, Any],
+    usage_holder: dict[str, int],
 ) -> None:
     text = (raw_line or "").strip()
     if not text:
@@ -1223,6 +1243,7 @@ def _consume_stream_line(
             stream_error_holder=stream_error_holder,
             full_content_holder=full_content_holder,
             replacement_chunk_holder=replacement_chunk_holder,
+            usage_holder=usage_holder,
         )
         return
     parsed_values = _parse_json_value_sequence(text)
@@ -1234,6 +1255,7 @@ def _consume_stream_line(
                 stream_error_holder=stream_error_holder,
                 full_content_holder=full_content_holder,
                 replacement_chunk_holder=replacement_chunk_holder,
+                usage_holder=usage_holder,
             )
         return
     chunks.append(text)
@@ -1246,9 +1268,11 @@ def _consume_stream_value(
     stream_error_holder: dict[str, str | None],
     full_content_holder: dict[str, str | None],
     replacement_chunk_holder: dict[str, Any],
+    usage_holder: dict[str, int],
     raw_text: str | None = None,
 ) -> None:
     if isinstance(value, Mapping):
+        _merge_token_usage(usage_holder, value)
         error_text = value.get("error")
         if isinstance(error_text, str) and error_text.strip():
             if value.get("error_code") == "AI_PROVIDER_RATE_LIMITED":
@@ -1645,6 +1669,14 @@ def _coerce_bool(value: Any, *, default: bool) -> bool:
     return bool(value)
 
 
+def _coerce_positive_int(value: Any, default: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        parsed = default
+    return max(parsed, 1)
+
+
 def _string_or_none(value: Any) -> str | None:
     if value is None:
         return None
@@ -1685,6 +1717,73 @@ def _redact_payload(value: Any) -> Any:
     if isinstance(value, list):
         return [_redact_payload(item) for item in value]
     return value
+
+
+def _estimate_token_count(text: str | None) -> int:
+    raw = str(text or "")
+    if not raw:
+        return 0
+    ascii_words = re.findall(r"[A-Za-z0-9_]+|[^\sA-Za-z0-9_]", raw)
+    cjk_chars = re.findall(r"[\u3400-\u9fff]", raw)
+    return max(len(ascii_words), len(cjk_chars), 1)
+
+
+def _estimate_token_usage(prompt: str | None, response_text: str | None) -> dict[str, int]:
+    prompt_tokens = _estimate_token_count(prompt)
+    completion_tokens = _estimate_token_count(response_text)
+    return {
+        "promptTokens": prompt_tokens,
+        "completionTokens": completion_tokens,
+        "totalTokens": prompt_tokens + completion_tokens,
+    }
+
+
+def _merge_token_usage(usage_holder: dict[str, int], payload: Mapping[str, Any]) -> None:
+    usage = payload.get("usage")
+    source = usage if isinstance(usage, Mapping) else payload
+    prompt_tokens = _usage_int(source, "promptTokens", "prompt_tokens", "inputTokens", "input_tokens")
+    completion_tokens = _usage_int(
+        source,
+        "completionTokens",
+        "completion_tokens",
+        "outputTokens",
+        "output_tokens",
+    )
+    total_tokens = _usage_int(source, "totalTokens", "total_tokens")
+    if prompt_tokens is not None:
+        usage_holder["promptTokens"] = prompt_tokens
+    if completion_tokens is not None:
+        usage_holder["completionTokens"] = completion_tokens
+    if total_tokens is not None:
+        usage_holder["totalTokens"] = total_tokens
+
+
+def _normalize_token_usage(usage: Mapping[str, int]) -> dict[str, int] | None:
+    prompt_tokens = int(usage.get("promptTokens") or 0)
+    completion_tokens = int(usage.get("completionTokens") or 0)
+    total_tokens = int(usage.get("totalTokens") or 0)
+    if total_tokens <= 0 and (prompt_tokens > 0 or completion_tokens > 0):
+        total_tokens = prompt_tokens + completion_tokens
+    if total_tokens <= 0:
+        return None
+    return {
+        "promptTokens": prompt_tokens,
+        "completionTokens": completion_tokens,
+        "totalTokens": total_tokens,
+    }
+
+
+def _usage_int(payload: Mapping[str, Any], *keys: str) -> int | None:
+    for key in keys:
+        if key not in payload:
+            continue
+        try:
+            value = int(payload.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value
+    return None
 
 
 def _is_sensitive_key(key: str) -> bool:
@@ -1730,6 +1829,11 @@ def _read_entries_from_file(path: Path) -> list[LlmLogEntry]:
                 error=_string_or_none(payload.get("error")),
                 model=_string_or_none(payload.get("model")),
                 request_id=_string_or_none(payload.get("request_id")),
+                token_usage=(
+                    dict(payload.get("token_usage"))
+                    if isinstance(payload.get("token_usage"), Mapping)
+                    else None
+                ),
             )
         )
     return entries
