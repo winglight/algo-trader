@@ -68,6 +68,8 @@ _YOUTUBE_COMMAND_ENV_VARS = (
     "YT_DLP_PATH",
     "YT_DLP_DIR",
 )
+_YOUTUBE_SUBTITLE_LANGS = "en"
+_YOUTUBE_SUBTITLE_LANGUAGE_PRIORITY = ("en", "en-orig")
 _RESEARCH_EVENT_CHANNEL = "strategy_studio.research"
 LOGGER = logging.getLogger(__name__)
 
@@ -4646,7 +4648,7 @@ class StudioResearchService:
             "--write-subs",
             "--write-auto-subs",
             "--sub-langs",
-            "en.*,zh.*,zh-Hans,zh-Hant",
+            _YOUTUBE_SUBTITLE_LANGS,
             "--sub-format",
             "srt/vtt/best",
             "--output",
@@ -4674,7 +4676,8 @@ class StudioResearchService:
 
     def _subtitle_from_download_dir(self, directory: Path) -> dict[str, str] | None:
         files = sorted(directory.glob("subtitle.*"))
-        subtitle_file = next((item for item in files if item.suffix.lower() in {".vtt", ".srt"}), None)
+        subtitle_files = [item for item in files if item.suffix.lower() in {".vtt", ".srt"}]
+        subtitle_file = self._preferred_subtitle_file(subtitle_files)
         if subtitle_file is None:
             return None
         return {
@@ -4682,6 +4685,17 @@ class StudioResearchService:
             "language": self._subtitle_language_from_path(subtitle_file),
             "format": subtitle_file.suffix.lstrip(".").lower(),
         }
+
+    @classmethod
+    def _preferred_subtitle_file(cls, files: list[Path]) -> Path | None:
+        if not files:
+            return None
+        by_language = {cls._subtitle_language_from_path(item): item for item in files}
+        for language in _YOUTUBE_SUBTITLE_LANGUAGE_PRIORITY:
+            match = by_language.get(language)
+            if match is not None:
+                return match
+        return files[0]
 
     @staticmethod
     def _subtitle_language_from_path(path: Path) -> str:

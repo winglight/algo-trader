@@ -2143,9 +2143,29 @@ def test_youtube_subtitle_download_uses_ytdlp_auto_subtitle_command() -> None:
     assert "--cookies-from-browser" not in args
     assert "--ignore-no-formats-error" in args
     assert "--write-auto-subs" in args
-    assert args[args.index("--sub-langs") + 1] == "en.*,zh.*,zh-Hans,zh-Hant"
+    assert args[args.index("--sub-langs") + 1] == "en"
     assert args[args.index("--sub-format") + 1] == "srt/vtt/best"
     assert args[-1] == "https://www.youtube.com/watch?v=abc&list=playlist"
+
+
+def test_youtube_subtitle_selection_prefers_english_when_multiple_files_exist(tmp_path: Any) -> None:
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    (tmp_path / "subtitle.zh-Hans.srt").write_text(
+        "1\n00:00:00,000 --> 00:00:01,000\nChinese subtitle.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "subtitle.en.srt").write_text(
+        "1\n00:00:00,000 --> 00:00:01,000\nEnglish subtitle.\n",
+        encoding="utf-8",
+    )
+
+    subtitle = service._subtitle_from_download_dir(tmp_path)  # type: ignore[attr-defined]
+
+    assert subtitle == {
+        "text": "English subtitle.",
+        "language": "en",
+        "format": "srt",
+    }
 
 
 def test_youtube_subtitle_command_display_quotes_url() -> None:
