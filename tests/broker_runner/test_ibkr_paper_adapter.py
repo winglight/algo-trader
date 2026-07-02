@@ -246,6 +246,40 @@ async def test_ibkr_paper_adapter_passes_contract_objects_to_ib_client() -> None
 
 
 @pytest.mark.asyncio
+async def test_ibkr_paper_adapter_keeps_built_contract_when_qualification_returns_none() -> None:
+    class EmptyQualificationClient(FakeIBClient):
+        async def qualify_contract(self, contract):
+            self.calls.append(("qualify_contract", contract))
+            return None
+
+    client = EmptyQualificationClient()
+    adapter = IBKRPaperAdapter({}, client=client, supervisor=FakeSupervisor())
+
+    await adapter.stream_historical_bars(
+        {
+            "symbol": "MNQ",
+            "secType": "FUT",
+            "exchange": "CME",
+            "currency": "USD",
+            "conId": 900476,
+            "localSymbol": "MNQU6",
+            "lastTradeDateOrContractMonth": "20260918",
+        },
+        duration="1 D",
+        bar_size="5 mins",
+    )
+
+    delegated = [call for call in client.calls if call[0] == "stream_historical_bars"]
+    assert len(delegated) == 1
+    contract = delegated[0][1]
+    assert contract is not None
+    assert getattr(contract, "symbol", None) == "MNQ"
+    assert getattr(contract, "secType", None) == "FUT"
+    assert not getattr(contract, "conId", None)
+    assert getattr(contract, "localSymbol", None) == "MNQU6"
+
+
+@pytest.mark.asyncio
 async def test_ibkr_paper_adapter_normalizes_iso_datetimes_for_ib_client() -> None:
     client = FakeIBClient()
     adapter = IBKRPaperAdapter({}, client=client, supervisor=FakeSupervisor())

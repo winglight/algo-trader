@@ -837,12 +837,6 @@ class StrategySpecService:
                         projected,
                         snapshots=snapshots,
                     )
-                    live_subscription_rows = self._build_live_subscription_summaries(
-                        projected,
-                        snapshots=snapshots,
-                        snapshots_available=True,
-                        history_snapshots=history_snapshots,
-                    )
                     if self._deployment_market_data_subscriptions_current(
                         projected,
                         snapshots=snapshots,
@@ -850,10 +844,23 @@ class StrategySpecService:
                     ):
                         continue
                 await self._sync_history_cache_targets(projected)
+                if snapshots_available:
+                    recovery_status = self._trigger_missing_market_data_subscription_recovery(
+                        projected,
+                        snapshots=snapshots,
+                    )
+                    if recovery_status == _SUBSCRIPTION_RECOVERY_NONE:
+                        self._trigger_missing_historical_bars_recovery(
+                            projected,
+                            snapshots=snapshots,
+                            history_snapshots=history_snapshots,
+                        )
+                    continue
                 await self._ensure_market_data_subscriptions(
                     projected,
                     raise_on_failure=True,
                     collect_history_snapshot=False,
+                    force=True,
                 )
             except asyncio.CancelledError:
                 raise
@@ -3781,7 +3788,7 @@ class StrategySpecService:
                     bindings_to_start=subscription_bindings,
                     raise_on_failure=raise_on_failure,
                     collect_history_snapshot=collect_history_snapshot,
-                    force_restart=False,
+                    force_restart=True,
                 )
             if raise_on_failure:
                 raise MarketDataServiceUnavailable(
@@ -3822,7 +3829,7 @@ class StrategySpecService:
             bindings_to_start=bindings_to_start,
             raise_on_failure=raise_on_failure,
             collect_history_snapshot=collect_history_snapshot,
-            force_restart=False,
+            force_restart=force,
         )
 
     async def _stop_market_data_subscriptions(

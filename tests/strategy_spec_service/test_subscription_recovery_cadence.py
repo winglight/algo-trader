@@ -669,7 +669,7 @@ async def test_background_subscription_sync_does_not_execute_unprocessed_live_pu
                             "stream": "bars",
                             "timeframe": "1h",
                             "subscribed_at": (now - timedelta(hours=5)).isoformat(),
-                            "pushed_at": now.isoformat(),
+                            "pushed_at": (now - timedelta(hours=3)).isoformat(),
                         }
                     ],
                 }
@@ -690,20 +690,20 @@ async def test_background_subscription_sync_does_not_execute_unprocessed_live_pu
     async def _sync_history_cache_targets(_current: dict):
         calls.append(("sync_history", int(_current["deployment_id"])))
 
-    async def _ensure_market_data_subscriptions(_current: dict, **_kwargs):
-        calls.append(("ensure_subscriptions", int(_current["deployment_id"])))
-        return _current
+    def _queue_market_data_subscription_recovery(_current: dict):
+        calls.append(("queue_recovery", int(_current["deployment_id"])))
+        return "queued"
 
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._wake_runtime_for_unprocessed_live_pushes = _wake_unprocessed  # type: ignore[method-assign]
     service._sync_history_cache_targets = _sync_history_cache_targets  # type: ignore[method-assign]
-    service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
+    service._queue_market_data_subscription_recovery = _queue_market_data_subscription_recovery  # type: ignore[method-assign]
 
     assert await service.synchronize_running_market_data_subscriptions() is True
 
     assert calls == [
         ("sync_history", 8),
-        ("ensure_subscriptions", 8),
+        ("queue_recovery", 8),
     ]
 
 
@@ -804,7 +804,7 @@ def test_missing_realtime_subscription_is_not_current_even_when_bar_processed() 
 
 
 @pytest.mark.asyncio
-async def test_force_recovery_attaches_present_but_stale_subscription_without_restart() -> None:
+async def test_force_recovery_restarts_present_but_stale_subscription() -> None:
     pushed_at = datetime.now(timezone.utc) - timedelta(minutes=7)
     deployment = {
         "deployment_id": 8,
@@ -857,4 +857,4 @@ async def test_force_recovery_attaches_present_but_stale_subscription_without_re
 
     assert len(client.requests) == 1
     assert client.requests[0].subscription_id == "MNQ|bar_5m"
-    assert client.requests[0].force_restart is False
+    assert client.requests[0].force_restart is True
