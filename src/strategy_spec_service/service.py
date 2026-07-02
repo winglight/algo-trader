@@ -7951,6 +7951,7 @@ class StrategySpecService:
             return _SUBSCRIPTION_RECOVERY_NONE
         return self._queue_market_data_subscription_recovery(
             deployment,
+            bypass_cooldown=True,
             force_existing=False,
         )
 
