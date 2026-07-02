@@ -95,6 +95,10 @@ from .repository import (
 )
 from .service import StrategyStudioService
 from .schemas import StrategyStudioWorkspace
+from .workflow_encryption import (
+    CloudPlatformWorkflowEncryptionProvider,
+    CloudPlatformWorkflowStorageCodec,
+)
 from .simulation_api import router as simulation_router
 from .simulation_evaluation_repository import StudioSimulationAiEvaluationRepository
 from .simulation_evaluation_service import StudioSimulationAiEvaluationService
@@ -425,9 +429,19 @@ def create_app(
                 multi_workspace_enabled=settings.multi_workspace_enabled,
             )
             await workspace_store.initialize()
+            workflow_encryption_provider: CloudPlatformWorkflowEncryptionProvider | None = None
+            workflow_storage_codec = None
+            if settings.cloud_platform_url:
+                workflow_encryption_provider = CloudPlatformWorkflowEncryptionProvider(
+                    platform_base_url=settings.cloud_platform_url,
+                    service_secret=settings.cloud_service_shared_secret,
+                )
+                workflow_storage_codec = CloudPlatformWorkflowStorageCodec(workflow_encryption_provider)
             workflow_store = StrategyStudioWorkflowDefinitionStore(
                 repository=workflow_repository,
                 workspace_store=workspace_store,
+                workflow_encryption_settings_provider=workflow_encryption_provider,
+                workflow_storage_codec=workflow_storage_codec,
             )
             await workflow_store.initialize()
             binding_store = StrategyStudioBindingStore(
@@ -586,6 +600,7 @@ def create_app(
                 worker_pool_base_url_template=settings.worker_pool_base_url_template,
                 user_worker_concurrency=settings.user_worker_concurrency,
                 admin_user_worker_concurrency=settings.admin_user_worker_concurrency,
+                workflow_storage_codec=workflow_storage_codec,
             )
             app.state.strategy_studio_service = service
             workflow_run_cleanup_stop = asyncio.Event()

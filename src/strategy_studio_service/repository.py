@@ -22,6 +22,14 @@ from .schemas import (
     StrategyStudioWorkspaceResponse,
     StrategyStudioWorkspaceSummary,
 )
+from .workflow_encryption import WorkflowStorageState
+from .workflow_encryption import (
+    StaticWorkflowEncryptionSettingsProvider,
+    WorkflowEncryptionSettingsProvider,
+    WorkflowStorageCodec,
+    WorkflowStoragePayload,
+    UnconfiguredWorkflowStorageCodec,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -212,6 +220,37 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
     async def _ensure_workflow_version_schema(self) -> None:
         if self._version_schema_ready:
             return
+        for table_name in ("studio_workflow_definitions", "studio_workflow_versions"):
+            await self.execute(
+                f"""
+                ALTER TABLE {table_name}
+                ADD COLUMN IF NOT EXISTS storage_mode VARCHAR(32) NOT NULL DEFAULT 'plaintext'
+                """
+            )
+            await self.execute(
+                f"""
+                ALTER TABLE {table_name}
+                ADD COLUMN IF NOT EXISTS encryption_policy_id VARCHAR(191) NULL
+                """
+            )
+            await self.execute(
+                f"""
+                ALTER TABLE {table_name}
+                ADD COLUMN IF NOT EXISTS encrypted_workflow_ref TEXT NULL
+                """
+            )
+            await self.execute(
+                f"""
+                ALTER TABLE {table_name}
+                ADD COLUMN IF NOT EXISTS workflow_ciphertext_hash VARCHAR(128) NULL
+                """
+            )
+            await self.execute(
+                f"""
+                ALTER TABLE {table_name}
+                ADD COLUMN IF NOT EXISTS plaintext_workflow_hash VARCHAR(128) NULL
+                """
+            )
         await self.execute(
             """
             ALTER TABLE studio_workflow_versions
@@ -233,10 +272,136 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         )
         self._version_schema_ready = True
 
-    async def load(self) -> tuple[list[tuple[StrategyStudioWorkflowDefinition, str, str | None]], str | None, str | None] | None:
+    async def get_workflow_storage_state(
+        self,
+        workflow_id: str,
+        version: int | None = None,
+    ) -> WorkflowStorageState:
+        await self._ensure_workflow_version_schema()
+        if version is None:
+            row = await self.fetch_one(
+                """
+                SELECT workflow_id, current_version, storage_mode, encryption_policy_id,
+                       encrypted_workflow_ref, workflow_ciphertext_hash, plaintext_workflow_hash
+                FROM studio_workflow_definitions
+                WHERE workflow_id = ?
+                """,
+                (workflow_id,),
+            )
+        else:
+            row = await self.fetch_one(
+                """
+                SELECT workflow_id, version, storage_mode, encryption_policy_id,
+                       encrypted_workflow_ref, workflow_ciphertext_hash, plaintext_workflow_hash
+                FROM studio_workflow_versions
+                WHERE workflow_id = ? AND version = ?
+                """,
+                (workflow_id, version),
+            )
+        if row is None:
+            raise KeyError(workflow_id)
+        return WorkflowStorageState(
+            workflow_id=str(row.get("workflow_id") or workflow_id),
+            version=(
+                int(row["version"])
+                if row.get("version") is not None
+                else int(row["current_version"])
+                if row.get("current_version") is not None
+                else None
+            ),
+            storage_mode=str(row.get("storage_mode") or "plaintext"),
+            encryption_policy_id=row.get("encryption_policy_id"),
+            encrypted_workflow_ref=row.get("encrypted_workflow_ref"),
+            workflow_ciphertext_hash=row.get("workflow_ciphertext_hash"),
+            plaintext_workflow_hash=row.get("plaintext_workflow_hash"),
+        )
+
+    async def list_workflow_storage_records(self) -> list[dict[str, Any]]:
+        await self._ensure_workflow_version_schema()
+        definition_rows = await self.fetch_all(
+            """
+            SELECT 'definition' AS record_kind, workflow_id, current_version AS version,
+                   workflow_json, storage_mode, encryption_policy_id, encrypted_workflow_ref,
+                   workflow_ciphertext_hash, plaintext_workflow_hash
+            FROM studio_workflow_definitions
+            ORDER BY workflow_id ASC
+            """
+        )
+        version_rows = await self.fetch_all(
+            """
+            SELECT 'version' AS record_kind, workflow_id, version, workflow_json, storage_mode,
+                   encryption_policy_id, encrypted_workflow_ref, workflow_ciphertext_hash,
+                   plaintext_workflow_hash
+            FROM studio_workflow_versions
+            ORDER BY workflow_id ASC, version ASC
+            """
+        )
+        return [*definition_rows, *version_rows]
+
+    async def update_workflow_storage_metadata(
+        self,
+        *,
+        workflow_id: str,
+        version: int | None,
+        record_kind: str,
+        storage_mode: str,
+        workflow_json: str | None,
+        encryption_policy_id: str | None,
+        encrypted_workflow_ref: str | None,
+        workflow_ciphertext_hash: str | None,
+        plaintext_workflow_hash: str | None,
+    ) -> None:
+        await self._ensure_workflow_version_schema()
+        if record_kind == "version":
+            await self.execute(
+                """
+                UPDATE studio_workflow_versions
+                SET workflow_json = COALESCE(?, workflow_json),
+                    storage_mode = ?, encryption_policy_id = ?, encrypted_workflow_ref = ?,
+                    workflow_ciphertext_hash = ?, plaintext_workflow_hash = ?,
+                    updated_at = UTC_TIMESTAMP()
+                WHERE workflow_id = ? AND version = ?
+                """,
+                (
+                    workflow_json,
+                    storage_mode,
+                    encryption_policy_id,
+                    encrypted_workflow_ref,
+                    workflow_ciphertext_hash,
+                    plaintext_workflow_hash,
+                    workflow_id,
+                    version,
+                ),
+            )
+            return
+        await self.execute(
+            """
+            UPDATE studio_workflow_definitions
+            SET workflow_json = COALESCE(?, workflow_json),
+                storage_mode = ?, encryption_policy_id = ?, encrypted_workflow_ref = ?,
+                workflow_ciphertext_hash = ?, plaintext_workflow_hash = ?,
+                updated_at = UTC_TIMESTAMP()
+            WHERE workflow_id = ?
+            """,
+            (
+                workflow_json,
+                storage_mode,
+                encryption_policy_id,
+                encrypted_workflow_ref,
+                workflow_ciphertext_hash,
+                plaintext_workflow_hash,
+                workflow_id,
+            ),
+        )
+
+    async def load(
+        self,
+        *,
+        codec: WorkflowStorageCodec | None = None,
+    ) -> tuple[list[tuple[StrategyStudioWorkflowDefinition, str, str | None]], str | None, str | None] | None:
         rows = await self.fetch_all(
             """
-            SELECT workflow_id, workflow_json, source_workspace_id, updated_at
+            SELECT workflow_id, workflow_json, source_workspace_id, updated_at, storage_mode, encryption_policy_id
             FROM studio_workflow_definitions
             ORDER BY updated_at DESC, workflow_id ASC
             """
@@ -248,11 +413,16 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         for row in rows:
             raw_json = row.get("workflow_json")
             source_workspace_id = str(row.get("source_workspace_id") or "").strip()
-            payload = _parse_config_value(raw_json)
-            if not payload or not source_workspace_id:
+            if not source_workspace_id:
                 continue
             try:
-                workflow = StrategyStudioWorkflowDefinition.model_validate(payload)
+                if codec is not None:
+                    workflow = await codec.decode_for_internal_use(row)
+                else:
+                    payload = _parse_config_value(raw_json)
+                    if not payload:
+                        continue
+                    workflow = StrategyStudioWorkflowDefinition.model_validate(payload)
             except Exception:
                 continue
             row_updated_at = _normalize_timestamp(row.get("updated_at"))
@@ -270,27 +440,52 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         source_workspace_id: str,
         record_version: bool = True,
         change_note: str | None = None,
+        storage_payload: WorkflowStoragePayload | None = None,
     ) -> str:
         await self._ensure_workflow_version_schema()
         existing = await self.fetch_one(
-            "SELECT id, current_version, workflow_json FROM studio_workflow_definitions WHERE workflow_id = ?",
+            """
+            SELECT id, current_version, workflow_json, storage_mode, encryption_policy_id,
+                   encrypted_workflow_ref, workflow_ciphertext_hash, plaintext_workflow_hash
+            FROM studio_workflow_definitions
+            WHERE workflow_id = ?
+            """,
             (workflow.workflow_id,),
         )
         previous_version = int(existing.get("current_version") or 0) if existing else 0
         latest_version = await self.get_latest_workflow_version_number(workflow.workflow_id)
         current_version = max(previous_version, latest_version) + 1 if record_version or previous_version <= 0 else previous_version
         parent_version = previous_version if record_version and previous_version > 0 else None
-        workflow_json = json.dumps(workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":"))
+        workflow_json = (
+            storage_payload.workflow_json
+            if storage_payload is not None and storage_payload.workflow_json is not None
+            else json.dumps(workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":"))
+        )
+        storage_mode = storage_payload.storage_mode if storage_payload is not None else "plaintext"
+        encryption_policy_id = storage_payload.encryption_policy_id if storage_payload is not None else None
+        encrypted_workflow_ref = storage_payload.encrypted_workflow_ref if storage_payload is not None else None
+        workflow_ciphertext_hash = storage_payload.workflow_ciphertext_hash if storage_payload is not None else None
+        plaintext_workflow_hash = storage_payload.plaintext_workflow_hash if storage_payload is not None else None
         existing_workflow_json = str(existing.get("workflow_json") or "") if existing else ""
         normalized_change_note = str(change_note or "").strip() or "autosave"
-        layout_json = json.dumps(workflow.layout, ensure_ascii=False, separators=(",", ":"))
-        settings_json = json.dumps(workflow.settings, ensure_ascii=False, separators=(",", ":"))
+        layout_json = (
+            "{}"
+            if storage_mode == "encrypted"
+            else json.dumps(workflow.layout, ensure_ascii=False, separators=(",", ":"))
+        )
+        settings_json = (
+            "{}"
+            if storage_mode == "encrypted"
+            else json.dumps(workflow.settings, ensure_ascii=False, separators=(",", ":"))
+        )
         if existing:
             await self.execute(
                 """
                 UPDATE studio_workflow_definitions
                 SET name = ?, category = ?, description = ?, status = ?, entry_workflow = ?, current_version = ?,
                     workflow_json = ?, layout_json = ?, settings_json = ?, source_workspace_id = ?, updated_by = NULL,
+                    storage_mode = ?, encryption_policy_id = ?, encrypted_workflow_ref = ?,
+                    workflow_ciphertext_hash = ?, plaintext_workflow_hash = ?,
                     updated_at = UTC_TIMESTAMP()
                 WHERE workflow_id = ?
                 """,
@@ -305,6 +500,11 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                     layout_json,
                     settings_json,
                     source_workspace_id,
+                    storage_mode,
+                    encryption_policy_id,
+                    encrypted_workflow_ref,
+                    workflow_ciphertext_hash,
+                    plaintext_workflow_hash,
                     workflow.workflow_id,
                 ),
             )
@@ -313,8 +513,10 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 """
                 INSERT INTO studio_workflow_definitions
                 (workflow_id, name, category, description, status, entry_workflow, current_version,
-                 workflow_json, layout_json, settings_json, source_workspace_id, created_by, updated_by, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, UTC_TIMESTAMP(), UTC_TIMESTAMP())
+                 workflow_json, layout_json, settings_json, source_workspace_id, storage_mode, encryption_policy_id,
+                 encrypted_workflow_ref, workflow_ciphertext_hash, plaintext_workflow_hash,
+                 created_by, updated_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, UTC_TIMESTAMP(), UTC_TIMESTAMP())
                 """,
                 (
                     workflow.workflow_id,
@@ -328,6 +530,11 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                     layout_json,
                     settings_json,
                     source_workspace_id,
+                    storage_mode,
+                    encryption_policy_id,
+                    encrypted_workflow_ref,
+                    workflow_ciphertext_hash,
+                    plaintext_workflow_hash,
                 ),
             )
         if record_version and previous_version > 0:
@@ -339,14 +546,21 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     INSERT INTO studio_workflow_versions
-                    (workflow_id, version, parent_version, workflow_json, change_note, created_by, updated_at)
-                    VALUES (?, ?, ?, ?, ?, NULL, UTC_TIMESTAMP())
+                    (workflow_id, version, parent_version, workflow_json, storage_mode, encryption_policy_id,
+                     encrypted_workflow_ref, workflow_ciphertext_hash, plaintext_workflow_hash,
+                     change_note, created_by, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, UTC_TIMESTAMP())
                     """,
                     (
                         workflow.workflow_id,
                         previous_version,
                         None,
                         existing_workflow_json,
+                        str(existing.get("storage_mode") or "plaintext"),
+                        existing.get("encryption_policy_id"),
+                        existing.get("encrypted_workflow_ref"),
+                        existing.get("workflow_ciphertext_hash"),
+                        existing.get("plaintext_workflow_hash"),
                         "baseline",
                     ),
                 )
@@ -354,14 +568,21 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             await self.execute(
                 """
                 INSERT INTO studio_workflow_versions
-                (workflow_id, version, parent_version, workflow_json, change_note, created_by, updated_at)
-                VALUES (?, ?, ?, ?, ?, NULL, UTC_TIMESTAMP())
+                (workflow_id, version, parent_version, workflow_json, storage_mode, encryption_policy_id,
+                 encrypted_workflow_ref, workflow_ciphertext_hash, plaintext_workflow_hash,
+                 change_note, created_by, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, UTC_TIMESTAMP())
                 """,
                 (
                     workflow.workflow_id,
                     current_version,
                     parent_version,
                     workflow_json,
+                    storage_mode,
+                    encryption_policy_id,
+                    encrypted_workflow_ref,
+                    workflow_ciphertext_hash,
+                    plaintext_workflow_hash,
                     normalized_change_note,
                 ),
             )
@@ -374,14 +595,21 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     INSERT INTO studio_workflow_versions
-                    (workflow_id, version, parent_version, workflow_json, change_note, created_by, updated_at)
-                    VALUES (?, ?, ?, ?, ?, NULL, UTC_TIMESTAMP())
+                    (workflow_id, version, parent_version, workflow_json, storage_mode, encryption_policy_id,
+                     encrypted_workflow_ref, workflow_ciphertext_hash, plaintext_workflow_hash,
+                     change_note, created_by, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, UTC_TIMESTAMP())
                     """,
                     (
                         workflow.workflow_id,
                         current_version,
                         None,
                         workflow_json,
+                        storage_mode,
+                        encryption_policy_id,
+                        encrypted_workflow_ref,
+                        workflow_ciphertext_hash,
+                        plaintext_workflow_hash,
                         "active metadata update",
                     ),
                 )
@@ -389,11 +617,17 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     UPDATE studio_workflow_versions
-                    SET workflow_json = ?, updated_at = UTC_TIMESTAMP()
+                    SET workflow_json = ?, storage_mode = ?, encryption_policy_id = ?, encrypted_workflow_ref = ?,
+                        workflow_ciphertext_hash = ?, plaintext_workflow_hash = ?, updated_at = UTC_TIMESTAMP()
                     WHERE workflow_id = ? AND version = ?
                     """,
                     (
                         workflow_json,
+                        storage_mode,
+                        encryption_policy_id,
+                        encrypted_workflow_ref,
+                        workflow_ciphertext_hash,
+                        plaintext_workflow_hash,
                         workflow.workflow_id,
                         current_version,
                     ),
@@ -453,11 +687,13 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         self,
         workflow_id: str,
         version: int,
+        *,
+        codec: WorkflowStorageCodec | None = None,
     ) -> tuple[StrategyStudioWorkflowDefinition, str | None]:
         await self._ensure_workflow_version_schema()
         row = await self.fetch_one(
             """
-            SELECT workflow_json, updated_at
+            SELECT workflow_id, version, workflow_json, storage_mode, encryption_policy_id, updated_at
             FROM studio_workflow_versions
             WHERE workflow_id = ? AND version = ?
             """,
@@ -465,8 +701,11 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         )
         if row is None:
             raise KeyError(workflow_id)
-        payload = _parse_config_value(row.get("workflow_json"))
-        workflow = StrategyStudioWorkflowDefinition.model_validate(payload)
+        if codec is not None:
+            workflow = await codec.decode_for_internal_use(row)
+        else:
+            payload = _parse_config_value(row.get("workflow_json"))
+            workflow = StrategyStudioWorkflowDefinition.model_validate(payload)
         return (
             workflow,
             _normalize_timestamp(row.get("updated_at")),
@@ -476,16 +715,30 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         self,
         workflow_id: str,
         version: int,
+        *,
+        codec: WorkflowStorageCodec | None = None,
     ) -> tuple[StrategyStudioWorkflowDefinition, str | None]:
-        workflow, version_updated_at = await self.get_workflow_version(workflow_id, version)
-        workflow_json = json.dumps(workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":"))
-        layout_json = json.dumps(workflow.layout, ensure_ascii=False, separators=(",", ":"))
-        settings_json = json.dumps(workflow.settings, ensure_ascii=False, separators=(",", ":"))
+        workflow, version_updated_at = await self.get_workflow_version(workflow_id, version, codec=codec)
+        version_row = await self.fetch_one(
+            """
+            SELECT workflow_json, storage_mode, encryption_policy_id, encrypted_workflow_ref,
+                   workflow_ciphertext_hash, plaintext_workflow_hash
+            FROM studio_workflow_versions
+            WHERE workflow_id = ? AND version = ?
+            """,
+            (workflow_id, version),
+        )
+        storage_mode = str((version_row or {}).get("storage_mode") or "plaintext")
+        workflow_json = str((version_row or {}).get("workflow_json") or json.dumps(workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":")))
+        layout_json = "{}" if storage_mode == "encrypted" else json.dumps(workflow.layout, ensure_ascii=False, separators=(",", ":"))
+        settings_json = "{}" if storage_mode == "encrypted" else json.dumps(workflow.settings, ensure_ascii=False, separators=(",", ":"))
         result = await self.execute(
             """
             UPDATE studio_workflow_definitions
             SET name = ?, category = ?, description = ?, status = ?, entry_workflow = ?, current_version = ?,
-                workflow_json = ?, layout_json = ?, settings_json = ?, updated_by = NULL, updated_at = updated_at
+                workflow_json = ?, layout_json = ?, settings_json = ?, storage_mode = ?, encryption_policy_id = ?,
+                encrypted_workflow_ref = ?, workflow_ciphertext_hash = ?, plaintext_workflow_hash = ?,
+                updated_by = NULL, updated_at = updated_at
             WHERE workflow_id = ?
             """,
             (
@@ -498,6 +751,11 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 workflow_json,
                 layout_json,
                 settings_json,
+                storage_mode,
+                (version_row or {}).get("encryption_policy_id"),
+                (version_row or {}).get("encrypted_workflow_ref"),
+                (version_row or {}).get("workflow_ciphertext_hash"),
+                (version_row or {}).get("plaintext_workflow_hash"),
                 workflow_id,
             ),
         )
@@ -1020,6 +1278,8 @@ class StrategyStudioWorkflowDefinitionStore:
         *,
         repository: _StrategyStudioJsonConfigRepository | None = None,
         workspace_store: StrategyStudioWorkspaceStore | None = None,
+        workflow_encryption_settings_provider: WorkflowEncryptionSettingsProvider | None = None,
+        workflow_storage_codec: WorkflowStorageCodec | None = None,
     ) -> None:
         self._path = path
         self._repository = repository
@@ -1028,6 +1288,10 @@ class StrategyStudioWorkflowDefinitionStore:
         self._item_updated_at: dict[str, str | None] = {}
         self._selected_workflow_id: str | None = None
         self._updated_at: str | None = None
+        self._workflow_encryption_settings_provider = (
+            workflow_encryption_settings_provider or StaticWorkflowEncryptionSettingsProvider()
+        )
+        self._workflow_storage_codec = workflow_storage_codec or UnconfiguredWorkflowStorageCodec()
 
     @property
     def updated_at(self) -> str | None:
@@ -1037,10 +1301,14 @@ class StrategyStudioWorkflowDefinitionStore:
     def selected_workflow_id(self) -> str | None:
         return self._selected_workflow_id
 
+    @property
+    def repository(self) -> _StrategyStudioJsonConfigRepository | None:
+        return self._repository
+
     async def initialize(self) -> None:
         if self._repository is not None:
             if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
-                loaded = await self._repository.load()
+                loaded = await self._repository.load(codec=self._workflow_storage_codec)
                 if loaded is not None:
                     items, selected_workflow_id, updated_at = loaded
                     self._items = {
@@ -1116,11 +1384,14 @@ class StrategyStudioWorkflowDefinitionStore:
         if self._selected_workflow_id not in self._items:
             self._selected_workflow_id = workflow.workflow_id
         if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
+            settings = await self._workflow_encryption_settings_provider.current()
+            storage_payload = await self._workflow_storage_codec.encode_for_storage(workflow, settings=settings)
             self._updated_at = await self._repository.save_workflow(
                 workflow,
                 source_workspace_id=source_workspace_id,
                 record_version=record_version,
                 change_note=change_note,
+                storage_payload=storage_payload,
             )
             self._item_updated_at[workflow.workflow_id] = self._updated_at
             return self._updated_at
@@ -1166,7 +1437,11 @@ class StrategyStudioWorkflowDefinitionStore:
         version: int,
     ) -> tuple[StrategyStudioWorkflowDefinition, str | None]:
         if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
-            return await self._repository.get_workflow_version(workflow_id, version)
+            return await self._repository.get_workflow_version(
+                workflow_id,
+                version,
+                codec=self._workflow_storage_codec,
+            )
         workflow, _ = self.get_workflow(workflow_id)
         if version != 1:
             raise KeyError(workflow_id)
@@ -1178,7 +1453,11 @@ class StrategyStudioWorkflowDefinitionStore:
         version: int,
     ) -> tuple[StrategyStudioWorkflowDefinition, str | None]:
         if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
-            workflow, updated_at = await self._repository.activate_workflow_version(workflow_id, version)
+            workflow, updated_at = await self._repository.activate_workflow_version(
+                workflow_id,
+                version,
+                codec=self._workflow_storage_codec,
+            )
             _, source_workspace_id = self.get_workflow(workflow_id)
             self._items[workflow_id] = (workflow.model_copy(deep=True), source_workspace_id)
             self._updated_at = updated_at or datetime.now(UTC).isoformat()

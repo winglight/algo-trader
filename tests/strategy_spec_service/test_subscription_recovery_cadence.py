@@ -701,10 +701,7 @@ async def test_background_subscription_sync_does_not_execute_unprocessed_live_pu
 
     assert await service.synchronize_running_market_data_subscriptions() is True
 
-    assert calls == [
-        ("sync_history", 8),
-        ("queue_recovery", 8),
-    ]
+    assert calls == [("queue_recovery", 8)]
 
 
 @pytest.mark.asyncio

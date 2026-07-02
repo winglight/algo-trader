@@ -54,6 +54,7 @@ from src.llm import LlmService
 
 from .repository import (
     StrategyStudioBindingStore,
+    StrategyStudioWorkflowDefinitionRepository,
     StrategyStudioWorkflowDefinitionStore,
     StrategyStudioWorkflowRunStore,
     StrategyStudioWorkspaceStore,
@@ -126,6 +127,11 @@ from .schemas import (
 )
 from .workflow_engine import StrategyStudioWorkflowEngine, _bar_timestamp, _infer_interval_seconds_from_timestamps
 from .user_worker_queue import UserWorkerQueue
+from .workflow_encryption import (
+    WorkflowStorageCodec,
+    UnconfiguredWorkflowStorageCodec,
+)
+from .workflow_encryption_migration import WorkflowEncryptionMigrationService
 
 try:  # pragma: no cover - typing only at runtime
     from src.redis_client.pubsub import PubSubChannel
@@ -761,6 +767,7 @@ class StrategyStudioService:
         worker_pool_base_url_template: str = "http://cloud-strategy-studio-worker-{index}:8112",
         user_worker_concurrency: int = 1,
         admin_user_worker_concurrency: int = 0,
+        workflow_storage_codec: WorkflowStorageCodec | None = None,
     ) -> None:
         self._workspace_store = workspace_store
         self._workflow_store = workflow_store
@@ -793,6 +800,7 @@ class StrategyStudioService:
         )
         self._user_worker_concurrency = max(1, int(user_worker_concurrency or 1))
         self._admin_user_worker_concurrency = max(0, int(admin_user_worker_concurrency or 0))
+        self._workflow_storage_codec = workflow_storage_codec or UnconfiguredWorkflowStorageCodec()
         self._worker_pool_active_counts: dict[int, int] = {}
         self._worker_pool_lock = asyncio.Lock()
         self._worker_pool_next_index = 1
@@ -803,6 +811,69 @@ class StrategyStudioService:
             event_emitter=self._record_workflow_event,
             coded_signal_execution_mode=self._coded_signal_execution_mode,
         )
+
+    async def workflow_encryption_storage_stats_async(self) -> dict[str, int]:
+        repository = self._workflow_definition_repository()
+        records = await repository.list_workflow_storage_records()
+        definition_records = [item for item in records if item.get("record_kind") == "definition"]
+        version_records = [item for item in records if item.get("record_kind") == "version"]
+        return {
+            "plaintextWorkflows": sum(1 for item in definition_records if str(item.get("storage_mode") or "plaintext") != "encrypted"),
+            "encryptedWorkflows": sum(1 for item in definition_records if str(item.get("storage_mode") or "") == "encrypted"),
+            "plaintextVersions": sum(1 for item in version_records if str(item.get("storage_mode") or "plaintext") != "encrypted"),
+            "encryptedVersions": sum(1 for item in version_records if str(item.get("storage_mode") or "") == "encrypted"),
+        }
+
+    async def migrate_workflows_to_encrypted(
+        self,
+        *,
+        policy_id: str,
+        requested_by: str,
+    ) -> dict[str, Any]:
+        service = WorkflowEncryptionMigrationService(
+            repository=self._workflow_definition_repository(),
+            codec=self._workflow_storage_codec,
+        )
+        result = await service.migrate_all_to_encrypted(policy_id=policy_id, requested_by=requested_by)
+        return self._workflow_encryption_migration_result_payload(result)
+
+    async def migrate_workflows_to_plaintext(
+        self,
+        *,
+        requested_by: str,
+        confirm: str,
+    ) -> dict[str, Any]:
+        service = WorkflowEncryptionMigrationService(
+            repository=self._workflow_definition_repository(),
+            codec=self._workflow_storage_codec,
+        )
+        result = await service.migrate_all_to_plaintext(requested_by=requested_by, confirm=confirm)
+        return self._workflow_encryption_migration_result_payload(result)
+
+    def _workflow_definition_repository(self) -> StrategyStudioWorkflowDefinitionRepository:
+        if self._workflow_store is None or not isinstance(self._workflow_store.repository, StrategyStudioWorkflowDefinitionRepository):
+            raise RuntimeError("workflow definition repository is not configured")
+        return self._workflow_store.repository
+
+    @staticmethod
+    def _workflow_encryption_migration_result_payload(result: Any) -> dict[str, Any]:
+        return {
+            "targetMode": result.target_mode,
+            "requestedBy": result.requested_by,
+            "migrated": result.migrated,
+            "skipped": result.skipped,
+            "failed": result.failed,
+            "items": [
+                {
+                    "workflowId": item.workflow_id,
+                    "version": item.version,
+                    "status": item.status,
+                    "storageMode": item.storage_mode,
+                    "reason": item.reason,
+                }
+                for item in result.items
+            ],
+        }
 
     def update_market_data_client(
         self,

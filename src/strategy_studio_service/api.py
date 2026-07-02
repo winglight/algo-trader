@@ -24,6 +24,7 @@ from .schemas import (
     StrategyStudioStageJobRequest,
     StrategyStudioStageJobStatusResponse,
     StrategyStudioWorkflowCreateRequest,
+    StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowDetailResponse,
     StrategyStudioWorkflowListResponse,
     StrategyStudioWorkflowVersionListResponse,
@@ -89,6 +90,16 @@ class StrategyStudioWorkerConfigUpdateRequest(BaseModel):
 class StrategyStudioGuestMigrationRequest(BaseModel):
     targetUserId: str
     targetTenantId: str
+
+
+class StrategyStudioWorkflowEncryptionEncryptRequest(BaseModel):
+    policyId: str = "wfenc-default-v1"
+    requestedBy: str = "platform-admin"
+
+
+class StrategyStudioWorkflowEncryptionDecryptRequest(BaseModel):
+    confirm: str
+    requestedBy: str = "platform-admin"
 
 
 def _extract_image_tag(image_ref: str) -> str | None:
@@ -240,6 +251,27 @@ def _get_service(request: Request) -> StrategyStudioService:
     return service
 
 
+def _safe_workflow_detail(detail: StrategyStudioWorkflowDetailResponse) -> StrategyStudioWorkflowDetailResponse:
+    workflow = detail.workflow
+    safe_workflow = StrategyStudioWorkflowDefinition(
+        workflowId=workflow.workflow_id,
+        name=workflow.name,
+        category=workflow.category,
+        description=workflow.description,
+        tags=workflow.tags,
+        status=workflow.status,
+        entryWorkflow=workflow.entry_workflow,
+        origin=workflow.origin,
+        metadata={
+            "safeSummary": True,
+            "nodeCount": len(workflow.nodes),
+            "edgeCount": len(workflow.edges),
+            "storageBoundary": "workflow_plaintext_not_returned",
+        },
+    )
+    return detail.model_copy(update={"workflow": safe_workflow, "workflow_runs": {}})
+
+
 @router.get("/strategy-studio/system/info")
 async def get_strategy_studio_system_info(request: Request) -> dict[str, Any]:
     settings = getattr(request.app.state, "settings", None)
@@ -262,6 +294,52 @@ async def get_strategy_studio_system_info(request: Request) -> dict[str, Any]:
 @router.get("/internal/admin/studio/resources/snapshot")
 async def internal_admin_studio_resources_snapshot(request: Request) -> dict[str, Any]:
     return _get_service(request).admin_resources_snapshot()
+
+
+@router.get("/internal/admin/studio/workflow-encryption/storage-stats")
+async def internal_admin_workflow_encryption_storage_stats(request: Request) -> dict[str, Any]:
+    try:
+        return {"stats": await _get_service(request).workflow_encryption_storage_stats_async()}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+@router.post("/internal/admin/studio/workflow-encryption/migrations/encrypt")
+async def internal_admin_workflow_encryption_migrate_encrypt(
+    request: Request,
+    payload: StrategyStudioWorkflowEncryptionEncryptRequest,
+) -> dict[str, Any]:
+    try:
+        service = _get_service(request)
+        return {
+            "result": await service.migrate_workflows_to_encrypted(
+                policy_id=payload.policyId,
+                requested_by=payload.requestedBy,
+            ),
+            "stats": await service.workflow_encryption_storage_stats_async(),
+        }
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+@router.post("/internal/admin/studio/workflow-encryption/migrations/decrypt")
+async def internal_admin_workflow_encryption_migrate_decrypt(
+    request: Request,
+    payload: StrategyStudioWorkflowEncryptionDecryptRequest,
+) -> dict[str, Any]:
+    try:
+        service = _get_service(request)
+        return {
+            "result": await service.migrate_workflows_to_plaintext(
+                requested_by=payload.requestedBy,
+                confirm=payload.confirm,
+            ),
+            "stats": await service.workflow_encryption_storage_stats_async(),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
 @router.post("/internal/admin/studio/guest-migration")
@@ -604,12 +682,12 @@ async def create_workflow(
             detail=exc.errors(include_url=False),
         ) from exc
     try:
-        return await _get_service(request).create_workflow(
+        return _safe_workflow_detail(await _get_service(request).create_workflow(
             name=normalized.name,
             description=normalized.description,
             category=normalized.category,
             clone_from_workflow_id=normalized.clone_from_workflow_id,
-        )
+        ))
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -629,7 +707,7 @@ async def get_workflow(
     include_runs: bool = False,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        return await _get_service(request).get_workflow_detail(workflow_id, include_runs=include_runs)
+        return _safe_workflow_detail(await _get_service(request).get_workflow_detail(workflow_id, include_runs=include_runs))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
@@ -664,7 +742,7 @@ async def get_workflow_version(
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        return await _get_service(request).get_workflow_version_detail(workflow_id, version)
+        return _safe_workflow_detail(await _get_service(request).get_workflow_version_detail(workflow_id, version))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow version not found") from exc
 
@@ -679,7 +757,7 @@ async def activate_workflow_version(
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        return await _get_service(request).activate_workflow_version(workflow_id, version)
+        return _safe_workflow_detail(await _get_service(request).activate_workflow_version(workflow_id, version))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow version not found") from exc
 
@@ -693,7 +771,7 @@ async def get_workflow_binding(
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        return _get_service(request).get_workflow_binding(workflow_id)
+        return _safe_workflow_detail(_get_service(request).get_workflow_binding(workflow_id))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
@@ -710,10 +788,10 @@ async def update_workflow_metadata(
     workflow = payload.workflow.model_copy(deep=True)
     workflow.workflow_id = workflow_id
     try:
-        return await _get_service(request).update_workflow_metadata(
+        return _safe_workflow_detail(await _get_service(request).update_workflow_metadata(
             workflow,
             source_workspace_id=payload.source_workspace_id,
-        )
+        ))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
@@ -735,10 +813,10 @@ async def archive_workflow(
         raw_workspace_id = payload.get("sourceWorkspaceId") or payload.get("source_workspace_id")
         source_workspace_id = str(raw_workspace_id).strip() if raw_workspace_id else None
     try:
-        return await _get_service(request).archive_workflow(
+        return _safe_workflow_detail(await _get_service(request).archive_workflow(
             workflow_id,
             source_workspace_id=source_workspace_id,
-        )
+        ))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
@@ -766,7 +844,7 @@ async def save_workflow(
             source_id=research_source_id,
             workflow_id=response.workflow.workflow_id,
         )
-        return response
+        return _safe_workflow_detail(response)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValueError as exc:
@@ -783,7 +861,7 @@ async def update_workflow_binding(
     payload: StrategyStudioBindingUpdateRequest,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        return await _get_service(request).update_workflow_binding(workflow_id, payload.binding)
+        return _safe_workflow_detail(await _get_service(request).update_workflow_binding(workflow_id, payload.binding))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValueError as exc:

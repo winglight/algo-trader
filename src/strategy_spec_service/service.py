@@ -844,7 +844,6 @@ class StrategySpecService:
                         history_snapshots=history_snapshots,
                     ):
                         continue
-                await self._sync_history_cache_targets(projected)
                 if snapshots_available:
                     recovery_status = self._trigger_missing_market_data_subscription_recovery(
                         projected,

@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from src.strategy_studio_service.api import _safe_workflow_detail
+from src.strategy_studio_service.repository import StrategyStudioWorkflowDefinitionRepository, StrategyStudioWorkflowDefinitionStore
+from src.strategy_studio_service.schemas import (
+    StrategyStudioWorkflowDefinition,
+    StrategyStudioWorkflowDetailResponse,
+    StrategyStudioWorkflowNode,
+)
+from src.strategy_studio_service.workflow_encryption import InlineAesGcmWorkflowStorageCodec, UnconfiguredWorkflowStorageCodec
+from src.strategy_studio_service.workflow_encryption import StaticWorkflowEncryptionSettingsProvider, WorkflowEncryptionSettings
+from src.strategy_studio_service.workflow_encryption_migration import WorkflowEncryptionMigrationService
+
+
+class _FakeWorkflowRepository:
+    def __init__(self) -> None:
+        self.records: list[dict[str, Any]] = [
+            {
+                "record_kind": "definition",
+                "workflow_id": "wf_1",
+                "version": 1,
+                "workflow_json": json.dumps({"workflowId": "wf_1", "name": "Workflow One"}),
+                "storage_mode": "plaintext",
+                "encryption_policy_id": None,
+                "encrypted_workflow_ref": None,
+                "workflow_ciphertext_hash": None,
+                "plaintext_workflow_hash": None,
+            }
+        ]
+        self.updated: list[dict[str, Any]] = []
+
+    async def list_workflow_storage_records(self) -> list[dict[str, Any]]:
+        return [dict(item) for item in self.records]
+
+    async def update_workflow_storage_metadata(self, **payload: Any) -> None:
+        self.updated.append(payload)
+        for record in self.records:
+            if record["record_kind"] != payload["record_kind"]:
+                continue
+            if record["workflow_id"] != payload["workflow_id"]:
+                continue
+            if record.get("version") != payload.get("version"):
+                continue
+            record["storage_mode"] = payload["storage_mode"]
+            record["workflow_json"] = payload["workflow_json"] or record["workflow_json"]
+            record["encryption_policy_id"] = payload["encryption_policy_id"]
+            record["encrypted_workflow_ref"] = payload["encrypted_workflow_ref"]
+            record["workflow_ciphertext_hash"] = payload["workflow_ciphertext_hash"]
+            record["plaintext_workflow_hash"] = payload["plaintext_workflow_hash"]
+
+
+@pytest.mark.asyncio()
+async def test_encrypt_migration_fails_without_real_codec() -> None:
+    repository = _FakeWorkflowRepository()
+    service = WorkflowEncryptionMigrationService(
+        repository=repository,  # type: ignore[arg-type]
+        codec=UnconfiguredWorkflowStorageCodec(),
+    )
+
+    result = await service.migrate_all_to_encrypted(
+        policy_id="wfenc-default-v1",
+        requested_by="admin@example.com",
+    )
+
+    assert result.migrated == 0
+    assert result.skipped == 0
+    assert result.failed == 1
+    assert result.items[0].status == "failed"
+    assert result.items[0].reason == "WorkflowEncryptionUnavailable"
+    assert repository.updated == []
+
+
+@pytest.mark.asyncio()
+async def test_plaintext_migration_skips_plaintext_records() -> None:
+    repository = _FakeWorkflowRepository()
+    service = WorkflowEncryptionMigrationService(
+        repository=repository,  # type: ignore[arg-type]
+        codec=UnconfiguredWorkflowStorageCodec(),
+    )
+
+    result = await service.migrate_all_to_plaintext(
+        requested_by="admin@example.com",
+        confirm="DECRYPT_WORKFLOWS_TO_PLAINTEXT",
+    )
+
+    assert result.migrated == 0
+    assert result.skipped == 1
+    assert result.failed == 0
+    assert repository.updated == []
+
+
+@pytest.mark.asyncio()
+async def test_encrypt_and_decrypt_migration_with_aes_gcm_codec() -> None:
+    repository = _FakeWorkflowRepository()
+    service = WorkflowEncryptionMigrationService(
+        repository=repository,  # type: ignore[arg-type]
+        codec=InlineAesGcmWorkflowStorageCodec(master_key=b"0" * 32),
+    )
+
+    encrypted = await service.migrate_all_to_encrypted(
+        policy_id="wfenc-default-v1",
+        requested_by="admin@example.com",
+    )
+
+    assert encrypted.migrated == 1
+    assert encrypted.failed == 0
+    assert repository.records[0]["storage_mode"] == "encrypted"
+    assert "Workflow One" not in repository.records[0]["workflow_json"]
+    assert repository.records[0]["encrypted_workflow_ref"].startswith("wfenc://inline/workflow/wf_1/")
+    assert repository.records[0]["workflow_ciphertext_hash"].startswith("sha256:")
+
+    decrypted = await service.migrate_all_to_plaintext(
+        requested_by="admin@example.com",
+        confirm="DECRYPT_WORKFLOWS_TO_PLAINTEXT",
+    )
+
+    assert decrypted.migrated == 1
+    assert decrypted.failed == 0
+    assert repository.records[0]["storage_mode"] == "plaintext"
+    assert "Workflow One" in repository.records[0]["workflow_json"]
+    assert repository.records[0]["encrypted_workflow_ref"] is None
+
+
+class _CapturingWorkflowRepository(StrategyStudioWorkflowDefinitionRepository):
+    def __init__(self) -> None:
+        super().__init__(lambda: None)  # type: ignore[arg-type]
+        self.payloads: list[dict[str, Any]] = []
+
+    async def save_workflow(self, workflow, *, source_workspace_id, record_version=True, change_note=None, storage_payload=None):  # type: ignore[override, no-untyped-def]
+        assert storage_payload is not None
+        self.payloads.append({
+            "workflowId": workflow.workflow_id,
+            "storageMode": storage_payload.storage_mode,
+            "workflowJson": storage_payload.workflow_json,
+            "encryptedWorkflowRef": storage_payload.encrypted_workflow_ref,
+            "ciphertextHash": storage_payload.workflow_ciphertext_hash,
+        })
+        return "2026-07-02T00:00:00+00:00"
+
+
+@pytest.mark.asyncio()
+async def test_store_save_workflow_encrypts_when_setting_enabled() -> None:
+    repository = _CapturingWorkflowRepository()
+    store = StrategyStudioWorkflowDefinitionStore(
+        repository=repository,
+        workflow_encryption_settings_provider=StaticWorkflowEncryptionSettingsProvider(
+            WorkflowEncryptionSettings(enabled=True, active_policy_id="wfenc-default-v1")
+        ),
+        workflow_storage_codec=InlineAesGcmWorkflowStorageCodec(master_key=b"1" * 32),
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf_save_enc",
+        name="Save Encrypted",
+        nodes=[StrategyStudioWorkflowNode(nodeId="node_1", type="decision.test", title="Node", config={"secret": "do-not-return"})],
+    )
+
+    await store.save_workflow(workflow, source_workspace_id="workspace_1")
+
+    payload = repository.payloads[0]
+    assert payload["storageMode"] == "encrypted"
+    assert payload["encryptedWorkflowRef"].startswith("wfenc://inline/workflow/wf_save_enc/")
+    assert "do-not-return" not in payload["workflowJson"]
+
+
+@pytest.mark.asyncio()
+async def test_store_save_workflow_writes_plaintext_when_setting_disabled() -> None:
+    repository = _CapturingWorkflowRepository()
+    store = StrategyStudioWorkflowDefinitionStore(
+        repository=repository,
+        workflow_encryption_settings_provider=StaticWorkflowEncryptionSettingsProvider(
+            WorkflowEncryptionSettings(enabled=False)
+        ),
+        workflow_storage_codec=InlineAesGcmWorkflowStorageCodec(master_key=b"1" * 32),
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf_save_plain",
+        name="Save Plain",
+        nodes=[StrategyStudioWorkflowNode(nodeId="node_1", type="decision.test", title="Node", config={"visible": "plain"})],
+    )
+
+    await store.save_workflow(workflow, source_workspace_id="workspace_1")
+
+    payload = repository.payloads[0]
+    assert payload["storageMode"] == "plaintext"
+    assert payload["encryptedWorkflowRef"] is None
+    assert "plain" in payload["workflowJson"]
+
+
+def test_safe_workflow_detail_removes_nodes_edges_and_config() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf_safe",
+        name="Safe",
+        nodes=[StrategyStudioWorkflowNode(nodeId="node_1", type="decision.test", title="Node", config={"secret": "hidden"})],
+    )
+    detail = StrategyStudioWorkflowDetailResponse(workflow=workflow, sourceWorkspaceId="workspace_1")
+
+    safe = _safe_workflow_detail(detail)
+
+    assert safe.workflow.workflow_id == "wf_safe"
+    assert safe.workflow.nodes == []
+    assert safe.workflow.edges == []
+    assert safe.workflow.metadata["safeSummary"] is True
+    assert safe.workflow.metadata["nodeCount"] == 1
