@@ -825,4 +825,4 @@ async def test_active_atr_timeframe_matches_contract_symbol_by_root() -> None:
     service.engine.upsert_rule(rule)
 
     assert service.active_atr_timeframe_for_symbol("MNQM26") == "5m"
-    assert service.atr_targets_for_symbol_and_source("MNQM26", "1m") == ("5m",)
+    assert service.atr_targets_for_symbol_and_source("MNQM26", "5m") == ("5m",)

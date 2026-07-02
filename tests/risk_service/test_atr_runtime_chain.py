@@ -28,7 +28,7 @@ def test_strategy_exit_atr_rules_request_default_5m_bar_subscription() -> None:
     targets = service._collect_rule_subscription_targets()
 
     assert targets == {
-        ("MNQ", "bar_1m"): {"mnq:strategy_exit"},
+        ("MNQ", "bar_5m"): {"mnq:strategy_exit"},
     }
 
 
@@ -366,9 +366,9 @@ async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
                     historical_bars=[],
                 ),
                 SimpleNamespace(
-                    subscription_id="MNQ|bar_1m",
+                    subscription_id="MNQ|bar_5m",
                     symbol="MNQ",
-                    timeframe="bar_1m",
+                    timeframe="bar_5m",
                     subscribers=[{"owner_id": "risk-service"}],
                     dom_subscribers=[],
                     ticker_subscribers=[],
@@ -428,7 +428,7 @@ async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
     synced = await service.refresh_market_data_subscriptions()
 
     assert synced is True
-    assert helper.ensure_calls == [("MNQ", None), ("MNQ", "bar_1m")]
+    assert helper.ensure_calls == [("MNQ", None), ("MNQ", "bar_5m")]
     assert helper.fetch_calls == []
     assert await store.get_atr("MNQ", "5m") is not None
 
@@ -489,9 +489,9 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
                     historical_bars=[],
                 ),
                 SimpleNamespace(
-                    subscription_id="MNQ|bar_1m",
+                    subscription_id="MNQ|bar_5m",
                     symbol="MNQ",
-                    timeframe="bar_1m",
+                    timeframe="bar_5m",
                     subscribers=[{"owner_id": "risk-service"}],
                     dom_subscribers=[],
                     ticker_subscribers=[],
@@ -542,7 +542,7 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
     synced = await service.refresh_market_data_subscriptions()
 
     assert synced is True
-    assert helper.ensure_calls == [("MNQ", None), ("MNQ", "bar_1m")]
+    assert helper.ensure_calls == [("MNQ", None), ("MNQ", "bar_5m")]
     assert helper.list_calls >= 1
     assert helper.fetch_calls == 0
     assert await store.get_atr("MNQ", "5m") is not None
@@ -584,9 +584,9 @@ async def test_subscription_sync_does_not_refetch_historical_when_atr_is_cached(
         async def list_subscriptions(self) -> list[SimpleNamespace]:
             return [
                 SimpleNamespace(
-                    subscription_id="MNQ|bar_1m",
+                    subscription_id="MNQ|bar_5m",
                     symbol="MNQ",
-                    timeframe="bar_1m",
+                    timeframe="bar_5m",
                     subscribers=[{"owner_id": "risk-service"}],
                     dom_subscribers=[],
                     ticker_subscribers=[],
@@ -639,7 +639,7 @@ async def test_subscription_sync_does_not_refetch_historical_when_atr_is_cached(
 
 
 @pytest.mark.asyncio
-async def test_bar_1m_payload_backfills_5m_atr_from_live_subscription_cache() -> None:
+async def test_bar_5m_payload_backfills_5m_atr_from_live_subscription_cache() -> None:
     class _FakeMarketDataHelper:
         def __init__(self, bars: list[dict[str, object]]) -> None:
             self._bars = bars
@@ -647,7 +647,7 @@ async def test_bar_1m_payload_backfills_5m_atr_from_live_subscription_cache() ->
         async def list_subscriptions(self) -> list[SimpleNamespace]:
             return [
                 SimpleNamespace(
-                    subscription_id="MNQ|bar_1m",
+                    subscription_id="MNQ|bar_5m",
                     historical_bars=list(self._bars),
                 )
             ]
@@ -693,7 +693,7 @@ async def test_bar_1m_payload_backfills_5m_atr_from_live_subscription_cache() ->
     symbol = await monitor._update_daily_atr(
         {
             "symbol": "MNQ",
-            "timeframe": "bar_1m",
+            "timeframe": "bar_5m",
             "bar": {
                 "timestamp": datetime(2026, 3, 4, tzinfo=timezone.utc).isoformat(),
                 "high": 24601.0,

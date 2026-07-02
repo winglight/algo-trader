@@ -652,14 +652,7 @@ class RiskService:
         target_seconds = self._interval_seconds(target_token)
         if target_seconds is None:
             return None
-        source_token = "1m"
-        for candidate in ("1m", "1h", "1d", "1w"):
-            candidate_seconds = self._interval_seconds(candidate)
-            if candidate_seconds is None or candidate_seconds > target_seconds:
-                continue
-            if target_seconds % candidate_seconds == 0:
-                source_token = candidate
-        return target_token, source_token
+        return target_token, target_token
 
     def _rule_uses_atr(self, rule: RiskRule) -> bool:
         if (rule.rule_type or "").strip().lower() != "strategy_exit":
