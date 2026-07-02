@@ -60,16 +60,6 @@ GENERATOR_OUTPUTS: dict[str, str] = {
 def _run_generators(generator_scripts: Iterable[str], *, output_dir: pathlib.Path | None = None) -> None:
     script_dir = pathlib.Path(__file__).resolve().parent
     python_executable = os.environ.get("ENV_GEN_PYTHON", "python")
-    # Client IDs increase by 10 per service to avoid accidental reuse:
-    # Account=10, Market Data=20, Optimizer=30, Orders=40, Risk=50, Strategy=60.
-    client_id_mapping = {
-        "generate_account_env.py": 10,
-        "generate_market_data_env.py": 20,
-        "generate_optimizer_env.py": 30,
-        "generate_orders_env.py": 40,
-        "generate_risk_env.py": 50,
-        "generate_strategy_env.py": 60,
-    }
 
     for script_name in generator_scripts:
         script_path = script_dir / script_name
@@ -78,8 +68,6 @@ def _run_generators(generator_scripts: Iterable[str], *, output_dir: pathlib.Pat
             continue
         print(f"Running {script_name}...")
         env = os.environ.copy()
-        if script_name in client_id_mapping:
-            env["IB_CLIENT_ID"] = str(client_id_mapping[script_name])
         cmd = [python_executable, str(script_path), "--overwrite"]
         dest_path: pathlib.Path | None = None
         target_rel = GENERATOR_OUTPUTS.get(script_name)
@@ -126,36 +114,6 @@ def _run_generators(generator_scripts: Iterable[str], *, output_dir: pathlib.Pat
         _synchronise_url_hosts_in_file(output_dir / ".env.container")
     else:
         print(f"Environment files generated in {ROOT_DIR / 'config'}")
-        _synchronise_root_env_service_urls()
-
-
-def _load_service_registry_url(
-    env_path: pathlib.Path,
-    *,
-    registry_prefix: str,
-) -> str | None:
-    if not env_path.exists():
-        return None
-
-    values = load_env_file(env_path)
-    explicit_url = values.get(f"{registry_prefix}_SERVICE_REGISTRY_URL")
-    if explicit_url:
-        return explicit_url
-
-    scheme = values.get(f"{registry_prefix}_SERVICE_REGISTRY_SCHEME")
-    host = values.get(f"{registry_prefix}_SERVICE_REGISTRY_HOST")
-    port = values.get(f"{registry_prefix}_SERVICE_REGISTRY_PORT")
-
-    if not (scheme and host and port):
-        return None
-
-    scheme = str(scheme).strip()
-    host = str(host).strip()
-    port = str(port).strip()
-    if not scheme or not host or not port:
-        return None
-
-    return f"{scheme}://{host}:{port}"
 
 
 def _load_service_registry_host(
@@ -171,38 +129,6 @@ def _load_service_registry_host(
     if not host:
         return None
     return str(host).strip() or None
-
-
-def _update_root_env(values: dict[str, str]) -> None:
-    if not values:
-        return
-
-    template_path = ROOT_DIR / ".env.example"
-    output_path = ROOT_DIR / ".env"
-    if not output_path.exists() or not template_path.exists():
-        return
-
-    template_values = load_env_file(template_path, keep_quotes=True)
-    current_values = load_env_file(output_path, keep_quotes=True)
-
-    changed = False
-    for key, value in values.items():
-        if not value:
-            continue
-        text = str(value)
-        if current_values.get(key) == text:
-            continue
-        current_values[key] = text
-        changed = True
-
-    if not changed:
-        return
-
-    merged: dict[str, str] = dict(template_values)
-    merged.update(current_values)
-
-    rendered = render_env_template(template_path, merged)
-    output_path.write_text(rendered, encoding="utf-8")
 
 
 def _copy_config_files(output_dir: pathlib.Path) -> None:
@@ -221,42 +147,8 @@ def _copy_config_files(output_dir: pathlib.Path) -> None:
         shutil.copy2(source, destination)
 
 
-def _synchronise_root_env_service_urls() -> None:
-    updates: dict[str, str] = {}
-
-    ai_url = _load_service_registry_url(
-        ROOT_DIR / "config/ai_model_ops_service.env",
-        registry_prefix="AI_MODEL_OPS",
-    )
-    if ai_url:
-        updates["AI_MODEL_OPS_SERVICE_URL"] = ai_url
-
-    news_url = _load_service_registry_url(
-        ROOT_DIR / "config/news_service.env",
-        registry_prefix="NEWS_SERVICE",
-    )
-    if news_url:
-        updates["NEWS_SERVICE_URL"] = news_url
-
-    _update_root_env(updates)
-
-
 def _synchronise_env_service_urls_in_dir(output_dir: pathlib.Path) -> None:
     updates: dict[str, str] = {}
-
-    ai_url = _load_service_registry_url(
-        output_dir / "config/ai_model_ops_service.env",
-        registry_prefix="AI_MODEL_OPS",
-    )
-    if ai_url:
-        updates["AI_MODEL_OPS_SERVICE_URL"] = ai_url
-
-    news_url = _load_service_registry_url(
-        output_dir / "config/news_service.env",
-        registry_prefix="NEWS_SERVICE",
-    )
-    if news_url:
-        updates["NEWS_SERVICE_URL"] = news_url
 
     account_host = _load_service_registry_host(
         output_dir / "config/account_service.env",
@@ -326,10 +218,22 @@ def _synchronise_url_hosts_in_file(path: pathlib.Path) -> None:
     if not path.exists():
         return
     base_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
+    file_values = load_env_file(path, keep_quotes=True)
     redis_url = base_env.get("REDIS_URL")
     mariadb_url = base_env.get("MARIADB_URL")
-    ib_host = resolve_ib_gateway_host(base_env.get("IB_GATEWAY_HOST"))
-    ib_port = base_env.get("IB_GATEWAY_PORT")
+    ib_host = None
+    ib_port = None
+    if path.name == "broker_runner_service.env":
+        ib_host = resolve_ib_gateway_host(
+            base_env.get("BROKER_RUNNER_IB_GATEWAY_HOST")
+            or file_values.get("BROKER_RUNNER_IB_GATEWAY_HOST")
+            or base_env.get("IB_GATEWAY_HOST")
+        )
+        ib_port = (
+            base_env.get("BROKER_RUNNER_IB_GATEWAY_PORT")
+            or file_values.get("BROKER_RUNNER_IB_GATEWAY_PORT")
+            or base_env.get("IB_GATEWAY_PORT")
+        )
     if not any((redis_url, mariadb_url, ib_host, ib_port)):
         return
 

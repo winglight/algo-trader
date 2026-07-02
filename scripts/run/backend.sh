@@ -1424,6 +1424,9 @@ run_service() {
       market_data)
         grep -Eq '^(MARKET_DATA_IB_|IB_GATEWAY_|IB_CLIENT_ID=|IB_MARKET_DATA_)' "$stale_path"
         ;;
+      risk|strategy|ai_model_ops|news|audit|sim|strategy_studio)
+        grep -Eq '^IB_GATEWAY_' "$stale_path"
+        ;;
       broker_runner)
         ! grep -q '^REDIS_URL=.*@redis:6379' "$stale_path"
         ;;
