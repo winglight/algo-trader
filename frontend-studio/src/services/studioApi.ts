@@ -1678,6 +1678,7 @@ export interface StudioResearchBatchRun {
   runId: string;
   status: string;
   startedAt?: string | null;
+  resumedAt?: string | null;
   finishedAt?: string | null;
   initial: Record<string, unknown>;
   totals: Record<string, unknown>;
@@ -1686,6 +1687,7 @@ export interface StudioResearchBatchRun {
   logs: string[];
   llmPausedUntil?: string | null;
   currentSourceId?: string | null;
+  currentSourceTitle?: string | null;
 }
 
 export interface StudioResearchBatchSnapshot {

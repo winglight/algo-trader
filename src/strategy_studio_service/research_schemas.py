@@ -140,6 +140,7 @@ class StudioResearchBatchRunSummary(BaseModel):
     user_id: str | None = Field(default=None, alias="userId")
     status: str
     started_at: str | None = Field(default=None, alias="startedAt")
+    resumed_at: str | None = Field(default=None, alias="resumedAt")
     finished_at: str | None = Field(default=None, alias="finishedAt")
     initial: dict[str, Any] = Field(default_factory=dict)
     totals: dict[str, Any] = Field(default_factory=dict)
@@ -148,6 +149,7 @@ class StudioResearchBatchRunSummary(BaseModel):
     logs: list[str] = Field(default_factory=list)
     llm_paused_until: str | None = Field(default=None, alias="llmPausedUntil")
     current_source_id: str | None = Field(default=None, alias="currentSourceId")
+    current_source_title: str | None = Field(default=None, alias="currentSourceTitle")
 
 
 class StudioResearchBatchRunResponse(BaseModel):

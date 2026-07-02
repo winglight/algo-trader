@@ -15,7 +15,7 @@ from src.strategy_studio_service.research_schemas import (
     StudioResearchGenerateWorkflowRequest,
     StudioResearchSettings,
 )
-from src.strategy_studio_service.research_service import StudioResearchService
+from src.strategy_studio_service.research_service import ResearchEvaluationError, StudioResearchService
 from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition
 from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
 
@@ -295,6 +295,41 @@ class _ResearchRepository:
         return deepcopy(self.action) if self.action is not None else None
 
 
+class _BatchResearchRepository:
+    def __init__(self) -> None:
+        self.run: dict[str, Any] = {
+            "runId": "idea_batch_resume",
+            "tenantId": "default",
+            "workspaceId": "workspace-test",
+            "userId": "guest",
+            "status": "paused",
+            "startedAt": "2026-07-02T01:00:00",
+            "finishedAt": None,
+            "initial": {"needCrawl": 2, "needEvaluate": 3, "needWorkflow": 1},
+            "totals": {"crawled": 1, "evaluated": 1, "workflowGenerated": 0},
+            "evaluationResults": [],
+            "errors": [],
+            "logs": ["batch run paused by user"],
+            "llmPausedUntil": None,
+            "currentSourceId": "src_resume",
+            "currentSourceTitle": None,
+        }
+        self.source = {
+            "sourceId": "src_resume",
+            "title": "Resume Candidate Idea",
+        }
+
+    async def get_source(self, source_id: str) -> dict[str, Any] | None:
+        return deepcopy(self.source) if source_id == self.source["sourceId"] else None
+
+    async def get_batch_run(self, run_id: str) -> dict[str, Any] | None:
+        return deepcopy(self.run) if run_id == self.run["runId"] else None
+
+    async def save_batch_run(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        self.run = deepcopy(dict(payload))
+        return deepcopy(self.run)
+
+
 class _MultiResearchRepository:
     def __init__(self) -> None:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -424,6 +459,65 @@ def test_crawl_failure_pushes_run_and_source_snapshots() -> None:
         assert event["source"]["source"]["crawlError"] == "render timeout"
 
     asyncio.run(scenario())
+
+
+def test_resume_batch_run_persists_resumed_status() -> None:
+    async def scenario() -> None:
+        repository = _BatchResearchRepository()
+        publisher = _CapturePublisher()
+        service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
+        scheduled: list[str] = []
+        service._schedule_batch_run = scheduled.append  # type: ignore[method-assign]
+
+        resumed = await service.resume_batch_run("idea_batch_resume")
+        stored = await repository.get_batch_run("idea_batch_resume")
+
+        assert resumed.status == "queued"
+        assert stored is not None
+        assert stored["status"] == "queued"
+        assert stored["currentSourceId"] == "src_resume"
+        assert stored["currentSourceTitle"] == "Resume Candidate Idea"
+        assert stored["resumedAt"] is not None
+        assert stored["logs"][-1].endswith("batch run resumed by user")
+        assert scheduled == ["idea_batch_resume"]
+        resumed_events = [
+            payload
+            for channel, payload in publisher.messages
+            if channel == "strategy_studio.research" and payload.get("eventType") == "research.batch.resumed"
+        ]
+        assert resumed_events
+        assert resumed_events[-1]["run"]["status"] == "queued"
+
+    asyncio.run(scenario())
+
+
+def test_batch_error_detail_includes_llm_timeout_context() -> None:
+    error = ResearchEvaluationError(
+        "ReadTimeout",
+        status="llm_request_failed",
+        llm_log_id="llm_log_timeout",
+        duration_ms=300027.33,
+        timeout_seconds=300,
+        model="gpt-4o-mini",
+    )
+    detail = StudioResearchService._batch_error_detail(
+        error,
+        stage="process_source",
+        operation="evaluate_source",
+        source={
+            "sourceType": "github",
+            "title": "Slow idea",
+            "url": "https://github.com/example/slow",
+            "source": {},
+        },
+    )
+
+    assert "waited 300s" in detail["message"]
+    assert "configured timeout 300s" in detail["message"]
+    assert detail["llmLogId"] == "llm_log_timeout"
+    assert detail["durationSeconds"] == 300.0
+    assert detail["timeoutSeconds"] == 300
+    assert detail["model"] == "gpt-4o-mini"
 
 
 def test_crawl_run_processes_sources_serially() -> None:

@@ -787,8 +787,10 @@ class StudioResearchRepository(BaseRepository):
         payload.setdefault("userId", row.get("user_id"))
         payload.setdefault("status", row.get("status"))
         payload["startedAt"] = _format_ts(payload.get("startedAt") or row.get("started_at"))
+        payload["resumedAt"] = _format_ts(payload.get("resumedAt"))
         payload["finishedAt"] = _format_ts(payload.get("finishedAt") or row.get("finished_at"))
         payload.setdefault("currentSourceId", row.get("current_source_id"))
+        payload.setdefault("currentSourceTitle", None)
         payload["llmPausedUntil"] = _format_ts(payload.get("llmPausedUntil") or row.get("llm_paused_until"))
         payload.setdefault(
             "initial",

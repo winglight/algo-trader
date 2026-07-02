@@ -1197,12 +1197,17 @@
 
 .batchMeta {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 6px 12px;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
   padding: 10px;
 }
 
-.batchMeta strong,
+.batchMeta div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
 .batchResultList strong,
 .batchErrorList strong,
 .batchRunList strong,
@@ -1210,6 +1215,12 @@
 .batchErrorList p {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.batchMeta strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
 }
 
 .batchColumns {
@@ -1229,6 +1240,12 @@
 .batchRunList {
   display: grid;
   gap: 8px;
+}
+
+.batchErrorList {
+  max-height: 372px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .batchResultList div,
