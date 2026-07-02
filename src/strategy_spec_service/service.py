@@ -6476,6 +6476,25 @@ class StrategySpecService:
                     "isLatestVersion": False,
                     "changeNote": None,
                 }
+                remote_versions = await self._fetch_remote_workflow_versions(
+                    client=client,
+                    cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
+                    workflow_id=workflow_id,
+                )
+                if not isinstance(remote_versions, str):
+                    version_metadata = self._select_remote_workflow_version(
+                        remote_versions,
+                        target_version_number=target_version_number,
+                    )
+                    if version_metadata is not None:
+                        selected_remote.update(
+                            {
+                                "updatedAt": version_metadata.get("updatedAt"),
+                                "isActiveVersion": bool(version_metadata.get("isActiveVersion")),
+                                "isLatestVersion": bool(version_metadata.get("isLatestVersion")),
+                                "changeNote": self._string_or_none(version_metadata.get("changeNote")),
+                            }
+                        )
             if target_version_number is None or target_version_number < 1:
                 raise ValueError("target workflow version is invalid")
             remote_version_label = self._workflow_version_label(target_version_number)
@@ -9577,13 +9596,35 @@ class StrategySpecService:
         )
         if version is None:
             return "cloud workflow detail payload is missing active version"
-        return {
+        active_version = {
             "version": version,
             "updatedAt": self._string_or_none(payload.get("updatedAt")),
             "isActiveVersion": bool(payload.get("isActiveVersion", True)),
             "isLatestVersion": bool(payload.get("isLatestVersion", True)),
             "changeNote": self._string_or_none(payload.get("changeNote")),
         }
+        remote_versions = await self._fetch_remote_workflow_versions(
+            client=client,
+            cloud_base_url=cloud_base_url,
+            workflow_id=workflow_id,
+        )
+        if not isinstance(remote_versions, str):
+            version_metadata = self._select_remote_workflow_version(
+                remote_versions,
+                target_version_number=version,
+            )
+            if version_metadata is not None:
+                active_version.update(
+                    {
+                        "updatedAt": self._string_or_none(version_metadata.get("updatedAt"))
+                        or active_version["updatedAt"],
+                        "isActiveVersion": bool(version_metadata.get("isActiveVersion")),
+                        "isLatestVersion": bool(version_metadata.get("isLatestVersion")),
+                        "changeNote": self._string_or_none(version_metadata.get("changeNote"))
+                        or active_version["changeNote"],
+                    }
+                )
+        return active_version
 
     async def _fetch_remote_workflow_version_spec(
         self,

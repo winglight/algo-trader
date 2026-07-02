@@ -6,7 +6,7 @@
 CREATE TABLE IF NOT EXISTS config (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     config_key VARCHAR(191) NOT NULL,
-    config_value TEXT NULL,
+    config_value LONGTEXT NULL,
     description TEXT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -83,11 +83,14 @@ CREATE TABLE IF NOT EXISTS studio_workflow_versions (
     parent_version INT NULL,
     workflow_json LONGTEXT NOT NULL,
     change_note TEXT NULL,
+    synced_to_preset TINYINT(1) NOT NULL DEFAULT 0,
+    synced_to_preset_at DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_by VARCHAR(191) NULL,
     CONSTRAINT uq_studio_workflow_versions_workflow_version UNIQUE KEY (workflow_id, version)
 );
+
 
 CREATE TABLE IF NOT EXISTS studio_workflow_runs (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -146,6 +149,7 @@ CREATE TABLE IF NOT EXISTS studio_workspace (
     tenant_id VARCHAR(191) NOT NULL,
     name VARCHAR(255) NOT NULL,
     strategy_name VARCHAR(255) NOT NULL,
+    selected_workflow_id VARCHAR(191) NULL,
     is_selected TINYINT(1) NOT NULL DEFAULT 0,
     workspace_json LONGTEXT NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -154,6 +158,7 @@ CREATE TABLE IF NOT EXISTS studio_workspace (
     KEY idx_studio_workspace_selected (is_selected),
     KEY idx_studio_workspace_updated_at (updated_at)
 );
+
 
 CREATE TABLE IF NOT EXISTS studio_artifacts (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -185,6 +190,30 @@ CREATE TABLE IF NOT EXISTS studio_workflow_templates (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT uq_studio_workflow_templates_template_id UNIQUE KEY (template_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_preset (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    preset_id VARCHAR(191) NOT NULL,
+    version_label VARCHAR(64) NOT NULL DEFAULT 'v1',
+    revision_number INT NOT NULL,
+    base_name VARCHAR(255) NULL,
+    name VARCHAR(255) NOT NULL,
+    category VARCHAR(64) NOT NULL DEFAULT 'general',
+    description TEXT NULL,
+    lifecycle_json LONGTEXT NULL,
+    tags_json LONGTEXT NULL,
+    parameters_json LONGTEXT NULL,
+    workflow_json LONGTEXT NOT NULL,
+    source VARCHAR(191) NULL,
+    created_by VARCHAR(191) NULL,
+    install_count INT NOT NULL DEFAULT 0,
+    is_latest TINYINT(1) NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_preset_revision UNIQUE KEY (preset_id, revision_number),
+    KEY idx_studio_preset_latest (preset_id, is_latest),
+    KEY idx_studio_preset_updated_at (updated_at)
 );
 
 CREATE TABLE IF NOT EXISTS strategy_packages (
@@ -230,24 +259,86 @@ CREATE TABLE IF NOT EXISTS strategy_package_versions (
     remote_published_at DATETIME NULL,
     update_channel VARCHAR(64) NULL,
     installed_from_release_uri TEXT NULL,
+    import_diagnostics_json LONGTEXT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT uq_strategy_package_versions_package_version UNIQUE KEY (package_id, version_no),
     CONSTRAINT uq_strategy_package_versions_package_label UNIQUE KEY (package_id, version_label)
 );
 
+
+CREATE TABLE IF NOT EXISTS strategy_deployments (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    package_id BIGINT UNSIGNED NOT NULL,
+    version_id BIGINT UNSIGNED NOT NULL,
+    runtime_profile_key VARCHAR(128) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'draft',
+    symbol_override VARCHAR(64) NULL,
+    runtime_override_json LONGTEXT NULL,
+    compatibility_snapshot_json LONGTEXT NULL,
+    deployment_validation_json LONGTEXT NULL,
+    started_at DATETIME NULL,
+    stopped_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    run_id VARCHAR(64) NULL,
+    runtime_state_json LONGTEXT NULL,
+    subscription_bindings_json LONGTEXT NULL,
+    last_heartbeat_at DATETIME NULL,
+    deployment_version INT NOT NULL DEFAULT 1,
+    KEY idx_strategy_deployments_status_updated (status, updated_at, id)
+);
+
+CREATE TABLE IF NOT EXISTS position_groups (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    group_key VARCHAR(64) NOT NULL,
+    package_id BIGINT UNSIGNED NOT NULL,
+    version_id BIGINT UNSIGNED NOT NULL,
+    deployment_id BIGINT UNSIGNED NOT NULL,
+    asset_family VARCHAR(32) NOT NULL DEFAULT 'NON_OPTION',
+    underlying_symbol VARCHAR(64) NOT NULL,
+    instrument_type VARCHAR(32) NOT NULL DEFAULT 'UNKNOWN',
+    grouping_mode VARCHAR(32) NOT NULL DEFAULT 'STRATEGY_SYMBOL',
+    status VARCHAR(32) NOT NULL DEFAULT 'open',
+    entry_order_id BIGINT UNSIGNED NULL,
+    exit_order_id BIGINT UNSIGNED NULL,
+    net_quantity DECIMAL(24,8) NULL,
+    avg_entry_price DECIMAL(24,8) NULL,
+    avg_exit_price DECIMAL(24,8) NULL,
+    realized_pnl DECIMAL(24,8) NULL,
+    unrealized_pnl DECIMAL(24,8) NULL,
+    metadata_json LONGTEXT NULL,
+    opened_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    closed_at DATETIME NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_position_groups_group_key UNIQUE KEY (group_key),
+    KEY idx_position_groups_deployment_updated (deployment_id, updated_at, id)
+);
+
 CREATE TABLE IF NOT EXISTS spec_runtime_events (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     package_id BIGINT UNSIGNED NULL,
     version_id BIGINT UNSIGNED NULL,
+    deployment_id BIGINT UNSIGNED NULL,
     event_scope VARCHAR(64) NOT NULL,
     event_type VARCHAR(64) NOT NULL,
     event_name VARCHAR(128) NOT NULL,
     severity VARCHAR(16) NOT NULL DEFAULT 'info',
     payload_json LONGTEXT NULL,
     occurred_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_spec_runtime_events_occurred_id (occurred_at, id)
+    simulation_run_id BIGINT UNSIGNED NULL,
+    run_id VARCHAR(64) NULL,
+    trace_type VARCHAR(64) NULL,
+    trace_id VARCHAR(191) NULL,
+    node_id VARCHAR(128) NULL,
+    order_id BIGINT UNSIGNED NULL,
+    position_group_id BIGINT UNSIGNED NULL,
+    correlation_id VARCHAR(191) NULL,
+    INDEX idx_spec_runtime_events_occurred_id (occurred_at, id),
+    KEY idx_spec_runtime_events_trace_event (trace_type, trace_id, event_name),
+    KEY idx_spec_runtime_events_deployment_type_occurred (deployment_id, event_type, occurred_at, id)
 );
+
 
 CREATE TABLE IF NOT EXISTS orders (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -309,23 +400,27 @@ CREATE TABLE IF NOT EXISTS orders (
     source VARCHAR(191) NULL,
     raw_payload JSON NULL,
     pricing_trace_json LONGTEXT NULL,
+    workflow_id VARCHAR(191) NULL,
+    spec_hash VARCHAR(191) NULL,
     decision_trace_id VARCHAR(191) NULL,
     sim_run_id VARCHAR(191) NULL,
     exec_plan_id VARCHAR(191) NULL,
+    package_id BIGINT UNSIGNED NULL,
+    package_version_id BIGINT UNSIGNED NULL,
+    deployment_id BIGINT UNSIGNED NULL,
+    position_group_id BIGINT UNSIGNED NULL,
+    order_spec_id VARCHAR(128) NULL,
+    signal_node_id VARCHAR(128) NULL,
+    ee_rule_id VARCHAR(128) NULL,
+    intent_type VARCHAR(64) NULL,
+    intent_id VARCHAR(128) NULL,
+    correlation_id VARCHAR(191) NULL,
+    pricing_policy VARCHAR(64) NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
     CONSTRAINT uq_orders_ib_perm_id UNIQUE KEY (ib_perm_id),
     CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
 );
 
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS last_trade_date VARCHAR(32) NULL;
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS strike DOUBLE NULL;
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS option_right VARCHAR(8) NULL;
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS underlying_symbol VARCHAR(64) NULL;
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS primary_exchange VARCHAR(64) NULL;
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS local_symbol VARCHAR(191) NULL;
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS trading_class VARCHAR(64) NULL;
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS contract_fingerprint VARCHAR(191) NULL;
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS pricing_trace_json LONGTEXT NULL;
 
 SET @idx_exists = (
     SELECT COUNT(*)
@@ -901,6 +996,12 @@ CREATE TABLE IF NOT EXISTS strategies (
     schedule JSON NULL,
     screener_profile JSON NULL,
     screener_schedule JSON NULL,
+    scanner_filter_definitions TEXT NULL,
+    child_strategy_type VARCHAR(191) NULL,
+    child_parameters JSON NULL,
+    max_children INT NULL,
+    selection_limit INT NULL,
+    scanner_tag_filters TEXT NULL,
     primary_symbol VARCHAR(191) NULL,
     data_source VARCHAR(191) NULL,
     trigger_count INT NOT NULL DEFAULT 0,
@@ -908,6 +1009,7 @@ CREATE TABLE IF NOT EXISTS strategies (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
+
 
 SET @idx_exists = (
     SELECT COUNT(*)
@@ -1144,20 +1246,18 @@ CREATE TABLE IF NOT EXISTS audit_config_changes (
 );
 
 CREATE TABLE IF NOT EXISTS audit_counterfactual_jobs (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    job_id VARCHAR(191) NOT NULL,
+    job_id VARCHAR(191) NOT NULL PRIMARY KEY,
     status VARCHAR(32) NOT NULL,
-    scenario VARCHAR(64) NOT NULL DEFAULT 'default',
-    request_json JSON NULL,
-    result_json JSON NULL,
+    scenario VARCHAR(64) NOT NULL,
+    request_json TEXT NULL,
+    result_json TEXT NULL,
     rows_count INT NOT NULL DEFAULT 0,
     requested_by VARCHAR(191) NULL,
     error TEXT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     started_at DATETIME NULL,
     finished_at DATETIME NULL,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_audit_counterfactual_jobs_job_id UNIQUE KEY (job_id)
+    updated_at DATETIME NOT NULL
 );
 
 SET @idx_exists = (
@@ -1190,24 +1290,46 @@ DEALLOCATE PREPARE stmt;
 
 CREATE DATABASE IF NOT EXISTS algo_trader_backtest CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-SET @live_schema = DATABASE();
-SET @copy_strategies_sql = CONCAT(
-    'CREATE TABLE IF NOT EXISTS algo_trader_backtest.strategies LIKE ',
-    @live_schema,
-    '.strategies'
+CREATE TABLE IF NOT EXISTS algo_trader_backtest.strategies (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    strategy_type VARCHAR(191) NOT NULL,
+    strategy_origin VARCHAR(32) NOT NULL DEFAULT 'internal',
+    title VARCHAR(191) NOT NULL,
+    description TEXT NULL,
+    file_path TEXT NULL,
+    enabled TINYINT(1) NOT NULL DEFAULT 1,
+    parameters JSON NULL,
+    schedule JSON NULL,
+    screener_profile JSON NULL,
+    screener_schedule JSON NULL,
+    scanner_filter_definitions TEXT NULL,
+    child_strategy_type VARCHAR(191) NULL,
+    child_parameters JSON NULL,
+    max_children INT NULL,
+    selection_limit INT NULL,
+    scanner_tag_filters TEXT NULL,
+    primary_symbol VARCHAR(191) NULL,
+    data_source VARCHAR(191) NULL,
+    trigger_count INT NOT NULL DEFAULT 0,
+    last_triggered_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_strategies_enabled (enabled),
+    KEY idx_strategies_updated_at (updated_at)
 );
-PREPARE stmt FROM @copy_strategies_sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;
 
-SET @copy_risk_sql = CONCAT(
-    'CREATE TABLE IF NOT EXISTS algo_trader_backtest.strategy_risk_settings LIKE ',
-    @live_schema,
-    '.strategy_risk_settings'
+CREATE TABLE IF NOT EXISTS algo_trader_backtest.strategy_risk_settings (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    strategy_ref_id BIGINT UNSIGNED NOT NULL,
+    max_position INT NULL,
+    forbid_pyramiding TINYINT(1) NOT NULL DEFAULT 0,
+    loss_threshold DOUBLE NULL,
+    loss_duration_minutes INT NULL,
+    notify_on_breach TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_strategy_risk_settings_strategy_ref_id UNIQUE KEY (strategy_ref_id)
 );
-PREPARE stmt FROM @copy_risk_sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;
 
 CREATE TABLE IF NOT EXISTS algo_trader_backtest.backtest_runs (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -1420,6 +1542,33 @@ CREATE TABLE IF NOT EXISTS cloud_state_store (
     PRIMARY KEY (namespace, state_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS cloud_notifications (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    tenant_id VARCHAR(191) NOT NULL,
+    user_id VARCHAR(191) NOT NULL,
+    message TEXT NOT NULL,
+    level VARCHAR(32) NOT NULL DEFAULT 'info',
+    category VARCHAR(128) NOT NULL DEFAULT 'general',
+    title VARCHAR(191) NULL,
+    metadata_json JSON NULL,
+    is_read TINYINT(1) NOT NULL DEFAULT 0,
+    read_at DATETIME(6) NULL,
+    created_at DATETIME(6) NOT NULL,
+    updated_at DATETIME(6) NOT NULL,
+    KEY idx_cloud_notifications_created_at (created_at),
+    KEY idx_cloud_notifications_user_unread (tenant_id, user_id, is_read, created_at),
+    KEY idx_cloud_notifications_category (category, created_at)
+);
+
+CREATE TABLE IF NOT EXISTS cloud_notification_settings (
+    tenant_id VARCHAR(191) NOT NULL,
+    user_id VARCHAR(191) NOT NULL,
+    settings_json JSON NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    updated_at DATETIME(6) NOT NULL,
+    PRIMARY KEY (tenant_id, user_id)
+);
+
 SET @idx_exists = (
     SELECT COUNT(*)
     FROM INFORMATION_SCHEMA.STATISTICS
@@ -1500,6 +1649,7 @@ CREATE TABLE IF NOT EXISTS studio_strategy_idea_actions (
     action_type VARCHAR(64) NOT NULL,
     note TEXT NULL,
     linked_workflow_id VARCHAR(191) NULL,
+    linked_preset_id VARCHAR(191) NULL,
     linked_strategy_id VARCHAR(191) NULL,
     metadata_json LONGTEXT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1507,6 +1657,7 @@ CREATE TABLE IF NOT EXISTS studio_strategy_idea_actions (
     KEY idx_studio_strategy_idea_actions_source_id (source_id),
     KEY idx_studio_strategy_idea_actions_type (action_type)
 );
+
 
 CREATE TABLE IF NOT EXISTS studio_research_settings (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -1846,6 +1997,18 @@ CREATE TABLE IF NOT EXISTS spec_runtime_report_task_runs (
     KEY idx_spec_runtime_report_task_runs_status (status)
 );
 
+CREATE TABLE IF NOT EXISTS spec_runtime_report_schedule_executions (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    execution_key VARCHAR(191) NOT NULL,
+    trigger_type VARCHAR(32) NOT NULL,
+    period_type VARCHAR(32) NOT NULL,
+    period_start DATETIME NOT NULL,
+    period_end DATETIME NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_spec_runtime_report_schedule_executions_key UNIQUE KEY (execution_key),
+    KEY idx_spec_runtime_report_schedule_executions_period (trigger_type, period_type, period_start, period_end)
+);
+
 CREATE TABLE IF NOT EXISTS spec_runtime_evaluation_settings (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     settings_key VARCHAR(191) NOT NULL DEFAULT 'default',
@@ -1919,12 +2082,16 @@ CREATE TABLE IF NOT EXISTS studio_backtest_runs (
     finished_at DATETIME NULL,
     updated_at DATETIME NOT NULL,
     deleted_at DATETIME NULL,
+    passed TINYINT(1) NOT NULL DEFAULT 0,
     CONSTRAINT uq_studio_backtest_runs_run_id UNIQUE KEY (run_id),
     KEY idx_studio_backtest_runs_workflow (workflow_id),
     KEY idx_studio_backtest_runs_status (status),
     KEY idx_studio_backtest_runs_created_at (created_at),
-    KEY idx_studio_backtest_runs_deleted_at (deleted_at)
+    KEY idx_studio_backtest_runs_deleted_at (deleted_at),
+    KEY idx_studio_backtest_runs_deleted_created (deleted_at, created_at, id),
+    KEY idx_studio_backtest_runs_passed (passed)
 );
+
 
 CREATE TABLE IF NOT EXISTS studio_backtest_logs (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

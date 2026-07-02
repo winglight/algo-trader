@@ -8362,6 +8362,29 @@ class MarketDataService:
                             else f"status={response.status_code}"
                         ),
                     }
+                except httpx.TimeoutException as exc:
+                    await self._record_service_restart_attempt(reason=reason)
+                    self._last_service_restart_at = now
+                    payload = {
+                        "event": "market.service.restart.triggered_unconfirmed",
+                        "reason": reason,
+                        "service_restart_url": service_restart_url,
+                        "error": str(exc),
+                        "detail": (
+                            "restart request timed out; treating as initiated because "
+                            "the target service may terminate its own HTTP connection "
+                            "during container restart"
+                        ),
+                    }
+                    if details:
+                        payload["details"] = dict(details)
+                    LOGGER.error("market.service.restart_triggered_unconfirmed", extra=payload)
+                    await self._notify_recovery_escalation(
+                        action="service_restart",
+                        reason=reason,
+                        details=details,
+                    )
+                    return True
                 except Exception as exc:
                     payload = {
                         "event": "market.service.restart.failed",

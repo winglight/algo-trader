@@ -190,6 +190,53 @@ async def test_check_updates_uses_remote_workflow_change_note_as_release_notes()
 
 
 @pytest.mark.asyncio
+async def test_remote_active_version_merges_release_notes_from_version_list() -> None:
+    service = StrategySpecService(repository=SimpleNamespace(), cloud_base_url="http://cloud.test")
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/strategy-studio/workflows/workflow-a":
+            return httpx.Response(
+                200,
+                json={
+                    "workflow": {"workflowId": "workflow-a", "name": "Workflow A"},
+                    "versionNumber": 38,
+                    "activeVersionNumber": 38,
+                    "latestVersionNumber": 38,
+                    "updatedAt": "2026-06-23T03:23:06+00:00",
+                },
+            )
+        if request.url.path == "/strategy-studio/workflows/workflow-a/versions":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "workflowId": "workflow-a",
+                            "version": 38,
+                            "changeNote": "Fix V37 no-op EE tuning.",
+                            "isActiveVersion": True,
+                            "isLatestVersion": True,
+                            "updatedAt": "2026-06-23T03:23:06+00:00",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        active_version = await service._fetch_remote_workflow_active_version(
+            client=client,
+            cloud_base_url="http://cloud.test",
+            workflow_id="workflow-a",
+        )
+
+    assert not isinstance(active_version, str)
+    assert active_version is not None
+    assert active_version["version"] == 38
+    assert active_version["changeNote"] == "Fix V37 no-op EE tuning."
+
+
+@pytest.mark.asyncio
 async def test_install_update_uses_active_remote_version_without_listing_all_versions() -> None:
     service = StrategySpecService(
         repository=_InstallUpdateRepository(),  # type: ignore[arg-type]

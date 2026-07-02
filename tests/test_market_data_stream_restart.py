@@ -2165,7 +2165,7 @@ async def test_ib_health_alert_escalates_to_ib_restart_after_recent_service_rest
 
 
 @pytest.mark.asyncio
-async def test_request_service_restart_timeout_does_not_persist_pending_escalation(
+async def test_request_service_restart_timeout_persists_pending_escalation(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -2194,9 +2194,13 @@ async def test_request_service_restart_timeout_does_not_persist_pending_escalati
         details={"subscription_id": "MNQ", "stream": "ticker", "attempts": 6},
     )
 
-    assert restarted is False
-    assert not service._recovery_state_path.exists()
-    assert await service._has_recent_service_restart_attempt() is False
+    assert restarted is True
+    payload = json.loads(service._recovery_state_path.read_text(encoding="utf-8"))
+    assert payload["last_service_restart_reason"] == "stream_restart_exhausted"
+    assert payload["last_service_restart_requested_at"]
+    assert payload["service_restart_pending_escalation"] is True
+    assert payload["service_restart_confirmed"] is True
+    assert await service._has_recent_service_restart_attempt() is True
 
 
 @pytest.mark.asyncio
