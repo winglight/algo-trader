@@ -139,6 +139,31 @@ class _SubscribeNotificationsWebSocket(_DisconnectedReceiveWebSocket):
         raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
 
 
+class _SubscribeStrategySpecRuntimeWebSocket(_DisconnectedReceiveWebSocket):
+    def __init__(self, hub: _FakeHub) -> None:
+        super().__init__(hub)
+        self.app.state.strategy_spec_runtime_snapshot_provider = (
+            lambda: [
+                {
+                    "deploymentId": 8,
+                    "reason": "subscription_snapshot",
+                    "deployment": {"deploymentId": 8, "status": "running"},
+                    "runtimeLogGroups": {
+                        "risk": [{"eventName": "workflow.risk_node_evaluated"}],
+                        "signal": [{"eventName": "signal.not_generated"}],
+                    },
+                }
+            ]
+        )
+        self._received = False
+
+    async def receive_json(self):  # noqa: ANN201
+        if not self._received:
+            self._received = True
+            return {"action": "subscribe", "topics": ["strategy_spec.runtime"]}
+        raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
+
+
 class _SubscribeAccountWebSocket(_DisconnectedReceiveWebSocket):
     def __init__(self, hub: _FakeHub, account_client: _FakeAccountClient) -> None:
         super().__init__(hub)
@@ -259,6 +284,30 @@ async def test_websocket_notifications_subscribe_pushes_initial_snapshot() -> No
     assert payload["total"] == 1
     assert payload["unread"] == 1
     assert payload["items"][0]["id"] == "notification-1"
+
+
+@pytest.mark.asyncio
+async def test_websocket_strategy_spec_runtime_subscribe_pushes_initial_snapshot() -> None:
+    hub = _FakeHub()
+    websocket = _SubscribeStrategySpecRuntimeWebSocket(hub)
+
+    await websocket_events(websocket)  # type: ignore[arg-type]
+
+    assert websocket.sent[1] == {
+        "type": "ack",
+        "action": "subscribe",
+        "topics": ["strategy_spec.runtime"],
+    }
+    assert hub.direct[0][0] == "client-1"
+    event = hub.direct[0][1]
+    assert event["type"] == "event"
+    assert event["event"] == "strategy_spec.runtime"
+    payload = event["payload"]
+    assert isinstance(payload, dict)
+    assert payload["deploymentId"] == 8
+    assert payload["reason"] == "subscription_snapshot"
+    assert payload["runtimeLogGroups"]["risk"][0]["eventName"] == "workflow.risk_node_evaluated"
+    assert payload["runtimeLogGroups"]["signal"][0]["eventName"] == "signal.not_generated"
 
 
 @pytest.mark.asyncio
