@@ -2137,15 +2137,56 @@ def test_youtube_subtitle_download_uses_ytdlp_auto_subtitle_command() -> None:
         "yt-dlp",
         "/tmp/subtitle",
         "https://www.youtube.com/watch?v=abc&list=playlist",
+        "en-orig",
     )
 
     assert args[0] == "yt-dlp"
     assert "--cookies-from-browser" not in args
     assert "--ignore-no-formats-error" in args
     assert "--write-auto-subs" in args
-    assert args[args.index("--sub-langs") + 1] == "en"
+    sub_langs = args[args.index("--sub-langs") + 1]
+    assert sub_langs == "en-orig"
+    assert "," not in sub_langs
+    assert "*" not in sub_langs
     assert args[args.index("--sub-format") + 1] == "srt/vtt/best"
     assert args[-1] == "https://www.youtube.com/watch?v=abc&list=playlist"
+
+
+def test_youtube_subtitle_language_selection_uses_original_video_language() -> None:
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+
+    english = service._youtube_target_subtitle_lang_from_metadata(  # type: ignore[attr-defined]
+        {
+            "automatic_captions": {
+                "en-orig": [],
+                "en": [],
+                "zh-Hans": [],
+            }
+        }
+    )
+    chinese = service._youtube_target_subtitle_lang_from_metadata(  # type: ignore[attr-defined]
+        {
+            "automatic_captions": {
+                "zh-Hans-orig": [],
+                "zh-Hans": [],
+                "en": [],
+            }
+        }
+    )
+    other = service._youtube_target_subtitle_lang_from_metadata(  # type: ignore[attr-defined]
+        {
+            "language": "ja",
+            "automatic_captions": {
+                "ja-orig": [],
+                "en": [],
+                "zh-Hans": [],
+            },
+        }
+    )
+
+    assert english == "en-orig"
+    assert chinese == "zh-Hans-orig"
+    assert other == "en"
 
 
 def test_youtube_subtitle_selection_prefers_english_when_multiple_files_exist(tmp_path: Any) -> None:
@@ -2174,6 +2215,7 @@ def test_youtube_subtitle_command_display_quotes_url() -> None:
         "yt-dlp",
         "/tmp/studio-youtube-subs-test/subtitle",
         "https://www.youtube.com/watch?v=abc&list=playlist",
+        "en",
     )
 
     command_display = service._youtube_subtitle_command_display(args)  # type: ignore[attr-defined]

@@ -68,8 +68,9 @@ _YOUTUBE_COMMAND_ENV_VARS = (
     "YT_DLP_PATH",
     "YT_DLP_DIR",
 )
-_YOUTUBE_SUBTITLE_LANGS = "en"
-_YOUTUBE_SUBTITLE_LANGUAGE_PRIORITY = ("en", "en-orig")
+_YOUTUBE_DEFAULT_SUBTITLE_LANG = "en"
+_YOUTUBE_ENGLISH_SUBTITLE_PRIORITY = ("en-orig", "en")
+_YOUTUBE_CHINESE_SUBTITLE_PRIORITY = ("zh-Hans-orig", "zh-Hant-orig", "zh-orig", "zh-Hans", "zh-Hant", "zh-CN", "zh-TW", "zh")
 _RESEARCH_EVENT_CHANNEL = "strategy_studio.research"
 LOGGER = logging.getLogger(__name__)
 
@@ -4572,8 +4573,9 @@ class StudioResearchService:
     def _download_youtube_subtitle(self, command: str, url: str) -> dict[str, str] | None:
         with tempfile.TemporaryDirectory(prefix="studio-youtube-subs-") as tmp_dir:
             output = str(Path(tmp_dir) / "subtitle")
+            subtitle_lang = self._youtube_target_subtitle_lang(command, url)
             result = subprocess.run(
-                self._youtube_subtitle_args(command, output, url),
+                self._youtube_subtitle_args(command, output, url, subtitle_lang),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -4591,7 +4593,12 @@ class StudioResearchService:
     ) -> dict[str, str] | None:
         with tempfile.TemporaryDirectory(prefix="studio-youtube-subs-") as tmp_dir:
             output = str(Path(tmp_dir) / "subtitle")
-            args = self._youtube_subtitle_args(command, output, url)
+            subtitle_lang = await self._youtube_target_subtitle_lang_async(
+                command,
+                url,
+                progress_callback=progress_callback,
+            )
+            args = self._youtube_subtitle_args(command, output, url, subtitle_lang)
             if progress_callback is not None:
                 await progress_callback(
                     f"running yt-dlp subtitle command: {self._youtube_subtitle_command_display(args)}"
@@ -4638,8 +4645,112 @@ class StudioResearchService:
                 await progress_callback(f"yt-dlp subtitle files: {files}")
             return subtitle
 
+    def _youtube_target_subtitle_lang(self, command: str, url: str) -> str:
+        result = subprocess.run(
+            self._youtube_metadata_args(command, url),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            return _YOUTUBE_DEFAULT_SUBTITLE_LANG
+        try:
+            metadata = json.loads(result.stdout or "{}")
+        except json.JSONDecodeError:
+            return _YOUTUBE_DEFAULT_SUBTITLE_LANG
+        return self._youtube_target_subtitle_lang_from_metadata(metadata)
+
+    async def _youtube_target_subtitle_lang_async(
+        self,
+        command: str,
+        url: str,
+        *,
+        progress_callback: Callable[[str], Awaitable[None]] | None = None,
+    ) -> str:
+        args = self._youtube_metadata_args(command, url)
+        if progress_callback is not None:
+            await progress_callback(
+                f"running yt-dlp metadata command: {self._youtube_subtitle_command_display(args)}"
+            )
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+        if process.returncode != 0:
+            message = (stderr or stdout or b"metadata extraction failed").decode("utf-8", errors="replace")
+            if progress_callback is not None:
+                await progress_callback(
+                    "yt-dlp metadata command failed; using English subtitles: "
+                    f"{message.strip()[-500:]}"
+                )
+            return _YOUTUBE_DEFAULT_SUBTITLE_LANG
+        try:
+            metadata = json.loads(stdout.decode("utf-8", errors="replace") or "{}")
+        except json.JSONDecodeError:
+            if progress_callback is not None:
+                await progress_callback("yt-dlp metadata was not valid JSON; using English subtitles")
+            return _YOUTUBE_DEFAULT_SUBTITLE_LANG
+        subtitle_lang = self._youtube_target_subtitle_lang_from_metadata(metadata)
+        if progress_callback is not None:
+            await progress_callback(f"selected YouTube subtitle language: {subtitle_lang}")
+        return subtitle_lang
+
     @staticmethod
-    def _youtube_subtitle_args(command: str, output: str, url: str) -> list[str]:
+    def _youtube_metadata_args(command: str, url: str) -> list[str]:
+        return [
+            command,
+            "--ignore-no-formats-error",
+            "--skip-download",
+            "--dump-single-json",
+            url,
+        ]
+
+    @classmethod
+    def _youtube_target_subtitle_lang_from_metadata(cls, metadata: dict[str, Any]) -> str:
+        available = cls._youtube_available_subtitle_langs(metadata)
+        original = cls._youtube_original_language(metadata, available)
+        if original == "zh":
+            return cls._first_available_subtitle_lang(available, _YOUTUBE_CHINESE_SUBTITLE_PRIORITY) or "zh-Hans"
+        if original == "en":
+            return cls._first_available_subtitle_lang(available, _YOUTUBE_ENGLISH_SUBTITLE_PRIORITY) or "en"
+        return cls._first_available_subtitle_lang(available, _YOUTUBE_ENGLISH_SUBTITLE_PRIORITY) or _YOUTUBE_DEFAULT_SUBTITLE_LANG
+
+    @classmethod
+    def _youtube_available_subtitle_langs(cls, metadata: dict[str, Any]) -> set[str]:
+        langs: set[str] = set()
+        for key in ("subtitles", "automatic_captions"):
+            value = metadata.get(key)
+            if isinstance(value, dict):
+                langs.update(str(lang).strip() for lang in value if str(lang).strip())
+        return langs
+
+    @classmethod
+    def _youtube_original_language(cls, metadata: dict[str, Any], available: set[str]) -> str | None:
+        for lang in available:
+            if lang.endswith("-orig"):
+                normalized = cls._normalize_youtube_language(lang.removesuffix("-orig"))
+                if normalized in {"en", "zh"}:
+                    return normalized
+        metadata_lang = cls._normalize_youtube_language(str(metadata.get("language") or "").strip())
+        return metadata_lang if metadata_lang in {"en", "zh"} else None
+
+    @staticmethod
+    def _normalize_youtube_language(lang: str) -> str | None:
+        normalized = lang.strip().lower().replace("_", "-")
+        if normalized.startswith("en"):
+            return "en"
+        if normalized.startswith("zh") or normalized in {"cmn", "yue"}:
+            return "zh"
+        return None
+
+    @staticmethod
+    def _first_available_subtitle_lang(available: set[str], candidates: tuple[str, ...]) -> str | None:
+        return next((lang for lang in candidates if lang in available), None)
+
+    @staticmethod
+    def _youtube_subtitle_args(command: str, output: str, url: str, subtitle_lang: str) -> list[str]:
         return [
             command,
             "--ignore-no-formats-error",
@@ -4648,7 +4759,7 @@ class StudioResearchService:
             "--write-subs",
             "--write-auto-subs",
             "--sub-langs",
-            _YOUTUBE_SUBTITLE_LANGS,
+            subtitle_lang,
             "--sub-format",
             "srt/vtt/best",
             "--output",
@@ -4691,7 +4802,7 @@ class StudioResearchService:
         if not files:
             return None
         by_language = {cls._subtitle_language_from_path(item): item for item in files}
-        for language in _YOUTUBE_SUBTITLE_LANGUAGE_PRIORITY:
+        for language in (*_YOUTUBE_ENGLISH_SUBTITLE_PRIORITY, *_YOUTUBE_CHINESE_SUBTITLE_PRIORITY):
             match = by_language.get(language)
             if match is not None:
                 return match
