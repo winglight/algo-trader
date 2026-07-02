@@ -74,41 +74,12 @@ def _default_content() -> str:
             "LOG_LEVEL",
             "LOG_STREAM",
             "REDIS_URL",
-            "IB_GATEWAY_HOST",
-            "IB_GATEWAY_PORT",
-            "IB_CLIENT_ID",
-            "IB_CONNECT_TIMEOUT",
-            "IB_READ_ONLY",
-            "IB_ACCOUNT",
-            "IB_MARKET_DATA_DEPTH_ROWS",
-            "IB_MARKET_DATA_QUEUE_SIZE",
         ),
         keep_quotes=True,
         prefer_env=False,
     )
     apply_overrides(config, shared)
     apply_root_env_overrides(config)
-
-    if "IB_GATEWAY_HOST" in config:
-        config["BROKER_RUNNER_IB_GATEWAY_HOST"] = str(config.pop("IB_GATEWAY_HOST"))
-    if "IB_GATEWAY_PORT" in config:
-        config["BROKER_RUNNER_IB_GATEWAY_PORT"] = str(config.pop("IB_GATEWAY_PORT"))
-    if "IB_CLIENT_ID" in config:
-        config["BROKER_RUNNER_IB_CLIENT_ID"] = str(config.pop("IB_CLIENT_ID"))
-    if "IB_CONNECT_TIMEOUT" in config:
-        config["BROKER_RUNNER_IB_CONNECT_TIMEOUT"] = str(config.pop("IB_CONNECT_TIMEOUT"))
-    if "IB_READ_ONLY" in config:
-        config["BROKER_RUNNER_IB_READ_ONLY"] = str(config.pop("IB_READ_ONLY"))
-    if "IB_ACCOUNT" in config:
-        config["BROKER_RUNNER_IB_ACCOUNT"] = str(config.pop("IB_ACCOUNT"))
-    if "IB_MARKET_DATA_DEPTH_ROWS" in config:
-        config["BROKER_RUNNER_IB_MARKET_DATA_DEPTH_ROWS"] = str(
-            config.pop("IB_MARKET_DATA_DEPTH_ROWS")
-        )
-    if "IB_MARKET_DATA_QUEUE_SIZE" in config:
-        config["BROKER_RUNNER_IB_MARKET_DATA_QUEUE_SIZE"] = str(
-            config.pop("IB_MARKET_DATA_QUEUE_SIZE")
-        )
 
     content = render_env_template(TEMPLATE_PATH, config)
     redis_url = base_env.get("REDIS_URL") or config.get("REDIS_URL")

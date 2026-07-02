@@ -790,7 +790,6 @@ def _format_timestamp(value: datetime) -> str:
 def _resolve_backfill_ib_settings(root_dir: Path) -> IBGatewaySettings:
     env_map: dict[str, str] = {}
     for relative_path in (
-        ".env",
         "config/broker_runner_service.env",
         "config/broker_runner_service.env.example",
     ):
@@ -800,9 +799,7 @@ def _resolve_backfill_ib_settings(root_dir: Path) -> IBGatewaySettings:
             if relative_path == "config/broker_runner_service.env":
                 break
     env_map.update(os.environ)
-    if any(key.startswith("BROKER_RUNNER_IB_") for key in env_map):
-        return IBGatewaySettings.from_env(prefix="BROKER_RUNNER_IB_", env=env_map)
-    return IBGatewaySettings.from_env(env=env_map)
+    return IBGatewaySettings.from_env(prefix="BROKER_RUNNER_IB_", env=env_map)
 
 
 def _build_run_backfill_command(
