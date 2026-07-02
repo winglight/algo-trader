@@ -6,6 +6,7 @@ wrapper only when the plugin entrypoint is selected.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping
@@ -256,7 +257,12 @@ class IBKRPaperAdapter:
     async def _qualify_contract_object(self, contract: Mapping[str, Any] | Any) -> Any:
         built = self._build_contract(contract)
         qualified = await self._client.qualify_contract(built)
-        return qualified
+        if qualified is not None:
+            return qualified
+        fallback = copy.copy(built)
+        if getattr(fallback, "conId", None):
+            fallback.conId = 0
+        return fallback
 
     async def qualify_contract(self, contract: Mapping[str, Any]) -> dict[str, Any]:
         qualified = await self._qualify_contract_object(contract)
