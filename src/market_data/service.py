@@ -7921,7 +7921,8 @@ class MarketDataService:
             interval_seconds = 0.0
         if interval_seconds <= 0.0:
             return timeout_seconds
-        return max(timeout_seconds, interval_seconds * 2.0)
+        grace_seconds = min(60.0, max(timeout_seconds, interval_seconds * 0.2))
+        return max(timeout_seconds, interval_seconds + grace_seconds)
 
     def _latest_price_staleness_reason(
         self,

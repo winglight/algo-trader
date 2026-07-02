@@ -126,6 +126,40 @@ async def test_missing_subscription_recovery_bypasses_cooldown_for_owner_attach(
     assert calls == [7, 7]
 
 
+def test_missing_subscription_trigger_bypasses_cooldown_without_forcing_existing() -> None:
+    service = StrategySpecService(market_data_client=object())
+    deployment = {
+        "deployment_id": 8,
+        "status": "running",
+        "runtime_state": {},
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "stream": "bars",
+                "timeframe": "5m",
+                "realtimeRequired": True,
+            }
+        ],
+    }
+    calls: list[tuple[bool, bool]] = []
+
+    def _queue(_deployment: dict, *, bypass_cooldown: bool = False, force_existing: bool = True):
+        calls.append((bypass_cooldown, force_existing))
+        return "queued"
+
+    service._queue_market_data_subscription_recovery = _queue  # type: ignore[method-assign]
+
+    assert (
+        service._trigger_missing_market_data_subscription_recovery(
+            deployment,
+            snapshots={},
+        )
+        == "queued"
+    )
+
+    assert calls == [(True, False)]
+
+
 def test_bar_update_is_not_due_before_own_timeframe() -> None:
     reference = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
 
