@@ -322,8 +322,10 @@ def _default_state() -> dict[str, Any]:
         "license_state": "unbound",
         "environment_id": None,
         "install_id": f"inst_{uuid4().hex[:12]}",
+        "installed_at": now.isoformat(),
+        "binding_grace_expires_at": (now + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)).isoformat(),
         "machine_fingerprint_hash": compute_machine_fingerprint(install_secret=install_secret),
-        "activation_required": True,
+        "activation_required": False,
         "activation_session_id": None,
         "last_online_at": None,
         "updated_at": now.isoformat(),
@@ -426,7 +428,19 @@ def _bypass_state(base_state: Mapping[str, Any] | None = None) -> dict[str, Any]
 def _refresh_expiration_state(state: dict[str, Any]) -> dict[str, Any]:
     lease = state.get("runtime_lease")
     if not isinstance(lease, Mapping):
-        state["activation_required"] = state.get("license_state") != "active"
+        if str(state.get("license_state") or "unbound") == "active":
+            state["activation_required"] = False
+            return state
+        now = _utc_now()
+        installed_at = _parse_dt(state.get("installed_at"))
+        if installed_at is None:
+            installed_at = _parse_dt(state.get("updated_at")) or now
+            state["installed_at"] = installed_at.isoformat()
+        grace_expires_at = _parse_dt(state.get("binding_grace_expires_at"))
+        if grace_expires_at is None:
+            grace_expires_at = installed_at + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+            state["binding_grace_expires_at"] = grace_expires_at.isoformat()
+        state["activation_required"] = now > grace_expires_at
         return state
     now = _utc_now()
     expires_at = _parse_dt(lease.get("expires_at"))
