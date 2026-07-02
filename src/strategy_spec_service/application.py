@@ -63,6 +63,7 @@ from .config import (
 from .repository import StrategySpecRepository
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
 from .runtime_evaluation_service import StrategySpecRuntimeEvaluationService
+from .remote_agents_llm import RemoteAgentsLlmService
 from .service import StrategySpecService
 
 __all__ = ["app", "create_app"]
@@ -472,10 +473,15 @@ def create_app(
                 )
 
         if runtime_evaluation_repository is not None:
+            evaluation_llm_service = (
+                RemoteAgentsLlmService(gateway_url=settings.cloud_base_url)
+                if settings.cloud_base_url
+                else llm_service
+            )
             app.state.strategy_spec_runtime_evaluation_service = StrategySpecRuntimeEvaluationService(
                 runtime_evaluation_repository,
                 spec_service=app.state.strategy_spec_service,
-                llm_service=llm_service,
+                llm_service=evaluation_llm_service,
             )
         if repository is not None:
             async def _warm_package_list_cache() -> None:

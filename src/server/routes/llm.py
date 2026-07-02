@@ -11,6 +11,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from src.server.discovery import ServiceDiscoveryError
 from src.server.license import require_service_license
+from src.server.routes.cloud_gateway import (
+    cloud_gateway_url_from_request,
+    cloud_session_headers_from_request,
+)
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.strategy import StrategyServiceClient, StrategyServiceResponseError
 
@@ -48,12 +52,12 @@ def _base_url_from_health(health_url: str | None) -> str | None:
     return f"{parsed.scheme}://{parsed.netloc}{path}"
 
 
-async def _resolve_service_url(request: Request) -> tuple[str | None, float, str | None]:
+async def _resolve_service_url(request: Request) -> tuple[str | None, float, str | None, bool]:
     settings = getattr(request.app.state, "settings", None)
     timeout = getattr(settings, "agents_request_timeout", 10.0)
     base_url = _normalize_base_url(getattr(settings, "agents_service_url", None))
     if base_url and not _is_localhost_url(base_url):
-        return base_url, timeout, None
+        return base_url, timeout, None, False
 
     registry = getattr(request.app.state, "service_registry", None)
     if registry is not None:
@@ -64,13 +68,14 @@ async def _resolve_service_url(request: Request) -> tuple[str | None, float, str
         if service is not None:
             registry_url = _base_url_from_health(getattr(service, "health_url", None))
             if registry_url and (not base_url or _is_localhost_url(base_url)):
-                return registry_url, timeout, None
+                return registry_url, timeout, None, False
 
     discovery = getattr(request.app.state, "service_discovery", None)
     if discovery is None:
         if base_url:
-            return base_url, timeout, None
-        return None, timeout, "Agents service discovery is not configured"
+            return base_url, timeout, None, False
+        cloud_url = _normalize_base_url(cloud_gateway_url_from_request(request))
+        return cloud_url, timeout, None, True
 
     last_error: str | None = None
     for name in ("agents", "agents-service"):
@@ -82,15 +87,17 @@ async def _resolve_service_url(request: Request) -> tuple[str | None, float, str
         if instance is not None and instance.url:
             resolved = _normalize_base_url(instance.url)
             if resolved:
-                return resolved, timeout, None
+                return resolved, timeout, None, False
 
     if last_error:
         if base_url:
-            return base_url, timeout, None
-        return None, timeout, last_error
+            return base_url, timeout, None, False
+        cloud_url = _normalize_base_url(cloud_gateway_url_from_request(request))
+        return cloud_url, timeout, None, True
     if base_url:
-        return base_url, timeout, None
-    return None, timeout, "Agents service endpoint is not registered"
+        return base_url, timeout, None, False
+    cloud_url = _normalize_base_url(cloud_gateway_url_from_request(request))
+    return cloud_url, timeout, None, True
 
 
 def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
@@ -100,7 +107,7 @@ def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
 
 async def _proxy_request(request: Request, path: str) -> Response:
     require_service_license(request, "agents", label="agents")
-    base_url, timeout, warning = await _resolve_service_url(request)
+    base_url, timeout, warning, via_cloud_gateway = await _resolve_service_url(request)
     if not base_url:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -111,6 +118,8 @@ async def _proxy_request(request: Request, path: str) -> Response:
     upstream_path = f"/agents/llm/{normalized}" if normalized else "/agents/llm"
     payload = await request.body()
     headers = _filter_headers(request.headers)
+    if via_cloud_gateway:
+        headers.update(cloud_session_headers_from_request(request))
 
     try:
         async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:

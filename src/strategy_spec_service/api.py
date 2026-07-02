@@ -58,6 +58,7 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimeReportListResponse,
     StrategySpecRuntimeReportSummary,
 )
+from .remote_agents_llm import remote_agents_llm_context
 from .runtime_evaluation_service import StrategySpecRuntimeEvaluationService
 from .service import StrategySpecService
 
@@ -793,7 +794,8 @@ async def generate_runtime_period_report(
     request: Request,
 ) -> StrategySpecRuntimePeriodReportSummary:
     try:
-        return await _get_evaluation_service(request).generate_period_report(payload)
+        with remote_agents_llm_context(request.headers):
+            return await _get_evaluation_service(request).generate_period_report(payload)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -1013,9 +1015,10 @@ async def evaluate_runtime_deployment(
     deployment_id: int,
     request: Request,
 ) -> StrategySpecRuntimeReportSummary:
-    return await _get_evaluation_service(request).generate_report(
-        StrategySpecRuntimeReportGenerateRequest(deploymentId=deployment_id, periodType="daily", includeLlm=True)
-    )
+    with remote_agents_llm_context(request.headers):
+        return await _get_evaluation_service(request).generate_report(
+            StrategySpecRuntimeReportGenerateRequest(deploymentId=deployment_id, periodType="daily", includeLlm=True)
+        )
 
 
 @router.get(

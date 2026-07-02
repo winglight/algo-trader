@@ -23,6 +23,7 @@ from .schemas import (
 )
 from .service import AgentsService
 from .cloud_credits import cloud_credit_context_from_headers
+from .cloud_credits import report_llm_token_usage
 
 router = APIRouter(tags=["agents"])
 
@@ -38,6 +39,7 @@ class LlmProviderConfigRequest(BaseModel):
     model: str = Field(default="gpt-4o-mini")
     timeout_seconds: int = Field(default=300, ge=1, le=600)
     is_new_session: bool = Field(default=True)
+    llm_tokens_per_credit: int = Field(default=1000, alias="llmTokensPerCredit", ge=1)
 
 
 class LlmProviderConfigUpdateRequest(BaseModel):
@@ -128,6 +130,7 @@ def _serialize_llm_provider_config(config: LlmProviderConfig) -> dict[str, objec
         "timeoutSeconds": int(config.timeout_seconds),
         "is_new_session": bool(config.is_new_session),
         "isNewSession": bool(config.is_new_session),
+        "llmTokensPerCredit": int(max(config.llm_tokens_per_credit, 1)),
     }
 
 
@@ -149,6 +152,7 @@ def _to_llm_provider_config(payload: LlmProviderConfigRequest, existing: LlmProv
         model=payload.model.strip() or current.model or "gpt-4o-mini",
         timeout_seconds=max(int(payload.timeout_seconds), 1),
         is_new_session=bool(payload.is_new_session),
+        llm_tokens_per_credit=max(int(payload.llm_tokens_per_credit), 1),
     )
 
 
@@ -181,6 +185,7 @@ def _serialize_llm_log(entry: object) -> dict[str, object]:
         "error": getattr(item, "error", None),
         "model": getattr(item, "model", None),
         "request_id": getattr(item, "request_id", None),
+        "token_usage": getattr(item, "token_usage", None),
     }
 
 
@@ -563,6 +568,19 @@ async def run_llm_prompt(payload: LlmRunRequest, request: Request) -> dict[str, 
         variables=payload.variables,
         request_id=payload.request_id,
     )
+    settings = getattr(request.app.state, "settings", None)
+    if result.ok:
+        await report_llm_token_usage(
+            platform_url=getattr(settings, "cloud_platform_url", None),
+            service_secret=getattr(settings, "cloud_service_shared_secret", None),
+            tokens_per_credit=max(int(_llm_config_store(request).get_config().llm_tokens_per_credit), 1),
+            headers=request.headers,
+            module=module,
+            model=result.model,
+            request_id=payload.request_id,
+            log_id=result.log_id,
+            token_usage=result.token_usage,
+        )
     return {
         "ok": result.ok,
         "text": result.text,
@@ -571,6 +589,7 @@ async def run_llm_prompt(payload: LlmRunRequest, request: Request) -> dict[str, 
         "duration_ms": result.duration_ms,
         "model": result.model,
         "log_id": result.log_id,
+        "token_usage": result.token_usage,
     }
 
 
