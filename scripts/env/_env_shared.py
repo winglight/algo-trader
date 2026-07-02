@@ -29,7 +29,7 @@ if str(SRC_DIR) not in sys.path:
 LOGGER = logging.getLogger(__name__)
 
 _LOCALHOST_VALUES = {"127.0.0.1", "localhost", "0.0.0.0"}
-_ROOT_ENV_PROTECTED_KEYS = {"IB_CLIENT_ID"}
+_ROOT_ENV_PROTECTED_KEYS: set[str] = set()
 
 
 def _is_docker_runtime() -> bool:

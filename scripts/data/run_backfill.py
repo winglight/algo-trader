@@ -184,9 +184,6 @@ def _nearest_index_future_contract_month(reference: datetime) -> str:
 
 def _resolve_ib_settings(args: argparse.Namespace) -> IBGatewaySettings:
     env_map: dict[str, str] = {}
-    env_path = ROOT_DIR / ".env"
-    if env_path.exists():
-        env_map.update(load_env_file(env_path))
     broker_runner_path = ROOT_DIR / "config" / "broker_runner_service.env"
     if broker_runner_path.exists():
         env_map.update(load_env_file(broker_runner_path))
@@ -194,19 +191,8 @@ def _resolve_ib_settings(args: argparse.Namespace) -> IBGatewaySettings:
         broker_runner_example_path = ROOT_DIR / "config" / "broker_runner_service.env.example"
         if broker_runner_example_path.exists():
             env_map.update(load_env_file(broker_runner_example_path))
-    fallback_path = ROOT_DIR / "config" / "market_data_service.env"
-    if fallback_path.exists():
-        env_map.update(load_env_file(fallback_path))
-    elif not env_path.exists():
-        example_path = ROOT_DIR / ".env.example"
-        if example_path.exists():
-            env_map.update(load_env_file(example_path))
     env_map.update(os.environ)
-    broker_runner_ib_configured = any(key.startswith("BROKER_RUNNER_IB_") for key in env_map)
-    if broker_runner_ib_configured:
-        settings = IBGatewaySettings.from_env(prefix="BROKER_RUNNER_IB_", env=env_map)
-    else:
-        settings = IBGatewaySettings.from_env(env=env_map)
+    settings = IBGatewaySettings.from_env(prefix="BROKER_RUNNER_IB_", env=env_map)
     if args.ib_host:
         settings.host = args.ib_host
     if args.ib_port:
@@ -228,14 +214,7 @@ def _resolve_ib_settings(args: argparse.Namespace) -> IBGatewaySettings:
                 client_id = int(env_id)
             except ValueError:
                 client_id = None
-    if client_id is None and not broker_runner_ib_configured:
-        env_id = env_map.get("IB_CLIENT_ID")
-        if env_id:
-            try:
-                client_id = int(env_id) + 1
-            except ValueError:
-                client_id = None
-    if client_id is None and broker_runner_ib_configured:
+    if client_id is None:
         client_id = (
             settings.client_id_fallbacks[0]
             if settings.client_id_fallbacks

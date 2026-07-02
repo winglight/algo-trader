@@ -71,16 +71,16 @@ OKX 子项目在 `algo-okx/config/settings.py` 中提供了集中式的 `Setting
 ### Account 服务配置
 
 Account 服务会在启动时根据环境变量自动创建 IB 客户端工厂。若未显式注入 `AccountServiceResources.ib_client_factory`，应用会读取
-`ACCOUNT_AUTO_CONFIGURE_IB`（默认为开启）并使用 `IB_` 前缀的变量构造 `IBAsyncClient`。推荐步骤如下：
+`ACCOUNT_AUTO_CONFIGURE_BROKER_RUNNER`（默认为开启）并通过 Broker Runner 统一接入真实 broker。推荐步骤如下：
 
 1. 仓库已随附 `config/.env.account.example` 作为默认模板，可直接复制为 `.env.account` 后按需修改；如需重新生成或覆盖配置，可执行：
    ```bash
    python scripts/env/generate_account_env.py
    ```
-   脚本会在 `config/.env.account`（或通过 `--output` 指定的路径）写入一份可编辑的模板，并自动读取主程序 `.env` 中的 `REDIS_URL`、`MARIADB_*` 与 `IB_*` 配置，确保各服务使用一致的连接参数，可按部署环境微调后
+   脚本会在 `config/.env.account`（或通过 `--output` 指定的路径）写入一份可编辑的模板，并自动读取主程序 `.env` 中的 `REDIS_URL`、`MARIADB_*` 与 Broker Runner 相关配置，确保各服务使用一致的连接参数，可按部署环境微调后
    导入到进程环境（或合并到主 `.env`）。
-2. 确认 `IB_GATEWAY_HOST`、`IB_GATEWAY_PORT`、`IB_CLIENT_ID` 等值与实际 IB Gateway/TWS 一致；如需禁用自动注入，可将
-   `ACCOUNT_AUTO_CONFIGURE_IB` 设置为 `0` 并通过自定义 `AccountServiceResources` 注入工厂。
+2. 如需接入真实 IB Gateway/TWS，请在 `config/broker_runner_service.env` 中确认 `BROKER_RUNNER_IB_*` 配置；如需禁用自动注入，可将
+   `ACCOUNT_AUTO_CONFIGURE_BROKER_RUNNER` 设置为 `0` 并通过自定义 `AccountServiceResources` 注入工厂。
 
 ### Orders 服务配置
 
