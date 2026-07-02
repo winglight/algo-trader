@@ -858,3 +858,87 @@ async def test_force_recovery_restarts_present_but_stale_subscription() -> None:
     assert len(client.requests) == 1
     assert client.requests[0].subscription_id == "MNQ|bar_5m"
     assert client.requests[0].force_restart is True
+
+
+@pytest.mark.asyncio
+async def test_missing_subscription_recovery_does_not_restart_existing_stale_stream() -> None:
+    pushed_at = datetime.now(timezone.utc) - timedelta(minutes=8)
+    deployment = {
+        "deployment_id": 8,
+        "package_id": 7,
+        "version_id": 14,
+        "run_id": "spec-deployment-test",
+        "status": "running",
+        "runtime_state": {},
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+            },
+            {
+                "subscriptionId": "MNQ|bar_1d",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+                "historyLookback": "30 D",
+            },
+        ],
+    }
+
+    class MixedRecoveryClient(_SnapshotMarketDataClient):
+        def __init__(self) -> None:
+            super().__init__(
+                [
+                    {
+                        "subscription_id": "MNQ|bar_5m",
+                        "symbol": "MNQ",
+                        "timeframe": "bar_5m",
+                        "bar_subscribers": [
+                            {
+                                "owner_id": "spec-deployment:8",
+                                "stream": "bars",
+                                "timeframe": "5m",
+                                "subscribed_at": (
+                                    pushed_at - timedelta(minutes=10)
+                                ).isoformat(),
+                                "pushed_at": pushed_at.isoformat(),
+                            }
+                        ],
+                    }
+                ]
+            )
+            self.requests = []
+
+        async def start_subscription(self, request):
+            self.requests.append(request)
+            return MarketDataSubscriptionResponse(
+                subscription_id=request.subscription_id,
+                symbol=request.symbol,
+                status="attached",
+            )
+
+    repository = _RecoveryRepository()
+    repository.deployments = [deployment]
+    client = MixedRecoveryClient()
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        market_data_client=client,  # type: ignore[arg-type]
+    )
+    service._get_version_bundle_or_raise = (  # type: ignore[method-assign]
+        lambda _version_id: asyncio.sleep(0, result={})
+    )
+    service._sync_history_cache_targets = (  # type: ignore[method-assign]
+        lambda *_args, **_kwargs: asyncio.sleep(0, result=None)
+    )
+    service._load_cached_history_snapshots = (  # type: ignore[method-assign]
+        lambda *_args, **_kwargs: asyncio.sleep(0, result={})
+    )
+    service._subscription_recovery_force_existing[8] = False
+
+    await service._recover_missing_market_data_subscriptions(8)
+
+    assert [request.subscription_id for request in client.requests] == ["MNQ|bar_1d"]
+    assert client.requests[0].force_restart is False
