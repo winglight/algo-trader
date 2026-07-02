@@ -213,6 +213,7 @@ class StrategySpecService:
         self._runtime_contract_identity_ttl_seconds = _RUNTIME_CONTRACT_IDENTITY_TTL_SECONDS
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_queued_at: dict[int, datetime] = {}
+        self._subscription_recovery_force_existing: dict[int, bool] = {}
         self._subscription_recovery_states: dict[int, dict[str, Any]] = {}
         self._runtime_update_publish_signatures: dict[int, str] = {}
         self._package_list_cache: StrategySpecPackageListResponse | None = None
@@ -7951,7 +7952,7 @@ class StrategySpecService:
             return _SUBSCRIPTION_RECOVERY_NONE
         return self._queue_market_data_subscription_recovery(
             deployment,
-            bypass_cooldown=True,
+            force_existing=False,
         )
 
     def _trigger_missing_historical_bars_recovery(
@@ -8011,6 +8012,7 @@ class StrategySpecService:
         deployment: Mapping[str, Any],
         *,
         bypass_cooldown: bool = False,
+        force_existing: bool = True,
     ) -> str:
         if self._market_data_client is None:
             return _SUBSCRIPTION_RECOVERY_NONE
@@ -8025,6 +8027,8 @@ class StrategySpecService:
                     subscription_ids.append(subscription_id)
         existing = self._subscription_recovery_tasks.get(deployment_id)
         if existing is not None and not existing.done():
+            if force_existing:
+                self._subscription_recovery_force_existing[deployment_id] = True
             state = self._subscription_recovery_payload(
                 status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
                 reason="recovery_task_already_running",
@@ -8051,6 +8055,7 @@ class StrategySpecService:
                 self._set_subscription_recovery_state_memory(deployment_id, state)
                 return _SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN
         self._subscription_recovery_queued_at[deployment_id] = now
+        self._subscription_recovery_force_existing[deployment_id] = bool(force_existing)
         state = self._subscription_recovery_payload(
             status=_SUBSCRIPTION_RECOVERY_QUEUED,
             reason="missing_or_stale_subscription",
@@ -8131,6 +8136,10 @@ class StrategySpecService:
     async def _recover_missing_market_data_subscriptions(self, deployment_id: int) -> None:
         try:
             await asyncio.sleep(0.05)
+            force_existing = self._subscription_recovery_force_existing.pop(
+                deployment_id,
+                True,
+            )
             deployment = await self.repository.get_deployment(deployment_id)
             if deployment is None:
                 return
@@ -8205,13 +8214,17 @@ class StrategySpecService:
                 deployment,
                 raise_on_failure=True,
                 collect_history_snapshot=False,
-                force=True,
+                force=force_existing,
             )
             await self._persist_subscription_recovery_state(
                 deployment,
                 self._subscription_recovery_payload(
                     status=_SUBSCRIPTION_RECOVERY_RECOVERED,
-                    reason="subscription_start_completed",
+                    reason=(
+                        "subscription_restart_completed"
+                        if force_existing
+                        else "missing_subscription_attach_completed"
+                    ),
                     subscription_ids=subscription_ids,
                 ),
             )
