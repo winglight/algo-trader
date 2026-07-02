@@ -512,6 +512,30 @@ class AgentChatSessionStore:
         await self._persist(session)
         return session.model_copy(deep=True)
 
+    async def migrate_guest_resources_to_admin(
+        self,
+        *,
+        target_user_id: str,
+        target_tenant_id: str,
+    ) -> dict[str, int]:
+        migrated_sessions = 0
+        for session in list(self._items.values()):
+            context = dict(session.context or {})
+            user_id = str(context.get("userId") or context.get("user_id") or "").strip()
+            tenant_id = str(context.get("tenantId") or context.get("tenant_id") or "").strip()
+            if user_id != "guest" and tenant_id != "public-cloud":
+                continue
+            context["userId"] = target_user_id
+            context["tenantId"] = target_tenant_id
+            context.pop("user_id", None)
+            context.pop("tenant_id", None)
+            session.context = context
+            session.updated_at = _now()
+            self._items[session.session_id] = session
+            await self._persist(session)
+            migrated_sessions += 1
+        return {"sessions": migrated_sessions}
+
     async def delete_session(self, session_id: str) -> str:
         if session_id not in self._items:
             raise KeyError(session_id)

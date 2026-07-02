@@ -1961,7 +1961,10 @@ function StudioResearchInboxPage({
                     <div className={styles.batchErrorList}>
                       {activeBatchRun.errors.map((item, index) => (
                         <div key={`${batchText(item, 'sourceId')}-${batchText(item, 'stage')}-${index}`}>
-                          <strong>{batchText(item, 'sourceId')}</strong>
+                          <div className={styles.batchErrorHeader}>
+                            <strong>{batchText(item, 'sourceTitle') !== 'n/a' ? batchText(item, 'sourceTitle') : batchText(item, 'sourceId')}</strong>
+                            <time>{formatOptionalDateTime(batchText(item, 'timestamp') !== 'n/a' ? batchText(item, 'timestamp') : null)}</time>
+                          </div>
                           <span>
                             {[batchText(item, 'operation'), batchText(item, 'stage'), batchText(item, 'errorType')]
                               .filter((value) => value && value !== 'n/a')

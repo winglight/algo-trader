@@ -1248,8 +1248,8 @@
   padding-right: 4px;
 }
 
-.batchResultList div,
-.batchErrorList div,
+.batchResultList > div,
+.batchErrorList > div,
 .batchRunList button {
   display: grid;
   gap: 4px;
@@ -1264,6 +1264,26 @@
 .batchRunList button {
   cursor: pointer;
   font: inherit;
+}
+
+.batchErrorHeader {
+  display: flex;
+  min-width: 0;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.batchErrorHeader strong {
+  min-width: 0;
+}
+
+.batchErrorHeader time {
+  flex: 0 0 auto;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
 }
 
 .batchErrorList p {

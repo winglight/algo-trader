@@ -329,6 +329,9 @@ class _BatchResearchRepository:
         self.run = deepcopy(dict(payload))
         return deepcopy(self.run)
 
+    async def latest_batch_run(self, **_kwargs: Any) -> dict[str, Any] | None:
+        return deepcopy(self.run)
+
 
 class _MultiResearchRepository:
     def __init__(self) -> None:
@@ -518,6 +521,28 @@ def test_batch_error_detail_includes_llm_timeout_context() -> None:
     assert detail["durationSeconds"] == 300.0
     assert detail["timeoutSeconds"] == 300
     assert detail["model"] == "gpt-4o-mini"
+
+
+def test_latest_batch_run_enriches_source_titles() -> None:
+    async def scenario() -> None:
+        repository = _BatchResearchRepository()
+        repository.run["errors"] = [
+            {
+                "sourceId": "src_resume",
+                "stage": "process_source",
+                "error": "ReadTimeout",
+                "timestamp": "2026-07-02T01:41:33+00:00",
+            }
+        ]
+        service = StudioResearchService(repository)  # type: ignore[arg-type]
+
+        run = await service.latest_batch_run(user_id="guest")
+
+        assert run is not None
+        assert run.current_source_title == "Resume Candidate Idea"
+        assert run.errors[0]["sourceTitle"] == "Resume Candidate Idea"
+
+    asyncio.run(scenario())
 
 
 def test_crawl_run_processes_sources_serially() -> None:

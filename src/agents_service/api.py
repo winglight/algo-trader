@@ -78,6 +78,11 @@ class LlmRunRequest(BaseModel):
     request_id: str | None = None
 
 
+class AgentsGuestMigrationRequest(BaseModel):
+    target_user_id: str = Field(alias="targetUserId")
+    target_tenant_id: str = Field(alias="targetTenantId")
+
+
 def _service(request: Request) -> AgentsService:
     service = getattr(request.app.state, "agents_service", None)
     if not isinstance(service, AgentsService):
@@ -327,6 +332,20 @@ async def create_session(
 @router.get("/agents/chat/sessions", response_model=AgentChatSessionListResponse, summary="List chat sessions")
 async def list_sessions(request: Request) -> AgentChatSessionListResponse:
     return _service(request).list_sessions()
+
+
+@router.post("/internal/admin/agents/guest-migration", summary="Migrate guest agent resources to an admin")
+async def internal_admin_agents_guest_migration(
+    payload: AgentsGuestMigrationRequest,
+    request: Request,
+) -> dict[str, object]:
+    try:
+        return await _service(request).migrate_guest_resources_to_admin(
+            target_user_id=payload.target_user_id,
+            target_tenant_id=payload.target_tenant_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get("/agents/chat/sessions/{session_id}", response_model=AgentChatSession, summary="Get a chat session")

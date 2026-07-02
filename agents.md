@@ -108,6 +108,7 @@
 ## 日志与运行信息
 
 - 日志目录：`logs`（见 `.env.example:16-19`）。
+- 所有程序日志都在 `logs/` 下，包括本地命令行进程和 Docker 容器内写入 `/app/logs` 的日志；排查运行问题时优先直接读取 `logs/` 中的文件，不要为了查看容器日志而提权执行 `docker logs`。
 - 后台进程 PID 文件：`logs/backend.pids`（见 `scripts/run/backend.sh:81`）。
 
 ## 健康检查与接口文档

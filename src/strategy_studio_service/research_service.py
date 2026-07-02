@@ -1021,6 +1021,8 @@ class StudioResearchService:
             workspace_id=self._workspace_id,
             user_id=user_id,
         )
+        if row is not None:
+            row = await self._enrich_batch_run_source_titles(row)
         return StudioResearchBatchRunSummary.model_validate(row) if row is not None else None
 
     async def list_batch_runs(
@@ -1037,7 +1039,46 @@ class StudioResearchService:
             page=page,
             page_size=page_size,
         )
-        return [StudioResearchBatchRunSummary.model_validate(row) for row in rows], total
+        enriched_rows = [await self._enrich_batch_run_source_titles(row) for row in rows]
+        return [StudioResearchBatchRunSummary.model_validate(row) for row in enriched_rows], total
+
+    async def _enrich_batch_run_source_titles(self, run: dict[str, Any]) -> dict[str, Any]:
+        source_ids: set[str] = set()
+        current_source_id = str(run.get("currentSourceId") or "").strip()
+        if current_source_id:
+            source_ids.add(current_source_id)
+        for item in list(run.get("errors") or []):
+            source_id = str((item or {}).get("sourceId") or "").strip()
+            if source_id:
+                source_ids.add(source_id)
+        if not source_ids:
+            return run
+
+        sources_by_id: dict[str, dict[str, Any]] = {}
+        for source_id in source_ids:
+            source = await self._repository.get_source(source_id)
+            if source is not None:
+                sources_by_id[source_id] = source
+
+        enriched = dict(run)
+        if current_source_id and not str(enriched.get("currentSourceTitle") or "").strip():
+            current_source = sources_by_id.get(current_source_id)
+            if current_source is not None:
+                enriched["currentSourceTitle"] = current_source.get("title") or current_source_id
+
+        errors: list[dict[str, Any]] = []
+        for item in list(enriched.get("errors") or []):
+            error_item = dict(item or {})
+            source_id = str(error_item.get("sourceId") or "").strip()
+            source = sources_by_id.get(source_id)
+            if source is not None:
+                source_json = dict(source.get("source") or {})
+                error_item["sourceTitle"] = error_item.get("sourceTitle") or source.get("title") or source_id
+                error_item["sourceType"] = error_item.get("sourceType") or source.get("sourceType") or source.get("source_type")
+                error_item["sourceUrl"] = error_item.get("sourceUrl") or source.get("url") or source_json.get("contentUrl")
+            errors.append(error_item)
+        enriched["errors"] = errors
+        return enriched
 
     async def batch_snapshot(self) -> dict[str, Any]:
         active = await self._repository.latest_batch_run(

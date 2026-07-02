@@ -350,6 +350,22 @@ class AgentsService:
         await self._session_store.delete_session(session_id)
         return {"ok": True, "sessionId": session_id, "updatedAt": self._session_store.updated_at}
 
+    async def migrate_guest_resources_to_admin(
+        self,
+        *,
+        target_user_id: str,
+        target_tenant_id: str,
+    ) -> dict[str, Any]:
+        normalized_user_id = target_user_id.strip()
+        normalized_tenant_id = target_tenant_id.strip()
+        if not normalized_user_id or not normalized_tenant_id:
+            raise ValueError("target user and tenant are required")
+        migrated = await self._session_store.migrate_guest_resources_to_admin(
+            target_user_id=normalized_user_id,
+            target_tenant_id=normalized_tenant_id,
+        )
+        return {"migratedResources": migrated}
+
     @staticmethod
     def _summarize_session(session: AgentChatSession) -> AgentChatSession:
         session = AgentsService._with_display_title(session)
