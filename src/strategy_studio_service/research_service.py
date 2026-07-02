@@ -73,10 +73,22 @@ LOGGER = logging.getLogger(__name__)
 
 
 class ResearchEvaluationError(RuntimeError):
-    def __init__(self, message: str, *, status: str, llm_log_id: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: str,
+        llm_log_id: str | None = None,
+        duration_ms: float | None = None,
+        timeout_seconds: int | None = None,
+        model: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.llm_log_id = llm_log_id
+        self.duration_ms = duration_ms
+        self.timeout_seconds = timeout_seconds
+        self.model = model
 
 
 class _ResearchBatchRateLimitPause(RuntimeError):
@@ -1086,8 +1098,15 @@ class StudioResearchService:
             raise KeyError(run_id)
         if str(run.get("status") or "") != "paused":
             return StudioResearchBatchRunSummary.model_validate(run)
+        current_source_id = str(run.get("currentSourceId") or "").strip()
+        if current_source_id:
+            current_source = await self._repository.get_source(current_source_id)
+            if current_source is not None:
+                run["currentSourceTitle"] = current_source.get("title") or current_source_id
         run["status"] = "queued"
         run["llmPausedUntil"] = None
+        run["resumedAt"] = datetime.now(UTC).isoformat()
+        run["_batchAllowStatusResume"] = True
         run = await self._append_batch_log(run, "batch run resumed by user")
         await self._publish_batch_update(run, event_type="research.batch.resumed")
         self._schedule_batch_run(run_id)
@@ -1105,6 +1124,7 @@ class StudioResearchService:
         run["status"] = "canceled"
         run["finishedAt"] = datetime.now(UTC).replace(tzinfo=None)
         run["currentSourceId"] = None
+        run["currentSourceTitle"] = None
         run = await self._append_batch_log(run, "batch run canceled by user")
         await self._publish_batch_update(run, event_type="research.batch.canceled")
         await self._report_credit_terminal_failure(
@@ -1205,6 +1225,7 @@ class StudioResearchService:
                 if not source_id:
                     continue
                 run["currentSourceId"] = source_id
+                run["currentSourceTitle"] = source.get("title") or source_id
                 run = await self._save_batch_run(run)
                 await self._publish_batch_update(run, event_type="research.batch.progress")
                 try:
@@ -1233,6 +1254,7 @@ class StudioResearchService:
             run["status"] = "completed" if not run.get("errors") else "completed_with_errors"
             run["finishedAt"] = datetime.now(UTC).replace(tzinfo=None)
             run["currentSourceId"] = None
+            run["currentSourceTitle"] = None
             run["initial"] = {**dict(run.get("initial") or {}), "finalTotalIdeas": len(latest_sources)}
             totals = dict(run.get("totals") or {})
             totals["workflowRateOver4"] = await self._count_sources_with_workflow_rate_over4(latest_sources)
@@ -1501,6 +1523,10 @@ class StudioResearchService:
                 "errorType": detail["errorType"],
                 "endpoint": detail.get("endpoint"),
                 "httpStatus": detail.get("httpStatus"),
+                "llmLogId": detail.get("llmLogId"),
+                "model": detail.get("model"),
+                "durationSeconds": detail.get("durationSeconds"),
+                "timeoutSeconds": detail.get("timeoutSeconds"),
                 "sourceType": detail.get("sourceType"),
                 "sourceTitle": detail.get("sourceTitle"),
                 "sourceUrl": detail.get("sourceUrl"),
@@ -1518,6 +1544,14 @@ class StudioResearchService:
             context_bits.append(f"httpStatus={detail['httpStatus']}")
         if detail.get("endpoint"):
             context_bits.append(f"endpoint={detail['endpoint']}")
+        if detail.get("durationSeconds") is not None:
+            context_bits.append(f"durationSeconds={detail['durationSeconds']}")
+        if detail.get("timeoutSeconds") is not None:
+            context_bits.append(f"timeoutSeconds={detail['timeoutSeconds']}")
+        if detail.get("model"):
+            context_bits.append(f"model={detail['model']}")
+        if detail.get("llmLogId"):
+            context_bits.append(f"llmLogId={detail['llmLogId']}")
         if detail.get("sourceType"):
             context_bits.append(f"sourceType={detail['sourceType']}")
         if detail.get("sourceTitle"):
@@ -1542,12 +1576,17 @@ class StudioResearchService:
 
     async def _save_batch_run(self, run: dict[str, Any]) -> dict[str, Any]:
         current_operation = run.get("_batchCurrentOperation")
+        allow_status_resume = bool(run.get("_batchAllowStatusResume"))
         run_id = str(run.get("runId") or "").strip()
         if run_id:
             latest = await self._repository.get_batch_run(run_id)
             latest_status = str((latest or {}).get("status") or "")
             incoming_status = str(run.get("status") or "")
-            if latest_status in {"paused", "canceled"} and incoming_status in {"queued", "running"}:
+            if (
+                latest_status in {"paused", "canceled"}
+                and incoming_status in {"queued", "running"}
+                and not (allow_status_resume and latest_status == "paused")
+            ):
                 merged = dict(run)
                 merged["status"] = latest_status
                 merged["llmPausedUntil"] = (latest or {}).get("llmPausedUntil")
@@ -1555,9 +1594,11 @@ class StudioResearchService:
                 if latest_status == "canceled":
                     merged["finishedAt"] = (latest or {}).get("finishedAt") or run.get("finishedAt")
                     merged["currentSourceId"] = None
+                    merged["currentSourceTitle"] = None
                 run = merged
         stored_payload = dict(run)
         stored_payload.pop("_batchCurrentOperation", None)
+        stored_payload.pop("_batchAllowStatusResume", None)
         stored = await self._repository.save_batch_run(stored_payload)
         if current_operation:
             stored["_batchCurrentOperation"] = current_operation
@@ -1586,6 +1627,20 @@ class StudioResearchService:
         raw_message = str(error or "").strip() or error_type
         request = getattr(error, "request", None)
         response = getattr(error, "response", None)
+        llm_log_id = str(getattr(error, "llm_log_id", "") or "").strip() or None
+        model = str(getattr(error, "model", "") or "").strip() or None
+        duration_ms_raw = getattr(error, "duration_ms", None)
+        timeout_seconds_raw = getattr(error, "timeout_seconds", None)
+        duration_seconds: float | None = None
+        timeout_seconds: int | None = None
+        try:
+            duration_seconds = round(float(duration_ms_raw) / 1000.0, 1) if duration_ms_raw is not None else None
+        except (TypeError, ValueError):
+            duration_seconds = None
+        try:
+            timeout_seconds = int(timeout_seconds_raw) if timeout_seconds_raw is not None else None
+        except (TypeError, ValueError):
+            timeout_seconds = None
         endpoint = str(getattr(request, "url", "") or "").strip() or None
         http_status = getattr(response, "status_code", None)
         if endpoint is None:
@@ -1604,9 +1659,11 @@ class StudioResearchService:
 
         if error_type in {"ReadTimeout", "TimeoutError"} or raw_message == "ReadTimeout":
             target = endpoint or "the configured provider endpoint"
+            wait_text = f"waited {duration_seconds:g}s" if duration_seconds is not None else "waited until timeout"
+            timeout_text = f"configured timeout {timeout_seconds}s" if timeout_seconds is not None else "the configured timeout"
             message = (
                 f"{operation} timed out during batch stage {stage}; "
-                f"{target} did not return before the configured timeout."
+                f"{wait_text}; {target} did not return before {timeout_text}."
             )
         elif http_status is not None:
             message = f"{operation} failed during batch stage {stage}; HTTP {http_status}: {raw_message}"
@@ -1620,6 +1677,10 @@ class StudioResearchService:
             "operation": operation,
             "endpoint": endpoint,
             "httpStatus": http_status,
+            "llmLogId": llm_log_id,
+            "model": model,
+            "durationSeconds": duration_seconds,
+            "timeoutSeconds": timeout_seconds,
             "sourceType": source_type,
             "sourceTitle": source_title,
             "sourceUrl": source_url,
@@ -2234,6 +2295,9 @@ class StudioResearchService:
                 result.error or "LLM request failed",
                 status="llm_request_failed",
                 llm_log_id=result.log_id,
+                duration_ms=result.duration_ms,
+                timeout_seconds=300,
+                model=result.model,
             )
         if not isinstance(result.json_payload, dict):
             await self._repository.update_source_status(source_id, "llm_parse_failed")
@@ -2252,6 +2316,9 @@ class StudioResearchService:
                 f"LLM response did not contain a JSON object; parsed {payload_type}",
                 status="llm_parse_failed",
                 llm_log_id=result.log_id,
+                duration_ms=result.duration_ms,
+                timeout_seconds=300,
+                model=result.model,
             )
         evaluation = dict(result.json_payload)
         evaluation.setdefault("sourceId", source_id)

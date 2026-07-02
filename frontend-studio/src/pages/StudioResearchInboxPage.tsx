@@ -126,6 +126,8 @@ const formatDateTime = (value: string | null | undefined): string => {
   const parsed = new Date(utcValue);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 };
+const formatOptionalDateTime = (value: string | null | undefined): string =>
+  value?.trim() ? formatDateTime(value) : '-';
 const youtubeEmbedUrl = (url: string | null | undefined): string | null => {
   if (!url) {
     return null;
@@ -384,6 +386,32 @@ const batchStatusLabel = (status: string | null | undefined): string => {
     default:
       return status?.trim() || 'not started';
   }
+};
+const batchRemainingTaskCounts = (run: StudioResearchBatchRun): {
+  crawl: number;
+  evaluate: number;
+  workflow: number;
+  total: number;
+} => {
+  const crawl = Math.max(0, batchNumber(run.initial, 'needCrawl') - batchNumber(run.totals, 'crawled'));
+  const evaluate = Math.max(0, batchNumber(run.initial, 'needEvaluate') - batchNumber(run.totals, 'evaluated'));
+  const workflow = Math.max(0, batchNumber(run.initial, 'needWorkflow') - batchNumber(run.totals, 'workflowGenerated'));
+  return { crawl, evaluate, workflow, total: crawl + evaluate + workflow };
+};
+const batchCurrentWorkText = (run: StudioResearchBatchRun): string =>
+  run.currentSourceId ? `current idea ${run.currentSourceId}` : 'waiting for the next idea';
+const batchResumeFeedback = (previousStatus: string | null | undefined, run: StudioResearchBatchRun): string => {
+  const remaining = batchRemainingTaskCounts(run);
+  return [
+    `Idea batch resumed from ${batchStatusLabel(previousStatus)}.`,
+    `Processing ${batchCurrentWorkText(run)}.`,
+    `${remaining.total} tasks remaining: crawl ${remaining.crawl}, evaluate ${remaining.evaluate}, workflow ${remaining.workflow}.`
+  ].join(' ');
+};
+const batchCurrentIdeaLabel = (run: StudioResearchBatchRun, sources: StudioResearchSource[]): string => {
+  const title = run.currentSourceTitle?.trim()
+    || sources.find((source) => source.sourceId === run.currentSourceId)?.title?.trim();
+  return title || run.currentSourceId || '-';
 };
 const sourceString = (source: Record<string, unknown>, key: string): string | null => {
   const value = source[key];
@@ -1337,10 +1365,13 @@ function StudioResearchInboxPage({
       return;
     }
     setError(null);
+    setFeedback(null);
     setBatchActionBusy('resume');
+    const previousStatus = activeBatchRun.status;
     try {
       const result = await resumeResearchBatchRun(activeBatchRun.runId);
       applyBatchRunUpdate(result.run);
+      setFeedback(batchResumeFeedback(previousStatus, result.run));
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : 'Failed to resume idea batch processing.');
     } finally {
@@ -1881,16 +1912,30 @@ function StudioResearchInboxPage({
               {activeBatchRun ? (
                 <>
               <div className={styles.batchMeta}>
-                <span>Run</span>
-                <strong>{activeBatchRun.runId}</strong>
-                <span>Started</span>
-                <strong>{formatDateTime(activeBatchRun.startedAt)}</strong>
-                <span>Finished</span>
-                <strong>{formatDateTime(activeBatchRun.finishedAt)}</strong>
-                <span>Current idea</span>
-                <strong>{activeBatchRun.currentSourceId || 'n/a'}</strong>
-                <span>LLM paused until</span>
-                <strong>{formatDateTime(activeBatchRun.llmPausedUntil)}</strong>
+                <div>
+                  <span>Run</span>
+                  <strong>{activeBatchRun.runId}</strong>
+                </div>
+                <div>
+                  <span>Started</span>
+                  <strong>{formatOptionalDateTime(activeBatchRun.startedAt)}</strong>
+                </div>
+                <div>
+                  <span>Resumed</span>
+                  <strong>{formatOptionalDateTime(activeBatchRun.resumedAt)}</strong>
+                </div>
+                <div>
+                  <span>Finished</span>
+                  <strong>{formatOptionalDateTime(activeBatchRun.finishedAt)}</strong>
+                </div>
+                <div>
+                  <span>Current idea</span>
+                  <strong>{batchCurrentIdeaLabel(activeBatchRun, sources)}</strong>
+                </div>
+                <div>
+                  <span>LLM paused until</span>
+                  <strong>{formatOptionalDateTime(activeBatchRun.llmPausedUntil)}</strong>
+                </div>
               </div>
               <div className={styles.batchColumns}>
                 <div className={styles.batchSection}>
@@ -1907,7 +1952,7 @@ function StudioResearchInboxPage({
                       ))}
                     </div>
                   ) : (
-                    <div className={styles.empty}>No evaluation results yet.</div>
+                    <div className={styles.empty}>No successful evaluation results yet. Failed evaluation attempts are listed in Errors.</div>
                   )}
                 </div>
                 <div className={styles.batchSection}>
@@ -1932,6 +1977,21 @@ function StudioResearchInboxPage({
                           {batchText(item, 'httpStatus') !== 'n/a' || batchText(item, 'endpoint') !== 'n/a' ? (
                             <span>
                               {[batchText(item, 'httpStatus') !== 'n/a' ? `HTTP ${batchText(item, 'httpStatus')}` : '', batchText(item, 'endpoint')]
+                                .filter(Boolean)
+                                .join(' / ')}
+                            </span>
+                          ) : null}
+                          {batchText(item, 'durationSeconds') !== 'n/a'
+                            || batchText(item, 'timeoutSeconds') !== 'n/a'
+                            || batchText(item, 'model') !== 'n/a'
+                            || batchText(item, 'llmLogId') !== 'n/a' ? (
+                            <span>
+                              {[
+                                batchText(item, 'durationSeconds') !== 'n/a' ? `waited ${batchText(item, 'durationSeconds')}s` : '',
+                                batchText(item, 'timeoutSeconds') !== 'n/a' ? `timeout ${batchText(item, 'timeoutSeconds')}s` : '',
+                                batchText(item, 'model') !== 'n/a' ? `model ${batchText(item, 'model')}` : '',
+                                batchText(item, 'llmLogId') !== 'n/a' ? `LLM log ${batchText(item, 'llmLogId')}` : ''
+                              ]
                                 .filter(Boolean)
                                 .join(' / ')}
                             </span>
