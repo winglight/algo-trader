@@ -18,6 +18,7 @@ from src.market_data.service import (
     MarketDataService,
     SubscriptionFeatureState,
     _SubscriptionHandle,
+    _bars_require_backfill,
     _live_bar_stream_duration,
 )
 
@@ -38,6 +39,23 @@ def test_live_bar_stream_duration_uses_small_runtime_window() -> None:
     assert _live_bar_stream_duration("bar_5m") == "86400 S"
     assert _live_bar_stream_duration("bar_1h") == "86400 S"
     assert _live_bar_stream_duration("bar_1d") == "2 W"
+
+
+def test_hour_history_requires_backfill_after_single_interval_grace() -> None:
+    latest = datetime(2026, 7, 3, 6, 0, tzinfo=timezone.utc)
+
+    assert _bars_require_backfill(
+        [latest],
+        start=latest - timedelta(minutes=30),
+        end=latest + timedelta(minutes=70),
+        timeframe="bar_1h",
+    )
+    assert not _bars_require_backfill(
+        [latest],
+        start=latest - timedelta(minutes=30),
+        end=latest + timedelta(minutes=60, seconds=30),
+        timeframe="bar_1h",
+    )
 
 
 @pytest.mark.asyncio

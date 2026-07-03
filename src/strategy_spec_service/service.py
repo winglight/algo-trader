@@ -452,11 +452,23 @@ class StrategySpecService:
                 if history_snapshots is not None
                 else None
             )
-            if self._history_snapshot_update_due(
+            history_update_due = self._history_snapshot_update_due(
                 binding,
                 history_snapshot if isinstance(history_snapshot, Mapping) else None,
                 now=now,
+            )
+            if (
+                history_update_due
+                and processed_at is not None
+                and (pushed_at is None or processed_at > pushed_at)
+                and not self._bar_binding_update_due(
+                    binding,
+                    reference_at=processed_at,
+                    now=now,
+                )
             ):
+                history_update_due = False
+            if history_update_due:
                 return False
             if self._bar_binding_update_due(
                 binding,
@@ -7602,15 +7614,29 @@ class StrategySpecService:
             pushed_at = self._parse_datetime(
                 subscriber.get("pushed_at") if isinstance(subscriber, Mapping) else None
             )
+            raw_processed_at = self._processed_bar_timestamp_for_binding(
+                deployment,
+                binding,
+            )
+            latest_bar_at_for_processed = latest_bar_at
+            if (
+                latest_bar_at_for_processed is not None
+                and raw_processed_at is not None
+                and pushed_at is not None
+                and raw_processed_at > pushed_at
+                and latest_bar_at_for_processed <= pushed_at
+            ):
+                latest_bar_at_for_processed = None
             processed_at = self._processed_bar_timestamp_for_binding(
                 deployment,
                 binding,
-                latest_bar_at=latest_bar_at,
+                latest_bar_at=latest_bar_at_for_processed,
             )
+            live_pushed_at = pushed_at
             inferred_from_processed_bar = (
                 stream == "bars"
-                and pushed_at is None
                 and processed_at is not None
+                and (live_pushed_at is None or processed_at > live_pushed_at)
                 and not self._bar_binding_update_due(
                     binding,
                     reference_at=processed_at,
@@ -7645,6 +7671,17 @@ class StrategySpecService:
                 cached_history if isinstance(cached_history, Mapping) else None,
                 now=now_utc,
             )
+            if (
+                history_update_due
+                and processed_at is not None
+                and (live_pushed_at is None or processed_at > live_pushed_at)
+                and not self._bar_binding_update_due(
+                    binding,
+                    reference_at=processed_at,
+                    now=now_utc,
+                )
+            ):
+                history_update_due = False
             source_update_due = (
                 self._bar_binding_update_due(
                     binding,
