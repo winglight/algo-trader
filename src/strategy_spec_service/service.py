@@ -105,10 +105,15 @@ from .schemas import (
     StrategySpecRuntimeEventSummary,
     StrategySpecRuntimeSummaryResponse,
     StrategySpecRiskEEApplyResponse,
+    StrategySpecRiskEEEditableApplyRequest,
+    StrategySpecRiskEEEditablePayload,
+    StrategySpecRiskEditableFields,
+    StrategySpecEEEditableFields,
     StrategySpecRiskEEOverlayRequest,
     StrategySpecRiskEESpecPayload,
     StrategySpecRiskEESummaryResponse,
     StrategySpecRiskEEValidationResponse,
+    StrategySpecRuntimeRuleDisplaySection,
     StrategySpecRuntimeRuleIssue,
     StrategySpecUpdateCheckItem,
     StrategySpecUpdateCheckRequest,
@@ -7073,6 +7078,347 @@ class StrategySpecService:
             payload=payload,
         )
 
+    @staticmethod
+    def _mapping(value: Any) -> Mapping[str, Any]:
+        return value if isinstance(value, Mapping) else {}
+
+    @classmethod
+    def _mapping_list(cls, value: Any) -> list[Mapping[str, Any]]:
+        return [item for item in value if isinstance(item, Mapping)] if isinstance(value, list) else []
+
+    @staticmethod
+    def _number_or_none(value: Any) -> float | None:
+        if value is None or value == "":
+            return None
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if math.isfinite(parsed) else None
+
+    @classmethod
+    def _runtime_rule_params(cls, spec: Mapping[str, Any], group: str, rule_type: str) -> Mapping[str, Any]:
+        rules = cls._mapping(spec.get("rules"))
+        for rule in cls._mapping_list(rules.get(group)):
+            if rule.get("enabled") is False:
+                continue
+            if rule.get("type") == rule_type or str(rule.get("ruleId") or "").startswith(rule_type):
+                return cls._mapping(rule.get("params"))
+        return {}
+
+    @classmethod
+    def _ee_rule_params(cls, spec: Mapping[str, Any], layer: str, rule_id: str) -> Mapping[str, Any]:
+        strategy = cls._mapping(spec.get("strategyEESpec"))
+        layers = cls._mapping(strategy.get("layers"))
+        for rule in cls._mapping_list(layers.get(layer)):
+            if rule.get("ruleId") == rule_id:
+                return cls._mapping(rule.get("params"))
+        return {}
+
+    @staticmethod
+    def _runtime_rule_value(value: Any) -> str:
+        if value is None or value == "":
+            return "-"
+        return str(value)
+
+    @classmethod
+    def _ee_trigger(cls, params: Mapping[str, Any], fallback_timeframe: Any = None) -> str:
+        mode = str(params.get("triggerMode") or params.get("trigger_mode") or "realtime_price")
+        if mode in {"realtime_price", "realtime", "real_time_price"}:
+            return "real-time"
+        timeframe = str(
+            params.get("monitorTimeframe")
+            or params.get("monitor_timeframe")
+            or params.get("timeframe")
+            or fallback_timeframe
+            or "-"
+        )
+        return f"{mode} @ {timeframe}" if timeframe and timeframe != "-" else mode
+
+    @classmethod
+    def _hard_stop_summary(cls, *candidates: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
+        params = next(
+            (
+                candidate
+                for candidate in candidates
+                if candidate.get("value") is not None
+                or candidate.get("atrMultiplier") is not None
+                or candidate.get("atrMultiple") is not None
+            ),
+            {},
+        )
+        mode = str(params.get("mode") or "").strip()
+        unit = str(params.get("unit") or "").strip()
+        if mode == "atr_multiple" or unit == "atr":
+            return f"{cls._runtime_rule_value(params.get('value') or params.get('atrMultiplier') or params.get('atrMultiple'))} ATR", params
+        if mode == "percent" or unit in {"percent", "pct"}:
+            return f"{cls._runtime_rule_value(params.get('value') or params.get('percent') or params.get('pct'))} percent", params
+        if params.get("value") is not None:
+            return f"{cls._runtime_rule_value(params.get('value'))} {params.get('unit') or 'points'}", params
+        return "-", params
+
+    @classmethod
+    def _summarize_risk_spec(cls, spec: Mapping[str, Any] | None) -> list[str]:
+        current = cls._mapping(spec)
+        daily_trade = cls._runtime_rule_params(current, "preEntry", "daily_trade_limit")
+        order_quantity = cls._runtime_rule_params(current, "order", "max_order_quantity")
+        open_position = cls._runtime_rule_params(current, "position", "max_open_positions")
+        risk_per_trade = cls._runtime_rule_params(current, "order", "max_risk_per_trade")
+        daily_loss = cls._runtime_rule_params(current, "account", "daily_max_loss")
+        return [
+            f"schema {current.get('schemaVersion') or 'legacy'}",
+            f"mode {current.get('mode') or 'unspecified'}",
+            f"max order qty {cls._runtime_rule_value(order_quantity.get('maxQuantity'))}",
+            f"max open positions {cls._runtime_rule_value(open_position.get('maxOpenPositions'))}",
+            f"max trades/day {cls._runtime_rule_value(daily_trade.get('maxTradesPerDay'))}",
+            f"max risk/trade {cls._runtime_rule_value(risk_per_trade.get('maxRiskPerTrade'))}",
+            f"daily max loss {cls._runtime_rule_value(daily_loss.get('maxDailyLoss'))}",
+        ]
+
+    @classmethod
+    def _summarize_ee_spec(cls, spec: Mapping[str, Any] | None) -> list[str]:
+        current = cls._mapping(spec)
+        strategy = cls._mapping(current.get("strategyEESpec"))
+        runtime = cls._mapping(strategy.get("runtime"))
+        fixed_stop = cls._ee_rule_params(current, "risk", "hard_stop.fixed_points")
+        percent_stop = cls._ee_rule_params(current, "risk", "hard_stop.percent")
+        atr_stop = cls._ee_rule_params(current, "risk", "hard_stop.atr_multiple")
+        time_stop = cls._ee_rule_params(current, "risk", "time_stop.not_profitable")
+        take_profit = cls._ee_rule_params(current, "profit", "take_profit.rr")
+        break_even = cls._ee_rule_params(current, "profit", "break_even.after_rr")
+        trailing = cls._ee_rule_params(current, "profit", "trailing_stop.atr")
+        hard_stop, hard_stop_params = cls._hard_stop_summary(fixed_stop, percent_stop, atr_stop)
+        return [
+            f"schema {current.get('schemaVersion') or 'missing'}",
+            f"mode {current.get('mode') or 'unspecified'}",
+            f"template {strategy.get('templateId') or '-'}",
+            f"hard stop {hard_stop} · {cls._ee_trigger(hard_stop_params, runtime.get('timeframe'))}",
+            f"take profit RR {cls._runtime_rule_value(take_profit.get('rr'))} · {cls._ee_trigger(take_profit, runtime.get('timeframe'))}",
+            f"break even RR {cls._runtime_rule_value(break_even.get('activateAtRR'))} · {cls._ee_trigger(break_even, runtime.get('timeframe'))}",
+            f"trailing ATR {cls._runtime_rule_value(trailing.get('atrMultiple'))} · update {cls._ee_trigger(trailing, runtime.get('timeframe'))}; stop real-time",
+            f"time stop bars {cls._runtime_rule_value(time_stop.get('maxHoldingBars'))} · {cls._ee_trigger(time_stop, runtime.get('timeframe'))}",
+        ]
+
+    @classmethod
+    def _summarize_order_spec(cls, spec: Mapping[str, Any] | None) -> list[str]:
+        current = cls._mapping(spec)
+        entry = cls._mapping(current.get("entry"))
+        exit_spec = cls._mapping(current.get("exit"))
+        defaults = cls._mapping(current.get("defaults"))
+        capabilities = cls._mapping(current.get("capabilities"))
+        risk_guards = cls._mapping(current.get("riskGuards"))
+        exit_protection = cls._mapping(current.get("exitProtection"))
+        trigger = cls._mapping(exit_protection.get("trigger"))
+        execution = cls._mapping(exit_protection.get("execution"))
+        allowed_order_types = capabilities.get("allowedOrderTypes")
+        allowed = "/".join(str(item) for item in allowed_order_types) if isinstance(allowed_order_types, list) else cls._runtime_rule_value(defaults.get("orderType") or current.get("orderType"))
+        return [
+            f"schema {current.get('schemaVersion') or 'order.v1'}",
+            f"id {current.get('id') or current.get('orderSpecId') or '-'}",
+            f"entry {cls._runtime_rule_value(entry.get('mode') or defaults.get('entryMode'))}",
+            f"exit {cls._runtime_rule_value(exit_spec.get('mode') or defaults.get('exitMode') or defaults.get('orderType'))}",
+            f"allowed {allowed or '-'}",
+            f"exit protection {cls._runtime_rule_value(exit_protection.get('enabled', False))}",
+            f"pre-exit ticks {cls._runtime_rule_value(trigger.get('preExitTicks'))}",
+            f"initial slippage ticks {cls._runtime_rule_value(execution.get('maxInitialSlippageTicks'))}",
+            f"max slippage ticks {cls._runtime_rule_value(risk_guards.get('maxSlippageTicks'))}",
+        ]
+
+    @classmethod
+    def _summarize_simulation_spec(cls, spec: Mapping[str, Any] | None) -> list[str]:
+        current = cls._mapping(spec)
+        profiles = cls._mapping_list(current.get("profiles"))
+        default_profile_id = str(current.get("defaultProfileId") or "")
+        first_profile = next(
+            (item for item in profiles if str(item.get("profileId") or "") == default_profile_id),
+            profiles[0] if profiles else {},
+        )
+        data_source = cls._mapping(first_profile.get("dataSource"))
+        execution_model = cls._mapping(first_profile.get("executionModel"))
+        risk_model = cls._mapping(first_profile.get("riskModel"))
+        exit_model = cls._mapping(first_profile.get("exitModel"))
+        order_model = cls._mapping(first_profile.get("orderModel"))
+        return [
+            f"enabled {cls._runtime_rule_value(current.get('enabled', False))}",
+            f"mode {cls._runtime_rule_value(current.get('mode') or current.get('enforcementMode') or 'shadow')}",
+            f"default profile {cls._runtime_rule_value(current.get('defaultProfileId'))}",
+            f"profile {cls._runtime_rule_value(first_profile.get('name') or first_profile.get('profileId'))}",
+            f"type {cls._runtime_rule_value(first_profile.get('simulationType'))}",
+            f"data {cls._runtime_rule_value(data_source.get('type'))}",
+            f"fill {cls._runtime_rule_value(execution_model.get('fillModel'))}",
+            f"slippage {cls._runtime_rule_value(execution_model.get('slippageModel'))}",
+            f"risk {cls._runtime_rule_value(risk_model.get('useRiskSpec', False))}",
+            f"EE {cls._runtime_rule_value(exit_model.get('useEESpec', False))}",
+            f"order {cls._runtime_rule_value(order_model.get('useOrderSpec', False))}",
+        ]
+
+    @classmethod
+    def _runtime_rule_display(
+        cls,
+        effective: StrategySpecRiskEESpecPayload,
+        source: str,
+        validation: StrategySpecRiskEEValidationResponse,
+    ) -> dict[str, StrategySpecRuntimeRuleDisplaySection]:
+        source_status = "deployment overlay" if source == "deployment_overlay" else "base spec"
+        return {
+            "risk": StrategySpecRuntimeRuleDisplaySection(
+                title="Risk",
+                status=source_status,
+                lines=cls._summarize_risk_spec(effective.risk_management_spec),
+            ),
+            "exitEngine": StrategySpecRuntimeRuleDisplaySection(
+                title="Exit Engine",
+                status="validated" if validation.ok else f"{len(validation.issues)} issues",
+                lines=cls._summarize_ee_spec(effective.exit_engine_spec),
+            ),
+            "orderSpec": StrategySpecRuntimeRuleDisplaySection(
+                title="Order Spec",
+                status=source_status,
+                lines=cls._summarize_order_spec(effective.order_spec),
+            ),
+            "simulationSpec": StrategySpecRuntimeRuleDisplaySection(
+                title="Simulation Spec",
+                status="configured" if effective.simulation_spec else "missing",
+                lines=cls._summarize_simulation_spec(effective.simulation_spec),
+            ),
+        }
+
+    @classmethod
+    def _runtime_rule_editable(cls, effective: StrategySpecRiskEESpecPayload) -> StrategySpecRiskEEEditablePayload:
+        risk = cls._mapping(effective.risk_management_spec)
+        ee = cls._mapping(effective.exit_engine_spec)
+        strategy_ee = cls._mapping(ee.get("strategyEESpec"))
+        runtime = cls._mapping(strategy_ee.get("runtime"))
+        fixed_stop = cls._ee_rule_params(ee, "risk", "hard_stop.fixed_points")
+        atr_stop = cls._ee_rule_params(ee, "risk", "hard_stop.atr_multiple")
+        hard_stop_value = fixed_stop.get("value") if fixed_stop else atr_stop.get("value")
+        return StrategySpecRiskEEEditablePayload(
+            risk=StrategySpecRiskEditableFields(
+                riskSpecId=cls._string_or_none(risk.get("riskSpecId")),
+                mode=cls._string_or_none(risk.get("mode")),
+                maxRiskPerTrade=cls._number_or_none(cls._runtime_rule_params(risk, "order", "max_risk_per_trade").get("maxRiskPerTrade")),
+                dailyMaxLoss=cls._number_or_none(cls._runtime_rule_params(risk, "account", "daily_max_loss").get("maxDailyLoss")),
+            ),
+            ee=StrategySpecEEEditableFields(
+                eeSpecId=cls._string_or_none(ee.get("eeSpecId")),
+                timeframe=cls._string_or_none(runtime.get("timeframe")),
+                hardStopValue=cls._number_or_none(hard_stop_value),
+                takeProfitRR=cls._number_or_none(cls._ee_rule_params(ee, "profit", "take_profit.rr").get("rr")),
+                breakEvenMonitorTimeframe=cls._string_or_none(cls._ee_rule_params(ee, "profit", "break_even.after_rr").get("monitorTimeframe")),
+                trailingMonitorTimeframe=cls._string_or_none(cls._ee_rule_params(ee, "profit", "trailing_stop.atr").get("monitorTimeframe")),
+            ),
+        )
+
+    @classmethod
+    def _update_runtime_rule_params(
+        cls,
+        spec: Mapping[str, Any],
+        group: str,
+        rule_type: str,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        current = dict(spec)
+        rules = dict(cls._mapping(current.get("rules")))
+        next_group: list[Any] = []
+        for rule in cls._mapping_list(rules.get(group)):
+            if rule.get("type") == rule_type or str(rule.get("ruleId") or "").startswith(rule_type):
+                next_group.append({**dict(rule), "params": {**dict(cls._mapping(rule.get("params"))), **dict(params)}})
+            else:
+                next_group.append(dict(rule))
+        rules[group] = next_group
+        current["rules"] = rules
+        return current
+
+    @classmethod
+    def _update_ee_rule_params(
+        cls,
+        spec: Mapping[str, Any],
+        layer: str,
+        rule_id: str,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        current = dict(spec)
+        strategy = dict(cls._mapping(current.get("strategyEESpec")))
+        layers = dict(cls._mapping(strategy.get("layers")))
+        next_layer: list[Any] = []
+        for rule in cls._mapping_list(layers.get(layer)):
+            if rule.get("ruleId") == rule_id:
+                next_layer.append({**dict(rule), "params": {**dict(cls._mapping(rule.get("params"))), **dict(params)}})
+            else:
+                next_layer.append(dict(rule))
+        layers[layer] = next_layer
+        strategy["layers"] = layers
+        current["strategyEESpec"] = strategy
+        return current
+
+    @classmethod
+    def _apply_editable_runtime_rules(
+        cls,
+        effective: StrategySpecRiskEESpecPayload,
+        editable: StrategySpecRiskEEEditablePayload,
+    ) -> StrategySpecRiskEESpecPayload:
+        risk = dict(cls._mapping(effective.risk_management_spec))
+        if editable.risk.risk_spec_id is not None:
+            risk["riskSpecId"] = editable.risk.risk_spec_id
+        if editable.risk.mode is not None:
+            risk["mode"] = editable.risk.mode
+        if editable.risk.max_risk_per_trade is not None:
+            risk = cls._update_runtime_rule_params(
+                risk,
+                "order",
+                "max_risk_per_trade",
+                {"maxRiskPerTrade": editable.risk.max_risk_per_trade},
+            )
+        if editable.risk.daily_max_loss is not None:
+            risk = cls._update_runtime_rule_params(
+                risk,
+                "account",
+                "daily_max_loss",
+                {"maxDailyLoss": editable.risk.daily_max_loss},
+            )
+
+        ee = dict(cls._mapping(effective.exit_engine_spec))
+        strategy = dict(cls._mapping(ee.get("strategyEESpec")))
+        runtime = dict(cls._mapping(strategy.get("runtime")))
+        if editable.ee.ee_spec_id is not None:
+            ee["eeSpecId"] = editable.ee.ee_spec_id
+        if editable.ee.timeframe is not None:
+            runtime["timeframe"] = editable.ee.timeframe
+            strategy["runtime"] = runtime
+            ee["strategyEESpec"] = strategy
+        if editable.ee.hard_stop_value is not None:
+            fixed_stop = cls._ee_rule_params(ee, "risk", "hard_stop.fixed_points")
+            rule_id = "hard_stop.fixed_points" if fixed_stop else "hard_stop.atr_multiple"
+            ee = cls._update_ee_rule_params(ee, "risk", rule_id, {"value": editable.ee.hard_stop_value})
+        if editable.ee.take_profit_rr is not None:
+            ee = cls._update_ee_rule_params(ee, "profit", "take_profit.rr", {"rr": editable.ee.take_profit_rr})
+        if editable.ee.break_even_monitor_timeframe is not None:
+            ee = cls._update_ee_rule_params(
+                ee,
+                "profit",
+                "break_even.after_rr",
+                {
+                    "triggerMode": "bar_close_confirmed",
+                    "monitorTimeframe": editable.ee.break_even_monitor_timeframe,
+                },
+            )
+        if editable.ee.trailing_monitor_timeframe is not None:
+            ee = cls._update_ee_rule_params(
+                ee,
+                "profit",
+                "trailing_stop.atr",
+                {
+                    "triggerMode": "bar_close_confirmed",
+                    "monitorTimeframe": editable.ee.trailing_monitor_timeframe,
+                },
+            )
+        return StrategySpecRiskEESpecPayload(
+            riskManagementSpec=risk,
+            exitEngineSpec=ee,
+            orderSpec=effective.order_spec,
+            simulationSpec=effective.simulation_spec,
+        )
+
     def _validate_runtime_rule_payload(
         self,
         spec: StrategySpecDocument,
@@ -7090,7 +7436,6 @@ class StrategySpecService:
         return StrategySpecRiskEEValidationResponse(
             ok=not any(issue.severity == "error" for issue in issues),
             issues=issues,
-            normalized=self._runtime_rule_payload_from_spec(normalized_spec),
         )
 
     async def get_effective_risk_ee(
@@ -7118,7 +7463,7 @@ class StrategySpecService:
         )
         effective_spec = self._spec_with_runtime_rule_payload(bundle.normalized_spec, effective)
         validation = self._validate_runtime_rule_payload(bundle.normalized_spec, effective)
-        return StrategySpecRiskEESummaryResponse(
+        response = StrategySpecRiskEESummaryResponse(
             deploymentId=deployment_id,
             deploymentVersion=int(deployment.get("deployment_version") or 1),
             versionId=int(deployment["version_id"]),
@@ -7126,11 +7471,12 @@ class StrategySpecService:
             source="deployment_overlay" if overlay is not None else "base_spec",
             supportsHotReload=True,
             requiresDeploymentUpdate=False,
-            base=base,
-            overlay=overlay,
-            effective=effective,
+            display=self._runtime_rule_display(effective, "deployment_overlay" if overlay is not None else "base_spec", validation),
+            editable=self._runtime_rule_editable(effective),
             validation=validation,
         )
+        response._effective = effective
+        return response
 
     async def validate_risk_ee_overlay(
         self,
@@ -7201,6 +7547,31 @@ class StrategySpecService:
         )
         summary = await self.get_effective_risk_ee(deployment_id)
         return StrategySpecRiskEEApplyResponse(deployment=updated, summary=summary)
+
+    async def apply_risk_ee_editable(
+        self,
+        deployment_id: int,
+        request: StrategySpecRiskEEEditableApplyRequest,
+    ) -> StrategySpecRiskEEApplyResponse:
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None:
+            raise KeyError("deployment not found")
+        bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
+        effective = self._merge_runtime_rule_payload(base, overlay)
+        effective = self._apply_symbol_override_to_runtime_rules(effective, deployment.get("symbol_override"))
+        updated_payload = self._apply_editable_runtime_rules(effective, request.editable)
+        return await self.apply_risk_ee_overlay(
+            deployment_id,
+            StrategySpecRiskEEOverlayRequest(
+                riskManagementSpec=updated_payload.risk_management_spec,
+                exitEngineSpec=updated_payload.exit_engine_spec,
+                orderSpec=updated_payload.order_spec,
+                simulationSpec=updated_payload.simulation_spec,
+                note=request.note or f"Updated {request.kind.upper()} from /spec-runtime",
+            ),
+        )
 
     async def start_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
         row = await self.repository.get_deployment(deployment_id)
