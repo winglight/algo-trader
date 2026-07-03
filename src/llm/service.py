@@ -876,6 +876,7 @@ class LlmService:
 
         start = time.perf_counter()
         response_text: str | None = None
+        upstream_token_usage: dict[str, int] | None = None
         json_payload: Any = None
         error_message: str | None = None
         logged_response_payload: Any = None

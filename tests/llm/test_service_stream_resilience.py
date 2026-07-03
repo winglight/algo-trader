@@ -724,7 +724,11 @@ class _DummyTemplateStore:
 
 
 class _DummyLogStore:
+    def __init__(self) -> None:
+        self.requests: list[dict[str, object]] = []
+
     def log_request(self, **kwargs) -> str:
+        self.requests.append(kwargs)
         return "mock-log-id"
 
 
@@ -764,7 +768,7 @@ async def test_llm_service_run_serializes_upstream_requests(monkeypatch: pytest.
         max_active = max(max_active, active)
         await asyncio.sleep(0.01)
         active -= 1
-        return '{"ok": true}'
+        return '{"ok": true}', {"promptTokens": 10, "completionTokens": 5, "totalTokens": 15}
 
     monkeypatch.setattr(llm_service_module, "_request_chat_completion", fake_request_chat_completion)
     service = LlmService(
@@ -781,6 +785,30 @@ async def test_llm_service_run_serializes_upstream_requests(monkeypatch: pytest.
     assert first.ok is True
     assert second.ok is True
     assert max_active == 1
+
+
+@pytest.mark.asyncio
+async def test_llm_service_run_logs_estimated_usage_when_upstream_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_request_chat_completion(**_kwargs):
+        raise RuntimeError("upstream unavailable")
+
+    monkeypatch.setattr(llm_service_module, "_request_chat_completion", fake_request_chat_completion)
+    log_store = _DummyLogStore()
+    service = LlmService(
+        config_store=_DummyConfigStore(),
+        template_store=_DummyTemplateStore(),
+        log_store=log_store,
+    )
+
+    result = await service.run(module="news", template_id="news-llm-trade-default", variables={"symbol": "NQ"})
+
+    assert result.ok is False
+    assert result.error == "upstream unavailable"
+    assert result.token_usage is not None
+    assert result.token_usage["totalTokens"] > 0
+    assert log_store.requests[0]["token_usage"] == result.token_usage
 
 
 @pytest.mark.asyncio
