@@ -6839,12 +6839,64 @@ class StrategySpecService:
         overlay: StrategySpecRiskEESpecPayload | None,
     ) -> StrategySpecRiskEESpecPayload:
         if overlay is None:
-            return base
-        return StrategySpecRiskEESpecPayload(
+            return StrategySpecService._ensure_symbol_position_limit(base)
+        merged = StrategySpecRiskEESpecPayload(
             riskManagementSpec=overlay.risk_management_spec or base.risk_management_spec,
             exitEngineSpec=overlay.exit_engine_spec if overlay.exit_engine_spec is not None else base.exit_engine_spec,
             orderSpec=overlay.order_spec or base.order_spec,
             simulationSpec=overlay.simulation_spec or base.simulation_spec,
+        )
+        return StrategySpecService._ensure_symbol_position_limit(merged)
+
+    @staticmethod
+    def _ensure_symbol_position_limit(
+        payload: StrategySpecRiskEESpecPayload,
+    ) -> StrategySpecRiskEESpecPayload:
+        risk_payload = dict(payload.risk_management_spec or {})
+        rules = risk_payload.get("rules")
+        if not isinstance(rules, Mapping):
+            return payload
+        position_rules = rules.get("position")
+        if not isinstance(position_rules, list):
+            return payload
+        has_symbol_limit = any(
+            isinstance(rule, Mapping)
+            and str(rule.get("type") or rule.get("ruleType") or "").strip() == "max_symbol_position"
+            for rule in position_rules
+        )
+        if has_symbol_limit:
+            return payload
+        open_rule = next(
+            (
+                rule
+                for rule in position_rules
+                if isinstance(rule, Mapping)
+                and str(rule.get("type") or rule.get("ruleType") or "").strip() == "max_open_positions"
+            ),
+            None,
+        )
+        if not isinstance(open_rule, Mapping) or open_rule.get("enabled") is False:
+            return payload
+        params = open_rule.get("params") if isinstance(open_rule.get("params"), Mapping) else {}
+        max_open = params.get("maxOpenPositions")
+        if max_open is None:
+            return payload
+        next_rules = dict(rules)
+        next_rules["position"] = [
+            *position_rules,
+            {
+                "ruleId": "max_symbol_position.default",
+                "type": "max_symbol_position",
+                "enabled": True,
+                "params": {"maxSymbolPosition": max_open},
+            },
+        ]
+        risk_payload["rules"] = next_rules
+        return StrategySpecRiskEESpecPayload(
+            riskManagementSpec=risk_payload,
+            exitEngineSpec=payload.exit_engine_spec,
+            orderSpec=payload.order_spec,
+            simulationSpec=payload.simulation_spec,
         )
 
     @staticmethod
