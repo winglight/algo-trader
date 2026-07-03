@@ -209,6 +209,31 @@ def test_get_run_request_payload_returns_prefillable_request() -> None:
     assert payload["exitEngine"]["source"] == "spec"
 
 
+def test_apply_signal_uses_risk_adjusted_quantity_for_position_size() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    request = _request(datetime(2026, 1, 1, tzinfo=UTC))
+    state = SimpleNamespace(request=request, markers=[], bars=[])
+    bar = {"timestamp": datetime(2026, 1, 1, 14, 35, tzinfo=UTC)}
+
+    position, cash = StudioBacktestRunner._apply_signal(
+        runner,
+        state=state,
+        signal={"action": "BUY", "quantity": 4, "riskAdjustedQuantity": 1},
+        bar=bar,
+        bar_index=0,
+        fill_price=100.0,
+        cash=10_000.0,
+        position=None,
+        ee_spec=None,
+        ee_atr=None,
+        point_value=2.0,
+    )
+
+    assert cash == pytest.approx(10_000.0)
+    assert position is not None
+    assert position.quantity == pytest.approx(1)
+
+
 def test_backtest_runner_concurrency_env_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("STRATEGY_STUDIO_BACKTEST_CONCURRENCY", "4")
     assert StudioBacktestRunner._configured_concurrency() == 4

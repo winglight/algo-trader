@@ -29,6 +29,7 @@ from src.common.ee_engine import (
 )
 from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS, COMBINED_RSI_PIVOT_STRATEGY_TYPE, TRENDTRACKER_SIGNAL_STRATEGY_TYPES
 from src.common.pricing_defaults import extract_index_future_root, resolve_index_future_point_value
+from src.common.risk_runtime import order_quantity
 from src.common.runtime_baseline import build_backtest_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.order_runner import ExecutionQuote, ExitExecutionIntent, build_exit_execution_plan
@@ -1654,7 +1655,7 @@ class StudioBacktestRunner:
     ) -> tuple[_OpenPosition | None, float]:
         intent = str(signal.get("intent") or signal.get("action") or "").upper()
         side = str(signal.get("side") or signal.get("action") or "").upper()
-        quantity = float(signal.get("quantity") or signal.get("qty") or state.request.execution.default_quantity or 1)
+        quantity = order_quantity(signal, default_quantity=float(state.request.execution.default_quantity or 1))
         if side in {"BUY", "LONG"}:
             normalized_side = "LONG"
         elif side in {"SELL", "SHORT"}:

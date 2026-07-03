@@ -27,7 +27,7 @@ from src.common.monte_carlo import MonteCarloAnalysisConfig, MonteCarloInputSet,
 from src.common.node_semantics_registry import TRENDTRACKER_SIGNAL_STRATEGY_TYPES
 from src.common.order_runner import ExecutionQuote, ExitExecutionIntent, build_exit_execution_plan
 from src.common.runtime_baseline import build_simulation_runtime_baseline_artifact
-from src.common.risk_runtime import evaluate_runtime_risk_rule
+from src.common.risk_runtime import evaluate_runtime_risk_rule, order_quantity
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
@@ -4785,13 +4785,7 @@ class StudioSimulationRunner:
 
     @staticmethod
     def _risk_order_quantity(signal: Mapping[str, Any], request: StudioSimulationRunCreateRequest) -> float:
-        raw = signal.get("quantity")
-        if raw is None:
-            return float(request.execution.default_quantity or 1.0)
-        try:
-            return abs(float(raw))
-        except (TypeError, ValueError):
-            return float(request.execution.default_quantity or 1.0)
+        return order_quantity(signal, default_quantity=float(request.execution.default_quantity or 1.0))
 
     @staticmethod
     def _first_float_param(params: Mapping[str, Any], *keys: str) -> float | None:

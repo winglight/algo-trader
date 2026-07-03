@@ -2735,6 +2735,42 @@ def test_runtime_risk_spec_max_open_positions_blocks_after_allowed_signal() -> N
     assert result["metrics"]["proposedOpenPositions"] == 2
 
 
+def test_runtime_risk_spec_max_symbol_position_uses_adjusted_quantity_for_replay_position() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    workflow = _workflow(
+        {"schemaVersion": "order.v2", "enabled": True},
+        {
+            "schemaVersion": "risk.v2",
+            "enabled": True,
+            "rules": {
+                "position": [
+                    {
+                        "ruleId": "position.max_symbol",
+                        "type": "max_symbol_position",
+                        "enabled": True,
+                        "params": {"maxSymbolPosition": 2},
+                    }
+                ]
+            },
+        },
+    )
+    signals = [
+        _signal_with(symbol="MNQ", timestamp="2026-04-27T14:35:00+00:00", quantity=1),
+        _signal_with(symbol="MNQ", timestamp="2026-04-27T14:40:00+00:00", quantity=4, riskAdjustedQuantity=1),
+        _signal_with(symbol="MNQ", timestamp="2026-04-27T14:45:00+00:00", quantity=4, riskAdjustedQuantity=1),
+    ]
+
+    risk_events = runner._build_risk_events(signals, "baseline", workflow, _request())
+
+    assert [event["decision"] for event in risk_events] == ["allow", "allow", "block"]
+    second = risk_events[1]["ruleResults"][0]["metrics"]
+    third = risk_events[2]["ruleResults"][0]["metrics"]
+    assert second["quantity"] == pytest.approx(1)
+    assert second["proposedPosition"] == pytest.approx(2)
+    assert third["currentPosition"] == pytest.approx(2)
+    assert third["proposedPosition"] == pytest.approx(3)
+
+
 @pytest.mark.asyncio
 async def test_runtime_risk_spec_reduce_on_risk_score_degrades_order_quantity() -> None:
     asset_service = _CapturingAssetSimulationService()
