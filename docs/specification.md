@@ -124,7 +124,8 @@
   - Strategy Spec 服务在 deployment start/resume/update/stop/delete 时必须按 deployment owner 同步或清理 Market Data history-cache targets，缓存目标来源为 `StrategySpec.dataSubscriptionSpec.subscriptions` 中的 `bars` 项；运行 workflow 的 `source.market_bars` / `input.market_bars` 节点必须通过 `source=cache&schedule_backfill=false` 读取 Market Data 热缓存，不得因缺少预填充 bars 阻塞 deployment runtime。
   - Spec 策略运行时的交易归因身份必须以 deployment 为唯一 owner：标准格式为 `spec-deployment:<deploymentId>`。`workflowId` 只表示工作流/版本链路上下文，不能作为订单 `strategy`、Risk/EE owner、绩效 owner 或持仓归因 owner 使用。
   - Strategy 服务向 Orders 提交 Spec 策略订单时，如存在 `metrics_owner_id`，必须同时将订单 `strategy` 设置为同一个 `metrics_owner_id`；`workflow_id`、`spec_hash`、`decision_trace_id`、`deployment_id` 作为独立追踪字段保存，不得与 `strategy` 混用。
-- **Strategy Studio 服务**：负责 AI 策略 setup 的前两段流程，即“选标的”和“生成 setup”，默认端口 `8112`，主程序通过 `/strategy-studio/*` 代理其接口。
+- **Cloud Gateway 访问边界**：Cloud Studio 前端、云平台前端、支付平台 webhook、Google 登录验证、本地主程序云端绑定/授权等所有来自浏览器或外部系统的请求，必须先进入 Cloud Gateway，再由 Gateway 转发到 Cloud Platform、Strategy Studio、Agents 等上游服务。浏览器、外部系统、前端 dev proxy、公开回调 URL 不得直接指向 Platform、Strategy Studio、Agents 的独立服务端口；Gateway 不可用时应返回明确错误，不允许自动 fallback 到独立服务。
+- **Strategy Studio 服务**：负责 AI 策略 setup 的前两段流程，即“选标的”和“生成 setup”，默认端口 `8112`；该端口仅作为服务内部转发目标、健康检查或人工排查入口。Cloud Studio 浏览器访问必须通过 Cloud Gateway 的 `/studio/*` 转发，主程序/外部系统访问云端 Studio 能力也必须通过 Gateway。
   - Strategy Studio 在 `stage run` 中优先走 `market_data + LLM`；若 `market_data`、历史行情或 LLM 调用失败，则直接返回错误，并继续持久化 `stageRuns / audit / llm log id` 供页面与审计查看。
   - Strategy Studio 的上线链路是“生成/部署 `StrategySpec` -> 发布 `studio.spec.deploy` -> Strategy Service 运行 Spec 策略”；不得再依赖工作台直接持续运行 workflow 并向 `strategy_studio.trade_signals` 推送实盘信号。
   - 系统层面的抽象是通用 workflow nodes，而不是“帖子页面”；当前首个策略只是预置了一组节点组合：`screener -> technical -> options -> signal`。

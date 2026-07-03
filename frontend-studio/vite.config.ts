@@ -8,11 +8,6 @@ const gatewayProxyTarget =
   process.env.VITE_DEV_BACKEND_PROXY_TARGET ??
   process.env.VITE_DEV_PROXY_TARGET ??
   'http://localhost:8200';
-const studioDirectProxyTarget =
-  process.env.VITE_DEV_STUDIO_DIRECT_PROXY_TARGET ??
-  process.env.VITE_DEV_STUDIO_PROXY_TARGET ??
-  'http://localhost:8112';
-const useStudioGatewayProxy = Boolean(process.env.VITE_DEV_GATEWAY_PROXY_TARGET);
 
 const studioProxyPrefixes = ['/strategy-studio', '/notifications'];
 
@@ -107,44 +102,19 @@ export default defineConfig({
             return;
           }
           const body = await readRequestBody(req);
-          if (!useStudioGatewayProxy) {
-            try {
-              await proxyFetch(req, res, studioDirectProxyTarget, req.url ?? '/', body);
-            } catch (error) {
-              console.error(`[vite] studio direct proxy failed for ${req.url}`, error);
-              if (!res.headersSent) {
-                res.statusCode = 502;
-                res.setHeader('content-type', 'application/json');
-              }
-              res.end(
-                JSON.stringify({
-                  detail: 'Strategy Studio service is unavailable.'
-                })
-              );
-            }
-            return;
-          }
           try {
             await proxyFetch(req, res, gatewayProxyTarget, toGatewayStudioPath(req.url ?? '/'), body);
           } catch (error) {
-            console.warn(
-              `[vite] studio gateway proxy failed for ${req.url}; falling back to ${studioDirectProxyTarget}`,
-              error
-            );
-            try {
-              await proxyFetch(req, res, studioDirectProxyTarget, req.url ?? '/', body);
-            } catch (fallbackError) {
-              console.error(`[vite] studio direct proxy failed for ${req.url}`, fallbackError);
-              if (!res.headersSent) {
-                res.statusCode = 502;
-                res.setHeader('content-type', 'application/json');
-              }
-              res.end(
-                JSON.stringify({
-                  detail: 'Strategy Studio gateway and direct service are both unavailable.'
-                })
-              );
+            console.error(`[vite] studio gateway proxy failed for ${req.url}`, error);
+            if (!res.headersSent) {
+              res.statusCode = 502;
+              res.setHeader('content-type', 'application/json');
             }
+            res.end(
+              JSON.stringify({
+                detail: 'Cloud Gateway is unavailable.'
+              })
+            );
           }
         });
       }
@@ -177,7 +147,7 @@ export default defineConfig({
         changeOrigin: true
       },
       '/notifications': {
-        target: studioDirectProxyTarget,
+        target: gatewayProxyTarget,
         changeOrigin: true
       },
       '/ws/events': {
