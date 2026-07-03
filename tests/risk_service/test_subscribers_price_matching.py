@@ -218,6 +218,7 @@ async def test_stale_market_price_skips_evaluation_and_throttles_warning(
     settings = RiskServiceSettings(
         price_ticker_stale_seconds=3.0,
         price_account_stale_seconds=15.0,
+        position_snapshot_restart_url=None,
     )
     store = RiskStateStore(position_epsilon=1e-6)
     service = RiskService(settings, state_store=store)
@@ -396,6 +397,7 @@ async def test_risk_monitor_subscribes_latest_price_pattern_channel() -> None:
         market_data_latest_price_channel="market.price.latest-*",
         market_data_bar_channel="",
         account_positions_channel="",
+        orders_fill_channel="",
     )
     store = RiskStateStore(position_epsilon=1e-6)
     service = RiskService(settings, state_store=store)

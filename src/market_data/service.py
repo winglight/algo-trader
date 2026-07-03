@@ -1005,6 +1005,16 @@ def _competing_session_backoff_seconds(
     penalty = 5.0 * (2 ** capped_power)
     return max(default_delay, min(120.0, penalty))
 
+
+def _is_historical_pacing_violation(exc: BaseException) -> bool:
+    current: BaseException | None = exc
+    while current is not None:
+        lowered = str(current).lower()
+        if "historical data request pacing violation" in lowered:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
 def _build_contract_qualification_candidates(contract: Contract) -> list[Contract]:
     candidates: list[Contract] = []
     seen: set[tuple[Any, ...]] = set()
@@ -6043,6 +6053,10 @@ class MarketDataService:
                         )
                     return list(chunk_bars or [])
                 except Exception as exc:
+                    if _is_historical_pacing_violation(exc):
+                        raise MarketDataServiceError(
+                            "IB historical request rejected by pacing limits"
+                        ) from exc
                     LOGGER.warning(
                         "Failed to fetch historical bars for chunk",
                         extra={
@@ -9489,7 +9503,11 @@ def _bars_require_backfill(
         return True
     filtered.sort()
     interval = _timeframe_interval(timeframe)
-    tolerance = interval * 2 if interval > timedelta(0) else timedelta(seconds=2)
+    if interval > timedelta(0):
+        grace = min(timedelta(seconds=60), max(timedelta(seconds=5), interval * 0.1))
+        tolerance = interval + grace
+    else:
+        tolerance = timedelta(seconds=2)
 
     first = filtered[0]
     if first - start > tolerance:

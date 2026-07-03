@@ -53,6 +53,22 @@ class _IBWithoutTimeout:
         return []
 
 
+class _IBWithHistoricalPacing:
+    def __init__(self):
+        self.errorEvent = _Event()
+        self.calls = 0
+
+    async def reqHistoricalDataAsync(self, *args, **kwargs):
+        self.calls += 1
+        self.errorEvent.emit(
+            1484,
+            162,
+            "Historical Market Data Service error message:Historical data request pacing violation",
+            None,
+        )
+        return []
+
+
 class _ConnectedIB:
     def isConnected(self) -> bool:
         return True
@@ -127,6 +143,23 @@ async def test_historical_timeout_falls_back_when_unsupported(monkeypatch):
     await client.get_historical_data(object())
 
     assert fake.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_historical_pacing_error_is_raised_from_error_event(monkeypatch):
+    client = IBAsyncClient(IBGatewaySettings())
+    fake = _IBWithHistoricalPacing()
+
+    async def fake_run(func):
+        return await func(fake)
+
+    monkeypatch.setattr(client, "_run_with_ib_async", fake_run)
+
+    with pytest.raises(IBMarketDataError, match="pacing violation"):
+        await client.get_historical_data(object())
+
+    assert fake.calls == 1
+    assert fake.errorEvent.handlers == []
 
 
 @pytest.mark.asyncio

@@ -407,6 +407,69 @@ def test_recent_push_with_stale_history_snapshot_reports_stale() -> None:
     assert "历史缓存最新 bar" in summaries[0]["payload"]["reason"]
 
 
+def test_processed_bar_newer_than_live_push_keeps_subscription_active() -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    processed_at = now - timedelta(minutes=20)
+    pushed_at = processed_at - timedelta(hours=1)
+    deployment = {
+        "deployment_id": 8,
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_1h": processed_at.isoformat()
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_1h": {
+            "symbol": "MNQ",
+            "timeframe": "bar_1h",
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "pushed_at": pushed_at.isoformat(),
+                }
+            ],
+        }
+    }
+    history_snapshots = {
+        "MNQ|bar_1h": {
+            "count": 300,
+            "firstBarAt": (pushed_at - timedelta(days=14)).isoformat(),
+            "lastBarAt": pushed_at.isoformat(),
+        }
+    }
+
+    assert (
+        service._deployment_market_data_subscriptions_current(
+            deployment,
+            snapshots=snapshots,
+            history_snapshots=history_snapshots,
+        )
+        is True
+    )
+
+    summaries = service._build_live_subscription_summaries(
+        deployment,
+        snapshots=snapshots,
+        history_snapshots=history_snapshots,
+    )
+
+    assert summaries[0]["event_name"] == "subscription.active"
+    assert summaries[0]["payload"]["status"] == "active"
+    assert summaries[0]["payload"]["lastPushedAt"] == processed_at.isoformat()
+    assert summaries[0]["payload"]["historyUpdateDue"] is False
+    assert summaries[0]["payload"]["processedUpdateDue"] is False
+
+
 def test_current_subscription_requires_fresh_history_snapshot() -> None:
     service = StrategySpecService(market_data_client=object())
     now = datetime.now(timezone.utc).replace(microsecond=0)

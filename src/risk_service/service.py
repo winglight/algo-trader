@@ -64,7 +64,7 @@ from src.common.audit import AuditEventReporter
 from .config import RiskServiceSettings
 from .sim_client import SimulationClient
 from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, evaluate_exit_v2
-from .state import PositionState, RiskStateStore, compute_unrealized_pnl
+from .state import PositionState, PriceState, RiskStateStore, compute_unrealized_pnl
 
 LOGGER = logging.getLogger(__name__)
 
@@ -7008,6 +7008,76 @@ class RiskService:
                 reason=f"{reason}:snapshot_still_stale",
             )
             return refreshed
+
+    async def recover_missing_live_market_price(
+        self,
+        position: PositionState,
+        *,
+        reason: str,
+        restart_on_failure: bool = True,
+    ) -> "PriceState | None":
+        store = self._state_store
+        if store is None:
+            if restart_on_failure:
+                await self._request_risk_service_restart(
+                    symbol=position.symbol,
+                    reason=f"{reason}:state_store_unavailable",
+                )
+            return None
+
+        self.request_market_data_refresh_for_positions([position])
+        refreshed_subscriptions = False
+        try:
+            refreshed_subscriptions = await self.refresh_market_data_subscriptions(
+                seed_atr_history=True,
+                reconcile_downstream=True,
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "Failed to refresh market-data subscriptions while recovering live price for %s",
+                position.symbol,
+                exc_info=True,
+                extra={
+                    "event": "risk.position.live_price_recovery_failed",
+                    "symbol": position.symbol,
+                    "reason": reason,
+                    "error": str(exc),
+                },
+            )
+
+        price = await store.get_price(
+            position.symbol,
+            local_symbol=position.local_symbol,
+            contract_id=position.contract_id,
+        )
+        if price is not None:
+            market_price = price.best_live_price(
+                now=datetime.now(timezone.utc),
+                ticker_stale_seconds=self.settings.price_ticker_stale_seconds,
+                account_stale_seconds=self.settings.price_account_stale_seconds,
+            )
+            if market_price is not None:
+                LOGGER.info(
+                    "Recovered live market-data price for %s",
+                    position.symbol,
+                    extra={
+                        "event": "risk.position.live_price_recovery_succeeded",
+                        "symbol": position.symbol,
+                        "reason": reason,
+                    },
+                )
+                return price
+
+        if restart_on_failure:
+            await self._request_risk_service_restart(
+                symbol=position.symbol,
+                reason=(
+                    f"{reason}:market_data_subscription_refresh_failed"
+                    if not refreshed_subscriptions
+                    else f"{reason}:live_price_unavailable"
+                ),
+            )
+        return price
 
     async def _request_risk_service_restart(
         self,

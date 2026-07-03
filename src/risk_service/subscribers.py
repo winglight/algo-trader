@@ -200,14 +200,27 @@ class RiskDataMonitor:
                 else:
                     position = await self._state.get_position(symbol)
                     if position is not None:
-                        LOGGER.debug(
-                            "Skipping bar-triggered risk evaluation for %s because no live market-data price is cached",
-                            position.symbol,
-                            extra={
-                                "event": "risk.position.no_price_for_bar_trigger",
-                                "symbol": position.symbol,
-                            },
+                        await self._service.recover_missing_live_market_price(
+                            position,
+                            reason="bar_trigger_no_price",
+                            restart_on_failure=False,
                         )
+                        price = await self._state.get_price(
+                            position.symbol,
+                            local_symbol=position.local_symbol,
+                            contract_id=position.contract_id,
+                        )
+                        if price is not None:
+                            await self._evaluate_position(position, price)
+                        else:
+                            LOGGER.debug(
+                                "Skipping bar-triggered risk evaluation for %s because no live market-data price is cached",
+                                position.symbol,
+                                extra={
+                                    "event": "risk.position.no_price_for_bar_trigger",
+                                    "symbol": position.symbol,
+                                },
+                            )
                 await self._service.publish_exit_summary_snapshot()
         except asyncio.CancelledError:
             raise
@@ -289,18 +302,9 @@ class RiskDataMonitor:
                 contract_id=position.contract_id,
             )
             if price is None:
-                LOGGER.debug(
-                    "Skipping position-triggered risk evaluation for %s because no live market-data price is cached",
-                    position.symbol,
-                    extra={
-                        "event": "risk.position.no_price_for_position_trigger",
-                        "symbol": position.symbol,
-                        "position_local_symbol": position.local_symbol,
-                        "position_contract_id": position.contract_id,
-                    },
-                )
-                continue
-            await self._evaluate_position(position, price)
+                await self._evaluate_position(position, None)
+            else:
+                await self._evaluate_position(position, price)
 
     async def _evaluate_position(
         self, position: PositionState, price: PriceState | None
@@ -315,26 +319,67 @@ class RiskDataMonitor:
         market_price = self._resolve_market_price(price)
         price_diagnostics = self._describe_price_diagnostics(price)
         if self._service.is_position_snapshot_stale(position) and market_price is None:
-            await self._service.recover_stale_position_snapshot(
+            recovered = await self._service.recover_stale_position_snapshot(
                 position,
                 reason="monitor_position_snapshot_stale",
             )
-            LOGGER.warning(
-                "Skipping risk evaluation for %s; position snapshot is stale",
-                position.symbol,
-                extra={
-                    "event": "risk.position.stale",
-                    "symbol": position.symbol,
-                    "position_updated_at": (
-                        position.updated_at.isoformat() if position.updated_at else None
-                    ),
-                    "position_snapshot_stale_seconds": (
-                        self._settings.position_snapshot_stale_seconds
-                    ),
-                },
-            )
-            return
+            if recovered is not None and not self._service.is_position_snapshot_stale(recovered):
+                refreshed_price = await self._state.get_price(
+                    recovered.symbol,
+                    local_symbol=recovered.local_symbol,
+                    contract_id=recovered.contract_id,
+                )
+                position = recovered
+                price = refreshed_price
+                market_price = self._resolve_market_price(price)
+                price_diagnostics = self._describe_price_diagnostics(price)
+                if market_price is not None:
+                    LOGGER.info(
+                        "Continuing risk evaluation after stale position recovery for %s",
+                        position.symbol,
+                        extra={
+                            "event": "risk.position.recovery_continued",
+                            "symbol": position.symbol,
+                        },
+                    )
+                else:
+                    LOGGER.info(
+                        "Recovered position snapshot for %s but live market price is still unavailable",
+                        position.symbol,
+                        extra={
+                            "event": "risk.position.recovery_no_live_price",
+                            "symbol": position.symbol,
+                        },
+                    )
+            else:
+                LOGGER.warning(
+                    "Skipping risk evaluation for %s; position snapshot is stale",
+                    position.symbol,
+                    extra={
+                        "event": "risk.position.stale",
+                        "symbol": position.symbol,
+                        "position_updated_at": (
+                            position.updated_at.isoformat() if position.updated_at else None
+                        ),
+                        "position_snapshot_stale_seconds": (
+                            self._settings.position_snapshot_stale_seconds
+                        ),
+                    },
+                )
+                return
         if market_price is None:
+            if price is None:
+                recovered_price = await self._service.recover_missing_live_market_price(
+                    position,
+                    reason="monitor_missing_price_snapshot",
+                    restart_on_failure=False,
+                )
+                if recovered_price is not None:
+                    price = recovered_price
+                    market_price = self._resolve_market_price(price)
+                    price_diagnostics = self._describe_price_diagnostics(price)
+                if market_price is None:
+                    return
             market_open, next_open = self._market_open_for_position(position)
             if not market_open:
                 LOGGER.debug(
@@ -369,7 +414,25 @@ class RiskDataMonitor:
                     price.contract_id if price is not None else None,
                     position.contract_id,
                 )
-            return
+            recovered_price = await self._service.recover_missing_live_market_price(
+                position,
+                reason="monitor_missing_live_price",
+            )
+            if recovered_price is not None:
+                price = recovered_price
+                market_price = self._resolve_market_price(price)
+                price_diagnostics = self._describe_price_diagnostics(price)
+                if market_price is not None:
+                    LOGGER.info(
+                        "Continuing risk evaluation after live price recovery for %s",
+                        position.symbol,
+                        extra={
+                            "event": "risk.position.live_price_recovery_continued",
+                            "symbol": position.symbol,
+                        },
+                    )
+            if market_price is None:
+                return
         elif LOGGER.isEnabledFor(logging.DEBUG):
             LOGGER.debug(
                 "Risk price diagnostics | symbol=%s market_price=%s ticker_price=%s ticker_timestamp=%s ticker_is_fresh=%s account_price=%s account_timestamp=%s account_is_fresh=%s fallback_price=%s price_local_symbol=%s position_local_symbol=%s price_contract_id=%s position_contract_id=%s",

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
-from src.market_data.service import MarketDataService
+from src.market_data.service import IBMarketDataError, MarketDataService, MarketDataServiceError
 
 
 class _RetryingHistoricalClient:
@@ -75,6 +75,24 @@ class _RecordingHistoricalClient:
                 count=None,
             )
         ]
+
+
+class _PacingHistoricalClient:
+    def __init__(self):
+        self.calls = 0
+
+    async def get_historical_data(
+        self,
+        contract,
+        *,
+        end_datetime=None,
+        duration=None,
+        bar_size=None,
+        what_to_show=None,
+        use_rth=None,
+    ):
+        self.calls += 1
+        raise IBMarketDataError("Historical data request pacing violation")
 
 
 def _parse_end_datetime(value):
@@ -173,3 +191,47 @@ async def test_daily_historical_fetch_uses_single_chunk_for_quarter_window(monke
     assert result
     assert len(client.calls) == 1
     assert client.calls[0]["bar_size"] == "1 day"
+
+
+@pytest.mark.asyncio
+async def test_historical_fetch_stops_chunks_after_pacing_violation(monkeypatch):
+    settings = MarketDataServiceSettings()
+    service = MarketDataService(settings)
+
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        enable_bars=False,
+        enable_dom=False,
+        enable_ticker=False,
+    )
+
+    async def fake_resolve_subscription(*args, **kwargs):
+        return config, None
+
+    async def fake_resolve_contract(cfg):
+        return SimpleNamespace()
+
+    client = _PacingHistoricalClient()
+
+    async def fake_ensure_ib_client():
+        return client
+
+    monkeypatch.setattr(service, "_resolve_subscription", fake_resolve_subscription)
+    monkeypatch.setattr(service, "_resolve_contract", fake_resolve_contract)
+    monkeypatch.setattr(service, "_ensure_ib_client", fake_ensure_ib_client)
+
+    end = datetime(2026, 7, 3, tzinfo=timezone.utc)
+    start = end - timedelta(days=120)
+
+    with pytest.raises(MarketDataServiceError, match="pacing"):
+        await service.fetch_direct_bars(
+            "MNQ",
+            timeframe="bar_1m",
+            start=start,
+            end=end,
+        )
+
+    assert client.calls == 1
