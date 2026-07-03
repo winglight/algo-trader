@@ -7902,7 +7902,12 @@ class MarketDataService:
                     )
                     if escalated:
                         continue
-                    await self._restart_stream(handle, stream)
+                    force_restart = (
+                        stream == "bars"
+                        and staleness_seconds is not None
+                        and staleness_seconds >= stream_timeout_seconds
+                    )
+                    await self._restart_stream(handle, stream, force=force_restart)
 
     async def _watchdog_can_restart_streams(self) -> bool:
         client = self._ib_client
@@ -8695,7 +8700,7 @@ class MarketDataService:
                             ),
                         },
                     )
-                return True
+                return stream != "bars"
 
         marks[stream] = now
         details = {
@@ -8760,7 +8765,13 @@ class MarketDataService:
             )
         return True
 
-    async def _restart_stream(self, handle: _SubscriptionHandle, stream: str) -> None:
+    async def _restart_stream(
+        self,
+        handle: _SubscriptionHandle,
+        stream: str,
+        *,
+        force: bool = False,
+    ) -> None:
         subscription_id = handle.config.subscription_id
         attempts = self._stream_resubscribe_attempts.setdefault(subscription_id, {})
         attempt_number = attempts.get(stream, 0) + 1
@@ -8768,7 +8779,7 @@ class MarketDataService:
         retry_cooldown_seconds = self._stream_resubscribe_cooldown_seconds(
             handle, stream, attempt_number
         )
-        if last_restart_at is not None:
+        if last_restart_at is not None and not force:
             elapsed = max(0.0, (datetime.now(UTC) - last_restart_at).total_seconds())
             if elapsed < retry_cooldown_seconds:
                 if self._should_log_stream_event(
