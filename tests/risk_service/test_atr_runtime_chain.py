@@ -271,7 +271,7 @@ async def test_daily_atr_keeps_gap_component_between_sessions() -> None:
 
 
 @pytest.mark.asyncio
-async def test_monitor_skips_stale_position_snapshot_evaluation() -> None:
+async def test_monitor_recovers_stale_position_snapshot_before_evaluation() -> None:
     store = RiskStateStore(position_epsilon=1e-6)
     updated_at = datetime.now(timezone.utc) - timedelta(seconds=45)
     await store.update_positions(
@@ -282,6 +282,8 @@ async def test_monitor_skips_stale_position_snapshot_evaluation() -> None:
                     "symbol": "MNQ",
                     "position": 1,
                     "avg_cost": 24400.0,
+                    "local_symbol": "MNQU6",
+                    "contract_id": 793356225,
                 }
             ],
         }
@@ -298,17 +300,42 @@ async def test_monitor_skips_stale_position_snapshot_evaluation() -> None:
     )
     evaluated: list[str] = []
 
+    class _AccountClient:
+        async def fetch_positions(self, *, refresh: bool = False) -> dict[str, object]:
+            assert refresh is True
+            now = datetime.now(timezone.utc)
+            return {
+                "updated_at": now.isoformat(),
+                "positions": [
+                    {
+                        "symbol": "MNQ",
+                        "position": 1,
+                        "avg_cost": 24400.0,
+                        "mark_price": 24448.0,
+                        "updated_at": now.isoformat(),
+                        "market_price_updated_at": now.isoformat(),
+                        "local_symbol": "MNQU6",
+                        "contract_id": 793356225,
+                    }
+                ],
+            }
+
     async def _capture_evaluate(context) -> tuple[object, ...]:
         evaluated.append(context.symbol)
         return tuple()
 
+    service.set_account_client(_AccountClient())
     service.evaluate_position = _capture_evaluate  # type: ignore[method-assign]
-    position = await store.get_position("MNQ")
+    position = await store.get_position(
+        "MNQ",
+        local_symbol="MNQU6",
+        contract_id=793356225,
+    )
 
     assert position is not None
     await monitor._evaluate_position(position, None)
 
-    assert evaluated == []
+    assert evaluated == ["MNQ"]
 
 
 @pytest.mark.asyncio
