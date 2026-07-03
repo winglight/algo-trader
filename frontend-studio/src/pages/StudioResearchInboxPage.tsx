@@ -34,6 +34,7 @@ import { useTopModalDismiss } from '../utils/modalDismiss';
 import styles from './StudioResearchInboxPage.module.css';
 
 interface StudioResearchInboxPageProps {
+  isResearchAdmin?: boolean;
   onOpenAgentForIdea?: (source: StudioResearchSource, target: 'workflow') => void;
   onOpenWorkflow?: (workflowId: string) => void;
 }
@@ -657,6 +658,7 @@ const markdownBlocks = (markdown: string): MarkdownBlock[] => {
 };
 
 function StudioResearchInboxPage({
+  isResearchAdmin = false,
   onOpenAgentForIdea,
   onOpenWorkflow
 }: StudioResearchInboxPageProps = {}) {
@@ -811,8 +813,8 @@ function StudioResearchInboxPage({
   }, [selected, subtitleJobs]);
   const manualInputIsUrlBatch = useMemo(() => {
     const lines = manualInput.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    return lines.length > 0 && lines.every(isHttpUrl);
-  }, [manualInput]);
+    return isResearchAdmin && lines.length > 0 && lines.every(isHttpUrl);
+  }, [isResearchAdmin, manualInput]);
 
   const loadSources = useCallback(async (page: number, append = false) => {
     if (append) {
@@ -877,6 +879,15 @@ function StudioResearchInboxPage({
   };
 
   const loadSettingsAndRuns = useCallback(async () => {
+    if (!isResearchAdmin) {
+      setSettings(defaultSettings);
+      setCollectRuns([]);
+      setBatchRuns([]);
+      setActiveBatchRun(null);
+      setBatchSnapshot(null);
+      selectCollectRun(null);
+      return;
+    }
     const [settingsPayload, collectRunsPayload, batchSnapshotPayload] = await Promise.all([
       fetchResearchSettings(),
       fetchResearchCollectRuns({ pageSize: 5 }),
@@ -905,9 +916,14 @@ function StudioResearchInboxPage({
       activeCollectRunIdRef.current = next.runId;
       return next;
     });
-  }, []);
+  }, [isResearchAdmin, selectCollectRun]);
 
   const loadCollectRuns = useCallback(async () => {
+    if (!isResearchAdmin) {
+      setCollectRuns([]);
+      selectCollectRun(null);
+      return [];
+    }
     const collectRunsPayload = await fetchResearchCollectRuns({ pageSize: 5 });
     setCollectRuns(collectRunsPayload.items);
     setActiveCollectRun((current) => {
@@ -919,9 +935,15 @@ function StudioResearchInboxPage({
       return next;
     });
     return collectRunsPayload.items;
-  }, []);
+  }, [isResearchAdmin, selectCollectRun]);
 
   const loadBatchRuns = useCallback(async () => {
+    if (!isResearchAdmin) {
+      setBatchSnapshot(null);
+      setBatchRuns([]);
+      setActiveBatchRun(null);
+      return [];
+    }
     let batchRunsPayload: { items: StudioResearchBatchRun[]; total: number } = { items: [], total: 0 };
     const batchSnapshotPayload = await fetchResearchBatchSnapshot();
     try {
@@ -937,7 +959,7 @@ function StudioResearchInboxPage({
       ? batchRunsPayload.items.find((run) => run.runId === current.runId) ?? batchRunsPayload.items[0] ?? current
       : batchRunsPayload.items[0] ?? null);
     return batchRunsPayload.items;
-  }, []);
+  }, [isResearchAdmin]);
 
   const refreshInitial = useCallback(async () => {
     setLoading(true);
@@ -1244,9 +1266,23 @@ function StudioResearchInboxPage({
     dispatch(addToast({ message: error, variant: 'error', duration: 3000 }));
   }, [dispatch, error]);
 
+  useEffect(() => {
+    if (!isResearchAdmin && mode !== 'inbox') {
+      setMode('inbox');
+    }
+    if (!isResearchAdmin && sidebarTab !== 'ideas') {
+      setSidebarTab('ideas');
+    }
+  }, [isResearchAdmin, mode, sidebarTab]);
+
   const submitManualIdea = async () => {
     if (!manualInput.trim()) {
       setError('Idea content or URLs are required.');
+      return;
+    }
+    const lines = manualInput.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (!isResearchAdmin && lines.length > 1 && lines.every(isHttpUrl)) {
+      setError('Batch URL crawl is only available to administrators.');
       return;
     }
     setError(null);
@@ -1263,7 +1299,7 @@ function StudioResearchInboxPage({
       await loadSources(1, false);
       setSelectedId(response.sources[0]?.sourceId ?? null);
       const runId = response.sources.map((source) => sourceString(source.source, 'crawlRunId')).find(Boolean);
-      if (manualInputIsUrlBatch && runId) {
+      if (isResearchAdmin && manualInputIsUrlBatch && runId) {
         const runs = await fetchResearchCollectRuns({ pageSize: 5 });
         setCollectRuns(runs.items);
         selectCollectRun(runs.items.find((run) => run.runId === runId) ?? null);
@@ -1276,6 +1312,10 @@ function StudioResearchInboxPage({
   };
 
   const runCollect = async () => {
+    if (!isResearchAdmin) {
+      setError('Scheduled collection is only available to administrators.');
+      return;
+    }
     setError(null);
     setFeedback(null);
     setCollectModalOpen(true);
@@ -1313,6 +1353,10 @@ function StudioResearchInboxPage({
   };
 
   const runBatchProcessing = async () => {
+    if (!isResearchAdmin) {
+      setError('Batch processing is only available to administrators.');
+      return;
+    }
     setError(null);
     setFeedback(null);
     setBatchRunning(true);
@@ -1763,17 +1807,21 @@ function StudioResearchInboxPage({
         </div>
         <div className={styles.segmented}>
           <button type="button" className={mode === 'inbox' ? styles.active : ''} onClick={() => setMode('inbox')}>Inbox</button>
-          <button
-            type="button"
-            className={mode === 'batch' ? styles.active : ''}
-            onClick={() => {
-              setMode('batch');
-              void loadBatchRuns();
-            }}
-          >
-            Batch
-          </button>
-          <button type="button" className={mode === 'settings' ? styles.active : ''} onClick={() => setMode('settings')}>Settings</button>
+          {isResearchAdmin ? (
+            <>
+              <button
+                type="button"
+                className={mode === 'batch' ? styles.active : ''}
+                onClick={() => {
+                  setMode('batch');
+                  void loadBatchRuns();
+                }}
+              >
+                Batch
+              </button>
+              <button type="button" className={mode === 'settings' ? styles.active : ''} onClick={() => setMode('settings')}>Settings</button>
+            </>
+          ) : null}
         </div>
       </div>
       {mode === 'settings' ? (
@@ -2049,13 +2097,15 @@ function StudioResearchInboxPage({
               >
                 Ideas {loading ? '...' : `(${sources.length}/${sourcesTotal})`}
               </button>
-              <button
-                type="button"
-                className={sidebarTab === 'runs' ? styles.sideTabActive : undefined}
-                onClick={() => setSidebarTab('runs')}
-              >
-                Runs
-              </button>
+              {isResearchAdmin ? (
+                <button
+                  type="button"
+                  className={sidebarTab === 'runs' ? styles.sideTabActive : undefined}
+                  onClick={() => setSidebarTab('runs')}
+                >
+                  Runs
+                </button>
+              ) : null}
             </div>
             {sidebarTab === 'ideas' ? (
               <>
@@ -2074,7 +2124,9 @@ function StudioResearchInboxPage({
                     />
                     <button type="submit" aria-label="Search ideas" title="Search ideas">⌕</button>
                     <button type="button" aria-label="New manual idea" title="New manual idea" onClick={() => setManualModalOpen(true)}>+</button>
-                    <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>↓</button>
+                    {isResearchAdmin ? (
+                      <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>↓</button>
+                    ) : null}
                   </form>
                   {searchHistory.length ? (
                     <div className={styles.searchHistoryList} aria-label="Research search history">
@@ -2387,7 +2439,7 @@ function StudioResearchInboxPage({
             </div>
             <textarea
               className={styles.manualInput}
-              placeholder={'Paste a markdown idea, or paste one URL per line'}
+              placeholder={isResearchAdmin ? 'Paste a markdown idea, or paste one URL per line' : 'Paste a markdown idea or one URL'}
               value={manualInput}
               onChange={(event) => setManualInput(event.target.value)}
             />

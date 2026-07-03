@@ -78,22 +78,88 @@
   box-shadow: inset 0 0 0 1px rgba(80, 154, 255, 0.18);
 }
 
-.railBadge {
+.railAccountWrap {
   margin-top: auto;
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
   width: 100%;
-  padding: 10px 8px;
-  border-radius: 14px;
-  background: rgba(20, 184, 166, 0.12);
-  color: #0f766e;
-  font-size: 10px;
+  position: relative;
+}
+
+.railAccountButton {
+  width: 100%;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--text-primary);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: flex-start;
+  cursor: pointer;
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.08);
+}
+
+.railAccountButton:hover {
+  border-color: rgba(37, 99, 235, 0.38);
+  background: #fff;
+}
+
+.railAccountName {
+  width: 100%;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 12px;
   font-weight: 700;
-  line-height: 1.25;
-  border: 1px solid rgba(45, 212, 191, 0.18);
-  text-align: center;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.railAccountVersion {
+  color: var(--text-tertiary);
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.railAccountDropdown {
+  position: absolute;
+  left: calc(100% + 12px);
+  bottom: 0;
+  width: 280px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #fff;
+  box-shadow: 0 22px 46px rgba(15, 23, 42, 0.18);
+  z-index: 80;
+  display: grid;
+  gap: 8px;
+}
+
+.railAccountRow {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.railAccountRow strong {
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
   overflow-wrap: anywhere;
+}
+
+.railAccountFootnote {
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+  padding-top: 8px;
+  color: var(--text-tertiary);
+  font-size: 11px;
 }
 
 .main {
@@ -1630,6 +1696,15 @@
   font-size: 13px;
 }
 
+.configList {
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  background: #ffffff;
+}
+
 .configEditor {
   width: 100%;
   min-height: 240px;
@@ -1640,6 +1715,121 @@
   color: #0f172a;
   resize: vertical;
   font: 12px/1.5 "SFMono-Regular", "Menlo", monospace;
+}
+
+.configRow {
+  display: grid;
+  grid-template-columns: minmax(84px, 0.88fr) minmax(0, 1.4fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 4px 3px calc(6px + var(--config-depth, 0) * 14px);
+  border-radius: 5px;
+  background: rgba(248, 251, 255, 0.68);
+}
+
+.configContainerRow {
+  background: rgba(239, 246, 255, 0.7);
+}
+
+.configEmptyRow {
+  color: #64748b;
+  background: transparent;
+}
+
+.configKey {
+  min-width: 0;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.configValue {
+  min-width: 0;
+  color: #475569;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.configValueButton {
+  width: 100%;
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #334155;
+  text-align: left;
+  font: 11px/1.28 "SFMono-Regular", "Menlo", monospace;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+.configValueButtonConstrained {
+  cursor: pointer;
+}
+
+.configValueButton:hover {
+  border-color: rgba(147, 197, 253, 0.8);
+  background: #ffffff;
+}
+
+.configValueInput {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(96, 165, 250, 0.72);
+  background: #ffffff;
+  color: #0f172a;
+  font: 11px/1.28 "SFMono-Regular", "Menlo", monospace;
+  outline: none;
+}
+
+.configActions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 24px;
+}
+
+.configAddButton,
+.configDeleteButton,
+.edgeRemoveButton {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(96, 165, 250, 0.4);
+  background: rgba(239, 246, 255, 0.98);
+  color: #2563eb;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.configDeleteButton,
+.edgeRemoveButton {
+  border-color: rgba(248, 113, 113, 0.32);
+  background: #ffffff;
+  color: #dc2626;
+  font-size: 11px;
+}
+
+.configAddButton:hover {
+  background: #dbeafe;
+}
+
+.configDeleteButton:hover,
+.edgeRemoveButton:hover {
+  background: #fff1f2;
 }
 
 .field {
@@ -1660,6 +1850,13 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.edgeHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .detailGrid,
@@ -2584,6 +2781,10 @@
   padding: 20px;
   display: grid;
   gap: 16px;
+}
+
+.compactModalCard {
+  width: min(520px, 100%);
 }
 
 .agentModalCard {

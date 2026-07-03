@@ -172,6 +172,10 @@ export default defineConfig({
         target: gatewayProxyTarget,
         changeOrigin: true
       },
+      '/cloud': {
+        target: gatewayProxyTarget,
+        changeOrigin: true
+      },
       '/notifications': {
         target: studioDirectProxyTarget,
         changeOrigin: true

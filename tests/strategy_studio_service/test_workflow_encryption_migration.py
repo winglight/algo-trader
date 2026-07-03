@@ -10,6 +10,7 @@ from src.strategy_studio_service.repository import StrategyStudioWorkflowDefinit
 from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowDetailResponse,
+    StrategyStudioWorkflowEdge,
     StrategyStudioWorkflowNode,
 )
 from src.strategy_studio_service.workflow_encryption import InlineAesGcmWorkflowStorageCodec, UnconfiguredWorkflowStorageCodec
@@ -191,18 +192,42 @@ async def test_store_save_workflow_writes_plaintext_when_setting_disabled() -> N
     assert "plain" in payload["workflowJson"]
 
 
-def test_safe_workflow_detail_removes_nodes_edges_and_config() -> None:
+def test_safe_workflow_detail_keeps_designer_editable_workflow_content() -> None:
     workflow = StrategyStudioWorkflowDefinition(
         workflowId="wf_safe",
         name="Safe",
-        nodes=[StrategyStudioWorkflowNode(nodeId="node_1", type="decision.test", title="Node", config={"secret": "hidden"})],
+        nodes=[
+            StrategyStudioWorkflowNode(nodeId="node_1", type="source.test", title="Source", config={"secret": "hidden"}),
+            StrategyStudioWorkflowNode(nodeId="node_2", type="decision.test", title="Decision", config={"rule": "private"}),
+        ],
+        edges=[StrategyStudioWorkflowEdge(fromNodeId="node_1", toNodeId="node_2", toInputKey="input")],
+        outputNodeId="node_2",
+        layout={"nodePositions": {"node_1": {"x": 10, "y": 20}}},
+        runtimeSpecs={
+            "riskSpec": {"schemaVersion": "risk.v2", "riskSpecId": "risk_template.minimal_guardrails"},
+            "eeSpec": {"schemaVersion": "ee.v2", "eeSpecId": "ee_template.default_layered"},
+            "orderSpec": {"id": "order_spec.direct_limit"},
+        },
+        simulationSpec={"schemaVersion": "simulation.v2", "enabled": True},
     )
     detail = StrategyStudioWorkflowDetailResponse(workflow=workflow, sourceWorkspaceId="workspace_1")
 
     safe = _safe_workflow_detail(detail)
 
     assert safe.workflow.workflow_id == "wf_safe"
-    assert safe.workflow.nodes == []
-    assert safe.workflow.edges == []
+    assert [node.node_id for node in safe.workflow.nodes] == ["node_1", "node_2"]
+    assert [node.config for node in safe.workflow.nodes] == [{"secret": "hidden"}, {"rule": "private"}]
+    assert safe.workflow.edges[0].from_node_id == "node_1"
+    assert safe.workflow.edges[0].to_node_id == "node_2"
+    assert safe.workflow.output_node_id == "node_2"
+    assert safe.workflow.layout == {"nodePositions": {"node_1": {"x": 10, "y": 20}}}
+    assert safe.workflow.runtime_specs.risk_spec["schemaVersion"] == "risk.v2"
+    assert safe.workflow.runtime_specs.ee_spec["schemaVersion"] == "ee.v2"
+    assert safe.workflow.runtime_specs.order_spec["id"] == "order_spec.direct_limit"
+    assert safe.workflow.simulation_spec["enabled"] is True
     assert safe.workflow.metadata["safeSummary"] is True
-    assert safe.workflow.metadata["nodeCount"] == 1
+    assert safe.workflow.metadata["nodeCount"] == 2
+    assert safe.workflow.metadata["edgeCount"] == 1
+    assert safe.workflow.metadata["nodeConfigAvailable"] is True
+    assert safe.workflow.metadata["storageBoundary"] == "workflow_detail_authorized"
+    assert safe.workflow_runs == {}

@@ -107,6 +107,57 @@ export interface StudioWorkflowOriginDefinition {
   agentId?: string | null;
 }
 
+export interface CloudPrincipalOverview {
+  user: {
+    id: string;
+    email?: string | null;
+    displayName?: string | null;
+    username?: string | null;
+    status?: string | null;
+  };
+  tenant: {
+    id: string;
+    name?: string | null;
+    status?: string | null;
+  };
+  roles: string[];
+  permissions: string[];
+  isAdmin: boolean;
+  activePlan?: Record<string, unknown> | null;
+  entitlements: Record<string, unknown>;
+  productEntrances?: Array<Record<string, unknown>>;
+}
+
+export interface CloudSubscriptionSummary {
+  activePlan?: Record<string, unknown> | null;
+  subscription?: Record<string, unknown> | null;
+  plan?: Record<string, unknown> | null;
+  credits?: CloudCreditSummary;
+  billing?: Record<string, unknown>;
+}
+
+export interface CloudCreditSummary {
+  balance?: number;
+  spent?: number;
+  purchased?: number;
+  remainingPurchased?: number;
+  expiringBuckets?: Array<Record<string, unknown>>;
+}
+
+export interface CloudCreditLedgerEntry {
+  id: string;
+  tenantId: string;
+  userId?: string | null;
+  creditsDelta: number;
+  balanceAfter: number;
+  source?: string | null;
+  reason?: string | null;
+  referenceType?: string | null;
+  referenceId?: string | null;
+  metadata?: Record<string, unknown>;
+  createdAt?: string | null;
+}
+
 export interface StudioPackageBindingDefinition {
   packageKey?: string | null;
   versionLabel?: string | null;
@@ -250,11 +301,46 @@ export interface StudioNodeRegistryResponse {
     description: string;
     inputKeys: string[];
     optionalInputKeys?: string[];
-    configSchema: Record<string, unknown>;
-    outputSchema: Record<string, unknown>;
-    inputContracts?: Record<string, Record<string, unknown>>;
-    outputContract?: Record<string, unknown>;
+    configSchema: {
+      required?: string[];
+      type?: string | string[];
+      properties?: Record<string, StudioConfigSchemaNode>;
+      items?: StudioConfigSchemaNode;
+      enum?: Array<string | number | boolean | null>;
+      const?: string | number | boolean | null;
+      default?: unknown;
+    };
+    configUiSchema?: {
+      fields?: Array<{
+        name: string;
+        component?: string;
+        label?: string;
+        placeholder?: string;
+        options?: Array<string | number | boolean | null>;
+      }>;
+    };
+    inputContracts?: Record<string, {
+      allowMultiple?: boolean;
+      maxConnections?: number;
+    }>;
+    outputContract?: {
+      primaryFromPath?: string;
+    };
   }>;
+}
+
+export interface StudioConfigSchemaNode {
+  type?: string | string[];
+  required?: string[];
+  properties?: Record<string, StudioConfigSchemaNode>;
+  items?: StudioConfigSchemaNode;
+  enum?: Array<string | number | boolean | null>;
+  const?: string | number | boolean | null;
+  default?: unknown;
+  minimum?: number;
+  maximum?: number;
+  oneOf?: StudioConfigSchemaNode[];
+  anyOf?: StudioConfigSchemaNode[];
 }
 
 export interface StudioWorkspaceDetail {
@@ -978,6 +1064,29 @@ export function submitStudioIssueReport(payload: StudioIssueReportPayload) {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+}
+
+export function fetchCloudPrincipalOverview() {
+  return requestJson<CloudPrincipalOverview>('/cloud/me/overview');
+}
+
+export function fetchCloudSubscriptionSummary() {
+  return requestJson<CloudSubscriptionSummary>('/cloud/me/subscription');
+}
+
+export function fetchCloudCreditSummary() {
+  return requestJson<CloudCreditSummary>('/cloud/me/credits');
+}
+
+export function fetchCloudCreditLedger(params: { page?: number; pageSize?: number; source?: string | null } = {}) {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.pageSize) search.set('page_size', String(params.pageSize));
+  if (params.source) search.set('source', params.source);
+  const suffix = search.toString() ? `?${search.toString()}` : '';
+  return requestJson<{ items: CloudCreditLedgerEntry[]; total: number; page: number; pageSize: number }>(
+    `/cloud/me/credits/ledger${suffix}`
+  );
 }
 
 export function fetchActiveWorkspace() {

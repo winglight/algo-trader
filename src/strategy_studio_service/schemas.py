@@ -1110,10 +1110,25 @@ class StrategyStudioNodeDefinition(BaseModel):
     output_contract: dict[str, Any] = Field(default_factory=dict, alias="outputContract")
 
 
+class StrategyStudioNodeRegistryItem(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    node_type: str = Field(alias="nodeType")
+    title: str
+    category: str
+    description: str
+    input_keys: list[str] = Field(default_factory=list, alias="inputKeys")
+    optional_input_keys: list[str] = Field(default_factory=list, alias="optionalInputKeys")
+    config_schema: dict[str, Any] = Field(default_factory=dict, alias="configSchema")
+    config_ui_schema: dict[str, Any] = Field(default_factory=dict, alias="configUiSchema")
+    input_contracts: dict[str, dict[str, Any]] = Field(default_factory=dict, alias="inputContracts")
+    output_contract: dict[str, Any] = Field(default_factory=dict, alias="outputContract")
+
+
 class StrategyStudioNodeRegistryResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    items: list[StrategyStudioNodeDefinition]
+    items: list[StrategyStudioNodeRegistryItem]
 
 
 class StrategyStudioScreenerProfile(BaseModel):
