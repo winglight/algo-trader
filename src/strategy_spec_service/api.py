@@ -33,6 +33,7 @@ from .schemas import (
     StrategySpecRuntimeLogGroupsResponse,
     StrategySpecRuntimeSummaryResponse,
     StrategySpecRiskEEApplyResponse,
+    StrategySpecRiskEEEditableApplyRequest,
     StrategySpecRiskEEOverlayRequest,
     StrategySpecRiskEESummaryResponse,
     StrategySpecRiskEEValidationResponse,
@@ -612,6 +613,23 @@ async def apply_risk_ee_overlay(
 ) -> StrategySpecRiskEEApplyResponse:
     try:
         return await _get_service(request).apply_risk_ee_overlay(deployment_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/spec/deployments/{deployment_id}/risk-ee/editable/apply",
+    response_model=StrategySpecRiskEEApplyResponse,
+)
+async def apply_risk_ee_editable(
+    deployment_id: int,
+    payload: StrategySpecRiskEEEditableApplyRequest,
+    request: Request,
+) -> StrategySpecRiskEEApplyResponse:
+    try:
+        return await _get_service(request).apply_risk_ee_editable(deployment_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
     except ValueError as exc:

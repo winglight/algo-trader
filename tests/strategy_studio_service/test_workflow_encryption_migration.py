@@ -13,6 +13,7 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowEdge,
     StrategyStudioWorkflowNode,
 )
+from src.strategy_studio_service.service import StrategyStudioService
 from src.strategy_studio_service.workflow_encryption import InlineAesGcmWorkflowStorageCodec, UnconfiguredWorkflowStorageCodec
 from src.strategy_studio_service.workflow_encryption import StaticWorkflowEncryptionSettingsProvider, WorkflowEncryptionSettings
 from src.strategy_studio_service.workflow_encryption_migration import WorkflowEncryptionMigrationService
@@ -192,7 +193,7 @@ async def test_store_save_workflow_writes_plaintext_when_setting_disabled() -> N
     assert "plain" in payload["workflowJson"]
 
 
-def test_safe_workflow_detail_keeps_designer_editable_workflow_content() -> None:
+def test_safe_workflow_detail_strips_plaintext_config_from_public_response() -> None:
     workflow = StrategyStudioWorkflowDefinition(
         workflowId="wf_safe",
         name="Safe",
@@ -216,18 +217,36 @@ def test_safe_workflow_detail_keeps_designer_editable_workflow_content() -> None
 
     assert safe.workflow.workflow_id == "wf_safe"
     assert [node.node_id for node in safe.workflow.nodes] == ["node_1", "node_2"]
-    assert [node.config for node in safe.workflow.nodes] == [{"secret": "hidden"}, {"rule": "private"}]
+    assert [node.config for node in safe.workflow.nodes] == [{}, {}]
     assert safe.workflow.edges[0].from_node_id == "node_1"
     assert safe.workflow.edges[0].to_node_id == "node_2"
     assert safe.workflow.output_node_id == "node_2"
     assert safe.workflow.layout == {"nodePositions": {"node_1": {"x": 10, "y": 20}}}
-    assert safe.workflow.runtime_specs.risk_spec["schemaVersion"] == "risk.v2"
-    assert safe.workflow.runtime_specs.ee_spec["schemaVersion"] == "ee.v2"
-    assert safe.workflow.runtime_specs.order_spec["id"] == "order_spec.direct_limit"
-    assert safe.workflow.simulation_spec["enabled"] is True
+    assert safe.workflow.runtime_specs.risk_spec == {}
+    assert safe.workflow.runtime_specs.ee_spec == {}
+    assert safe.workflow.runtime_specs.order_spec == {}
+    assert safe.workflow.simulation_spec == {}
     assert safe.workflow.metadata["safeSummary"] is True
     assert safe.workflow.metadata["nodeCount"] == 2
     assert safe.workflow.metadata["edgeCount"] == 1
-    assert safe.workflow.metadata["nodeConfigAvailable"] is True
-    assert safe.workflow.metadata["storageBoundary"] == "workflow_detail_authorized"
+    assert safe.workflow.metadata["nodeConfigAvailable"] is False
+    assert safe.workflow.metadata["storageBoundary"] == "workflow_detail_summary"
+    assert safe.workflow.metadata["fullDefinitionRequiresPlatformAdmin"] is True
     assert safe.workflow_runs == {}
+
+
+def test_parse_workflow_source_text_auto_detects_json_and_yaml() -> None:
+    json_workflow = StrategyStudioService._parse_workflow_source_text(
+        '{"workflow": {"workflowId": "wf_json", "name": "JSON Workflow", "nodes": [], "edges": []}}'
+    )
+    yaml_workflow = StrategyStudioService._parse_workflow_source_text(
+        "workflow:\n  workflowId: wf_yaml\n  name: YAML Workflow\n  nodes: []\n  edges: []\n"
+    )
+
+    assert json_workflow.workflow_id == "wf_json"
+    assert yaml_workflow.workflow_id == "wf_yaml"
+
+
+def test_parse_workflow_source_text_reports_invalid_source() -> None:
+    with pytest.raises(ValueError, match="valid JSON or YAML|Workflow source must be an object"):
+        StrategyStudioService._parse_workflow_source_text("[")
