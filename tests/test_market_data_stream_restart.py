@@ -969,7 +969,7 @@ async def test_startup_does_not_block_on_ib_warmup() -> None:
 
     await asyncio.wait_for(service.startup(), timeout=0.2)
 
-    assert warmup_started.is_set()
+    await asyncio.wait_for(warmup_started.wait(), timeout=0.2)
     service._ensure_stream_watchdog.assert_called_once_with()
     service._ensure_ib_health_monitor.assert_called_once_with()
     startup_task = service._ib_startup_task
