@@ -472,6 +472,35 @@ async def test_restart_stream_defers_repeated_latest_price_resubscribe() -> None
 
 
 @pytest.mark.asyncio
+async def test_restart_stream_force_bypasses_bar_resubscribe_cooldown() -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(bootstrap_retry_delay_seconds=15.0)
+    )
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_bars=True,
+        enable_ticker=False,
+        bar_timeframe="bar_1h",
+    )
+    stop_bars = AsyncMock(return_value=True)
+    handle = SimpleNamespace(
+        config=config,
+        stop_bar_stream=stop_bars,
+    )
+    ensure_bootstrap = Mock()
+    service._ensure_bootstrap_task = ensure_bootstrap
+
+    await service._restart_stream(handle, "bars")
+    await service._restart_stream(handle, "bars", force=True)
+
+    assert stop_bars.await_count == 2
+    assert ensure_bootstrap.call_count == 2
+
+
+@pytest.mark.asyncio
 async def test_service_restart_respects_persistent_cooldown(tmp_path) -> None:
     service = MarketDataService(
         MarketDataServiceSettings(
@@ -908,6 +937,51 @@ async def test_stream_watchdog_restarts_bar_stream_after_interval_grace() -> Non
 
     restart_stream.assert_awaited_once()
     assert restart_stream.await_args.args[1] == "bars"
+    assert restart_stream.await_args.kwargs["force"] is True
+
+
+@pytest.mark.asyncio
+async def test_stream_watchdog_forces_bar_restart_during_persistent_stale_cooldown() -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_stale_restart_after_seconds=600.0,
+            stream_watchdog_stale_restart_cooldown_seconds=1800.0,
+        )
+    )
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    service._subscription_owners["MNQ|bar_1h"] = {
+        "owner": SimpleNamespace(dom=0, ticker=0, bars=1)
+    }
+    service._subscriptions["MNQ|bar_1h"] = SimpleNamespace(
+        config=SimpleNamespace(
+            subscription_id="MNQ|bar_1h",
+            symbol="MNQ",
+            exchange="CME",
+            sec_type="FUT",
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=True,
+            resolved_bar_timeframe=lambda _settings: "bar_1h",
+        ),
+        stream_started_at=lambda stream: monotonic() - 7200.0,
+    )
+    service._stream_push_marks["MNQ|bar_1h"] = {
+        "bars": datetime.now(timezone.utc) - timedelta(hours=2)
+    }
+    service._stream_stale_escalation_marks["MNQ|bar_1h"] = {
+        "bars": datetime.now(timezone.utc) - timedelta(minutes=5)
+    }
+    service._live_market_data_paused = Mock(return_value=(False, None))
+    restart_stream = AsyncMock()
+    service._restart_stream = restart_stream
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    restart_stream.assert_awaited_once()
+    assert restart_stream.await_args.args[1] == "bars"
+    assert restart_stream.await_args.kwargs["force"] is True
 
 
 @pytest.mark.asyncio
