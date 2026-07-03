@@ -128,6 +128,14 @@ _AUTO_CLIENT_ID_RETRY_LIMIT = 12
 _AUTO_CLIENT_ID_RANDOM_RETRY_LIMIT = 8
 _COMPETING_LIVE_SESSION_ERROR_CODE = 10197
 _DISCONNECTED_LIVE_UPDATES_ERROR_CODE = 10182
+_HISTORICAL_PACING_ERROR_CODE = 162
+
+
+def _is_historical_pacing_error(code: int | None, message: Any) -> bool:
+    if code != _HISTORICAL_PACING_ERROR_CODE:
+        return False
+    lowered = str(message or "").lower()
+    return "historical data request pacing violation" in lowered
 
 _MARKET_DEPTH_PERMISSION_ERROR_CODES = {10089, 10092, 309}
 _ORDER_REJECTION_ERROR_CODES = {201}
@@ -1530,17 +1538,61 @@ class IBAsyncClient:
 
         async def fetch(ib: IB) -> list[HistoricalBar]:
             timeout = getattr(self._settings, "historical_timeout", 15.0)
-            request = self._call_async_with_timeout(
-                ib.reqHistoricalDataAsync,
-                contract,
-                endDateTime=end_value,
-                durationStr=duration,
-                barSizeSetting=bar_size,
-                whatToShow=what_to_show,
-                useRTH=use_rth,
-                timeout=timeout,
-            )
-            bars = await asyncio.wait_for(request, timeout=timeout)
+            error_event = getattr(ib, "errorEvent", None)
+            captured_pacing: list[tuple[int | None, str]] = []
+            error_handler: Callable[..., None] | None = None
+
+            if error_event is not None:
+                def _capture_error(*args: Any) -> None:
+                    if len(args) >= 4:
+                        _, code, message, _ = args[:4]
+                    elif len(args) >= 2:
+                        code, message = args[:2]
+                    else:
+                        return
+                    try:
+                        code_int = int(code) if code is not None else None
+                    except Exception:
+                        code_int = None
+                    if _is_historical_pacing_error(code_int, message):
+                        captured_pacing.append((code_int, str(message)))
+
+                try:
+                    error_event += _capture_error  # type: ignore[operator]
+                    error_handler = _capture_error
+                except Exception:  # pragma: no cover - defensive; errorEvent may be immutable
+                    error_handler = None
+
+            try:
+                request = self._call_async_with_timeout(
+                    ib.reqHistoricalDataAsync,
+                    contract,
+                    endDateTime=end_value,
+                    durationStr=duration,
+                    barSizeSetting=bar_size,
+                    whatToShow=what_to_show,
+                    useRTH=use_rth,
+                    timeout=timeout,
+                )
+                bars = await asyncio.wait_for(request, timeout=timeout)
+            except Exception as exc:
+                if captured_pacing:
+                    _, message = captured_pacing[-1]
+                    raise IBMarketDataError(
+                        f"Historical data request pacing violation: {message}"
+                    ) from exc
+                raise
+            finally:
+                if error_handler is not None and error_event is not None:
+                    with suppress(Exception):
+                        error_event -= error_handler  # type: ignore[operator]
+
+            if captured_pacing:
+                _, message = captured_pacing[-1]
+                raise IBMarketDataError(
+                    f"Historical data request pacing violation: {message}"
+                )
+
             result: list[HistoricalBar] = []
             for bar in bars:
                 result.append(_build_historical_bar(bar))
