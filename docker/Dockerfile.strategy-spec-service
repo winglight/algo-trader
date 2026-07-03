@@ -23,10 +23,7 @@ COPY docker/start_strategy_spec_service.sh ./docker/start_strategy_spec_service.
 RUN chmod +x ./docker/start_managed_service.sh ./docker/start_strategy_spec_service.sh
 
 ENV PYTHONPATH=/app/src \
-    LOG_DIR=/app/logs \
-    STRATEGY_SPEC_SERVICE_REGISTRY_RESTART_MODE=docker \
-    STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-strategy-spec \
-    STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
+    LOG_DIR=/app/logs
 
 EXPOSE 8114
 

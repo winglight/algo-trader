@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from ib_async import Contract, TagValue, ScannerSubscription
 
-from src.common.runtime_control import DockerRuntimeController, invoke_runtime_action
+from src.common.runtime_control import invoke_runtime_action
 from src.common.broker import (
     BrokerCapabilityError,
     BrokerClientSupervisor,
@@ -8398,42 +8398,15 @@ class MarketDataService:
                     LOGGER.exception("market.service.restart_failed", extra=payload)
                     return False
             else:
-                restart_mode = _normalise_string(
-                    getattr(self.settings, "service_registry_restart_mode", None)
-                )
-                container_id = _normalise_string(
-                    getattr(self.settings, "service_registry_docker_container", None)
-                )
-                docker_host = _normalise_string(
-                    getattr(self.settings, "service_registry_docker_host", None)
-                ) or ""
-                if restart_mode != "docker" or not container_id:
-                    payload = {
-                        "event": "market.service.restart.unconfigured",
-                        "reason": reason,
-                        "restart_mode": restart_mode,
-                        "docker_container": container_id,
-                        "service_restart_url": service_restart_url,
-                    }
-                    if details:
-                        payload["details"] = dict(details)
-                    LOGGER.error("market.service.restart_unconfigured", extra=payload)
-                    return False
-
-                controller = DockerRuntimeController(host=docker_host, timeout=10.0)
-                try:
-                    result = await controller.container_action(container_id, "restart")
-                except Exception as exc:
-                    payload = {
-                        "event": "market.service.restart.failed",
-                        "reason": reason,
-                        "docker_container": container_id,
-                        "error": str(exc),
-                    }
-                    if details:
-                        payload["details"] = dict(details)
-                    LOGGER.exception("market.service.restart_failed", extra=payload)
-                    return False
+                payload = {
+                    "event": "market.service.restart.unconfigured",
+                    "reason": reason,
+                    "service_restart_url": service_restart_url,
+                }
+                if details:
+                    payload["details"] = dict(details)
+                LOGGER.error("market.service.restart_unconfigured", extra=payload)
+                return False
 
             succeeded = bool(result.get("succeeded"))
             payload = {
@@ -8448,8 +8421,6 @@ class MarketDataService:
             }
             if service_restart_url:
                 payload["service_restart_url"] = service_restart_url
-            else:
-                payload["docker_container"] = container_id
             if details:
                 payload["details"] = dict(details)
             if succeeded:
@@ -8479,12 +8450,6 @@ class MarketDataService:
             float(getattr(self.settings, "ib_restart_post_restart_grace_seconds", 20.0) or 20.0),
         )
         restart_url = (self.settings.ib_restart_url or "").strip()
-        docker_container = _normalise_string(
-            getattr(self.settings, "ib_restart_docker_container", None)
-        )
-        docker_host = _normalise_string(
-            getattr(self.settings, "ib_restart_docker_host", None)
-        ) or _normalise_string(getattr(self.settings, "service_registry_docker_host", None)) or ""
 
         try:
             if restart_url:
@@ -8493,11 +8458,6 @@ class MarketDataService:
                     reason=reason,
                     timeout=timeout,
                 )
-            elif docker_container:
-                controller = DockerRuntimeController(host=docker_host, timeout=timeout)
-                result = await controller.container_action(docker_container, "restart")
-                if result.get("succeeded"):
-                    await self._record_ib_restart_attempt(reason=reason)
             else:
                 raise RuntimeError("IB restart is not configured")
             if not result["succeeded"]:
@@ -8512,8 +8472,6 @@ class MarketDataService:
             }
             if restart_url:
                 payload["url"] = restart_url
-            if docker_container:
-                payload["docker_container"] = docker_container
             if details:
                 payload["details"] = dict(details)
             LOGGER.error("ib.healthcheck.restart_failed", extra=payload)
@@ -8526,8 +8484,6 @@ class MarketDataService:
         }
         if restart_url:
             payload["url"] = restart_url
-        if docker_container:
-            payload["docker_container"] = docker_container
         if details:
             payload["details"] = dict(details)
         LOGGER.info("ib.healthcheck.restart_triggered", extra=payload)

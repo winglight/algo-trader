@@ -315,6 +315,10 @@ class RiskDataMonitor:
         market_price = self._resolve_market_price(price)
         price_diagnostics = self._describe_price_diagnostics(price)
         if self._service.is_position_snapshot_stale(position) and market_price is None:
+            await self._service.recover_stale_position_snapshot(
+                position,
+                reason="monitor_position_snapshot_stale",
+            )
             LOGGER.warning(
                 "Skipping risk evaluation for %s; position snapshot is stale",
                 position.symbol,

@@ -4,17 +4,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.server.routes import services as services_routes
-from src.server.services import RestartResult, ServiceDefinition
-
-
-class _FakeController:
-    def __init__(self, result: RestartResult) -> None:
-        self._result = result
-        self.calls: list[str] = []
-
-    async def restart_service(self, name: str) -> RestartResult:
-        self.calls.append(name)
-        return self._result
+from types import SimpleNamespace
 
 
 class _FakeNotification:
@@ -58,32 +48,34 @@ class _FakeWebsocketHub:
         self.events.append((event, payload))
 
 
-def _create_app(controller: _FakeController) -> FastAPI:
+def _create_app() -> FastAPI:
     app = FastAPI()
     app.include_router(services_routes.router)
-    app.state.service_controller = controller
+    app.state.settings = SimpleNamespace(
+        service_watchdog_url="http://service-watchdog:8110",
+        service_restart_timeout=5.0,
+    )
     app.state.notifications = _FakeNotificationManager()
     app.state.websocket_hub = _FakeWebsocketHub()
     return app
 
 
-def _build_success_result() -> RestartResult:
-    service = ServiceDefinition(name="strategy")
-    return RestartResult(
-        service=service,
-        command=("docker-api", "POST", "http://docker/containers/strategy/restart"),
-        return_code=0,
-        stdout="",
-        stderr="",
-        duration_ms=1.0,
-        mode="docker",
-        detail="Docker API 响应状态 204",
-        status_code=204,
-    )
+def test_restart_service_notification_uses_request_reason_and_source(monkeypatch) -> None:
+    calls: list[tuple[str, dict[str, object] | None]] = []
 
+    async def _fake_watchdog_action(request, path: str, *, payload=None):  # noqa: ANN001
+        calls.append((path, payload))
+        return {
+            "service": "strategy",
+            "succeeded": True,
+            "status": "completed",
+            "mode": "watchdog",
+            "detail": "重启执行成功",
+            "return_code": 0,
+        }
 
-def test_restart_service_notification_uses_request_reason_and_source() -> None:
-    app = _create_app(_FakeController(_build_success_result()))
+    monkeypatch.setattr(services_routes, "_post_watchdog_action", _fake_watchdog_action)
+    app = _create_app()
     client = TestClient(app)
 
     response = client.post(
@@ -95,6 +87,15 @@ def test_restart_service_notification_uses_request_reason_and_source() -> None:
     )
 
     assert response.status_code == 202
+    assert calls == [
+        (
+            "/watchdog/actions/services/strategy/restart",
+            {
+                "reason": "stream_recovery_failed",
+                "source": "strategy:auto-recovery",
+            },
+        )
+    ]
     manager = app.state.notifications
     hub = app.state.websocket_hub
     assert len(manager.calls) == 1
@@ -107,9 +108,22 @@ def test_restart_service_notification_uses_request_reason_and_source() -> None:
     assert "错误：" not in str(record["message"])
 
 
-def test_restart_service_notification_dedupes_identical_events() -> None:
-    controller = _FakeController(_build_success_result())
-    app = _create_app(controller)
+def test_restart_service_notification_dedupes_identical_events(monkeypatch) -> None:
+    calls: list[str] = []
+
+    async def _fake_watchdog_action(request, path: str, *, payload=None):  # noqa: ANN001
+        calls.append(path)
+        return {
+            "service": "strategy",
+            "succeeded": True,
+            "status": "completed",
+            "mode": "watchdog",
+            "detail": "重启执行成功",
+            "return_code": 0,
+        }
+
+    monkeypatch.setattr(services_routes, "_post_watchdog_action", _fake_watchdog_action)
+    app = _create_app()
     client = TestClient(app)
 
     first = client.post("/services/strategy/restart")
@@ -117,6 +131,9 @@ def test_restart_service_notification_dedupes_identical_events() -> None:
 
     assert first.status_code == 202
     assert second.status_code == 202
-    assert controller.calls == ["strategy", "strategy"]
+    assert calls == [
+        "/watchdog/actions/services/strategy/restart",
+        "/watchdog/actions/services/strategy/restart",
+    ]
     assert len(app.state.notifications.calls) == 1
     assert len(app.state.websocket_hub.events) == 1

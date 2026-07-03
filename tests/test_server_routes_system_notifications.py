@@ -49,32 +49,30 @@ class _FakeWebsocketHub:
         self.events.append((event, payload))
 
 
-class _FakeDockerRuntimeController:
-    def __init__(self, *, host: str, timeout: float) -> None:
-        self.host = host
-        self.timeout = timeout
+def test_restart_ib_gateway_notification_uses_request_reason_and_source(monkeypatch) -> None:
+    calls: list[tuple[str, dict[str, object] | None]] = []
 
-    async def container_action(self, container_id: str, action: str) -> dict[str, object]:
+    async def _fake_watchdog_action(settings, path: str, *, timeout: float, payload=None):  # noqa: ANN001
+        calls.append((path, payload))
         return {
-            "container": container_id,
-            "action": action,
+            "container": "ib-gateway",
+            "action": "restart",
             "succeeded": True,
             "status_code": 204,
             "detail": "执行成功",
         }
 
-
-def test_restart_ib_gateway_notification_uses_request_reason_and_source(monkeypatch) -> None:
     app = FastAPI()
     app.include_router(system_routes.router)
     app.state.settings = SimpleNamespace(
         ib_gateway_docker_container="ib-gateway",
         ib_gateway_docker_host="unix:///var/run/docker.sock",
         service_restart_timeout=5.0,
+        service_watchdog_url="http://service-watchdog:8110",
     )
     app.state.notifications = _FakeNotificationManager()
     app.state.websocket_hub = _FakeWebsocketHub()
-    monkeypatch.setattr(system_routes, "DockerRuntimeController", _FakeDockerRuntimeController)
+    monkeypatch.setattr(system_routes, "_invoke_watchdog_action", _fake_watchdog_action)
 
     with TestClient(app) as client:
         response = client.post(
@@ -86,6 +84,15 @@ def test_restart_ib_gateway_notification_uses_request_reason_and_source(monkeypa
         )
 
     assert response.status_code == 200
+    assert calls == [
+        (
+            "/watchdog/actions/ib-gateway/restart",
+            {
+                "reason": "ib_market_data_recovery",
+                "source": "market-data:auto-recovery",
+            },
+        )
+    ]
     manager = app.state.notifications
     hub = app.state.websocket_hub
     assert len(manager.calls) == 1

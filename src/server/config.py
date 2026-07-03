@@ -85,6 +85,7 @@ class AppSettings:
     service_status_refresh_interval: float = 60.0
     metrics_queue_poll_interval: float = 5.0
     service_restart_timeout: float = 120.0
+    service_watchdog_url: str | None = "http://service-watchdog:8110"
     ib_gateway_docker_container: str | None = None
     ib_gateway_docker_host: str | None = None
     market_data_path: str = "data/market-data"
@@ -729,6 +730,10 @@ def load_app_settings(
     )
     if service_restart_timeout <= 0:
         service_restart_timeout = defaults.service_restart_timeout
+    service_watchdog_url = (
+        env.get("SERVICE_WATCHDOG_URL", defaults.service_watchdog_url or "")
+        or None
+    )
     ib_gateway_docker_container = (
         env.get(
             "IB_GATEWAY_DOCKER_CONTAINER",
@@ -952,6 +957,7 @@ def load_app_settings(
         service_status_refresh_interval=service_status_refresh_interval,
         metrics_queue_poll_interval=metrics_queue_poll_interval,
         service_restart_timeout=service_restart_timeout,
+        service_watchdog_url=service_watchdog_url,
         ib_gateway_docker_container=ib_gateway_docker_container,
         ib_gateway_docker_host=ib_gateway_docker_host,
         service_discovery_enabled=service_discovery_enabled,

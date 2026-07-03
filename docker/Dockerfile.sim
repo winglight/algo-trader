@@ -21,10 +21,7 @@ COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
 COPY scripts/env/generate_sim_env.py ./scripts/env/generate_sim_env.py
 COPY docker/replace_localhost.sh ./replace_localhost.sh
 
-RUN SIM_SERVICE_REGISTRY_RESTART_MODE=docker \
-    SIM_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-sim \
-    SIM_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock \
-    python ./scripts/env/generate_sim_env.py --output ./config/sim_service.env --overwrite
+RUN python ./scripts/env/generate_sim_env.py --output ./config/sim_service.env --overwrite
 RUN chmod +x ./replace_localhost.sh
 RUN ./replace_localhost.sh /app
 

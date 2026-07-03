@@ -20,10 +20,7 @@ COPY docker/start_agents_service.sh ./docker/start_agents_service.sh
 RUN chmod +x ./docker/start_agents_service.sh
 
 ENV PYTHONPATH=/app/src \
-    LOG_DIR=/app/logs \
-    AGENTS_SERVICE_REGISTRY_RESTART_MODE=docker \
-    AGENTS_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-agents \
-    AGENTS_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
+    LOG_DIR=/app/logs
 
 EXPOSE 8113
 

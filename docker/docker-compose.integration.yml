@@ -9,9 +9,6 @@ services:
     container_name: algo-trader-ai-model-ops-api
     environment:
       - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
-      - AI_MODEL_OPS_SERVICE_REGISTRY_RESTART_MODE=docker
-      - AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-ai-model-ops-api
-      - AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
     ports:
       - "8000:8000"
     volumes:
@@ -44,9 +41,6 @@ services:
     image: algo-trader/news-service:integration
     container_name: algo-trader-news-service
     environment:
-      - NEWS_SERVICE_SERVICE_REGISTRY_RESTART_MODE=docker
-      - NEWS_SERVICE_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-news-service
-      - NEWS_SERVICE_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
       - NEWS_SOURCE_CRAWLER_ENABLED=true
       - NEWS_SOURCE_CRAWLER_HEADLESS=true
       - NEWS_SOURCE_REQUEST_TIMEOUT=10
@@ -63,10 +57,6 @@ services:
       dockerfile: docker/Dockerfile.strategy
     image: algo-trader/strategy-service:integration
     container_name: algo-trader-strategy
-    environment:
-      - STRATEGY_SERVICE_REGISTRY_RESTART_MODE=docker
-      - STRATEGY_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-strategy
-      - STRATEGY_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
     ports:
       - "8104:8104"
     volumes:
