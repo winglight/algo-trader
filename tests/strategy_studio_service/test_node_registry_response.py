@@ -17,7 +17,13 @@ def test_node_registry_item_keeps_only_designer_fields() -> None:
                 "secret": {"type": "string"},
             },
         },
-        uiSchema={"fields": [{"name": "threshold", "component": "number"}]},
+        uiSchema={
+            "fields": [
+                {"name": "threshold", "component": "number", "label": "Threshold"},
+                {"name": "mode", "component": "select", "options": ["research", "paper"]},
+                {"name": "", "component": "text"},
+            ]
+        },
         outputSchema={"type": "object", "properties": {"secret": {"type": "string"}}},
         inputContracts={
             "features": {
@@ -47,10 +53,22 @@ def test_node_registry_item_keeps_only_designer_fields() -> None:
         "description": "Example node",
         "inputKeys": ["features"],
         "optionalInputKeys": ["context"],
-        "configSchema": {"required": ["threshold"]},
-        "inputContracts": {"features": {"allowMultiple": True, "maxConnections": 4}},
-        "outputContract": {"primaryFromPath": "$.data.decision"},
-    }
+            "configSchema": {
+                "required": ["threshold"],
+                "properties": {
+                    "threshold": {"type": "number", "minimum": 0, "maximum": 1},
+                    "secret": {"type": "string"},
+                },
+            },
+            "configUiSchema": {
+                "fields": [
+                    {"name": "threshold", "component": "number", "label": "Threshold"},
+                    {"name": "mode", "component": "select", "options": ["research", "paper"]},
+                ]
+            },
+            "inputContracts": {"features": {"allowMultiple": True, "maxConnections": 4}},
+            "outputContract": {"primaryFromPath": "$.data.decision"},
+        }
     assert "uiSchema" not in item
     assert "outputSchema" not in item
-    assert "properties" not in item["configSchema"]
+    assert "description" not in item["inputContracts"]["features"]
