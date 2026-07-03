@@ -250,10 +250,16 @@ export interface StudioNodeRegistryResponse {
     description: string;
     inputKeys: string[];
     optionalInputKeys?: string[];
-    configSchema: Record<string, unknown>;
-    outputSchema: Record<string, unknown>;
-    inputContracts?: Record<string, Record<string, unknown>>;
-    outputContract?: Record<string, unknown>;
+    configSchema: {
+      required?: string[];
+    };
+    inputContracts?: Record<string, {
+      allowMultiple?: boolean;
+      maxConnections?: number;
+    }>;
+    outputContract?: {
+      primaryFromPath?: string;
+    };
   }>;
 }
 

@@ -89,6 +89,8 @@ from .schemas import (
     StrategyStudioStrategySpecValidateRequest,
     StrategyStudioStrategySpecValidateResponse,
     StrategyStudioMountedRiskSummary,
+    StrategyStudioNodeDefinition,
+    StrategyStudioNodeRegistryItem,
     StrategyStudioSubscriptionTarget,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowNodeRun,
@@ -1846,7 +1848,50 @@ class StrategyStudioService:
         )
 
     def get_node_registry(self) -> StrategyStudioNodeRegistryResponse:
-        return StrategyStudioNodeRegistryResponse(items=self._workflow_engine.list_node_definitions())
+        return StrategyStudioNodeRegistryResponse(
+            items=[
+                self._to_node_registry_item(definition)
+                for definition in self._workflow_engine.list_node_definitions()
+            ]
+        )
+
+    @staticmethod
+    def _to_node_registry_item(definition: StrategyStudioNodeDefinition) -> StrategyStudioNodeRegistryItem:
+        required_keys = definition.config_schema.get("required")
+        config_schema = {
+            "required": [
+                item
+                for item in required_keys
+                if isinstance(item, str) and item.strip()
+            ]
+        } if isinstance(required_keys, list) else {"required": []}
+        input_contracts: dict[str, dict[str, Any]] = {}
+        for key, contract in definition.input_contracts.items():
+            slim_contract: dict[str, Any] = {}
+            if contract.get("allowMultiple") is True:
+                slim_contract["allowMultiple"] = True
+            max_connections = contract.get("maxConnections")
+            if isinstance(max_connections, int | float) and max_connections > 1:
+                slim_contract["maxConnections"] = max_connections
+            if slim_contract:
+                input_contracts[key] = slim_contract
+        primary_from_path = definition.output_contract.get("primaryFromPath")
+        output_contract = (
+            {"primaryFromPath": primary_from_path}
+            if isinstance(primary_from_path, str) and primary_from_path.strip()
+            else {}
+        )
+        return StrategyStudioNodeRegistryItem(
+            nodeType=definition.node_type,
+            title=definition.title,
+            category=definition.category,
+            description=definition.description,
+            inputKeys=definition.input_keys,
+            optionalInputKeys=definition.optional_input_keys,
+            configSchema=config_schema,
+            inputContracts=input_contracts,
+            outputContract=output_contract,
+        )
 
     def _resolve_selected_workflow(
         self,

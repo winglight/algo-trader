@@ -253,6 +253,11 @@ def _get_service(request: Request) -> StrategyStudioService:
 
 def _safe_workflow_detail(detail: StrategyStudioWorkflowDetailResponse) -> StrategyStudioWorkflowDetailResponse:
     workflow = detail.workflow
+    safe_nodes = [
+        node.model_copy(update={"config": {}})
+        for node in workflow.nodes
+    ]
+    safe_edges = [edge.model_copy() for edge in workflow.edges]
     safe_workflow = StrategyStudioWorkflowDefinition(
         workflowId=workflow.workflow_id,
         name=workflow.name,
@@ -262,11 +267,16 @@ def _safe_workflow_detail(detail: StrategyStudioWorkflowDetailResponse) -> Strat
         status=workflow.status,
         entryWorkflow=workflow.entry_workflow,
         origin=workflow.origin,
+        nodes=safe_nodes,
+        edges=safe_edges,
+        outputNodeId=workflow.output_node_id,
+        layout=workflow.layout,
         metadata={
             "safeSummary": True,
             "nodeCount": len(workflow.nodes),
             "edgeCount": len(workflow.edges),
             "storageBoundary": "workflow_plaintext_not_returned",
+            "nodeConfigRedacted": True,
         },
     )
     return detail.model_copy(update={"workflow": safe_workflow, "workflow_runs": {}})

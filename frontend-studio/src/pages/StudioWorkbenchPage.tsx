@@ -45,7 +45,6 @@ import {
   archiveWorkflow,
   createWorkflow,
   deleteWorkflow,
-  debugRunNode,
   fetchBacktestRuns,
   fetchArtifactChart,
   fetchArtifactPage,
@@ -711,14 +710,137 @@ const isDefaultAgentWelcomeMessage = (message: StudioAgentSession['messages'][nu
     content.startsWith('已创建 Agents 会话。')
   );
 };
-const formatNodeConfigForEditor = (node: StudioWorkflowNodeDefinition | null): string => {
-  return formatJson(node?.config ?? {});
+type ConfigPathSegment = string | number;
+type ConfigEditorDraft = { path: ConfigPathSegment[]; value: string } | null;
+type ConfigAddDraft = { parentPath: ConfigPathSegment[]; key: string; value: string } | null;
+
+const stringifyConfigScalar = (value: unknown): string => {
+  if (value == null) {
+    return '';
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  return formatJson(value);
 };
-const parseNodeConfigFromEditor = (text: string): Record<string, unknown> => {
-  const parsed = JSON.parse(text) as Record<string, unknown>;
-  const config = { ...parsed };
-  delete config.nodeId;
-  return config;
+
+const parseConfigScalar = (value: string): unknown => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return '';
+  }
+  if (trimmed === 'true') {
+    return true;
+  }
+  if (trimmed === 'false') {
+    return false;
+  }
+  if (trimmed === 'null') {
+    return null;
+  }
+  const numeric = Number(trimmed);
+  if (trimmed !== '' && Number.isFinite(numeric) && String(numeric) === trimmed) {
+    return numeric;
+  }
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    return JSON.parse(trimmed) as unknown;
+  }
+  return value;
+};
+
+const cloneConfigContainer = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return [...value];
+  }
+  if (value && typeof value === 'object') {
+    return { ...(value as Record<string, unknown>) };
+  }
+  return {};
+};
+
+const setConfigValueAtPath = (
+  source: Record<string, unknown>,
+  path: ConfigPathSegment[],
+  value: unknown
+): Record<string, unknown> => {
+  if (!path.length || path[0] === 'nodeId') {
+    return source;
+  }
+  const root = cloneConfigContainer(source) as Record<string, unknown>;
+  let cursor: Record<string, unknown> | unknown[] = root;
+  path.slice(0, -1).forEach((segment, index) => {
+    const nextSegment = path[index + 1];
+    const current = Array.isArray(cursor)
+      ? cursor[Number(segment)]
+      : (cursor as Record<string, unknown>)[String(segment)];
+    const next = cloneConfigContainer(
+      current && typeof current === 'object'
+        ? current
+        : typeof nextSegment === 'number'
+          ? []
+          : {}
+    ) as Record<string, unknown> | unknown[];
+    if (Array.isArray(cursor)) {
+      cursor[Number(segment)] = next;
+    } else {
+      (cursor as Record<string, unknown>)[String(segment)] = next;
+    }
+    cursor = next;
+  });
+  const last = path[path.length - 1];
+  if (Array.isArray(cursor)) {
+    cursor[Number(last)] = value;
+  } else {
+    (cursor as Record<string, unknown>)[String(last)] = value;
+  }
+  delete root.nodeId;
+  return root;
+};
+
+const addConfigValueAtPath = (
+  source: Record<string, unknown>,
+  parentPath: ConfigPathSegment[],
+  key: string,
+  value: unknown
+): Record<string, unknown> => {
+  const normalizedKey = key.trim();
+  const root = cloneConfigContainer(source) as Record<string, unknown>;
+  let cursor: Record<string, unknown> | unknown[] = root;
+  parentPath.forEach((segment) => {
+    const current = Array.isArray(cursor)
+      ? cursor[Number(segment)]
+      : (cursor as Record<string, unknown>)[String(segment)];
+    const next = cloneConfigContainer(current && typeof current === 'object' ? current : {}) as Record<string, unknown> | unknown[];
+    if (Array.isArray(cursor)) {
+      cursor[Number(segment)] = next;
+    } else {
+      (cursor as Record<string, unknown>)[String(segment)] = next;
+    }
+    cursor = next;
+  });
+  if (Array.isArray(cursor)) {
+    cursor.push(value);
+  } else if (normalizedKey && normalizedKey !== 'nodeId') {
+    (cursor as Record<string, unknown>)[normalizedKey] = value;
+  }
+  delete root.nodeId;
+  return root;
+};
+
+const getConfigValueAtPath = (source: Record<string, unknown>, path: ConfigPathSegment[]): unknown => {
+  return path.reduce<unknown>(
+    (current, segment) => (
+      Array.isArray(current)
+        ? current[Number(segment)]
+        : current && typeof current === 'object'
+          ? (current as Record<string, unknown>)[String(segment)]
+          : undefined
+    ),
+    source
+  );
 };
 const readSearchHistory = (storageKey: string): string[] => {
   if (typeof window === 'undefined') {
@@ -3460,7 +3582,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [relatedSimulationTotal, setRelatedSimulationTotal] = useState(0);
   const [loadingRelatedSimulations, setLoadingRelatedSimulations] = useState(false);
   const [selectedStageId, setSelectedStageId] = useState<StageId>('screener');
-  const [nodeConfigText, setNodeConfigText] = useState('{}');
+  const [configEditorDraft, setConfigEditorDraft] = useState<ConfigEditorDraft>(null);
+  const [configAddDraft, setConfigAddDraft] = useState<ConfigAddDraft>(null);
   const [specEditorKind, setSpecEditorKind] = useState<SpecEditorKind | null>(null);
   const [specEditorDraft, setSpecEditorDraft] = useState<Record<string, unknown>>({});
   const [specEditorFormat, setSpecEditorFormat] = useState<'json' | 'yaml'>('json');
@@ -3518,6 +3641,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [isRegistryCollapsed, setIsRegistryCollapsed] = useState(false);
   const [isNodeDetailCollapsed, setIsNodeDetailCollapsed] = useState(false);
   const [isDesignerFullscreen, setIsDesignerFullscreen] = useState(false);
+  const [isEdgeAddModalOpen, setIsEdgeAddModalOpen] = useState(false);
   const [isWorkflowSummaryExpanded, setIsWorkflowSummaryExpanded] = useState(false);
   const [isRuntimeConfigExpanded, setIsRuntimeConfigExpanded] = useState(false);
   const [runtimeRulesFixModal, setRuntimeRulesFixModal] = useState<{
@@ -3537,7 +3661,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [savingWorkflow, setSavingWorkflow] = useState(false);
   const [refreshingWorkflowSource, setRefreshingWorkflowSource] = useState(false);
   const [runningWorkflow, setRunningWorkflow] = useState(false);
-  const [debuggingNode, setDebuggingNode] = useState(false);
   const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
   const [archivingWorkflowId, setArchivingWorkflowId] = useState<string | null>(null);
   const [workflowDeleteConfirm, setWorkflowDeleteConfirm] = useState<{ workflowId: string; name: string } | null>(null);
@@ -4335,11 +4458,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   }, [activeView, specEditorKind, workflowDraft?.workflowId, workflowDraft?.executionProfile.symbol]);
 
   useEffect(() => {
-    if (!selectedEditorNode) {
-      setNodeConfigText('{}');
-      return;
-    }
-    setNodeConfigText(formatNodeConfigForEditor(selectedEditorNode));
+    setConfigEditorDraft(null);
+    setConfigAddDraft(null);
   }, [selectedEditorNode]);
 
   useEffect(() => {
@@ -5185,12 +5305,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
   };
 
-  const handleApplyNodeConfig = () => {
-    if (!selectedEditorNodeId) {
-      return;
-    }
-    try {
-      const parsed = parseNodeConfigFromEditor(nodeConfigText);
+  const updateSelectedNodeConfig = useCallback(
+    (nextConfig: Record<string, unknown>) => {
+      if (!selectedEditorNodeId) {
+        return;
+      }
       updateWorkflowDraft((current) => {
         const selectedNode = current.nodes.find((node) => node.nodeId === selectedEditorNodeId);
         const nextWorkflow = {
@@ -5199,18 +5318,50 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             node.nodeId === selectedEditorNodeId
               ? {
                   ...node,
-                  config: parsed
+                  config: nextConfig
                 }
               : node
           )
         };
-        return selectedNode ? syncWorkflowPrimarySymbolFromMarketNode(nextWorkflow, selectedNode, parsed) : nextWorkflow;
+        return selectedNode ? syncWorkflowPrimarySymbolFromMarketNode(nextWorkflow, selectedNode, nextConfig) : nextWorkflow;
       });
       setError(null);
-    } catch (parseError) {
-      setError(parseError instanceof Error ? parseError.message : 'Invalid node config JSON');
+    },
+    [selectedEditorNodeId, updateWorkflowDraft]
+  );
+
+  const commitConfigEditorDraft = useCallback(() => {
+    if (!selectedEditorNode || !configEditorDraft) {
+      return;
     }
-  };
+    try {
+      const nextValue = parseConfigScalar(configEditorDraft.value);
+      updateSelectedNodeConfig(setConfigValueAtPath(selectedEditorNode.config ?? {}, configEditorDraft.path, nextValue));
+      setConfigEditorDraft(null);
+    } catch (parseError) {
+      setError(parseError instanceof Error ? parseError.message : 'Invalid config value');
+    }
+  }, [configEditorDraft, selectedEditorNode, updateSelectedNodeConfig]);
+
+  const commitConfigAddDraft = useCallback(() => {
+    if (!selectedEditorNode || !configAddDraft) {
+      return;
+    }
+    try {
+      const parentValue = getConfigValueAtPath(selectedEditorNode.config ?? {}, configAddDraft.parentPath);
+      if (!Array.isArray(parentValue) && !configAddDraft.key.trim()) {
+        setError('Config property key is required.');
+        return;
+      }
+      const nextValue = parseConfigScalar(configAddDraft.value);
+      updateSelectedNodeConfig(
+        addConfigValueAtPath(selectedEditorNode.config ?? {}, configAddDraft.parentPath, configAddDraft.key, nextValue)
+      );
+      setConfigAddDraft(null);
+    } catch (parseError) {
+      setError(parseError instanceof Error ? parseError.message : 'Invalid config value');
+    }
+  }, [configAddDraft, selectedEditorNode, updateSelectedNodeConfig]);
 
   const applySpecEditorDraftToWorkflow = (kind: SpecEditorKind, draft: Record<string, unknown>) => {
     updateWorkflowDraft((current) => {
@@ -5850,29 +6001,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setDetailTab('checks');
     } catch (resolveError) {
       setError(resolveError instanceof Error ? resolveError.message : 'Failed to resolve workflow bindings');
-    }
-  };
-
-  const handleDebugNode = async () => {
-    if (!selectedEditorNode) {
-      return;
-    }
-    setDebuggingNode(true);
-    setError(null);
-    try {
-      const response = await debugRunNode(selectedEditorNode.type, {
-        config: selectedEditorNode.config,
-        resolvedInputs: {},
-        runtimeMode: workflowDraft?.executionProfile.mode ?? 'research',
-        workflowId: workflowDraft?.workflowId ?? null,
-        variables: {}
-      });
-      setNodeDebugResult(response);
-      switchDetailTab('runs');
-    } catch (debugError) {
-      setError(debugError instanceof Error ? debugError.message : 'Failed to debug node');
-    } finally {
-      setDebuggingNode(false);
     }
   };
 
@@ -6594,6 +6722,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         }
       ]
     }));
+    setEdgeDraft({
+      fromNodeId: '',
+      toNodeId: '',
+      toInputKey: '',
+      fromPath: DEFAULT_EDGE_PATH
+    });
+    setIsEdgeAddModalOpen(false);
   };
 
   const handleDeleteEdge = (index: number) => {
@@ -6601,6 +6736,114 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       ...current,
       edges: current.edges.filter((_, edgeIndex) => edgeIndex !== index)
     }));
+  };
+
+  const renderConfigRows = (
+    value: unknown,
+    path: ConfigPathSegment[] = [],
+    depth = 0,
+    label = 'config'
+  ): ReactNode[] => {
+    const rows: ReactNode[] = [];
+    const isContainer = value !== null && typeof value === 'object';
+    const isArray = Array.isArray(value);
+    const entries = isArray
+      ? (value as unknown[]).map((item, index) => [index, item] as const)
+      : isContainer
+        ? Object.entries(value as Record<string, unknown>).filter(([key]) => key !== 'nodeId')
+        : [];
+    const pathKey = path.length ? path.join('.') : 'root';
+    const editing = configEditorDraft && configEditorDraft.path.join('.') === path.join('.');
+
+    if (path.length) {
+      rows.push(
+        <div
+          key={pathKey}
+          className={clsx(styles.configRow, isContainer && styles.configContainerRow)}
+          style={{ '--config-depth': depth } as CSSProperties}
+        >
+          <span className={styles.configKey}>{label}</span>
+          <span className={styles.configValue}>
+            {isContainer ? (
+              <span>{isArray ? `Array (${entries.length})` : `Object (${entries.length})`}</span>
+            ) : editing ? (
+              <input
+                className={styles.configValueInput}
+                value={configEditorDraft.value}
+                autoFocus
+                onChange={(event) => setConfigEditorDraft({ ...configEditorDraft, value: event.target.value })}
+                onBlur={commitConfigEditorDraft}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commitConfigEditorDraft();
+                  }
+                  if (event.key === 'Escape') {
+                    setConfigEditorDraft(null);
+                  }
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className={styles.configValueButton}
+                onDoubleClick={() => setConfigEditorDraft({ path, value: stringifyConfigScalar(value) })}
+                title="Double-click to edit"
+              >
+                {stringifyConfigScalar(value) || 'empty'}
+              </button>
+            )}
+          </span>
+          {isContainer ? (
+            <button
+              type="button"
+              className={styles.configAddButton}
+              onClick={() => setConfigAddDraft({ parentPath: path, key: '', value: '' })}
+              aria-label={`Add config under ${label}`}
+              title="Add property"
+            >
+              +
+            </button>
+          ) : null}
+        </div>
+      );
+    }
+
+    if (!path.length) {
+      rows.push(
+        <div key="config-root" className={clsx(styles.configRow, styles.configContainerRow)}>
+          <span className={styles.configKey}>config</span>
+          <span className={styles.configValue}>Object ({entries.length})</span>
+          <button
+            type="button"
+            className={styles.configAddButton}
+            onClick={() => setConfigAddDraft({ parentPath: [], key: '', value: '' })}
+            aria-label="Add config property"
+            title="Add property"
+          >
+            +
+          </button>
+        </div>
+      );
+    }
+
+    entries.forEach(([entryKey, entryValue]) => {
+      rows.push(...renderConfigRows(entryValue, [...path, entryKey], path.length ? depth + 1 : depth + 1, String(entryKey)));
+    });
+
+    if (path.length && isContainer && entries.length === 0) {
+      rows.push(
+        <div
+          key={`${pathKey}-empty`}
+          className={clsx(styles.configRow, styles.configEmptyRow)}
+          style={{ '--config-depth': depth + 1 } as CSSProperties}
+        >
+          <span className={styles.configKey}>empty</span>
+          <span className={styles.configValue}>No properties</span>
+        </div>
+      );
+    }
+    return rows;
   };
 
   const renderFlowLabel = (node: ReactFlowNode<FlowNodeData>) => (
@@ -9046,67 +9289,24 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     <span>Node ID</span>
                     <code>{selectedEditorNode.nodeId}</code>
                   </div>
-                  <textarea
-                    className={styles.configEditor}
-                    value={nodeConfigText}
-                    onChange={(event) => setNodeConfigText(event.target.value)}
-                    spellCheck={false}
-                  />
-                  <div className={styles.cardActions}>
-                    <button type="button" className={styles.secondaryButton} onClick={handleApplyNodeConfig}>
-                      Apply Config
-                    </button>
-                    <button type="button" className={styles.secondaryButton} onClick={handleDebugNode} disabled={debuggingNode}>
-                      {debuggingNode ? 'Debugging...' : 'Debug Node'}
-                    </button>
+                  <div className={styles.configList} aria-label="Node config properties">
+                    {renderConfigRows(selectedEditorNode.config ?? {})}
                   </div>
                 </>
               ) : (
                 <div className={styles.empty}>Select a node from the canvas.</div>
               )}
               <div className={styles.edgeEditor}>
-                <div className={styles.sectionEyebrow}>Edges</div>
-                <div className={styles.formGrid}>
-                  <select
-                    className={styles.formInput}
-                    value={edgeDraft.fromNodeId}
-                    onChange={(event) => setEdgeDraft((current) => ({ ...current, fromNodeId: event.target.value }))}
+                <div className={styles.edgeHeader}>
+                  <div className={styles.sectionEyebrow}>Edges</div>
+                  <button
+                    type="button"
+                    className={styles.configAddButton}
+                    onClick={() => setIsEdgeAddModalOpen(true)}
+                    aria-label="Add edge"
+                    title="Add edge"
                   >
-                    <option value="">From node</option>
-                    {workflowDraft.nodes.map((node) => (
-                      <option key={node.nodeId} value={node.nodeId}>
-                        {node.nodeId}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    className={styles.formInput}
-                    value={edgeDraft.toNodeId}
-                    onChange={(event) => setEdgeDraft((current) => ({ ...current, toNodeId: event.target.value }))}
-                  >
-                    <option value="">To node</option>
-                    {workflowDraft.nodes.map((node) => (
-                      <option key={node.nodeId} value={node.nodeId}>
-                        {node.nodeId}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    className={styles.formInput}
-                    value={edgeDraft.toInputKey}
-                    onChange={(event) => setEdgeDraft((current) => ({ ...current, toInputKey: event.target.value }))}
-                    placeholder="Target input key"
-                  />
-                  <input
-                    className={styles.formInput}
-                    value={edgeDraft.fromPath}
-                    onChange={(event) => setEdgeDraft((current) => ({ ...current, fromPath: event.target.value }))}
-                    placeholder="Source path"
-                  />
-                </div>
-                <div className={styles.cardActions}>
-                  <button type="button" className={styles.secondaryButton} onClick={handleAddEdge}>
-                    Add Edge
+                    +
                   </button>
                 </div>
                 <div className={styles.edgeList}>
@@ -9118,16 +9318,141 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                           {edge.fromPath || DEFAULT_EDGE_PATH} {'->'} {edge.toNodeId}.{edge.toInputKey}
                         </span>
                       </div>
-                      <button type="button" className={styles.linkButton} onClick={() => handleDeleteEdge(index)}>
-                        Remove
+                      <button
+                        type="button"
+                        className={styles.edgeRemoveButton}
+                        onClick={() => handleDeleteEdge(index)}
+                        aria-label={`Remove edge ${edge.fromNodeId} to ${edge.toNodeId}`}
+                        title="Remove edge"
+                      >
+                        X
                       </button>
                     </div>
                   ))}
+                  {!workflowDraft.edges.length ? <div className={styles.empty}>No edges configured.</div> : null}
                 </div>
               </div>
             </>
           ) : null}
         </div>
+        {configAddDraft ? (
+          <div className={styles.modalOverlay} role="presentation">
+            <div className={clsx(styles.modalCard, styles.compactModalCard)} role="dialog" aria-modal="true" aria-label="Add config property">
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Config</div>
+                  <h3 className={styles.sectionTitle}>Add Property</h3>
+                </div>
+                <button type="button" className={styles.panelToggle} onClick={() => setConfigAddDraft(null)} aria-label="Close">
+                  X
+                </button>
+              </div>
+              <div className={styles.formGrid}>
+                <input
+                  className={styles.formInput}
+                  value={configAddDraft.key}
+                  onChange={(event) => setConfigAddDraft((current) => current ? { ...current, key: event.target.value } : current)}
+                  placeholder="Property key"
+                  disabled={Array.isArray(getConfigValueAtPath(selectedEditorNode?.config ?? {}, configAddDraft.parentPath))}
+                />
+                <input
+                  className={styles.formInput}
+                  value={configAddDraft.value}
+                  onChange={(event) => setConfigAddDraft((current) => current ? { ...current, value: event.target.value } : current)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      commitConfigAddDraft();
+                    }
+                  }}
+                  placeholder="Value"
+                  autoFocus
+                />
+              </div>
+              <div className={styles.cardActions}>
+                <button type="button" className={styles.primaryButton} onClick={commitConfigAddDraft}>
+                  Add
+                </button>
+                <button type="button" className={styles.secondaryButton} onClick={() => setConfigAddDraft(null)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+        {isEdgeAddModalOpen ? (
+          <div className={styles.modalOverlay} role="presentation">
+            <div className={clsx(styles.modalCard, styles.compactModalCard)} role="dialog" aria-modal="true" aria-label="Add edge">
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Edges</div>
+                  <h3 className={styles.sectionTitle}>Add Edge</h3>
+                </div>
+                <button type="button" className={styles.panelToggle} onClick={() => setIsEdgeAddModalOpen(false)} aria-label="Close">
+                  X
+                </button>
+              </div>
+              <div className={styles.formGrid}>
+                <select
+                  className={styles.formInput}
+                  value={edgeDraft.fromNodeId}
+                  onChange={(event) => setEdgeDraft((current) => ({ ...current, fromNodeId: event.target.value }))}
+                >
+                  <option value="">From node</option>
+                  {workflowDraft.nodes.map((node) => (
+                    <option key={node.nodeId} value={node.nodeId}>
+                      {node.nodeId}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className={styles.formInput}
+                  value={edgeDraft.toNodeId}
+                  onChange={(event) => setEdgeDraft((current) => ({ ...current, toNodeId: event.target.value }))}
+                >
+                  <option value="">To node</option>
+                  {workflowDraft.nodes.map((node) => (
+                    <option key={node.nodeId} value={node.nodeId}>
+                      {node.nodeId}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  className={styles.formInput}
+                  value={edgeDraft.toInputKey}
+                  onChange={(event) => setEdgeDraft((current) => ({ ...current, toInputKey: event.target.value }))}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      handleAddEdge();
+                    }
+                  }}
+                  placeholder="Target input key"
+                />
+                <input
+                  className={styles.formInput}
+                  value={edgeDraft.fromPath}
+                  onChange={(event) => setEdgeDraft((current) => ({ ...current, fromPath: event.target.value }))}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      handleAddEdge();
+                    }
+                  }}
+                  placeholder="Source path"
+                />
+              </div>
+              <div className={styles.cardActions}>
+                <button type="button" className={styles.primaryButton} onClick={handleAddEdge}>
+                  Add Edge
+                </button>
+                <button type="button" className={styles.secondaryButton} onClick={() => setIsEdgeAddModalOpen(false)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   ) : (
