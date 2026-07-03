@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from src.common.schemas import StrategyPackageBundle, StrategySpecDocument
 
@@ -403,11 +403,55 @@ class StrategySpecRiskEEValidationResponse(BaseModel):
 
     ok: bool
     issues: list[StrategySpecRuntimeRuleIssue] = Field(default_factory=list)
-    normalized: StrategySpecRiskEESpecPayload
+
+
+class StrategySpecRuntimeRuleDisplaySection(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    title: str
+    status: str
+    lines: list[str] = Field(default_factory=list)
+
+
+class StrategySpecRiskEditableFields(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    risk_spec_id: str | None = Field(default=None, alias="riskSpecId")
+    mode: str | None = None
+    max_risk_per_trade: float | None = Field(default=None, alias="maxRiskPerTrade")
+    daily_max_loss: float | None = Field(default=None, alias="dailyMaxLoss")
+
+
+class StrategySpecEEEditableFields(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    ee_spec_id: str | None = Field(default=None, alias="eeSpecId")
+    timeframe: str | None = None
+    hard_stop_value: float | None = Field(default=None, alias="hardStopValue")
+    take_profit_rr: float | None = Field(default=None, alias="takeProfitRR")
+    break_even_monitor_timeframe: str | None = Field(default=None, alias="breakEvenMonitorTimeframe")
+    trailing_monitor_timeframe: str | None = Field(default=None, alias="trailingMonitorTimeframe")
+
+
+class StrategySpecRiskEEEditablePayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    risk: StrategySpecRiskEditableFields
+    ee: StrategySpecEEEditableFields
+
+
+class StrategySpecRiskEEEditableApplyRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    kind: Literal["risk", "ee"]
+    editable: StrategySpecRiskEEEditablePayload
+    note: str | None = None
 
 
 class StrategySpecRiskEESummaryResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    _effective: StrategySpecRiskEESpecPayload | None = PrivateAttr(default=None)
 
     deployment_id: int = Field(alias="deploymentId")
     deployment_version: int = Field(alias="deploymentVersion")
@@ -416,10 +460,15 @@ class StrategySpecRiskEESummaryResponse(BaseModel):
     source: Literal["base_spec", "deployment_overlay"] = "base_spec"
     supports_hot_reload: bool = Field(default=True, alias="supportsHotReload")
     requires_deployment_update: bool = Field(default=False, alias="requiresDeploymentUpdate")
-    base: StrategySpecRiskEESpecPayload
-    overlay: StrategySpecRiskEESpecPayload | None = None
-    effective: StrategySpecRiskEESpecPayload
+    display: dict[str, StrategySpecRuntimeRuleDisplaySection]
+    editable: StrategySpecRiskEEEditablePayload
     validation: StrategySpecRiskEEValidationResponse
+
+    @property
+    def effective(self) -> StrategySpecRiskEESpecPayload:
+        if self._effective is None:
+            raise AttributeError("effective")
+        return self._effective
 
 
 class StrategySpecRiskEEOverlayRequest(BaseModel):

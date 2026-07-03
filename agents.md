@@ -95,6 +95,7 @@
 ## 环境变量与安全
 
 - 建议将 Redis/MariaDB 等敏感信息写入 `.env` 或 `config/*.env`，避免在文档中明文展示。
+- Workflow 明文定义（包括 `nodes`、`edges`、node config、workflow config、runtime specs、simulation/spec/schema、node registry/schema 等）不得通过普通前端页面或普通业务接口传输、展示或保存；普通 UI 只能使用 `workflowId`、后端生成的安全摘要/投影和专用动作接口。任何需要传输完整 workflow 明文定义的接口必须放在内部/管理员边界下，并校验平台管理员身份（如 `platform_admin` / `platform_super_admin` 或可信网关注入的管理员标记）。前端源码/导入编辑器不得预加载明文，只能收集用户主动粘贴的文本并提交后端，由后端完成 JSON/YAML 自动识别、schema 校验、业务校验和保存。
 - MariaDB 初始化 SQL 文件边界：
   - `data/mariadb_init.sql` 是主程序全集 schema，必须包含本地运行系统/服务以及云端部署服务的所有最新表结构；不维护兼容旧版本的历史分支，只保留最新结构。
   - `public/mariadb_init.sql` 是本地运行系统/服务专用 schema，禁止包含 `cloud/` 云端部署服务表结构。

@@ -122,6 +122,7 @@ async function requestJson<T>(path: string, init: AgentsRequestInit = {}): Promi
   const request = (async (): Promise<T> => {
     const response = await fetch(url, {
       ...fetchInit,
+      credentials: fetchInit.credentials ?? 'include',
       headers: {
         Accept: 'application/json',
         ...(fetchInit.body ? { 'Content-Type': 'application/json' } : {}),

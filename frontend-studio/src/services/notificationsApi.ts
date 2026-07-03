@@ -59,6 +59,7 @@ export const mapNotificationRecord = (record: NotificationRecord): NotificationI
 const requestJson = async <T>(path: string, init?: RequestInit): Promise<T> => {
   const response = await fetch(resolveApiUrl(path), {
     ...init,
+    credentials: init?.credentials ?? 'include',
     headers: {
       Accept: 'application/json',
       ...(init?.headers ?? {})

@@ -152,7 +152,20 @@ _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
     "analysis.market_regime": {"required": []},
     "selector.symbol_ranker": {"required": []},
     "feature.indicator_pack": {"required": []},
-    "decision.signal_rule_engine": {"required": []},
+    "decision.signal_rule_engine": {
+        "required": ["strategyType"],
+        "properties": {
+            "strategyType": {
+                "type": "string",
+                "minLength": 1,
+                "description": (
+                    "Stable strategy semantic id used by backtest, simulation, and shared "
+                    "signal_rule_engine implementations. Must be machine-readable, for example "
+                    "mnq_5m_tension_flow_bos."
+                ),
+            }
+        },
+    },
     "decision.ee_signal_engine": {"required": []},
     "exit.ee_rule": {"required": ["ruleId", "layer", "type"]},
     "risk.signal_guardrails": {"required": []},
@@ -242,12 +255,10 @@ def _build_workflow_generation_hint(*, has_related_workflow: bool) -> str:
         else ""
     )
     return (
-        "按附件生成一个新的完整 SPEC V2 workflow JSON，不要生成 patch。"
+        "按附件生成新的完整 SPEC V2 workflow JSON，不要生成 patch。"
         " 以 strategy_intent.json 为权威需求来源；workflow_schema.json、node_registry.json、workflow_spec_summary.json 是字段、节点和运行规格约束来源。"
-        " 约束细节已在附件和模板固定要求中声明，不要在输出中复述附件全文。"
-        " timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步；发现不一致时输出具体 validation/migrationDiff 路径。"
-        " symbol 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步；executionProfile.symbol、universeSpec.symbols、subscriptionTargets 与 source/input.market_bars.config.symbol 必须一致。"
-        " 每个 decision.signal_rule_engine 必须显式设置 config.strategyType，不能留空或只用自然语言描述规则。"
+        " timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步；symbol 同步到 executionProfile、universeSpec、subscriptions 和 market_bars。"
+        " decision.signal_rule_engine 必须设置非空 config.strategyType。"
         f"{related_workflow_hint}"
     )
 
@@ -2020,6 +2031,22 @@ class AgentsService:
                     {"required": ["name"]},
                 ]
             },
+            "allOf": [
+                {
+                    "if": {"properties": {"type": {"const": "decision.signal_rule_engine"}}, "required": ["type"]},
+                    "then": {
+                        "properties": {
+                            "config": {
+                                "type": "object",
+                                "required": ["strategyType"],
+                                "properties": {
+                                    "strategyType": {"type": "string", "minLength": 1},
+                                },
+                            }
+                        }
+                    },
+                }
+            ],
         }
         edge_schema = {
             "type": "object",
@@ -2195,6 +2222,15 @@ class AgentsService:
                 ],
                 "disallowedNodeTypesForGeneratedWorkflows": ["decision.coded_signal"],
                 "codedSignalPolicy": "Do not generate or retain decision.coded_signal in agent-created research/backtest workflows. Migrate existing coded nodes to feature.indicator_pack plus decision.signal_rule_engine, and place unsupported residual logic in notes/migrationDiff.requiresReview.",
+                "nodeConfigRequirements": {
+                    "decision.signal_rule_engine": {
+                        "required": ["config.strategyType"],
+                        "strategyType": (
+                            "Required non-empty machine-readable strategy semantic id. It is not a display label; "
+                            "backtest, simulation, and shared strategy semantics use it to select the rule implementation."
+                        ),
+                    }
+                },
                 "edgeRules": [
                     "Every edge must set fromNodeId, toNodeId, toInputKey, and fromPath.",
                     "fromPath must match the source outputContract and target inputContracts in node_registry.json.",

@@ -24,6 +24,9 @@ from .schemas import (
     StrategyStudioStageJobRequest,
     StrategyStudioStageJobStatusResponse,
     StrategyStudioWorkflowCreateRequest,
+    StrategyStudioDataSubscriptionSpec,
+    StrategyStudioRuntimeSpecs,
+    StrategyStudioWorkflowConfigSpec,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowDetailResponse,
     StrategyStudioWorkflowListResponse,
@@ -52,6 +55,7 @@ from .schemas import (
     StrategyStudioArtifactPageResponse,
     StrategyStudioArtifactChartResponse,
     StrategyStudioWorkflowMetadataUpdateRequest,
+    StrategyStudioWorkflowSourceRequest,
     StrategyStudioWorkflowUpdateRequest,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidateResponse,
@@ -251,17 +255,50 @@ def _get_service(request: Request) -> StrategyStudioService:
     return service
 
 
+def _is_platform_admin_request(request: Request) -> bool:
+    admin_header = str(request.headers.get("x-cloud-is-admin") or "").strip().lower()
+    roles = {
+        item.strip().lower()
+        for item in str(request.headers.get("x-cloud-roles") or "").split(",")
+        if item.strip()
+    }
+    return (
+        admin_header in {"1", "true", "yes"}
+        or "platform_admin" in roles
+        or "platform_super_admin" in roles
+    )
+
+
+def _require_platform_admin(request: Request) -> None:
+    if not _is_platform_admin_request(request):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Platform admin access required")
+
+
 def _safe_workflow_detail(detail: StrategyStudioWorkflowDetailResponse) -> StrategyStudioWorkflowDetailResponse:
     workflow = detail.workflow
+    safe_nodes = [
+        node.model_copy(update={"config": {}}, deep=True)
+        for node in workflow.nodes
+    ]
     safe_workflow = workflow.model_copy(
         update={
+            "workflow_config": StrategyStudioWorkflowConfigSpec(),
+            "data_subscription_spec": StrategyStudioDataSubscriptionSpec(),
+            "runtime_specs": StrategyStudioRuntimeSpecs(),
+            "simulation_spec": {},
+            "metrics_spec": {},
+            "trade_plan": {},
+            "runtime_bindings": {},
+            "settings": {},
+            "nodes": safe_nodes,
             "metadata": {
                 **workflow.metadata,
                 "safeSummary": True,
                 "nodeCount": len(workflow.nodes),
                 "edgeCount": len(workflow.edges),
-                "storageBoundary": "workflow_detail_authorized",
-                "nodeConfigAvailable": True,
+                "storageBoundary": "workflow_detail_summary",
+                "nodeConfigAvailable": False,
+                "fullDefinitionRequiresPlatformAdmin": True,
             },
         },
         deep=True,
@@ -694,6 +731,32 @@ async def create_workflow(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
+@router.post(
+    "/strategy-studio/workflows/source",
+    response_model=StrategyStudioWorkflowDetailResponse,
+)
+async def create_workflow_from_source(
+    request: Request,
+    payload: StrategyStudioWorkflowSourceRequest,
+) -> StrategyStudioWorkflowDetailResponse:
+    try:
+        return _safe_workflow_detail(await _get_service(request).create_workflow_from_source(
+            source_text=payload.source_text,
+            name=payload.name,
+            description=payload.description,
+            category=payload.category,
+            source_workspace_id=payload.source_workspace_id,
+            change_note=payload.change_note,
+        ))
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=exc.errors(include_url=False),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
 @router.get(
     "/strategy-studio/workflows/{workflow_id}",
     response_model=StrategyStudioWorkflowDetailResponse,
@@ -844,6 +907,33 @@ async def save_workflow(
         return _safe_workflow_detail(response)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.put(
+    "/strategy-studio/workflows/{workflow_id}/source",
+    response_model=StrategyStudioWorkflowDetailResponse,
+)
+async def save_workflow_source(
+    workflow_id: str,
+    request: Request,
+    payload: StrategyStudioWorkflowSourceRequest,
+) -> StrategyStudioWorkflowDetailResponse:
+    try:
+        return _safe_workflow_detail(await _get_service(request).save_workflow_source(
+            workflow_id,
+            source_text=payload.source_text,
+            source_workspace_id=payload.source_workspace_id,
+            change_note=payload.change_note,
+        ))
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=exc.errors(include_url=False),
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
