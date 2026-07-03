@@ -446,6 +446,7 @@ get_service_display_name() {
     strategy_studio) echo "Strategy Studio Service" ;;
     strategy_spec) echo "Strategy Spec Service" ;;
     agents) echo "Agents Service" ;;
+    service_watchdog) echo "Service Watchdog" ;;
     *) echo "$1" ;;
   esac
 }
@@ -467,6 +468,7 @@ get_service_default_env() {
     strategy_studio) echo "${project_root}/config/strategy_studio_service.env" ;;
     strategy_spec) echo "${project_root}/config/strategy_spec_service.env" ;;
     agents) echo "${project_root}/config/agents_service.env" ;;
+    service_watchdog) echo "${project_root}/config/service_watchdog.env" ;;
     *) return 1 ;;
   esac
 }
@@ -488,6 +490,7 @@ get_service_fallback_env() {
     strategy_studio) echo "${project_root}/config/strategy_studio_service.env.example" ;;
     strategy_spec) echo "${project_root}/config/strategy_spec_service.env.example" ;;
     agents) echo "${project_root}/config/agents_service.env.example" ;;
+    service_watchdog) echo "${project_root}/config/service_watchdog.env.example" ;;
     *) return 1 ;;
   esac
 }
@@ -1723,6 +1726,16 @@ start_strategy_watchdog() {
 }
 
 start_service_watchdog() {
+  local watchdog_env="${project_root}/config/service_watchdog.env"
+  local watchdog_env_example="${project_root}/config/service_watchdog.env.example"
+  if [ -f "$watchdog_env" ]; then
+    info "[Service Watchdog] Loading environment: $watchdog_env"
+    load_env_file "$watchdog_env"
+  elif [ -f "$watchdog_env_example" ]; then
+    info "[Service Watchdog] Loading example environment: $watchdog_env_example"
+    load_env_file "$watchdog_env_example"
+  fi
+
   local enabled="${SERVICE_WATCHDOG_ENABLED:-1}"
   case "$(printf '%s' "$enabled" | tr '[:upper:]' '[:lower:]')" in
     0|false|no|off)

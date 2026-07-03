@@ -37,10 +37,7 @@ COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
 COPY scripts/env/generate_strategy_env.py ./scripts/env/generate_strategy_env.py
 COPY docker/replace_localhost.sh ./replace_localhost.sh
 
-RUN STRATEGY_SERVICE_REGISTRY_RESTART_MODE=docker \
-    STRATEGY_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-strategy \
-    STRATEGY_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock \
-    python ./scripts/env/generate_strategy_env.py --output ./config/strategy_service.env --overwrite
+RUN python ./scripts/env/generate_strategy_env.py --output ./config/strategy_service.env --overwrite
 RUN chmod +x ./replace_localhost.sh
 RUN ./replace_localhost.sh /app
 

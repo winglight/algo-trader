@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from typing import Mapping
 
 import pytest
 
@@ -41,6 +42,32 @@ class _DummyOrdersClient:
 
     async def list_orders(self, _params):
         return self.orders_payload
+
+
+class _DummyPositionsSnapshot:
+    def __init__(self, payload: Mapping[str, object]) -> None:
+        self._payload = payload
+
+    def model_dump(self, *, mode: str = "python") -> Mapping[str, object]:
+        return self._payload
+
+
+class _DummyAccountClient:
+    def __init__(
+        self,
+        payload: Mapping[str, object] | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self.payload = payload or {}
+        self.error = error
+        self.calls: list[bool] = []
+
+    async def fetch_positions(self, *, refresh: bool = False):
+        self.calls.append(refresh)
+        if self.error is not None:
+            raise self.error
+        return _DummyPositionsSnapshot(self.payload)
 
 
 class _DummyRedisClient:
@@ -246,7 +273,10 @@ async def test_reduce_position_blocks_when_position_snapshot_is_stale() -> None:
     )
     orders = _DummyOrdersClient()
     service = RiskService(
-        RiskServiceSettings(position_snapshot_stale_seconds=15.0),
+        RiskServiceSettings(
+            position_snapshot_stale_seconds=15.0,
+            position_snapshot_restart_url=None,
+        ),
         state_store=state_store,
         orders_client=orders,
     )
@@ -470,7 +500,7 @@ async def test_close_position_skips_duplicate_when_position_is_unchanged() -> No
 
 
 @pytest.mark.asyncio
-async def test_close_position_allows_stale_position_snapshot_with_diagnostic() -> None:
+async def test_close_position_recovers_stale_snapshot_before_submitting() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     updated_at = datetime.now(timezone.utc) - timedelta(seconds=45)
     await state_store.update_positions(
@@ -490,27 +520,101 @@ async def test_close_position_allows_stale_position_snapshot_with_diagnostic() -
         }
     )
     orders = _DummyOrdersClient()
+    refreshed_at = datetime.now(timezone.utc)
+    account = _DummyAccountClient(
+        {
+            "updated_at": refreshed_at.isoformat(),
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 2,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ],
+        }
+    )
     service = RiskService(
         RiskServiceSettings(position_snapshot_stale_seconds=15.0),
         state_store=state_store,
         orders_client=orders,
     )
+    service.set_account_client(account)
     service._order_queue.append(_close_pending_order(side=OrderSide.SELL, quantity=2.0))
 
     await service._process_order_queue(orders)
 
+    assert account.calls == [True]
     assert len(orders.submissions) == 1
     submission = orders.submissions[0]
     assert submission.side is OrderSide.SELL
-    assert submission.quantity == 2.0
+    assert submission.quantity == pytest.approx(2.0)
     assert submission.account == "DU123"
-    summary = await service.exit_engine_summary(symbol="M2K", limit=5)
-    stale_log = next(
-        item
-        for item in summary["logs"]
-        if item["event"] == "exit.order.position_snapshot_stale_close_allowed"
+
+
+@pytest.mark.asyncio
+async def test_close_position_requests_restart_when_stale_recovery_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    updated_at = datetime.now(timezone.utc) - timedelta(seconds=45)
+    await state_store.update_positions(
+        {
+            "updated_at": updated_at.isoformat(),
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 2,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ],
+        }
     )
-    assert stale_log["details"]["reason"] == "position_snapshot_stale_close_allowed"
+    orders = _DummyOrdersClient()
+    account = _DummyAccountClient(error=RuntimeError("account unavailable"))
+    service = RiskService(
+        RiskServiceSettings(
+            position_snapshot_stale_seconds=15.0,
+            position_snapshot_restart_url=(
+                "http://service-watchdog:8110/watchdog/actions/services/risk/restart"
+            ),
+        ),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service.set_account_client(account)
+    restart_requests: list[dict[str, str]] = []
+
+    async def _record_restart(*, symbol: str, reason: str) -> bool:
+        restart_requests.append({"symbol": symbol, "reason": reason})
+        return True
+
+    monkeypatch.setattr(service, "_request_risk_service_restart", _record_restart)
+    service._order_queue.append(_close_pending_order(side=OrderSide.SELL, quantity=2.0))
+
+    await service._process_order_queue(orders)
+
+    assert account.calls == [True]
+    assert orders.submissions == []
+    assert restart_requests == [
+        {
+            "symbol": "M2K",
+            "reason": "close_position_snapshot_stale:account_refresh_failed",
+        }
+    ]
+    summary = await service.exit_engine_summary(symbol="M2K", limit=5)
+    assert any(
+        item["event"] == "exit.order.blocked"
+        and item["details"]["reason"] == "position_snapshot_stale"
+        for item in summary["logs"]
+    )
 
 
 def test_exit_alert_signature_is_stable_across_price_updates() -> None:

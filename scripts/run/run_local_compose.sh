@@ -167,11 +167,6 @@ copy_or_warn() {
   docker cp "$src" "${dst_container}:${dst_path}" && echo "[local-compose] Copied $src -> ${dst_container}:${dst_path}"
 }
 
-restart_container() {
-  local name="$1"
-  docker restart "$name" >/dev/null 2>&1 || true
-}
-
 # backend API needs root .env
 wait_container() {
   local name="$1"

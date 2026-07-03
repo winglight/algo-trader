@@ -370,9 +370,13 @@ class EventCollector:
         self,
         config: CollectorConfig,
         *,
+        service_targets: Sequence[ServiceTarget] | None = None,
+        restart_timeout: float = 90.0,
         ib_gateway_watchdog: IBGatewayWatchdogConfig | None = None,
     ) -> None:
         self._config = config
+        self._service_targets = {target.name: target for target in service_targets or []}
+        self._restart_timeout = max(1.0, float(restart_timeout))
         self._ib_gateway_watchdog = ib_gateway_watchdog
         self._lock = threading.Lock()
         self._queue: deque[dict[str, Any]] = deque()
@@ -398,6 +402,8 @@ class EventCollector:
 
     @property
     def audit_endpoint(self) -> str:
+        if not self._config.audit_service_url:
+            return ""
         return self._config.audit_service_url.rstrip("/") + "/audit/events/ingest"
 
     @property
@@ -461,7 +467,11 @@ class EventCollector:
                 self._send_json(404, {"detail": "not found"})
 
             def do_POST(self) -> None:  # noqa: N802
-                if self.path == "/watchdog/actions/ib-gateway/restart":
+                if self.path in {
+                    "/watchdog/actions/ib-gateway/start",
+                    "/watchdog/actions/ib-gateway/stop",
+                    "/watchdog/actions/ib-gateway/restart",
+                }:
                     watchdog_config = collector._ib_gateway_watchdog
                     if watchdog_config is None or not watchdog_config.enabled:
                         self._send_json(
@@ -469,6 +479,7 @@ class EventCollector:
                             {"detail": "ib gateway watchdog disabled"},
                         )
                         return
+                    action = self.path.rsplit("/", 1)[-1]
                     payload = self._read_json_body()
                     reason = "watchdog_api_request"
                     source = "watchdog_api"
@@ -479,12 +490,64 @@ class EventCollector:
                             reason = raw_reason
                         if raw_source:
                             source = raw_source
-                    result = asyncio.run(
-                        _restart_ib_gateway(
-                            watchdog_config,
-                            reason=reason,
-                            source=source,
+                    if action == "restart":
+                        result = asyncio.run(
+                            _restart_ib_gateway(
+                                watchdog_config,
+                                reason=reason,
+                                source=source,
+                            )
                         )
+                    else:
+                        result = asyncio.run(
+                            collector._ib_gateway_action(
+                                watchdog_config,
+                                action=action,
+                                reason=reason,
+                                source=source,
+                            )
+                        )
+                    status_code = 200 if result.get("succeeded") else 409 if result.get("blocked") else 503
+                    self._send_json(status_code, result)
+                    return
+                if self.path == "/watchdog/actions/services/restart-all":
+                    payload = self._read_json_body()
+                    reason, source = collector._extract_reason_source(
+                        payload,
+                        default_reason="watchdog_restart_all_request",
+                        default_source="watchdog_api",
+                    )
+                    results = [
+                        collector._restart_service_target(target, reason=reason, source=source)
+                        for target in collector._service_targets.values()
+                    ]
+                    succeeded = all(bool(item.get("succeeded")) for item in results) if results else False
+                    self._send_json(
+                        200 if succeeded else 207,
+                        {
+                            "succeeded": succeeded,
+                            "status": "completed" if succeeded else "failed",
+                            "results": results,
+                        },
+                    )
+                    return
+                if self.path.startswith("/watchdog/actions/services/") and self.path.endswith("/restart"):
+                    encoded_name = self.path[len("/watchdog/actions/services/") : -len("/restart")]
+                    service_name = urllib_parse.unquote(encoded_name.strip("/"))
+                    payload = self._read_json_body()
+                    reason, source = collector._extract_reason_source(
+                        payload,
+                        default_reason="watchdog_api_request",
+                        default_source="watchdog_api",
+                    )
+                    target = collector._service_targets.get(service_name)
+                    if target is None:
+                        self._send_json(404, {"detail": f"service '{service_name}' is not configured"})
+                        return
+                    result = collector._restart_service_target(
+                        target,
+                        reason=reason,
+                        source=source,
                     )
                     status_code = 200 if result.get("succeeded") else 409 if result.get("blocked") else 503
                     self._send_json(status_code, result)
@@ -552,6 +615,82 @@ class EventCollector:
         if isinstance(payload, Sequence) and not isinstance(payload, (str, bytes, bytearray)):
             return [dict(item) for item in payload if isinstance(item, Mapping)]
         return []
+
+    @staticmethod
+    def _extract_reason_source(
+        payload: Any,
+        *,
+        default_reason: str,
+        default_source: str,
+    ) -> tuple[str, str]:
+        reason = default_reason
+        source = default_source
+        if isinstance(payload, Mapping):
+            raw_reason = str(payload.get("reason") or "").strip()
+            raw_source = str(payload.get("source") or "").strip()
+            if raw_reason:
+                reason = raw_reason
+            if raw_source:
+                source = raw_source
+        return reason, source
+
+    async def _ib_gateway_action(
+        self,
+        config: IBGatewayWatchdogConfig,
+        *,
+        action: str,
+        reason: str,
+        source: str,
+    ) -> dict[str, Any]:
+        if action not in {"start", "stop"}:
+            return {
+                "container": config.container,
+                "action": action,
+                "succeeded": False,
+                "detail": f"unsupported ib gateway action: {action}",
+            }
+        controller = DockerRuntimeController(
+            host=config.docker_host,
+            timeout=config.restart_timeout,
+        )
+        result = await controller.container_action(config.container, action)
+        result["reason"] = reason
+        result["source"] = source
+        return result
+
+    def _restart_service_target(
+        self,
+        target: ServiceTarget,
+        *,
+        reason: str,
+        source: str,
+    ) -> dict[str, Any]:
+        started = time.monotonic()
+        ok, error = _restart_service(target, timeout=self._restart_timeout)
+        duration_ms = (time.monotonic() - started) * 1000
+        mode = _normalize_restart_mode(target.restart_mode) or "auto"
+        status_code = 200 if ok else 503
+        detail = "重启执行成功" if ok else (error or "重启失败")
+        command: list[str]
+        if mode == "docker" or (mode == "auto" and target.docker_container):
+            command = ["watchdog", "docker", "restart", target.docker_container or ""]
+        else:
+            command = ["watchdog", "command", target.restart_command or ""]
+        return {
+            "service": target.name,
+            "status": "completed" if ok else "failed",
+            "succeeded": ok,
+            "mode": mode,
+            "detail": detail,
+            "command": command,
+            "return_code": 0 if ok else 1,
+            "stdout": "",
+            "stderr": "" if ok else detail,
+            "duration_ms": duration_ms,
+            "status_code": status_code,
+            "reason": reason,
+            "source": source,
+        }
 
     def enqueue_many(self, events: Sequence[Mapping[str, Any]]) -> tuple[int, int]:
         accepted = 0
@@ -788,9 +927,6 @@ def _build_collector_config_from_env(env: Mapping[str, str]) -> CollectorConfig:
     queue_path = (env.get("SERVICE_WATCHDOG_COLLECTOR_QUEUE_PATH") or "").strip()
     if not queue_path:
         queue_path = str(_collector_queue_path())
-    if not audit_service_url:
-        enabled = False
-
     auth_token = (env.get("AUDIT_COLLECTOR_TOKEN") or "").strip() or None
     return CollectorConfig(
         enabled=enabled,
@@ -999,6 +1135,15 @@ async def _flush_collector_events(collector: EventCollector) -> None:
         return
 
     url = collector.audit_endpoint
+    if not url:
+        collector.mark_forward_failure(
+            reason="audit ingest url is not configured",
+            batch_size=len(events),
+            sample_events=events,
+            details={"operation": "forward_audit_events"},
+        )
+        collector.requeue_front(events)
+        return
     token = collector.auth_token
     timeout = collector.forward_timeout
     payload = {"events": events}
@@ -1972,9 +2117,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     collector_enabled = _env_truthy(str(args.collector_enabled))
     collector_audit_url = _normalise_collector_url(str(args.audit_service_url))
     collector_auth_token = str(args.collector_auth_token).strip() or None
-    if collector_enabled and not collector_audit_url:
-        _log("collector disabled because --audit-service-url is empty")
-        collector_enabled = False
     collector_config = CollectorConfig(
         enabled=collector_enabled,
         host=str(args.collector_host).strip() or "0.0.0.0",
@@ -1993,6 +2135,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     collector: EventCollector | None = (
         EventCollector(
             collector_config,
+            service_targets=targets,
+            restart_timeout=restart_timeout,
             ib_gateway_watchdog=ib_gateway_watchdog,
         )
         if collector_config.enabled

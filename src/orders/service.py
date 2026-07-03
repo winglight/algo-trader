@@ -3947,10 +3947,21 @@ class OrderExecutionService:
                     if isinstance(updates.get("status"), OrderStatus)
                     else None,
                 )
+                allow_pnl_metrics = self._allow_order_pnl_metric_updates(
+                    target,
+                    pending_status=updates.get("status")
+                    if isinstance(updates.get("status"), OrderStatus)
+                    else None,
+                )
             else:
                 allow_metrics = True
+                allow_pnl_metrics = True
             if not allow_metrics:
                 include_metrics = False
+            if not allow_pnl_metrics:
+                updates.pop("realized_pnl", None)
+                updates.pop("unrealized_pnl", None)
+                updates.pop("pnl", None)
 
         if include_metrics:
             # --- Migrate commission and PnL metrics ---
@@ -3965,6 +3976,8 @@ class OrderExecutionService:
                     updates[field] = value
 
             _set_if_absent("commission", source.commission)
+            if not allow_pnl_metrics:
+                return
             realized = source.realized_pnl
             unrealized = source.unrealized_pnl
             _set_if_absent("realized_pnl", realized)
@@ -6249,7 +6262,8 @@ class OrderExecutionService:
                 updates["commission"] = rounded_commission
 
         realized_total = aggregated_metrics.get("realized_pnl")
-        if allow_trade_metrics and realized_total is not None:
+        allow_pnl_metrics = self._allow_order_pnl_metric_updates(order)
+        if allow_trade_metrics and allow_pnl_metrics and realized_total is not None:
             realized_rounded = self._round_currency(realized_total)
             realized_value = self._safe_float(realized_rounded)
             zero_realized_placeholder = (
@@ -6783,6 +6797,27 @@ class OrderExecutionService:
             return True
         executed_at = getattr(order, "executed_at", None) if order is not None else None
         return isinstance(executed_at, datetime)
+
+    def _allow_order_pnl_metric_updates(
+        self,
+        order: OrderRecord | None,
+        pending_status: OrderStatus | None = None,
+    ) -> bool:
+        """Return whether broker PnL metrics may be persisted on this order."""
+
+        if not self._allow_trade_metric_updates(order, pending_status):
+            return False
+        if order is None:
+            return True
+        effect = self._infer_position_effect_from_order_payload(order)
+        if effect is PositionEffect.OPEN:
+            return False
+        ib_open_close = self._normalise_ib_open_close(
+            getattr(order, "ib_open_close", None)
+        )
+        if ib_open_close == "O":
+            return False
+        return True
 
     def _is_unconfirmed_empty_inactive_result(
         self,
@@ -8516,6 +8551,9 @@ class OrderExecutionService:
         allow_trade_metrics_now = self._allow_trade_metric_updates(
             order, pending_status_hint
         )
+        allow_pnl_metrics_now = self._allow_order_pnl_metric_updates(
+            order, pending_status=pending_status_hint
+        )
         if allow_trade_metrics_now:
             tolerance = 1e-9
             pnl_details_present = _has_pnl_details(update.message)
@@ -8527,7 +8565,8 @@ class OrderExecutionService:
                 realized = _extract_pnl_value(update.message, "realized")
             existing_realized = _coerce_float(order.realized_pnl)
             if (
-                realized is not None
+                allow_pnl_metrics_now
+                and realized is not None
                 and not out_of_order
                 and "realized_pnl" not in aggregated_metric_fields
                 and (order.realized_pnl is None or accumulate_metrics)
@@ -8575,7 +8614,8 @@ class OrderExecutionService:
                 unrealized = _extract_pnl_value(update.message, "unrealized")
             existing_unrealized = _coerce_float(order.unrealized_pnl)
             if (
-                unrealized is not None
+                allow_pnl_metrics_now
+                and unrealized is not None
                 and not out_of_order
                 and "unrealized_pnl" not in aggregated_metric_fields
                 and (order.unrealized_pnl is None or accumulate_metrics)

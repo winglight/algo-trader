@@ -115,6 +115,16 @@ class ServiceDefinition:
                 docker_host=docker_host,
             )
 
+        if configured_mode == "watchdog":
+            return ServiceRestartContext(
+                mode="watchdog",
+                available=True,
+                reason=None,
+                command=command,
+                docker_container=docker_container,
+                docker_host=docker_host,
+            )
+
         # Determine fallback behaviour for auto / unspecified modes.
         if configured_mode in {None, "auto"}:
             if docker_container:
@@ -255,6 +265,8 @@ def normalize_restart_mode(value: str | None) -> str | None:
     normalized = text.lower()
     if normalized in {"docker", "container", "docker_api", "docker-remote", "docker-compose"}:
         return "docker"
+    if normalized in {"watchdog", "service-watchdog", "service_watchdog"}:
+        return "watchdog"
     if normalized in {"command", "shell", "local", "process", "script"}:
         return "command"
     if normalized in {"disabled", "off", "none"}:

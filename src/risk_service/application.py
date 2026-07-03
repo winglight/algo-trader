@@ -607,6 +607,7 @@ def create_app(
             account_candidate = clients.get("account_client")
             if isinstance(account_candidate, AccountServiceClient):
                 account_client = account_candidate
+                risk_service.set_account_client(account_candidate)
                 app.state.account_client = account_candidate
             orders_http_candidate = clients.get("orders_http_client")
             if isinstance(orders_http_candidate, OrderServiceClient):
@@ -817,6 +818,7 @@ def create_app(
         )
 
         risk_service.set_orders_client(orders_client)
+        risk_service.set_account_client(account_client)
         risk_service.set_simulation_client(simulation_client)
         risk_service.set_audit_reporter(audit_reporter)
         app.state.risk_service = risk_service

@@ -101,6 +101,11 @@ class RiskServiceSettings:
     price_ticker_stale_seconds: float | None = 60.0
     price_account_stale_seconds: float | None = 60.0
     position_snapshot_stale_seconds: float | None = 120.0
+    position_snapshot_recovery_cooldown_seconds: float = 15.0
+    position_snapshot_restart_cooldown_seconds: float = 300.0
+    position_snapshot_restart_url: str | None = (
+        "http://service-watchdog:8110/watchdog/actions/services/risk/restart"
+    )
     disabled_symbols: Tuple[str, ...] = ("IBKR",)
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
@@ -194,6 +199,15 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_PRICE_TICKER_STALE_SECONDS": defaults.price_ticker_stale_seconds,
         "RISK_PRICE_ACCOUNT_STALE_SECONDS": defaults.price_account_stale_seconds,
         "RISK_POSITION_SNAPSHOT_STALE_SECONDS": defaults.position_snapshot_stale_seconds,
+        "RISK_POSITION_SNAPSHOT_RECOVERY_COOLDOWN_SECONDS": (
+            defaults.position_snapshot_recovery_cooldown_seconds
+        ),
+        "RISK_POSITION_SNAPSHOT_RESTART_COOLDOWN_SECONDS": (
+            defaults.position_snapshot_restart_cooldown_seconds
+        ),
+        "RISK_POSITION_SNAPSHOT_RESTART_URL": (
+            defaults.position_snapshot_restart_url or ""
+        ),
         "RISK_DISABLED_SYMBOLS": defaults.disabled_symbols,
         "RISK_MARKET_DATA_BASE_URL": defaults.market_data_rest_base_url,
         "RISK_EXIT_POSITION_EPSILON": defaults.exit_position_epsilon,
@@ -612,6 +626,32 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         and position_snapshot_stale_seconds <= 0
     ):
         position_snapshot_stale_seconds = None
+    position_snapshot_recovery_cooldown_seconds = _coerce_optional_float(
+        env_map.get("RISK_POSITION_SNAPSHOT_RECOVERY_COOLDOWN_SECONDS"),
+        default=defaults.position_snapshot_recovery_cooldown_seconds,
+    )
+    if (
+        position_snapshot_recovery_cooldown_seconds is None
+        or position_snapshot_recovery_cooldown_seconds < 0
+    ):
+        position_snapshot_recovery_cooldown_seconds = (
+            defaults.position_snapshot_recovery_cooldown_seconds
+        )
+    position_snapshot_restart_cooldown_seconds = _coerce_optional_float(
+        env_map.get("RISK_POSITION_SNAPSHOT_RESTART_COOLDOWN_SECONDS"),
+        default=defaults.position_snapshot_restart_cooldown_seconds,
+    )
+    if (
+        position_snapshot_restart_cooldown_seconds is None
+        or position_snapshot_restart_cooldown_seconds < 0
+    ):
+        position_snapshot_restart_cooldown_seconds = (
+            defaults.position_snapshot_restart_cooldown_seconds
+        )
+    position_snapshot_restart_url = _resolve_optional_str(
+        env_map.get("RISK_POSITION_SNAPSHOT_RESTART_URL"),
+        default=defaults.position_snapshot_restart_url,
+    )
     disabled_symbols = tuple(
         symbol.strip().upper()
         for symbol in _split_env_list(env_map.get("RISK_DISABLED_SYMBOLS"))
@@ -673,6 +713,13 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         price_ticker_stale_seconds=price_ticker_stale_seconds,
         price_account_stale_seconds=price_account_stale_seconds,
         position_snapshot_stale_seconds=position_snapshot_stale_seconds,
+        position_snapshot_recovery_cooldown_seconds=(
+            position_snapshot_recovery_cooldown_seconds
+        ),
+        position_snapshot_restart_cooldown_seconds=(
+            position_snapshot_restart_cooldown_seconds
+        ),
+        position_snapshot_restart_url=position_snapshot_restart_url,
         disabled_symbols=disabled_symbols,
         price_normalization_rules=price_normalization_rules,
         service_registry_enabled=_coerce_bool(

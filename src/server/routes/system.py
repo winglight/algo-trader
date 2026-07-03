@@ -16,10 +16,7 @@ from pydantic import BaseModel
 from src.common.ib_gateway import IBGatewaySettings
 from src.common.runtime_control import (
     DockerRuntimeController,
-    ManagedRuntimeTarget,
     normalize_docker_host,
-    restart_managed_containers,
-    run_compose_restart,
 )
 from src.server.documentation import ServiceDocsAggregator
 from src.server.logs import (
@@ -184,24 +181,48 @@ async def _fetch_container_status_or_unknown(
         return _build_unknown_container_status(container_id)
 
 
-async def _restart_runtime_via_docker_api(settings, *, timeout: float) -> dict[str, object]:
-    targets = [
-        ManagedRuntimeTarget(
-            name=service.name,
-            container_id=service.docker_container,
-            docker_host=service.docker_host,
+def _get_watchdog_url(settings) -> str:
+    raw = getattr(settings, "service_watchdog_url", None)
+    text = str(raw or "").strip()
+    if not text:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service watchdog URL is not configured",
         )
-        for service in settings.managed_services
-        if service.docker_container
-    ]
-    result = await restart_managed_containers(
-        targets,
-        timeout=timeout,
-        skip_names=set(),
-    )
-    if result.get("succeeded"):
-        result["detail"] = "已通过 Docker API 重启系统容器（不含 IB Gateway）"
-    return result
+    if "://" not in text:
+        text = f"http://{text}"
+    return text.rstrip("/")
+
+
+async def _invoke_watchdog_action(
+    settings,
+    path: str,
+    *,
+    timeout: float,
+    payload: dict[str, object] | None = None,
+) -> dict[str, object]:
+    url = f"{_get_watchdog_url(settings)}{path}"
+    try:
+        async with httpx.AsyncClient(timeout=max(1.0, float(timeout))) as client:
+            response = await client.post(url, json=payload or {})
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Service watchdog request failed: {exc}",
+        ) from exc
+    try:
+        body = response.json()
+    except ValueError:
+        body = {"detail": response.text.strip()}
+    if not isinstance(body, dict):
+        body = {"detail": str(body)}
+    if response.status_code >= 400:
+        detail = body.get("detail") or body.get("error") or response.text.strip()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(detail or f"Service watchdog returned {response.status_code}"),
+        )
+    return dict(body)
 
 
 async def _probe_tcp(host: str, port: int, timeout: float) -> bool:
@@ -592,45 +613,31 @@ async def runtime_status(request: Request) -> dict[str, object]:
 @router.post("/runtime/ib-gateway/start", summary="Start ib-gateway container")
 async def start_ib_gateway(request: Request) -> dict[str, object]:
     settings = request.app.state.settings
-    container_id = settings.ib_gateway_docker_container or "ib-gateway"
-    if not container_id:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="未配置 IB Gateway 容器",
-        )
-    host = normalize_docker_host(settings.ib_gateway_docker_host)
     timeout = float(getattr(settings, "service_restart_timeout", 5.0))
-    controller = DockerRuntimeController(host=host, timeout=timeout)
-    return await controller.container_action(container_id, "start")
+    return await _invoke_watchdog_action(
+        settings,
+        "/watchdog/actions/ib-gateway/start",
+        timeout=timeout,
+        payload={"reason": "manual ib-gateway start", "source": "api:manual"},
+    )
 
 
 @router.post("/runtime/ib-gateway/stop", summary="Stop ib-gateway container")
 async def stop_ib_gateway(request: Request) -> dict[str, object]:
     settings = request.app.state.settings
-    container_id = settings.ib_gateway_docker_container or "ib-gateway"
-    if not container_id:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="未配置 IB Gateway 容器",
-        )
-    host = normalize_docker_host(settings.ib_gateway_docker_host)
     timeout = float(getattr(settings, "service_restart_timeout", 5.0))
-    controller = DockerRuntimeController(host=host, timeout=timeout)
-    return await controller.container_action(container_id, "stop")
+    return await _invoke_watchdog_action(
+        settings,
+        "/watchdog/actions/ib-gateway/stop",
+        timeout=timeout,
+        payload={"reason": "manual ib-gateway stop", "source": "api:manual"},
+    )
 
 
 @router.post("/runtime/ib-gateway/restart", summary="Restart ib-gateway container")
 async def restart_ib_gateway(request: Request) -> dict[str, object]:
     settings = request.app.state.settings
-    container_id = settings.ib_gateway_docker_container or "ib-gateway"
-    if not container_id:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="未配置 IB Gateway 容器",
-        )
-    host = normalize_docker_host(settings.ib_gateway_docker_host)
     timeout = float(getattr(settings, "service_restart_timeout", 5.0))
-    controller = DockerRuntimeController(host=host, timeout=timeout)
     payload_dict: dict[str, object] = {}
     try:
         payload_dict = await request.json()
@@ -643,7 +650,12 @@ async def restart_ib_gateway(request: Request) -> dict[str, object]:
     )
     source = _normalize_runtime_action_source(payload.source, default="api:manual")
     try:
-        result = await controller.container_action(container_id, "restart")
+        result = await _invoke_watchdog_action(
+            settings,
+            "/watchdog/actions/ib-gateway/restart",
+            timeout=timeout,
+            payload={"reason": reason, "source": source},
+        )
     except Exception as exc:
         await _publish_ib_gateway_restart_notification(
             request,
@@ -667,20 +679,12 @@ async def restart_ib_gateway(request: Request) -> dict[str, object]:
 async def restart_runtime(request: Request) -> dict[str, object]:
     settings = request.app.state.settings
     timeout = max(float(getattr(settings, "service_restart_timeout", 5.0)), 60.0)
-    result = await run_compose_restart(project_root=_project_root(), timeout=timeout)
-    if result.get("succeeded"):
-        return result
-    if result.get("status_code") == 127:
-        fallback = await _restart_runtime_via_docker_api(settings, timeout=timeout)
-        detail = str(result.get("detail") or "").strip()
-        fallback_detail = str(fallback.get("detail") or "").strip()
-        fallback["detail"] = (
-            f"{detail}；已自动切换为 Docker API 方式：{fallback_detail}"
-            if detail
-            else fallback_detail
-        )
-        return fallback
-    return result
+    return await _invoke_watchdog_action(
+        settings,
+        "/watchdog/actions/services/restart-all",
+        timeout=timeout,
+        payload={"reason": "manual runtime restart", "source": "api:manual"},
+    )
 
 
 @router.post("/runtime/shutdown", summary="Shutdown runtime containers")

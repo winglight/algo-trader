@@ -25,6 +25,8 @@ from typing import (
     Sequence,
 )
 
+import httpx
+
 from src.common.market_data.aggregation import normalize_interval_token
 from src.common.market_hours import is_market_open, next_market_open
 from sqlalchemy.exc import IntegrityError
@@ -149,6 +151,11 @@ class OrdersClient(Protocol):  # pragma: no cover - typing protocol
 class SimulationClientProtocol(Protocol):  # pragma: no cover - typing protocol
     async def estimate(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:  # noqa: D401
         """Estimate execution outcomes from the simulation service."""
+
+
+class AccountClientProtocol(Protocol):  # pragma: no cover - typing protocol
+    async def fetch_positions(self, *, refresh: bool = False) -> Any:  # noqa: D401
+        """Fetch account positions from the Account service."""
 
 
 @dataclass(slots=True)
@@ -433,6 +440,7 @@ class RiskService:
             state_store = RiskStateStore(position_epsilon=epsilon)
         self._state_store = state_store
         self._orders_client = orders_client
+        self._account_client: AccountClientProtocol | None = None
         self._simulation_client = simulation_client
         self._spec_runtime_registry = spec_runtime_registry
         self._spec_ee_state_store = spec_ee_state_store
@@ -531,6 +539,9 @@ class RiskService:
         ] = {}
         self._spec_position_refresh_tasks: dict[tuple[str, str | None], asyncio.Task[None]] = {}
         self._spec_position_cache_ttl = timedelta(seconds=60)
+        self._position_recovery_lock = asyncio.Lock()
+        self._position_recovery_attempted_at: dict[str, datetime] = {}
+        self._position_restart_requested_at: dict[str, datetime] = {}
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -540,6 +551,9 @@ class RiskService:
 
     def set_orders_client(self, client: OrdersClient | None) -> None:
         self._orders_client = client
+
+    def set_account_client(self, client: AccountClientProtocol | None) -> None:
+        self._account_client = client
 
     def set_spec_runtime_registry(self, registry: SpecRiskRuntimeRegistry | None) -> None:
         self._spec_runtime_registry = registry
@@ -3376,49 +3390,73 @@ class RiskService:
         epsilon = max(self.engine.settings.position_epsilon, self._exit_position_epsilon)
         now = datetime.now(timezone.utc)
         if self.is_position_snapshot_stale(position, now=now):
-            stats = self._stats_for_symbol(symbol)
-            stats.blocked_orders += 1
-            stats.intercepted_orders += 1
-            age_seconds = self._position_snapshot_age_seconds(position, now=now)
-            self._append_exit_log(
-                symbol=symbol,
-                event="exit.order.blocked",
-                level="WARN",
-                details={
-                    "rule_id": pending.event.rule_id,
-                    "reason": "position_snapshot_stale",
-                    "action": pending.action.action.value,
-                    "current_position": current_position,
-                    "target_abs": target_abs,
-                    "position_updated_at": (
-                        position.updated_at.isoformat() if position.updated_at else None
-                    ),
-                    "position_snapshot_age_seconds": age_seconds,
-                    "position_snapshot_stale_seconds": (
-                        self.settings.position_snapshot_stale_seconds
-                    ),
-                },
+            recovered = await self.recover_stale_position_snapshot(
+                position,
+                reason="reduce_position_snapshot_stale",
             )
-            LOGGER.warning(
-                "Skipping risk reduce for %s; position snapshot is stale",
-                symbol,
-                extra={
-                    "event": "risk.reduce.blocked",
-                    "rule_id": pending.event.rule_id,
-                    "symbol": symbol,
-                    "reason": "position_snapshot_stale",
-                    "current_position": current_position,
-                    "target_abs": target_abs,
-                    "position_updated_at": (
-                        position.updated_at.isoformat() if position.updated_at else None
-                    ),
-                    "position_snapshot_age_seconds": age_seconds,
-                    "position_snapshot_stale_seconds": (
-                        self.settings.position_snapshot_stale_seconds
-                    ),
-                },
-            )
-            return False, "position_snapshot_stale"
+            now = datetime.now(timezone.utc)
+            if recovered is not None and not self.is_position_snapshot_stale(
+                recovered,
+                now=now,
+            ):
+                position = recovered
+                current_position = float(position.quantity)
+                current_abs = abs(current_position)
+                target_abs = self._resolve_reduce_target_abs(
+                    pending,
+                    current_position=current_position,
+                )
+            else:
+                age_seconds = self._position_snapshot_age_seconds(
+                    recovered or position,
+                    now=now,
+                )
+                stats = self._stats_for_symbol(symbol)
+                stats.blocked_orders += 1
+                stats.intercepted_orders += 1
+                self._append_exit_log(
+                    symbol=symbol,
+                    event="exit.order.blocked",
+                    level="WARN",
+                    details={
+                        "rule_id": pending.event.rule_id,
+                        "reason": "position_snapshot_stale",
+                        "action": pending.action.action.value,
+                        "current_position": current_position,
+                        "target_abs": target_abs,
+                        "position_updated_at": (
+                            (recovered or position).updated_at.isoformat()
+                            if (recovered or position).updated_at
+                            else None
+                        ),
+                        "position_snapshot_age_seconds": age_seconds,
+                        "position_snapshot_stale_seconds": (
+                            self.settings.position_snapshot_stale_seconds
+                        ),
+                    },
+                )
+                LOGGER.warning(
+                    "Skipping risk reduce for %s; position snapshot recovery did not produce a fresh snapshot",
+                    symbol,
+                    extra={
+                        "event": "risk.reduce.blocked",
+                        "rule_id": pending.event.rule_id,
+                        "symbol": symbol,
+                        "reason": "position_snapshot_stale",
+                        "current_position": current_position,
+                        "target_abs": target_abs,
+                        "position_updated_at": (
+                            (recovered or position).updated_at.isoformat()
+                            if (recovered or position).updated_at
+                            else None
+                        ),
+                        "position_snapshot_age_seconds": age_seconds,
+                        "position_snapshot_stale_seconds": (
+                            self.settings.position_snapshot_stale_seconds
+                        ),
+                    },
+                )
+                return False, "position_snapshot_stale"
         close_guard = self._close_order_guards.get(
             self._close_order_guard_key(symbol, position.account)
         )
@@ -3630,42 +3668,83 @@ class RiskService:
 
         now = datetime.now(timezone.utc)
         if self.is_position_snapshot_stale(position, now=now):
-            age_seconds = self._position_snapshot_age_seconds(position, now=now)
-            self._append_exit_log(
-                symbol=symbol,
-                event="exit.order.position_snapshot_stale_close_allowed",
-                level="WARN",
-                details={
-                    "rule_id": pending.event.rule_id,
-                    "reason": "position_snapshot_stale_close_allowed",
-                    "current_position": current_position,
-                    "position_updated_at": (
-                        position.updated_at.isoformat() if position.updated_at else None
-                    ),
-                    "position_snapshot_age_seconds": age_seconds,
-                    "position_snapshot_stale_seconds": (
-                        self.settings.position_snapshot_stale_seconds
-                    ),
-                },
+            recovered = await self.recover_stale_position_snapshot(
+                position,
+                reason="close_position_snapshot_stale",
             )
-            LOGGER.error(
-                "Allowing risk close for %s with stale position snapshot; broker/account stream must recover",
-                symbol,
-                extra={
-                    "event": "risk.close.position_snapshot_stale_allowed",
-                    "rule_id": pending.event.rule_id,
-                    "symbol": symbol,
-                    "reason": "position_snapshot_stale_close_allowed",
-                    "current_position": current_position,
-                    "position_updated_at": (
-                        position.updated_at.isoformat() if position.updated_at else None
-                    ),
-                    "position_snapshot_age_seconds": age_seconds,
-                    "position_snapshot_stale_seconds": (
-                        self.settings.position_snapshot_stale_seconds
-                    ),
-                },
-            )
+            now = datetime.now(timezone.utc)
+            if recovered is not None and not self.is_position_snapshot_stale(
+                recovered,
+                now=now,
+            ):
+                position = recovered
+                current_position = float(position.quantity)
+                if abs(current_position) <= epsilon:
+                    clear_key = self._close_order_guard_key(symbol, position.account)
+                    self._close_order_guards.pop(clear_key, None)
+                    await self._delete_close_order_guard_from_redis(clear_key)
+                    stats = self._stats_for_symbol(symbol)
+                    stats.blocked_orders += 1
+                    stats.intercepted_orders += 1
+                    self._append_exit_log(
+                        symbol=symbol,
+                        event="exit.order.blocked",
+                        level="WARN",
+                        details={
+                            "rule_id": pending.event.rule_id,
+                            "reason": "position_flat_or_unavailable",
+                        },
+                    )
+                    return False, "position_flat_or_unavailable", position.account
+            else:
+                stale_position = recovered or position
+                stats = self._stats_for_symbol(symbol)
+                stats.blocked_orders += 1
+                stats.intercepted_orders += 1
+                age_seconds = self._position_snapshot_age_seconds(
+                    stale_position,
+                    now=now,
+                )
+                self._append_exit_log(
+                    symbol=symbol,
+                    event="exit.order.blocked",
+                    level="WARN",
+                    details={
+                        "rule_id": pending.event.rule_id,
+                        "reason": "position_snapshot_stale",
+                        "current_position": current_position,
+                        "position_updated_at": (
+                            stale_position.updated_at.isoformat()
+                            if stale_position.updated_at
+                            else None
+                        ),
+                        "position_snapshot_age_seconds": age_seconds,
+                        "position_snapshot_stale_seconds": (
+                            self.settings.position_snapshot_stale_seconds
+                        ),
+                    },
+                )
+                LOGGER.warning(
+                    "Skipping risk close for %s; position snapshot recovery did not produce a fresh snapshot",
+                    symbol,
+                    extra={
+                        "event": "risk.close.blocked",
+                        "rule_id": pending.event.rule_id,
+                        "symbol": symbol,
+                        "reason": "position_snapshot_stale",
+                        "current_position": current_position,
+                        "position_updated_at": (
+                            stale_position.updated_at.isoformat()
+                            if stale_position.updated_at
+                            else None
+                        ),
+                        "position_snapshot_age_seconds": age_seconds,
+                        "position_snapshot_stale_seconds": (
+                            self.settings.position_snapshot_stale_seconds
+                        ),
+                    },
+                )
+                return False, "position_snapshot_stale", position.account
 
         expected_side = OrderSide.SELL if current_position > 0 else OrderSide.BUY
         close_quantity = abs(current_position)
@@ -6782,6 +6861,239 @@ class RiskService:
         if age_seconds is None:
             return False
         return age_seconds >= stale_after
+
+    def _position_recovery_key(self, position: PositionState) -> str:
+        symbol = str(position.symbol or "").strip().upper()
+        local_symbol = str(position.local_symbol or "").strip().upper()
+        contract_id = str(position.contract_id or "").strip()
+        return "|".join((symbol, local_symbol, contract_id))
+
+    async def recover_stale_position_snapshot(
+        self,
+        position: PositionState,
+        *,
+        reason: str,
+    ) -> PositionState | None:
+        store = self._state_store
+        key = self._position_recovery_key(position)
+        now = datetime.now(timezone.utc)
+        cooldown = max(
+            0.0,
+            float(
+                getattr(
+                    self.settings,
+                    "position_snapshot_recovery_cooldown_seconds",
+                    15.0,
+                )
+                or 0.0
+            ),
+        )
+        async with self._position_recovery_lock:
+            attempted_at = self._position_recovery_attempted_at.get(key)
+            if (
+                attempted_at is not None
+                and cooldown > 0
+                and (now - attempted_at).total_seconds() < cooldown
+            ):
+                LOGGER.info(
+                    "Position snapshot recovery is cooling down for %s",
+                    position.symbol,
+                    extra={
+                        "event": "risk.position.recovery_cooldown",
+                        "symbol": position.symbol,
+                        "reason": reason,
+                        "last_attempted_at": attempted_at.isoformat(),
+                        "cooldown_seconds": cooldown,
+                    },
+                )
+                if store is None:
+                    return None
+                return await store.get_position(
+                    position.symbol,
+                    local_symbol=position.local_symbol,
+                    contract_id=position.contract_id,
+                )
+            self._position_recovery_attempted_at[key] = now
+
+            if store is None:
+                await self._request_risk_service_restart(
+                    symbol=position.symbol,
+                    reason=f"{reason}:state_store_unavailable",
+                )
+                return None
+
+            client = self._account_client
+            if client is None:
+                await self._request_risk_service_restart(
+                    symbol=position.symbol,
+                    reason=f"{reason}:account_client_unavailable",
+                )
+                return await store.get_position(
+                    position.symbol,
+                    local_symbol=position.local_symbol,
+                    contract_id=position.contract_id,
+                )
+
+            try:
+                snapshot = await client.fetch_positions(refresh=True)
+                if isinstance(snapshot, Mapping):
+                    payload: Mapping[str, object] = snapshot
+                elif hasattr(snapshot, "model_dump"):
+                    payload = snapshot.model_dump(mode="python")
+                else:
+                    payload = dict(snapshot)  # type: ignore[arg-type]
+                await store.update_account_prices(payload)
+                positions = await store.update_positions(payload)
+                self.request_market_data_refresh_for_positions(positions)
+            except Exception as exc:
+                LOGGER.warning(
+                    "Failed to recover stale position snapshot for %s",
+                    position.symbol,
+                    exc_info=True,
+                    extra={
+                        "event": "risk.position.recovery_failed",
+                        "symbol": position.symbol,
+                        "reason": reason,
+                        "error": str(exc),
+                    },
+                )
+                await self._request_risk_service_restart(
+                    symbol=position.symbol,
+                    reason=f"{reason}:account_refresh_failed",
+                )
+                return await store.get_position(
+                    position.symbol,
+                    local_symbol=position.local_symbol,
+                    contract_id=position.contract_id,
+                )
+
+            refreshed = await store.get_position(
+                position.symbol,
+                local_symbol=position.local_symbol,
+                contract_id=position.contract_id,
+            )
+            if refreshed is not None and not self.is_position_snapshot_stale(refreshed):
+                LOGGER.info(
+                    "Recovered stale position snapshot for %s",
+                    position.symbol,
+                    extra={
+                        "event": "risk.position.recovery_succeeded",
+                        "symbol": position.symbol,
+                        "reason": reason,
+                        "position_updated_at": (
+                            refreshed.updated_at.isoformat()
+                            if refreshed.updated_at
+                            else None
+                        ),
+                    },
+                )
+                return refreshed
+
+            LOGGER.warning(
+                "Position snapshot for %s is still stale after account refresh",
+                position.symbol,
+                extra={
+                    "event": "risk.position.recovery_failed",
+                    "symbol": position.symbol,
+                    "reason": reason,
+                    "position_updated_at": (
+                        refreshed.updated_at.isoformat()
+                        if refreshed is not None and refreshed.updated_at
+                        else None
+                    ),
+                },
+            )
+            await self._request_risk_service_restart(
+                symbol=position.symbol,
+                reason=f"{reason}:snapshot_still_stale",
+            )
+            return refreshed
+
+    async def _request_risk_service_restart(
+        self,
+        *,
+        symbol: str,
+        reason: str,
+    ) -> bool:
+        restart_url = str(
+            getattr(self.settings, "position_snapshot_restart_url", "") or ""
+        ).strip()
+        if not restart_url:
+            LOGGER.warning(
+                "Risk restart URL is not configured for stale position recovery",
+                extra={
+                    "event": "risk.position.restart_unconfigured",
+                    "symbol": symbol,
+                    "reason": reason,
+                },
+            )
+            return False
+
+        key = str(symbol or "").strip().upper()
+        now = datetime.now(timezone.utc)
+        cooldown = max(
+            0.0,
+            float(
+                getattr(
+                    self.settings,
+                    "position_snapshot_restart_cooldown_seconds",
+                    300.0,
+                )
+                or 0.0
+            ),
+        )
+        requested_at = self._position_restart_requested_at.get(key)
+        if (
+            requested_at is not None
+            and cooldown > 0
+            and (now - requested_at).total_seconds() < cooldown
+        ):
+            LOGGER.warning(
+                "Risk restart request is cooling down for %s",
+                symbol,
+                extra={
+                    "event": "risk.position.restart_cooldown",
+                    "symbol": symbol,
+                    "reason": reason,
+                    "last_requested_at": requested_at.isoformat(),
+                    "cooldown_seconds": cooldown,
+                },
+            )
+            return False
+        self._position_restart_requested_at[key] = now
+
+        payload = {
+            "reason": reason,
+            "source": "risk:position_snapshot_recovery",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.post(restart_url, json=payload)
+                response.raise_for_status()
+        except Exception as exc:
+            LOGGER.warning(
+                "Failed to request risk service restart for stale position snapshot",
+                exc_info=True,
+                extra={
+                    "event": "risk.position.restart_failed",
+                    "symbol": symbol,
+                    "reason": reason,
+                    "restart_url": restart_url,
+                    "error": str(exc),
+                },
+            )
+            return False
+
+        LOGGER.error(
+            "Requested risk service restart after stale position recovery failed",
+            extra={
+                "event": "risk.position.restart_requested",
+                "symbol": symbol,
+                "reason": reason,
+                "restart_url": restart_url,
+            },
+        )
+        return True
 
     def _prune_alert_cache(self, cutoff: datetime) -> None:
         if not self._alert_dedup_cache:

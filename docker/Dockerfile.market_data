@@ -36,10 +36,7 @@ COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
 COPY scripts/env/generate_market_data_env.py ./scripts/env/generate_market_data_env.py
 COPY docker/replace_localhost.sh ./replace_localhost.sh
 
-RUN MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE=docker \
-    MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-market-data \
-    MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock \
-    python ./scripts/env/generate_market_data_env.py --output ./config/market_data_service.env --overwrite
+RUN python ./scripts/env/generate_market_data_env.py --output ./config/market_data_service.env --overwrite
 RUN chmod +x ./replace_localhost.sh
 RUN ./replace_localhost.sh /app
 

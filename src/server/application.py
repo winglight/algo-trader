@@ -14,8 +14,9 @@ from datetime import datetime, timezone, timedelta
 from collections.abc import Iterable
 from importlib.util import find_spec
 from typing import Any, Awaitable, Callable, Mapping
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
+import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -2082,9 +2083,6 @@ def create_app(
     ) -> None:
         if not strategy_client_auto_restart_enabled:
             return
-        controller = getattr(app.state, "service_controller", None)
-        if controller is None:
-            return
         state = getattr(app.state, "strategy_restart_state", None)
         if not isinstance(state, dict):
             return
@@ -2127,14 +2125,31 @@ def create_app(
             return
         state["in_flight"] = True
         try:
-            await controller.restart_service("strategy")
+            watchdog_url = str(getattr(settings, "service_watchdog_url", "") or "").strip()
+            if not watchdog_url:
+                raise RestartError("Service watchdog URL is not configured")
+            if "://" not in watchdog_url:
+                watchdog_url = f"http://{watchdog_url}"
+            restart_reason = (
+                f"strategy client unavailable: {type(exc).__name__}"
+            )
+            async with httpx.AsyncClient(
+                timeout=max(1.0, float(settings.service_restart_timeout))
+            ) as client:
+                response = await client.post(
+                    f"{watchdog_url.rstrip('/')}/watchdog/actions/services/{quote('strategy', safe='')}/restart",
+                    json={
+                        "reason": restart_reason,
+                        "source": "api:auto-recovery",
+                    },
+                )
+            if response.status_code >= 400:
+                detail = response.text.strip() or f"status={response.status_code}"
+                raise RestartError(f"Service watchdog restart failed: {detail}")
             state["failure_count"] = 0
             state["first_failure_at"] = 0.0
             state["next_attempt_after"] = (
                 now + strategy_client_auto_restart_success_cooldown
-            )
-            restart_reason = (
-                f"strategy client unavailable: {type(exc).__name__}"
             )
             await _publish_restart_notification(
                 service_name="strategy",

@@ -147,7 +147,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   if [[ "${CLEAR_REDIS_CACHE}" -eq 1 ]]; then
     echo "- Would clear Redis market data cache keys"
   fi
-  echo "- Would restart broker-runner-service and market-data-service"
+  echo "- Would request watchdog restart for broker-runner and market-data"
 else
   echo "Switching broker runner IB adapter mode to ${MODE}"
   echo "- Updating config/broker_runner_service.env only"
@@ -164,4 +164,14 @@ fi
 if [[ "${CLEAR_REDIS_CACHE}" -eq 1 ]]; then
   clear_redis_market_cache
 fi
-run_cmd docker compose -f "${MAIN_COMPOSE_PATH}" restart broker-runner-service market-data-service
+WATCHDOG_URL="${SERVICE_WATCHDOG_URL:-http://127.0.0.1:8110}"
+request_watchdog_restart() {
+  local service_name="$1"
+  run_cmd curl -fsS -X POST \
+    -H "Content-Type: application/json" \
+    -d "{\"reason\":\"switch_ib_account_mode:${MODE}\",\"source\":\"maintenance:switch_ib_account_mode\"}" \
+    "${WATCHDOG_URL%/}/watchdog/actions/services/${service_name}/restart" >/dev/null
+}
+
+request_watchdog_restart "broker-runner"
+request_watchdog_restart "market-data"

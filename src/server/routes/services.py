@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request, status
+import httpx
 from pydantic import BaseModel
 
 from src.server.services import (
@@ -101,6 +103,52 @@ def _get_controller(request: Request) -> ServiceController:
             detail="Service controller not configured",
         )
     return controller
+
+
+def _get_watchdog_url(request: Request) -> str:
+    settings = getattr(request.app.state, "settings", None)
+    raw = getattr(settings, "service_watchdog_url", None)
+    text = str(raw or "").strip()
+    if not text:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service watchdog URL is not configured",
+        )
+    if "://" not in text:
+        text = f"http://{text}"
+    return text.rstrip("/")
+
+
+async def _post_watchdog_action(
+    request: Request,
+    path: str,
+    *,
+    payload: dict[str, object] | None = None,
+) -> dict[str, object]:
+    settings = getattr(request.app.state, "settings", None)
+    timeout = max(1.0, float(getattr(settings, "service_restart_timeout", 120.0)))
+    url = f"{_get_watchdog_url(request)}{path}"
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(url, json=payload or {})
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Service watchdog request failed: {exc}",
+        ) from exc
+    try:
+        body = response.json()
+    except ValueError:
+        body = {"detail": response.text.strip()}
+    if not isinstance(body, dict):
+        body = {"detail": str(body)}
+    if response.status_code >= 400:
+        detail = body.get("detail") or body.get("error") or response.text.strip()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(detail or f"Service watchdog returned {response.status_code}"),
+        )
+    return dict(body)
 
 
 @router.get("", summary="List managed services and their health status")
@@ -265,7 +313,6 @@ async def _publish_restart_notification(
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def restart_service(request: Request, service_name: str) -> dict[str, object]:
-    controller = _get_controller(request)
     payload_dict: dict[str, object] = {}
     try:
         payload_dict = await request.json()
@@ -275,13 +322,18 @@ async def restart_service(request: Request, service_name: str) -> dict[str, obje
     reason = _normalize_restart_reason(payload.reason, default="manual restart request")
     source = _normalize_restart_source(payload.source, default="api:manual")
     try:
-        result = await controller.restart_service(service_name)
+        result = await _post_watchdog_action(
+            request,
+            f"/watchdog/actions/services/{quote(service_name, safe='')}/restart",
+            payload={"reason": reason, "source": source},
+        )
+        succeeded = bool(result.get("succeeded"))
         await _publish_restart_notification(
             request,
             service_name=service_name,
-            succeeded=result.return_code == 0,
+            succeeded=succeeded,
             reason=reason,
-            error=None if result.return_code == 0 else (result.stderr or result.detail),
+            error=None if succeeded else str(result.get("detail") or ""),
             source=source,
         )
     except ServiceNotFoundError as exc:
@@ -302,21 +354,28 @@ async def restart_service(request: Request, service_name: str) -> dict[str, obje
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
-    return _restart_result_to_dict(result)
+    return result
 
 
 @router.post("/restart-all", summary="Restart all managed services with commands defined")
 async def restart_all_services(request: Request) -> dict[str, object]:
-    controller = _get_controller(request)
-    results = await controller.restart_all()
+    results_payload = await _post_watchdog_action(
+        request,
+        "/watchdog/actions/services/restart-all",
+        payload={"reason": "manual restart-all request", "source": "api:manual-bulk"},
+    )
+    raw_results = results_payload.get("results")
+    results = raw_results if isinstance(raw_results, list) else []
     for result in results:
+        if not isinstance(result, dict):
+            continue
+        service_name = str(result.get("service") or result.get("name") or "")
         await _publish_restart_notification(
             request,
-            service_name=result.service.name,
-            succeeded=result.return_code == 0,
+            service_name=service_name,
+            succeeded=bool(result.get("succeeded")),
             reason="manual restart-all request",
-            error=None if result.return_code == 0 else (result.stderr or result.detail),
+            error=None if result.get("succeeded") else str(result.get("detail") or ""),
             source="api:manual-bulk",
         )
-    payloads = [_restart_result_to_dict(result) for result in results]
-    return {"results": payloads}
+    return {"results": results}
