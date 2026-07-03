@@ -8,7 +8,8 @@
 - Cloud Studio / Agents 运行方式：
   - Strategy Studio 前端、Strategy Studio 后端和 Agents 服务已迁移到 `cloud/` 项目；容器启动、停止、重启必须使用 `cloud/docker/docker-compose.cloud-platform.yml`，不要再使用 `docker/docker-compose.yml` 中的旧 Studio 容器。
   - 代码位置容易混淆：Cloud Studio 前端源码在仓库根目录 `frontend-studio/`，不在 `cloud/frontend/`；Strategy Studio 后端和 Agents 业务服务源码在仓库根目录 `src/strategy_studio_service/`、`src/agents_service/`，不在 `cloud/backend/src/`。在 `cloud/` 目录下排查 Studio 问题时，需要先回到上一级仓库根目录再找这些目录。
-  - 本地调试 Studio 时默认使用命令行启动：`./scripts/run/backend.sh restart strategy_studio agents`，前端使用 `./scripts/run/frontend_studio.sh dev`（默认 `http://127.0.0.1:5174`；需要接入 Cloud Gateway 时可用 `PORT=5274 ./scripts/run/frontend_studio.sh dev`）。
+  - Cloud Studio 前端、外部支付/Google/本地主程序等外部入口必须统一访问 Cloud Gateway，再由 Gateway 转发到 Platform、Strategy Studio、Agents；禁止浏览器或外部系统直接访问 `8112/8113/8212/8213` 等独立业务服务端口。独立端口仅用于服务健康检查、服务内部调用或人工排查。
+  - 本地调试 Studio 时默认使用命令行启动 Cloud Platform / Gateway 以及真实 Studio / Agents 服务：在 `cloud/` 运行 `./scripts/run/platform.sh dev`、`./scripts/run/gateway.sh dev`，在仓库根目录运行 `./scripts/run/backend.sh restart strategy_studio agents`；前端使用 `./scripts/run/frontend_studio.sh dev`（默认 `http://127.0.0.1:5174`，API 请求仍必须经 `http://127.0.0.1:8200` Cloud Gateway 转发）。
   - 容器方式仅作为 Studio/Agents 的次选运行方式：`cd cloud && docker compose -f docker/docker-compose.cloud-platform.yml up -d cloud-strategy-studio-service cloud-agents-service cloud-frontend-studio`；重启使用同一 compose 文件的 `restart cloud-strategy-studio-service cloud-agents-service cloud-frontend-studio`。
 - 主程序直接运行方式：本地命令行运行
   - 后台启动方法：`./scripts/run/backend.sh restart`
@@ -82,6 +83,7 @@
   - 容器名：`algo-trader-frontend`
 - 云端 Studio 前端开发运行：默认通过命令行启动，访问 `http://127.0.0.1:5174`。
   - 启动：`./scripts/run/frontend_studio.sh dev`
+  - Studio 前端 dev server 只托管前端资源；所有 API/WebSocket 请求必须代理到 Cloud Gateway，不允许配置到 Strategy Studio / Agents / Platform 独立服务端口。
   - Cloud Gateway 调试端口：`PORT=5274 ./scripts/run/frontend_studio.sh dev`
   - 容器次选启动：`cd cloud && docker compose -f docker/docker-compose.cloud-platform.yml up -d cloud-frontend-studio`
   - 容器次选重启：`cd cloud && docker compose -f docker/docker-compose.cloud-platform.yml restart cloud-frontend-studio`

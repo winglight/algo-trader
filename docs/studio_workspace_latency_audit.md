@@ -28,13 +28,13 @@ The frontend does not call backend services directly from the browser.
 
 | Browser path | Proxy target |
 | --- | --- |
-| `/strategy-studio/*` | `VITE_DEV_STUDIO_PROXY_TARGET`, currently `http://strategy-studio-service:8112` in the container |
-| `/studio/*` | `VITE_DEV_STUDIO_PROXY_TARGET` |
-| `/risk/spec-summary` | `VITE_DEV_STUDIO_PROXY_TARGET` |
-| `/sim/templates` | `VITE_DEV_STUDIO_PROXY_TARGET` |
-| `/agents/*` | `VITE_DEV_BACKEND_PROXY_TARGET`, currently `http://backend:8000` |
+| `/strategy-studio/*` | Cloud Gateway `/studio/strategy-studio/*` |
+| `/notifications/*` | Cloud Gateway `/studio/notifications/*` |
+| `/studio/*` | Cloud Gateway |
+| `/cloud/*` | Cloud Gateway |
+| `/agents/*` | Cloud Gateway |
 
-Therefore the screenshot timings are browser-to-`5174` timings, including browser scheduling, Vite proxy overhead, upstream service time, and response body transfer/JSON parse pressure.
+Therefore the screenshot timings are browser-to-`5174` timings, including browser scheduling, Vite proxy overhead, Cloud Gateway routing, upstream service time, and response body transfer/JSON parse pressure. The dev proxy must not fallback to direct Strategy Studio / Agents / Platform service ports; direct service URLs are reserved for health checks, service-internal routing, or manual diagnostics.
 
 ## Browser Measurements
 
