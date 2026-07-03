@@ -1606,9 +1606,15 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
     },
     'risk.maxOpenPositions': {
       summary: 'Maximum number of concurrent open strategy positions.',
-      goal: 'Prevents overlapping signals from accumulating unintended exposure.',
-      usage: 'Set to 1 for single-position intraday workflows; increase only for basket or scale-in designs.',
-      strategyTypes: 'Suggested: 1 for most futures strategies; 2-4 for controlled multi-entry workflows.'
+      goal: 'Limits how many distinct symbols or position groups can be open at the same time.',
+      usage: 'Use this for basket breadth. Use max symbol position to cap contracts or shares in one symbol.',
+      strategyTypes: 'Suggested: 1 for single-symbol futures strategies; 2-4 for basket workflows.'
+    },
+    'risk.maxSymbolPosition': {
+      summary: 'Maximum allowed position quantity for one symbol.',
+      goal: 'Prevents repeated same-direction entries from increasing one instrument beyond the intended size.',
+      usage: 'Set this to the maximum contracts or shares allowed per symbol, such as MNQ max 2 contracts.',
+      strategyTypes: 'Suggested: 1-2 for small futures strategies; raise only for explicit scale-in systems.'
     },
     'risk.maxRiskPerTrade': {
       summary: 'Maximum allowed risk budget for one trade.',
@@ -2140,6 +2146,8 @@ const defaultRiskRuleParams = (ruleId: string): Record<string, unknown> => {
       return { maxQuantity: 1 };
     case 'max_open_positions':
       return { maxOpenPositions: 1 };
+    case 'max_symbol_position':
+      return { maxSymbolPosition: 1 };
     case 'daily_max_loss':
       return { maxDailyLoss: 500 };
     case 'market_data_freshness_gate':
@@ -2234,6 +2242,7 @@ const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: numbe
   const dailyTradeParams = findRiskRuleParams(spec, 'preEntry', 'daily_trade_limit');
   const orderQuantityParams = findRiskRuleParams(spec, 'order', 'max_order_quantity');
   const openPositionParams = findRiskRuleParams(spec, 'position', 'max_open_positions');
+  const symbolPositionParams = findRiskRuleParams(spec, 'position', 'max_symbol_position');
   const riskPerTradeParams = findRiskRuleParams(spec, 'order', 'max_risk_per_trade');
   const dailyLossParams = findRiskRuleParams(spec, 'account', 'daily_max_loss');
   return [
@@ -2241,6 +2250,7 @@ const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: numbe
     `Mode: ${summarizeValue(spec.mode)}`,
     `Max order qty: ${formatRuleValue(orderQuantityParams.maxQuantity)}`,
     `Max open positions: ${formatRuleValue(openPositionParams.maxOpenPositions)}`,
+    `Max symbol position: ${formatRuleValue(symbolPositionParams.maxSymbolPosition)}`,
     `Max trades/day: ${formatRuleValue(dailyTradeParams.maxTradesPerDay)}`,
     `Max risk/trade: ${formatRuleValue(riskPerTradeParams.maxRiskPerTrade)}`,
     `Daily max loss: ${formatRuleValue(dailyLossParams.maxDailyLoss)}`,
@@ -2917,7 +2927,10 @@ const DEFAULT_RISK_SPEC = {
       { ruleId: 'max_order_quantity.default', type: 'max_order_quantity', enabled: true, params: { maxQuantity: 1 } },
       { ruleId: 'max_risk_per_trade.default', type: 'max_risk_per_trade', enabled: true, params: { maxRiskPerTrade: 100 } }
     ],
-    position: [{ ruleId: 'max_open_positions.default', type: 'max_open_positions', enabled: true, params: { maxOpenPositions: 1 } }],
+    position: [
+      { ruleId: 'max_open_positions.default', type: 'max_open_positions', enabled: true, params: { maxOpenPositions: 1 } },
+      { ruleId: 'max_symbol_position.default', type: 'max_symbol_position', enabled: true, params: { maxSymbolPosition: 1 } }
+    ],
     account: [{ ruleId: 'daily_max_loss.default', type: 'daily_max_loss', enabled: true, params: { maxDailyLoss: 500 } }]
   },
   arbitration: { decisionPolicy: 'most_restrictive', allowDegrade: true, blockOnCritical: true },
@@ -7576,6 +7589,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     value={String(findRiskRuleParams(specEditorDraft, 'position', 'max_open_positions').maxOpenPositions ?? '')}
                     onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'position', 'max_open_positions', { maxOpenPositions: Number(event.target.value || 0) }))}
                     placeholder="Max open positions"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Max symbol position" detail={getSpecFieldDetail('risk.maxSymbolPosition')}>
+                  <input
+                    className={styles.formInput}
+                    type="number"
+                    value={String(findRiskRuleParams(specEditorDraft, 'position', 'max_symbol_position').maxSymbolPosition ?? '')}
+                    onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'position', 'max_symbol_position', { maxSymbolPosition: Number(event.target.value || 0) }))}
+                    placeholder="Max symbol position"
                   />
                 </FieldInfoWrap>
                 <FieldInfoWrap label="Max risk per trade" detail={getSpecFieldDetail('risk.maxRiskPerTrade')}>

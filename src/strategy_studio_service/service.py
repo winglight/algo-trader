@@ -1286,6 +1286,14 @@ class StrategyStudioService:
                     )
                 if risk_spec.get("maxOpenPositions") is not None:
                     rules["position"][0]["params"]["maxOpenPositions"] = risk_spec.get("maxOpenPositions")
+                    rules["position"].append(
+                        {
+                            "ruleId": "max_symbol_position.default",
+                            "type": "max_symbol_position",
+                            "enabled": True,
+                            "params": {"maxSymbolPosition": risk_spec.get("maxOpenPositions")},
+                        }
+                    )
                 if risk_spec.get("maxDailyLoss") is not None:
                     rules["account"].append(
                         {
