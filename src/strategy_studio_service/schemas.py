@@ -1082,7 +1082,7 @@ class StrategyStudioWorkflowCreateRequest(BaseModel):
 class StrategyStudioWorkflowUpdateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workflow: StrategyStudioWorkflowDefinition
+    workflow: StrategyStudioWorkflowDefinition | None = None
     source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
     change_note: str | None = Field(default=None, alias="changeNote")
 
@@ -1096,6 +1096,44 @@ class StrategyStudioWorkflowSourceRequest(BaseModel):
     name: str | None = None
     description: str | None = None
     category: str | None = None
+
+
+class StrategyStudioWorkflowSpecEditorResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow_id: str = Field(alias="workflowId")
+    kind: Literal["risk", "ee", "order", "simulation"]
+    draft: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategyStudioWorkflowSpecEditorApplyRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    draft: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategyStudioNodeConfigPatchRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    operation: Literal["set", "add", "delete"]
+    path: list[str | int] = Field(default_factory=list)
+    key: str | int | None = None
+    value: Any = None
+
+
+class StrategyStudioWorkflowDesignerPatchRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    operation: Literal["add_node", "delete_node", "set_node_positions", "add_edge", "delete_edge"]
+    node_id: str | None = Field(default=None, alias="nodeId")
+    node_type: str | None = Field(default=None, alias="nodeType")
+    position: dict[str, float] | None = None
+    positions: dict[str, dict[str, float]] | None = None
+    from_node_id: str | None = Field(default=None, alias="fromNodeId")
+    to_node_id: str | None = Field(default=None, alias="toNodeId")
+    to_input_key: str | None = Field(default=None, alias="toInputKey")
+    from_path: str | None = Field(default=None, alias="fromPath")
+    edge_index: int | None = Field(default=None, alias="edgeIndex")
 
 
 class StrategyStudioWorkflowMetadataUpdateRequest(BaseModel):
@@ -1577,6 +1615,7 @@ class StrategyStudioWorkflowValidateResponse(BaseModel):
     workflow_id: str = Field(alias="workflowId")
     issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
     normalized_workflow: StrategyStudioWorkflowDefinition = Field(alias="normalizedWorkflow")
+    is_dirty: bool = Field(default=False, alias="isDirty")
 
 
 class StrategyStudioStrategySpecValidateRequest(BaseModel):

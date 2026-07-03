@@ -38,7 +38,7 @@ from src.common.risk_ee_spec import (
 )
 from src.llm import LlmService
 
-from .cloud_credits import report_credit_terminal_failure
+from .cloud_credits import report_credit_terminal_failure, report_llm_token_usage
 from .research_repository import StudioResearchRepository
 from .research_schemas import (
     StudioResearchActionRequest,
@@ -85,6 +85,7 @@ class ResearchEvaluationError(RuntimeError):
         duration_ms: float | None = None,
         timeout_seconds: int | None = None,
         model: str | None = None,
+        credit_usage: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -92,6 +93,7 @@ class ResearchEvaluationError(RuntimeError):
         self.duration_ms = duration_ms
         self.timeout_seconds = timeout_seconds
         self.model = model
+        self.credit_usage = credit_usage
 
 
 class _ResearchBatchRateLimitPause(RuntimeError):
@@ -137,6 +139,44 @@ class StudioResearchService:
         self._workflow_generation_tasks: dict[str, asyncio.Task[None]] = {}
         self._subtitle_tasks: set[asyncio.Task[None]] = set()
         self._batch_tasks: dict[str, asyncio.Task[None]] = {}
+
+    def _llm_tokens_per_credit(self) -> int:
+        llm_service = self._llm_service
+        if llm_service is None:
+            return 1000
+        config_store = getattr(llm_service, "_config_store", None)
+        get_config = getattr(config_store, "get_config", None)
+        if not callable(get_config):
+            return 1000
+        try:
+            config = get_config()
+            return max(int(getattr(config, "llm_tokens_per_credit", 1000) or 1000), 1)
+        except Exception:
+            return 1000
+
+    async def _report_llm_token_usage(
+        self,
+        *,
+        tenant_id: str | None,
+        user_id: str | None,
+        product: str,
+        module: str,
+        request_id: str | None,
+        result: Any,
+    ) -> dict[str, Any] | None:
+        return await report_llm_token_usage(
+            platform_url=self._cloud_platform_url,
+            service_secret=self._cloud_service_shared_secret,
+            tokens_per_credit=self._llm_tokens_per_credit(),
+            tenant_id=tenant_id or self._tenant_id,
+            user_id=user_id or self._user_id,
+            product=product,
+            module=module,
+            model=getattr(result, "model", None),
+            request_id=request_id,
+            log_id=getattr(result, "log_id", None),
+            token_usage=getattr(result, "token_usage", None),
+        )
 
     async def _report_credit_terminal_failure(
         self,
@@ -2174,7 +2214,7 @@ class StudioResearchService:
                     "research.evaluation.started",
                     {"sourceId": source_id, "status": "running", "source": summary.model_dump(by_alias=True)},
                 )
-            evaluation = await self.evaluate_source(source_id)
+            evaluation = await self.evaluate_source(source_id, tenant_id=tenant_id, user_id=user_id)
             refreshed = await self._repository.get_source(source_id)
             payload: dict[str, Any] = {
                 "sourceId": source_id,
@@ -2185,9 +2225,16 @@ class StudioResearchService:
                 summary = await self._source_summary(refreshed)
                 payload["source"] = summary.model_dump(by_alias=True)
             await self._publish_research_event("research.evaluation.completed", payload)
+            credit_usage = evaluation.get("llmCreditUsage")
+            usage_suffix = ""
+            if isinstance(credit_usage, dict) and credit_usage.get("credits"):
+                usage_suffix = f"; LLM used {credit_usage.get('credits')} credits"
             await self._push_task_notification(
                 title="Research evaluation completed",
-                message=f"Evaluation completed for {source_id}: {evaluation.get('recommendedAction') or 'review'}",
+                message=(
+                    f"Evaluation completed for {source_id}: "
+                    f"{evaluation.get('recommendedAction') or 'review'}{usage_suffix}"
+                ),
                 source_id=source_id,
                 event_type="research.evaluation.completed",
                 level="info",
@@ -2197,6 +2244,7 @@ class StudioResearchService:
                     "recommendedAction": evaluation.get("recommendedAction"),
                     "overallScore": evaluation.get("overallScore"),
                     "llmLogId": evaluation.get("llmLogId"),
+                    **({"llmCreditUsage": credit_usage} if isinstance(credit_usage, dict) else {}),
                 },
                 tenant_id=tenant_id,
                 user_id=user_id,
@@ -2223,8 +2271,11 @@ class StudioResearchService:
                 refreshed = None
             payload = {"sourceId": source_id, "status": failure_status, "error": str(exc)}
             llm_log_id = getattr(exc, "llm_log_id", None)
+            credit_usage = getattr(exc, "credit_usage", None)
             if llm_log_id:
                 payload["llmLogId"] = llm_log_id
+            if isinstance(credit_usage, dict):
+                payload["llmCreditUsage"] = credit_usage
             if refreshed is not None:
                 summary = await self._source_summary(refreshed)
                 payload["source"] = summary.model_dump(by_alias=True)
@@ -2239,6 +2290,7 @@ class StudioResearchService:
                     "status": failure_status,
                     "error": str(exc),
                     **({"llmLogId": llm_log_id} if llm_log_id else {}),
+                    **({"llmCreditUsage": credit_usage} if isinstance(credit_usage, dict) else {}),
                 },
                 tenant_id=tenant_id,
                 user_id=user_id,
@@ -2370,7 +2422,12 @@ class StudioResearchService:
                     {"sourceId": source_id, "status": "running", "source": summary.model_dump(by_alias=True)},
                 )
             target_user_id = user_id or self._user_id
-            result = await self.generate_workflow(source_id, payload, user_id=target_user_id)
+            result = await self.generate_workflow(
+                source_id,
+                payload,
+                user_id=target_user_id,
+                tenant_id=tenant_id,
+            )
             await self._repository.update_source_status(source_id, "workflow_generated")
             refreshed = await self._repository.get_source(source_id)
             source_summary = await self._source_summary(refreshed) if refreshed is not None else result.source
@@ -2436,7 +2493,13 @@ class StudioResearchService:
             return True
         return False
 
-    async def evaluate_source(self, source_id: str) -> dict[str, Any]:
+    async def evaluate_source(
+        self,
+        source_id: str,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> dict[str, Any]:
         source = await self._repository.get_source(source_id)
         if source is None:
             raise KeyError(source_id)
@@ -2458,6 +2521,14 @@ class StudioResearchService:
             max_attempts=1,
             timeout_seconds=300,
         )
+        credit_usage = await self._report_llm_token_usage(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            product="studio_research_evaluation",
+            module="strategy_research_evaluation",
+            request_id=source_id,
+            result=result,
+        )
         if not result.ok:
             await self._repository.update_source_status(source_id, "llm_request_failed")
             LOGGER.error(
@@ -2476,6 +2547,7 @@ class StudioResearchService:
                 duration_ms=getattr(result, "duration_ms", None),
                 timeout_seconds=300,
                 model=getattr(result, "model", None),
+                credit_usage=credit_usage,
             )
         if not isinstance(result.json_payload, dict):
             await self._repository.update_source_status(source_id, "llm_parse_failed")
@@ -2497,16 +2569,20 @@ class StudioResearchService:
                 duration_ms=getattr(result, "duration_ms", None),
                 timeout_seconds=300,
                 model=getattr(result, "model", None),
+                credit_usage=credit_usage,
             )
         evaluation = dict(result.json_payload)
         evaluation.setdefault("sourceId", source_id)
         evaluation.setdefault("recommendedAction", self._recommend_action(evaluation, settings))
-        return await self._repository.save_evaluation(
+        saved_evaluation = await self._repository.save_evaluation(
             evaluation_id=f"eval_{uuid4().hex[:16]}",
             source_id=source_id,
             evaluation=evaluation,
             llm_log_id=result.log_id,
         )
+        if credit_usage is not None:
+            saved_evaluation["llmCreditUsage"] = credit_usage
+        return saved_evaluation
 
     def _evaluation_prompt_variables(self, source: dict[str, Any]) -> dict[str, Any]:
         idea = self._evaluation_idea_payload(source)
@@ -2922,6 +2998,7 @@ class StudioResearchService:
         *,
         studio_service: Any | None = None,
         user_id: str = "guest",
+        tenant_id: str | None = None,
     ) -> StudioResearchGenerateWorkflowResponse:
         service = studio_service or self._studio_service
         if service is None:
@@ -2965,6 +3042,14 @@ class StudioResearchService:
             max_attempts=1,
             timeout_seconds=300,
         )
+        credit_usage = await self._report_llm_token_usage(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            product="studio_research_workflow",
+            module="strategy_research_workflow",
+            request_id=f"{source_id}:generate_workflow",
+            result=result,
+        )
         if not result.ok:
             raise RuntimeError(result.error or "Workflow generation LLM request failed")
         if not isinstance(result.json_payload, dict):
@@ -2989,6 +3074,7 @@ class StudioResearchService:
             "researchSourceId": source_id,
             "researchEvaluationId": evaluation_id,
             "researchWorkflowLlmLogId": result.log_id,
+            "researchWorkflowLlmCreditUsage": credit_usage,
             "generatedFromResearch": True,
         }
         workflow = StrategyStudioWorkflowDefinition.model_validate(workflow_payload)
@@ -3020,6 +3106,7 @@ class StudioResearchService:
                     "evaluationId": evaluation_id,
                     "sourceId": source_id,
                     "llmLogId": result.log_id,
+                    "llmCreditUsage": credit_usage,
                 },
             ),
             user_id=user_id,

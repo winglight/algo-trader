@@ -1,7 +1,6 @@
 import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type DragEvent, type ReactNode, type UIEvent } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
-import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import {
   Background,
   ConnectionLineType,
@@ -40,8 +39,10 @@ import { hasOpenModal, useTopModalDismiss } from '../utils/modalDismiss';
 import { subscribeWebSocket } from '@services/websocketHub';
 import {
   activateWorkflowVersion,
+  applyWorkflowDesignerPatch,
+  applyWorkflowNodeConfigPatch,
   applyRuntimeDefaults,
-  applySpecTemplate,
+  applyWorkflowSpecEditorDraft,
   archiveWorkflow,
   createWorkflowFromSource,
   deleteWorkflow,
@@ -62,6 +63,7 @@ import {
   fetchSpecTemplates,
   fetchStageJob,
   fetchWorkflowDetail,
+  fetchWorkflowSpecEditorDraft,
   fetchWorkflowVersionDetail,
   fetchWorkflowVersions,
   fetchWorkflowRun,
@@ -818,109 +820,6 @@ const stringifyConfigScalar = (value: unknown): string => {
   return formatJson(value);
 };
 
-const parseConfigScalar = (value: string): unknown => {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return '';
-  }
-  if (trimmed === 'true') {
-    return true;
-  }
-  if (trimmed === 'false') {
-    return false;
-  }
-  if (trimmed === 'null') {
-    return null;
-  }
-  const numeric = Number(trimmed);
-  if (trimmed !== '' && Number.isFinite(numeric) && String(numeric) === trimmed) {
-    return numeric;
-  }
-  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-    return JSON.parse(trimmed) as unknown;
-  }
-  return value;
-};
-
-const cloneConfigContainer = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return [...value];
-  }
-  if (value && typeof value === 'object') {
-    return { ...(value as Record<string, unknown>) };
-  }
-  return {};
-};
-
-const setConfigValueAtPath = (
-  source: Record<string, unknown>,
-  path: ConfigPathSegment[],
-  value: unknown
-): Record<string, unknown> => {
-  if (!path.length || path[0] === 'nodeId') {
-    return source;
-  }
-  const root = cloneConfigContainer(source) as Record<string, unknown>;
-  let cursor: Record<string, unknown> | unknown[] = root;
-  path.slice(0, -1).forEach((segment, index) => {
-    const nextSegment = path[index + 1];
-    const current = Array.isArray(cursor)
-      ? cursor[Number(segment)]
-      : (cursor as Record<string, unknown>)[String(segment)];
-    const next = cloneConfigContainer(
-      current && typeof current === 'object'
-        ? current
-        : typeof nextSegment === 'number'
-          ? []
-          : {}
-    ) as Record<string, unknown> | unknown[];
-    if (Array.isArray(cursor)) {
-      cursor[Number(segment)] = next;
-    } else {
-      (cursor as Record<string, unknown>)[String(segment)] = next;
-    }
-    cursor = next;
-  });
-  const last = path[path.length - 1];
-  if (Array.isArray(cursor)) {
-    cursor[Number(last)] = value;
-  } else {
-    (cursor as Record<string, unknown>)[String(last)] = value;
-  }
-  delete root.nodeId;
-  return root;
-};
-
-const addConfigValueAtPath = (
-  source: Record<string, unknown>,
-  parentPath: ConfigPathSegment[],
-  key: string,
-  value: unknown
-): Record<string, unknown> => {
-  const normalizedKey = key.trim();
-  const root = cloneConfigContainer(source) as Record<string, unknown>;
-  let cursor: Record<string, unknown> | unknown[] = root;
-  parentPath.forEach((segment) => {
-    const current = Array.isArray(cursor)
-      ? cursor[Number(segment)]
-      : (cursor as Record<string, unknown>)[String(segment)];
-    const next = cloneConfigContainer(current && typeof current === 'object' ? current : {}) as Record<string, unknown> | unknown[];
-    if (Array.isArray(cursor)) {
-      cursor[Number(segment)] = next;
-    } else {
-      (cursor as Record<string, unknown>)[String(segment)] = next;
-    }
-    cursor = next;
-  });
-  if (Array.isArray(cursor)) {
-    cursor.push(value);
-  } else if (normalizedKey && normalizedKey !== 'nodeId') {
-    (cursor as Record<string, unknown>)[normalizedKey] = value;
-  }
-  delete root.nodeId;
-  return root;
-};
-
 const getConfigValueAtPath = (source: Record<string, unknown>, path: ConfigPathSegment[]): unknown => {
   return path.reduce<unknown>(
     (current, segment) => (
@@ -932,37 +831,6 @@ const getConfigValueAtPath = (source: Record<string, unknown>, path: ConfigPathS
     ),
     source
   );
-};
-
-const deleteConfigValueAtPath = (
-  source: Record<string, unknown>,
-  path: ConfigPathSegment[]
-): Record<string, unknown> => {
-  if (!path.length || path[0] === 'nodeId') {
-    return source;
-  }
-  const root = cloneConfigContainer(source) as Record<string, unknown>;
-  let cursor: Record<string, unknown> | unknown[] = root;
-  path.slice(0, -1).forEach((segment) => {
-    const current = Array.isArray(cursor)
-      ? cursor[Number(segment)]
-      : (cursor as Record<string, unknown>)[String(segment)];
-    const next = cloneConfigContainer(current && typeof current === 'object' ? current : {}) as Record<string, unknown> | unknown[];
-    if (Array.isArray(cursor)) {
-      cursor[Number(segment)] = next;
-    } else {
-      (cursor as Record<string, unknown>)[String(segment)] = next;
-    }
-    cursor = next;
-  });
-  const last = path[path.length - 1];
-  if (Array.isArray(cursor)) {
-    cursor.splice(Number(last), 1);
-  } else {
-    delete (cursor as Record<string, unknown>)[String(last)];
-  }
-  delete root.nodeId;
-  return root;
 };
 
 const pathToDotName = (path: ConfigPathSegment[]): string =>
@@ -1120,7 +988,6 @@ const addSearchHistoryItem = (history: string[], value: string): string[] => {
   return [normalized, ...history.filter((item) => item !== normalized)].slice(0, SEARCH_HISTORY_LIMIT);
 };
 const cloneJson = <T,>(value: T): T => JSON.parse(JSON.stringify(value ?? null)) as T;
-const formatYaml = (value: unknown): string => dumpYaml(value ?? {}, { noRefs: true, lineWidth: 120 });
 
 const workflowDesignerSignature = (
   workflow: StudioWorkflowDefinition,
@@ -2455,14 +2322,6 @@ const setEeRuleEnabled = (
       }
     }
   };
-};
-
-const parseSpecEditorInput = (value: string, format: 'json' | 'yaml'): Record<string, unknown> => {
-  const parsed = format === 'yaml' ? loadYaml(value) : JSON.parse(value);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('SPEC editor input must be an object');
-  }
-  return parsed as Record<string, unknown>;
 };
 
 const countRuntimeRules = (spec: Record<string, unknown>, group: string): number => asArray(asRecord(spec.rules)[group]).length;
@@ -3829,9 +3688,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [configAddDraft, setConfigAddDraft] = useState<ConfigAddDraft>(null);
   const [specEditorKind, setSpecEditorKind] = useState<SpecEditorKind | null>(null);
   const [specEditorDraft, setSpecEditorDraft] = useState<Record<string, unknown>>({});
-  const [specEditorFormat, setSpecEditorFormat] = useState<'json' | 'yaml'>('json');
-  const [specEditorRawText, setSpecEditorRawText] = useState('');
-  const [specEditorRawError, setSpecEditorRawError] = useState<string | null>(null);
   const [riskTemplates, setRiskTemplates] = useState<StudioSpecTemplateListResponse['items']>([]);
   const [eeTemplates, setEeTemplates] = useState<StudioSpecTemplateListResponse['items']>([]);
   const [riskEeValidation, setRiskEeValidation] = useState<StudioRiskEEValidateResponse | null>(null);
@@ -3871,6 +3727,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [loadingWorkflowVersionTree, setLoadingWorkflowVersionTree] = useState(false);
   const [loadingWorkflowVersionNumber, setLoadingWorkflowVersionNumber] = useState<number | null>(null);
   const [workflowDesignerBaseline, setWorkflowDesignerBaseline] = useState<string | null>(null);
+  const [workflowDesignerDirtyFromBackend, setWorkflowDesignerDirtyFromBackend] = useState(false);
   const [isPrimaryRailCollapsed, setIsPrimaryRailCollapsed] = useState(false);
   const [isCreateWorkflowOpen, setIsCreateWorkflowOpen] = useState(false);
   const [isWorkflowSaveNotesModalOpen, setIsWorkflowSaveNotesModalOpen] = useState(false);
@@ -4125,46 +3982,40 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     [derivedSubscriptions, workflowDraft]
   );
   const isWorkflowDesignerDirty =
-    !!workflowDraft &&
-    workflowDesignerBaseline !== null &&
-    currentWorkflowDesignerSignature !== null &&
-    currentWorkflowDesignerSignature !== workflowDesignerBaseline;
+    workflowDesignerDirtyFromBackend ||
+    (
+      !!workflowDraft &&
+      workflowDesignerBaseline !== null &&
+      currentWorkflowDesignerSignature !== null &&
+      currentWorkflowDesignerSignature !== workflowDesignerBaseline
+    );
   const currentRiskSpec = (workflowDraft?.runtimeSpecs?.riskSpec ?? DEFAULT_RISK_SPEC) as Record<string, unknown>;
   const currentEeSpec = (workflowDraft?.runtimeSpecs?.eeSpec ?? DEFAULT_EE_SPEC) as Record<string, unknown>;
   const currentOrderSpec = mergeOrderSpecDefaults(workflowDraft?.runtimeSpecs?.orderSpec as Record<string, unknown> | undefined);
   const currentSimulationSpec = normalizeSimulationSpec(workflowDraft?.simulationSpec as Record<string, unknown> | undefined);
   const openSpecEditor = useCallback(
-    (kind: SpecEditorKind) => {
-      const nextDraft =
-        kind === 'risk'
-          ? cloneJson(currentRiskSpec)
-          : kind === 'ee'
-            ? cloneJson(currentEeSpec)
-            : kind === 'order'
-              ? cloneJson(currentOrderSpec)
-              : cloneJson(currentSimulationSpec);
+    async (kind: SpecEditorKind) => {
+      if (!selectedWorkflowId) {
+        return;
+      }
       setSpecEditorKind(kind);
-      setSpecEditorDraft(nextDraft);
-      setSpecEditorFormat('json');
-      setSpecEditorRawText(formatJson(nextDraft));
-      setSpecEditorRawError(null);
+      setSpecEditorDraft({});
+      setError(null);
+      try {
+        const response = await fetchWorkflowSpecEditorDraft(selectedWorkflowId, kind);
+        setSpecEditorDraft(cloneJson(response.draft));
+      } catch (loadError) {
+        setSpecEditorKind(null);
+        setError(loadError instanceof Error ? loadError.message : 'Failed to load spec editor draft.');
+      }
     },
-    [currentEeSpec, currentOrderSpec, currentRiskSpec, currentSimulationSpec]
+    [selectedWorkflowId]
   );
 
   const closeSpecEditor = useCallback(() => {
     setSpecEditorKind(null);
     setSpecEditorDraft({});
-    setSpecEditorRawText('');
-    setSpecEditorRawError(null);
   }, []);
-
-  useEffect(() => {
-    if (!specEditorKind || specEditorRawError) {
-      return;
-    }
-    setSpecEditorRawText(specEditorFormat === 'yaml' ? formatYaml(specEditorDraft) : formatJson(specEditorDraft));
-  }, [specEditorDraft, specEditorFormat, specEditorKind, specEditorRawError]);
 
   const handleSelectWorkflow = useCallback(
     (workflowId: string) => {
@@ -4197,8 +4048,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           patch.workflowVersion == null
             ? await fetchWorkflowDetail(workflowId)
             : await fetchWorkflowVersionDetail(workflowId, patch.workflowVersion);
-        const patchedWorkflow = applySimulationRecommendationOperations(response.workflow, patch.operations);
-        const validation = await validateWorkflow(workflowId, { workflow: patchedWorkflow });
+        const validation = await validateWorkflow(workflowId);
         const patchedNodeId = patch.operations
           .map((operation) => asString(operation.nodeId))
           .find((nodeId) => Boolean(nodeId));
@@ -5237,22 +5087,42 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     [switchActiveView]
   );
 
+  const applyDesignerPatch = useCallback(
+    async (payload: Parameters<typeof applyWorkflowDesignerPatch>[1]): Promise<StudioWorkflowValidateResponse | null> => {
+      if (!selectedWorkflowId) {
+        return null;
+      }
+      try {
+        const response = await applyWorkflowDesignerPatch(selectedWorkflowId, payload);
+        setValidationResult(response);
+        if (!response.ok || response.issues.some((issue) => issue.severity === 'error')) {
+          setError(response.issues.find((issue) => issue.severity === 'error')?.message ?? 'Workflow validation failed.');
+          return null;
+        }
+        setWorkflowDraft(response.normalizedWorkflow);
+        setWorkflowDesignerDirtyFromBackend(Boolean(response.isDirty));
+        setError(null);
+        return response;
+      } catch (patchError) {
+        setError(patchError instanceof Error ? patchError.message : 'Failed to update workflow designer.');
+        return null;
+      }
+    },
+    [selectedWorkflowId]
+  );
+
   const persistNodePositions = useCallback(
     (positionUpdates: Array<{ nodeId: string; position: NodePosition }>) => {
       if (!positionUpdates.length) {
         return;
       }
-      updateWorkflowDraft((current) => {
-        const nextPositions = {
-          ...readNodePositions(current)
-        };
-        positionUpdates.forEach((item) => {
-          nextPositions[item.nodeId] = item.position;
-        });
-        return withNodePositions(current, nextPositions);
+      const positions = Object.fromEntries(positionUpdates.map((item) => [item.nodeId, item.position]));
+      void applyDesignerPatch({
+        operation: 'set_node_positions',
+        positions
       });
     },
-    [updateWorkflowDraft]
+    [applyDesignerPatch]
   );
 
   const handleFlowNodesChange = useCallback(
@@ -5274,30 +5144,16 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
   const deleteWorkflowNode = useCallback(
     (nodeId: string) => {
-      updateWorkflowDraft((current) => {
-        const remainingNodes = current.nodes.filter((node) => node.nodeId !== nodeId);
-        const remainingEdges = current.edges.filter((edge) => edge.fromNodeId !== nodeId && edge.toNodeId !== nodeId);
-        const nextPositions = {
-          ...readNodePositions(current)
-        };
-        delete nextPositions[nodeId];
-        return withNodePositions(
-          {
-            ...current,
-            nodes: remainingNodes,
-            edges: remainingEdges,
-            outputNodeId:
-              current.outputNodeId === nodeId ? remainingNodes[remainingNodes.length - 1]?.nodeId ?? null : current.outputNodeId
-          },
-          nextPositions
-        );
+      void applyDesignerPatch({
+        operation: 'delete_node',
+        nodeId
       });
       const nextSelectedNodeId = workflowDraft?.nodes.find((item) => item.nodeId !== nodeId)?.nodeId ?? null;
       setSelectedEditorNodeId((previous) => (previous === nodeId ? nextSelectedNodeId : previous));
       setSelectedRunNodeId((previous) => (previous === nodeId ? nextSelectedNodeId : previous));
       setSelectedRunNodeDetail((previous) => (previous?.nodeId === nodeId ? null : previous));
     },
-    [updateWorkflowDraft, workflowDraft?.nodes]
+    [applyDesignerPatch, workflowDraft?.nodes]
   );
 
   const createWorkflowEdge = useCallback(
@@ -5319,20 +5175,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       if (duplicate) {
         return;
       }
-      updateWorkflowDraft((current) => ({
-        ...current,
-        edges: [
-          ...current.edges,
-          {
-            fromNodeId,
-            toNodeId,
-            toInputKey: inputKey,
-            fromPath: resolveNodePrimaryFromPath(sourceDefinition)
-          }
-        ]
-      }));
+      void applyDesignerPatch({
+        operation: 'add_edge',
+        fromNodeId,
+        toNodeId,
+        toInputKey: inputKey,
+        fromPath: resolveNodePrimaryFromPath(sourceDefinition)
+      });
     },
-    [updateWorkflowDraft, workflowDraft]
+    [applyDesignerPatch, workflowDraft]
   );
 
   const handleFlowConnect = useCallback(
@@ -5370,25 +5221,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       if (!workflowDraft) {
         return;
       }
-      const definition = nodeRegistryRef.current.find((item) => item.nodeType === nodeType);
-      if (!definition) {
-        return;
-      }
-      const existingIds = new Set(workflowDraft.nodes.map((item) => item.nodeId));
-      const nextNodeId = buildNodeId(definition.nodeType, existingIds);
-      const requiredKeys = Array.isArray((definition.configSchema as { required?: unknown }).required)
-        ? ((definition.configSchema as { required?: unknown }).required as unknown[]).filter(
-            (item): item is string => typeof item === 'string'
-          )
-        : [];
-      const nextNode: StudioWorkflowNodeDefinition = {
-        nodeId: nextNodeId,
-        type: definition.nodeType,
-        title: definition.title,
-        description: definition.description,
-        enabled: true,
-        config: Object.fromEntries(requiredKeys.map((key) => [key, '']))
-      };
       const viewport = flowInstanceRef.current?.getViewport();
       const wrapperRect = flowWrapperRef.current?.getBoundingClientRect();
       const fallbackPosition =
@@ -5402,22 +5234,19 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               y: 32 + Math.floor(workflowDraft.nodes.length / 3) * 160
             };
       const resolvedPosition = clampFlowPosition(nextPosition ?? fallbackPosition);
-      updateWorkflowDraft((current) =>
-        withNodePositions(
-          {
-            ...current,
-            nodes: [...current.nodes, nextNode]
-          },
-          {
-            ...readNodePositions(current),
-            [nextNodeId]: resolvedPosition
-          }
-        )
-      );
-      selectWorkflowNode(nextNodeId);
-      setDetailTab('designer');
+      void applyDesignerPatch({
+        operation: 'add_node',
+        nodeType,
+        position: resolvedPosition
+      }).then((response) => {
+        const addedNode = response?.normalizedWorkflow.nodes.find((node) => !workflowDraft.nodes.some((item) => item.nodeId === node.nodeId));
+        if (addedNode) {
+          selectWorkflowNode(addedNode.nodeId);
+        }
+        setDetailTab('designer');
+      });
     },
-    [clampFlowPosition, selectWorkflowNode, updateWorkflowDraft, workflowDraft]
+    [applyDesignerPatch, clampFlowPosition, selectWorkflowNode, workflowDraft]
   );
 
   const handleFlowDrop = useCallback(
@@ -5491,120 +5320,93 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
   };
 
-  const updateSelectedNodeConfig = useCallback(
-    (nextConfig: Record<string, unknown>) => {
-      if (!selectedEditorNodeId) {
-        return;
+  const applyBackendWorkflowDraft = useCallback(
+    (response: StudioWorkflowValidateResponse): boolean => {
+      setValidationResult(response);
+      if (!response.ok || response.issues.some((issue) => issue.severity === 'error')) {
+        setError(response.issues.find((issue) => issue.severity === 'error')?.message ?? 'Workflow validation failed.');
+        return false;
       }
-      updateWorkflowDraft((current) => {
-        const selectedNode = current.nodes.find((node) => node.nodeId === selectedEditorNodeId);
-        const nextWorkflow = {
-          ...current,
-          nodes: current.nodes.map((node) =>
-            node.nodeId === selectedEditorNodeId
-              ? {
-                  ...node,
-                  config: nextConfig
-                }
-              : node
-          )
-        };
-        return selectedNode ? syncWorkflowPrimarySymbolFromMarketNode(nextWorkflow, selectedNode, nextConfig) : nextWorkflow;
-      });
+      setWorkflowDraft(response.normalizedWorkflow);
+      setWorkflowDesignerDirtyFromBackend(Boolean(response.isDirty));
       setError(null);
+      return true;
     },
-    [selectedEditorNodeId, updateWorkflowDraft]
+    []
+  );
+
+  const applySelectedNodeConfigPatch = useCallback(
+    async (payload: { operation: 'set' | 'add' | 'delete'; path: ConfigPathSegment[]; key?: ConfigPathSegment | null; value?: unknown }) => {
+      if (!workflowDraft || !selectedWorkflowId || !selectedEditorNodeId) {
+        return false;
+      }
+      try {
+        const response = await applyWorkflowNodeConfigPatch(selectedWorkflowId, selectedEditorNodeId, {
+          operation: payload.operation,
+          path: payload.path,
+          key: payload.key ?? null,
+          value: payload.value
+        });
+        return applyBackendWorkflowDraft(response);
+      } catch (patchError) {
+        setError(patchError instanceof Error ? patchError.message : 'Failed to update node config.');
+        return false;
+      }
+    },
+    [applyBackendWorkflowDraft, selectedEditorNodeId, selectedWorkflowId, workflowDraft]
   );
 
   const commitConfigEditorDraft = useCallback(() => {
     if (!selectedEditorNode || !configEditorDraft) {
       return;
     }
-    try {
-      const valueOptions = getConfigValueOptions(
-        selectedEditorNodeDefinition,
-        configEditorDraft.path,
-        getConfigValueAtPath(selectedEditorNode.config ?? {}, configEditorDraft.path)
-      );
-      if (valueOptions.length > 0 && !valueOptions.map(optionToInputValue).includes(configEditorDraft.value.trim())) {
-        setError(`Config value must be one of: ${valueOptions.map(optionToInputValue).join(', ')}`);
-        return;
-      }
-      const nextValue = parseConfigScalar(configEditorDraft.value);
-      updateSelectedNodeConfig(setConfigValueAtPath(selectedEditorNode.config ?? {}, configEditorDraft.path, nextValue));
+    void applySelectedNodeConfigPatch({
+      operation: 'set',
+      path: configEditorDraft.path,
+      value: configEditorDraft.value
+    }).then((ok) => {
+      if (ok) {
       setConfigEditorDraft(null);
-    } catch (parseError) {
-      setError(parseError instanceof Error ? parseError.message : 'Invalid config value');
-    }
-  }, [configEditorDraft, selectedEditorNode, selectedEditorNodeDefinition, updateSelectedNodeConfig]);
+      }
+    });
+  }, [applySelectedNodeConfigPatch, configEditorDraft, selectedEditorNode]);
 
   const commitConfigAddDraft = useCallback(() => {
     if (!selectedEditorNode || !configAddDraft) {
       return;
     }
-    try {
-      const parentValue = getConfigValueAtPath(selectedEditorNode.config ?? {}, configAddDraft.parentPath);
-      const normalizedKey = configAddDraft.key.trim();
-      const keyOptions = getConfigKeyOptions(selectedEditorNodeDefinition, configAddDraft.parentPath, parentValue);
-      if (!Array.isArray(parentValue) && !normalizedKey) {
-        setError('Config property key is required.');
-        return;
-      }
-      if (!Array.isArray(parentValue) && keyOptions.length > 0 && !keyOptions.includes(normalizedKey)) {
-        setError(`Config property key must be one of: ${keyOptions.join(', ')}`);
-        return;
-      }
-      const valuePath = Array.isArray(parentValue)
-        ? [...configAddDraft.parentPath, 0]
-        : [...configAddDraft.parentPath, normalizedKey];
-      const valueOptions = getConfigValueOptions(selectedEditorNodeDefinition, valuePath, configAddDraft.value);
-      if (valueOptions.length > 0 && !valueOptions.map(optionToInputValue).includes(configAddDraft.value.trim())) {
-        setError(`Config value must be one of: ${valueOptions.map(optionToInputValue).join(', ')}`);
-        return;
-      }
-      const nextValue = parseConfigScalar(configAddDraft.value);
-      updateSelectedNodeConfig(
-        addConfigValueAtPath(selectedEditorNode.config ?? {}, configAddDraft.parentPath, configAddDraft.key, nextValue)
-      );
-      setConfigAddDraft(null);
-    } catch (parseError) {
-      setError(parseError instanceof Error ? parseError.message : 'Invalid config value');
+    const parentValue = getConfigValueAtPath(selectedEditorNode.config ?? {}, configAddDraft.parentPath);
+    const normalizedKey = configAddDraft.key.trim();
+    if (!Array.isArray(parentValue) && !normalizedKey) {
+      setError('Config property key is required.');
+      return;
     }
-  }, [configAddDraft, selectedEditorNode, selectedEditorNodeDefinition, updateSelectedNodeConfig]);
+    void applySelectedNodeConfigPatch({
+      operation: 'add',
+      path: configAddDraft.parentPath,
+      key: Array.isArray(parentValue) ? 0 : normalizedKey,
+      value: configAddDraft.value
+    }).then((ok) => {
+      if (ok) {
+      setConfigAddDraft(null);
+      }
+    });
+  }, [applySelectedNodeConfigPatch, configAddDraft, selectedEditorNode]);
 
   const deleteSelectedNodeConfigAtPath = useCallback(
     (path: ConfigPathSegment[]) => {
       if (!selectedEditorNode) {
         return;
       }
-      updateSelectedNodeConfig(deleteConfigValueAtPath(selectedEditorNode.config ?? {}, path));
-      setConfigEditorDraft((current) => (current && current.path.join('.') === path.join('.') ? null : current));
-      setConfigAddDraft((current) => (current && current.parentPath.join('.') === path.join('.') ? null : current));
-    },
-    [selectedEditorNode, updateSelectedNodeConfig]
-  );
-
-  const applySpecEditorDraftToWorkflow = (kind: SpecEditorKind, draft: Record<string, unknown>) => {
-    updateWorkflowDraft((current) => {
-      if (kind === 'simulation') {
-        return {
-          ...current,
-          simulationSpec: cloneJson(normalizeSimulationSpec(draft))
-        };
-      }
-      return {
-        ...current,
-        runtimeSpecs: {
-          ...(current.runtimeSpecs ?? {}),
-          riskSpec: kind === 'risk' ? cloneJson(draft) : current.runtimeSpecs?.riskSpec ?? {},
-          eeSpec: kind === 'ee' ? cloneJson(draft) : current.runtimeSpecs?.eeSpec ?? {},
-          orderSpec: kind === 'order'
-            ? mergeOrderSpecDefaults(draft)
-            : mergeOrderSpecDefaults(current.runtimeSpecs?.orderSpec as Record<string, unknown> | undefined)
+      void applySelectedNodeConfigPatch({ operation: 'delete', path }).then((ok) => {
+        if (ok) {
+          setConfigEditorDraft((current) => (current && current.path.join('.') === path.join('.') ? null : current));
+          setConfigAddDraft((current) => (current && current.parentPath.join('.') === path.join('.') ? null : current));
         }
-      };
-    });
-  };
+      });
+    },
+    [applySelectedNodeConfigPatch, selectedEditorNode]
+  );
 
   const selectAndApplySpecEditorDraft = (draft: Record<string, unknown>) => {
     if (!specEditorKind) {
@@ -5612,69 +5414,46 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
     const nextDraft = cloneJson(draft);
     setSpecEditorDraft(nextDraft);
-    applySpecEditorDraftToWorkflow(specEditorKind, nextDraft);
-    setStatus('Template applied to workflow draft.');
+    setStatus('Template applied to editor draft.');
     setError(null);
   };
 
-  const selectAndApplyBackendSpecTemplate = async (kind: 'risk' | 'ee', templateId: string) => {
+  const selectSpecTemplate = (kind: 'risk' | 'ee', templateId: string) => {
     if (!specEditorKind || specEditorKind !== kind) {
       return;
     }
-    try {
-      const response = await applySpecTemplate({
-        kind,
-        templateId,
-        workflow: workflowDraft,
-        workflowId: workflowDraft?.workflowId ?? selectedWorkflowId,
-        currentSpec: specEditorDraft
-      });
-      selectAndApplySpecEditorDraft(response.spec);
-      if (response.validation) {
-        setRiskEeValidation(response.validation);
-        if (!response.validation.ok) {
-          setError('Template applied, but Runtime Rules validation still has errors.');
-          return;
-        }
-      }
-      setError(null);
-    } catch (templateError) {
-      setError(templateError instanceof Error ? templateError.message : 'Failed to apply spec template.');
-    }
-  };
-
-  const handleApplySpecEditor = () => {
-    if (!specEditorKind) {
-      return;
-    }
-    applySpecEditorDraftToWorkflow(specEditorKind, specEditorDraft);
-    setStatus('Spec applied to workflow draft.');
+    setSpecEditorDraft((current) => (
+      kind === 'risk'
+        ? { ...current, templateId, riskSpecId: String(current.riskSpecId || templateId) }
+        : {
+            ...current,
+            eeSpecId: String(current.eeSpecId || templateId.replace('ee_template.', 'ee.')),
+            strategyEESpec: {
+              ...asRecord(current.strategyEESpec),
+              templateId
+            }
+          }
+    ));
+    setRiskEeValidation(null);
+    setStatus('Template selected. Apply the spec editor to update the workflow draft.');
     setError(null);
-    closeSpecEditor();
   };
 
-  const handleSpecEditorFormatChange = (nextFormat: 'json' | 'yaml') => {
-    if (nextFormat === specEditorFormat) {
+  const handleApplySpecEditor = async () => {
+    if (!specEditorKind || !workflowDraft || !selectedWorkflowId) {
       return;
     }
     try {
-      const parsed = parseSpecEditorInput(specEditorRawText, specEditorFormat);
-      setSpecEditorDraft(parsed);
-      setSpecEditorRawText(nextFormat === 'yaml' ? formatYaml(parsed) : formatJson(parsed));
-      setSpecEditorFormat(nextFormat);
-      setSpecEditorRawError(null);
-    } catch (formatError) {
-      setSpecEditorRawError(formatError instanceof Error ? formatError.message : 'Failed to switch SPEC format.');
-    }
-  };
-
-  const handleSpecEditorRawChange = (value: string) => {
-    setSpecEditorRawText(value);
-    try {
-      setSpecEditorDraft(parseSpecEditorInput(value, specEditorFormat));
-      setSpecEditorRawError(null);
-    } catch (parseError) {
-      setSpecEditorRawError(parseError instanceof Error ? parseError.message : 'Invalid SPEC source.');
+      const response = await applyWorkflowSpecEditorDraft(selectedWorkflowId, specEditorKind, {
+        draft: specEditorDraft
+      });
+      if (!applyBackendWorkflowDraft(response)) {
+        return;
+      }
+      setStatus('Spec applied to workflow draft. Use Save Workflow to persist it.');
+      closeSpecEditor();
+    } catch (applyError) {
+      setError(applyError instanceof Error ? applyError.message : 'Failed to apply spec editor draft.');
     }
   };
 
@@ -5791,13 +5570,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         return false;
       }
       const response = await saveWorkflow(selectedWorkflowId, {
-        workflow: nextWorkflow,
         sourceWorkspaceId: workflowDetail.sourceWorkspaceId,
         changeNote: normalizedChangeNote
       });
       setWorkflowDetail(response);
       setWorkflowDraft(response.workflow);
       setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
+      setWorkflowDesignerDirtyFromBackend(false);
       setPendingWorkflowSaveChangeNote(null);
       setStatus('Workflow saved.');
       await refreshBase(response.workflow.workflowId);
@@ -5918,9 +5697,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         setError('Selected Runtime Rules are still invalid. Review the Risk / EE issues before saving.');
         return;
       }
-      const nextWorkflow = buildWorkflowWithRuntimeSubscriptions(defaults.workflow);
       const response = await saveWorkflow(selectedWorkflowId, {
-        workflow: nextWorkflow,
         sourceWorkspaceId: workflowDetail.sourceWorkspaceId,
         changeNote: normalizedChangeNote
       });
@@ -6070,7 +5847,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
     try {
       setStatus(null);
-      const response = await validateWorkflow(selectedWorkflowId, { workflow: workflowDraft });
+      const response = await validateWorkflow(selectedWorkflowId);
       setValidationResult(response);
       setDetailTab('checks');
     } catch (validateError) {
@@ -6166,12 +5943,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         sourceWorkspaceId: workflowDetail.sourceWorkspaceId,
         changeNote: 'Update workflow from manual JSON/YAML source'
       });
-      setWorkflowDetail(saved);
-      setWorkflowDraft(saved.workflow);
-      setWorkflowDesignerBaseline(workflowDesignerSignature(saved.workflow, deriveWorkflowSubscriptions(saved.workflow)));
+      if (!applyBackendWorkflowDraft(saved)) {
+        setWorkflowSourceIssues(saved.issues ?? []);
+        setWorkflowSourceError(saved.issues.find((issue) => issue.severity === 'error')?.message ?? 'Validation failed.');
+        return;
+      }
       setIsWorkflowSourceModalOpen(false);
-      await refreshBase(saved.workflow.workflowId);
-      setStatus('Workflow source saved.');
+      setStatus('Workflow source applied to draft. Use Save Workflow to persist it.');
     } catch (error) {
       setWorkflowSourceError(error instanceof Error ? error.message : 'Failed to save workflow source.');
     } finally {
@@ -6179,6 +5957,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
   }, [
     refreshBase,
+    applyBackendWorkflowDraft,
     selectedWorkflowId,
     workflowDraft,
     workflowDetail,
@@ -6190,7 +5969,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       return;
     }
     try {
-      const response = await resolveWorkflowBindings(selectedWorkflowId, { workflow: workflowDraft });
+      const response = await resolveWorkflowBindings(selectedWorkflowId);
       setBindingResolution(response);
       setDetailTab('checks');
     } catch (resolveError) {
@@ -6638,16 +6417,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       if (!sourceWorkspaceId) {
         throw new Error('No active workspace is available for saving the generated workflow.');
       }
-      const workflow = normalizeGeneratedWorkflowDraft(draftContent, workflowId);
-      if (agentDialogMode === 'research-workflow' && agentResearchSource) {
-        workflow.metadata = {
-          ...(workflow.metadata ?? {}),
-          researchSourceId: agentResearchSource.sourceId,
-          generatedFromResearch: true
-        };
-      }
       const response = await saveWorkflow(workflowId, {
-        workflow,
         sourceWorkspaceId,
         changeNote: 'Save agent-generated workflow draft'
       });
@@ -6906,32 +6676,31 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     if (!edgeDraft.fromNodeId || !edgeDraft.toNodeId || !edgeDraft.toInputKey.trim()) {
       return;
     }
-    updateWorkflowDraft((current) => ({
-      ...current,
-      edges: [
-        ...current.edges,
-        {
-          fromNodeId: edgeDraft.fromNodeId,
-          toNodeId: edgeDraft.toNodeId,
-          toInputKey: edgeDraft.toInputKey.trim(),
-          fromPath: edgeDraft.fromPath.trim() || DEFAULT_EDGE_PATH
-        }
-      ]
-    }));
-    setEdgeDraft({
-      fromNodeId: '',
-      toNodeId: '',
-      toInputKey: '',
-      fromPath: DEFAULT_EDGE_PATH
+    void applyDesignerPatch({
+      operation: 'add_edge',
+      fromNodeId: edgeDraft.fromNodeId,
+      toNodeId: edgeDraft.toNodeId,
+      toInputKey: edgeDraft.toInputKey.trim(),
+      fromPath: edgeDraft.fromPath.trim() || DEFAULT_EDGE_PATH
+    }).then((response) => {
+      if (!response) {
+        return;
+      }
+      setEdgeDraft({
+        fromNodeId: '',
+        toNodeId: '',
+        toInputKey: '',
+        fromPath: DEFAULT_EDGE_PATH
+      });
+      setIsEdgeAddModalOpen(false);
     });
-    setIsEdgeAddModalOpen(false);
   };
 
   const handleDeleteEdge = (index: number) => {
-    updateWorkflowDraft((current) => ({
-      ...current,
-      edges: current.edges.filter((_, edgeIndex) => edgeIndex !== index)
-    }));
+    void applyDesignerPatch({
+      operation: 'delete_edge',
+      edgeIndex: index
+    });
   };
 
   const renderConfigValueControl = (path: ConfigPathSegment[], value: unknown, editing: boolean): ReactNode => {
@@ -6940,8 +6709,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     const editValue = configEditorDraft?.value ?? '';
     const datalistId = `config-value-options-${path.join('-')}`;
     const commitSelectValue = (nextValue: string) => {
-      updateSelectedNodeConfig(setConfigValueAtPath(selectedEditorNode?.config ?? {}, path, parseConfigScalar(nextValue)));
-      setConfigEditorDraft(null);
+      void applySelectedNodeConfigPatch({ operation: 'set', path, value: nextValue }).then((ok) => {
+        if (ok) {
+          setConfigEditorDraft(null);
+        }
+      });
     };
     if (editing) {
       if (hasOptions) {
@@ -8014,7 +7786,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 <button
                   type="button"
                   className={styles.secondaryButton}
-                  onClick={() => void selectAndApplyBackendSpecTemplate('risk', 'risk_template.minimal_guardrails')}
+                  onClick={() => selectSpecTemplate('risk', 'risk_template.minimal_guardrails')}
                 >
                   Minimal Guardrails
                 </button>
@@ -8022,7 +7794,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <button
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() => void selectAndApplyBackendSpecTemplate('risk', 'risk_template.trend_guardrails')}
+                    onClick={() => selectSpecTemplate('risk', 'risk_template.trend_guardrails')}
                   >
                     Trend Guardrails
                   </button>
@@ -8031,7 +7803,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <button
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() => void selectAndApplyBackendSpecTemplate('risk', 'risk_template.position_loss_controls')}
+                    onClick={() => selectSpecTemplate('risk', 'risk_template.position_loss_controls')}
                   >
                     Position Loss Controls
                   </button>
@@ -8133,7 +7905,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     <button
                       type="button"
                       className={styles.secondaryButton}
-                      onClick={() => void selectAndApplyBackendSpecTemplate('ee', String(template.templateId))}
+                      onClick={() => selectSpecTemplate('ee', String(template.templateId))}
                     >
                       {String(template.templateId).replace('ee_template.', '')}
                     </button>
@@ -8143,7 +7915,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <button
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() => void selectAndApplyBackendSpecTemplate('ee', 'ee_template.default_layered')}
+                    onClick={() => selectSpecTemplate('ee', 'ee_template.default_layered')}
                   >
                     Default Layered
                   </button>
@@ -8924,42 +8696,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               </div>
             </>
           ) : null}
-          <div className={styles.checkSection}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Raw SPEC</div>
-                <h3 className={styles.sectionTitle}>Source Sync</h3>
-              </div>
-              <div className={styles.cardActions}>
-                <button
-                  type="button"
-                  className={specEditorFormat === 'json' ? styles.primaryButton : styles.secondaryButton}
-                  onClick={() => handleSpecEditorFormatChange('json')}
-                >
-                  JSON
-                </button>
-                <button
-                  type="button"
-                  className={specEditorFormat === 'yaml' ? styles.primaryButton : styles.secondaryButton}
-                  onClick={() => handleSpecEditorFormatChange('yaml')}
-                >
-                  YAML
-                </button>
-              </div>
-            </div>
-            <textarea
-              className={styles.configEditor}
-              value={specEditorRawText}
-              onChange={(event) => handleSpecEditorRawChange(event.target.value)}
-              spellCheck={false}
-            />
-            {specEditorRawError ? <div className={styles.errorBanner}>{specEditorRawError}</div> : null}
-          </div>
           <div className={clsx(styles.cardActions, styles.modalStickyActions)}>
             <button type="button" className={styles.secondaryButton} onClick={closeSpecEditor}>
               Cancel
             </button>
-            <button type="button" className={styles.primaryButton} onClick={handleApplySpecEditor} disabled={!!specEditorRawError}>
+            <button type="button" className={styles.primaryButton} onClick={() => void handleApplySpecEditor()}>
               Apply to Workflow
             </button>
           </div>
@@ -9343,7 +9084,19 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           <button type="button" className={styles.secondaryButton} onClick={openWorkflowSourceModal}>
             Edit
           </button>
-          <button type="button" className={styles.secondaryButton} onClick={() => updateWorkflowDraft((current) => withNodePositions(current, autoLayoutPositions(current.nodes)))}>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={() => {
+              if (!workflowDraft) {
+                return;
+              }
+              void applyDesignerPatch({
+                operation: 'set_node_positions',
+                positions: autoLayoutPositions(workflowDraft.nodes)
+              });
+            }}
+          >
             Auto Layout
           </button>
           <details className={styles.runMenu}>
@@ -9388,7 +9141,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <div className={styles.sectionEyebrow}>{item.eyebrow}</div>
                   <h4 className={styles.configBlockTitle}>{item.title}</h4>
                 </div>
-                <button type="button" className={styles.compactEditButton} onClick={() => openSpecEditor(item.kind)}>
+                <button type="button" className={styles.compactEditButton} onClick={() => void openSpecEditor(item.kind)}>
                   Edit
                 </button>
               </div>
