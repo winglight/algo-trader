@@ -2737,9 +2737,15 @@ class StudioResearchService:
         command = self._resolve_youtube_caption_command()
         if command is None:
             raise RuntimeError("yt-dlp is not installed in the Strategy Studio service container")
+        metadata = await self._download_youtube_metadata_async(command, url)
+        metadata_candidate = self._youtube_metadata_candidate(metadata, url)
         subtitle = await self._download_youtube_subtitle_async(command, url)
         if not subtitle or not subtitle.get("text"):
             raise RuntimeError("No native YouTube subtitles were found for this video")
+        title = str(metadata_candidate.get("title") or source.get("title") or "").strip()
+        description = str(metadata_candidate.get("summary") or source_json.get("description") or "").strip()
+        if description:
+            source_json["description"] = description
         source_json.update(
             {
                 "subtitleText": subtitle["text"],
@@ -2752,10 +2758,11 @@ class StudioResearchService:
             }
         )
         content_hash = hashlib.sha256(
-            f"{source.get('title')}\n{source_json.get('description')}\n{subtitle['text']}".encode("utf-8")
+            f"{title or source.get('title')}\n{source_json.get('description')}\n{subtitle['text']}".encode("utf-8")
         ).hexdigest()
         updated_source = await self._repository.update_source_payload(
             source_id,
+            title=title[:512] if title else None,
             raw_content_hash=content_hash,
             source=source_json,
         )
@@ -3209,6 +3216,14 @@ class StudioResearchService:
             raise RuntimeError("yt-dlp is not installed in the Strategy Studio service container")
         if progress_callback is not None:
             await progress_callback(f"resolved yt-dlp command: {command}")
+            await progress_callback(f"fetching YouTube video metadata for {url}")
+        metadata = await self._download_youtube_metadata_async(command, url, progress_callback=progress_callback)
+        metadata_candidate = self._youtube_metadata_candidate(metadata, url)
+        if progress_callback is not None:
+            await progress_callback(
+                "yt-dlp metadata completed: "
+                f"title={metadata_candidate.get('title')!r}, descriptionChars={len(str(metadata_candidate.get('summary') or ''))}"
+            )
             await progress_callback(f"starting yt-dlp subtitle download for {url}")
         subtitle = await self._download_youtube_subtitle_async(command, url, progress_callback=progress_callback)
         if not subtitle or not subtitle.get("text"):
@@ -3218,14 +3233,21 @@ class StudioResearchService:
                 "yt-dlp subtitle download completed: "
                 f"language={subtitle['language']}, format={subtitle['format']}, chars={len(subtitle['text'])}"
             )
-        title = str(source.get("title") or "").strip() or self._placeholder_title_from_url("youtube", url)
+        title = str(metadata_candidate.get("title") or source.get("title") or "").strip() or self._placeholder_title_from_url("youtube", url)
+        summary = str(
+            metadata_candidate.get("summary")
+            or (source.get("source") or {}).get("description")
+            or source.get("title")
+            or url
+        ).strip()
         return {
             "url": self._normalize_candidate_url("youtube", url),
             "title": title,
-            "summary": str((source.get("source") or {}).get("description") or source.get("title") or url).strip(),
-            "published_at": None,
-            "author": source.get("author"),
-            "media_urls": [],
+            "summary": summary,
+            "published_at": metadata_candidate.get("published_at"),
+            "author": metadata_candidate.get("author") or source.get("author"),
+            "media_urls": metadata_candidate.get("media_urls") or [],
+            "duration": metadata_candidate.get("duration"),
             "subtitle_text": subtitle["text"],
             "subtitle_language": subtitle["language"],
             "subtitle_format": subtitle["format"],
@@ -4577,6 +4599,20 @@ class StudioResearchService:
             candidate["subtitle_source"] = "missing_command"
             return candidate
         try:
+            metadata = self._download_youtube_metadata(command, url)
+        except Exception as exc:
+            candidate["metadata_source"] = f"failed: {exc}"
+        else:
+            metadata_candidate = self._youtube_metadata_candidate(metadata, url)
+            if metadata_candidate.get("title"):
+                candidate["title"] = metadata_candidate["title"]
+            if metadata_candidate.get("summary"):
+                candidate["summary"] = metadata_candidate["summary"]
+            for key in ("author", "published_at", "duration", "media_urls", "video_id"):
+                if metadata_candidate.get(key):
+                    candidate[key] = metadata_candidate[key]
+            candidate["metadata_source"] = command
+        try:
             subtitle = self._download_youtube_subtitle(command, url)
         except Exception as exc:
             candidate["subtitle_source"] = f"failed: {exc}"
@@ -4586,8 +4622,6 @@ class StudioResearchService:
             candidate["subtitle_language"] = subtitle["language"]
             candidate["subtitle_format"] = subtitle["format"]
             candidate["subtitle_source"] = command
-            if subtitle["text"]:
-                candidate["summary"] = subtitle["text"]
         return candidate
 
     @classmethod
@@ -4624,6 +4658,56 @@ class StudioResearchService:
             if result.returncode != 0:
                 raise RuntimeError((result.stderr or result.stdout or "subtitle download failed").strip()[-500:])
             return self._subtitle_from_download_dir(Path(tmp_dir))
+
+    def _download_youtube_metadata(self, command: str, url: str) -> dict[str, Any]:
+        result = subprocess.run(
+            self._youtube_metadata_args(command, url),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise RuntimeError((result.stderr or result.stdout or "metadata extraction failed").strip()[-500:])
+        try:
+            metadata = json.loads(result.stdout or "{}")
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("yt-dlp metadata was not valid JSON") from exc
+        if not isinstance(metadata, dict):
+            raise RuntimeError("yt-dlp metadata did not return an object")
+        return metadata
+
+    async def _download_youtube_metadata_async(
+        self,
+        command: str,
+        url: str,
+        *,
+        progress_callback: Callable[[str], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
+        args = self._youtube_metadata_args(command, url)
+        if progress_callback is not None:
+            await progress_callback(
+                f"running yt-dlp metadata command: {self._youtube_subtitle_command_display(args)}"
+            )
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+        if process.returncode != 0:
+            message = (stderr or stdout or b"metadata extraction failed").decode("utf-8", errors="replace")
+            if progress_callback is not None:
+                await progress_callback(f"yt-dlp metadata command failed with exit code {process.returncode}: {message.strip()[-500:]}")
+            raise RuntimeError(message.strip()[-500:])
+        try:
+            metadata = json.loads(stdout.decode("utf-8", errors="replace") or "{}")
+        except json.JSONDecodeError as exc:
+            if progress_callback is not None:
+                await progress_callback("yt-dlp metadata was not valid JSON")
+            raise RuntimeError("yt-dlp metadata was not valid JSON") from exc
+        if not isinstance(metadata, dict):
+            raise RuntimeError("yt-dlp metadata did not return an object")
+        return metadata
 
     async def _download_youtube_subtitle_async(
         self,
@@ -4747,6 +4831,63 @@ class StudioResearchService:
             "--dump-single-json",
             url,
         ]
+
+    def _youtube_metadata_candidate(self, metadata: dict[str, Any], url: str) -> dict[str, Any]:
+        title = self._clean_youtube_title(str(metadata.get("title") or "").strip())
+        description = self._clean_youtube_description(str(metadata.get("description") or "").strip())
+        candidate: dict[str, Any] = {
+            **self._youtube_metadata_from_url(url),
+            "summary": description,
+            "published_at": self._youtube_published_at_from_metadata(metadata),
+        }
+        if title:
+            candidate["title"] = title
+        author = str(metadata.get("uploader") or metadata.get("channel") or "").strip()
+        if author:
+            candidate["author"] = author
+        duration = metadata.get("duration")
+        if isinstance(duration, (int, float)) and duration > 0:
+            candidate["duration"] = int(duration)
+        thumbnail = str(metadata.get("thumbnail") or "").strip()
+        if thumbnail:
+            candidate["media_urls"] = [thumbnail]
+        return candidate
+
+    @staticmethod
+    def _clean_youtube_description(raw_description: str) -> str:
+        text = html.unescape(raw_description).replace("\r\n", "\n").replace("\r", "\n")
+        lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
+        compact: list[str] = []
+        previous_blank = False
+        for line in lines:
+            if not line:
+                if compact and not previous_blank:
+                    compact.append("")
+                previous_blank = True
+                continue
+            compact.append(line)
+            previous_blank = False
+        return "\n".join(compact).strip()[:80_000]
+
+    @staticmethod
+    def _youtube_published_at_from_metadata(metadata: dict[str, Any]) -> datetime | None:
+        timestamp = metadata.get("timestamp") or metadata.get("release_timestamp")
+        if isinstance(timestamp, (int, float)):
+            try:
+                return datetime.fromtimestamp(timestamp, UTC).replace(tzinfo=None)
+            except (OSError, OverflowError, ValueError):
+                return None
+        upload_date = str(metadata.get("upload_date") or "").strip()
+        if re.match(r"^\d{8}$", upload_date):
+            try:
+                return datetime(
+                    int(upload_date[:4]),
+                    int(upload_date[4:6]),
+                    int(upload_date[6:8]),
+                )
+            except ValueError:
+                return None
+        return None
 
     @classmethod
     def _youtube_target_subtitle_lang_from_metadata(cls, metadata: dict[str, Any]) -> str:
