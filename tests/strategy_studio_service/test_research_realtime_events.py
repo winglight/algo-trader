@@ -860,7 +860,22 @@ def test_subtitle_generation_task_pushes_completed_source_snapshot() -> None:
                 "format": "vtt",
             }
 
+        async def download_metadata(
+            _command: str,
+            _url: str,
+            *,
+            progress_callback: Any = None,
+        ) -> dict[str, Any]:
+            return {
+                "title": "RMO as a Confirmation Indicator",
+                "description": "Video page description with setup notes.\n\nNo comments are included.",
+                "uploader": "Stonehill Forex",
+                "duration": 612,
+                "upload_date": "20260701",
+            }
+
         service._download_youtube_subtitle_async = download_subtitle  # type: ignore[method-assign]
+        service._download_youtube_metadata_async = download_metadata  # type: ignore[method-assign]
 
         with patch("src.strategy_studio_service.research_service.shutil.which", return_value="/usr/local/bin/yt-dlp"):
             await service._generate_subtitles_task("src_realtime")  # type: ignore[attr-defined]
@@ -874,14 +889,15 @@ def test_subtitle_generation_task_pushes_completed_source_snapshot() -> None:
         event = completed_events[0]
         assert event["status"] == "completed"
         assert event["subtitleLanguage"] == "en"
+        assert event["source"]["title"] == "RMO as a Confirmation Indicator"
         assert event["source"]["source"]["subtitleText"] == "Hello world."
-        assert event["source"]["source"]["description"] == "Original video idea summary."
+        assert event["source"]["source"]["description"] == "Video page description with setup notes.\n\nNo comments are included."
         assert event["source"]["source"]["subtitleStatus"] == "completed"
 
     asyncio.run(scenario())
 
 
-def test_youtube_crawl_uses_subtitles_as_description_without_rendered_page() -> None:
+def test_youtube_crawl_updates_video_metadata_without_rendered_page() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
         publisher = _CapturePublisher()
@@ -906,17 +922,37 @@ def test_youtube_crawl_uses_subtitles_as_description_without_rendered_page() -> 
                 "format": "vtt",
             }
 
+        async def download_metadata(
+            _command: str,
+            _url: str,
+            *,
+            progress_callback: Any = None,
+        ) -> dict[str, Any]:
+            if progress_callback is not None:
+                await progress_callback("yt-dlp stdout: [youtube] fetching video metadata")
+            return {
+                "title": "RMO as a Confirmation Indicator",
+                "description": "Video page description with setup notes.\n\nNo comments are included.",
+                "uploader": "Stonehill Forex",
+                "duration": 612,
+                "upload_date": "20260701",
+            }
+
         service._fetch_direct_url_candidate = fetch_rendered  # type: ignore[method-assign]
         service._download_youtube_subtitle_async = download_subtitle  # type: ignore[method-assign]
+        service._download_youtube_metadata_async = download_metadata  # type: ignore[method-assign]
         service._resolve_youtube_caption_command = lambda: "/opt/bin/yt-dlp"  # type: ignore[method-assign]
 
         await service._crawl_source_task("src_realtime", crawl_run_id="crawl_realtime")
 
         assert rendered_calls == []
         assert repository.source["processingStatus"] == "collected"
-        assert repository.source["source"]["description"] == "watch"
+        assert repository.source["title"] == "RMO as a Confirmation Indicator"
+        assert repository.source["source"]["description"] == "Video page description with setup notes.\n\nNo comments are included."
+        assert repository.source["source"]["duration"] == 612
         assert repository.source["source"]["subtitleText"] == "Transcript line one.\nTranscript line two."
         assert repository.source["source"]["subtitleStatus"] == "completed"
+        assert any("fetching video metadata" in log for log in repository.run["logs"])
         assert any("yt-dlp stdout" in log for log in repository.run["logs"])
         completed_events = [
             payload
