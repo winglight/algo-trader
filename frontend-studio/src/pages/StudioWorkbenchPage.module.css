@@ -13,6 +13,7 @@
 .rail {
   position: sticky;
   top: 0;
+  z-index: 2000;
   height: 100vh;
   min-height: 0;
   box-sizing: border-box;
@@ -111,16 +112,9 @@
   font-size: 12px;
   font-weight: 700;
   line-height: 1.2;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
   text-align: left;
-}
-
-.railAccountVersion {
-  color: var(--text-tertiary);
-  font-size: 10px;
-  line-height: 1.2;
 }
 
 .railAccountDropdown {
@@ -133,7 +127,7 @@
   border: 1px solid rgba(148, 163, 184, 0.28);
   background: #fff;
   box-shadow: 0 22px 46px rgba(15, 23, 42, 0.18);
-  z-index: 80;
+  z-index: 2001;
   display: grid;
   gap: 8px;
 }
@@ -1823,11 +1817,30 @@
   font-size: 11px;
 }
 
-.configAddButton:hover {
-  background: #dbeafe;
+.configAddButton {
+  border-color: transparent;
+  background: transparent;
+  font-weight: 400;
 }
 
-.configDeleteButton:hover,
+.configDeleteButton {
+  border-color: transparent;
+  background: transparent;
+  color: rgba(100, 116, 139, 0.46);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.configAddButton:hover {
+  background: transparent;
+  color: #1d4ed8;
+}
+
+.configDeleteButton:hover {
+  background: transparent;
+  color: #dc2626;
+}
+
 .edgeRemoveButton:hover {
   background: #fff1f2;
 }
@@ -2873,6 +2886,22 @@
 
 .workflowSourceModalCard {
   width: min(980px, 100%);
+}
+
+.readonlyField {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 10px;
+  background: rgba(248, 251, 255, 0.96);
+  color: #475569;
+}
+
+.readonlyField code {
+  color: #0f172a;
+  font: 13px/1.4 "SFMono-Regular", "Menlo", monospace;
 }
 
 .runtimeChoiceGrid {

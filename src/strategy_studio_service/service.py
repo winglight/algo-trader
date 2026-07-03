@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
 from uuid import uuid4
 
 import httpx
+import yaml
 
 from src.common.audit import AuditEventReporter
 from src.common.schemas import (
@@ -1433,6 +1434,79 @@ class StrategyStudioService:
             params={"workflow_id": base_workflow.workflow_id, "source_workspace_id": workspace.workspace_id},
         )
         return await self.get_workflow_detail(base_workflow.workflow_id)
+
+    @staticmethod
+    def _parse_workflow_source_text(source_text: str) -> StrategyStudioWorkflowDefinition:
+        text = str(source_text or "").strip()
+        if not text:
+            raise ValueError("Workflow source is required.")
+
+        parse_errors: list[str] = []
+        parsers: list[tuple[str, Callable[[str], Any]]]
+        if text.startswith(("{", "[")):
+            parsers = [("JSON", json.loads), ("YAML", yaml.safe_load)]
+        else:
+            parsers = [("YAML", yaml.safe_load), ("JSON", json.loads)]
+
+        parsed: Any = None
+        for label, parser in parsers:
+            try:
+                parsed = parser(text)
+                break
+            except Exception as exc:
+                parse_errors.append(f"{label}: {exc}")
+        else:
+            raise ValueError("Workflow source must be valid JSON or YAML. " + "; ".join(parse_errors))
+
+        if not isinstance(parsed, Mapping):
+            raise ValueError("Workflow source must be an object.")
+        workflow_payload = parsed.get("workflow") if isinstance(parsed.get("workflow"), Mapping) else parsed
+        if not isinstance(workflow_payload, Mapping):
+            raise ValueError("workflow must be an object when provided.")
+        return StrategyStudioWorkflowDefinition.model_validate(dict(workflow_payload))
+
+    async def create_workflow_from_source(
+        self,
+        *,
+        source_text: str,
+        name: str | None = None,
+        description: str | None = None,
+        category: str | None = None,
+        source_workspace_id: str | None = None,
+        change_note: str | None = None,
+    ) -> StrategyStudioWorkflowDetailResponse:
+        workflow = self._parse_workflow_source_text(source_text)
+        workspace = self._workspace_store.get_workspace(source_workspace_id)
+        workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
+        if isinstance(name, str) and name.strip():
+            workflow.name = name.strip()
+        if description is not None:
+            workflow.description = description.strip() or None
+        if isinstance(category, str) and category.strip():
+            workflow.category = category.strip()
+        workflow.origin.source_type = "imported"
+        return await self.save_workflow(
+            workflow,
+            source_workspace_id=workspace.workspace_id,
+            change_note=change_note or "Create workflow from manual source",
+        )
+
+    async def save_workflow_source(
+        self,
+        workflow_id: str,
+        *,
+        source_text: str,
+        source_workspace_id: str | None = None,
+        change_note: str | None = None,
+    ) -> StrategyStudioWorkflowDetailResponse:
+        workflow = self._parse_workflow_source_text(source_text)
+        if workflow.workflow_id != workflow_id:
+            raise ValueError(f"workflowId must stay aligned with the selected workflow: {workflow_id}")
+        return await self.save_workflow(
+            workflow,
+            source_workspace_id=source_workspace_id,
+            change_note=change_note or "Update workflow from manual source",
+        )
 
     async def create_workspace(
         self,

@@ -1,4 +1,5 @@
 const ABSOLUTE_URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
+const GATEWAY_ROOT_PREFIXES = ['/agents', '/auth', '/cloud', '/admin'];
 
 const isLoopbackHostname = (value: string): boolean => {
   const hostname = value.trim().toLowerCase();
@@ -25,6 +26,30 @@ const normalizeBase = (value: string): string => {
   return text.endsWith('/') ? text.slice(0, -1) : text;
 };
 
+const configuredBaseForPath = (base: string, path: string): string => {
+  if (!base) {
+    return base;
+  }
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  if (!GATEWAY_ROOT_PREFIXES.some((prefix) => normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`))) {
+    return base;
+  }
+  try {
+    const url = new URL(base);
+    if (url.pathname === '/studio' || url.pathname.endsWith('/studio')) {
+      url.pathname = url.pathname.slice(0, -'/studio'.length) || '/';
+      url.search = '';
+      url.hash = '';
+      return normalizeBase(url.toString());
+    }
+  } catch {
+    if (base === '/studio' || base.endsWith('/studio')) {
+      return base.slice(0, -'/studio'.length) || '';
+    }
+  }
+  return base;
+};
+
 export const getApiBaseUrl = (): string => {
   const configured = normalizeBase(import.meta.env.VITE_API_BASE_URL ?? '');
   if (configured && !shouldIgnoreConfiguredBase(configured)) {
@@ -43,7 +68,7 @@ export const resolveApiUrl = (path: string): string => {
   if (ABSOLUTE_URL_PATTERN.test(path)) {
     return path;
   }
-  const base = getApiBaseUrl();
+  const base = configuredBaseForPath(getApiBaseUrl(), path);
   if (!base) {
     return path.startsWith('/') ? path : `/${path}`;
   }
@@ -52,7 +77,7 @@ export const resolveApiUrl = (path: string): string => {
 
 export const resolveWsUrl = (path: string): string => {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const base = getApiBaseUrl();
+  const base = configuredBaseForPath(getApiBaseUrl(), normalizedPath);
 
   if (base && ABSOLUTE_URL_PATTERN.test(base) && !shouldIgnoreConfiguredBase(base)) {
     try {

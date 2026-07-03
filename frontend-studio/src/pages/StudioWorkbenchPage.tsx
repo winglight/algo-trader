@@ -43,7 +43,7 @@ import {
   applyRuntimeDefaults,
   applySpecTemplate,
   archiveWorkflow,
-  createWorkflow,
+  createWorkflowFromSource,
   deleteWorkflow,
   fetchBacktestRuns,
   fetchArtifactChart,
@@ -75,6 +75,7 @@ import {
   runWorkflowAsync,
   saveWorkflow,
   saveWorkflowMetadata,
+  saveWorkflowSource,
   selectWorkspace,
   startStageJob,
   validateRiskEeSpec,
@@ -2867,17 +2868,6 @@ const pickFirstNonEmpty = (...values: Array<string | null | undefined>): string 
   return null;
 };
 
-const parseWorkflowEditorInput = (value: string, format: 'json' | 'yaml'): Record<string, unknown> => {
-  if (!value.trim()) {
-    throw new Error('Workflow source is required.');
-  }
-  const parsed = format === 'json' ? JSON.parse(value) as unknown : loadYaml(value);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Workflow source must be an object.');
-  }
-  return parsed as Record<string, unknown>;
-};
-
 const unwrapWorkflowEditorInput = (value: Record<string, unknown>): Record<string, unknown> => {
   const nestedWorkflow = value.workflow;
   if (!nestedWorkflow) {
@@ -2887,34 +2877,6 @@ const unwrapWorkflowEditorInput = (value: Record<string, unknown>): Record<strin
     throw new Error('workflow must be an object when provided.');
   }
   return nestedWorkflow as Record<string, unknown>;
-};
-
-const extractWorkflowEditorName = (value: Record<string, unknown>): string => stringValue(unwrapWorkflowEditorInput(value).name);
-
-const normalizeWorkflowEditorDraft = (
-  value: Record<string, unknown>,
-  expectedWorkflowId: string
-): StudioWorkflowDefinition => {
-  const workflow = unwrapWorkflowEditorInput(value);
-  if (typeof workflow.workflowId !== 'string' || !workflow.workflowId.trim()) {
-    throw new Error('workflowId is required.');
-  }
-  if (workflow.workflowId.trim() !== expectedWorkflowId) {
-    throw new Error(`workflowId must stay aligned with the selected workflow: ${expectedWorkflowId}`);
-  }
-  if (typeof workflow.name !== 'string' || !workflow.name.trim()) {
-    throw new Error('name is required.');
-  }
-  if (!workflow.executionProfile || typeof workflow.executionProfile !== 'object' || Array.isArray(workflow.executionProfile)) {
-    throw new Error('executionProfile must be an object.');
-  }
-  if (!Array.isArray(workflow.nodes)) {
-    throw new Error('nodes must be an array.');
-  }
-  if (!Array.isArray(workflow.edges)) {
-    throw new Error('edges must be an array.');
-  }
-  return workflow as unknown as StudioWorkflowDefinition;
 };
 
 const normalizeGeneratedWorkflowDraft = (
@@ -3893,13 +3855,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [agentHistoryDeleteConfirm, setAgentHistoryDeleteConfirm] = useState<{ sessionId: string; title: string } | null>(null);
   const [deletingAgentHistorySessionId, setDeletingAgentHistorySessionId] = useState<string | null>(null);
   const loadedAgentSessionIdsRef = useRef<Set<string>>(new Set());
-  const newWorkflowAutoNameRef = useRef('');
   const [newWorkflowName, setNewWorkflowName] = useState('');
-  const [newWorkflowSourceFormat, setNewWorkflowSourceFormat] = useState<'json' | 'yaml'>('json');
   const [newWorkflowSourceText, setNewWorkflowSourceText] = useState('');
   const [newWorkflowSourceError, setNewWorkflowSourceError] = useState<string | null>(null);
   const [isWorkflowSourceModalOpen, setIsWorkflowSourceModalOpen] = useState(false);
-  const [workflowSourceFormat, setWorkflowSourceFormat] = useState<'json' | 'yaml'>('json');
   const [workflowSourceText, setWorkflowSourceText] = useState('');
   const [workflowSourceError, setWorkflowSourceError] = useState<string | null>(null);
   const [workflowSourceIssues, setWorkflowSourceIssues] = useState<StudioWorkflowValidateResponse['issues']>([]);
@@ -5496,53 +5455,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setNewWorkflowSourceError(null);
   };
 
-  const applyNewWorkflowNameFromSource = (sourceText: string, format: 'json' | 'yaml') => {
-    if (!sourceText.trim()) {
-      return;
-    }
-    try {
-      const parsed = parseWorkflowEditorInput(sourceText, format);
-      const sourceName = extractWorkflowEditorName(parsed);
-      if (!sourceName) {
-        const previousAutoName = newWorkflowAutoNameRef.current;
-        if (previousAutoName) {
-          setNewWorkflowName((current) => (current.trim() === previousAutoName ? '' : current));
-          newWorkflowAutoNameRef.current = '';
-        }
-        return;
-      }
-      setNewWorkflowName((current) => {
-        const currentName = current.trim();
-        const previousAutoName = newWorkflowAutoNameRef.current;
-        newWorkflowAutoNameRef.current = sourceName;
-        return !currentName || currentName === previousAutoName ? sourceName : current;
-      });
-    } catch {
-      // Keep typing responsive; save-time parsing still reports the exact source error.
-    }
-  };
-
-  const handleCreateWorkflowSourceFormatChange = (nextFormat: 'json' | 'yaml') => {
-    if (nextFormat === newWorkflowSourceFormat) {
-      return;
-    }
-    if (!newWorkflowSourceText.trim()) {
-      setNewWorkflowSourceFormat(nextFormat);
-      setNewWorkflowSourceError(null);
-      return;
-    }
-    try {
-      const parsed = parseWorkflowEditorInput(newWorkflowSourceText, newWorkflowSourceFormat);
-      const nextText = nextFormat === 'yaml' ? formatYaml(parsed) : formatJson(parsed);
-      setNewWorkflowSourceText(nextText);
-      setNewWorkflowSourceFormat(nextFormat);
-      setNewWorkflowSourceError(null);
-      applyNewWorkflowNameFromSource(nextText, nextFormat);
-    } catch (formatError) {
-      setNewWorkflowSourceError(formatError instanceof Error ? formatError.message : 'Failed to switch source format.');
-    }
-  };
-
   const handleCreateWorkflow = async () => {
     if (!newWorkflowSourceText.trim()) {
       setNewWorkflowSourceError('Workflow JSON/YAML content is required.');
@@ -5552,41 +5464,17 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setError(null);
     setNewWorkflowSourceError(null);
     try {
-      const parsed = parseWorkflowEditorInput(newWorkflowSourceText, newWorkflowSourceFormat);
-      const draftWorkflow = unwrapWorkflowEditorInput(parsed);
-      const sourceName = stringValue(draftWorkflow.name);
-      const normalizedName = pickFirstNonEmpty(newWorkflowName, sourceName);
+      const normalizedName = pickFirstNonEmpty(newWorkflowName);
       if (!normalizedName) {
         setNewWorkflowSourceError('Workflow name is required.');
         return;
       }
-      const normalizedDraft = normalizeGeneratedWorkflowDraft(
-        {
-          ...draftWorkflow,
-          name: normalizedName,
-          description: stringValue(draftWorkflow.description)
-        },
-        stringValue(draftWorkflow.workflowId) || 'manual-draft'
-      );
-      const response = await createWorkflow({
+      const saved = await createWorkflowFromSource({
+        sourceText: newWorkflowSourceText,
         name: normalizedName,
-        description: normalizedDraft.description || null,
-        category: normalizedDraft.category || 'signal'
-      });
-      const workflow = {
-        ...normalizedDraft,
-        workflowId: response.workflow.workflowId,
-        name: normalizedName || normalizedDraft.name || response.workflow.name,
-        description: normalizedDraft.description
-      };
-      const saved = await saveWorkflow(response.workflow.workflowId, {
-        workflow,
-        sourceWorkspaceId: response.sourceWorkspaceId,
         changeNote: 'Create workflow from manual JSON/YAML source'
       });
       setNewWorkflowName('');
-      newWorkflowAutoNameRef.current = '';
-      setNewWorkflowSourceFormat('json');
       setNewWorkflowSourceText('');
       setNewWorkflowSourceError(null);
       setIsCreateWorkflowOpen(false);
@@ -6190,22 +6078,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
   };
 
-  const syncWorkflowSourceText = useCallback(
-    (workflow: StudioWorkflowDefinition, format: 'json' | 'yaml') => {
-      setWorkflowSourceText(format === 'yaml' ? formatYaml(workflow) : formatJson(workflow));
-    },
-    []
-  );
-
   const openWorkflowSourceModal = useCallback(() => {
     if (!workflowDraft) {
       return;
     }
-    syncWorkflowSourceText(workflowDraft, workflowSourceFormat);
+    setWorkflowSourceText('');
     setWorkflowSourceError(null);
     setWorkflowSourceIssues([]);
     setIsWorkflowSourceModalOpen(true);
-  }, [syncWorkflowSourceText, workflowDraft, workflowSourceFormat]);
+  }, [workflowDraft]);
 
   const closeWorkflowSourceModal = useCallback(() => {
     if (refreshingWorkflowSource) {
@@ -6266,26 +6147,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     [refreshBase, selectedWorkflowId]
   );
 
-  const handleWorkflowSourceFormatChange = useCallback(
-    (nextFormat: 'json' | 'yaml') => {
-      if (!workflowDraft || nextFormat === workflowSourceFormat) {
-        return;
-      }
-      try {
-        const parsed = parseWorkflowEditorInput(workflowSourceText, workflowSourceFormat);
-        const normalized = normalizeWorkflowEditorDraft(parsed, workflowDraft.workflowId);
-        setWorkflowSourceText(nextFormat === 'yaml' ? formatYaml(normalized) : formatJson(normalized));
-        setWorkflowSourceFormat(nextFormat);
-        setWorkflowSourceError(null);
-      } catch (error) {
-        setWorkflowSourceError(error instanceof Error ? error.message : 'Failed to switch source format.');
-      }
-    },
-    [workflowDraft, workflowSourceFormat, workflowSourceText]
-  );
-
   const handleRefreshWorkflowSource = useCallback(async () => {
-    if (!workflowDraft || !selectedWorkflowId) {
+    if (!workflowDraft || !workflowDetail || !selectedWorkflowId) {
+      return;
+    }
+    if (!workflowSourceText.trim()) {
+      setWorkflowSourceError('Workflow JSON/YAML content is required.');
       return;
     }
     setRefreshingWorkflowSource(true);
@@ -6294,33 +6161,27 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setError(null);
     setStatus(null);
     try {
-      const parsed = parseWorkflowEditorInput(workflowSourceText, workflowSourceFormat);
-      const nextWorkflow = normalizeWorkflowEditorDraft(parsed, workflowDraft.workflowId);
-      const validation = await validateWorkflow(selectedWorkflowId, { workflow: nextWorkflow });
-      setValidationResult(validation);
-      setWorkflowSourceIssues(validation.issues ?? []);
-      if (!validation.ok || validation.issues.some((issue) => issue.severity === 'error')) {
-        setWorkflowSourceError('Validation failed. Fix the workflow source and try again.');
-        return;
-      }
-      updateWorkflowDraft(() => cloneJson(validation.normalizedWorkflow));
-      setWorkflowSourceText(
-        workflowSourceFormat === 'yaml'
-          ? formatYaml(validation.normalizedWorkflow)
-          : formatJson(validation.normalizedWorkflow)
-      );
+      const saved = await saveWorkflowSource(selectedWorkflowId, {
+        sourceText: workflowSourceText,
+        sourceWorkspaceId: workflowDetail.sourceWorkspaceId,
+        changeNote: 'Update workflow from manual JSON/YAML source'
+      });
+      setWorkflowDetail(saved);
+      setWorkflowDraft(saved.workflow);
+      setWorkflowDesignerBaseline(workflowDesignerSignature(saved.workflow, deriveWorkflowSubscriptions(saved.workflow)));
       setIsWorkflowSourceModalOpen(false);
-      setStatus('Workflow designer refreshed with the validated source draft. Use Save Workflow to persist it.');
+      await refreshBase(saved.workflow.workflowId);
+      setStatus('Workflow source saved.');
     } catch (error) {
-      setWorkflowSourceError(error instanceof Error ? error.message : 'Failed to refresh workflow draft.');
+      setWorkflowSourceError(error instanceof Error ? error.message : 'Failed to save workflow source.');
     } finally {
       setRefreshingWorkflowSource(false);
     }
   }, [
+    refreshBase,
     selectedWorkflowId,
-    updateWorkflowDraft,
     workflowDraft,
-    workflowSourceFormat,
+    workflowDetail,
     workflowSourceText
   ]);
 
@@ -7217,7 +7078,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 aria-label={`Delete config ${label}`}
                 title="Delete property"
               >
-                X
+                x
               </button>
             ) : null}
           </span>
@@ -9119,32 +8980,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               Close
             </button>
           </div>
-          <div className={styles.cardActions}>
-            <button
-              type="button"
-              className={workflowSourceFormat === 'json' ? styles.primaryButton : styles.secondaryButton}
-              onClick={() => handleWorkflowSourceFormatChange('json')}
-              disabled={refreshingWorkflowSource}
-            >
-              JSON
-            </button>
-            <button
-              type="button"
-              className={workflowSourceFormat === 'yaml' ? styles.primaryButton : styles.secondaryButton}
-              onClick={() => handleWorkflowSourceFormatChange('yaml')}
-              disabled={refreshingWorkflowSource}
-            >
-              YAML
-            </button>
-          </div>
-          <div className={styles.verificationWarning}>
-            Supports both a raw workflow object and a wrapped payload like {`{ workflow: { ... } }`}. Refresh validates and applies only the inner workflow.
+          <div className={styles.readonlyField}>
+            <span>workflowId</span>
+            <code>{workflowDraft.workflowId}</code>
           </div>
           <textarea
             className={styles.configEditor}
             value={workflowSourceText}
             onChange={(event) => setWorkflowSourceText(event.target.value)}
-            placeholder={workflowSourceFormat === 'yaml' ? 'workflowId: wf-1\nname: Example Workflow\n...' : '{\n  "workflowId": "wf-1"\n}'}
+            placeholder="Paste workflow JSON or YAML"
             spellCheck={false}
           />
           {workflowSourceError ? <div className={styles.errorBanner}>{workflowSourceError}</div> : null}
@@ -9158,7 +9002,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               Cancel
             </button>
             <button type="button" className={styles.primaryButton} onClick={() => void handleRefreshWorkflowSource()} disabled={refreshingWorkflowSource}>
-              {refreshingWorkflowSource ? 'Refreshing...' : 'Refresh'}
+              {refreshingWorkflowSource ? 'Saving...' : 'Save'}
             </button>
           </div>
         </div>
@@ -9187,24 +9031,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             disabled={creatingWorkflow}
             autoFocus
           />
-          <div className={styles.cardActions}>
-            <button
-              type="button"
-              className={newWorkflowSourceFormat === 'json' ? styles.primaryButton : styles.secondaryButton}
-              onClick={() => handleCreateWorkflowSourceFormatChange('json')}
-              disabled={creatingWorkflow}
-            >
-              JSON
-            </button>
-            <button
-              type="button"
-              className={newWorkflowSourceFormat === 'yaml' ? styles.primaryButton : styles.secondaryButton}
-              onClick={() => handleCreateWorkflowSourceFormatChange('yaml')}
-              disabled={creatingWorkflow}
-            >
-              YAML
-            </button>
-          </div>
           <textarea
             className={styles.configEditor}
             value={newWorkflowSourceText}
@@ -9212,9 +9038,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               const nextText = event.target.value;
               setNewWorkflowSourceText(nextText);
               setNewWorkflowSourceError(null);
-              applyNewWorkflowNameFromSource(nextText, newWorkflowSourceFormat);
             }}
-            placeholder={newWorkflowSourceFormat === 'yaml' ? 'workflowId: wf-1\nname: Example Workflow\n...' : '{\n  "workflowId": "wf-1"\n}'}
+            placeholder="Paste workflow JSON or YAML"
             spellCheck={false}
             disabled={creatingWorkflow}
           />
@@ -10997,6 +10822,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   );
 
   const versionLabel = systemInfo?.displayVersion || (systemInfo?.version ? `v${systemInfo.version}` : 'unknown');
+  const systemUpdatedAt = systemInfo?.sourceUpdatedAt || systemInfo?.gitUpdatedAt || systemInfo?.timestamp || '';
   const workspaceIdLabel = workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID;
   const accountUserName =
     String(cloudOverview?.user.displayName || cloudOverview?.user.username || cloudOverview?.user.email || workspaceOwnerLabel || 'Guest');
@@ -11040,7 +10866,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             aria-haspopup="menu"
           >
             <span className={styles.railAccountName}>{accountUserName}</span>
-            <span className={styles.railAccountVersion}>{versionLabel}</span>
           </button>
           {accountMenuOpen ? (
             <div className={styles.railAccountDropdown} role="menu">
@@ -11052,6 +10877,16 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 <span>Workspace</span>
                 <strong>{accountWorkspaceLabel}</strong>
               </div>
+              <div className={styles.railAccountRow}>
+                <span>Version</span>
+                <strong>{versionLabel}</strong>
+              </div>
+              {systemUpdatedAt ? (
+                <div className={styles.railAccountRow}>
+                  <span>Updated</span>
+                  <strong>{formatBrowserDateTime(systemUpdatedAt)}</strong>
+                </div>
+              ) : null}
               <div className={styles.railAccountRow}>
                 <span>Subscription</span>
                 <strong>{accountSubscriptionStatus}</strong>

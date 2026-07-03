@@ -960,6 +960,22 @@ const parseErrorText = (raw: string): string => {
     if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
       return parsed.detail.trim();
     }
+    if (Array.isArray(parsed.detail)) {
+      const messages = parsed.detail
+        .map((item) => {
+          if (!item || typeof item !== 'object') {
+            return String(item ?? '').trim();
+          }
+          const record = item as { loc?: unknown; msg?: unknown };
+          const path = Array.isArray(record.loc) ? record.loc.join('.') : '';
+          const message = typeof record.msg === 'string' ? record.msg : '';
+          return [path, message].filter(Boolean).join(': ');
+        })
+        .filter(Boolean);
+      if (messages.length) {
+        return messages.join('; ');
+      }
+    }
   } catch {
     return text;
   }
@@ -995,6 +1011,7 @@ async function requestJson<T>(path: string, init: StudioRequestInit = {}): Promi
   const request = (async (): Promise<T> => {
     const response = await fetch(url, {
       ...fetchInit,
+      credentials: fetchInit.credentials ?? 'include',
       headers: {
         Accept: 'application/json',
         ...(fetchInit.body ? { 'Content-Type': 'application/json' } : {}),
@@ -1139,6 +1156,23 @@ export function createWorkflow(payload: {
   );
 }
 
+export function createWorkflowFromSource(payload: {
+  sourceText: string;
+  name?: string | null;
+  description?: string | null;
+  category?: string | null;
+  sourceWorkspaceId?: string | null;
+  changeNote?: string | null;
+}) {
+  return requestJson<StudioWorkflowDetailResponse>(
+    '/strategy-studio/workflows/source',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
 export function fetchWorkflowDetail(workflowId: string) {
   return requestJson<StudioWorkflowDetailResponse>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}`
@@ -1182,6 +1216,23 @@ export function saveWorkflow(
 ) {
   return requestJson<StudioWorkflowDetailResponse>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export function saveWorkflowSource(
+  workflowId: string,
+  payload: {
+    sourceText: string;
+    sourceWorkspaceId?: string | null;
+    changeNote?: string | null;
+  }
+) {
+  return requestJson<StudioWorkflowDetailResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/source`,
     {
       method: 'PUT',
       body: JSON.stringify(payload)

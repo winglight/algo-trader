@@ -1087,6 +1087,17 @@ class StrategyStudioWorkflowUpdateRequest(BaseModel):
     change_note: str | None = Field(default=None, alias="changeNote")
 
 
+class StrategyStudioWorkflowSourceRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    source_text: str = Field(alias="sourceText")
+    source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
+    change_note: str | None = Field(default=None, alias="changeNote")
+    name: str | None = None
+    description: str | None = None
+    category: str | None = None
+
+
 class StrategyStudioWorkflowMetadataUpdateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
