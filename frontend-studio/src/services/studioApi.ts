@@ -244,6 +244,7 @@ export interface StudioWorkflowValidateResponse {
   workflowId: string;
   issues: StudioWorkflowValidationIssue[];
   normalizedWorkflow: StudioWorkflowDefinition;
+  isDirty?: boolean;
 }
 
 export interface StudioSpecTemplateListResponse {
@@ -1209,7 +1210,6 @@ export function activateWorkflowVersion(workflowId: string, version: number) {
 export function saveWorkflow(
   workflowId: string,
   payload: {
-    workflow: StudioWorkflowDefinition;
     sourceWorkspaceId?: string | null;
     changeNote?: string | null;
   }
@@ -1231,8 +1231,76 @@ export function saveWorkflowSource(
     changeNote?: string | null;
   }
 ) {
-  return requestJson<StudioWorkflowDetailResponse>(
+  return requestJson<StudioWorkflowValidateResponse>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/source`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export function fetchWorkflowSpecEditorDraft(
+  workflowId: string,
+  kind: 'risk' | 'ee' | 'order' | 'simulation'
+) {
+  return requestJson<{ workflowId: string; kind: 'risk' | 'ee' | 'order' | 'simulation'; draft: Record<string, unknown> }>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/spec-editor/${encodeURIComponent(kind)}`
+  );
+}
+
+export function applyWorkflowSpecEditorDraft(
+  workflowId: string,
+  kind: 'risk' | 'ee' | 'order' | 'simulation',
+  payload: {
+    draft: Record<string, unknown>;
+  }
+) {
+  return requestJson<StudioWorkflowValidateResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/spec-editor/${encodeURIComponent(kind)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export function applyWorkflowNodeConfigPatch(
+  workflowId: string,
+  nodeId: string,
+  payload: {
+    operation: 'set' | 'add' | 'delete';
+    path: Array<string | number>;
+    key?: string | number | null;
+    value?: unknown;
+  }
+) {
+  return requestJson<StudioWorkflowValidateResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/nodes/${encodeURIComponent(nodeId)}/config`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export function applyWorkflowDesignerPatch(
+  workflowId: string,
+  payload: {
+    operation: 'add_node' | 'delete_node' | 'set_node_positions' | 'add_edge' | 'delete_edge';
+    nodeId?: string | null;
+    nodeType?: string | null;
+    position?: { x: number; y: number } | null;
+    positions?: Record<string, { x: number; y: number }> | null;
+    fromNodeId?: string | null;
+    toNodeId?: string | null;
+    toInputKey?: string | null;
+    fromPath?: string | null;
+    edgeIndex?: number | null;
+  }
+) {
+  return requestJson<StudioWorkflowValidateResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/designer`,
     {
       method: 'PUT',
       body: JSON.stringify(payload)
@@ -1275,12 +1343,11 @@ export function deleteWorkflow(workflowId: string) {
   );
 }
 
-export function validateWorkflow(workflowId: string, payload: { workflow: StudioWorkflowDefinition }) {
+export function validateWorkflow(workflowId: string) {
   return requestJson<StudioWorkflowValidateResponse>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/validate`,
     {
-      method: 'POST',
-      body: JSON.stringify(payload)
+      method: 'POST'
     }
   );
 }
@@ -1336,12 +1403,11 @@ export function previewEffectiveRuntime(payload: {
   });
 }
 
-export function resolveWorkflowBindings(workflowId: string, payload: { workflow: StudioWorkflowDefinition }) {
+export function resolveWorkflowBindings(workflowId: string) {
   return requestJson<StudioWorkflowBindingResolutionResponse>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/resolve-bindings`,
     {
-      method: 'POST',
-      body: JSON.stringify(payload)
+      method: 'POST'
     }
   );
 }

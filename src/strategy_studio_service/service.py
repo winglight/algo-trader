@@ -94,6 +94,8 @@ from .schemas import (
     StrategyStudioNodeRegistryItem,
     StrategyStudioSubscriptionTarget,
     StrategyStudioWorkflowDefinition,
+    StrategyStudioWorkflowEdge,
+    StrategyStudioWorkflowNode,
     StrategyStudioWorkflowNodeRun,
     StrategyStudioWorkflowOutputContract,
     StrategyStudioWorkflowVersionListResponse,
@@ -792,6 +794,7 @@ class StrategyStudioService:
         self._stage_job_tasks: dict[str, asyncio.Task[None]] = {}
         self._workflow_run_tasks: dict[str, asyncio.Task[None]] = {}
         self._workflow_run_events: dict[str, list[dict[str, Any]]] = {}
+        self._workflow_drafts: dict[str, StrategyStudioWorkflowDefinition] = {}
         self._user_worker_queue = UserWorkerQueue()
         self._user_workers_enabled = True
         self._worker_pool_enabled = bool(worker_pool_enabled)
@@ -1498,15 +1501,303 @@ class StrategyStudioService:
         source_text: str,
         source_workspace_id: str | None = None,
         change_note: str | None = None,
-    ) -> StrategyStudioWorkflowDetailResponse:
+    ) -> StrategyStudioWorkflowValidateResponse:
         workflow = self._parse_workflow_source_text(source_text)
         if workflow.workflow_id != workflow_id:
             raise ValueError(f"workflowId must stay aligned with the selected workflow: {workflow_id}")
-        return await self.save_workflow(
-            workflow,
-            source_workspace_id=source_workspace_id,
-            change_note=change_note or "Update workflow from manual source",
-        )
+        return self._validate_and_store_workflow_draft(workflow_id, workflow)
+
+    def apply_workflow_spec_editor_draft(
+        self,
+        workflow_id: str,
+        kind: str,
+        draft: Mapping[str, Any],
+    ) -> StrategyStudioWorkflowValidateResponse:
+        workflow = self._get_workflow_draft(workflow_id)
+        next_workflow = workflow.model_copy(deep=True)
+        if kind == "simulation":
+            next_workflow.simulation_spec = dict(draft)
+        elif kind in {"risk", "ee", "order"}:
+            runtime_specs = next_workflow.runtime_specs.model_copy(deep=True)
+            if kind == "risk":
+                runtime_specs.risk_spec = dict(draft)
+            elif kind == "ee":
+                runtime_specs.ee_spec = dict(draft)
+            else:
+                runtime_specs.order_spec = dict(draft)
+            next_workflow.runtime_specs = runtime_specs
+        else:
+            raise ValueError(f"Unsupported spec editor kind: {kind}")
+        return self._validate_and_store_workflow_draft(workflow_id, next_workflow)
+
+    def get_workflow_spec_editor_draft(
+        self,
+        workflow_id: str,
+        kind: str,
+    ) -> dict[str, Any]:
+        workflow = self._get_workflow_draft(workflow_id)
+        if kind == "risk":
+            spec = dict(workflow.runtime_specs.risk_spec or {})
+            return {key: spec[key] for key in ("schemaVersion", "riskSpecId", "mode", "rules") if key in spec}
+        if kind == "ee":
+            spec = dict(workflow.runtime_specs.ee_spec or {})
+            return {key: spec[key] for key in ("schemaVersion", "eeSpecId", "mode", "strategyEESpec") if key in spec}
+        if kind == "order":
+            spec = dict(workflow.runtime_specs.order_spec or {})
+            return {
+                key: spec[key]
+                for key in ("id", "type", "defaults", "entry", "exit", "riskGuards", "capabilities", "exitProtection")
+                if key in spec
+            }
+        if kind == "simulation":
+            spec = dict(workflow.simulation_spec or {})
+            return {
+                key: spec[key]
+                for key in ("enabled", "templateId", "defaultProfileId", "mode", "enforcementMode", "profiles")
+                if key in spec
+            }
+        raise ValueError(f"Unsupported spec editor kind: {kind}")
+
+    def apply_workflow_node_config_patch(
+        self,
+        workflow_id: str,
+        node_id: str,
+        *,
+        operation: str,
+        path: Sequence[str | int],
+        key: str | int | None = None,
+        value: Any = None,
+    ) -> StrategyStudioWorkflowValidateResponse:
+        workflow = self._get_workflow_draft(workflow_id)
+        next_workflow = workflow.model_copy(deep=True)
+        target_node = next((node for node in next_workflow.nodes if node.node_id == node_id), None)
+        if target_node is None:
+            raise KeyError(node_id)
+        parsed_value = self._parse_config_scalar(value)
+        config = dict(target_node.config or {})
+        if operation == "set":
+            target_node.config = self._set_path_value(config, path, parsed_value)
+        elif operation == "add":
+            add_path = [*path, key] if key is not None else list(path)
+            target_node.config = self._set_path_value(config, add_path, parsed_value)
+        elif operation == "delete":
+            target_node.config = self._delete_path_value(config, path)
+        else:
+            raise ValueError(f"Unsupported node config operation: {operation}")
+        return self._validate_and_store_workflow_draft(workflow_id, next_workflow)
+
+    def apply_workflow_designer_patch(
+        self,
+        workflow_id: str,
+        *,
+        operation: str,
+        node_id: str | None = None,
+        node_type: str | None = None,
+        position: Mapping[str, float] | None = None,
+        positions: Mapping[str, Mapping[str, float]] | None = None,
+        from_node_id: str | None = None,
+        to_node_id: str | None = None,
+        to_input_key: str | None = None,
+        from_path: str | None = None,
+        edge_index: int | None = None,
+    ) -> StrategyStudioWorkflowValidateResponse:
+        next_workflow = self._get_workflow_draft(workflow_id)
+        if operation == "add_node":
+            if not node_type:
+                raise ValueError("nodeType is required.")
+            definition = self._workflow_engine.get_node_definition(node_type)
+            existing_ids = {node.node_id for node in next_workflow.nodes}
+            next_node_id = self._build_designer_node_id(node_type, existing_ids)
+            required_keys = [
+                str(item)
+                for item in (definition.config_schema.get("required") or [])
+                if isinstance(item, str) and item != "nodeId"
+            ]
+            next_workflow.nodes.append(
+                StrategyStudioWorkflowNode(
+                    nodeId=next_node_id,
+                    type=definition.node_type,
+                    title=definition.title,
+                    description=definition.description,
+                    enabled=True,
+                    config={key: "" for key in required_keys},
+                )
+            )
+            if position is not None:
+                self._set_workflow_node_positions(next_workflow, {next_node_id: position})
+        elif operation == "delete_node":
+            if not node_id:
+                raise ValueError("nodeId is required.")
+            remaining_nodes = [node for node in next_workflow.nodes if node.node_id != node_id]
+            if len(remaining_nodes) == len(next_workflow.nodes):
+                raise KeyError(node_id)
+            next_workflow.nodes = remaining_nodes
+            next_workflow.edges = [
+                edge for edge in next_workflow.edges if edge.from_node_id != node_id and edge.to_node_id != node_id
+            ]
+            if next_workflow.output_node_id == node_id:
+                next_workflow.output_node_id = remaining_nodes[-1].node_id if remaining_nodes else None
+            self._delete_workflow_node_position(next_workflow, node_id)
+        elif operation == "set_node_positions":
+            self._set_workflow_node_positions(next_workflow, positions or ({node_id: position} if node_id and position else {}))
+        elif operation == "add_edge":
+            if not from_node_id or not to_node_id or not to_input_key:
+                raise ValueError("fromNodeId, toNodeId and toInputKey are required.")
+            if not any(node.node_id == from_node_id for node in next_workflow.nodes):
+                raise KeyError(from_node_id)
+            if not any(node.node_id == to_node_id for node in next_workflow.nodes):
+                raise KeyError(to_node_id)
+            duplicate = any(
+                edge.from_node_id == from_node_id and edge.to_node_id == to_node_id and edge.to_input_key == to_input_key
+                for edge in next_workflow.edges
+            )
+            if not duplicate:
+                next_workflow.edges.append(
+                    StrategyStudioWorkflowEdge(
+                        fromNodeId=from_node_id,
+                        toNodeId=to_node_id,
+                        toInputKey=to_input_key,
+                        fromPath=from_path or "$",
+                    )
+                )
+        elif operation == "delete_edge":
+            if edge_index is None:
+                raise ValueError("edgeIndex is required.")
+            if edge_index < 0 or edge_index >= len(next_workflow.edges):
+                raise KeyError(str(edge_index))
+            next_workflow.edges = [edge for index, edge in enumerate(next_workflow.edges) if index != edge_index]
+        else:
+            raise ValueError(f"Unsupported designer operation: {operation}")
+        return self._validate_and_store_workflow_draft(workflow_id, next_workflow)
+
+    @staticmethod
+    def _build_designer_node_id(node_type: str, existing_ids: set[str]) -> str:
+        base = re.sub(r"[^a-z0-9]+", "_", node_type.lower()).strip("_") or "node"
+        candidate = base
+        index = 2
+        while candidate in existing_ids:
+            candidate = f"{base}_{index}"
+            index += 1
+        return candidate
+
+    @staticmethod
+    def _set_workflow_node_positions(
+        workflow: StrategyStudioWorkflowDefinition,
+        positions: Mapping[str, Mapping[str, float]],
+    ) -> None:
+        if not positions:
+            return
+        layout = dict(workflow.layout or {})
+        current = dict(layout.get("nodePositions") or layout.get("nodes") or {})
+        for node_id, position in positions.items():
+            x = float(position.get("x", 0))
+            y = float(position.get("y", 0))
+            current[str(node_id)] = {"x": x, "y": y}
+        layout["nodePositions"] = current
+        layout["nodes"] = current
+        workflow.layout = layout
+        workflow.ui_layout = dict(layout)
+
+    @staticmethod
+    def _delete_workflow_node_position(workflow: StrategyStudioWorkflowDefinition, node_id: str) -> None:
+        layout = dict(workflow.layout or {})
+        current = dict(layout.get("nodePositions") or layout.get("nodes") or {})
+        current.pop(node_id, None)
+        layout["nodePositions"] = current
+        layout["nodes"] = current
+        workflow.layout = layout
+        workflow.ui_layout = dict(layout)
+
+    def _get_workflow_draft(self, workflow_id: str) -> StrategyStudioWorkflowDefinition:
+        draft = self._workflow_drafts.get(workflow_id)
+        if draft is not None:
+            return draft.model_copy(deep=True)
+        _, workflow = self._find_workflow(workflow_id)
+        self._workflow_drafts[workflow_id] = workflow.model_copy(deep=True)
+        return workflow.model_copy(deep=True)
+
+    def _validate_and_store_workflow_draft(
+        self,
+        workflow_id: str,
+        workflow: StrategyStudioWorkflowDefinition,
+    ) -> StrategyStudioWorkflowValidateResponse:
+        workflow.workflow_id = workflow_id
+        response = self.validate_workflow(StrategyStudioWorkflowValidateRequest(workflow=workflow, workflowId=workflow_id))
+        if response.ok and not any(item.severity == "error" for item in response.issues):
+            self._workflow_drafts[workflow_id] = response.normalized_workflow.model_copy(deep=True)
+        return response
+
+    @staticmethod
+    def _parse_config_scalar(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        text = value.strip()
+        if text == "":
+            return ""
+        lowered = text.lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+        if lowered == "null":
+            return None
+        try:
+            if text.startswith(("{", "[")):
+                return json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON config value: {exc}") from exc
+        try:
+            return int(text) if re.fullmatch(r"[-+]?\d+", text) else float(text)
+        except ValueError:
+            return value
+
+    @staticmethod
+    def _set_path_value(config: Mapping[str, Any], path: Sequence[str | int], value: Any) -> dict[str, Any]:
+        if not path:
+            if not isinstance(value, Mapping):
+                raise ValueError("Root config value must be an object.")
+            return dict(value)
+        root: Any = dict(config)
+        current = root
+        for raw_segment in path[:-1]:
+            segment: str | int = int(raw_segment) if isinstance(current, list) else str(raw_segment)
+            if isinstance(current, list):
+                while len(current) <= int(segment):
+                    current.append({})
+                if not isinstance(current[int(segment)], (dict, list)):
+                    current[int(segment)] = {}
+                current = current[int(segment)]
+            else:
+                current = current.setdefault(segment, {})
+                if not isinstance(current, (dict, list)):
+                    raise ValueError(f"Config path segment is not editable: {segment}")
+        leaf = path[-1]
+        if isinstance(current, list):
+            index = int(leaf)
+            while len(current) <= index:
+                current.append(None)
+            current[index] = value
+        else:
+            current[str(leaf)] = value
+        return root
+
+    @staticmethod
+    def _delete_path_value(config: Mapping[str, Any], path: Sequence[str | int]) -> dict[str, Any]:
+        if not path:
+            return {}
+        root: Any = dict(config)
+        current = root
+        for raw_segment in path[:-1]:
+            segment: str | int = int(raw_segment) if isinstance(current, list) else str(raw_segment)
+            current = current[int(segment)] if isinstance(current, list) else current.get(segment)
+            if not isinstance(current, (dict, list)):
+                raise ValueError("Config path does not exist.")
+        leaf = path[-1]
+        if isinstance(current, list):
+            del current[int(leaf)]
+        elif isinstance(current, dict):
+            current.pop(str(leaf), None)
+        return root
 
     async def create_workspace(
         self,
@@ -1613,6 +1904,22 @@ class StrategyStudioService:
             params={"workflow_id": workflow.workflow_id, "source_workspace_id": workspace.workspace_id},
         )
         return await self.get_workflow_detail(workflow.workflow_id)
+
+    async def save_workflow_draft(
+        self,
+        workflow_id: str,
+        *,
+        source_workspace_id: str | None = None,
+        change_note: str | None = None,
+    ) -> StrategyStudioWorkflowDetailResponse:
+        workflow = self._get_workflow_draft(workflow_id)
+        response = await self.save_workflow(
+            workflow,
+            source_workspace_id=source_workspace_id,
+            change_note=change_note,
+        )
+        self._workflow_drafts.pop(workflow_id, None)
+        return response
 
     async def update_workflow_metadata(
         self,
@@ -3253,6 +3560,8 @@ class StrategyStudioService:
         request: StrategyStudioSpecTemplateApplyRequest,
     ) -> StrategyStudioSpecTemplateApplyResponse:
         workflow = request.workflow.model_copy(deep=True) if request.workflow is not None else None
+        if workflow is None and request.workflow_id:
+            workflow = self._get_workflow_draft(request.workflow_id)
         if workflow is not None and request.workflow_id and workflow.workflow_id != request.workflow_id:
             workflow.workflow_id = request.workflow_id
         if request.kind == "risk":
@@ -4051,20 +4360,31 @@ class StrategyStudioService:
         self,
         request: StrategyStudioWorkflowValidateRequest,
     ) -> StrategyStudioWorkflowValidateResponse:
-        workflow = self._resolve_workflow_definition(
-            workspace=request.workspace,
-            workflow_id=request.workflow_id,
-            inline_workflow=request.workflow,
-        )
+        if request.workflow is None and request.workspace is None and request.workflow_id in self._workflow_drafts:
+            workflow = self._workflow_drafts[request.workflow_id].model_copy(deep=True)
+        else:
+            workflow = self._resolve_workflow_definition(
+                workspace=request.workspace,
+                workflow_id=request.workflow_id,
+                inline_workflow=request.workflow,
+            )
+        workflow = self._normalize_workflow_definition(workflow)
         issues = [
             *self._workflow_timeframe_consistency_issues(workflow),
             *self._workflow_engine.validate(workflow),
         ]
+        is_dirty = False
+        try:
+            _, stored_workflow = self._find_workflow(workflow.workflow_id)
+            is_dirty = _workflow_version_payload(stored_workflow) != _workflow_version_payload(workflow)
+        except KeyError:
+            is_dirty = True
         return StrategyStudioWorkflowValidateResponse(
             ok=not any(item.severity == "error" for item in issues),
             workflowId=workflow.workflow_id,
             issues=issues,
             normalizedWorkflow=workflow,
+            isDirty=is_dirty,
         )
 
     def resolve_workflow_bindings(
@@ -4073,7 +4393,7 @@ class StrategyStudioService:
         *,
         inline_workflow: StrategyStudioWorkflowDefinition | None = None,
     ) -> StrategyStudioWorkflowBindingResolutionResponse:
-        workflow = inline_workflow or self.get_workflow(workflow_id).workflow
+        workflow = inline_workflow or self._get_workflow_draft(workflow_id)
         items: list[dict[str, Any]] = []
         for node in workflow.nodes:
             definition = self._workflow_engine.get_node_definition(node.type)

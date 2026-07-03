@@ -54,8 +54,12 @@ from .schemas import (
     StrategyStudioArtifactPreviewResponse,
     StrategyStudioArtifactPageResponse,
     StrategyStudioArtifactChartResponse,
+    StrategyStudioNodeConfigPatchRequest,
+    StrategyStudioWorkflowDesignerPatchRequest,
     StrategyStudioWorkflowMetadataUpdateRequest,
     StrategyStudioWorkflowSourceRequest,
+    StrategyStudioWorkflowSpecEditorApplyRequest,
+    StrategyStudioWorkflowSpecEditorResponse,
     StrategyStudioWorkflowUpdateRequest,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidateResponse,
@@ -888,14 +892,17 @@ async def archive_workflow(
 async def save_workflow(
     workflow_id: str,
     request: Request,
-    payload: StrategyStudioWorkflowUpdateRequest,
+    payload: StrategyStudioWorkflowUpdateRequest | None = None,
 ) -> StrategyStudioWorkflowDetailResponse:
-    workflow = payload.workflow.model_copy(deep=True)
-    workflow.workflow_id = workflow_id
-    research_source_id = _research_source_id_from_workflow_metadata(dict(workflow.metadata or {}))
+    payload = payload or StrategyStudioWorkflowUpdateRequest()
+    if payload.workflow is not None:
+        workflow = payload.workflow.model_copy(deep=True)
+        workflow.workflow_id = workflow_id
+        _get_service(request)._validate_and_store_workflow_draft(workflow_id, workflow)
+    research_source_id = None
     try:
-        response = await _get_service(request).save_workflow(
-            workflow,
+        response = await _get_service(request).save_workflow_draft(
+            workflow_id,
             source_workspace_id=payload.source_workspace_id,
             change_note=payload.change_note,
         )
@@ -913,20 +920,20 @@ async def save_workflow(
 
 @router.put(
     "/strategy-studio/workflows/{workflow_id}/source",
-    response_model=StrategyStudioWorkflowDetailResponse,
+    response_model=StrategyStudioWorkflowValidateResponse,
 )
 async def save_workflow_source(
     workflow_id: str,
     request: Request,
     payload: StrategyStudioWorkflowSourceRequest,
-) -> StrategyStudioWorkflowDetailResponse:
+) -> StrategyStudioWorkflowValidateResponse:
     try:
-        return _safe_workflow_detail(await _get_service(request).save_workflow_source(
+        return _get_service(request).save_workflow_source(
             workflow_id,
             source_text=payload.source_text,
             source_workspace_id=payload.source_workspace_id,
             change_note=payload.change_note,
-        ))
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValidationError as exc:
@@ -934,6 +941,109 @@ async def save_workflow_source(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=exc.errors(include_url=False),
         ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.get(
+    "/strategy-studio/workflows/{workflow_id}/spec-editor/{kind}",
+    response_model=StrategyStudioWorkflowSpecEditorResponse,
+)
+async def get_workflow_spec_editor_draft(
+    workflow_id: str,
+    kind: str,
+    request: Request,
+) -> StrategyStudioWorkflowSpecEditorResponse:
+    try:
+        return StrategyStudioWorkflowSpecEditorResponse(
+            workflowId=workflow_id,
+            kind=kind,
+            draft=_get_service(request).get_workflow_spec_editor_draft(workflow_id, kind),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.put(
+    "/strategy-studio/workflows/{workflow_id}/spec-editor/{kind}",
+    response_model=StrategyStudioWorkflowValidateResponse,
+)
+async def apply_workflow_spec_editor_draft(
+    workflow_id: str,
+    kind: str,
+    request: Request,
+    payload: StrategyStudioWorkflowSpecEditorApplyRequest,
+) -> StrategyStudioWorkflowValidateResponse:
+    try:
+        return _get_service(request).apply_workflow_spec_editor_draft(
+            workflow_id,
+            kind,
+            payload.draft,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.errors(include_url=False)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.put(
+    "/strategy-studio/workflows/{workflow_id}/nodes/{node_id}/config",
+    response_model=StrategyStudioWorkflowValidateResponse,
+)
+async def apply_workflow_node_config_patch(
+    workflow_id: str,
+    node_id: str,
+    request: Request,
+    payload: StrategyStudioNodeConfigPatchRequest,
+) -> StrategyStudioWorkflowValidateResponse:
+    try:
+        return _get_service(request).apply_workflow_node_config_patch(
+            workflow_id,
+            node_id,
+            operation=payload.operation,
+            path=payload.path,
+            key=payload.key,
+            value=payload.value,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow or node not found") from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.errors(include_url=False)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.put(
+    "/strategy-studio/workflows/{workflow_id}/designer",
+    response_model=StrategyStudioWorkflowValidateResponse,
+)
+async def apply_workflow_designer_patch(
+    workflow_id: str,
+    request: Request,
+    payload: StrategyStudioWorkflowDesignerPatchRequest,
+) -> StrategyStudioWorkflowValidateResponse:
+    try:
+        return _get_service(request).apply_workflow_designer_patch(
+            workflow_id,
+            operation=payload.operation,
+            node_id=payload.node_id,
+            node_type=payload.node_type,
+            position=payload.position,
+            positions=payload.positions,
+            from_node_id=payload.from_node_id,
+            to_node_id=payload.to_node_id,
+            to_input_key=payload.to_input_key,
+            from_path=payload.from_path,
+            edge_index=payload.edge_index,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow designer target not found") from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.errors(include_url=False)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
@@ -962,9 +1072,9 @@ async def update_workflow_binding(
 async def validate_workflow_by_id(
     workflow_id: str,
     request: Request,
-    payload: StrategyStudioWorkflowValidateRequest,
+    payload: StrategyStudioWorkflowValidateRequest | None = None,
 ) -> StrategyStudioWorkflowValidateResponse:
-    scoped_payload = payload.model_copy(deep=True)
+    scoped_payload = (payload or StrategyStudioWorkflowValidateRequest()).model_copy(deep=True)
     scoped_payload.workflow_id = workflow_id
     return _get_service(request).validate_workflow(scoped_payload)
 
@@ -1426,11 +1536,14 @@ async def debug_run_node(
 )
 async def resolve_workflow_bindings(
     workflow_id: str,
-    payload: StrategyStudioWorkflowUpdateRequest,
     request: Request,
+    payload: StrategyStudioWorkflowUpdateRequest | None = None,
 ) -> StrategyStudioWorkflowBindingResolutionResponse:
     try:
-        return _get_service(request).resolve_workflow_bindings(workflow_id, inline_workflow=payload.workflow)
+        return _get_service(request).resolve_workflow_bindings(
+            workflow_id,
+            inline_workflow=payload.workflow if payload else None,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
