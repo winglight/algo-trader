@@ -177,6 +177,12 @@ def build_minimal_risk_management_spec(
                     "type": "max_open_positions",
                     "enabled": True,
                     "params": {"maxOpenPositions": 1},
+                },
+                {
+                    "ruleId": "max_symbol_position.default",
+                    "type": "max_symbol_position",
+                    "enabled": True,
+                    "params": {"maxSymbolPosition": 1},
                 }
             ],
             "account": [],
