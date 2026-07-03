@@ -199,9 +199,22 @@ class StudioResearchService:
         )
 
     async def create_manual_source(self, payload: StudioResearchManualSourceRequest) -> StudioResearchSourceSummary:
+        return await self.create_manual_source_for_user(payload, owner_user_id=self._user_id or "guest")
+
+    async def create_manual_source_for_user(
+        self,
+        payload: StudioResearchManualSourceRequest,
+        *,
+        owner_user_id: str,
+    ) -> StudioResearchSourceSummary:
         settings, _ = await self.get_settings()
         content_hash = self._hash_manual_source(payload)
-        duplicate = await self._repository.find_source_by_hash(content_hash)
+        duplicate = await self._repository.find_source_by_hash(
+            content_hash,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
+        )
         source_id = f"src_{uuid4().hex[:16]}"
         description = payload.description.strip()
         title = (payload.title or "").strip() or description[:80] or "Manual Strategy Idea"
@@ -210,6 +223,7 @@ class StudioResearchService:
             "source_id": source_id,
             "tenant_id": self._tenant_id,
             "workspace_id": self._workspace_id,
+            "owner_user_id": owner_user_id,
             "source_type": "manual",
             "title": title,
             "url": payload.source_url,
@@ -236,20 +250,46 @@ class StudioResearchService:
         }
         source = await self._repository.create_source(source_payload)
         if settings.manual_entry_auto_evaluate and settings.llm.enabled and not source.get("duplicateOfSourceId"):
-            source = (await self.enqueue_source_evaluation(source_id)).model_dump(by_alias=True)
+            source = (
+                await self.enqueue_source_evaluation(
+                    source_id,
+                    user_id=owner_user_id,
+                    owner_user_id=owner_user_id,
+                )
+            ).model_dump(by_alias=True)
         return await self._source_summary(source)
 
     async def create_sources_from_input(self, payload: StudioResearchInputRequest) -> list[StudioResearchSourceSummary]:
+        return await self.create_sources_from_input_for_user(
+            payload,
+            owner_user_id=self._user_id or "guest",
+            allow_url_batch=True,
+        )
+
+    async def create_sources_from_input_for_user(
+        self,
+        payload: StudioResearchInputRequest,
+        *,
+        owner_user_id: str,
+        allow_url_batch: bool,
+    ) -> list[StudioResearchSourceSummary]:
         content = payload.content.strip()
         if not content:
             raise ValueError("Idea content is required")
         lines = [line.strip() for line in content.splitlines() if line.strip()]
         if lines and all(self._is_http_url(line) for line in lines):
+            if not allow_url_batch and len(lines) > 1:
+                raise ValueError("Batch URL crawl is only available to administrators")
             settings, _ = await self.get_settings()
             run_id = f"crawl_{uuid4().hex[:16]}"
             sources: list[StudioResearchSourceSummary] = []
             for url in lines:
-                source = await self._create_url_placeholder_source(url, settings, crawl_run_id=run_id)
+                source = await self._create_url_placeholder_source(
+                    url,
+                    settings,
+                    crawl_run_id=run_id,
+                    owner_user_id=owner_user_id,
+                )
                 sources.append(source)
             await self._save_crawl_run(
                 run_id=run_id,
@@ -266,6 +306,9 @@ class StudioResearchService:
                     for source in sources
                 ],
                 logs=[f"queued {len(sources)} URL crawl jobs"],
+                tenant_id=self._tenant_id,
+                workspace_id=self._workspace_id,
+                user_id=owner_user_id,
             )
             run = await self._repository.get_collect_run(run_id)
             await self._publish_research_event(
@@ -275,18 +318,19 @@ class StudioResearchService:
                     "run": run,
                 },
             )
-            self._schedule_crawl_run(run_id, [source.source_id for source in sources])
+            self._schedule_crawl_run(run_id, [source.source_id for source in sources], user_id=owner_user_id)
             return sources
         first_line, _, remainder = content.partition("\n")
         title = first_line.strip() or "Manual Strategy Idea"
         description = (remainder.strip() or title).strip()
         return [
-            await self.create_manual_source(
+            await self.create_manual_source_for_user(
                 StudioResearchManualSourceRequest(
                     title=title,
                     description=description,
                     contentFormat="markdown",
-                )
+                ),
+                owner_user_id=owner_user_id,
             )
         ]
 
@@ -296,9 +340,16 @@ class StudioResearchService:
         settings: StudioResearchSettings,
         *,
         crawl_run_id: str | None = None,
+        owner_user_id: str | None = None,
     ) -> StudioResearchSourceSummary:
         source_type = self._infer_source_type_from_url(url)
-        existing = await self._repository.find_source_by_url(url)
+        owner = owner_user_id or self._user_id or "guest"
+        existing = await self._repository.find_source_by_url(
+            url,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner,
+        )
         requested_at = datetime.now(UTC).isoformat()
         if existing is not None and settings.dedup.enabled:
             source_id = str(existing.get("sourceId") or "")
@@ -324,6 +375,7 @@ class StudioResearchService:
                 "source_id": source_id,
                 "tenant_id": self._tenant_id,
                 "workspace_id": self._workspace_id,
+                "owner_user_id": owner,
                 "source_type": source_type,
                 "title": self._placeholder_title_from_url(source_type, url),
                 "url": url,
@@ -360,9 +412,15 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        owner_user_id: str | None = None,
         credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchSourceSummary:
-        source = await self._repository.get_source(source_id)
+        source = await self._repository.get_source(
+            source_id,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
+        )
         if source is None:
             raise KeyError(source_id)
         source_json = dict(source.get("source") or {})
@@ -395,6 +453,9 @@ class StudioResearchService:
                 }
             ],
             logs=[f"queued manual crawl for {source_id}"],
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            user_id=user_id or self._user_id or "guest",
         )
         queued_source_row = await self._repository.get_source(source_id)
         queued_source = await self._source_summary(queued_source_row or updated or source)
@@ -676,10 +737,16 @@ class StudioResearchService:
         run_id: str,
         items: list[dict[str, Any]],
         logs: list[str],
+        tenant_id: str | None = None,
+        workspace_id: str | None = None,
+        user_id: str | None = None,
     ) -> dict[str, Any]:
         now = datetime.now(UTC).replace(tzinfo=None)
         run = {
             "runId": run_id,
+            "tenantId": tenant_id or self._tenant_id,
+            "workspaceId": workspace_id or self._workspace_id,
+            "userId": user_id or self._user_id or "guest",
             "status": "running",
             "startedAt": now,
             "finishedAt": None,
@@ -868,11 +935,15 @@ class StudioResearchService:
         query: str | None,
         page: int,
         page_size: int,
+        owner_user_id: str | None = None,
     ) -> tuple[list[StudioResearchSourceSummary], int]:
         items, total = await self._repository.list_sources(
             status=status,
             source_type=source_type,
             query=query,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
             page=page,
             page_size=page_size,
         )
@@ -940,7 +1011,12 @@ class StudioResearchService:
                     for candidate in candidates:
                         if created + duplicates >= max_sources:
                             break
-                        source_id, status = await self._store_collected_candidate(source_type, candidate, settings.dedup.enabled)
+                        source_id, status = await self._store_collected_candidate(
+                            source_type,
+                            candidate,
+                            settings.dedup.enabled,
+                            owner_user_id=user_id or self._user_id or "guest",
+                        )
                         if status == "created":
                             created += 1
                         elif status == "duplicate":
@@ -1011,8 +1087,20 @@ class StudioResearchService:
             )
         return StudioResearchCollectRunSummary.model_validate(stored)
 
-    async def list_collect_runs(self, *, page: int, page_size: int) -> tuple[list[StudioResearchCollectRunSummary], int]:
-        rows, total = await self._repository.list_collect_runs(page=page, page_size=page_size)
+    async def list_collect_runs(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        user_id: str | None = None,
+    ) -> tuple[list[StudioResearchCollectRunSummary], int]:
+        rows, total = await self._repository.list_collect_runs(
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            user_id=user_id,
+            page=page,
+            page_size=page_size,
+        )
         return [StudioResearchCollectRunSummary.model_validate(row) for row in rows], total
 
     async def latest_batch_run(self, *, user_id: str | None = None) -> StudioResearchBatchRunSummary | None:
@@ -1364,8 +1452,18 @@ class StudioResearchService:
                 return latest
             await asyncio.sleep(5)
 
-    async def get_source(self, source_id: str) -> StudioResearchSourceSummary:
-        source = await self._repository.get_source(source_id)
+    async def get_source(
+        self,
+        source_id: str,
+        *,
+        owner_user_id: str | None = None,
+    ) -> StudioResearchSourceSummary:
+        source = await self._repository.get_source(
+            source_id,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
+        )
         if source is None:
             raise KeyError(source_id)
         if source.get("sourceType") == "github":
@@ -1765,8 +1863,13 @@ class StudioResearchService:
         retry_at = datetime.now(UTC) + timedelta(seconds=retry_after)
         return _ResearchBatchRateLimitPause(retry_after, retry_at, text)
 
-    async def delete_source(self, source_id: str) -> None:
-        deleted = await self._repository.delete_source(source_id)
+    async def delete_source(self, source_id: str, *, owner_user_id: str | None = None) -> None:
+        deleted = await self._repository.delete_source(
+            source_id,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
+        )
         if not deleted:
             raise KeyError(source_id)
 
@@ -1775,10 +1878,17 @@ class StudioResearchService:
         source_type: str,
         candidate: dict[str, Any],
         dedup_enabled: bool,
+        *,
+        owner_user_id: str,
     ) -> tuple[str | None, str]:
         candidate_url = str(candidate.get("url") or "").strip()
         if candidate_url:
-            existing_by_url = await self._repository.find_source_by_url(candidate_url)
+            existing_by_url = await self._repository.find_source_by_url(
+                candidate_url,
+                tenant_id=self._tenant_id,
+                workspace_id=self._workspace_id,
+                owner_user_id=owner_user_id,
+            )
             if existing_by_url is not None:
                 return str(existing_by_url.get("sourceId") or ""), "duplicate"
         content_hash = hashlib.sha256(
@@ -1791,7 +1901,12 @@ class StudioResearchService:
                 ]
             ).encode("utf-8")
         ).hexdigest()
-        duplicate = await self._repository.find_source_by_hash(content_hash)
+        duplicate = await self._repository.find_source_by_hash(
+            content_hash,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
+        )
         source_id = f"src_{uuid4().hex[:16]}"
         if duplicate and dedup_enabled:
             source_payload_status = "duplicate"
@@ -1811,6 +1926,7 @@ class StudioResearchService:
                 "source_id": source_id,
                 "tenant_id": self._tenant_id,
                 "workspace_id": self._workspace_id,
+                "owner_user_id": owner_user_id,
                 "source_type": source_type,
                 "title": str(candidate.get("title") or "Collected Strategy Idea")[:512],
                 "url": candidate.get("url"),
@@ -1871,8 +1987,14 @@ class StudioResearchService:
         payload: StudioResearchActionRequest,
         *,
         user_id: str = "guest",
+        owner_user_id: str | None = None,
     ) -> tuple[dict[str, Any], StudioResearchSourceSummary]:
-        source = await self._repository.get_source(source_id)
+        source = await self._repository.get_source(
+            source_id,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
+        )
         if source is None:
             raise KeyError(source_id)
         if payload.action_type == "manual_input":
@@ -1901,7 +2023,7 @@ class StudioResearchService:
                     }
                 )
                 await self._repository.update_source_payload(source_id, source=source_json)
-        updated_source = await self.get_source(source_id)
+        updated_source = await self.get_source(source_id, owner_user_id=owner_user_id)
         await self._publish_research_event(
             "research.source.action_applied",
             {
@@ -2000,9 +2122,15 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        owner_user_id: str | None = None,
         credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchSourceSummary:
-        source = await self._repository.get_source(source_id)
+        source = await self._repository.get_source(
+            source_id,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
+        )
         if source is None:
             raise KeyError(source_id)
         await self._repository.update_source_status(source_id, "evaluation_pending")
@@ -2174,9 +2302,15 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str = "guest",
+        owner_user_id: str | None = None,
         credit_context: dict[str, Any] | None = None,
     ) -> StudioResearchSourceSummary:
-        source = await self._repository.get_source(source_id)
+        source = await self._repository.get_source(
+            source_id,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
+        )
         if source is None:
             raise KeyError(source_id)
         summary = await self._source_summary(source)
@@ -2338,10 +2472,10 @@ class StudioResearchService:
             raise ResearchEvaluationError(
                 result.error or "LLM request failed",
                 status="llm_request_failed",
-                llm_log_id=result.log_id,
-                duration_ms=result.duration_ms,
+                llm_log_id=getattr(result, "log_id", None),
+                duration_ms=getattr(result, "duration_ms", None),
                 timeout_seconds=300,
-                model=result.model,
+                model=getattr(result, "model", None),
             )
         if not isinstance(result.json_payload, dict):
             await self._repository.update_source_status(source_id, "llm_parse_failed")
@@ -2359,10 +2493,10 @@ class StudioResearchService:
             raise ResearchEvaluationError(
                 f"LLM response did not contain a JSON object; parsed {payload_type}",
                 status="llm_parse_failed",
-                llm_log_id=result.log_id,
-                duration_ms=result.duration_ms,
+                llm_log_id=getattr(result, "log_id", None),
+                duration_ms=getattr(result, "duration_ms", None),
                 timeout_seconds=300,
-                model=result.model,
+                model=getattr(result, "model", None),
             )
         evaluation = dict(result.json_payload)
         evaluation.setdefault("sourceId", source_id)
@@ -2586,8 +2720,14 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        owner_user_id: str | None = None,
     ) -> StudioResearchSourceSummary:
-        source = await self._repository.get_source(source_id)
+        source = await self._repository.get_source(
+            source_id,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
+        )
         if source is None:
             raise KeyError(source_id)
         if source.get("sourceType") != "youtube":

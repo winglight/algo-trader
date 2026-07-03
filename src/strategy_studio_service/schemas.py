@@ -1120,6 +1120,7 @@ class StrategyStudioNodeRegistryItem(BaseModel):
     input_keys: list[str] = Field(default_factory=list, alias="inputKeys")
     optional_input_keys: list[str] = Field(default_factory=list, alias="optionalInputKeys")
     config_schema: dict[str, Any] = Field(default_factory=dict, alias="configSchema")
+    config_ui_schema: dict[str, Any] = Field(default_factory=dict, alias="configUiSchema")
     input_contracts: dict[str, dict[str, Any]] = Field(default_factory=dict, alias="inputContracts")
     output_contract: dict[str, Any] = Field(default_factory=dict, alias="outputContract")
 

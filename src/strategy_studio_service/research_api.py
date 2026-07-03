@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from fastapi import APIRouter, HTTPException, Request, status
 
 from .research_schemas import (
@@ -40,10 +42,49 @@ def _service(request: Request) -> StudioResearchService:
     return service
 
 
+@dataclass(frozen=True)
+class ResearchPrincipal:
+    tenant_id: str | None
+    user_id: str | None
+    is_admin: bool
+    is_cloud: bool
+
+    @property
+    def owner_scope(self) -> str | None:
+        if self.is_admin:
+            return None
+        return self.user_id or "guest"
+
+
 def _scope(request: Request) -> tuple[str | None, str | None]:
     tenant_id = request.headers.get("x-cloud-tenant-id") or request.headers.get("x-tenant-id")
     user_id = request.headers.get("x-cloud-user-id") or request.headers.get("x-user-id")
     return tenant_id, user_id
+
+
+def _principal(request: Request) -> ResearchPrincipal:
+    tenant_id, user_id = _scope(request)
+    is_cloud = any(key.lower().startswith("x-cloud-") for key in request.headers.keys())
+    is_admin_header = str(request.headers.get("x-cloud-is-admin") or "").strip().lower()
+    roles = {
+        item.strip()
+        for item in str(request.headers.get("x-cloud-roles") or "").split(",")
+        if item.strip()
+    }
+    is_admin = (
+        is_admin_header in {"1", "true", "yes"}
+        or "platform_admin" in roles
+        or "platform_super_admin" in roles
+        or not is_cloud
+    )
+    return ResearchPrincipal(tenant_id=tenant_id, user_id=user_id, is_admin=is_admin, is_cloud=is_cloud)
+
+
+def _require_research_admin(request: Request) -> ResearchPrincipal:
+    principal = _principal(request)
+    if not principal.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Research admin access required")
+    return principal
 
 
 def _cloud_credit_context(request: Request) -> dict[str, str]:
@@ -62,6 +103,7 @@ def _cloud_credit_context(request: Request) -> dict[str, str]:
 
 @router.get("/strategy-studio/research/settings", response_model=StudioResearchSettingsResponse)
 async def get_research_settings(request: Request) -> StudioResearchSettingsResponse:
+    _require_research_admin(request)
     settings, updated_at = await _service(request).get_settings()
     return StudioResearchSettingsResponse(settings=settings, updatedAt=updated_at)
 
@@ -71,6 +113,7 @@ async def save_research_settings(
     payload: StudioResearchSettings,
     request: Request,
 ) -> StudioResearchSettingsResponse:
+    _require_research_admin(request)
     settings, updated_at = await _service(request).save_settings(payload)
     return StudioResearchSettingsResponse(settings=settings, updatedAt=updated_at)
 
@@ -84,12 +127,14 @@ async def list_research_sources(
     page: int = 1,
     page_size: int = 50,
 ) -> StudioResearchSourceListResponse:
+    principal = _principal(request)
     items, total = await _service(request).list_sources(
         status=status,
         source_type=source_type,
         query=query,
         page=max(page, 1),
         page_size=min(max(page_size, 1), 200),
+        owner_user_id=principal.owner_scope,
     )
     return StudioResearchSourceListResponse(items=items, total=total, page=page, pageSize=page_size)
 
@@ -100,17 +145,19 @@ async def list_research_collect_runs(
     page: int = 1,
     page_size: int = 20,
 ) -> StudioResearchCollectRunListResponse:
+    principal = _require_research_admin(request)
     items, total = await _service(request).list_collect_runs(
         page=max(page, 1),
         page_size=min(max(page_size, 1), 100),
+        user_id=None if principal.is_admin else principal.user_id,
     )
     return StudioResearchCollectRunListResponse(items=items, total=total)
 
 
 @router.get("/strategy-studio/research/batch-runs/latest", response_model=StudioResearchBatchRunResponse)
 async def get_latest_research_batch_run(request: Request) -> StudioResearchBatchRunResponse:
-    _tenant_id, user_id = _scope(request)
-    run = await _service(request).latest_batch_run(user_id=user_id)
+    principal = _require_research_admin(request)
+    run = await _service(request).latest_batch_run(user_id=None if principal.is_admin else principal.user_id)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No research batch run found")
     return StudioResearchBatchRunResponse(run=run)
@@ -122,17 +169,18 @@ async def list_research_batch_runs(
     page: int = 1,
     page_size: int = 20,
 ) -> StudioResearchBatchRunListResponse:
-    _tenant_id, user_id = _scope(request)
+    principal = _require_research_admin(request)
     items, total = await _service(request).list_batch_runs(
         page=max(page, 1),
         page_size=min(max(page_size, 1), 100),
-        user_id=user_id,
+        user_id=None if principal.is_admin else principal.user_id,
     )
     return StudioResearchBatchRunListResponse(items=items, total=total)
 
 
 @router.get("/strategy-studio/research/batch-runs/snapshot", response_model=StudioResearchBatchSnapshotResponse)
 async def get_research_batch_snapshot(request: Request) -> StudioResearchBatchSnapshotResponse:
+    _require_research_admin(request)
     snapshot = await _service(request).batch_snapshot()
     return StudioResearchBatchSnapshotResponse.model_validate(snapshot)
 
@@ -143,10 +191,10 @@ async def get_research_batch_snapshot(request: Request) -> StudioResearchBatchSn
     status_code=status.HTTP_201_CREATED,
 )
 async def start_research_batch_run(request: Request) -> StudioResearchBatchRunResponse:
-    tenant_id, user_id = _scope(request)
+    principal = _require_research_admin(request)
     run = await _service(request).start_batch_run(
-        tenant_id=tenant_id,
-        user_id=user_id,
+        tenant_id=principal.tenant_id,
+        user_id=principal.user_id,
         credit_context=_cloud_credit_context(request),
     )
     return StudioResearchBatchRunResponse(run=run)
@@ -157,6 +205,7 @@ async def start_research_batch_run(request: Request) -> StudioResearchBatchRunRe
     response_model=StudioResearchBatchRunResponse,
 )
 async def pause_research_batch_run(run_id: str, request: Request) -> StudioResearchBatchRunResponse:
+    _require_research_admin(request)
     try:
         run = await _service(request).pause_batch_run(run_id)
     except KeyError as exc:
@@ -169,6 +218,7 @@ async def pause_research_batch_run(run_id: str, request: Request) -> StudioResea
     response_model=StudioResearchBatchRunResponse,
 )
 async def resume_research_batch_run(run_id: str, request: Request) -> StudioResearchBatchRunResponse:
+    _require_research_admin(request)
     try:
         run = await _service(request).resume_batch_run(run_id)
     except KeyError as exc:
@@ -181,6 +231,7 @@ async def resume_research_batch_run(run_id: str, request: Request) -> StudioRese
     response_model=StudioResearchBatchRunResponse,
 )
 async def cancel_research_batch_run(run_id: str, request: Request) -> StudioResearchBatchRunResponse:
+    _require_research_admin(request)
     try:
         run = await _service(request).cancel_batch_run(run_id)
     except KeyError as exc:
@@ -197,11 +248,11 @@ async def create_research_collect_run(
     payload: StudioResearchCollectRunRequest,
     request: Request,
 ) -> StudioResearchCollectRunResponse:
-    tenant_id, user_id = _scope(request)
+    principal = _require_research_admin(request)
     run = await _service(request).run_collect(
         payload,
-        tenant_id=tenant_id,
-        user_id=user_id,
+        tenant_id=principal.tenant_id,
+        user_id=principal.user_id,
         credit_context=_cloud_credit_context(request),
     )
     return StudioResearchCollectRunResponse(run=run)
@@ -213,6 +264,7 @@ async def create_research_collect_run(
 async def create_scheduled_research_collect_run(
     request: Request,
 ) -> StudioResearchCollectRunResponse | dict[str, bool | str]:
+    _require_research_admin(request)
     service = _service(request)
     settings, _ = await service.get_settings()
     if not settings.collect_enabled:
@@ -230,8 +282,12 @@ async def create_manual_research_source(
     payload: StudioResearchManualSourceRequest,
     request: Request,
 ) -> StudioResearchSourceResponse:
+    principal = _principal(request)
     try:
-        source = await _service(request).create_manual_source(payload)
+        source = await _service(request).create_manual_source_for_user(
+            payload,
+            owner_user_id=principal.user_id or "guest",
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return StudioResearchSourceResponse(source=source)
@@ -246,8 +302,13 @@ async def create_research_sources_from_input(
     payload: StudioResearchInputRequest,
     request: Request,
 ) -> StudioResearchSourceBatchResponse:
+    principal = _principal(request)
     try:
-        sources = await _service(request).create_sources_from_input(payload)
+        sources = await _service(request).create_sources_from_input_for_user(
+            payload,
+            owner_user_id=principal.user_id or "guest",
+            allow_url_batch=principal.is_admin,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return StudioResearchSourceBatchResponse(sources=sources)
@@ -255,8 +316,9 @@ async def create_research_sources_from_input(
 
 @router.get("/strategy-studio/research/sources/{source_id}", response_model=StudioResearchSourceResponse)
 async def get_research_source(source_id: str, request: Request) -> StudioResearchSourceResponse:
+    principal = _principal(request)
     try:
-        source = await _service(request).get_source(source_id)
+        source = await _service(request).get_source(source_id, owner_user_id=principal.owner_scope)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     return StudioResearchSourceResponse(source=source)
@@ -264,12 +326,13 @@ async def get_research_source(source_id: str, request: Request) -> StudioResearc
 
 @router.post("/strategy-studio/research/sources/{source_id}/crawl", response_model=StudioResearchSourceResponse)
 async def crawl_research_source(source_id: str, request: Request) -> StudioResearchSourceResponse:
+    principal = _principal(request)
     try:
-        tenant_id, user_id = _scope(request)
         source = await _service(request).enqueue_source_crawl(
             source_id,
-            tenant_id=tenant_id,
-            user_id=user_id,
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            owner_user_id=principal.owner_scope,
             credit_context=_cloud_credit_context(request),
         )
     except KeyError as exc:
@@ -281,8 +344,9 @@ async def crawl_research_source(source_id: str, request: Request) -> StudioResea
 
 @router.delete("/strategy-studio/research/sources/{source_id}")
 async def delete_research_source(source_id: str, request: Request) -> dict[str, bool]:
+    principal = _principal(request)
     try:
-        await _service(request).delete_source(source_id)
+        await _service(request).delete_source(source_id, owner_user_id=principal.owner_scope)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     return {"ok": True}
@@ -297,8 +361,14 @@ async def apply_research_source_action(
     payload: StudioResearchActionRequest,
     request: Request,
 ) -> StudioResearchActionResponse:
+    principal = _principal(request)
     try:
-        action, source = await _service(request).apply_action(source_id, payload)
+        action, source = await _service(request).apply_action(
+            source_id,
+            payload,
+            user_id=principal.user_id or "guest",
+            owner_user_id=principal.owner_scope,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     except ValueError as exc:
@@ -311,12 +381,13 @@ async def apply_research_source_action(
     response_model=StudioResearchEvaluationResponse,
 )
 async def evaluate_research_source(source_id: str, request: Request) -> StudioResearchEvaluationResponse:
+    principal = _principal(request)
     try:
-        tenant_id, user_id = _scope(request)
         source = await _service(request).enqueue_source_evaluation(
             source_id,
-            tenant_id=tenant_id,
-            user_id=user_id,
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            owner_user_id=principal.owner_scope,
             credit_context=_cloud_credit_context(request),
         )
     except KeyError as exc:
@@ -331,9 +402,14 @@ async def evaluate_research_source(source_id: str, request: Request) -> StudioRe
     response_model=StudioResearchGenerateSubtitlesResponse,
 )
 async def generate_research_source_subtitles(source_id: str, request: Request) -> StudioResearchGenerateSubtitlesResponse:
+    principal = _principal(request)
     try:
-        tenant_id, user_id = _scope(request)
-        source = await _service(request).enqueue_subtitle_generation(source_id, tenant_id=tenant_id, user_id=user_id)
+        source = await _service(request).enqueue_subtitle_generation(
+            source_id,
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            owner_user_id=principal.owner_scope,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     except ValueError as exc:
@@ -350,13 +426,14 @@ async def generate_research_workflow(
     payload: StudioResearchGenerateWorkflowRequest,
     request: Request,
 ) -> StudioResearchGenerateWorkflowQueuedResponse:
+    principal = _principal(request)
     try:
-        tenant_id, user_id = _scope(request)
         source = await _service(request).enqueue_workflow_generation(
             source_id,
             payload,
-            tenant_id=tenant_id,
-            user_id=user_id,
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id or "guest",
+            owner_user_id=principal.owner_scope,
             credit_context=_cloud_credit_context(request),
         )
     except KeyError as exc:

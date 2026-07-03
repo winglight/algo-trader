@@ -204,7 +204,7 @@ class _ResearchRepository:
         self.action: dict[str, Any] | None = None
         self.evaluation: dict[str, Any] | None = None
 
-    async def get_source(self, source_id: str) -> dict[str, Any] | None:
+    async def get_source(self, source_id: str, **_kwargs: Any) -> dict[str, Any] | None:
         return deepcopy(self.source) if source_id == self.source["sourceId"] else None
 
     async def load_settings(self, **_kwargs: Any) -> tuple[StudioResearchSettings, str | None]:
@@ -319,7 +319,7 @@ class _BatchResearchRepository:
             "title": "Resume Candidate Idea",
         }
 
-    async def get_source(self, source_id: str) -> dict[str, Any] | None:
+    async def get_source(self, source_id: str, **_kwargs: Any) -> dict[str, Any] | None:
         return deepcopy(self.source) if source_id == self.source["sourceId"] else None
 
     async def get_batch_run(self, run_id: str) -> dict[str, Any] | None:
@@ -387,7 +387,7 @@ class _MultiResearchRepository:
             "logs": ["queued 2 URL crawl jobs"],
         }
 
-    async def get_source(self, source_id: str) -> dict[str, Any] | None:
+    async def get_source(self, source_id: str, **_kwargs: Any) -> dict[str, Any] | None:
         source = self.sources.get(source_id)
         return deepcopy(source) if source is not None else None
 

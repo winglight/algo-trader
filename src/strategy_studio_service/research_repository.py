@@ -89,6 +89,7 @@ class StudioResearchRepository(BaseRepository):
                 source_id VARCHAR(191) NOT NULL,
                 tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
                 workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+                owner_user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
                 source_type VARCHAR(64) NOT NULL,
                 title VARCHAR(512) NOT NULL,
                 url TEXT NULL,
@@ -109,11 +110,26 @@ class StudioResearchRepository(BaseRepository):
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 CONSTRAINT uq_studio_strategy_sources_source_id UNIQUE KEY (source_id),
                 KEY idx_studio_strategy_sources_workspace_status (workspace_id, processing_status),
+                KEY idx_studio_strategy_sources_scope_owner (tenant_id, workspace_id, owner_user_id, processing_status),
                 KEY idx_studio_strategy_sources_collected_at (collected_at),
                 KEY idx_studio_strategy_sources_hash (raw_content_hash)
             )
             """
         )
+        for statement in (
+            f"ALTER TABLE {_SOURCE_TABLE} ADD COLUMN IF NOT EXISTS owner_user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
+            f"CREATE INDEX IF NOT EXISTS idx_studio_strategy_sources_scope_owner ON {_SOURCE_TABLE} (tenant_id, workspace_id, owner_user_id, processing_status)",
+            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud'",
+            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace'",
+            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
+            f"CREATE INDEX IF NOT EXISTS idx_studio_research_collect_runs_scope ON {_COLLECT_RUN_TABLE} (tenant_id, workspace_id, user_id)",
+        ):
+            try:
+                await self.execute(statement)
+            except Exception:
+                # Older local MariaDB variants may not support IF NOT EXISTS for
+                # indexes; the create-table path already covers new databases.
+                pass
         await self.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {_EVALUATION_TABLE} (
@@ -177,6 +193,9 @@ class StudioResearchRepository(BaseRepository):
             CREATE TABLE IF NOT EXISTS {_COLLECT_RUN_TABLE} (
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 run_id VARCHAR(191) NOT NULL,
+                tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
+                workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+                user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
                 status VARCHAR(64) NOT NULL,
                 started_at DATETIME NOT NULL,
                 finished_at DATETIME NULL,
@@ -189,11 +208,22 @@ class StudioResearchRepository(BaseRepository):
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 CONSTRAINT uq_studio_research_collect_runs_run_id UNIQUE KEY (run_id),
+                KEY idx_studio_research_collect_runs_scope (tenant_id, workspace_id, user_id),
                 KEY idx_studio_research_collect_runs_started_at (started_at),
                 KEY idx_studio_research_collect_runs_status (status)
             )
             """
         )
+        for statement in (
+            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud'",
+            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace'",
+            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
+            f"CREATE INDEX IF NOT EXISTS idx_studio_research_collect_runs_scope ON {_COLLECT_RUN_TABLE} (tenant_id, workspace_id, user_id)",
+        ):
+            try:
+                await self.execute(statement)
+            except Exception:
+                pass
         await self.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {_BATCH_RUN_TABLE} (
@@ -271,15 +301,16 @@ class StudioResearchRepository(BaseRepository):
         await self.execute(
             f"""
             INSERT INTO {_SOURCE_TABLE}
-            (source_id, tenant_id, workspace_id, source_type, title, url, author, published_at,
+            (source_id, tenant_id, workspace_id, owner_user_id, source_type, title, url, author, published_at,
              collected_at, raw_content_ref, raw_content_hash, symbols_json, timeframes_json,
              has_code, public_code, rights_status, processing_status, duplicate_of_source_id, source_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload["source_id"],
                 payload.get("tenant_id") or "public-cloud",
                 payload.get("workspace_id") or "guest-default-workspace",
+                payload.get("owner_user_id") or payload.get("user_id") or "guest",
                 payload["source_type"],
                 payload["title"],
                 payload.get("url"),
@@ -300,29 +331,103 @@ class StudioResearchRepository(BaseRepository):
         )
         return await self.get_source(str(payload["source_id"]))  # type: ignore[return-value]
 
-    async def get_source(self, source_id: str) -> dict[str, Any] | None:
+    async def get_source(
+        self,
+        source_id: str,
+        *,
+        tenant_id: str | None = None,
+        workspace_id: str | None = None,
+        owner_user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        filters = ["source_id = ?"]
+        params: list[Any] = [source_id]
+        if tenant_id:
+            filters.append("tenant_id = ?")
+            params.append(tenant_id)
+        if workspace_id:
+            filters.append("workspace_id = ?")
+            params.append(workspace_id)
+        if owner_user_id:
+            filters.append("owner_user_id = ?")
+            params.append(owner_user_id)
         row = await self.fetch_one(
-            f"SELECT * FROM {_SOURCE_TABLE} WHERE source_id = ?",
-            (source_id,),
+            f"SELECT * FROM {_SOURCE_TABLE} WHERE {' AND '.join(filters)}",
+            params,
         )
         return self._hydrate_source(row) if row else None
 
-    async def find_source_by_hash(self, content_hash: str) -> dict[str, Any] | None:
+    async def find_source_by_hash(
+        self,
+        content_hash: str,
+        *,
+        tenant_id: str | None = None,
+        workspace_id: str | None = None,
+        owner_user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        filters = ["raw_content_hash = ?"]
+        params: list[Any] = [content_hash]
+        if tenant_id:
+            filters.append("tenant_id = ?")
+            params.append(tenant_id)
+        if workspace_id:
+            filters.append("workspace_id = ?")
+            params.append(workspace_id)
+        if owner_user_id:
+            filters.append("owner_user_id = ?")
+            params.append(owner_user_id)
         row = await self.fetch_one(
-            f"SELECT * FROM {_SOURCE_TABLE} WHERE raw_content_hash = ? ORDER BY collected_at DESC LIMIT 1",
-            (content_hash,),
+            f"""
+            SELECT * FROM {_SOURCE_TABLE}
+            WHERE {' AND '.join(filters)}
+            ORDER BY collected_at DESC LIMIT 1
+            """,
+            params,
         )
         return self._hydrate_source(row) if row else None
 
-    async def find_source_by_url(self, url: str) -> dict[str, Any] | None:
+    async def find_source_by_url(
+        self,
+        url: str,
+        *,
+        tenant_id: str | None = None,
+        workspace_id: str | None = None,
+        owner_user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        filters = ["url = ?"]
+        params: list[Any] = [url]
+        if tenant_id:
+            filters.append("tenant_id = ?")
+            params.append(tenant_id)
+        if workspace_id:
+            filters.append("workspace_id = ?")
+            params.append(workspace_id)
+        if owner_user_id:
+            filters.append("owner_user_id = ?")
+            params.append(owner_user_id)
         row = await self.fetch_one(
-            f"SELECT * FROM {_SOURCE_TABLE} WHERE url = ? ORDER BY collected_at DESC, id DESC LIMIT 1",
-            (url,),
+            f"""
+            SELECT * FROM {_SOURCE_TABLE}
+            WHERE {' AND '.join(filters)}
+            ORDER BY collected_at DESC, id DESC LIMIT 1
+            """,
+            params,
         )
         return self._hydrate_source(row) if row else None
 
-    async def delete_source(self, source_id: str) -> bool:
-        existing = await self.get_source(source_id)
+    async def delete_source(
+        self,
+        source_id: str,
+        *,
+        tenant_id: str | None = None,
+        workspace_id: str | None = None,
+        owner_user_id: str | None = None,
+    ) -> bool:
+        existing = await self.get_source(
+            source_id,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            owner_user_id=owner_user_id,
+        )
         if existing is None:
             return False
         await self.execute(f"DELETE FROM {_ACTION_TABLE} WHERE source_id = ?", (source_id,))
@@ -336,11 +441,23 @@ class StudioResearchRepository(BaseRepository):
         status: str | None = None,
         source_type: str | None = None,
         query: str | None = None,
+        tenant_id: str | None = None,
+        workspace_id: str | None = None,
+        owner_user_id: str | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[dict[str, Any]], int]:
         filters: list[str] = []
         params: list[Any] = []
+        if tenant_id:
+            filters.append("tenant_id = ?")
+            params.append(tenant_id)
+        if workspace_id:
+            filters.append("workspace_id = ?")
+            params.append(workspace_id)
+        if owner_user_id:
+            filters.append("owner_user_id = ?")
+            params.append(owner_user_id)
         if status:
             filters.append("processing_status = ?")
             params.append(status)
@@ -368,14 +485,25 @@ class StudioResearchRepository(BaseRepository):
         )
         return [self._hydrate_source(row) for row in rows], int((count_row or {}).get("total") or 0)
 
-    async def list_sources_for_batch(self, *, tenant_id: str, workspace_id: str) -> list[dict[str, Any]]:
+    async def list_sources_for_batch(
+        self,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+        owner_user_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        filters = ["tenant_id = ?", "workspace_id = ?"]
+        params: list[Any] = [tenant_id, workspace_id]
+        if owner_user_id:
+            filters.append("owner_user_id = ?")
+            params.append(owner_user_id)
         rows = await self.fetch_all(
             f"""
             SELECT * FROM {_SOURCE_TABLE}
-            WHERE tenant_id = ? AND workspace_id = ?
+            WHERE {' AND '.join(filters)}
             ORDER BY updated_at ASC, id ASC
             """,
-            (tenant_id, workspace_id),
+            params,
         )
         sources = [self._hydrate_source(row) for row in rows]
         for source in sources:
@@ -622,9 +750,9 @@ class StudioResearchRepository(BaseRepository):
         await self.execute(
             f"""
             INSERT INTO {_COLLECT_RUN_TABLE}
-            (run_id, status, started_at, finished_at, sources_requested_json,
+            (run_id, tenant_id, workspace_id, user_id, status, started_at, finished_at, sources_requested_json,
              total_found, total_created, total_duplicates, total_failed, run_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE
                 status = VALUES(status),
                 finished_at = VALUES(finished_at),
@@ -637,6 +765,9 @@ class StudioResearchRepository(BaseRepository):
             """,
             (
                 payload["runId"],
+                payload.get("tenantId") or "public-cloud",
+                payload.get("workspaceId") or "guest-default-workspace",
+                payload.get("userId") or "guest",
                 payload["status"],
                 _db_ts(payload["startedAt"]),
                 _db_ts(payload.get("finishedAt")),
@@ -650,23 +781,62 @@ class StudioResearchRepository(BaseRepository):
         )
         return await self.get_collect_run(str(payload["runId"])) or dict(payload)
 
-    async def get_collect_run(self, run_id: str) -> dict[str, Any] | None:
+    async def get_collect_run(
+        self,
+        run_id: str,
+        *,
+        tenant_id: str | None = None,
+        workspace_id: str | None = None,
+        user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        filters = ["run_id = ?"]
+        params: list[Any] = [run_id]
+        if tenant_id:
+            filters.append("tenant_id = ?")
+            params.append(tenant_id)
+        if workspace_id:
+            filters.append("workspace_id = ?")
+            params.append(workspace_id)
+        if user_id:
+            filters.append("user_id = ?")
+            params.append(user_id)
         row = await self.fetch_one(
-            f"SELECT * FROM {_COLLECT_RUN_TABLE} WHERE run_id = ?",
-            (run_id,),
+            f"SELECT * FROM {_COLLECT_RUN_TABLE} WHERE {' AND '.join(filters)}",
+            params,
         )
         return self._hydrate_collect_run(row) if row else None
 
-    async def list_collect_runs(self, *, page: int = 1, page_size: int = 20) -> tuple[list[dict[str, Any]], int]:
-        count_row = await self.fetch_one(f"SELECT COUNT(*) AS total FROM {_COLLECT_RUN_TABLE}")
+    async def list_collect_runs(
+        self,
+        *,
+        tenant_id: str | None = None,
+        workspace_id: str | None = None,
+        user_id: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[dict[str, Any]], int]:
+        filters: list[str] = []
+        params: list[Any] = []
+        if tenant_id:
+            filters.append("tenant_id = ?")
+            params.append(tenant_id)
+        if workspace_id:
+            filters.append("workspace_id = ?")
+            params.append(workspace_id)
+        if user_id:
+            filters.append("user_id = ?")
+            params.append(user_id)
+        where_sql = f"WHERE {' AND '.join(filters)}" if filters else ""
+        count_row = await self.fetch_one(f"SELECT COUNT(*) AS total FROM {_COLLECT_RUN_TABLE} {where_sql}", params)
         offset = max(page - 1, 0) * page_size
         rows = await self.fetch_all(
             f"""
             SELECT * FROM {_COLLECT_RUN_TABLE}
+            {where_sql}
             ORDER BY started_at DESC, id DESC
             LIMIT ? OFFSET ?
             """,
-            (page_size, offset),
+            (*params, page_size, offset),
         )
         return [self._hydrate_collect_run(row) for row in rows], int((count_row or {}).get("total") or 0)
 
@@ -819,6 +989,9 @@ class StudioResearchRepository(BaseRepository):
         if not isinstance(payload, dict):
             payload = {}
         payload.setdefault("runId", row.get("run_id"))
+        payload.setdefault("tenantId", row.get("tenant_id"))
+        payload.setdefault("workspaceId", row.get("workspace_id"))
+        payload.setdefault("userId", row.get("user_id"))
         payload.setdefault("status", row.get("status"))
         payload["startedAt"] = _format_ts(payload.get("startedAt") or row.get("started_at"))
         payload["finishedAt"] = _format_ts(payload.get("finishedAt") or row.get("finished_at"))
@@ -834,6 +1007,9 @@ class StudioResearchRepository(BaseRepository):
     def _hydrate_source(self, row: Mapping[str, Any]) -> dict[str, Any]:
         return {
             "sourceId": row.get("source_id"),
+            "tenantId": row.get("tenant_id"),
+            "workspaceId": row.get("workspace_id"),
+            "ownerUserId": row.get("owner_user_id") or "guest",
             "sourceType": row.get("source_type"),
             "title": row.get("title"),
             "url": row.get("url"),

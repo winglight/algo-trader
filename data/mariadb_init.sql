@@ -1606,6 +1606,7 @@ CREATE TABLE IF NOT EXISTS studio_strategy_sources (
     source_id VARCHAR(191) NOT NULL,
     tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
     workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+    owner_user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
     source_type VARCHAR(64) NOT NULL,
     title VARCHAR(512) NOT NULL,
     url TEXT NULL,
@@ -1626,6 +1627,7 @@ CREATE TABLE IF NOT EXISTS studio_strategy_sources (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT uq_studio_strategy_sources_source_id UNIQUE KEY (source_id),
     KEY idx_studio_strategy_sources_workspace_status (workspace_id, processing_status),
+    KEY idx_studio_strategy_sources_scope_owner (tenant_id, workspace_id, owner_user_id, processing_status),
     KEY idx_studio_strategy_sources_collected_at (collected_at),
     KEY idx_studio_strategy_sources_hash (raw_content_hash)
 );
@@ -1684,6 +1686,9 @@ CREATE TABLE IF NOT EXISTS studio_research_settings (
 CREATE TABLE IF NOT EXISTS studio_research_collect_runs (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     run_id VARCHAR(191) NOT NULL,
+    tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
+    workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+    user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
     status VARCHAR(64) NOT NULL,
     started_at DATETIME NOT NULL,
     finished_at DATETIME NULL,
@@ -1696,6 +1701,7 @@ CREATE TABLE IF NOT EXISTS studio_research_collect_runs (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT uq_studio_research_collect_runs_run_id UNIQUE KEY (run_id),
+    KEY idx_studio_research_collect_runs_scope (tenant_id, workspace_id, user_id),
     KEY idx_studio_research_collect_runs_started_at (started_at),
     KEY idx_studio_research_collect_runs_status (status)
 );

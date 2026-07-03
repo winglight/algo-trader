@@ -1857,14 +1857,8 @@ class StrategyStudioService:
 
     @staticmethod
     def _to_node_registry_item(definition: StrategyStudioNodeDefinition) -> StrategyStudioNodeRegistryItem:
-        required_keys = definition.config_schema.get("required")
-        config_schema = {
-            "required": [
-                item
-                for item in required_keys
-                if isinstance(item, str) and item.strip()
-            ]
-        } if isinstance(required_keys, list) else {"required": []}
+        config_schema = StrategyStudioService._slim_node_config_schema(definition.config_schema)
+        config_ui_schema = StrategyStudioService._slim_node_config_ui_schema(definition.ui_schema)
         input_contracts: dict[str, dict[str, Any]] = {}
         for key, contract in definition.input_contracts.items():
             slim_contract: dict[str, Any] = {}
@@ -1889,9 +1883,93 @@ class StrategyStudioService:
             inputKeys=definition.input_keys,
             optionalInputKeys=definition.optional_input_keys,
             configSchema=config_schema,
+            configUiSchema=config_ui_schema,
             inputContracts=input_contracts,
             outputContract=output_contract,
         )
+
+    @staticmethod
+    def _slim_node_config_schema(schema: dict[str, Any]) -> dict[str, Any]:
+        allowed_keys = {
+            "type",
+            "required",
+            "properties",
+            "items",
+            "enum",
+            "const",
+            "default",
+            "minimum",
+            "maximum",
+            "minLength",
+            "maxLength",
+            "oneOf",
+            "anyOf",
+        }
+
+        def slim(value: Any) -> Any:
+            if isinstance(value, dict):
+                result: dict[str, Any] = {}
+                for key, item in value.items():
+                    if key not in allowed_keys:
+                        continue
+                    if key == "required" and isinstance(item, list):
+                        result[key] = [entry for entry in item if isinstance(entry, str) and entry.strip()]
+                    elif key == "properties" and isinstance(item, dict):
+                        result[key] = {
+                            str(prop_key): slim(prop_schema)
+                            for prop_key, prop_schema in item.items()
+                            if isinstance(prop_key, str) and isinstance(prop_schema, dict)
+                        }
+                    elif key in {"items", "oneOf", "anyOf"}:
+                        result[key] = slim(item)
+                    elif key in {"enum"} and isinstance(item, list):
+                        result[key] = [
+                            entry
+                            for entry in item
+                            if isinstance(entry, str | int | float | bool) or entry is None
+                        ]
+                    elif key == "const":
+                        if isinstance(item, str | int | float | bool) or item is None:
+                            result[key] = item
+                    elif isinstance(item, str | int | float | bool) or item is None:
+                        result[key] = item
+                return result
+            if isinstance(value, list):
+                return [slim(item) for item in value if isinstance(item, dict)]
+            return value
+
+        slimmed = slim(schema)
+        if not isinstance(slimmed, dict):
+            return {"required": []}
+        slimmed.setdefault("required", [])
+        return slimmed
+
+    @staticmethod
+    def _slim_node_config_ui_schema(ui_schema: dict[str, Any]) -> dict[str, Any]:
+        fields = ui_schema.get("fields")
+        if not isinstance(fields, list):
+            return {"fields": []}
+        slim_fields: list[dict[str, Any]] = []
+        for field in fields:
+            if not isinstance(field, dict):
+                continue
+            name = field.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            slim_field: dict[str, Any] = {"name": name.strip()}
+            for key in ("component", "label", "placeholder"):
+                value = field.get(key)
+                if isinstance(value, str) and value.strip():
+                    slim_field[key] = value.strip()
+            options = field.get("options")
+            if isinstance(options, list):
+                slim_field["options"] = [
+                    option
+                    for option in options
+                    if isinstance(option, str | int | float | bool) or option is None
+                ]
+            slim_fields.append(slim_field)
+        return {"fields": slim_fields}
 
     def _resolve_selected_workflow(
         self,
