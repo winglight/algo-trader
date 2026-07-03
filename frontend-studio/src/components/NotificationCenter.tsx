@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   acknowledgeAllNotifications,
   acknowledgeNotification,
@@ -24,30 +24,55 @@ const sortDesc = (items: NotificationItem[]) =>
 
 const mergeItem = (items: NotificationItem[], incoming: NotificationItem) => {
   const rest = items.filter((item) => item.id !== incoming.id);
-  return sortDesc([incoming, ...rest]).slice(0, 100);
+  return sortDesc([incoming, ...rest]);
 };
+
+const PAGE_SIZE = 10;
 
 export default function NotificationCenter() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [items, setItems] = useState<NotificationItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [unreadTotal, setUnreadTotal] = useState(0);
+  const [loadingNotifications, setLoadingNotifications] = useState(false);
+  const [loadedNotificationsOnce, setLoadedNotificationsOnce] = useState(false);
+  const [loadingSettings, setLoadingSettings] = useState(false);
   const [settings, setSettings] = useState<NotificationSettings | null>(null);
 
-  const unreadCount = useMemo(() => items.filter((item) => !item.read).length, [items]);
+  const unreadCount = unreadTotal || items.filter((item) => !item.read).length;
+  const hasMore = items.length < total;
 
-  const refresh = async () => {
-    const snapshot = await listNotifications();
-    setItems(sortDesc(snapshot.items));
+  const loadNotificationsPage = async (offset = 0) => {
+    if (loadingNotifications) {
+      return;
+    }
+    setLoadingNotifications(true);
+    try {
+      const snapshot = await listNotifications({ limit: PAGE_SIZE, offset });
+      setItems((current) => (offset === 0 ? sortDesc(snapshot.items) : sortDesc([...current, ...snapshot.items])));
+      setTotal(snapshot.total);
+      setUnreadTotal(snapshot.unread);
+      setLoadedNotificationsOnce(true);
+    } finally {
+      setLoadingNotifications(false);
+    }
   };
 
   const loadSettings = async () => {
-    setSettings(await fetchNotificationSettings());
+    if (settings || loadingSettings) {
+      return;
+    }
+    setLoadingSettings(true);
+    try {
+      setSettings(await fetchNotificationSettings());
+    } finally {
+      setLoadingSettings(false);
+    }
   };
 
   useEffect(() => {
-    refresh().catch(() => undefined);
-    loadSettings().catch(() => undefined);
     let subscription: WebSocketSubscription | null = null;
     subscription = subscribeWebSocket({
       name: 'studio-notifications',
@@ -61,7 +86,10 @@ export default function NotificationCenter() {
           if (envelope.type !== 'event' || envelope.event !== 'notifications' || !envelope.payload) {
             return;
           }
-          setItems((current) => mergeItem(current, mapNotificationRecord(envelope.payload as Record<string, unknown>)));
+          const incoming = mapNotificationRecord(envelope.payload as Record<string, unknown>);
+          setItems((current) => mergeItem(current, incoming).slice(0, Math.max(current.length, PAGE_SIZE)));
+          setTotal((current) => current + 1);
+          setUnreadTotal((current) => current + (incoming.read ? 0 : 1));
         } catch {
           // Ignore malformed realtime payloads.
         }
@@ -69,6 +97,13 @@ export default function NotificationCenter() {
     });
     return () => subscription?.dispose();
   }, []);
+
+  useEffect(() => {
+    if (!open || loadedNotificationsOnce) {
+      return;
+    }
+    loadNotificationsPage(0).catch(() => undefined);
+  }, [loadedNotificationsOnce, open]);
 
   useEffect(() => {
     if (!open) {
@@ -88,16 +123,19 @@ export default function NotificationCenter() {
   const markRead = async (id: string) => {
     const updated = await acknowledgeNotification(id);
     setItems((current) => mergeItem(current, updated));
+    setUnreadTotal((current) => Math.max(0, current - 1));
   };
 
   const markAllRead = async () => {
     await acknowledgeAllNotifications();
     setItems((current) => current.map((item) => ({ ...item, read: true })));
+    setUnreadTotal(0);
   };
 
   const remove = async (id: string) => {
     await deleteNotification(id);
     setItems((current) => current.filter((item) => item.id !== id));
+    setTotal((current) => Math.max(0, current - 1));
   };
 
   const saveSettings = async (next: NotificationSettings) => {
@@ -118,7 +156,21 @@ export default function NotificationCenter() {
               <div className={styles.panelSub}>{unreadCount} unread</div>
             </div>
             <div className={styles.headerActions}>
-              <button type="button" className={styles.actionButton} onClick={() => setSettingsOpen((value) => !value)}>Settings</button>
+              <button
+                type="button"
+                className={styles.actionButton}
+                onClick={() => {
+                  setSettingsOpen((value) => {
+                    const next = !value;
+                    if (next) {
+                      loadSettings().catch(() => undefined);
+                    }
+                    return next;
+                  });
+                }}
+              >
+                Settings
+              </button>
               <button type="button" className={styles.actionButton} onClick={markAllRead}>Mark all read</button>
             </div>
           </div>
@@ -149,7 +201,16 @@ export default function NotificationCenter() {
               <button type="button" className={styles.actionButton} onClick={() => saveSettings(settings)}>Save settings</button>
             </div>
           ) : null}
-          <div className={styles.list}>
+          {settingsOpen && !settings && loadingSettings ? <div className={styles.empty}>Loading settings...</div> : null}
+          <div
+            className={styles.list}
+            onScroll={(event) => {
+              const target = event.currentTarget;
+              if (target.scrollTop + target.clientHeight >= target.scrollHeight - 24 && hasMore && !loadingNotifications) {
+                loadNotificationsPage(items.length).catch(() => undefined);
+              }
+            }}
+          >
             {items.length ? items.map((item) => (
               <div key={item.id} className={`${styles.item} ${!item.read ? styles.itemUnread : ''}`}>
                 <div className={styles.itemTop}>
@@ -163,10 +224,12 @@ export default function NotificationCenter() {
                   <button type="button" className={styles.actionButton} onClick={() => remove(item.id)}>Delete</button>
                 </div>
               </div>
-            )) : <div className={styles.empty}>No notifications</div>}
+            )) : <div className={styles.empty}>{loadingNotifications ? 'Loading notifications...' : 'No notifications'}</div>}
+            {items.length && loadingNotifications ? <div className={styles.empty}>Loading more...</div> : null}
           </div>
           <div className={styles.panelFooter}>
-            <button type="button" className={styles.actionButton} onClick={refresh}>Refresh</button>
+            <span className={styles.panelSub}>{items.length}/{total}</span>
+            <button type="button" className={styles.actionButton} onClick={() => loadNotificationsPage(0)}>Refresh</button>
           </div>
         </div>
       ) : null}

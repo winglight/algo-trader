@@ -50,7 +50,6 @@ import {
   fetchArtifactChart,
   fetchArtifactPage,
   fetchArtifactPreview,
-  fetchActiveWorkspace,
   fetchCloudCreditLedger,
   fetchCloudCreditSummary,
   fetchCloudPrincipalOverview,
@@ -78,7 +77,6 @@ import {
   saveWorkflow,
   saveWorkflowMetadata,
   saveWorkflowSource,
-  selectWorkspace,
   startStageJob,
   validateRiskEeSpec,
   validateWorkflow,
@@ -3887,10 +3885,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       context.agentMode = agentDialogMode;
     }
     if (agentDialogMode === 'modify-workflow' && workflowDraft) {
-      context.workflow = {
-        ...workflowDraft,
-        sourceWorkspaceId: workflowDetail?.sourceWorkspaceId ?? null
-      };
+      context.workflowId = workflowDraft.workflowId;
       context.runtimeSpecs = {
         riskSpec: workflowDraft.runtimeSpecs?.riskSpec ?? null,
         eeSpec: workflowDraft.runtimeSpecs?.eeSpec ?? null,
@@ -3918,7 +3913,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       context.targetArtifact = 'workflow';
     }
     return context;
-  }, [agentDialogMode, agentResearchSource, existingResearchLinkedWorkflowId, workflowDetail?.sourceWorkspaceId, workflowDraft]);
+  }, [agentDialogMode, agentResearchSource, existingResearchLinkedWorkflowId, workflowDraft]);
   const agentDialogContext = useMemo<Record<string, unknown>>(
     () => buildAgentDialogContext(),
     [buildAgentDialogContext]
@@ -4088,7 +4083,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     [dispatch, isWorkflowDesignerDirty, selectedWorkflowId]
   );
 
-  const loadWorkspaceWorkflowPage = useCallback(async (workspaceId: string, page = 1, append = false) => {
+  const loadWorkspaceWorkflowPage = useCallback(async (_workspaceId: string, page = 1, append = false) => {
     if (append) {
       setLoadingMoreWorkspaceWorkflows(true);
     } else {
@@ -4096,7 +4091,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
     try {
       const response = await fetchWorkflows({
-        sourceWorkspaceId: workspaceId,
         availability: workspaceWorkflowAvailability,
         query: workspaceWorkflowQuery || undefined,
         page,
@@ -4119,15 +4113,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   }, [workspaceWorkflowAvailability, workspaceWorkflowQuery]);
 
   const refreshBase = useCallback(async (preferredWorkflowId?: string | null) => {
-    const requestedWorkspaceId = initialWorkspaceIdRef.current;
     initialWorkspaceIdRef.current = null;
-    const workspaceResponse = requestedWorkspaceId
-      ? await selectWorkspace(requestedWorkspaceId)
-      : await fetchActiveWorkspace();
-    const effectiveWorkspace = workspaceResponse.workspace;
-    const workspaceId = effectiveWorkspace.workspaceId || DEFAULT_WORKSPACE_ID;
     const [
-      workflowResponse,
       workflowListResponse,
       registryResponse,
       systemInfoResponse,
@@ -4136,9 +4123,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       cloudCreditsResponse,
       creditLedgerResponse
     ] = await Promise.all([
-      fetchWorkflows(),
       fetchWorkflows({
-        sourceWorkspaceId: workspaceId,
         availability: workspaceWorkflowAvailability,
         query: workspaceWorkflowQuery || undefined,
         page: 1,
@@ -4152,17 +4137,19 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       fetchCloudCreditLedger({ pageSize: 8 }).catch(() => null)
     ]);
 
-    const scopedWorkflows = workflowResponse.items.filter((item) => item.sourceWorkspaceId === workspaceId);
-    const scopedWorkflowIds = new Set(scopedWorkflows.map((item) => item.workflowId));
+    const scopedWorkflowIds = new Set(workflowListResponse.items.map((item) => item.workflowId));
     const preferredExistingWorkflowId =
       preferredWorkflowId && scopedWorkflowIds.has(preferredWorkflowId) ? preferredWorkflowId : null;
 
     setWorkspace({
-      ...effectiveWorkspace,
-      workspaceId,
-      name: effectiveWorkspace.name || DEFAULT_WORKSPACE_ID
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      ownerUserId: cloudOverviewResponse?.user.id ?? 'user_admin',
+      tenantId: cloudOverviewResponse?.tenant.id ?? 'tenant_admin',
+      name: 'Workspace',
+      strategyName: 'Workspace',
+      notes: null
     });
-    setWorkflows(scopedWorkflows);
+    setWorkflows(workflowListResponse.items);
     setWorkspaceWorkflowItems(workflowListResponse.items);
     setWorkspaceWorkflowPage(workflowListResponse.page ?? 1);
     setWorkspaceWorkflowTotal(workflowListResponse.total);
@@ -5570,7 +5557,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         return false;
       }
       const response = await saveWorkflow(selectedWorkflowId, {
-        sourceWorkspaceId: workflowDetail.sourceWorkspaceId,
         changeNote: normalizedChangeNote
       });
       setWorkflowDetail(response);
@@ -5598,8 +5584,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setStatus(null);
     try {
       const response = await saveWorkflowMetadata(selectedWorkflowId, {
-        workflow: workflowMetadataDraft,
-        sourceWorkspaceId: workflowDetail.sourceWorkspaceId
+        workflow: workflowMetadataDraft
       });
       setWorkflowDetail(response);
       setWorkflowDraft(response.workflow);
@@ -5698,7 +5683,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         return;
       }
       const response = await saveWorkflow(selectedWorkflowId, {
-        sourceWorkspaceId: workflowDetail.sourceWorkspaceId,
         changeNote: normalizedChangeNote
       });
       setRuntimeRulesFixModal(null);
@@ -5818,7 +5802,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setError(null);
     setStatus(null);
     try {
-      await archiveWorkflow(workflow.workflowId, { sourceWorkspaceId: workflow.sourceWorkspaceId });
+      await archiveWorkflow(workflow.workflowId);
       if (selectedWorkflowId === workflow.workflowId) {
         setWorkflowDetail(null);
         setWorkflowDraft(null);
@@ -5940,7 +5924,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     try {
       const saved = await saveWorkflowSource(selectedWorkflowId, {
         sourceText: workflowSourceText,
-        sourceWorkspaceId: workflowDetail.sourceWorkspaceId,
         changeNote: 'Update workflow from manual JSON/YAML source'
       });
       if (!applyBackendWorkflowDraft(saved)) {
@@ -6109,10 +6092,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         `Debug Workflow: ${normalizeAgentSessionTitlePart(workflowDraft.name, workflowDraft.workflowId)}`,
         {
           agentMode: 'modify-workflow',
-          workflow: {
-            ...workflowDraft,
-            sourceWorkspaceId: workflowDetail?.sourceWorkspaceId ?? workspace?.workspaceId ?? null
-          },
+          workflowId: workflowDraft.workflowId,
           runtimeSpecs: {
             riskSpec: workflowDraft.runtimeSpecs?.riskSpec ?? null,
             eeSpec: workflowDraft.runtimeSpecs?.eeSpec ?? null,
@@ -6149,7 +6129,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     selectedRunNodeId,
     selectedRunNodeDetail,
     setError,
-    workflowDetail?.sourceWorkspaceId,
     workflowDraft,
     workflowRun,
     workspace?.workspaceId
@@ -6413,12 +6392,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       const workflowId = stringValue(draftWorkflow.workflowId)
         || stringValue(draftArtifact?.metadata?.workflowId)
         || generateWorkflowId();
-      const sourceWorkspaceId = workspace?.workspaceId;
-      if (!sourceWorkspaceId) {
-        throw new Error('No active workspace is available for saving the generated workflow.');
-      }
       const response = await saveWorkflow(workflowId, {
-        sourceWorkspaceId,
         changeNote: 'Save agent-generated workflow draft'
       });
       setWorkflowDetail(response);

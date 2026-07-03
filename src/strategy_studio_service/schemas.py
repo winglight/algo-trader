@@ -901,7 +901,8 @@ class StrategyStudioWorkflowSummary(BaseModel):
     tags: list[str] = Field(default_factory=list)
     status: Literal["draft", "active", "archived"] = "draft"
     publishable: bool = False
-    source_workspace_id: str = Field(alias="sourceWorkspaceId")
+    owner_user_id: str = Field(default="user_admin", alias="ownerUserId")
+    tenant_id: str = Field(default="tenant_admin", alias="tenantId")
     bound_strategy_id: str | None = Field(default=None, alias="boundStrategyId")
     bound_strategy_name: str | None = Field(default=None, alias="boundStrategyName")
     online: bool = False
@@ -923,7 +924,8 @@ class StrategyStudioWorkflowDetailResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     workflow: StrategyStudioWorkflowDefinition
-    source_workspace_id: str = Field(alias="sourceWorkspaceId")
+    owner_user_id: str = Field(default="user_admin", alias="ownerUserId")
+    tenant_id: str = Field(default="tenant_admin", alias="tenantId")
     binding: "StrategyStudioBinding" = Field(default_factory=lambda: StrategyStudioBinding())
     workflow_runs: dict[str, StrategyStudioWorkflowRunState] = Field(default_factory=dict, alias="workflowRuns")
     version_number: int | None = Field(default=None, alias="versionNumber")
@@ -1083,7 +1085,6 @@ class StrategyStudioWorkflowUpdateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     workflow: StrategyStudioWorkflowDefinition | None = None
-    source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
     change_note: str | None = Field(default=None, alias="changeNote")
 
 
@@ -1091,7 +1092,6 @@ class StrategyStudioWorkflowSourceRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     source_text: str = Field(alias="sourceText")
-    source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
     change_note: str | None = Field(default=None, alias="changeNote")
     name: str | None = None
     description: str | None = None
@@ -1140,7 +1140,6 @@ class StrategyStudioWorkflowMetadataUpdateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     workflow: StrategyStudioWorkflowDefinition
-    source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
 
 
 class StrategyStudioNodeDefinition(BaseModel):

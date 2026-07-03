@@ -74,8 +74,10 @@ const requestJson = async <T>(path: string, init?: RequestInit): Promise<T> => {
   return await response.json() as T;
 };
 
-export const listNotifications = async (): Promise<{ items: NotificationItem[]; total: number; unread: number }> => {
-  const payload = await requestJson<NotificationListResponse>('/notifications?limit=100');
+export const listNotifications = async (params: { limit?: number; offset?: number } = {}): Promise<{ items: NotificationItem[]; total: number; unread: number }> => {
+  const limit = params.limit ?? 10;
+  const offset = params.offset ?? 0;
+  const payload = await requestJson<NotificationListResponse>(`/notifications?limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`);
   const items = (payload.items ?? []).map(mapNotificationRecord);
   return {
     items,

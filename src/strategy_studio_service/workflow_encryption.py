@@ -282,7 +282,8 @@ class InlineAesGcmWorkflowStorageCodec:
 def workflow_safe_summary(
     workflow: StrategyStudioWorkflowDefinition,
     *,
-    source_workspace_id: str,
+    owner_user_id: str = "user_admin",
+    tenant_id: str = "tenant_admin",
     updated_at: str | None = None,
 ) -> StrategyStudioWorkflowSummary:
     return StrategyStudioWorkflowSummary(
@@ -293,7 +294,8 @@ def workflow_safe_summary(
         tags=workflow.tags,
         status=workflow.status,
         publishable=workflow.output_contract.publishable,
-        sourceWorkspaceId=source_workspace_id,
+        ownerUserId=owner_user_id,
+        tenantId=tenant_id,
         origin=workflow.origin,
         metadata=workflow.metadata or {},
         updatedAt=updated_at,

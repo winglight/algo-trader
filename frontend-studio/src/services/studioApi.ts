@@ -35,7 +35,8 @@ export interface StudioWorkflowSummary {
   status?: 'draft' | 'active' | 'archived';
   rate?: number | null;
   publishable: boolean;
-  sourceWorkspaceId: string;
+  ownerUserId?: string | null;
+  tenantId?: string | null;
   boundStrategyId?: string | null;
   boundStrategyName?: string | null;
   online: boolean;
@@ -203,7 +204,8 @@ export interface StudioWorkflowDefinition {
 
 export interface StudioWorkflowDetailResponse {
   workflow: StudioWorkflowDefinition;
-  sourceWorkspaceId: string;
+  ownerUserId?: string | null;
+  tenantId?: string | null;
   versionNumber?: number | null;
   activeVersionNumber?: number | null;
   latestVersionNumber?: number | null;
@@ -1069,10 +1071,6 @@ const buildQuery = (params: Record<string, string | null | undefined>): string =
   return query ? `?${query}` : '';
 };
 
-export function fetchWorkspaces() {
-  return requestJson<StudioWorkspaceListResponse>('/strategy-studio/workspaces');
-}
-
 export function fetchStudioSystemInfo() {
   return requestJson<StudioSystemInfo>('/strategy-studio/system/info');
 }
@@ -1107,18 +1105,7 @@ export function fetchCloudCreditLedger(params: { page?: number; pageSize?: numbe
   );
 }
 
-export function fetchActiveWorkspace() {
-  return requestJson<StudioWorkspaceResponse>('/strategy-studio/workspace');
-}
-
-export function selectWorkspace(workspaceId: string) {
-  return requestJson<StudioWorkspaceResponse>(`/strategy-studio/workspaces/${encodeURIComponent(workspaceId)}/select`, {
-    method: 'POST'
-  });
-}
-
 export function fetchWorkflows(params: {
-  sourceWorkspaceId?: string | null;
   availability?: 'available' | 'all' | 'archived' | null;
   query?: string | null;
   page?: number;
@@ -1126,7 +1113,6 @@ export function fetchWorkflows(params: {
 } = {}) {
   return requestJson<StudioWorkflowListResponse>(
     `/strategy-studio/workflows${buildQuery({
-      source_workspace_id: params.sourceWorkspaceId,
       availability: params.availability,
       query: params.query,
       page: params.page == null ? undefined : String(params.page),
@@ -1135,20 +1121,13 @@ export function fetchWorkflows(params: {
   );
 }
 
-export function createWorkspace(payload: { name?: string | null; strategyName?: string | null }) {
-  return requestJson<StudioWorkspaceResponse>('/strategy-studio/workspaces', {
-    method: 'POST',
-    body: JSON.stringify(payload)
-  });
-}
-
 export function createWorkflow(payload: {
   name?: string | null;
   description?: string | null;
   category?: string | null;
   cloneFromWorkflowId?: string | null;
 }) {
-  return requestJson<{ workflow: { workflowId: string; name: string }; sourceWorkspaceId: string; updatedAt?: string | null }>(
+  return requestJson<StudioWorkflowDetailResponse>(
     '/strategy-studio/workflows',
     {
       method: 'POST',
@@ -1162,7 +1141,6 @@ export function createWorkflowFromSource(payload: {
   name?: string | null;
   description?: string | null;
   category?: string | null;
-  sourceWorkspaceId?: string | null;
   changeNote?: string | null;
 }) {
   return requestJson<StudioWorkflowDetailResponse>(
@@ -1210,7 +1188,6 @@ export function activateWorkflowVersion(workflowId: string, version: number) {
 export function saveWorkflow(
   workflowId: string,
   payload: {
-    sourceWorkspaceId?: string | null;
     changeNote?: string | null;
   }
 ) {
@@ -1227,7 +1204,6 @@ export function saveWorkflowSource(
   workflowId: string,
   payload: {
     sourceText: string;
-    sourceWorkspaceId?: string | null;
     changeNote?: string | null;
   }
 ) {
@@ -1312,7 +1288,6 @@ export function saveWorkflowMetadata(
   workflowId: string,
   payload: {
     workflow: StudioWorkflowDefinition;
-    sourceWorkspaceId?: string | null;
   }
 ) {
   return requestJson<StudioWorkflowDetailResponse>(
@@ -1324,12 +1299,12 @@ export function saveWorkflowMetadata(
   );
 }
 
-export function archiveWorkflow(workflowId: string, payload: { sourceWorkspaceId?: string | null } = {}) {
+export function archiveWorkflow(workflowId: string) {
   return requestJson<StudioWorkflowDetailResponse>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/archive`,
     {
       method: 'POST',
-      body: JSON.stringify(payload)
+      body: JSON.stringify({})
     }
   );
 }

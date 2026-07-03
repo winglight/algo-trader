@@ -88,7 +88,8 @@ async def _broadcast(request: Request, payload: dict[str, Any]) -> None:
 @router.get("")
 async def list_notifications(
     request: Request,
-    limit: int | None = Query(default=100, ge=0, le=500),
+    limit: int | None = Query(default=10, ge=0, le=500),
+    offset: int = Query(default=0, ge=0),
     unread_only: bool = Query(default=False),
 ) -> dict[str, Any]:
     tenant_id, user_id = _scope(request)
@@ -96,6 +97,8 @@ async def list_notifications(
     visible = [item for item in items if _is_visible(item, tenant_id, user_id)]
     total = len(visible)
     unread = sum(1 for item in visible if not item.read)
+    if offset:
+        visible = visible[offset:]
     if limit is not None:
         visible = visible[:limit]
     return {"items": [item.to_dict() for item in visible], "total": total, "unread": unread}

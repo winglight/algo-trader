@@ -468,6 +468,16 @@ def _cloud_worker_context(request: Request) -> dict[str, str]:
     return context
 
 
+def _cloud_owner_scope(request: Request) -> tuple[str, str]:
+    user_id = str(request.headers.get("x-cloud-user-id") or "").strip()
+    tenant_id = str(request.headers.get("x-cloud-tenant-id") or "").strip()
+    if user_id == "guest" or not user_id:
+        user_id = "user_admin"
+    if tenant_id == "public-cloud" or not tenant_id:
+        tenant_id = "tenant_admin"
+    return user_id, tenant_id
+
+
 def _with_worker_context(
     payload: StrategyStudioWorkflowRunRequest,
     request: Request,
@@ -677,8 +687,10 @@ async def run_backtest_worker_job(run_id: str, request: Request) -> dict[str, An
 )
 async def list_workflows(request: Request) -> StrategyStudioWorkflowListResponse:
     query = request.query_params
+    owner_user_id, tenant_id = _cloud_owner_scope(request)
     return _get_service(request).list_workflows(
-        source_workspace_id=query.get("source_workspace_id") or query.get("workspace_id"),
+        owner_user_id=owner_user_id,
+        tenant_id=tenant_id,
         availability=query.get("availability"),
         query=query.get("query"),
         page=int(query["page"]) if "page" in query else None,
@@ -720,11 +732,14 @@ async def create_workflow(
             detail=exc.errors(include_url=False),
         ) from exc
     try:
+        owner_user_id, tenant_id = _cloud_owner_scope(request)
         return _safe_workflow_detail(await _get_service(request).create_workflow(
             name=normalized.name,
             description=normalized.description,
             category=normalized.category,
             clone_from_workflow_id=normalized.clone_from_workflow_id,
+            owner_user_id=owner_user_id,
+            tenant_id=tenant_id,
         ))
     except ValidationError as exc:
         raise HTTPException(
@@ -744,12 +759,14 @@ async def create_workflow_from_source(
     payload: StrategyStudioWorkflowSourceRequest,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
+        owner_user_id, tenant_id = _cloud_owner_scope(request)
         return _safe_workflow_detail(await _get_service(request).create_workflow_from_source(
             source_text=payload.source_text,
             name=payload.name,
             description=payload.description,
             category=payload.category,
-            source_workspace_id=payload.source_workspace_id,
+            owner_user_id=owner_user_id,
+            tenant_id=tenant_id,
             change_note=payload.change_note,
         ))
     except ValidationError as exc:
@@ -854,7 +871,6 @@ async def update_workflow_metadata(
     try:
         return _safe_workflow_detail(await _get_service(request).update_workflow_metadata(
             workflow,
-            source_workspace_id=payload.source_workspace_id,
         ))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
@@ -868,19 +884,8 @@ async def archive_workflow(
     workflow_id: str,
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
-    source_workspace_id: str | None = None
     try:
-        payload = await request.json()
-    except Exception:
-        payload = {}
-    if isinstance(payload, dict):
-        raw_workspace_id = payload.get("sourceWorkspaceId") or payload.get("source_workspace_id")
-        source_workspace_id = str(raw_workspace_id).strip() if raw_workspace_id else None
-    try:
-        return _safe_workflow_detail(await _get_service(request).archive_workflow(
-            workflow_id,
-            source_workspace_id=source_workspace_id,
-        ))
+        return _safe_workflow_detail(await _get_service(request).archive_workflow(workflow_id))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
@@ -901,9 +906,11 @@ async def save_workflow(
         _get_service(request)._validate_and_store_workflow_draft(workflow_id, workflow)
     research_source_id = None
     try:
+        owner_user_id, tenant_id = _cloud_owner_scope(request)
         response = await _get_service(request).save_workflow_draft(
             workflow_id,
-            source_workspace_id=payload.source_workspace_id,
+            owner_user_id=owner_user_id,
+            tenant_id=tenant_id,
             change_note=payload.change_note,
         )
         await _link_research_source_to_workflow(
@@ -931,7 +938,6 @@ async def save_workflow_source(
         return _get_service(request).save_workflow_source(
             workflow_id,
             source_text=payload.source_text,
-            source_workspace_id=payload.source_workspace_id,
             change_note=payload.change_note,
         )
     except KeyError as exc:
@@ -1292,107 +1298,6 @@ async def delete_workflow(
 ) -> dict[str, bool]:
     deleted = await _get_service(request).delete_workflow(workflow_id)
     return {"deleted": deleted}
-
-
-@router.get(
-    "/strategy-studio/workspaces",
-    response_model=StrategyStudioWorkspaceListResponse,
-)
-async def list_workspaces(request: Request) -> StrategyStudioWorkspaceListResponse:
-    return _get_service(request).list_workspaces()
-
-
-@router.post(
-    "/strategy-studio/workspaces",
-    response_model=StrategyStudioWorkspaceResponse,
-)
-async def create_workspace(
-    request: Request,
-    payload: StrategyStudioWorkspaceCreateRequest,
-) -> StrategyStudioWorkspaceResponse:
-    return await _get_service(request).create_workspace(
-        name=payload.name,
-        strategy_name=payload.strategy_name,
-    )
-
-
-@router.get(
-    "/strategy-studio/workspace",
-    response_model=StrategyStudioWorkspaceResponse,
-)
-async def get_workspace(request: Request) -> StrategyStudioWorkspaceResponse:
-    return _get_service(request).get_workspace()
-
-
-@router.put(
-    "/strategy-studio/workspace",
-    response_model=StrategyStudioWorkspaceResponse,
-)
-async def save_workspace(
-    request: Request,
-    payload: StrategyStudioWorkspaceUpdateRequest,
-) -> StrategyStudioWorkspaceResponse:
-    return await _get_service(request).save_workspace(payload.workspace)
-
-
-@router.get(
-    "/strategy-studio/workspaces/{workspace_id}",
-    response_model=StrategyStudioWorkspaceResponse,
-)
-async def get_workspace_by_id(
-    workspace_id: str,
-    request: Request,
-) -> StrategyStudioWorkspaceResponse:
-    return _get_service(request).get_workspace(workspace_id)
-
-
-@router.put(
-    "/strategy-studio/workspaces/{workspace_id}",
-    response_model=StrategyStudioWorkspaceResponse,
-)
-async def save_workspace_by_id(
-    workspace_id: str,
-    request: Request,
-    payload: StrategyStudioWorkspaceUpdateRequest,
-) -> StrategyStudioWorkspaceResponse:
-    workspace = payload.workspace.model_copy(deep=True)
-    workspace.workspace_id = workspace_id
-    return await _get_service(request).save_workspace(workspace)
-
-
-@router.post(
-    "/strategy-studio/workspaces/{workspace_id}/select",
-    response_model=StrategyStudioWorkspaceResponse,
-)
-async def select_workspace(
-    workspace_id: str,
-    request: Request,
-) -> StrategyStudioWorkspaceResponse:
-    return await _get_service(request).select_workspace(workspace_id)
-
-
-@router.delete("/strategy-studio/workspaces/{workspace_id}")
-async def delete_workspace(
-    workspace_id: str,
-    request: Request,
-) -> dict[str, bool]:
-    deleted = await _get_service(request).delete_workspace(workspace_id)
-    return {"deleted": deleted}
-
-
-@router.post(
-    "/strategy-studio/workspaces/{workspace_id}/binding",
-    response_model=StrategyStudioWorkspaceResponse,
-)
-async def update_binding(
-    workspace_id: str,
-    request: Request,
-    payload: StrategyStudioBindingUpdateRequest,
-) -> StrategyStudioWorkspaceResponse:
-    try:
-        return await _get_service(request).update_binding(workspace_id, payload.binding)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get(

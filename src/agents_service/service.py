@@ -1237,7 +1237,6 @@ class AgentsService:
         workflow_id = str(revision_artifact.metadata.get("workflowId") or "").strip()
         if not workflow_id:
             raise RuntimeError("workflow revision target workflowId is missing")
-        source_workspace_id = self._extract_target_source_workspace_id(session, revision_artifact.content)
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
             status="running",
@@ -1250,7 +1249,6 @@ class AgentsService:
         updated = await self._save_workflow_content(
             workflow_id,
             revision_artifact.content,
-            source_workspace_id=source_workspace_id,
         )
         updated_session = await self._save_artifact(
             self._session_store.get_session(session.session_id),
@@ -2918,10 +2916,7 @@ class AgentsService:
             origin_source_type="manual",
             metadata={"generatedFromAgent": False, "generatedFrom": "manual_user_input"},
         )
-        source_workspace_id = self._extract_target_source_workspace_id(session, workflow)
         metadata = {"workflowId": workflow_id, "source": "manual_user_input"}
-        if source_workspace_id:
-            metadata["sourceWorkspaceId"] = source_workspace_id
         updated_session = await self._save_artifact(
             session,
             AgentArtifact(
@@ -3293,25 +3288,6 @@ class AgentsService:
             return paths
         return [] if left == right else [prefix or "$"]
 
-    def _extract_target_source_workspace_id(
-        self,
-        session: AgentChatSession,
-        workflow_payload: Mapping[str, Any],
-    ) -> str | None:
-        try:
-            target = self._extract_target_context(session, "workflow")
-        except RuntimeError:
-            target = {}
-        source_workspace_id = target.get("sourceWorkspaceId")
-        if isinstance(source_workspace_id, str) and source_workspace_id.strip():
-            return source_workspace_id.strip()
-        metadata = workflow_payload.get("metadata")
-        if isinstance(metadata, Mapping):
-            candidate = metadata.get("sourceWorkspaceId")
-            if isinstance(candidate, str) and candidate.strip():
-                return candidate.strip()
-        return None
-
     @staticmethod
     def _extract_workflow_content(payload: Any) -> Mapping[str, Any] | None:
         if not isinstance(payload, Mapping):
@@ -3544,7 +3520,6 @@ class AgentsService:
         return {
             "workflow": dict(workflow),
             "workflowId": target_workflow_id or workflow_id,
-            "sourceWorkspaceId": target.get("sourceWorkspaceId"),
             "versionNumber": target.get("versionNumber"),
         }
 
@@ -3609,12 +3584,8 @@ class AgentsService:
         self,
         workflow_id: str,
         workflow: Mapping[str, Any],
-        *,
-        source_workspace_id: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"workflow": workflow}
-        if source_workspace_id:
-            payload["sourceWorkspaceId"] = source_workspace_id
         return await self._strategy_studio_request(
             "PUT",
             f"/strategy-studio/workflows/{workflow_id}",
