@@ -1,4 +1,5 @@
 import { resolveApiUrl } from './config';
+import { isAuthSessionFailure, redirectToCloudLogin } from './authRedirect';
 
 export type NotificationItem = {
   id: string;
@@ -66,6 +67,10 @@ const requestJson = async <T>(path: string, init?: RequestInit): Promise<T> => {
     }
   });
   if (!response.ok) {
+    const text = await response.text();
+    if (isAuthSessionFailure(response.status, text)) {
+      redirectToCloudLogin();
+    }
     throw new Error(`Notification request failed: ${response.status}`);
   }
   if (response.status === 204) {

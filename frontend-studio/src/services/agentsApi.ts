@@ -1,4 +1,5 @@
 import { resolveApiUrl } from './config';
+import { isAuthSessionFailure, redirectToCloudLogin } from './authRedirect';
 import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 
 export interface StudioAgentAction {
@@ -131,7 +132,11 @@ async function requestJson<T>(path: string, init: AgentsRequestInit = {}): Promi
     });
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(text || 'Agents request failed');
+      const message = text || 'Agents request failed';
+      if (isAuthSessionFailure(response.status, message)) {
+        redirectToCloudLogin();
+      }
+      throw new Error(message);
     }
     const value = (await response.json()) as T;
     if (cacheKey && cacheTtlMs && cacheTtlMs > 0) {

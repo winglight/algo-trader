@@ -1,4 +1,5 @@
 import { resolveApiUrl } from './config';
+import { isAuthSessionFailure, redirectToCloudLogin } from './authRedirect';
 
 export interface StudioWorkspaceSummary {
   workspaceId: string;
@@ -1034,6 +1035,9 @@ async function requestJson<T>(path: string, init: StudioRequestInit = {}): Promi
         responseText: text
       });
       console.error(`[Studio API] ${method} ${url} failed ${response.status}: ${message}`);
+      if (isAuthSessionFailure(response.status, message)) {
+        redirectToCloudLogin();
+      }
       throw new StudioApiError(message, response.status, url, text, method);
     }
     if (response.status === 204) {
