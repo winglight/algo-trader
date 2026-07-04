@@ -134,6 +134,10 @@ export default defineConfig({
     port: 5174,
     host: '0.0.0.0',
     proxy: {
+      '/auth': {
+        target: gatewayProxyTarget,
+        changeOrigin: true
+      },
       '/agents': {
         target: gatewayProxyTarget,
         changeOrigin: true
