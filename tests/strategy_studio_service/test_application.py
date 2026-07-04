@@ -1,5 +1,7 @@
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import src.strategy_studio_service.api as strategy_studio_api
 from src.strategy_studio_service.api import _research_source_id_from_workflow_metadata
 from src.strategy_studio_service.application import (
     _effective_coded_signal_execution_mode,
@@ -12,7 +14,9 @@ from src.strategy_studio_service.config import (
     StrategyStudioServiceSettings,
     load_strategy_studio_service_settings,
 )
+from src.strategy_studio_service.repository import StrategyStudioWorkflowDefinitionStore, StrategyStudioWorkspaceStore
 from src.strategy_studio_service.research_schemas import StudioResearchBatchRunSummary
+from src.strategy_studio_service.service import StrategyStudioService
 
 
 def test_worker_mode_enables_coded_signal_execution_inside_worker_container() -> None:
@@ -98,6 +102,95 @@ def test_workflow_metadata_research_source_id_extraction() -> None:
     assert _research_source_id_from_workflow_metadata({"researchSourceId": " src_abc "}) == "src_abc"
     assert _research_source_id_from_workflow_metadata({"research_source_id": "src_legacy"}) == "src_legacy"
     assert _research_source_id_from_workflow_metadata({"researchSourceId": ""}) is None
+
+
+def test_save_workflow_route_creates_from_agent_draft_and_links_research_source(tmp_path, monkeypatch) -> None:
+    class FakeResearchService:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def apply_action(self, source_id: str, request) -> None:  # noqa: ANN001
+            self.calls.append({"source_id": source_id, "request": request})
+
+    monkeypatch.setattr(strategy_studio_api, "StudioResearchService", FakeResearchService)
+    workspace_store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json", workspace_store=workspace_store)
+    app = FastAPI()
+    app.include_router(strategy_studio_api.router)
+    app.state.strategy_studio_service = StrategyStudioService(
+        workspace_store=workspace_store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+    research_service = FakeResearchService()
+    app.state.strategy_studio_research_service = research_service
+    client = TestClient(app)
+
+    response = client.put(
+        "/strategy-studio/workflows/agent-draft-17d80ff6c8",
+        json={
+            "changeNote": "Save agent-generated workflow draft",
+            "workflow": {
+                "workflowId": "agent-draft-17d80ff6c8",
+                "name": "Idea Draft Workflow",
+                "tags": ["agent-generated"],
+                "status": "draft",
+                "executionProfile": {"mode": "research", "symbol": "MNQ", "timeframe": "5m", "timezone": "America/New_York"},
+                "workflowConfig": {"runtimeMode": "research", "timezone": "America/New_York", "liveTradingEnabled": False},
+                "universeSpec": {"symbols": ["MNQ"], "primaryTimeframe": "5m", "currency": "USD"},
+                "dataSubscriptionSpec": {
+                    "subscriptions": [
+                        {
+                            "subscriptionId": "bars:MNQ:5m",
+                            "symbol": "MNQ",
+                            "stream": "bars",
+                            "timeframe": "5m",
+                            "historyLookback": "180d",
+                            "realtimeRequired": True,
+                        }
+                    ]
+                },
+                "runtimeSpecs": {
+                    "riskSpec": {"schemaVersion": "risk.v2", "riskSpecId": "risk.test", "mode": "enforce", "rules": []},
+                    "eeSpec": {
+                        "schemaVersion": "ee.v2",
+                        "eeSpecId": "ee.test",
+                        "mode": "enforce",
+                        "strategyEESpec": {"enabled": True, "rules": []},
+                    },
+                    "orderSpec": {"schemaVersion": "order.v2"},
+                },
+                "simulationSpec": {"schemaVersion": "simulation.v2", "enabled": False},
+                "outputContract": {"type": "generic_object", "publishable": False},
+                "nodes": [
+                    {
+                        "nodeId": "bars",
+                        "type": "source.market_bars",
+                        "title": "Bars",
+                        "enabled": True,
+                        "config": {"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 120},
+                    }
+                ],
+                "edges": [],
+                "outputNodeId": "bars",
+                "metadata": {"researchSourceId": "src_idea_123"},
+                "origin": {"sourceType": "agent_generated"},
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    saved_workflow_id = payload["workflow"]["workflowId"]
+    assert saved_workflow_id.startswith("wf-")
+    assert saved_workflow_id != "agent-draft-17d80ff6c8"
+    assert payload["workflow"]["metadata"]["researchSourceId"] == "src_idea_123"
+    assert payload["workflow"]["metadata"]["sourceDraftWorkflowId"] == "agent-draft-17d80ff6c8"
+    assert len(research_service.calls) == 1
+    assert research_service.calls[0]["source_id"] == "src_idea_123"
+    assert research_service.calls[0]["request"].linked_workflow_id == saved_workflow_id
 
 
 def test_research_batch_run_summary_accepts_scope_fields() -> None:
