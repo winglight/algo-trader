@@ -75,6 +75,14 @@ _RESEARCH_EVENT_CHANNEL = "strategy_studio.research"
 LOGGER = logging.getLogger(__name__)
 
 
+def _collect_run_response_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    response = dict(payload)
+    response.pop("tenantId", None)
+    response.pop("workspaceId", None)
+    response.pop("userId", None)
+    return response
+
+
 class ResearchEvaluationError(RuntimeError):
     def __init__(
         self,
@@ -1125,7 +1133,7 @@ class StudioResearchService:
                 run_id=str(run["runId"]),
                 error="; ".join(logs[-3:]),
             )
-        return StudioResearchCollectRunSummary.model_validate(stored)
+        return StudioResearchCollectRunSummary.model_validate(_collect_run_response_payload(stored))
 
     async def list_collect_runs(
         self,
@@ -1141,7 +1149,7 @@ class StudioResearchService:
             page=page,
             page_size=page_size,
         )
-        return [StudioResearchCollectRunSummary.model_validate(row) for row in rows], total
+        return [StudioResearchCollectRunSummary.model_validate(_collect_run_response_payload(row)) for row in rows], total
 
     async def latest_batch_run(self, *, user_id: str | None = None) -> StudioResearchBatchRunSummary | None:
         row = await self._repository.latest_batch_run(

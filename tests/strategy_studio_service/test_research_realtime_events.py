@@ -15,7 +15,11 @@ from src.strategy_studio_service.research_schemas import (
     StudioResearchGenerateWorkflowRequest,
     StudioResearchSettings,
 )
-from src.strategy_studio_service.research_service import ResearchEvaluationError, StudioResearchService
+from src.strategy_studio_service.research_service import (
+    ResearchEvaluationError,
+    StudioResearchService,
+    _collect_run_response_payload,
+)
 from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition
 from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
 
@@ -97,6 +101,27 @@ class _WorkflowResearchLlm(_ResearchLlm):
                 "log_id": "llm_log_workflow",
             },
         )()
+
+
+def test_collect_run_response_payload_strips_legacy_scope_fields() -> None:
+    payload = _collect_run_response_payload({
+        "runId": "collect_test",
+        "tenantId": "tenant_admin",
+        "workspaceId": "guest-default-workspace",
+        "userId": "user_admin",
+        "status": "completed",
+        "sourcesRequested": ["github"],
+        "items": [],
+        "logs": [],
+    })
+
+    assert payload == {
+        "runId": "collect_test",
+        "status": "completed",
+        "sourcesRequested": ["github"],
+        "items": [],
+        "logs": [],
+    }
 
 
 def _vector_workflow_payload(workflow_id: str) -> dict[str, Any]:
