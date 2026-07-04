@@ -10639,7 +10639,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       <main className={styles.main}>
         <header className={styles.headerBar}>
           <div>
-            <div className={styles.brandLine}>Strategy Studio Cloud</div>
+            <div className={styles.brandLine}>ATI Strategy Studio</div>
           </div>
         </header>
 

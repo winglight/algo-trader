@@ -7,7 +7,7 @@ function App() {
   const element = useAppRoutes();
 
   useEffect(() => {
-    document.title = 'Strategy Studio Cloud';
+    document.title = 'ATI Strategy Studio';
   }, []);
 
   return (

@@ -1,4 +1,4 @@
-"""Notification center routes for Strategy Studio Cloud."""
+"""Notification center routes for ATI Strategy Studio."""
 
 from __future__ import annotations
 
