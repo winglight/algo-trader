@@ -4,3 +4,6 @@
 [submodule "cloud"]
 	path = cloud
 	url = git@github.com:winglight/ati-cloud.git
+[submodule "public"]
+	path = public
+	url = git@github.com:winglight/algo-trader-ib.git
