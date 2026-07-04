@@ -7,9 +7,12 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "$PROJECT_ROOT"
 
 OWNER="${GHCR_USERNAME:-winglight}"
-TAG="${IMAGE_TAG:-latest}"
+VERSION=""
+CURRENT_VERSION=""
+DEFAULT_VERSION="0.0.1"
+TAG="${IMAGE_TAG:-}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
-BASE_IMAGE="${BASE_IMAGE:-ghcr.io/winglight/algo-trader/algo-trader-base:latest}"
+BASE_IMAGE="${BASE_IMAGE:-}"
 PUSH=1
 
 usage() {
@@ -19,7 +22,9 @@ Usage:
 
 Options:
   --owner <name>        GHCR owner or org. Default: $GHCR_USERNAME or winglight.
-  --tag <tag>           Image tag to publish. Default: latest.
+  --version <version>   Image version to publish.
+  --current-version <v> Bump the patch version from the currently published version.
+  --tag <tag>           Alias for --version.
   --platforms <list>    Buildx platforms. Default: linux/amd64,linux/arm64.
   --base-image <image>  Private builder base image available to the maintainer.
   --load                Build locally for the current platform instead of pushing.
@@ -29,14 +34,37 @@ not build or publish cloud, Agents, AI Model Ops, or News images.
 EOF
 }
 
+bump_patch() {
+  local version="$1"
+  local major minor patch
+  IFS='.' read -r major minor patch <<<"$version"
+  major="${major:-0}"
+  minor="${minor:-0}"
+  patch="${patch:-0}"
+  patch=$((patch + 1))
+  if [ "$patch" -ge 10 ]; then
+    patch=0
+    minor=$((minor + 1))
+  fi
+  printf '%s.%s.%s\n' "$major" "$minor" "$patch"
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --owner)
       OWNER="$2"
       shift 2
       ;;
+    --version)
+      VERSION="$2"
+      shift 2
+      ;;
+    --current-version)
+      CURRENT_VERSION="$2"
+      shift 2
+      ;;
     --tag)
-      TAG="$2"
+      VERSION="$2"
       shift 2
       ;;
     --platforms)
@@ -64,10 +92,21 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ -n "$VERSION" ]; then
+  TAG="$VERSION"
+elif [ -n "$CURRENT_VERSION" ]; then
+  TAG="$(bump_patch "$CURRENT_VERSION")"
+fi
+TAG="${TAG:-$DEFAULT_VERSION}"
+BASE_IMAGE="${BASE_IMAGE:-ghcr.io/${OWNER}/algo-trader/algo-trader-base:latest}"
+
 if ! docker buildx version >/dev/null 2>&1; then
   echo "Docker Buildx is required." >&2
   exit 1
 fi
+
+echo "Preparing to build public images version: ${TAG}"
+echo "Using backend base image: ${BASE_IMAGE}"
 
 if command -v gh >/dev/null 2>&1; then
   gh auth token | docker login ghcr.io -u "$OWNER" --password-stdin >/dev/null 2>&1 || true

@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 ARG BASE_IMAGE=ghcr.io/winglight/algo-trader/algo-trader-base:latest
 FROM ${BASE_IMAGE}
 

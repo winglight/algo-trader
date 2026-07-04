@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Base image for all algo-trader backend services
 FROM python:3.11-slim AS base
 

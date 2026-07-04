@@ -63,6 +63,10 @@ bump_patch() {
   IFS='.' read -r MAJ MIN PAT <<<"$v"
   MAJ="${MAJ:-0}"; MIN="${MIN:-0}"; PAT="${PAT:-0}"
   PAT=$((PAT+1))
+  if [[ "$PAT" -ge 10 ]]; then
+    PAT=0
+    MIN=$((MIN+1))
+  fi
   echo "${MAJ}.${MIN}.${PAT}"
 }
 
