@@ -705,8 +705,6 @@ class AgentsService:
         )
         saved = await self._run_store.save_run(run, [event])
         await self._publish_run_update(saved, event)
-        if status in {"failed", "cancelled"}:
-            await self._report_credit_terminal_state(saved, status=status, error=error_message or saved.error)
         return saved
 
     async def _report_credit_terminal_state(
@@ -1290,6 +1288,7 @@ class AgentsService:
         event_message: str,
         error_message: str | None = None,
     ) -> AgentActionRun:
+        previous_status = run.status
         run.status = status
         run.progress = max(0, min(int(progress), 100))
         run.updated_at = _now()
@@ -1332,6 +1331,8 @@ class AgentsService:
             ),
         )
         await self._publish_run_update(saved, event)
+        if previous_status not in {"failed", "cancelled"} and status in {"failed", "cancelled"}:
+            await self._report_credit_terminal_state(saved, status=status, error=error_message or saved.error)
         return saved
 
     async def _append_assistant_message(
