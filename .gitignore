@@ -268,7 +268,6 @@ docker/tmp/
 .playwright-mcp/
 data/*.json
 
-public/
 reports/*
 !reports/index.html
 !reports/manifest.json
