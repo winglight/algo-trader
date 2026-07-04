@@ -34,13 +34,23 @@
   - 不传参默认版本为 `0.0.1`
   - 每个服务都会推送两种标签：`:<version>` 与 `:latest`
 
+## 推送公开本地安装镜像
+- 仅构建 `public/docker-compose.yml` 需要的本地运行镜像，不包含 cloud、Agents、AI Model Ops 或 News：
+  - `scripts/deploy/build_and_push_public_images.sh --owner winglight --tag 0.0.1`
+- 若只做本机验证，不推送：
+  - `scripts/deploy/build_and_push_public_images.sh --owner winglight --tag dev --load`
+- 说明：
+  - 脚本会使用维护者可访问的 `BASE_IMAGE` 作为构建基础，但不会发布基础镜像。
+  - 发布前需要确认 GHCR 中这些服务镜像的可见性为 public。
+
 ## 仅用公共镜像运行（基于 public 目录）
 - 进入 `public` 目录并执行一键脚本：
   - `bash ./setup_and_run.sh`
 - 脚本会交互采集并配置：
-  - `TWS_USERID`、`TWS_PASSWORD`、`VNC_SERVER_PASSWORD`、`REDIS_PASSWORD`、`MARIADB_PASSWORD`
-  - 启动基础设施：`ib-gateway`、`redis`、`mariadb`
-  - 创建数据库与用户并导入 `public/mariadb_init.sql`
+  - `REDIS_PASSWORD`、`MARIADB_PASSWORD`、Web 登录密码、broker adapter 模式
+  - 选择 IB 模式时采集 `TWS_USERID`、`TWS_PASSWORD`、`VNC_SERVER_PASSWORD`
+  - 启动基础设施：`redis`、`mariadb`，以及可选的 `ib-gateway`
+  - 创建数据库与用户并导入 `public/algo_trader.sql`
   - 更新 `public/.env` 中的 `REDIS_URL`、`MARIADB_URL`
   - 使用 GHCR 镜像启动所有服务容器：`docker compose -f public/docker-compose.yml up -d`
 - 提示：
