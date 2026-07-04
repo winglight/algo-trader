@@ -37,6 +37,8 @@ import {
 import { formatBrowserCompactTime, formatBrowserDateTime } from '../utils/time';
 import { hasOpenModal, useTopModalDismiss } from '../utils/modalDismiss';
 import { subscribeWebSocket } from '@services/websocketHub';
+import { clearStoredAuthTokens } from '@services/authRedirect';
+import { resolveCloudPlatformUrl } from '@services/config';
 import {
   activateWorkflowVersion,
   applyWorkflowDesignerPatch,
@@ -71,6 +73,7 @@ import {
   fetchWorkflowRuns,
   fetchWorkflows,
   fetchSimulationRuns,
+  logoutCloudSession,
   previewEffectiveRuntime,
   resolveWorkflowBindings,
   runWorkflowAsync,
@@ -80,6 +83,7 @@ import {
   startStageJob,
   validateRiskEeSpec,
   validateWorkflow,
+  StudioApiError,
   type StudioArtifactChartResponse,
   type StudioArtifactPageResponse,
   type StudioArtifactPreviewResponse,
@@ -123,6 +127,7 @@ import styles from './StudioWorkbenchPage.module.css';
 import StudioBacktestsPage from './StudioBacktestsPage';
 import StudioSimulationsPage from './StudioSimulationsPage';
 import StudioResearchInboxPage from './StudioResearchInboxPage';
+import NotificationCenter from '../components/NotificationCenter';
 
 type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs' | 'backtests' | 'simulations';
 type WorkflowVersionView = 'list' | 'tree';
@@ -6388,18 +6393,27 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setAgentBusy(true);
     setActionError(null);
     try {
-      const draftWorkflow = unwrapWorkflowEditorInput(draftContent);
+      const draftWorkflow = cloneJson(unwrapWorkflowEditorInput(draftContent)) as unknown as StudioWorkflowDefinition;
       const workflowId = stringValue(draftWorkflow.workflowId)
         || stringValue(draftArtifact?.metadata?.workflowId)
         || generateWorkflowId();
+      const researchIdea = asPlainRecord(session.context?.researchIdea);
+      const researchSourceId = stringValue(researchIdea?.sourceId);
+      if (researchSourceId) {
+        draftWorkflow.metadata = {
+          ...asPlainRecord(draftWorkflow.metadata),
+          researchSourceId
+        };
+      }
       const response = await saveWorkflow(workflowId, {
-        changeNote: 'Save agent-generated workflow draft'
+        changeNote: 'Save agent-generated workflow draft',
+        workflow: draftWorkflow
       });
       setWorkflowDetail(response);
       setWorkflowDraft(response.workflow);
       setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
       openWorkflowAfterCreate(response.workflow.workflowId);
-      setStatus('Workflow saved.');
+      setStatus(researchSourceId ? 'Workflow saved and linked to research idea.' : 'Workflow saved.');
       await refreshBase(response.workflow.workflowId);
       closeAgentDialog();
       return true;
@@ -10565,84 +10579,131 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   );
   const accountCreditsBalance = cloudCredits?.balance ?? cloudSubscription?.credits?.balance ?? null;
   const latestCreditEntry = creditLedger[0] ?? null;
+  const cloudPlatformHomeUrl = resolveCloudPlatformUrl('/');
+
+  const openCloudUserCenter = useCallback(() => {
+    setAccountMenuOpen(false);
+    window.location.assign(cloudPlatformHomeUrl);
+  }, [cloudPlatformHomeUrl]);
+
+  const handleLogout = useCallback(async () => {
+    setAccountMenuOpen(false);
+    try {
+      await logoutCloudSession();
+    } catch (error) {
+      if (!(error instanceof StudioApiError)) {
+        dispatch(addToast({ message: error instanceof Error ? error.message : 'Logout failed', variant: 'error' }));
+        return;
+      }
+      if (error.status !== 401 && error.status !== 403) {
+        dispatch(addToast({ message: error.message || 'Logout failed', variant: 'error' }));
+        return;
+      }
+    }
+    clearStoredAuthTokens();
+    window.location.replace(cloudPlatformHomeUrl);
+  }, [cloudPlatformHomeUrl, dispatch]);
 
   return (
     <div className={styles.page}>
-      <aside className={styles.rail}>
-        <div className={styles.logo}>S</div>
-        <div className={styles.railTitle}>Studio</div>
-        <div className={styles.railNav}>
-          {NAV_ITEMS.map((item) => (
+      <header className={styles.topBar}>
+        <button
+          type="button"
+          className={styles.brandButton}
+          onClick={() => switchRailView('workspace')}
+          aria-label="Open workspace"
+        >
+          <div className={styles.brandLogo}>
+            <img src="/favicon.svg" alt="Algo Trader" />
+          </div>
+          <div className={styles.brandText}>
+            <strong>ATI Strategy Studio</strong>
+            <span>Cloud workspace</span>
+          </div>
+        </button>
+
+        <div className={styles.topBarRight}>
+          <nav className={styles.topNav} aria-label="Studio navigation">
+            {NAV_ITEMS.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className={clsx(styles.topNavButton, activeView === item.key && styles.topNavButtonActive)}
+                onClick={() => switchRailView(item.key)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <NotificationCenter />
+
+          <div className={styles.accountMenuWrap} ref={accountMenuRef}>
             <button
-              key={item.key}
               type="button"
-              className={clsx(styles.railButton, activeView === item.key && styles.railButtonActive)}
-              onClick={() => switchRailView(item.key)}
+              className={styles.accountMenuButton}
+              onClick={() => setAccountMenuOpen((current) => !current)}
+              aria-expanded={accountMenuOpen}
+              aria-haspopup="menu"
             >
-              <strong>{item.short}</strong>
-              <span>{item.label}</span>
+              <span className={styles.accountMenuName}>{accountUserName}</span>
             </button>
-          ))}
-        </div>
-        <div className={styles.railAccountWrap} ref={accountMenuRef}>
-          <button
-            type="button"
-            className={styles.railAccountButton}
-            onClick={() => setAccountMenuOpen((current) => !current)}
-            aria-expanded={accountMenuOpen}
-            aria-haspopup="menu"
-          >
-            <span className={styles.railAccountName}>{accountUserName}</span>
-          </button>
-          {accountMenuOpen ? (
-            <div className={styles.railAccountDropdown} role="menu">
-              <div className={styles.railAccountRow}>
-                <span>User</span>
-                <strong>{accountUserName}</strong>
-              </div>
-              <div className={styles.railAccountRow}>
-                <span>Workspace</span>
-                <strong>{accountWorkspaceLabel}</strong>
-              </div>
-              <div className={styles.railAccountRow}>
-                <span>Version</span>
-                <strong>{versionLabel}</strong>
-              </div>
-              {systemUpdatedAt ? (
-                <div className={styles.railAccountRow}>
-                  <span>Updated</span>
-                  <strong>{formatBrowserDateTime(systemUpdatedAt)}</strong>
+            {accountMenuOpen ? (
+              <div className={styles.accountMenuDropdown} role="menu">
+                <div className={styles.accountMenuRow}>
+                  <span>User</span>
+                  <strong>{accountUserName}</strong>
                 </div>
-              ) : null}
-              <div className={styles.railAccountRow}>
-                <span>Subscription</span>
-                <strong>{accountSubscriptionStatus}</strong>
-              </div>
-              <div className={styles.railAccountRow}>
-                <span>Valid until</span>
-                <strong>{accountSubscriptionExpiry ? formatBrowserDateTime(accountSubscriptionExpiry) : 'n/a'}</strong>
-              </div>
-              <div className={styles.railAccountRow}>
-                <span>Credits</span>
-                <strong>{accountCreditsBalance == null ? 'n/a' : accountCreditsBalance}</strong>
-              </div>
-              {latestCreditEntry ? (
-                <div className={styles.railAccountFootnote}>
-                  Last credit change {latestCreditEntry.creditsDelta > 0 ? '+' : ''}{latestCreditEntry.creditsDelta}
+                <div className={styles.accountMenuRow}>
+                  <span>Workspace</span>
+                  <strong>{accountWorkspaceLabel}</strong>
                 </div>
-              ) : null}
-            </div>
-          ) : null}
+                <div className={styles.accountMenuRow}>
+                  <span>Version</span>
+                  <strong>{versionLabel}</strong>
+                </div>
+                {systemUpdatedAt ? (
+                  <div className={styles.accountMenuRow}>
+                    <span>Updated</span>
+                    <strong>{formatBrowserDateTime(systemUpdatedAt)}</strong>
+                  </div>
+                ) : null}
+                <div className={styles.accountMenuRow}>
+                  <span>Subscription</span>
+                  <strong>{accountSubscriptionStatus}</strong>
+                </div>
+                <div className={styles.accountMenuRow}>
+                  <span>Valid until</span>
+                  <strong>{accountSubscriptionExpiry ? formatBrowserDateTime(accountSubscriptionExpiry) : 'n/a'}</strong>
+                </div>
+                <div className={styles.accountMenuRow}>
+                  <span>Credits</span>
+                  <strong>{accountCreditsBalance == null ? 'n/a' : accountCreditsBalance}</strong>
+                </div>
+                {latestCreditEntry ? (
+                  <div className={styles.accountMenuFootnote}>
+                    Last credit change {latestCreditEntry.creditsDelta > 0 ? '+' : ''}{latestCreditEntry.creditsDelta}
+                  </div>
+                ) : null}
+                <div className={styles.accountMenuActions}>
+                  <button type="button" className={styles.accountActionButton} onClick={openCloudUserCenter}>
+                    会员后台
+                  </button>
+                  <button
+                    type="button"
+                    className={clsx(styles.accountActionButton, styles.accountActionButtonDanger)}
+                    onClick={() => void handleLogout()}
+                  >
+                    Logout
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
         </div>
-      </aside>
+      </header>
 
       <main className={styles.main}>
-        <header className={styles.headerBar}>
-          <div>
-            <div className={styles.brandLine}>ATI Strategy Studio</div>
-          </div>
-        </header>
-
         {loading ? <div className={styles.loadingState}>Loading studio workspace...</div> : null}
         {!loading && activeView === 'workspace' ? workspaceView : null}
         {!loading && activeView === 'research' ? (

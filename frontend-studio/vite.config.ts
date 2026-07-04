@@ -146,6 +146,10 @@ export default defineConfig({
         target: gatewayProxyTarget,
         changeOrigin: true
       },
+      '/auth': {
+        target: gatewayProxyTarget,
+        changeOrigin: true
+      },
       '/notifications': {
         target: gatewayProxyTarget,
         changeOrigin: true

@@ -145,7 +145,12 @@ export default function NotificationCenter() {
   return (
     <div className={styles.notificationCenter} ref={containerRef}>
       <button type="button" className={styles.bellButton} onClick={() => setOpen((value) => !value)} title="Notifications">
-        !
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M12 4a4 4 0 0 0-4 4v2.1c0 .7-.2 1.38-.58 1.97L6.2 14.1c-.42.66.05 1.53.83 1.53h9.94c.78 0 1.25-.87.83-1.53l-1.22-2.03A3.75 3.75 0 0 1 16 10.1V8a4 4 0 0 0-4-4Zm0 16a2.5 2.5 0 0 1-2.45-2h4.9A2.5 2.5 0 0 1 12 20Z"
+            fill="currentColor"
+          />
+        </svg>
         {unreadCount > 0 ? <span className={styles.badge}>{unreadCount > 99 ? '99+' : unreadCount}</span> : null}
       </button>
       {open ? (

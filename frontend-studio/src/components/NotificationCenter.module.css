@@ -1,7 +1,5 @@
 .notificationCenter {
-  position: fixed;
-  top: 18px;
-  right: 18px;
+  position: relative;
   z-index: 45;
 }
 
@@ -9,12 +7,20 @@
   position: relative;
   width: 42px;
   height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 8px;
   border: 1px solid rgba(148, 163, 184, 0.45);
   background: rgba(255, 255, 255, 0.94);
   color: #0f172a;
   cursor: pointer;
   box-shadow: 0 12px 30px rgba(15, 23, 42, 0.12);
+}
+
+.bellButton svg {
+  width: 18px;
+  height: 18px;
 }
 
 .badge {

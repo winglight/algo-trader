@@ -1094,6 +1094,10 @@ export function fetchCloudSubscriptionSummary() {
   return requestJson<CloudSubscriptionSummary>('/cloud/me/subscription');
 }
 
+export function logoutCloudSession() {
+  return requestJson<{ status: string }>('/auth/logout', { method: 'POST' });
+}
+
 export function fetchCloudCreditSummary() {
   return requestJson<CloudCreditSummary>('/cloud/me/credits');
 }
@@ -1193,6 +1197,7 @@ export function saveWorkflow(
   workflowId: string,
   payload: {
     changeNote?: string | null;
+    workflow?: StudioWorkflowDefinition | null;
   }
 ) {
   return requestJson<StudioWorkflowDetailResponse>(

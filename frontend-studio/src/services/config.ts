@@ -1,5 +1,9 @@
 const ABSOLUTE_URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
 const GATEWAY_ROOT_PREFIXES = ['/agents', '/auth', '/cloud', '/admin'];
+const CLOUD_PLATFORM_PORT_BY_STUDIO_PORT: Record<string, string> = {
+  '5174': '5273',
+  '5274': '5273'
+};
 
 const isLoopbackHostname = (value: string): boolean => {
   const hostname = value.trim().toLowerCase();
@@ -59,6 +63,31 @@ export const getApiBaseUrl = (): string => {
     return window.location.origin;
   }
   return '';
+};
+
+export const getCloudPlatformBaseUrl = (): string => {
+  const configured = normalizeBase((import.meta.env as ImportMetaEnv).VITE_CLOUD_PLATFORM_URL ?? '');
+  if (configured && !shouldIgnoreConfiguredBase(configured)) {
+    return configured;
+  }
+  if (typeof window !== 'undefined' && window.location) {
+    const { origin, hostname, port, protocol } = window.location;
+    const mappedPort = CLOUD_PLATFORM_PORT_BY_STUDIO_PORT[port];
+    if (mappedPort) {
+      return `${protocol}//${hostname}:${mappedPort}`;
+    }
+    return origin;
+  }
+  return '';
+};
+
+export const resolveCloudPlatformUrl = (path = '/'): string => {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const base = getCloudPlatformBaseUrl();
+  if (!base) {
+    return normalizedPath;
+  }
+  return `${base}${normalizedPath}`;
 };
 
 export const resolveApiUrl = (path: string): string => {

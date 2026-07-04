@@ -17,6 +17,17 @@ export const isAuthSessionFailure = (status: number, message: string): boolean =
   );
 };
 
+export const clearStoredAuthTokens = (): void => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    for (const key of AUTH_STORAGE_KEYS) {
+      storage.removeItem(key);
+    }
+  }
+};
+
 export const redirectToCloudLogin = (): void => {
   if (typeof window === 'undefined' || !window.location) {
     return;
@@ -26,11 +37,7 @@ export const redirectToCloudLogin = (): void => {
     return;
   }
 
-  for (const storage of [window.localStorage, window.sessionStorage]) {
-    for (const key of AUTH_STORAGE_KEYS) {
-      storage.removeItem(key);
-    }
-  }
+  clearStoredAuthTokens();
 
   const loginOrigin = hostname === 'ati-cloud.broyustudio.com'
     ? origin

@@ -1,7 +1,7 @@
 .page {
   height: 100vh;
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   background:
     radial-gradient(circle at top left, rgba(62, 132, 247, 0.14), transparent 28%),
@@ -10,120 +10,145 @@
   color: var(--text-primary);
 }
 
-.rail {
+.topBar {
   position: sticky;
   top: 0;
   z-index: 2000;
-  height: 100vh;
-  min-height: 0;
   box-sizing: border-box;
-  padding: 20px 14px;
-  border-right: 1px solid rgba(141, 175, 210, 0.4);
+  padding: 16px 28px;
+  border-bottom: 1px solid rgba(141, 175, 210, 0.32);
   background: rgba(255, 255, 255, 0.78);
   backdrop-filter: blur(18px);
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
 }
 
-.logo {
-  width: 56px;
-  height: 56px;
+.brandButton {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  cursor: pointer;
+}
+
+.brandLogo {
+  width: 48px;
+  height: 48px;
   display: grid;
   place-items: center;
-  border-radius: 18px;
-  background: linear-gradient(135deg, #1f6feb, #14b8a6);
-  color: #ffffff;
-  font-size: 24px;
-  font-weight: 700;
-  box-shadow: 0 18px 36px rgba(31, 111, 235, 0.18);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 14px 28px rgba(31, 111, 235, 0.14);
+  overflow: hidden;
 }
 
-.railTitle {
-  margin-top: 12px;
-  color: var(--text-tertiary);
+.brandLogo img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.brandText {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+}
+
+.brandText strong {
+  color: #0f172a;
+  font-size: 16px;
+  line-height: 1.2;
+}
+
+.brandText span {
+  color: #64748b;
   font-size: 12px;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
-.railNav {
+.topBarRight {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 10px;
-  margin-top: 28px;
+  min-width: 0;
 }
 
-.railButton {
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  border-radius: 16px;
-  padding: 12px 10px;
+.topNav {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  gap: 10px;
   align-items: center;
-  font-size: 11px;
+  flex-wrap: wrap;
+}
+
+.topNavButton {
+  border: 1px solid rgba(196, 212, 228, 0.9);
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 10px 16px;
+  font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
   transition: all 160ms ease;
 }
 
-.railButton:hover {
+.topNavButton:hover {
   background: rgba(227, 238, 249, 0.82);
   color: var(--text-primary);
 }
 
-.railButtonActive {
+.topNavButtonActive {
+  border-color: rgba(59, 130, 246, 0.32);
   background: linear-gradient(180deg, rgba(31, 111, 235, 0.14), rgba(20, 184, 166, 0.12));
-  color: var(--text-primary);
-  box-shadow: inset 0 0 0 1px rgba(80, 154, 255, 0.18);
+  color: #0f172a;
+  box-shadow: inset 0 0 0 1px rgba(80, 154, 255, 0.18), 0 10px 20px rgba(31, 111, 235, 0.08);
 }
 
-.railAccountWrap {
-  margin-top: auto;
-  width: 100%;
+.accountMenuWrap {
   position: relative;
+  flex: 0 0 auto;
 }
 
-.railAccountButton {
-  width: 100%;
+.accountMenuButton {
   border: 1px solid rgba(148, 163, 184, 0.32);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.82);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
   color: var(--text-primary);
-  padding: 9px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  align-items: flex-start;
+  padding: 10px 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
   box-shadow: 0 10px 22px rgba(15, 23, 42, 0.08);
 }
 
-.railAccountButton:hover {
+.accountMenuButton:hover {
   border-color: rgba(37, 99, 235, 0.38);
   background: #fff;
 }
 
-.railAccountName {
-  width: 100%;
+.accountMenuName {
   min-width: 0;
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   line-height: 1.2;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  text-align: left;
+  white-space: nowrap;
 }
 
-.railAccountDropdown {
+.accountMenuDropdown {
   position: absolute;
-  left: calc(100% + 12px);
-  bottom: 0;
-  width: 280px;
-  padding: 10px;
-  border-radius: 12px;
+  right: 0;
+  top: calc(100% + 10px);
+  width: 300px;
+  padding: 12px;
+  border-radius: 16px;
   border: 1px solid rgba(148, 163, 184, 0.28);
   background: #fff;
   box-shadow: 0 22px 46px rgba(15, 23, 42, 0.18);
@@ -132,7 +157,7 @@
   gap: 8px;
 }
 
-.railAccountRow {
+.accountMenuRow {
   display: grid;
   grid-template-columns: 92px minmax(0, 1fr);
   gap: 10px;
@@ -141,7 +166,7 @@
   font-size: 12px;
 }
 
-.railAccountRow strong {
+.accountMenuRow strong {
   min-width: 0;
   color: var(--text-primary);
   font-size: 12px;
@@ -149,11 +174,34 @@
   overflow-wrap: anywhere;
 }
 
-.railAccountFootnote {
+.accountMenuFootnote {
   border-top: 1px solid rgba(148, 163, 184, 0.22);
   padding-top: 8px;
   color: var(--text-tertiary);
   font-size: 11px;
+}
+
+.accountMenuActions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.accountActionButton {
+  border: 0;
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: rgba(37, 99, 235, 0.1);
+  color: #1d4ed8;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.accountActionButtonDanger {
+  background: rgba(244, 63, 94, 0.1);
+  color: #be123c;
 }
 
 .main {
@@ -163,20 +211,6 @@
   gap: 20px;
   min-height: 0;
   overflow: auto;
-}
-
-.headerBar {
-  display: flex;
-  justify-content: space-between;
-  gap: 20px;
-  align-items: flex-start;
-}
-
-.brandLine {
-  font-size: 13px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: #2563eb;
 }
 
 .headerTitle {
@@ -3051,7 +3085,6 @@
 
 @media (max-width: 920px) {
   .page {
-    display: block;
     height: auto;
     min-height: 100vh;
     overflow: visible;
@@ -3069,16 +3102,36 @@
     max-width: 94%;
   }
 
-  .rail {
+  .topBar {
     position: static;
-    height: auto;
-    border-right: 0;
-    border-bottom: 1px solid rgba(141, 175, 210, 0.4);
+    padding: 16px 20px;
+    align-items: stretch;
+    flex-direction: column;
   }
 
-  .railNav {
-    flex-direction: row;
+  .topBarRight {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .topNav {
     overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+  }
+
+  .topNavButton {
+    white-space: nowrap;
+  }
+
+  .accountMenuButton {
+    width: 100%;
+  }
+
+  .accountMenuDropdown {
+    left: 0;
+    right: auto;
+    width: min(100%, 320px);
   }
 
   .main {
@@ -3086,7 +3139,6 @@
     overflow: visible;
   }
 
-  .headerBar,
   .inlineForm,
   .tabRow,
   .cardActions {

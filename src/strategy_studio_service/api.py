@@ -8,6 +8,7 @@ import subprocess
 from typing import Any
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response, status
@@ -414,6 +415,11 @@ def _research_source_id_from_workflow_metadata(workflow_metadata: dict[str, Any]
         return None
     source_id = value.strip()
     return source_id or None
+
+
+def _is_transient_workflow_id(workflow_id: str) -> bool:
+    normalized = str(workflow_id or "").strip()
+    return normalized.startswith("agent-draft-")
 
 
 async def _link_research_source_to_workflow(
@@ -900,18 +906,32 @@ async def save_workflow(
     payload: StrategyStudioWorkflowUpdateRequest | None = None,
 ) -> StrategyStudioWorkflowDetailResponse:
     payload = payload or StrategyStudioWorkflowUpdateRequest()
+    service = _get_service(request)
+    target_workflow_id = workflow_id
     if payload.workflow is not None:
         workflow = payload.workflow.model_copy(deep=True)
         workflow.workflow_id = workflow_id
-        _get_service(request)._validate_and_store_workflow_draft(workflow_id, workflow)
-    research_source_id = None
+        if not service.has_workflow(workflow_id) and _is_transient_workflow_id(workflow_id):
+            target_workflow_id = f"wf-{uuid4().hex[:10]}"
+            workflow.workflow_id = target_workflow_id
+            workflow.metadata = {
+                **dict(workflow.metadata or {}),
+                "sourceDraftWorkflowId": workflow_id,
+            }
+        service._validate_and_store_workflow_draft(target_workflow_id, workflow)
+        research_source_id = _research_source_id_from_workflow_metadata(dict(workflow.metadata or {}))
+    else:
+        research_source_id = None
     try:
         owner_user_id, tenant_id = _cloud_owner_scope(request)
-        response = await _get_service(request).save_workflow_draft(
-            workflow_id,
+        response = await service.save_workflow_draft(
+            target_workflow_id,
             owner_user_id=owner_user_id,
             tenant_id=tenant_id,
             change_note=payload.change_note,
+        )
+        research_source_id = research_source_id or _research_source_id_from_workflow_metadata(
+            dict(response.workflow.metadata or {})
         )
         await _link_research_source_to_workflow(
             request,

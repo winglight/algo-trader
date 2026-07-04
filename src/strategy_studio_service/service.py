@@ -861,6 +861,13 @@ class StrategyStudioService:
             raise RuntimeError("workflow definition repository is not configured")
         return self._workflow_store.repository
 
+    def has_workflow(self, workflow_id: str) -> bool:
+        try:
+            self._find_workflow(workflow_id)
+        except KeyError:
+            return False
+        return True
+
     @staticmethod
     def _workflow_encryption_migration_result_payload(result: Any) -> dict[str, Any]:
         return {

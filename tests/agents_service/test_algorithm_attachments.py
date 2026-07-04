@@ -108,6 +108,41 @@ def test_strategy_intent_builds_workflow_draft_payload() -> None:
     assert workflow["origin"]["sourceType"] == "agent_generated"
 
 
+def test_workflow_draft_session_metadata_includes_research_context() -> None:
+    service = AgentsService.__new__(AgentsService)
+    session = AgentChatSession(
+        sessionId="agent-session-research",
+        agentId="strategy_studio_agent",
+        title="Research Workflow",
+        messages=[],
+        state="workflow_draft_ready",
+        artifacts=[],
+        context={
+            "researchIdea": {
+                "sourceId": "src_idea_123",
+                "sourceType": "youtube",
+                "title": "Idea title",
+                "url": "https://example.com/idea",
+            },
+            "workflow": {
+                "workflowId": "wf-existing-123",
+            },
+        },
+        createdAt="2026-07-04T00:00:00Z",
+        updatedAt="2026-07-04T00:00:00Z",
+    )
+
+    metadata = service._workflow_draft_session_metadata(session)  # noqa: SLF001
+
+    assert metadata == {
+        "researchSourceId": "src_idea_123",
+        "researchSourceType": "youtube",
+        "researchSourceTitle": "Idea title",
+        "researchSourceUrl": "https://example.com/idea",
+        "linkedWorkflowId": "wf-existing-123",
+    }
+
+
 def test_build_workflow_from_strategy_intent_replaces_placeholder_timeframe() -> None:
     service = AgentsService.__new__(AgentsService)
     intent = {

@@ -937,6 +937,7 @@ class AgentsService:
                 "generatedFromAgent": True,
                 "generatedFrom": "strategy_intent",
                 "strategyIntentSource": "strategy_intent",
+                **self._workflow_draft_session_metadata(progress_session),
             },
         )
         await self._update_run_state(
@@ -2915,9 +2916,21 @@ class AgentsService:
             workflow_payload,
             workflow_id=workflow_id,
             origin_source_type="manual",
-            metadata={"generatedFromAgent": False, "generatedFrom": "manual_user_input"},
+            metadata={
+                "generatedFromAgent": False,
+                "generatedFrom": "manual_user_input",
+                **self._workflow_draft_session_metadata(session),
+            },
+        )
+        target_context = session.context.get("workflow")
+        source_workspace_id = (
+            str(target_context.get("sourceWorkspaceId") or target_context.get("source_workspace_id") or "").strip()
+            if isinstance(target_context, Mapping)
+            else ""
         )
         metadata = {"workflowId": workflow_id, "source": "manual_user_input"}
+        if source_workspace_id:
+            metadata["sourceWorkspaceId"] = source_workspace_id
         updated_session = await self._save_artifact(
             session,
             AgentArtifact(
@@ -3325,6 +3338,30 @@ class AgentsService:
         self._normalize_workflow_payload_symbols(workflow)
         self._normalize_signal_rule_engine_feature_edges(workflow)
         return workflow
+
+    @staticmethod
+    def _workflow_draft_session_metadata(session: AgentChatSession) -> dict[str, Any]:
+        metadata: dict[str, Any] = {}
+        research_idea = session.context.get("researchIdea")
+        if isinstance(research_idea, Mapping):
+            source_id = str(research_idea.get("sourceId") or "").strip()
+            if source_id:
+                metadata["researchSourceId"] = source_id
+            source_type = str(research_idea.get("sourceType") or "").strip()
+            if source_type:
+                metadata["researchSourceType"] = source_type
+            title = str(research_idea.get("title") or "").strip()
+            if title:
+                metadata["researchSourceTitle"] = title
+            url = str(research_idea.get("url") or "").strip()
+            if url:
+                metadata["researchSourceUrl"] = url
+        workflow_context = session.context.get("workflow")
+        if isinstance(workflow_context, Mapping):
+            linked_workflow_id = str(workflow_context.get("workflowId") or workflow_context.get("workflow_id") or "").strip()
+            if linked_workflow_id:
+                metadata["linkedWorkflowId"] = linked_workflow_id
+        return metadata
 
     @staticmethod
     def _normalize_symbol_value(value: Any) -> str | None:
