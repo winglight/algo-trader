@@ -2,6 +2,7 @@ import { resolveApiUrl } from './config';
 import { redirectToCloudLogin } from './authRedirect';
 
 const LAUNCH_TOKEN_PARAM = 'studioLaunchToken';
+const launchExchangeRequests = new Map<string, Promise<void>>();
 
 export const getStudioLaunchToken = (): string | null => {
   if (typeof window === 'undefined' || !window.location) {
@@ -22,7 +23,7 @@ export const clearStudioLaunchToken = (): void => {
   window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
 };
 
-export const exchangeStudioLaunchToken = async (token: string): Promise<void> => {
+const runStudioLaunchExchange = async (token: string): Promise<void> => {
   const response = await fetch(resolveApiUrl('/auth/studio-launch/exchange'), {
     method: 'POST',
     credentials: 'include',
@@ -38,4 +39,18 @@ export const exchangeStudioLaunchToken = async (token: string): Promise<void> =>
     throw new Error(`Studio launch exchange failed: ${response.status}`);
   }
   clearStudioLaunchToken();
+};
+
+export const exchangeStudioLaunchToken = (token: string): Promise<void> => {
+  const existing = launchExchangeRequests.get(token);
+  if (existing) {
+    return existing;
+  }
+  const request = runStudioLaunchExchange(token).finally(() => {
+    window.setTimeout(() => {
+      launchExchangeRequests.delete(token);
+    }, 30000);
+  });
+  launchExchangeRequests.set(token, request);
+  return request;
 };
