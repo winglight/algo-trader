@@ -88,6 +88,9 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
 
     raw_state = manager.load_state()
     assert raw_state["cloud_authorization"]["session_token"] == "session-token"
+    persisted = json.loads(manager.path.read_text(encoding="utf-8"))
+    assert persisted["installed_at"] is None if "installed_at" in persisted else True
+    assert persisted["binding_grace_expires_at"] is None if "binding_grace_expires_at" in persisted else True
 
 
 def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
@@ -182,6 +185,111 @@ def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
         "/cloud/license/runtime-lease/lease_cloud/renew",
         "/cloud/license/runtime-lease/lease_cloud/heartbeat",
     ]
+
+
+def test_local_install_anchor_comes_from_cloud_and_is_not_persisted_to_file(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
+    monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
+    monkeypatch.setenv("ATI_CLOUD_GATEWAY_URL", "http://cloud-gateway.test")
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+
+    def fake_cloud_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        base_url: str,
+        session_token: str | None = None,
+        json_payload: Mapping[str, Any] | None = None,
+        require_session_token: bool = True,
+    ) -> dict[str, Any]:
+        assert method == "POST"
+        assert path == "/cloud/local-installations/bootstrap"
+        assert base_url == "http://cloud-gateway.test"
+        assert session_token is None
+        assert require_session_token is False
+        assert json_payload is not None
+        assert json_payload["installId"].startswith("inst_")
+        return {
+            "installation": {
+                "id": "linst_test",
+                "installId": json_payload["installId"],
+                "fingerprint": json_payload["fingerprint"],
+                "createdAt": "2026-06-01T00:00:00+00:00",
+            }
+        }
+
+    monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
+
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    anchor = manager.sync_install_anchor_with_cloud()
+    snapshot = manager.snapshot()
+    persisted = json.loads(manager.path.read_text(encoding="utf-8"))
+
+    assert anchor["installed_at"] == "2026-06-01T00:00:00+00:00"
+    assert anchor["binding_grace_expires_at"] == "2026-06-02T00:00:00+00:00"
+    assert snapshot["installed_at"] == "2026-06-01T00:00:00+00:00"
+    assert snapshot["binding_grace_expires_at"] == "2026-06-02T00:00:00+00:00"
+    assert snapshot["activation_required"] is True
+    assert persisted.get("installed_at") is None
+    assert persisted.get("binding_grace_expires_at") is None
+    assert persisted["subscription"]["trial_ends_at"] is None
+
+
+def test_local_install_anchor_cache_uses_boot_scoped_redis_ttl(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
+    monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager.set_boot_install_anchor(
+        {
+            "install_id": "inst_test",
+            "installed_at": "2026-07-05T00:00:00+00:00",
+            "binding_grace_expires_at": "2026-07-05T12:00:00+00:00",
+        }
+    )
+
+    class FakeRedis:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str, int]] = []
+
+        async def set(self, key: str, value: str, ex: int) -> bool:
+            self.calls.append((key, value, ex))
+            return True
+
+    fake_redis = FakeRedis()
+    now = datetime(2026, 7, 5, 10, 0, tzinfo=timezone.utc)
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz is None else now.astimezone(tz)
+
+    monkeypatch.setattr(license_state, "datetime", FrozenDatetime)
+
+    import asyncio
+
+    result = asyncio.run(
+        manager.cache_boot_install_anchor(
+            fake_redis,
+            boot_id="boot_123",
+            boot_started_at=datetime(2026, 7, 5, 9, 0, tzinfo=timezone.utc),
+        )
+    )
+
+    assert result is True
+    assert fake_redis.calls
+    key, value, ex = fake_redis.calls[0]
+    assert key == "license:boot-install-anchor:boot_123:inst_test"
+    assert json.loads(value)["installed_at"] == "2026-07-05T00:00:00+00:00"
+    assert ex == 7200
 
 
 def test_license_cloud_sync_route_binds_environment_and_fetches_lease(

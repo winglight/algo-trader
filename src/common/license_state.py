@@ -23,6 +23,7 @@ DEFAULT_STATE_FILENAME = "logs/license_state.json"
 DEFAULT_INSTALL_SECRET_FILENAME = "logs/license_install_secret"
 DEFAULT_OFFLINE_GRACE_HOURS = 24
 DEFAULT_EULA_VERSION = "draft-2026-05-08"
+DEFAULT_LOCAL_INSTALLATION_BOOTSTRAP_PATH = "/cloud/local-installations/bootstrap"
 _INSTALL_SECRET_CACHE: dict[Path, str] = {}
 _INSTALL_SECRET_LOCK = RLock()
 
@@ -318,14 +319,13 @@ def _cloud_runtime_lease_to_local(
 def _default_state() -> dict[str, Any]:
     install_secret = ensure_install_secret()
     now = _utc_now()
-    binding_grace_expires_at = now + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
     allowed_services = list(PRO_ALLOWED_SERVICES)
     return {
         "license_state": "trialing",
         "environment_id": None,
         "install_id": f"inst_{uuid4().hex[:12]}",
-        "installed_at": now.isoformat(),
-        "binding_grace_expires_at": binding_grace_expires_at.isoformat(),
+        "installed_at": None,
+        "binding_grace_expires_at": None,
         "machine_fingerprint_hash": compute_machine_fingerprint(install_secret=install_secret),
         "activation_required": False,
         "activation_session_id": None,
@@ -336,7 +336,7 @@ def _default_state() -> dict[str, Any]:
             "plan_code": "pro",
             "billing_interval": "monthly",
             "trial_days": DEFAULT_TRIAL_DAYS,
-            "trial_ends_at": binding_grace_expires_at.isoformat(),
+            "trial_ends_at": None,
             "current_period_end": None,
             "auto_convert_to_billing_interval": "monthly",
         },
@@ -428,20 +428,58 @@ def _bypass_state(base_state: Mapping[str, Any] | None = None) -> dict[str, Any]
 
 
 def _refresh_expiration_state(state: dict[str, Any]) -> dict[str, Any]:
+    return _refresh_expiration_state_with_anchor(state)
+
+
+def _refresh_expiration_state_with_anchor(
+    state: dict[str, Any],
+    *,
+    install_anchor: Mapping[str, Any] | None = None,
+    require_remote_install_anchor: bool = False,
+) -> dict[str, Any]:
     lease = state.get("runtime_lease")
     if not isinstance(lease, Mapping):
         if str(state.get("license_state") or "unbound") == "active":
             state["activation_required"] = False
             return state
         now = _utc_now()
-        installed_at = _parse_dt(state.get("installed_at"))
-        if installed_at is None:
+        installed_at = _parse_dt((install_anchor or {}).get("installed_at"))
+        grace_expires_at = _parse_dt((install_anchor or {}).get("binding_grace_expires_at"))
+        if installed_at is None and not require_remote_install_anchor:
+            installed_at = _parse_dt(state.get("installed_at"))
+        if grace_expires_at is None and not require_remote_install_anchor:
+            grace_expires_at = _parse_dt(state.get("binding_grace_expires_at"))
+        if installed_at is None and grace_expires_at is not None:
+            installed_at = grace_expires_at - timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+        if installed_at is None and grace_expires_at is None and not require_remote_install_anchor:
             installed_at = _parse_dt(state.get("updated_at")) or now
+        if installed_at is not None:
             state["installed_at"] = installed_at.isoformat()
-        grace_expires_at = _parse_dt(state.get("binding_grace_expires_at"))
-        if grace_expires_at is None:
+        else:
+            state["installed_at"] = None
+        if grace_expires_at is None and installed_at is not None:
             grace_expires_at = installed_at + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+        if grace_expires_at is not None:
             state["binding_grace_expires_at"] = grace_expires_at.isoformat()
+        else:
+            state["binding_grace_expires_at"] = None
+        subscription = dict(state.get("subscription") or {})
+        if (
+            grace_expires_at is not None
+            and str(subscription.get("status") or "trialing") == "trialing"
+            and not subscription.get("current_period_end")
+        ):
+            subscription["trial_ends_at"] = grace_expires_at.isoformat()
+            state["subscription"] = subscription
+        elif str(subscription.get("status") or "trialing") == "trialing":
+            subscription["trial_ends_at"] = None
+            state["subscription"] = subscription
+        if require_remote_install_anchor and grace_expires_at is None:
+            state["activation_required"] = True
+            return state
+        if grace_expires_at is None:
+            state["activation_required"] = False
+            return state
         state["activation_required"] = now > grace_expires_at
         return state
     now = _utc_now()
@@ -506,12 +544,18 @@ class LocalLicenseManager:
     _lock: RLock = field(init=False, repr=False)
     _cached_state: dict[str, Any] | None = field(init=False, default=None, repr=False)
     _cached_mtime_ns: int | None = field(init=False, default=None, repr=False)
+    _boot_install_anchor: dict[str, Any] | None = field(
+        init=False,
+        default=None,
+        repr=False,
+    )
 
     def __post_init__(self) -> None:
         self.path = self.path.expanduser()
         self._lock = RLock()
         self._cached_state = None
         self._cached_mtime_ns = None
+        self._boot_install_anchor = None
 
     @classmethod
     def default(cls) -> "LocalLicenseManager":
@@ -530,14 +574,22 @@ class LocalLicenseManager:
                 cached = dict(self._cached_state)
                 if not local_license_controls_enabled():
                     return _bypass_state(cached)
-                return _refresh_expiration_state(cached)
+                return _refresh_expiration_state_with_anchor(
+                    cached,
+                    install_anchor=self._boot_install_anchor,
+                    require_remote_install_anchor=self._requires_remote_install_anchor(cached),
+                )
             if not self.path.exists():
                 state = _default_state()
                 self._write_state_unlocked(state)
                 self._cache_state_unlocked(state)
                 if not local_license_controls_enabled():
                     return _bypass_state(state)
-                return state
+                return _refresh_expiration_state_with_anchor(
+                    state,
+                    install_anchor=self._boot_install_anchor,
+                    require_remote_install_anchor=self._requires_remote_install_anchor(state),
+                )
             try:
                 payload = json.loads(self.path.read_text(encoding="utf-8"))
             except Exception:
@@ -546,14 +598,22 @@ class LocalLicenseManager:
                 self._cache_state_unlocked(payload)
                 if not local_license_controls_enabled():
                     return _bypass_state(payload)
-                return payload
+                return _refresh_expiration_state_with_anchor(
+                    payload,
+                    install_anchor=self._boot_install_anchor,
+                    require_remote_install_anchor=self._requires_remote_install_anchor(payload),
+                )
             if not isinstance(payload, dict):
                 payload = _default_state()
                 self._write_state_unlocked(payload)
                 self._cache_state_unlocked(payload)
                 if not local_license_controls_enabled():
                     return _bypass_state(payload)
-                return payload
+                return _refresh_expiration_state_with_anchor(
+                    payload,
+                    install_anchor=self._boot_install_anchor,
+                    require_remote_install_anchor=self._requires_remote_install_anchor(payload),
+                )
             state = _default_state()
             state.update(payload)
             legacy_installed_at = _infer_legacy_installed_at(payload)
@@ -571,7 +631,11 @@ class LocalLicenseManager:
             self._cache_state_unlocked(state)
             if not local_license_controls_enabled():
                 return _bypass_state(state)
-            return _refresh_expiration_state(state)
+            return _refresh_expiration_state_with_anchor(
+                state,
+                install_anchor=self._boot_install_anchor,
+                require_remote_install_anchor=self._requires_remote_install_anchor(state),
+            )
 
     def save_state(self, state: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -581,9 +645,14 @@ class LocalLicenseManager:
             mutable["service_policies"] = _service_policies(
                 list(mutable.get("allowed_services") or [])
             )
-            mutable = _refresh_expiration_state(mutable)
-            self._write_state_unlocked(mutable)
-            self._cache_state_unlocked(mutable)
+            mutable = _refresh_expiration_state_with_anchor(
+                mutable,
+                install_anchor=self._boot_install_anchor,
+                require_remote_install_anchor=self._requires_remote_install_anchor(mutable),
+            )
+            persisted = self._state_for_persistence(mutable)
+            self._write_state_unlocked(persisted)
+            self._cache_state_unlocked(persisted)
             if not local_license_controls_enabled():
                 return _bypass_state(mutable)
             return mutable
@@ -591,6 +660,17 @@ class LocalLicenseManager:
     def _write_state_unlocked(self, state: Mapping[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _state_for_persistence(self, state: Mapping[str, Any]) -> dict[str, Any]:
+        persisted = dict(state)
+        persisted.pop("installed_at", None)
+        persisted.pop("binding_grace_expires_at", None)
+        if not isinstance(persisted.get("runtime_lease"), Mapping):
+            subscription = dict(persisted.get("subscription") or {})
+            if str(subscription.get("status") or "trialing") == "trialing":
+                subscription["trial_ends_at"] = None
+                persisted["subscription"] = subscription
+        return persisted
 
     def _cache_state_unlocked(self, state: Mapping[str, Any]) -> None:
         self._cached_state = dict(state)
@@ -605,16 +685,16 @@ class LocalLicenseManager:
         path: str,
         *,
         base_url: str,
-        session_token: str,
+        session_token: str | None = None,
         json_payload: Mapping[str, Any] | None = None,
+        require_session_token: bool = True,
     ) -> dict[str, Any]:
-        if not session_token:
+        if require_session_token and not session_token:
             raise PermissionError("cloud_session_token_required")
         body = None
-        headers = {
-            "content-type": "application/json",
-            "cookie": f"{default_cloud_session_cookie_name()}={session_token}",
-        }
+        headers = {"content-type": "application/json"}
+        if session_token:
+            headers["cookie"] = f"{default_cloud_session_cookie_name()}={session_token}"
         if json_payload is not None:
             body = json.dumps(json_payload).encode("utf-8")
         request = urllib.request.Request(
@@ -637,6 +717,129 @@ class LocalLicenseManager:
         if not isinstance(parsed, dict):
             raise ValueError("cloud_response_not_object")
         return parsed
+
+    def _requires_remote_install_anchor(self, state: Mapping[str, Any]) -> bool:
+        return cloud_license_sync_enabled() and not isinstance(state.get("runtime_lease"), Mapping)
+
+    def set_boot_install_anchor(self, install_anchor: Mapping[str, Any] | None) -> None:
+        with self._lock:
+            if install_anchor is None:
+                self._boot_install_anchor = None
+                return
+            installed_at = _parse_dt(install_anchor.get("installed_at"))
+            grace_expires_at = _parse_dt(install_anchor.get("binding_grace_expires_at"))
+            if installed_at is None and grace_expires_at is not None:
+                installed_at = grace_expires_at - timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+            if grace_expires_at is None and installed_at is not None:
+                grace_expires_at = installed_at + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+            self._boot_install_anchor = {
+                "install_id": str(install_anchor.get("install_id") or ""),
+                "installed_at": _isoformat(installed_at),
+                "binding_grace_expires_at": _isoformat(grace_expires_at),
+                "source": str(install_anchor.get("source") or "cloud"),
+            }
+
+    def clear_boot_install_anchor(self) -> None:
+        self.set_boot_install_anchor(None)
+
+    def get_boot_install_anchor(self) -> dict[str, Any] | None:
+        with self._lock:
+            return dict(self._boot_install_anchor) if self._boot_install_anchor is not None else None
+
+    def sync_install_anchor_with_cloud(
+        self,
+        *,
+        base_url: str | None = None,
+    ) -> dict[str, Any]:
+        state = self.load_state()
+        resolved_base_url = (base_url or default_cloud_gateway_url()).rstrip("/")
+        install_id = str(state.get("install_id") or "").strip()
+        fingerprint = str(
+            state.get("machine_fingerprint_hash") or compute_machine_fingerprint()
+        ).strip()
+        if not install_id:
+            raise ValueError("install_id_missing")
+        if not fingerprint:
+            raise ValueError("machine_fingerprint_missing")
+        response = self._cloud_request(
+            "POST",
+            DEFAULT_LOCAL_INSTALLATION_BOOTSTRAP_PATH,
+            base_url=resolved_base_url,
+            session_token=None,
+            json_payload={
+                "installId": install_id,
+                "fingerprint": fingerprint,
+                "name": platform.node().strip() or f"Local {install_id}",
+                "metadata": {
+                    "origin": "local_backend",
+                },
+            },
+            require_session_token=False,
+        )
+        installation = response.get("installation")
+        if not isinstance(installation, Mapping):
+            raise ValueError("cloud_installation_missing")
+        installed_at = _parse_dt(
+            installation.get("createdAt")
+            or installation.get("created_at")
+            or installation.get("installedAt")
+            or installation.get("installed_at")
+        )
+        if installed_at is None:
+            raise ValueError("cloud_installation_created_at_missing")
+        install_anchor = {
+            "install_id": install_id,
+            "installed_at": installed_at.isoformat(),
+            "binding_grace_expires_at": (
+                installed_at + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+            ).isoformat(),
+            "source": "cloud_installation_bootstrap",
+        }
+        self.set_boot_install_anchor(install_anchor)
+        return dict(self._boot_install_anchor or install_anchor)
+
+    def install_anchor_cache_key(self, *, boot_id: str, install_id: str | None = None) -> str:
+        resolved_install_id = install_id or str(self.load_state().get("install_id") or "").strip() or "unknown"
+        return f"license:boot-install-anchor:{boot_id}:{resolved_install_id}"
+
+    async def cache_boot_install_anchor(
+        self,
+        redis_client: Any,
+        *,
+        boot_id: str,
+        boot_started_at: datetime | None = None,
+    ) -> bool:
+        install_anchor = self.get_boot_install_anchor()
+        if install_anchor is None:
+            return False
+        grace_expires_at = _parse_dt(install_anchor.get("binding_grace_expires_at"))
+        now = _utc_now()
+        ttl_candidates = [DEFAULT_OFFLINE_GRACE_HOURS * 3600]
+        if grace_expires_at is not None:
+            ttl_candidates.append(max(1, int((grace_expires_at - now).total_seconds())))
+        if boot_started_at is not None:
+            ttl_candidates.append(
+                max(
+                    1,
+                    int(
+                        (
+                            boot_started_at
+                            + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+                            - now
+                        ).total_seconds()
+                    ),
+                )
+            )
+        ttl_seconds = max(1, min(ttl_candidates))
+        await redis_client.set(
+            self.install_anchor_cache_key(
+                boot_id=boot_id,
+                install_id=str(install_anchor.get("install_id") or "") or None,
+            ),
+            json.dumps(install_anchor, ensure_ascii=False),
+            ex=ttl_seconds,
+        )
+        return True
 
     def _apply_cloud_runtime_lease(
         self,
