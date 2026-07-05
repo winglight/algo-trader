@@ -76,8 +76,7 @@ from src.redis_client.pubsub import PubSubChannel
 from src.database import StrategyFeedbackRepository
 from src.common.audit import AuditEventReporter
 from src.common.market_hours import is_market_open, next_market_open
-
-from src.strategies.predictive_strategy import FusionConfig
+from src.common.predictive_runtime import FusionConfig
 from src.common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     SubscriptionEnsureResult,

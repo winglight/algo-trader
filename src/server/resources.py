@@ -52,7 +52,7 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .ai_model_ops_store import JobEventStore
     from .news import NewsServiceClient
     from .predictive_inference import PredictiveInferenceEngine
-    from src.strategies.predictive_strategy import PredictiveModelRepository
+    from src.common.predictive_runtime import PredictiveModelRepository
 
 try:  # pragma: no cover - optional dependency
     if find_spec("database") is not None:
