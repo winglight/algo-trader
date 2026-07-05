@@ -358,3 +358,63 @@ def test_service_registration_requires_active_runtime_lease_for_non_bootstrap_se
     grace["license_state"] = "grace_offline"
     manager.save_state(grace)
     assert manager.is_service_allowed("orders", purpose="registration") is False
+
+
+def test_legacy_license_state_without_install_timestamps_expires_from_persisted_history(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    legacy_created_at = "2026-05-08T03:25:59.434276+00:00"
+    legacy_updated_at = "2026-05-08T03:25:59.458941+00:00"
+    manager.path.write_text(
+        """
+{
+  "license_state": "trialing",
+  "environment_id": "env_legacy",
+  "install_id": "inst_legacy",
+  "machine_fingerprint_hash": "sha256:legacy",
+  "activation_required": false,
+  "activation_session_id": "act_legacy",
+  "last_online_at": "2026-05-08T03:25:59.458878+00:00",
+  "updated_at": "2026-05-08T03:25:59.458941+00:00",
+  "subscription": {
+    "status": "trialing",
+    "plan_code": "pro",
+    "billing_interval": "monthly",
+    "trial_days": 7,
+    "trial_ends_at": "2026-05-15T03:25:59.436463+00:00",
+    "current_period_end": null,
+    "auto_convert_to_billing_interval": "monthly"
+  },
+  "runtime_lease": null,
+  "allowed_services": ["api", "frontend", "service-watchdog", "orders"],
+  "activation_sessions": {
+    "act_legacy": {
+      "id": "act_legacy",
+      "selected_plan_code": "pro",
+      "selected_billing_interval": "monthly",
+      "status": "completed",
+      "return_url": "/onboarding",
+      "created_at": "2026-05-08T03:25:59.434276+00:00",
+      "expires_at": "2026-05-08T04:25:59.434282+00:00",
+      "checkout_completed_at": "2026-05-08T03:25:59.436463+00:00",
+      "completed_at": "2026-05-08T03:25:59.448204+00:00"
+    }
+  }
+}
+""".strip(),
+        encoding="utf-8",
+    )
+
+    state = manager.snapshot()
+
+    assert state["installed_at"] == legacy_created_at
+    assert state["binding_grace_expires_at"] == "2026-05-09T03:25:59.434276+00:00"
+    assert state["updated_at"] == legacy_updated_at
+    assert state["activation_required"] is True
+    assert manager.is_service_allowed("orders") is False
+    assert manager.is_service_allowed("api") is True

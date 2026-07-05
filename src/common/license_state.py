@@ -464,6 +464,42 @@ def _refresh_expiration_state(state: dict[str, Any]) -> dict[str, Any]:
     return state
 
 
+def _infer_legacy_installed_at(payload: Mapping[str, Any]) -> datetime | None:
+    installed_at = _parse_dt(payload.get("installed_at"))
+    if installed_at is not None:
+        return installed_at
+
+    binding_grace_expires_at = _parse_dt(payload.get("binding_grace_expires_at"))
+    if binding_grace_expires_at is not None:
+        return binding_grace_expires_at - timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+
+    activation_sessions = payload.get("activation_sessions")
+    if isinstance(activation_sessions, Mapping):
+        session_times: list[datetime] = []
+        for raw_session in activation_sessions.values():
+            if not isinstance(raw_session, Mapping):
+                continue
+            for key in ("created_at", "checkout_completed_at", "completed_at"):
+                value = _parse_dt(raw_session.get(key))
+                if value is not None:
+                    session_times.append(value)
+        if session_times:
+            return min(session_times)
+
+    for key in ("updated_at", "last_online_at"):
+        value = _parse_dt(payload.get(key))
+        if value is not None:
+            return value
+
+    subscription = payload.get("subscription")
+    if isinstance(subscription, Mapping):
+        trial_ends_at = _parse_dt(subscription.get("trial_ends_at"))
+        if trial_ends_at is not None:
+            return trial_ends_at - timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+
+    return None
+
+
 @dataclass(slots=True)
 class LocalLicenseManager:
     path: Path
@@ -520,6 +556,14 @@ class LocalLicenseManager:
                 return payload
             state = _default_state()
             state.update(payload)
+            legacy_installed_at = _infer_legacy_installed_at(payload)
+            if legacy_installed_at is not None:
+                if _parse_dt(payload.get("installed_at")) is None:
+                    state["installed_at"] = legacy_installed_at.isoformat()
+                if _parse_dt(payload.get("binding_grace_expires_at")) is None:
+                    state["binding_grace_expires_at"] = (
+                        legacy_installed_at + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+                    ).isoformat()
             state["available_plans"] = build_plan_catalog(state.get("plan_overrides"))
             state["service_policies"] = _service_policies(
                 list(state.get("allowed_services") or [])
