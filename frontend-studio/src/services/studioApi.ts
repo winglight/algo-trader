@@ -160,6 +160,33 @@ export interface CloudCreditLedgerEntry {
   createdAt?: string | null;
 }
 
+export interface StudioCreditEstimateItem {
+  label: string;
+  credits: number;
+  description?: string | null;
+}
+
+export interface StudioCreditEstimates {
+  items: Record<string, StudioCreditEstimateItem>;
+  updatedAt?: string | null;
+  updatedBy?: string | null;
+}
+
+export interface StudioRunConstraints {
+  assetLimit: number;
+  allowedAssets: string[];
+  allowedTimeframes: string[];
+  dateRange: { start?: string | null; end?: string | null };
+  dataFreshness?: Record<string, unknown>;
+  updatedAt?: string | null;
+  updatedBy?: string | null;
+}
+
+export interface StudioCloudConfigResponse {
+  creditEstimates: StudioCreditEstimates;
+  runConstraints: StudioRunConstraints;
+}
+
 export interface StudioPackageBindingDefinition {
   packageKey?: string | null;
   versionLabel?: string | null;
@@ -2110,4 +2137,8 @@ export function generateResearchSubtitles(sourceId: string) {
     `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/generate-subtitles`,
     { method: 'POST' }
   );
+}
+
+export function fetchStudioCloudConfig() {
+  return requestJson<StudioCloudConfigResponse>('/cloud/studio/config', { cacheTtlMs: 60_000 });
 }

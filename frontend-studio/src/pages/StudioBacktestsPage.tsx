@@ -32,6 +32,7 @@ import {
   type StudioBacktestReport,
   type StudioBacktestRunSummary,
   type StudioBacktestTradeRecord,
+  type StudioCloudConfigResponse,
   type StudioMonteCarloAnalysisSummary,
   type StudioWorkflowVersionSummary,
   type StudioWorkflowSummary
@@ -44,6 +45,7 @@ import {
   parseUtcTimestamp
 } from '../utils/time';
 import { useTopModalDismiss } from '../utils/modalDismiss';
+import { CreditCostMark, GuidedIntro, useOnceGuidance } from '../components/StudioGuidance';
 import styles from './StudioBacktestsPage.module.css';
 
 type SortField =
@@ -168,6 +170,8 @@ interface StudioBacktestsPageProps {
   autoOpenCreateKey?: number;
   onAutoOpenCreateHandled?: (requestKey: number) => void;
   onOpenWorkflow?: (workflowId: string) => void;
+  studioCloudConfig?: StudioCloudConfigResponse | null;
+  onCreditAction?: () => void;
 }
 
 const numberFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
@@ -1360,7 +1364,9 @@ export default function StudioBacktestsPage({
   initialRunId = null,
   autoOpenCreateKey = 0,
   onAutoOpenCreateHandled,
-  onOpenWorkflow
+  onOpenWorkflow,
+  studioCloudConfig,
+  onCreditAction
 }: StudioBacktestsPageProps) {
   const [searchParams] = useSearchParams();
   const lastAutoOpenCreateKey = useRef(0);
@@ -1425,6 +1431,7 @@ export default function StudioBacktestsPage({
   const backtestStreamRef = useRef<{ runId: string; source: EventSource } | null>(null);
   const createBacktestModalDismiss = useTopModalDismiss(modalOpen, () => setModalOpen(false));
   const manualAiEvaluationDismiss = useTopModalDismiss(manualAiEvaluationOpen, () => setManualAiEvaluationOpen(false));
+  const createBacktestGuide = useOnceGuidance('backtest-create-v1', modalOpen);
   const closeBacktestStream = useCallback((runId?: string) => {
     const current = backtestStreamRef.current;
     if (!current || (runId && current.runId !== runId)) {
@@ -2211,6 +2218,7 @@ export default function StudioBacktestsPage({
   }, [form]);
 
   const submitRun = async () => {
+    onCreditAction?.();
     setError(null);
     const exitTypes = form.selectedExitTypes;
     if (!exitTypes.length) {
@@ -2250,6 +2258,7 @@ export default function StudioBacktestsPage({
   };
 
   const createPreviewBatch = async () => {
+    onCreditAction?.();
     await createBacktestBatch({ workflowId: form.workflowId, items: buildCurrentBatchItems(), startImmediately: true });
     setModalOpen(false);
     setBatchPreview([]);
@@ -2310,6 +2319,7 @@ export default function StudioBacktestsPage({
   };
 
   const runAiEvaluation = async () => {
+    onCreditAction?.();
     if (!selectedRunId) return;
     setError(null);
     setAiEvaluationLoading(true);
@@ -2374,6 +2384,7 @@ export default function StudioBacktestsPage({
   };
 
   const runMonteCarlo = async () => {
+    onCreditAction?.();
     if (!selectedRunId) return;
     setError(null);
     setMcSubmitting(true);
@@ -2418,6 +2429,7 @@ export default function StudioBacktestsPage({
   };
 
   const rerunMonteCarlo = async () => {
+    onCreditAction?.();
     const latest = mcAnalyses[0];
     if (!latest) return;
     setError(null);
@@ -2434,6 +2446,7 @@ export default function StudioBacktestsPage({
   };
 
   const runBatchMonteCarlo = async () => {
+    onCreditAction?.();
     if (!selectedRun?.batchId) return;
     setError(null);
     setBatchMcSubmitting(true);
@@ -2803,11 +2816,11 @@ export default function StudioBacktestsPage({
                 <div className={styles.headerActions}>
                   {mcAnalyses[0] ? (
                     <button className={styles.secondaryButton} type="button" disabled={mcSubmitting} onClick={() => void rerunMonteCarlo()}>
-                      Rerun
+                      Rerun <CreditCostMark estimateKey="monte_carlo" estimates={studioCloudConfig?.creditEstimates} />
                     </button>
                   ) : null}
                   <button className={styles.secondaryButton} type="button" disabled={mcSubmitting || !isCompletedBacktestStatus(selectedRun?.status)} onClick={() => void runMonteCarlo()}>
-                    {mcSubmitting ? 'Starting...' : 'Run MC'}
+                    {mcSubmitting ? 'Starting...' : 'Run MC'} <CreditCostMark estimateKey="monte_carlo" estimates={studioCloudConfig?.creditEstimates} />
                   </button>
                 </div>
               </div>
@@ -2969,7 +2982,7 @@ export default function StudioBacktestsPage({
                 </div>
                 <div className={styles.headerActions}>
                   <button className={styles.secondaryButton} type="button" disabled={aiEvaluationLoading || !isCompletedBacktestStatus(selectedRun?.status)} onClick={() => void runAiEvaluation()}>
-                    {aiEvaluationLoading ? 'Generating...' : 'Generate AI Evaluation'}
+                    {aiEvaluationLoading ? 'Generating...' : 'Generate AI Evaluation'} <CreditCostMark estimateKey="backtest_ai_evaluate" estimates={studioCloudConfig?.creditEstimates} />
                   </button>
                   <button
                     className={styles.secondaryButton}
@@ -3287,6 +3300,14 @@ export default function StudioBacktestsPage({
                 Close
               </button>
             </div>
+            <div className={styles.infoPanel}>
+              <strong>Available run data</strong>
+              <span>
+                Assets: {(studioCloudConfig?.runConstraints.allowedAssets ?? []).join(', ') || 'not configured'}.
+                Limit {studioCloudConfig?.runConstraints.assetLimit ?? 20}. Timeframes: {(studioCloudConfig?.runConstraints.allowedTimeframes ?? []).join(', ') || 'not configured'}.
+                Dates: {studioCloudConfig?.runConstraints.dateRange?.start ?? '-'} to {studioCloudConfig?.runConstraints.dateRange?.end ?? '-'}.
+              </span>
+            </div>
             <div className={styles.formGrid}>
               <label>
                 Workflow
@@ -3452,10 +3473,10 @@ export default function StudioBacktestsPage({
                 Preview Batch
               </button>
               <button className={styles.secondaryButton} type="button" disabled={!batchPreview.length} onClick={() => void createPreviewBatch()}>
-                Run Previewed Batch ({batchPreview.length})
+                Run Previewed Batch ({batchPreview.length}) <CreditCostMark estimateKey="backtest_run" estimates={studioCloudConfig?.creditEstimates} />
               </button>
               <button className={styles.primaryButton} type="button" disabled={!form.workflowId || !form.selectedExitTypes.length} onClick={() => void submitRun().catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))}>
-                {form.selectedExitTypes.length > 1 ? `Run ${form.selectedExitTypes.length} Backtests` : 'Run Backtest'}
+                {form.selectedExitTypes.length > 1 ? `Run ${form.selectedExitTypes.length} Backtests` : 'Run Backtest'} <CreditCostMark estimateKey="backtest_run" estimates={studioCloudConfig?.creditEstimates} />
               </button>
             </div>
             {batchPreview.length ? (
@@ -3481,6 +3502,25 @@ export default function StudioBacktestsPage({
           </div>
         </div>
       ) : null}
+      <GuidedIntro
+        open={createBacktestGuide.open}
+        title="Create backtest task"
+        onClose={createBacktestGuide.close}
+        steps={[
+          {
+            title: 'Assets',
+            body: <p>You can choose from the Cloud Admin maintained asset list. The current list is limited to {studioCloudConfig?.runConstraints.assetLimit ?? 20} assets.</p>
+          },
+          {
+            title: 'Date range',
+            body: <p>The supported date window should follow the cached historical data range and be refreshed daily by watchdog.</p>
+          },
+          {
+            title: 'Timeframes',
+            body: <p>Supported timeframes also come from cached data availability, so use one of the configured values shown in this dialog.</p>
+          }
+        ]}
+      />
     </div>
   );
 }

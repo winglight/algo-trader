@@ -29,11 +29,13 @@ import {
   type StudioSimulationLogEntry,
   type StudioSimulationReport,
   type StudioSimulationRunSummary,
-  type StudioSimulationStageResult
+  type StudioSimulationStageResult,
+  type StudioCloudConfigResponse
 } from '../services/studioApi';
 import { useAppDispatch } from '../store/hooks';
 import { addToast } from '../store/toastSlice';
 import { useTopModalDismiss } from '../utils/modalDismiss';
+import { CreditCostMark, GuidedIntro, useOnceGuidance } from '../components/StudioGuidance';
 import styles from './StudioBacktestsPage.module.css';
 
 interface StudioSimulationsPageProps {
@@ -46,6 +48,8 @@ interface StudioSimulationsPageProps {
   onAutoOpenCreateHandled?: (key: number) => void;
   onApplyRecommendationPatch?: (patch: StudioSimulationRecommendationPatch) => Promise<void> | void;
   onOpenWorkflow?: (workflowId: string) => void;
+  studioCloudConfig?: StudioCloudConfigResponse | null;
+  onCreditAction?: () => void;
 }
 
 type SimulationStreamPayload = {
@@ -453,7 +457,9 @@ export default function StudioSimulationsPage({
   autoOpenCreateKey = 0,
   onAutoOpenCreateHandled,
   onApplyRecommendationPatch,
-  onOpenWorkflow
+  onOpenWorkflow,
+  studioCloudConfig,
+  onCreditAction
 }: StudioSimulationsPageProps) {
   const dispatch = useAppDispatch();
   const [runs, setRuns] = useState<StudioSimulationRunSummary[]>([]);
@@ -489,6 +495,7 @@ export default function StudioSimulationsPage({
   const workflowDefaultsRequestRef = useRef(0);
   const modalDismiss = useTopModalDismiss(modalOpen, () => setModalOpen(false));
   const manualEvaluationDismiss = useTopModalDismiss(manualEvaluationOpen, () => setManualEvaluationOpen(false));
+  const createSimulationGuide = useOnceGuidance('simulation-create-v1', modalOpen);
   const [form, setForm] = useState<SimulationFormState>({
     workflowId: initialWorkflowId ?? '',
     workflowVersion: initialWorkflowVersion == null ? '' : String(initialWorkflowVersion),
@@ -954,6 +961,7 @@ export default function StudioSimulationsPage({
   }, [aiEvaluation?.status, selectedRunId, selectedRun?.status]);
 
   const submit = async () => {
+    onCreditAction?.();
     const workflowId = form.workflowId.trim();
     if (!workflowId) {
       setError('Workflow is required.');
@@ -1081,6 +1089,7 @@ export default function StudioSimulationsPage({
   };
 
   const handleSuggestedSweepRerun = async () => {
+    onCreditAction?.();
     if (!selectedRunId || selectedRun?.status !== 'completed') return;
     setSuggestedSweepSubmitting(true);
     setError(null);
@@ -1100,6 +1109,7 @@ export default function StudioSimulationsPage({
   };
 
   const runAiEvaluation = async () => {
+    onCreditAction?.();
     if (!selectedRunId || selectedRun?.status !== 'completed') return;
     setAiEvaluating(true);
     setError(null);
@@ -1399,7 +1409,7 @@ export default function StudioSimulationsPage({
                     disabled={aiEvaluationActive || selectedRun.status !== 'completed'}
                     onClick={() => void runAiEvaluation()}
                   >
-                    {aiEvaluationActive ? 'Analyzing...' : 'Analyze with LLM'}
+                    {aiEvaluationActive ? 'Analyzing...' : 'Analyze with LLM'} <CreditCostMark estimateKey="simulation_ai_evaluate" estimates={studioCloudConfig?.creditEstimates} />
                   </button>
                   {aiEvaluation && ['llm_request_failed', 'llm_parse_failed', 'llm_not_configured'].includes(String(aiEvaluation.status)) ? (
                     <button
@@ -1637,7 +1647,7 @@ export default function StudioSimulationsPage({
                             disabled={suggestedSweepSubmitting || selectedRun.status !== 'completed' || !suggestedSweepAvailable}
                             onClick={() => void handleSuggestedSweepRerun()}
                           >
-                            {suggestedSweepSubmitting ? 'Starting...' : 'Run Suggested Sweep'}
+                            {suggestedSweepSubmitting ? 'Starting...' : 'Run Suggested Sweep'} <CreditCostMark estimateKey="simulation_run" estimates={studioCloudConfig?.creditEstimates} />
                           </button>
                         </div>
                         {suggestedSweepCandidates.length ? (
@@ -1845,6 +1855,14 @@ export default function StudioSimulationsPage({
                 <p className={styles.subtitle}>Runs automated StrategySpec simulation stages.</p>
               </div>
               <button className={styles.secondaryButton} type="button" onClick={() => setModalOpen(false)}>Close</button>
+            </div>
+            <div className={styles.infoPanel}>
+              <strong>Available run data</strong>
+              <span>
+                Assets: {(studioCloudConfig?.runConstraints.allowedAssets ?? []).join(', ') || 'not configured'}.
+                Limit {studioCloudConfig?.runConstraints.assetLimit ?? 20}. Timeframes: {(studioCloudConfig?.runConstraints.allowedTimeframes ?? []).join(', ') || 'not configured'}.
+                Dates: {studioCloudConfig?.runConstraints.dateRange?.start ?? '-'} to {studioCloudConfig?.runConstraints.dateRange?.end ?? '-'}.
+              </span>
             </div>
             <div className={styles.formGrid}>
               <label title="The workflow selected in Workflow Designer. Simulation runs against this workflow id, while the name is shown for review.">
@@ -2086,12 +2104,31 @@ export default function StudioSimulationsPage({
             <div className={styles.headerActions}>
               <button className={styles.secondaryButton} type="button" onClick={() => setModalOpen(false)}>Cancel</button>
               <button className={styles.primaryButton} type="button" onClick={() => void submit()} disabled={submitting}>
-                {submitting ? 'Creating...' : 'Run Simulation'}
+                {submitting ? 'Creating...' : 'Run Simulation'} <CreditCostMark estimateKey="simulation_run" estimates={studioCloudConfig?.creditEstimates} />
               </button>
             </div>
           </div>
         </div>
       ) : null}
+      <GuidedIntro
+        open={createSimulationGuide.open}
+        title="Create simulation task"
+        onClose={createSimulationGuide.close}
+        steps={[
+          {
+            title: 'Assets',
+            body: <p>You can choose from the Cloud Admin maintained asset list. The current list is limited to {studioCloudConfig?.runConstraints.assetLimit ?? 20} assets.</p>
+          },
+          {
+            title: 'Date range',
+            body: <p>The supported date window should follow the cached historical data range and be refreshed daily by watchdog.</p>
+          },
+          {
+            title: 'Timeframes',
+            body: <p>Supported timeframes come from cached data availability. Use the configured values shown in this dialog.</p>
+          }
+        ]}
+      />
 
       {manualEvaluationOpen ? (
         <div className={styles.modalBackdrop} onClick={manualEvaluationDismiss.handleBackdropClick}>

@@ -57,6 +57,7 @@ import {
   fetchCloudCreditSummary,
   fetchCloudPrincipalOverview,
   fetchCloudSubscriptionSummary,
+  fetchStudioCloudConfig,
   fetchNodeRegistry,
   fetchStudioSystemInfo,
   fetchStudioRiskSpecSummary,
@@ -94,6 +95,7 @@ import {
   type CloudCreditSummary,
   type CloudPrincipalOverview,
   type CloudSubscriptionSummary,
+  type StudioCloudConfigResponse,
   type StudioConfigSchemaNode,
   type StudioNodeRegistryResponse,
   type StudioSubscriptionTargetDefinition,
@@ -130,6 +132,7 @@ import StudioBacktestsPage from './StudioBacktestsPage';
 import StudioSimulationsPage from './StudioSimulationsPage';
 import StudioResearchInboxPage from './StudioResearchInboxPage';
 import NotificationCenter from '../components/NotificationCenter';
+import { CreditCostMark, CreditIntro, GuidedIntro, useOnceGuidance } from '../components/StudioGuidance';
 
 type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs' | 'backtests' | 'simulations';
 type WorkflowVersionView = 'list' | 'tree';
@@ -3616,6 +3619,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [cloudSubscription, setCloudSubscription] = useState<CloudSubscriptionSummary | null>(null);
   const [cloudCredits, setCloudCredits] = useState<CloudCreditSummary | null>(null);
   const [creditLedger, setCreditLedger] = useState<CloudCreditLedgerEntry[]>([]);
+  const [studioCloudConfig, setStudioCloudConfig] = useState<StudioCloudConfigResponse | null>(null);
+  const [creditIntroOpen, setCreditIntroOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const [feedbackTopic, setFeedbackTopic] = useState<(typeof FEEDBACK_TOPIC_OPTIONS)[number]['value']>('usage_problem');
@@ -3785,6 +3790,22 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const nodeRegistryRef = useRef<StudioNodeRegistryResponse['items']>([]);
   const [nodeRegistry, setNodeRegistry] = useState<StudioNodeRegistryResponse['items']>([]);
   const flowInstanceRef = useRef<ReactFlowInstance | null>(null);
+  const workspaceGuide = useOnceGuidance('workspace-layout-v1', !loading && activeView === 'workspace');
+  const designerGuide = useOnceGuidance('designer-canvas-v1', !loading && activeView === 'workspace' && Boolean(selectedWorkflowId));
+
+  useEffect(() => {
+    fetchStudioCloudConfig()
+      .then(setStudioCloudConfig)
+      .catch(() => undefined);
+  }, []);
+
+  const noteCreditConsumption = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const key = 'strategy-studio.guidance.credit-consumption-v1';
+    if (window.localStorage.getItem(key) === 'done') return;
+    window.localStorage.setItem(key, 'done');
+    setCreditIntroOpen(true);
+  }, []);
   const flowWrapperRef = useRef<HTMLDivElement | null>(null);
   const agentMessagesRef = useRef<HTMLDivElement | null>(null);
   const agentComposerRef = useRef<HTMLDivElement | null>(null);
@@ -5978,6 +5999,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     if (!selectedWorkflowId) {
       return;
     }
+    noteCreditConsumption();
     setRunningWorkflow(true);
     setError(null);
     try {
@@ -6003,6 +6025,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     if (!selectedWorkflowId) {
       return;
     }
+    noteCreditConsumption();
     setBacktestWorkflowId(selectedWorkflowId);
     setBacktestRunId(null);
     setBacktestCreateNonce((current) => current + 1);
@@ -6017,6 +6040,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     if (!selectedWorkflowId) {
       return;
     }
+    noteCreditConsumption();
     setSimulationWorkflowId(selectedWorkflowId);
     setSimulationRunId(null);
     setSimulationCreateNonce((current) => current + 1);
@@ -6251,6 +6275,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setAgentDialogError('Agent prompt is empty');
       return;
     }
+    noteCreditConsumption();
     setAgentBusy(true);
     setAgentDialogError(null);
     try {
@@ -6299,6 +6324,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     if (!agentSession || !agentPrompt.trim()) {
       return;
     }
+    noteCreditConsumption();
     setAgentBusy(true);
     setAgentDialogError(null);
     try {
@@ -6463,11 +6489,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         setWorkflowEvaluationReport(report);
         return;
       }
-      if (session.state === 'workflow_evaluation_ready') {
-        setAgentDialogError('No workflow evaluation artifact is available for this session.');
-        return;
-      }
+    if (session.state === 'workflow_evaluation_ready') {
+      setAgentDialogError('No workflow evaluation artifact is available for this session.');
+      return;
     }
+    }
+    noteCreditConsumption();
     setAgentBusy(true);
     setAgentDialogError(null);
     try {
@@ -6559,6 +6586,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       window.setTimeout(() => agentHistoryArtifactsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
       return;
     }
+    noteCreditConsumption();
     setAgentHistoryBusy(true);
     setAgentHistoryError(null);
     try {
@@ -7203,7 +7231,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                                       onClick={() => void handleRunAgentAction(action)}
                                       disabled={agentBusy}
                                     >
-                                      {getAgentActionLabel(agentSession, action)}
+                                      {getAgentActionLabel(agentSession, action)} <CreditCostMark estimateKey="workflow_ai_generate" estimates={studioCloudConfig?.creditEstimates} />
                                     </button>
                                   ))}
                                 </div>
@@ -7312,7 +7340,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         onClick={() => void (agentSession ? handleSendAgentFollowup() : handleRunAgent(agentDialogMode))}
                         disabled={agentBusy}
                       >
-                        {agentBusy ? 'Running...' : 'Send'}
+                        {agentBusy ? 'Running...' : 'Send'} <CreditCostMark estimateKey="workflow_ai_generate" estimates={studioCloudConfig?.creditEstimates} />
                       </button>
                       {agentSession ? (
                         <button
@@ -7321,7 +7349,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                           onClick={() => void handleRunAgent(agentDialogMode)}
                           disabled={agentBusy}
                         >
-                          Start New Revision
+                          Start New Revision <CreditCostMark estimateKey="workflow_ai_generate" estimates={studioCloudConfig?.creditEstimates} />
                         </button>
                       ) : null}
                       <button
@@ -9100,13 +9128,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             <summary className={styles.secondaryButton}>{runningWorkflow ? 'Queueing...' : 'RUN'}</summary>
             <div className={styles.runMenuItems}>
               <button type="button" onClick={handleRunWorkflow} disabled={runningWorkflow || !selectedWorkflowId}>
-                Run Workflow
+                Run Workflow <CreditCostMark estimateKey="workflow_run" estimates={studioCloudConfig?.creditEstimates} />
               </button>
               <button type="button" onClick={openBacktestModalForWorkflow} disabled={!selectedWorkflowId}>
-                Run Backtest
+                Run Backtest <CreditCostMark estimateKey="backtest_run" estimates={studioCloudConfig?.creditEstimates} />
               </button>
               <button type="button" onClick={openSimulationModalForWorkflow} disabled={!selectedWorkflowId}>
-                Run Simulation
+                Run Simulation <CreditCostMark estimateKey="simulation_run" estimates={studioCloudConfig?.creditEstimates} />
               </button>
             </div>
           </details>
@@ -10296,11 +10324,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               <button
                 type="button"
                 className={styles.squareIconButton}
-                onClick={() => openAgentDialog('generate')}
+                onClick={() => {
+                  noteCreditConsumption();
+                  openAgentDialog('generate');
+                }}
                 aria-label="Create workflow with agent"
                 title="Create workflow with agent"
               >
                 <span aria-hidden="true">A</span>
+                <CreditCostMark estimateKey="workflow_ai_generate" estimates={studioCloudConfig?.creditEstimates} />
               </button>
             </div>
             {workspaceWorkflowSearchHistory.length ? (
@@ -10431,7 +10463,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                                 onClick={() => void handleRunAgentHistoryAction(action)}
                                 disabled={agentHistoryBusy}
                               >
-                                {getAgentActionLabel(selectedAgentHistorySession, action)}
+                                {getAgentActionLabel(selectedAgentHistorySession, action)} <CreditCostMark estimateKey="workflow_ai_generate" estimates={studioCloudConfig?.creditEstimates} />
                               </button>
                             ))}
                           </div>
@@ -10766,6 +10798,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             isResearchAdmin={cloudOverview?.isAdmin === true}
             onOpenAgentForIdea={openResearchAgentDialog}
             onOpenWorkflow={openWorkflowFromRun}
+            studioCloudConfig={studioCloudConfig}
+            onCreditAction={noteCreditConsumption}
           />
         ) : null}
         {!loading && activeView === 'agents' ? agentsView : null}
@@ -10777,6 +10811,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             autoOpenCreateKey={backtestCreateNonce}
             onAutoOpenCreateHandled={handleBacktestCreateAutoOpenHandled}
             onOpenWorkflow={openWorkflowFromRun}
+            studioCloudConfig={studioCloudConfig}
+            onCreditAction={noteCreditConsumption}
           />
         ) : null}
         {!loading && activeView === 'simulations' ? (
@@ -10790,6 +10826,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             onAutoOpenCreateHandled={handleSimulationCreateAutoOpenHandled}
             onApplyRecommendationPatch={handleApplySimulationRecommendationPatch}
             onOpenWorkflow={openWorkflowFromRun}
+            studioCloudConfig={studioCloudConfig}
+            onCreditAction={noteCreditConsumption}
           />
         ) : null}
       </main>
@@ -10840,6 +10878,49 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           </div>
         </div>
       ) : null}
+      <GuidedIntro
+        open={workspaceGuide.open}
+        title="Studio workspace layout"
+        onClose={workspaceGuide.close}
+        steps={[
+          {
+            title: 'Create a workflow manually',
+            body: <p>Use the <strong>+</strong> button in the workflow rail to create a blank workflow, then build nodes directly on the canvas.</p>
+          },
+          {
+            title: 'Create a workflow with AI',
+            body: <p>Use the <strong>A</strong> button to describe a strategy in natural language and let AI generate the first workflow draft.</p>
+          },
+          {
+            title: 'Research ideas',
+            body: <p>The Ideas/Research page collects strategy ideas from YouTube, TradingView, GitHub, and Reddit, then evaluates which ones are worth turning into workflows.</p>
+          }
+        ]}
+      />
+      <GuidedIntro
+        open={designerGuide.open}
+        title="Workflow designer canvas"
+        onClose={designerGuide.close}
+        steps={[
+          {
+            title: 'Canvas nodes',
+            body: <p>A runnable strategy normally needs at least three nodes: bar data, indicator/condition logic, and a signal generator.</p>
+          },
+          {
+            title: 'Risk and exit specs',
+            body: <p>Risk Spec and Exit Engine Spec can start from templates, so new workflows get default guardrails before deeper tuning.</p>
+          },
+          {
+            title: 'RUN menu modes',
+            body: <p>Run Workflow checks whether the graph executes, Backtest evaluates strategy performance, and Simulation tests how different market/runtime conditions change the result.</p>
+          },
+          {
+            title: 'Fullscreen designer',
+            body: <p>Use the fullscreen button near the canvas when you need more room to modify, debug, and inspect workflow nodes.</p>
+          }
+        ]}
+      />
+      <CreditIntro open={creditIntroOpen} estimates={studioCloudConfig?.creditEstimates} onClose={() => setCreditIntroOpen(false)} />
       {createWorkflowModal}
       {workflowSourceModal}
       {workflowVersionsModal}

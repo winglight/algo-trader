@@ -25,18 +25,22 @@ import {
   type StudioResearchBatchRun,
   type StudioResearchCollectRun,
   type StudioResearchSettings,
-  type StudioResearchSource
+  type StudioResearchSource,
+  type StudioCloudConfigResponse
 } from '@services/studioApi';
 import { subscribeWebSocket } from '@services/websocketHub';
 import { useAppDispatch } from '@store/hooks';
 import { addToast } from '@store/toastSlice';
 import { useTopModalDismiss } from '../utils/modalDismiss';
+import { CreditCostMark, GuidedIntro, useOnceGuidance } from '../components/StudioGuidance';
 import styles from './StudioResearchInboxPage.module.css';
 
 interface StudioResearchInboxPageProps {
   isResearchAdmin?: boolean;
   onOpenAgentForIdea?: (source: StudioResearchSource, target: 'workflow') => void;
   onOpenWorkflow?: (workflowId: string) => void;
+  studioCloudConfig?: StudioCloudConfigResponse | null;
+  onCreditAction?: () => void;
 }
 
 type SubtitleJobStatus = 'queued' | 'running' | 'completed' | 'failed';
@@ -660,7 +664,9 @@ const markdownBlocks = (markdown: string): MarkdownBlock[] => {
 function StudioResearchInboxPage({
   isResearchAdmin = false,
   onOpenAgentForIdea,
-  onOpenWorkflow
+  onOpenWorkflow,
+  studioCloudConfig,
+  onCreditAction
 }: StudioResearchInboxPageProps = {}) {
   const dispatch = useAppDispatch();
   const [sources, setSources] = useState<StudioResearchSource[]>([]);
@@ -727,6 +733,8 @@ function StudioResearchInboxPage({
   const [missingWorkflowIds, setMissingWorkflowIds] = useState<Set<string>>(() => new Set());
   const [noteText, setNoteText] = useState('');
   const [duplicateOfSourceId, setDuplicateOfSourceId] = useState('');
+  const researchGuide = useOnceGuidance('research-layout-v1', true);
+  const ideaGuide = useOnceGuidance('research-idea-actions-v1', Boolean(selectedId));
   const listScrollRef = useRef<HTMLDivElement | null>(null);
 
   const selectCollectRun = useCallback((run: StudioResearchCollectRun | null) => {
@@ -1316,6 +1324,7 @@ function StudioResearchInboxPage({
       setError('Scheduled collection is only available to administrators.');
       return;
     }
+    onCreditAction?.();
     setError(null);
     setFeedback(null);
     setCollectModalOpen(true);
@@ -1440,6 +1449,7 @@ function StudioResearchInboxPage({
   };
 
   const runEvaluation = async (sourceId: string) => {
+    onCreditAction?.();
     setError(null);
     setFeedback(null);
     setEvaluatingSourceId(sourceId);
@@ -1643,6 +1653,7 @@ function StudioResearchInboxPage({
   };
 
   const generateWorkflow = (source: StudioResearchSource) => {
+    onCreditAction?.();
     onOpenAgentForIdea?.(source, 'workflow');
     setError(null);
     setFeedback(null);
@@ -1665,6 +1676,7 @@ function StudioResearchInboxPage({
   };
 
   const generateSubtitles = async (source: StudioResearchSource) => {
+    onCreditAction?.();
     setError(null);
     setFeedback(null);
     setGeneratingSubtitlesId(source.sourceId);
@@ -1723,6 +1735,7 @@ function StudioResearchInboxPage({
   };
 
   const crawlSource = async (source: StudioResearchSource) => {
+    onCreditAction?.();
     setError(null);
     setFeedback(null);
     setCrawlingSourceId(source.sourceId);
@@ -2125,7 +2138,9 @@ function StudioResearchInboxPage({
                     <button type="submit" aria-label="Search ideas" title="Search ideas">⌕</button>
                     <button type="button" aria-label="New manual idea" title="New manual idea" onClick={() => setManualModalOpen(true)}>+</button>
                     {isResearchAdmin ? (
-                      <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>↓</button>
+                      <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>
+                        ↓<CreditCostMark estimateKey="research_collect" estimates={studioCloudConfig?.creditEstimates} />
+                      </button>
                     ) : null}
                   </form>
                   {searchHistory.length ? (
@@ -2324,7 +2339,7 @@ function StudioResearchInboxPage({
                     onClick={() => void crawlSource(selected)}
                     disabled={!selected.url || crawlingSourceId === selected.sourceId}
                   >
-                    {crawlingSourceId === selected.sourceId ? 'Crawling...' : 'Crawl'}
+                    {crawlingSourceId === selected.sourceId ? 'Crawling...' : 'Crawl'} <CreditCostMark estimateKey="research_crawl" estimates={studioCloudConfig?.creditEstimates} />
                   </button>
                   <button type="button" onClick={() => openManualInputForSource(selected)}>Manual Input</button>
                   {selectedPinescript ? (
@@ -2336,7 +2351,7 @@ function StudioResearchInboxPage({
                     onClick={() => void runEvaluation(selected.sourceId)}
                     disabled={evaluatingSourceId === selected.sourceId}
                   >
-                    {evaluatingSourceId === selected.sourceId ? 'Evaluating...' : 'Evaluate'}
+                    {evaluatingSourceId === selected.sourceId ? 'Evaluating...' : 'Evaluate'} <CreditCostMark estimateKey="research_evaluate" estimates={studioCloudConfig?.creditEstimates} />
                   </button>
                   {selected.processingStatus === 'user_watch' ? (
                     <button type="button" onClick={() => void applyAction(selected.sourceId, 'unwatch')}>Unwatch</button>
@@ -2357,13 +2372,13 @@ function StudioResearchInboxPage({
                       }}
                       disabled={generatingSubtitlesId === selected.sourceId}
                     >
-                      {generatingSubtitlesId === selected.sourceId ? 'Generating...' : selectedSubtitleText ? 'Sub' : 'Generate Sub'}
+                      {generatingSubtitlesId === selected.sourceId ? 'Generating...' : selectedSubtitleText ? 'Sub' : 'Generate Sub'} <CreditCostMark estimateKey="research_subtitles" estimates={studioCloudConfig?.creditEstimates} />
                     </button>
                   ) : null}
                   <button type="button" onClick={() => setNoteModalOpen(true)}>Add Note</button>
                   <button type="button" onClick={() => setDuplicateModalOpen(true)}>Mark Duplicate</button>
                   <button type="button" onClick={() => void generateWorkflow(selected)}>
-                    {linkedWorkflowId(selected) ? 'Update Workflow' : 'Generate Workflow'}
+                    {linkedWorkflowId(selected) ? 'Update Workflow' : 'Generate Workflow'} <CreditCostMark estimateKey="research_workflow" estimates={studioCloudConfig?.creditEstimates} />
                   </button>
                   {linkedWorkflowId(selected) && onOpenWorkflow ? (
                     <button type="button" onClick={() => void openLinkedWorkflow(selected)}>Open Workflow</button>
@@ -2705,6 +2720,44 @@ function StudioResearchInboxPage({
           </div>
         </div>
       ) : null}
+      <GuidedIntro
+        open={researchGuide.open}
+        title="Research page layout"
+        onClose={researchGuide.close}
+        steps={[
+          {
+            title: 'New idea',
+            body: <p>Use the <strong>+</strong> button to add your own idea text or a URL. Non-admin users can submit one URL at a time.</p>
+          },
+          {
+            title: 'Idea sources',
+            body: <p>The inbox is designed for ideas collected from YouTube, TradingView, GitHub, and Reddit, with backend evaluation and filtering.</p>
+          },
+          {
+            title: 'Review panel',
+            body: <p>Select an idea on the left to inspect source metadata, evaluation scores, extracted text, subtitles, and workflow actions.</p>
+          }
+        ]}
+      />
+      <GuidedIntro
+        open={ideaGuide.open}
+        title="Idea action buttons"
+        onClose={ideaGuide.close}
+        steps={[
+          {
+            title: 'Source actions',
+            body: <p>Crawl refreshes the URL, Manual Input adds your own context, Pinescript/JSON opens saved source payloads, and Evaluate runs AI scoring.</p>
+          },
+          {
+            title: 'Curation actions',
+            body: <p>Watch, Review, Reject, Add Note, and Mark Duplicate help curate the inbox before you turn an idea into a workflow.</p>
+          },
+          {
+            title: 'Workflow actions',
+            body: <p>Generate Workflow sends the selected idea to the AI workflow flow; Open Workflow jumps to an existing linked workflow when one is available.</p>
+          }
+        ]}
+      />
     </section>
   );
 }
