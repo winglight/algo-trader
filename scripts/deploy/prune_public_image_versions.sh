@@ -20,16 +20,17 @@ Usage:
 
 Options:
   --owner <name>           GHCR owner or org. Default: $GHCR_USERNAME or winglight.
-  --version <version>      Target image version to prune. Required unless --current-version or IMAGE_TAG is set.
-  --current-version <v>    Alias source version; the script will prune duplicates of this version.
+  --version <version>      Only prune duplicates for this image version tag.
+  --current-version <v>    Alias for --version.
   --tag <tag>              Alias for --version.
-  --keep <count>           Keep newest N package versions for the same tag. Default: 1.
+  --keep <count>           Keep newest N package versions per tag. Default: 1.
   --dry-run                Print matching versions without deleting them.
   --help, -h               Show this help.
 
 This script targets the same public GHCR packages published by
 scripts/deploy/build_and_push_public_images.sh and deletes older duplicate
-package versions that still carry the same tag.
+package versions. By default it scans all tags and keeps only the newest N
+package versions per tag.
 EOF
 }
 
@@ -71,11 +72,6 @@ if [ -n "$VERSION" ]; then
   TAG="$VERSION"
 elif [ -n "$CURRENT_VERSION" ]; then
   TAG="$CURRENT_VERSION"
-fi
-
-if [ -z "$TAG" ]; then
-  echo "Image version is required. Pass --version <version>, --current-version <version>, or set IMAGE_TAG." >&2
-  exit 1
 fi
 
 if ! [[ "$KEEP" =~ ^[0-9]+$ ]]; then
@@ -122,7 +118,7 @@ detect_package_base() {
 prune_package_versions() {
   local owner="$1"
   local package="$2"
-  local tag="$3"
+  local tag_filter="${3:-}"
   local keep_count="$4"
   local base
   if ! base="$(detect_package_base "$owner" "$package")"; then
@@ -131,45 +127,101 @@ prune_package_versions() {
   fi
 
   local payload
-  payload="$(gh api "${base}?per_page=100")"
+  payload="$(gh api --paginate "${base}?per_page=100" | jq -s 'add')"
 
-  local matches
-  matches="$(
-    printf '%s\n' "$payload" | jq -c --arg TAG "$tag" '
-      map(select(.metadata.container.tags[]? == $TAG))
-      | sort_by(.created_at)
-      | reverse
-      | .[]
-      | {
-          id,
-          created_at,
-          updated_at,
-          tags: (.metadata.container.tags // [])
-        }
+  local versions
+  versions="$(
+    printf '%s\n' "$payload" | jq -c '
+      map(
+        select((.metadata.container.tags // []) | length > 0)
+        | {
+            id,
+            created_at,
+            updated_at,
+            tags: (.metadata.container.tags // [])
+          }
+      )
     '
   )"
 
-  if [ -z "$matches" ]; then
-    echo "No package versions found for ${package}:${tag}"
+  if [ "$(printf '%s\n' "$versions" | jq 'length')" -eq 0 ]; then
+    echo "No tagged package versions found for ${package}"
     return 0
   fi
 
-  local total
-  total="$(printf '%s\n' "$matches" | jq -s 'length')"
-  echo "Found ${total} matching package version(s) for ${package}:${tag}"
+  local keep_ids
+  if [ -n "$tag_filter" ]; then
+    keep_ids="$(
+      printf '%s\n' "$versions" | jq -r --arg TAG "$tag_filter" --argjson KEEP "$keep_count" '
+        [ .[]
+          | select(.tags[]? == $TAG)
+        ]
+        | sort_by(.created_at)
+        | reverse
+        | if $KEEP <= 0 then [] else .[:$KEEP] end
+        | .[]?.id
+      ' | sort -u
+    )"
+
+    local total
+    total="$(
+      printf '%s\n' "$versions" | jq -r --arg TAG "$tag_filter" '
+        [ .[]
+          | select(.tags[]? == $TAG)
+        ] | length
+      '
+    )"
+
+    if [ "$total" -eq 0 ]; then
+      echo "No package versions found for ${package}:${tag_filter}"
+      return 0
+    fi
+
+    echo "Found ${total} matching package version(s) for ${package}:${tag_filter}"
+  else
+    keep_ids="$(
+      printf '%s\n' "$versions" | jq -r --argjson KEEP "$keep_count" '
+        . as $versions
+        | [ $versions[].tags[]? ]
+        | unique[]
+        | . as $tag
+        | [ $versions[] | select(.tags[]? == $tag) ]
+        | sort_by(.created_at)
+        | reverse
+        | if $KEEP <= 0 then [] else .[:$KEEP] end
+        | .[]?.id
+      ' | sort -u
+    )"
+
+    local total
+    total="$(printf '%s\n' "$versions" | jq 'length')"
+    echo "Found ${total} tagged package version(s) for ${package}"
+  fi
 
   local victims
   victims="$(
-    printf '%s\n' "$matches" | jq -sc --argjson KEEP "$keep_count" '
-      if $KEEP <= 0 then .
-      else .[$KEEP:]
-      end
-      | .[]
-    '
+    if [ -n "$tag_filter" ]; then
+      printf '%s\n' "$versions" | jq -c --arg TAG "$tag_filter" --arg KEEP_IDS "$(printf '%s\n' "$keep_ids" | paste -sd, -)" '
+        ($KEEP_IDS | split(",") | map(select(length > 0))) as $keep_ids
+        | .[]
+        | select(.tags[]? == $TAG)
+        | select((.id | tostring) as $id | ($keep_ids | index($id)) | not)
+      '
+    else
+      printf '%s\n' "$versions" | jq -c --arg KEEP_IDS "$(printf '%s\n' "$keep_ids" | paste -sd, -)" '
+        ($KEEP_IDS | split(",") | map(select(length > 0))) as $keep_ids
+        | .[]
+        | select((.id | tostring) as $id | ($keep_ids | index($id)) | not)
+      '
+    fi
   )"
 
   if [ -z "$victims" ]; then
-    echo "Nothing to delete for ${package}:${tag}; newest ${keep_count} version(s) already retained."
+    if [ -n "$tag_filter" ]; then
+      echo "Nothing to delete for ${package}:${tag_filter}; newest ${keep_count} version(s) already retained."
+    else
+      echo "Nothing to delete for ${package}; newest ${keep_count} version(s) per tag already retained."
+    fi
     return 0
   fi
 
@@ -201,7 +253,11 @@ services=(
   "frontend"
 )
 
-echo "Pruning public GHCR image duplicates for tag: ${TAG}"
+if [ -n "$TAG" ]; then
+  echo "Pruning public GHCR image duplicates for tag: ${TAG}"
+else
+  echo "Pruning public GHCR image duplicates for all tags"
+fi
 echo "Owner: ${OWNER}"
 echo "Keep newest package versions per image: ${KEEP}"
 if [ "$DRY_RUN" -eq 1 ]; then

@@ -10621,12 +10621,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const accountCreditsBalance = cloudCredits?.balance ?? cloudSubscription?.credits?.balance ?? null;
   const latestCreditEntry = creditLedger[0] ?? null;
   const cloudPlatformHomeUrl = resolveCloudPlatformUrl('/');
-  const cloudPlatformBillingUrl = resolveCloudPlatformUrl('/billing');
 
   const openCloudUserCenter = useCallback(() => {
     setAccountMenuOpen(false);
-    window.location.assign(cloudPlatformBillingUrl);
-  }, [cloudPlatformBillingUrl]);
+    window.location.assign(cloudPlatformHomeUrl);
+  }, [cloudPlatformHomeUrl]);
 
   const openFeedbackModal = useCallback(() => {
     setAccountMenuOpen(false);
