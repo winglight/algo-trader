@@ -30,6 +30,26 @@ const normalizeBase = (value: string): string => {
   return text.endsWith('/') ? text.slice(0, -1) : text;
 };
 
+const stripStudioSuffix = (base: string): string => {
+  if (!base) {
+    return base;
+  }
+  try {
+    const url = new URL(base);
+    if (url.pathname === '/studio' || url.pathname.endsWith('/studio')) {
+      url.pathname = url.pathname.slice(0, -'/studio'.length) || '/';
+      url.search = '';
+      url.hash = '';
+      return normalizeBase(url.toString());
+    }
+  } catch {
+    if (base === '/studio' || base.endsWith('/studio')) {
+      return base.slice(0, -'/studio'.length) || '';
+    }
+  }
+  return base;
+};
+
 const configuredBaseForPath = (base: string, path: string): string => {
   if (!base) {
     return base;
@@ -68,7 +88,7 @@ export const getApiBaseUrl = (): string => {
 export const getCloudPlatformBaseUrl = (): string => {
   const configured = normalizeBase((import.meta.env as ImportMetaEnv).VITE_CLOUD_PLATFORM_URL ?? '');
   if (configured && !shouldIgnoreConfiguredBase(configured)) {
-    return configured;
+    return stripStudioSuffix(configured);
   }
   if (typeof window !== 'undefined' && window.location) {
     const { origin, hostname, port, protocol } = window.location;

@@ -5,8 +5,8 @@
 
 .bellButton {
   position: relative;
-  width: 42px;
-  height: 42px;
+  width: 32px;
+  height: 32px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -15,12 +15,12 @@
   background: rgba(255, 255, 255, 0.94);
   color: #0f172a;
   cursor: pointer;
-  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.12);
+  box-shadow: none;
 }
 
 .bellButton svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 
 .badge {
@@ -40,7 +40,7 @@
 
 .panel {
   position: absolute;
-  top: 50px;
+  top: 40px;
   right: 0;
   width: min(380px, calc(100vw - 32px));
   max-height: min(560px, calc(100vh - 88px));
