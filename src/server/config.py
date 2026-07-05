@@ -86,8 +86,6 @@ class AppSettings:
     metrics_queue_poll_interval: float = 5.0
     service_restart_timeout: float = 120.0
     service_watchdog_url: str | None = "http://service-watchdog:8110"
-    ib_gateway_docker_container: str | None = None
-    ib_gateway_docker_host: str | None = None
     market_data_path: str = "data/market-data"
     market_data_preferred_symbol: str | None = None
     backfill_queue_name: str | None = None
@@ -734,20 +732,6 @@ def load_app_settings(
         env.get("SERVICE_WATCHDOG_URL", defaults.service_watchdog_url or "")
         or None
     )
-    ib_gateway_docker_container = (
-        env.get(
-            "IB_GATEWAY_DOCKER_CONTAINER",
-            defaults.ib_gateway_docker_container or "",
-        )
-        or None
-    )
-    ib_gateway_docker_host = (
-        env.get(
-            "IB_GATEWAY_DOCKER_HOST",
-            defaults.ib_gateway_docker_host or "",
-        )
-        or None
-    )
     service_discovery_enabled = env.get(
         "SERVICE_DISCOVERY_ENABLED",
         str(defaults.service_discovery_enabled),
@@ -958,8 +942,6 @@ def load_app_settings(
         metrics_queue_poll_interval=metrics_queue_poll_interval,
         service_restart_timeout=service_restart_timeout,
         service_watchdog_url=service_watchdog_url,
-        ib_gateway_docker_container=ib_gateway_docker_container,
-        ib_gateway_docker_host=ib_gateway_docker_host,
         service_discovery_enabled=service_discovery_enabled,
         service_discovery_registry_key=service_discovery_registry_key,
         market_data_path=env.get("MARKET_DATA_PATH", defaults.market_data_path),
