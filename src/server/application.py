@@ -2974,6 +2974,7 @@ def create_app(
             secret=settings.jwt_secret,
             exempt_paths=(
                 "/auth/login",
+                "/api/login",
                 "/login",
                 "/logout",
                 "/healthz",
