@@ -61,14 +61,6 @@ from .resources import (
 )
 from .types import normalize_strategy_identifier
 from src.strategy_service.strategy_command_service import StrategyCommandService
-from src.llm import (
-    LlmProviderConfig,
-    LlmLogStore,
-    LlmPromptTemplate,
-    LlmService,
-    LlmLogEntry,
-    resolve_llm_log_path,
-)
 from src.common.market_data.api import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
@@ -78,6 +70,23 @@ from src.server.security import AuthenticatedUser, get_current_user
 from src.server.logs import LogReader, LogEntry
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
+
+try:
+    from src.llm import (
+        LlmProviderConfig,
+        LlmLogStore,
+        LlmPromptTemplate,
+        LlmService,
+        LlmLogEntry,
+        resolve_llm_log_path,
+    )
+except ModuleNotFoundError:
+    LlmProviderConfig = None  # type: ignore[assignment]
+    LlmLogStore = None  # type: ignore[assignment]
+    LlmPromptTemplate = None  # type: ignore[assignment]
+    LlmService = None  # type: ignore[assignment]
+    LlmLogEntry = Any  # type: ignore[assignment]
+    resolve_llm_log_path = None  # type: ignore[assignment]
 
 __all__ = ["router", "include_routes"]
 
@@ -706,10 +715,11 @@ async def update_llm_provider_config(
     request: Request,
 ) -> dict[str, Any]:
     store = _get_llm_config_store(request, required=True)
+    provider_config_cls, _ = _require_local_llm_types()
     existing = store.get_config()
     raw_token = payload.config.token.strip()
     token = raw_token if raw_token else existing.token
-    config = LlmProviderConfig(
+    config = provider_config_cls(
         url=payload.config.url.strip(),
         token=token,
         model=payload.config.model.strip() or "gpt-4o-mini",
@@ -726,7 +736,8 @@ async def test_llm_provider_health(
     request: Request,
 ) -> dict[str, Any]:
     service = _get_llm_service(request, required=True)
-    config = LlmProviderConfig(
+    provider_config_cls, _ = _require_local_llm_types()
+    config = provider_config_cls(
         url=payload.config.url.strip(),
         token=payload.config.token.strip(),
         model="healthz",
@@ -752,10 +763,11 @@ async def update_llm_templates(
     request: Request,
 ) -> dict[str, Any]:
     store = _get_llm_template_store(request, required=True)
+    _, prompt_template_cls = _require_local_llm_types()
     now = datetime.now(timezone.utc).isoformat()
-    templates: list[LlmPromptTemplate] = []
+    templates: list[Any] = []
     for item in payload.templates:
-        template = LlmPromptTemplate(
+        template = prompt_template_cls(
             id=item.id.strip(),
             module=item.module.strip().lower(),
             group=(item.group or "default").strip().lower() or "default",
@@ -860,10 +872,11 @@ async def update_screener_ai_config(
 ) -> dict[str, Any]:
     llm_store = _get_llm_config_store(request, required=False)
     if llm_store is not None:
+        provider_config_cls, _ = _require_local_llm_types()
         existing = llm_store.get_config()
         raw_token = payload.config.token.strip()
         token = raw_token if raw_token else existing.token
-        config = LlmProviderConfig(
+        config = provider_config_cls(
             url=payload.config.url.strip(),
             token=token,
             model=payload.config.model.strip() or "gpt-4o-mini",
@@ -1767,6 +1780,12 @@ def _get_llm_template_store(request: Request, *, required: bool = False):
 def _get_llm_log_store(
     request: Request, *, required: bool = False
 ) -> LlmLogStore | None:
+    if LlmLogStore is None or resolve_llm_log_path is None:
+        if required:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "LLM log store unavailable"
+            )
+        return None
     store = getattr(request.app.state, "llm_log_store", None)
     if store is None:
         try:
@@ -1787,6 +1806,12 @@ def _get_llm_service(request: Request, *, required: bool = False) -> LlmService 
     if service is None and required:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "LLM service unavailable")
     return service
+
+
+def _require_local_llm_types() -> tuple[type[Any], type[Any]]:
+    if LlmProviderConfig is None or LlmPromptTemplate is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Local LLM support unavailable")
+    return LlmProviderConfig, LlmPromptTemplate
 
 
 def _get_feedback_repository(request: Request) -> StrategyFeedbackRepository | None:

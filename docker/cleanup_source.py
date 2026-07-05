@@ -1,6 +1,7 @@
 import os
 import sys
 import ast
+import re
 
 def _ensure_nonempty_body(node):
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -23,16 +24,42 @@ def strip_python_comments_and_docstrings(text):
     except Exception:
         return text
 
-def disable_docs_routes(text):
+def disable_docs_routes(path, text):
+    text = re.sub(r"(?m)^(\s*)(docs_url|redoc_url|openapi_url)=settings\.[A-Za-z_][A-Za-z0-9_]*,\s*$", r"\1\2=None,", text)
+    text = re.sub(r"(?m)^(\s*)(docs_url|redoc_url|openapi_url)=api_settings\.[A-Za-z_][A-Za-z0-9_]*,\s*$", r"\1\2=None,", text)
+    if path.endswith("/src/server/routes/system.py"):
+        text = re.sub(r"(?m)^from src\.server\.documentation import ServiceDocsAggregator\n", "", text)
+        text = re.sub(
+            r"@router\.get\(\"/services\"[\s\S]*?(?=\n@router\.get\(\"/logs\")",
+            "@router.get(\"/services\", summary=\"List downstream services\")\n"
+            "async def list_services(request: Request) -> dict:\n"
+            "    discovery_snapshot = getattr(request.app.state, \"service_discovery_snapshot\", None)\n"
+            "    services = discovery_snapshot if isinstance(discovery_snapshot, dict) else {}\n"
+            "    return {\"services\": services, \"discovery\": discovery_snapshot}\n\n",
+            text,
+        )
     lines = text.splitlines()
     out = []
     skipping = False
     paren = 0
     for line in lines:
+        stripped = line.strip()
+        if stripped in {
+            "from .docs_ui import configure_docs_ui, configure_redoc_docs",
+            "from src.server.docs_ui import configure_docs_ui, configure_redoc_docs",
+            "from src.server.docs_ui import configure_redoc_docs",
+        }:
+            continue
+        if path.endswith("/src/server/routes/__init__.py") and stripped in {"docs,", "app.include_router(docs.router)"}:
+            continue
         if not skipping and "configure_redoc_docs(" in line:
             if line.lstrip().startswith("def configure_redoc_docs("):
                 out.append(line)
                 continue
+            skipping = True
+            paren = line.count("(") - line.count(")")
+            continue
+        if not skipping and "configure_docs_ui(" in line:
             skipping = True
             paren = line.count("(") - line.count(")")
             continue
@@ -45,7 +72,6 @@ def disable_docs_routes(text):
         out.append(line)
     text = "\n".join(out)
 
-    # Do not alter openapi_url to avoid breaking function parameter lists.
     return text
 
 def process_file(path):
@@ -54,7 +80,7 @@ def process_file(path):
             content = f.read()
     except Exception:
         return
-    content = disable_docs_routes(content)
+    content = disable_docs_routes(path, content)
     content = strip_python_comments_and_docstrings(content)
     try:
         with open(path, "w", encoding="utf-8") as f:
@@ -67,9 +93,39 @@ def main():
     if len(sys.argv) > 1:
         root = sys.argv[1]
     for dirpath, dirnames, filenames in os.walk(root):
+        if "__pycache__" in dirnames:
+            pycache_path = os.path.join(dirpath, "__pycache__")
+            for cache_dirpath, cache_dirnames, cache_filenames in os.walk(pycache_path, topdown=False):
+                for cache_name in cache_filenames:
+                    try:
+                        os.remove(os.path.join(cache_dirpath, cache_name))
+                    except OSError:
+                        pass
+                for cache_name in cache_dirnames:
+                    try:
+                        os.rmdir(os.path.join(cache_dirpath, cache_name))
+                    except OSError:
+                        pass
+            try:
+                os.rmdir(pycache_path)
+            except OSError:
+                pass
+            dirnames.remove("__pycache__")
         for name in filenames:
             if name.endswith(".py"):
                 process_file(os.path.join(dirpath, name))
+    for relative_path in (
+        "server/docs_ui.py",
+        "server/documentation.py",
+        "server/routes/docs.py",
+    ):
+        path = os.path.join(root, relative_path)
+        if os.path.exists(path):
+            os.remove(path)
+    try:
+        os.remove(__file__)
+    except OSError:
+        pass
 
 if __name__ == "__main__":
     main()

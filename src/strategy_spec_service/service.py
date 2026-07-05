@@ -24,6 +24,16 @@ from src.common.strategy_bundle_signing import (
     sign_release_metadata,
     verify_release_metadata_signature,
 )
+from src.common.stage_graph_runtime import StageGraphExecutionContext, StageGraphRuntime
+from src.common.workflow_runtime import (
+    StrategyStudioSubscriptionTarget,
+    StrategyStudioWorkflowDefinition,
+    StrategyStudioWorkflowEdge,
+    StrategyStudioWorkflowEngine,
+    StrategyStudioWorkflowExecutionProfile,
+    StrategyStudioWorkflowNode,
+    StrategyStudioWorkflowOutputContract,
+)
 from src.common.schemas import (
     OrderIntent,
     StrategyPackageBundle,
@@ -50,22 +60,10 @@ from src.common.market_data.api import MarketDataServiceUnavailable
 from src.common.market_data.api import MarketDataSubscriptionStartRequest
 from src.common.market_data.api import MarketDataSubscriptionStopRequest
 from src.common.market_data.history_cache import RedisHistoryBarCache
-from src.ib.contract_builder import ContractParams, IBContractFactory
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 from src.server.orders import OrderServiceClient, OrderServiceError
 from src.server.risk import OrderEvaluationRequest, RiskServiceClient
-from src.strategy_service.stage_graph.runtime import StageGraphExecutionContext, StageGraphRuntime
-from src.strategy_studio_service.schemas import (
-    StrategyStudioSubscriptionTarget,
-    StrategyStudioWorkflowDefinition,
-    StrategyStudioWorkflowEdge,
-    StrategyStudioWorkflowExecutionProfile,
-    StrategyStudioWorkflowNode,
-    StrategyStudioWorkflowOutputContract,
-)
-from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
-
 from .repository import StrategySpecRepository
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
 from .schemas import (
@@ -4582,51 +4580,18 @@ class StrategySpecService:
         identity: dict[str, Any] = {"symbol": symbol}
         if not self._is_index_future_symbol(symbol):
             return identity
-        try:
-            built = IBContractFactory().build(
-                ContractParams(
-                    symbol=symbol,
-                    sec_type="FUT",
-                    exchange="CME",
-                    currency="USD",
-                )
-            )
-        except Exception as exc:
-            LOGGER.warning(
-                "Unable to resolve Strategy Spec contract identity from symbol %s: %s",
-                symbol,
-                exc,
-            )
-            return identity
-        contract = built.contract
-        sec_type = (
-            str(getattr(contract, "secType", None) or built.sec_type or "FUT").strip().upper()
-        )
-        exchange = self._string_or_none(getattr(contract, "exchange", None) or built.exchange)
-        currency = self._string_or_none(
-            getattr(contract, "currency", None) or built.currency or "USD"
-        )
-        local_symbol = self._string_or_none(
-            getattr(contract, "localSymbol", None) or built.local_symbol
-        )
-        last_trade_date = self._string_or_none(
-            getattr(contract, "lastTradeDateOrContractMonth", None)
-        )
-        contract_id = self._coerce_int(getattr(contract, "conId", None))
-        if contract_id is not None and contract_id <= 0:
-            contract_id = None
         identity.update(
             {
-                "sec_type": sec_type,
-                "secType": sec_type,
-                "exchange": exchange,
-                "currency": currency,
-                "local_symbol": local_symbol,
-                "localSymbol": local_symbol,
-                "contract_id": contract_id,
-                "contractId": contract_id,
-                "last_trade_date": last_trade_date,
-                "lastTradeDate": last_trade_date,
+                "sec_type": "FUT",
+                "secType": "FUT",
+                "exchange": "CME",
+                "currency": "USD",
+                "local_symbol": self._string_or_none(symbol.upper()),
+                "localSymbol": self._string_or_none(symbol.upper()),
+                "contract_id": None,
+                "contractId": None,
+                "last_trade_date": None,
+                "lastTradeDate": None,
             }
         )
         return identity

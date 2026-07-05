@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Mapping
 
 from src.common.env_shared import parse_env_file
+from src.common.license_state import default_cloud_gateway_url
 
 __all__ = [
     "StrategySpecServiceSettings",
@@ -43,7 +44,7 @@ class StrategySpecServiceSettings:
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
-    cloud_base_url: str | None = None
+    cloud_base_url: str | None = default_cloud_gateway_url()
     service_discovery_enabled: bool = True
     service_discovery_registry_key: str = "services:registry"
     orders_service_url: str | None = None

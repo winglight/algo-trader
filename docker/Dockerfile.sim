@@ -9,12 +9,16 @@ COPY src/sim_service ./src/sim_service
 COPY src/common ./src/common
 COPY src/shared ./src/shared
 COPY src/app_logging ./src/app_logging
+COPY src/database ./src/database
 COPY src/redis_client ./src/redis_client
 COPY src/server ./src/server
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
 COPY config/*.env.example ./config/
+
+COPY docker/cleanup_source.py ./cleanup_source.py
+RUN python ./cleanup_source.py
 
 COPY scripts/run/backend.sh ./scripts/run/backend.sh
 COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py

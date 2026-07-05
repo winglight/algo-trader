@@ -1,6 +1,6 @@
 """StageGraph runtime helpers for Strategy service."""
 
-from .runtime import (
+from src.common.stage_graph_runtime import (
     StageGraphExecutionContext,
     StageGraphExecutionPlan,
     StageGraphRuntime,
