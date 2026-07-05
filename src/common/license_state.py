@@ -18,7 +18,7 @@ from uuid import uuid4
 
 UTC = timezone.utc
 
-DEFAULT_TRIAL_DAYS = 7
+DEFAULT_TRIAL_DAYS = 1
 DEFAULT_STATE_FILENAME = "logs/license_state.json"
 DEFAULT_INSTALL_SECRET_FILENAME = "logs/license_install_secret"
 DEFAULT_OFFLINE_GRACE_HOURS = 24
@@ -318,29 +318,31 @@ def _cloud_runtime_lease_to_local(
 def _default_state() -> dict[str, Any]:
     install_secret = ensure_install_secret()
     now = _utc_now()
+    binding_grace_expires_at = now + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+    allowed_services = list(PRO_ALLOWED_SERVICES)
     return {
-        "license_state": "unbound",
+        "license_state": "trialing",
         "environment_id": None,
         "install_id": f"inst_{uuid4().hex[:12]}",
         "installed_at": now.isoformat(),
-        "binding_grace_expires_at": (now + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)).isoformat(),
+        "binding_grace_expires_at": binding_grace_expires_at.isoformat(),
         "machine_fingerprint_hash": compute_machine_fingerprint(install_secret=install_secret),
         "activation_required": False,
         "activation_session_id": None,
         "last_online_at": None,
         "updated_at": now.isoformat(),
         "subscription": {
-            "status": "inactive",
-            "plan_code": None,
+            "status": "trialing",
+            "plan_code": "pro",
             "billing_interval": "monthly",
             "trial_days": DEFAULT_TRIAL_DAYS,
-            "trial_ends_at": None,
+            "trial_ends_at": binding_grace_expires_at.isoformat(),
             "current_period_end": None,
             "auto_convert_to_billing_interval": "monthly",
         },
         "runtime_lease": None,
-        "allowed_services": list(BOOTSTRAP_ALLOWED_SERVICES),
-        "service_policies": _service_policies(list(BOOTSTRAP_ALLOWED_SERVICES)),
+        "allowed_services": allowed_services,
+        "service_policies": _service_policies(allowed_services),
         "plan_overrides": {},
         "available_plans": build_plan_catalog(),
         "activation_sessions": {},
@@ -656,6 +658,8 @@ class LocalLicenseManager:
         }
         if license_state in {"expired_hard", "revoked"}:
             return False
+        if state.get("activation_required") and not isinstance(state.get("runtime_lease"), Mapping):
+            return normalized_service in bootstrap_allowed
         if purpose == "registration" and license_state == "grace_offline":
             return False
         if purpose == "registration" and normalized_service not in bootstrap_allowed:

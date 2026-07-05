@@ -14,10 +14,6 @@ import httpx
 from pydantic import BaseModel
 
 from src.common.ib_gateway import IBGatewaySettings
-from src.common.runtime_control import (
-    DockerRuntimeController,
-    normalize_docker_host,
-)
 from src.server.documentation import ServiceDocsAggregator
 from src.server.logs import (
     AggregateLogReader,
@@ -132,53 +128,13 @@ def _project_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
-async def _fetch_container_status(
-    *,
-    host: str,
-    container_id: str,
-    timeout: float,
-) -> dict[str, object]:
-    controller = DockerRuntimeController(host=host, timeout=timeout)
-    try:
-        return await controller.fetch_container_status(container_id)
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Docker API 请求失败（状态 {exc.response.status_code}）",
-        ) from exc
-
-
-def _build_unknown_container_status(container_id: str | None) -> dict[str, object]:
+def _build_unknown_container_status(container_id: str | None = None) -> dict[str, object]:
     return {
         "container": container_id,
         "running": None,
         "exists": False,
         "status": "unknown" if container_id else None,
     }
-
-
-async def _fetch_container_status_or_unknown(
-    *,
-    host: str,
-    container_id: str | None,
-    timeout: float,
-) -> dict[str, object]:
-    if not container_id:
-        return _build_unknown_container_status(None)
-    try:
-        return await _fetch_container_status(
-            host=host,
-            container_id=container_id,
-            timeout=timeout,
-        )
-    except Exception:
-        LOGGER.warning(
-            "Failed to fetch runtime container status: container=%s host=%s",
-            container_id,
-            host,
-            exc_info=True,
-        )
-        return _build_unknown_container_status(container_id)
 
 
 def _get_watchdog_url(settings) -> str:
@@ -576,36 +532,18 @@ async def stream_logs(
 async def runtime_status(request: Request) -> dict[str, object]:
     settings = request.app.state.settings
     timeout = float(getattr(settings, "service_restart_timeout", 5.0))
-    ib_container = settings.ib_gateway_docker_container or "ib-gateway"
-    ib_host = normalize_docker_host(settings.ib_gateway_docker_host)
-    app_service = next(
-        (service for service in settings.managed_services if service.name == "api"),
-        None,
-    )
-    app_container = app_service.docker_container if app_service else None
-    app_host = normalize_docker_host(
-        app_service.docker_host if app_service else None
-    )
-
-    app_payload = await _fetch_container_status_or_unknown(
-        host=app_host,
-        container_id=app_container,
-        timeout=timeout,
-    )
-    ib_payload = await _fetch_container_status_or_unknown(
-        host=ib_host,
-        container_id=ib_container,
-        timeout=timeout,
-    )
-
-    if ib_container and (
-        ib_payload.get("running") is None or not ib_payload.get("exists")
-    ):
-        probe = await _probe_ib_gateway(timeout=timeout)
-        if probe is not None:
-            ib_payload["running"] = probe
-            ib_payload["exists"] = bool(ib_payload.get("exists") or probe)
-            ib_payload["status"] = "reachable" if probe else "unreachable"
+    app_payload = {
+        "container": None,
+        "running": None,
+        "exists": None,
+        "status": "managed-by-compose",
+    }
+    ib_payload = _build_unknown_container_status("ib-gateway")
+    probe = await _probe_ib_gateway(timeout=timeout)
+    if probe is not None:
+        ib_payload["running"] = probe
+        ib_payload["exists"] = probe
+        ib_payload["status"] = "reachable" if probe else "unreachable"
 
     return {"app": app_payload, "ib_gateway": ib_payload}
 
@@ -689,42 +627,10 @@ async def restart_runtime(request: Request) -> dict[str, object]:
 
 @router.post("/runtime/shutdown", summary="Shutdown runtime containers")
 async def shutdown_runtime(request: Request) -> dict[str, object]:
-    settings = request.app.state.settings
-    timeout = float(getattr(settings, "service_restart_timeout", 5.0))
-    steps: list[dict[str, object]] = []
-    ib_container = settings.ib_gateway_docker_container or "ib-gateway"
-    if ib_container:
-        ib_host = normalize_docker_host(settings.ib_gateway_docker_host)
-        controller = DockerRuntimeController(host=ib_host, timeout=timeout)
-        result = await controller.container_action(ib_container, "stop")
-        result["step"] = "ib-gateway"
-        steps.append(result)
-
-    for service in settings.managed_services:
-        if service.name == "api":
-            continue
-        if not service.docker_container:
-            continue
-        host = normalize_docker_host(service.docker_host)
-        controller = DockerRuntimeController(host=host, timeout=timeout)
-        result = await controller.container_action(service.docker_container, "stop")
-        result["step"] = service.name
-        steps.append(result)
-
-    app_service = next(
-        (service for service in settings.managed_services if service.name == "api"),
-        None,
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=(
+            "Runtime shutdown is disabled in the backend. "
+            "Use docker compose down from the host."
+        ),
     )
-    if app_service and app_service.docker_container:
-        host = normalize_docker_host(app_service.docker_host)
-        result = await _docker_container_action(
-            host=host,
-            container_id=app_service.docker_container,
-            action="stop",
-            timeout=timeout,
-        )
-        result["step"] = "api"
-        steps.append(result)
-
-    succeeded = all(step.get("succeeded") for step in steps) if steps else False
-    return {"succeeded": succeeded, "steps": steps}
