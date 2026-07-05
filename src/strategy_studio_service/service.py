@@ -1398,7 +1398,10 @@ class StrategyStudioService:
     def _parse_workflow_source_text(source_text: str) -> StrategyStudioWorkflowDefinition:
         text = str(source_text or "").strip()
         if not text:
-            raise ValueError("Workflow source is required.")
+            return StrategyStudioWorkflowDefinition(
+                workflowId=f"wf-{uuid4().hex[:10]}",
+                name="Untitled Workflow",
+            )
 
         parse_errors: list[str] = []
         parsers: list[tuple[str, Callable[[str], Any]]]
@@ -1435,6 +1438,14 @@ class StrategyStudioService:
         tenant_id: str = "tenant_admin",
         change_note: str | None = None,
     ) -> StrategyStudioWorkflowDetailResponse:
+        if not str(source_text or "").strip():
+            return await self.create_workflow(
+                name=name,
+                description=description,
+                category=category,
+                owner_user_id=owner_user_id,
+                tenant_id=tenant_id,
+            )
         workflow = self._parse_workflow_source_text(source_text)
         workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
         if isinstance(name, str) and name.strip():

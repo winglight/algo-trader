@@ -5275,10 +5275,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   };
 
   const handleCreateWorkflow = async () => {
-    if (!newWorkflowSourceText.trim()) {
-      setNewWorkflowSourceError('Workflow JSON/YAML content is required.');
-      return;
-    }
     setCreatingWorkflow(true);
     setError(null);
     setNewWorkflowSourceError(null);
@@ -8766,7 +8762,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               setNewWorkflowSourceText(nextText);
               setNewWorkflowSourceError(null);
             }}
-            placeholder="Paste workflow JSON or YAML"
+            placeholder="Optional: paste workflow JSON or YAML"
             spellCheck={false}
             disabled={creatingWorkflow}
           />
@@ -10289,7 +10285,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 aria-label="Create workflow with agent"
                 title="Create workflow with agent"
               >
-                <span aria-hidden="true">*</span>
+                <span aria-hidden="true">A</span>
               </button>
             </div>
             {workspaceWorkflowSearchHistory.length ? (

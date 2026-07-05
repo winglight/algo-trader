@@ -3273,6 +3273,36 @@ async def test_create_workflow_does_not_inherit_invalid_runtime_specs_from_templ
     assert await service.delete_workflow(created.workflow.workflow_id) is True
 
 
+@pytest.mark.asyncio
+async def test_create_workflow_from_empty_source_creates_blank_workflow(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    await workflow_store.initialize()
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    created = await service.create_workflow_from_source(
+        source_text="   ",
+        name="Blank Workflow",
+        change_note="Create empty workflow",
+    )
+
+    assert created.workflow.name == "Blank Workflow"
+    assert created.workflow.workflow_id.startswith("wf-")
+    assert created.workflow.nodes == []
+    assert created.workflow.edges == []
+    assert created.workflow.output_node_id is None
+
+
 
 @pytest.mark.asyncio
 async def test_build_strategy_draft_prefers_selected_workflow_symbol(tmp_path) -> None:
