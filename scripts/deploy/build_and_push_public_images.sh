@@ -13,6 +13,8 @@ TAG="${IMAGE_TAG:-}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 BASE_IMAGE="${BASE_IMAGE:-}"
 PUSH=1
+PRUNE_KEEP="${PRUNE_KEEP_VERSIONS:-1}"
+NO_PRUNE=0
 
 usage() {
   cat <<'EOF'
@@ -26,6 +28,8 @@ Options:
   --tag <tag>           Alias for --version.
   --platforms <list>    Buildx platforms. Default: linux/amd64,linux/arm64.
   --base-image <image>  Private builder base image available to the maintainer.
+  --prune-keep <count>  Keep newest N GHCR package versions for this tag after push. Default: 1.
+  --no-prune            Skip GHCR duplicate cleanup after push.
   --load                Build locally for the current platform instead of pushing.
 
 This script only builds images required by public/docker-compose.yml. It does
@@ -74,6 +78,14 @@ while [ "$#" -gt 0 ]; do
       BASE_IMAGE="$2"
       shift 2
       ;;
+    --prune-keep)
+      PRUNE_KEEP="$2"
+      shift 2
+      ;;
+    --no-prune)
+      NO_PRUNE=1
+      shift
+      ;;
     --load)
       PUSH=0
       PLATFORMS="linux/$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
@@ -101,6 +113,20 @@ BASE_IMAGE="${BASE_IMAGE:-ghcr.io/${OWNER}/algo-trader/algo-trader-base:latest}"
 if [ -z "$TAG" ]; then
   echo "Image version is required. Pass --version <version>, --current-version <published-version>, or set IMAGE_TAG." >&2
   exit 1
+fi
+
+if ! [[ "$PRUNE_KEEP" =~ ^[0-9]+$ ]]; then
+  echo "--prune-keep must be a non-negative integer." >&2
+  exit 1
+fi
+
+if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ] && command -v gh >/dev/null 2>&1; then
+  AUTH_STATUS="$(gh auth status 2>&1 || true)"
+  if ! printf '%s\n' "$AUTH_STATUS" | grep -q 'delete:packages'; then
+    echo "GHCR cleanup requires delete:packages. Run: gh auth refresh -h github.com -s delete:packages,write:packages" >&2
+    echo "Or rerun this script with --no-prune to skip cleanup." >&2
+    exit 1
+  fi
 fi
 
 if ! docker buildx version >/dev/null 2>&1; then
@@ -159,5 +185,13 @@ for item in "${services[@]}"; do
   args+=(.)
   "${args[@]}"
 done
+
+if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ]; then
+  echo "Pruning duplicate GHCR package versions for tag: ${TAG}"
+  bash "${PROJECT_ROOT}/scripts/deploy/prune_public_image_versions.sh" \
+    --owner "$OWNER" \
+    --tag "$TAG" \
+    --keep "$PRUNE_KEEP"
+fi
 
 echo "Public image build complete."

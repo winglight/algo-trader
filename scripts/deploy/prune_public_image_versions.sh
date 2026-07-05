@@ -94,8 +94,13 @@ if ! gh auth status >/dev/null 2>&1; then
   exit 1
 fi
 
-if ! gh auth status 2>&1 | grep -Eq 'write:packages|delete:packages|read:packages'; then
-  echo "GitHub CLI token appears to be missing package scopes. Ensure it includes package access scopes such as write:packages or delete:packages." >&2
+AUTH_STATUS="$(gh auth status 2>&1 || true)"
+if [ "$DRY_RUN" -eq 0 ] && ! printf '%s\n' "$AUTH_STATUS" | grep -q 'delete:packages'; then
+  echo "GitHub CLI token is missing delete:packages. Run: gh auth refresh -h github.com -s delete:packages" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$AUTH_STATUS" | grep -Eq 'write:packages|delete:packages|read:packages|repo'; then
+  echo "GitHub CLI token appears to be missing package access scopes." >&2
   exit 1
 fi
 
@@ -132,20 +137,18 @@ prune_package_versions() {
   local versions
   versions="$(
     printf '%s\n' "$payload" | jq -c '
-      map(
-        select((.metadata.container.tags // []) | length > 0)
-        | {
-            id,
-            created_at,
-            updated_at,
-            tags: (.metadata.container.tags // [])
-          }
-      )
+      map({
+        id,
+        name,
+        created_at,
+        updated_at,
+        tags: (.metadata.container.tags // [])
+      })
     '
   )"
 
   if [ "$(printf '%s\n' "$versions" | jq 'length')" -eq 0 ]; then
-    echo "No tagged package versions found for ${package}"
+    echo "No package versions found for ${package}"
     return 0
   fi
 
@@ -163,7 +166,7 @@ prune_package_versions() {
       ' | sort -u
     )"
 
-    local total
+    local total untagged_total
     total="$(
       printf '%s\n' "$versions" | jq -r --arg TAG "$tag_filter" '
         [ .[]
@@ -171,13 +174,21 @@ prune_package_versions() {
         ] | length
       '
     )"
+    untagged_total="$(printf '%s\n' "$versions" | jq -r '[ .[] | select((.tags | length) == 0) ] | length')"
 
     if [ "$total" -eq 0 ]; then
-      echo "No package versions found for ${package}:${tag_filter}"
-      return 0
+      if [ "$untagged_total" -eq 0 ]; then
+        echo "No package versions found for ${package}:${tag_filter}"
+        return 0
+      fi
+      echo "Found 0 tagged and ${untagged_total} untagged package version(s) for ${package}:${tag_filter}"
+    else
+      echo "Found ${total} matching tagged and ${untagged_total} untagged package version(s) for ${package}:${tag_filter}"
     fi
 
-    echo "Found ${total} matching package version(s) for ${package}:${tag_filter}"
+    if [ "$total" -eq 0 ] && [ "$untagged_total" -eq 0 ]; then
+      return 0
+    fi
   else
     keep_ids="$(
       printf '%s\n' "$versions" | jq -r --argjson KEEP "$keep_count" '
@@ -193,9 +204,11 @@ prune_package_versions() {
       ' | sort -u
     )"
 
-    local total
+    local total tagged_total untagged_total
     total="$(printf '%s\n' "$versions" | jq 'length')"
-    echo "Found ${total} tagged package version(s) for ${package}"
+    tagged_total="$(printf '%s\n' "$versions" | jq -r '[ .[] | select((.tags | length) > 0) ] | length')"
+    untagged_total="$(printf '%s\n' "$versions" | jq -r '[ .[] | select((.tags | length) == 0) ] | length')"
+    echo "Found ${total} package version(s) for ${package} (${tagged_total} tagged, ${untagged_total} untagged)"
   fi
 
   local victims
@@ -204,14 +217,22 @@ prune_package_versions() {
       printf '%s\n' "$versions" | jq -c --arg TAG "$tag_filter" --arg KEEP_IDS "$(printf '%s\n' "$keep_ids" | paste -sd, -)" '
         ($KEEP_IDS | split(",") | map(select(length > 0))) as $keep_ids
         | .[]
-        | select(.tags[]? == $TAG)
-        | select((.id | tostring) as $id | ($keep_ids | index($id)) | not)
+        | select(
+            ((.tags | length) == 0)
+            or (
+              (.tags[]? == $TAG)
+              and ((.id | tostring) as $id | ($keep_ids | index($id)) | not)
+            )
+          )
       '
     else
       printf '%s\n' "$versions" | jq -c --arg KEEP_IDS "$(printf '%s\n' "$keep_ids" | paste -sd, -)" '
         ($KEEP_IDS | split(",") | map(select(length > 0))) as $keep_ids
         | .[]
-        | select((.id | tostring) as $id | ($keep_ids | index($id)) | not)
+        | select(
+            ((.tags | length) == 0)
+            or ((.id | tostring) as $id | ($keep_ids | index($id)) | not)
+          )
       '
     fi
   )"
@@ -227,15 +248,19 @@ prune_package_versions() {
 
   while IFS= read -r row; do
     [ -z "$row" ] && continue
-    local version_id created_at tags
+    local version_id created_at tags name
     version_id="$(printf '%s\n' "$row" | jq -r '.id')"
     created_at="$(printf '%s\n' "$row" | jq -r '.created_at')"
+    name="$(printf '%s\n' "$row" | jq -r '.name')"
     tags="$(printf '%s\n' "$row" | jq -r '.tags | join(",")')"
+    if [ -z "$tags" ]; then
+      tags="<untagged>"
+    fi
     if [ "$DRY_RUN" -eq 1 ]; then
-      echo "[dry-run] delete ${package} version_id=${version_id} created_at=${created_at} tags=${tags}"
+      echo "[dry-run] delete ${package} version_id=${version_id} created_at=${created_at} name=${name} tags=${tags}"
       continue
     fi
-    echo "Deleting ${package} version_id=${version_id} created_at=${created_at} tags=${tags}"
+    echo "Deleting ${package} version_id=${version_id} created_at=${created_at} name=${name} tags=${tags}"
     gh api -X DELETE "${base}/${version_id}" >/dev/null
   done <<<"$victims"
 }
