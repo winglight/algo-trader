@@ -903,6 +903,8 @@ export interface StudioArtifactChartResponse {
 
 export interface StudioIssueReportPayload {
   source: string;
+  ticketType?: 'issue' | 'feedback' | string;
+  feedbackTopic?: 'system_error' | 'usage_problem' | 'membership_problem' | string | null;
   origin?: string;
   categorySystem?: string | null;
   categoryModule?: string | null;

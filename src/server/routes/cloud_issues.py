@@ -20,6 +20,8 @@ class IssueReportRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     source: str = "local-main"
+    ticketType: str | None = "issue"
+    feedbackTopic: str | None = None
     origin: str | None = "user_submitted"
     categorySystem: str | None = "local-main"
     categoryModule: str | None = None

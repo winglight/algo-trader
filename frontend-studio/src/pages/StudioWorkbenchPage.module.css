@@ -188,7 +188,7 @@
 
 .accountMenuActions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-top: 4px;
 }
@@ -207,6 +207,55 @@
 .accountActionButtonDanger {
   background: rgba(244, 63, 94, 0.1);
   color: #be123c;
+}
+
+.feedbackForm {
+  display: grid;
+  gap: 12px;
+}
+
+.feedbackForm label {
+  display: grid;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.feedbackForm select,
+.feedbackForm textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 12px;
+  background: #ffffff;
+  color: var(--text-primary);
+  font: inherit;
+  padding: 12px 14px;
+}
+
+.feedbackForm textarea {
+  resize: vertical;
+  min-height: 140px;
+}
+
+.feedbackHint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.feedbackActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.panelHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .main {

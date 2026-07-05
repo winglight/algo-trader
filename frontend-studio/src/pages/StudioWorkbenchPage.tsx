@@ -82,6 +82,7 @@ import {
   saveWorkflowMetadata,
   saveWorkflowSource,
   startStageJob,
+  submitStudioIssueReport,
   validateRiskEeSpec,
   validateWorkflow,
   StudioApiError,
@@ -137,6 +138,11 @@ const ARTIFACT_CHART_WINDOW_SIZE = 500;
 const WORKSPACE_WORKFLOW_PAGE_SIZE = 10;
 const SEARCH_HISTORY_LIMIT = 8;
 const WORKFLOW_SEARCH_HISTORY_STORAGE_KEY = 'strategy-studio.workspace.workflowSearchHistory';
+const FEEDBACK_TOPIC_OPTIONS = [
+  { value: 'system_error', label: '系统报错' },
+  { value: 'usage_problem', label: '使用问题' },
+  { value: 'membership_problem', label: '会员问题' }
+] as const;
 type FlowNodeData = {
   title: string;
   nodeType: string;
@@ -3611,6 +3617,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [cloudCredits, setCloudCredits] = useState<CloudCreditSummary | null>(null);
   const [creditLedger, setCreditLedger] = useState<CloudCreditLedgerEntry[]>([]);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const [feedbackTopic, setFeedbackTopic] = useState<(typeof FEEDBACK_TOPIC_OPTIONS)[number]['value']>('usage_problem');
+  const [feedbackMessage, setFeedbackMessage] = useState('');
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
   const [workspaceWorkflowItems, setWorkspaceWorkflowItems] = useState<StudioWorkflowSummary[]>([]);
@@ -3642,6 +3652,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     document.addEventListener('mousedown', handlePointerDown);
     return () => document.removeEventListener('mousedown', handlePointerDown);
   }, [accountMenuOpen]);
+  const feedbackModalDismiss = useTopModalDismiss(feedbackModalOpen, () => {
+    if (!feedbackSubmitting) {
+      setFeedbackModalOpen(false);
+    }
+  });
   const [loadingWorkflowDetail, setLoadingWorkflowDetail] = useState(false);
   const [selectedEditorNodeId, setSelectedEditorNodeId] = useState<string | null>(null);
   const [backtestWorkflowId, setBacktestWorkflowId] = useState<string | null>(null);
@@ -10581,6 +10596,48 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     window.location.assign(cloudPlatformBillingUrl);
   }, [cloudPlatformBillingUrl]);
 
+  const openFeedbackModal = useCallback(() => {
+    setAccountMenuOpen(false);
+    setFeedbackModalOpen(true);
+  }, []);
+
+  const handleSubmitFeedback = useCallback(async () => {
+    const message = feedbackMessage.trim();
+    if (!message) {
+      dispatch(addToast({ message: '请填写反馈内容', variant: 'error' }));
+      return;
+    }
+    setFeedbackSubmitting(true);
+    try {
+      await submitStudioIssueReport({
+        source: 'studio',
+        ticketType: 'feedback',
+        feedbackTopic,
+        origin: 'user_submitted',
+        categorySystem: 'studio',
+        categoryModule: 'user-feedback',
+        categoryPage: typeof window !== 'undefined' ? window.location.pathname : '/studio/workspace',
+        priority: 'normal',
+        page: typeof window !== 'undefined' ? window.location.href : '/studio/workspace',
+        action: 'Submit feedback',
+        message,
+        context: {
+          workspaceId: workspaceIdLabel,
+          user: accountUserName,
+          version: versionLabel,
+        }
+      });
+      setFeedbackMessage('');
+      setFeedbackTopic('usage_problem');
+      setFeedbackModalOpen(false);
+      dispatch(addToast({ message: '反馈已提交到云平台', variant: 'success' }));
+    } catch (error) {
+      dispatch(addToast({ message: error instanceof Error ? error.message : '提交反馈失败', variant: 'error' }));
+    } finally {
+      setFeedbackSubmitting(false);
+    }
+  }, [accountUserName, dispatch, feedbackMessage, feedbackTopic, versionLabel, workspaceIdLabel]);
+
   const handleLogout = useCallback(async () => {
     setAccountMenuOpen(false);
     try {
@@ -10684,6 +10741,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <button type="button" className={styles.accountActionButton} onClick={openCloudUserCenter}>
                     会员后台
                   </button>
+                  <button type="button" className={styles.accountActionButton} onClick={openFeedbackModal}>
+                    Feedback
+                  </button>
                   <button
                     type="button"
                     className={clsx(styles.accountActionButton, styles.accountActionButtonDanger)}
@@ -10733,6 +10793,53 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           />
         ) : null}
       </main>
+      {feedbackModalOpen ? (
+        <div className={styles.modalOverlay} role="presentation" onClick={feedbackModalDismiss.handleBackdropClick}>
+          <div className={clsx(styles.modalCard, styles.compactModalCard)} role="dialog" aria-modal="true" aria-label="提交反馈">
+            <div className={styles.panelHeading}>
+              <h2>提交反馈</h2>
+              <button type="button" className={styles.secondaryButton} onClick={() => !feedbackSubmitting && setFeedbackModalOpen(false)}>
+                Close
+              </button>
+            </div>
+            <div className={styles.feedbackForm}>
+              <label>
+                <span>相关主题类别</span>
+                <select
+                  value={feedbackTopic}
+                  onChange={(event) => setFeedbackTopic(event.target.value as (typeof FEEDBACK_TOPIC_OPTIONS)[number]['value'])}
+                  disabled={feedbackSubmitting}
+                >
+                  {FEEDBACK_TOPIC_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span>反馈内容</span>
+                <textarea
+                  value={feedbackMessage}
+                  onChange={(event) => setFeedbackMessage(event.target.value)}
+                  rows={6}
+                  placeholder="请描述问题现象、操作路径或你的建议。"
+                  disabled={feedbackSubmitting}
+                />
+              </label>
+              <p className={styles.feedbackHint}>同一用户当前只能保留一个未关闭的反馈。</p>
+              <div className={styles.feedbackActions}>
+                <button type="button" className={styles.secondaryButton} onClick={() => !feedbackSubmitting && setFeedbackModalOpen(false)}>
+                  取消
+                </button>
+                <button type="button" className={styles.primaryButton} onClick={() => void handleSubmitFeedback()} disabled={feedbackSubmitting}>
+                  {feedbackSubmitting ? '发送中…' : '发送'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {createWorkflowModal}
       {workflowSourceModal}
       {workflowVersionsModal}
