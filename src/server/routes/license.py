@@ -269,6 +269,30 @@ async def sync_cloud_license_compat(
     return await sync_cloud_license(payload, request, user)
 
 
+@router.get("/license/cloud/account-summary", summary="Fetch current bound cloud account summary")
+async def get_cloud_account_summary(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    try:
+        return manager.fetch_cloud_account_summary()
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@compat_router.get("/license/cloud/account-summary", summary="Fetch current bound cloud account summary")
+async def get_cloud_account_summary_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await get_cloud_account_summary(request, user)
+
+
 @router.post("/license/renew", summary="Renew the local runtime lease")
 async def renew_license(request: Request) -> dict[str, Any]:
     manager = get_license_manager(request)

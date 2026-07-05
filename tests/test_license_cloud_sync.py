@@ -26,6 +26,10 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
 
     calls: list[tuple[str, str, Mapping[str, Any] | None]] = []
 
+    now = datetime.now(timezone.utc)
+    expires_at = (now + timedelta(hours=6)).isoformat()
+    offline_deadline = (now + timedelta(days=7)).isoformat()
+
     def fake_cloud_request(
         self,
         method: str,
@@ -57,9 +61,9 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
                     "status": "active",
                     "allowedServices": ["core", "market_data", "orders", "risk", "strategy", "agents"],
                     "entitlements": {"local_trading.enabled": True, "agents.enabled": True},
-                    "createdAt": "2026-06-01T00:00:00+00:00",
-                    "expiresAt": "2026-06-01T06:00:00+00:00",
-                    "offlineHardDeadlineAt": "2026-06-08T00:00:00+00:00",
+                    "createdAt": now.isoformat(),
+                    "expiresAt": expires_at,
+                    "offlineHardDeadlineAt": offline_deadline,
                 }
             }
         raise AssertionError(path)
@@ -259,6 +263,66 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     assert payload["cloud_authorization"]["session_token_present"] is True
 
 
+def test_local_license_fetches_bound_cloud_account_summary(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
+    monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+
+    def fake_cloud_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        base_url: str,
+        session_token: str,
+        json_payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        assert base_url == "https://ati-gateway.broyustudio.com"
+        assert session_token == "stored-session-token"
+        assert json_payload is None
+        if path == "/auth/me":
+            return {
+                "user": {
+                    "id": "user_cloud",
+                    "email": "cloud@example.com",
+                    "displayName": "Cloud User",
+                }
+            }
+        if path == "/cloud/me/credits":
+            return {
+                "balance": 1234,
+                "purchased": 2000,
+                "spent": 766,
+            }
+        raise AssertionError(path)
+
+    monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
+
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager.save_state(
+        {
+            **license_state._default_state(),
+            "license_state": "active",
+            "environment_id": "env_cloud",
+            "cloud_authorization": {
+                "enabled": True,
+                "gateway_url": "https://ati-gateway.broyustudio.com",
+                "environment_id": "env_cloud",
+                "runtime_lease_id": "lease_cloud",
+                "session_token": "stored-session-token",
+            },
+        }
+    )
+
+    summary = manager.fetch_cloud_account_summary()
+    assert summary["user"]["display_name"] == "Cloud User"
+    assert summary["credits"]["balance"] == 1234
+    assert summary["gateway_url"] == "https://ati-gateway.broyustudio.com"
+
+
 def test_service_registration_requires_active_runtime_lease_for_non_bootstrap_services(
     tmp_path: Path,
     monkeypatch,
@@ -281,10 +345,11 @@ def test_service_registration_requires_active_runtime_lease_for_non_bootstrap_se
 
     active = manager.load_state()
     active["license_state"] = "active"
+    future_now = datetime.now(timezone.utc)
     active["runtime_lease"] = {
         "cloud_lease_id": "lease_cloud",
-        "expires_at": "2026-06-01T06:00:00+00:00",
-        "offline_hard_deadline_at": "2026-06-08T00:00:00+00:00",
+        "expires_at": (future_now + timedelta(hours=6)).isoformat(),
+        "offline_hard_deadline_at": (future_now + timedelta(days=7)).isoformat(),
     }
     manager.save_state(active)
     assert manager.is_service_allowed("orders", purpose="registration") is True

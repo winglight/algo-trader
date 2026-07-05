@@ -938,6 +938,49 @@ class LocalLicenseManager:
             self.save_state(failed)
             raise
 
+    def fetch_cloud_account_summary(self) -> dict[str, Any]:
+        state = self.load_state()
+        cloud_authorization = dict(state.get("cloud_authorization") or {})
+        if not cloud_authorization.get("enabled"):
+            raise PermissionError("cloud_not_bound")
+        resolved_base_url = str(
+            cloud_authorization.get("gateway_url") or default_cloud_gateway_url()
+        ).rstrip("/")
+        resolved_token = str(
+            cloud_authorization.get("session_token") or default_cloud_session_token()
+        ).strip()
+        if not resolved_token:
+            raise PermissionError("cloud_session_token_required")
+        me_response = self._cloud_request(
+            "GET",
+            "/auth/me",
+            base_url=resolved_base_url,
+            session_token=resolved_token,
+        )
+        credits_response = self._cloud_request(
+            "GET",
+            "/cloud/me/credits",
+            base_url=resolved_base_url,
+            session_token=resolved_token,
+        )
+        user = me_response.get("user") if isinstance(me_response.get("user"), Mapping) else {}
+        credits = credits_response if isinstance(credits_response, Mapping) else {}
+        return {
+            "gateway_url": resolved_base_url,
+            "user": {
+                "id": str(user.get("id") or ""),
+                "email": str(user.get("email") or ""),
+                "display_name": str(
+                    user.get("displayName") or user.get("display_name") or user.get("email") or ""
+                ),
+            },
+            "credits": {
+                "balance": int(credits.get("balance") or 0),
+                "purchased": int(credits.get("purchased") or 0),
+                "spent": int(credits.get("spent") or 0),
+            },
+        }
+
     def renew_runtime_lease(self) -> dict[str, Any]:
         state = self.load_state()
         cloud_authorization = dict(state.get("cloud_authorization") or {})
