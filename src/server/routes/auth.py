@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hmac
 from fastapi import APIRouter, Depends, Request
+from fastapi import HTTPException, status
 from pydantic import BaseModel, Field
 
 from datetime import timedelta
@@ -29,6 +31,16 @@ class TokenResponse(BaseModel):
 @public_router.post("/login", response_model=TokenResponse, summary="Authenticate user")
 async def login(payload: LoginRequest, request: Request) -> TokenResponse:
     settings = getattr(request.app.state, "settings", None)
+    expected_username = str(getattr(settings, "admin_username", "admin") or "")
+    expected_password = str(getattr(settings, "admin_password", "admin") or "")
+    if not (
+        hmac.compare_digest(payload.username, expected_username)
+        and hmac.compare_digest(payload.password, expected_password)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid username or password",
+        )
     secret = getattr(settings, "jwt_secret", "change-me")
     expiry_minutes = getattr(settings, "jwt_expiry_minutes", 60)
     expires_in = int(timedelta(minutes=expiry_minutes).total_seconds())
@@ -36,7 +48,7 @@ async def login(payload: LoginRequest, request: Request) -> TokenResponse:
         payload.username,
         secret=secret,
         expire_minutes=expiry_minutes,
-        roles=("admin",) if payload.username == "admin" else (),
+        roles=("admin",),
     )
 
     return TokenResponse(access_token=token, expires_in=expires_in)
