@@ -43,36 +43,21 @@
 - `timeoutSeconds`：单次 HTTP 调用超时。
 - `runWindowSeconds`：容忍 watchdog 循环漂移的执行窗口。同一 `name + scheduled_at` 只会执行一次。
 
-## 当前内置调度任务
+## 当前环境划分
 
-Docker Compose 默认配置两个 job：
+`SERVICE_WATCHDOG_SCHEDULED_JOBS` 需要按运行环境区分，不能混用：
 
-```json
-[
-  {
-    "name": "strategy_studio_research_collect",
-    "enabled": true,
-    "cron": "0 8 * * *",
-    "timezone": "UTC",
-    "method": "POST",
-    "url": "http://strategy-studio-service:8112/strategy-studio/research/collect-runs/scheduled",
-    "body": {},
-    "timeoutSeconds": 120,
-    "runWindowSeconds": 300
-  },
-  {
-    "name": "strategy_spec_runtime_reports",
-    "enabled": true,
-    "cron": "0 1 * * *",
-    "timezone": "America/New_York",
-    "method": "POST",
-    "url": "http://strategy-spec-service:8114/spec/runtime/reports/scheduled/run",
-    "body": {},
-    "timeoutSeconds": 120,
-    "runWindowSeconds": 300
-  }
-]
-```
+- 开发环境：`config/service_watchdog.env.example`
+  - 运行本地 / 开发环境全部本地定时任务
+  - 包含 `strategy_spec_runtime_reports`、`purge_old_studio_runs`、`purge_old_sim_runs`、`cleanup_old_logs`、`sync_market_data_to_vps`
+- Public / GHCR 版本：`config/service_watchdog_ghcr.env.example`
+  - 不运行任何定时任务
+  - `SERVICE_WATCHDOG_SCHEDULED_JOBS=[]`
+- 云平台环境：`config/cloud_service_watchdog.env.example`
+  - 只运行云平台相关定时任务
+  - 当前只包含 `refresh_studio_run_constraints`
+
+另外，`public/docker-compose.yml` 中的 `service-watchdog` 目前也没有注入 `SERVICE_WATCHDOG_SCHEDULED_JOBS`，因此默认不会运行任何定时任务。
 
 ## 业务接口要求
 
