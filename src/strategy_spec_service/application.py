@@ -16,7 +16,9 @@ from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
 from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_middleware import install_audit_http_middleware
+from src.common.license_state import default_cloud_gateway_url
 from src.common.market_data.api import MarketDataServiceClient
+from src.common.llm_types import LlmRunResult
 from src.common.service_clients import (
     DiscoveredServiceClientBootstrap,
     DiscoveredServiceClientSpec,
@@ -28,19 +30,9 @@ from src.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
+from src.common.stage_graph_runtime import StageGraphExecutionContext, StageGraphRuntime
 from src.database.engine import AsyncEngine, create_async_engine
 from src.database.settings import DatabaseSettings
-from src.llm import (
-    LlmLogStore,
-    LlmPromptTemplateRepository,
-    LlmPromptTemplateStore,
-    LlmProviderConfigRepository,
-    LlmProviderConfigStore,
-    LlmService,
-    resolve_llm_log_path,
-    resolve_llm_prompt_templates_path,
-    resolve_llm_provider_config_path,
-)
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
 from src.redis_client.pubsub import PubSubChannel
 from src.redis_client.service_registry import (
@@ -256,7 +248,6 @@ def create_app(
         database_engine: AsyncEngine | None = None
         repository: StrategySpecRepository | None = None
         runtime_evaluation_repository: StrategySpecRuntimeEvaluationRepository | None = None
-        llm_service: LlmService | None = None
         if _should_auto_configure_database(env_map):
             auto_factory = _build_database_factory_from_env(env_map)
             if auto_factory is not None:
@@ -269,25 +260,6 @@ def create_app(
                     database_engine.session_factory()
                 )
                 await runtime_evaluation_repository.ensure_schema()
-                try:
-                    llm_config_store = LlmProviderConfigStore(
-                        resolve_llm_provider_config_path(),
-                        repository=LlmProviderConfigRepository(database_engine.session_factory()),
-                    )
-                    llm_template_store = LlmPromptTemplateStore(
-                        resolve_llm_prompt_templates_path(),
-                        repository=LlmPromptTemplateRepository(database_engine.session_factory()),
-                    )
-                    await llm_config_store.initialize()
-                    await llm_template_store.initialize()
-                    llm_service = LlmService(
-                        config_store=llm_config_store,
-                        template_store=llm_template_store,
-                        log_store=LlmLogStore(resolve_llm_log_path()),
-                    )
-                    app.state.llm_service = llm_service
-                except Exception:
-                    LOGGER.exception("Failed to initialize LLM service for Strategy Spec runtime evaluation")
 
         redis_manager: RedisClientManager | None = None
         redis_publisher: PubSubChannel | None = None
@@ -473,10 +445,8 @@ def create_app(
                 )
 
         if runtime_evaluation_repository is not None:
-            evaluation_llm_service = (
-                RemoteAgentsLlmService(gateway_url=settings.cloud_base_url)
-                if settings.cloud_base_url
-                else llm_service
+            evaluation_llm_service = RemoteAgentsLlmService(
+                gateway_url=settings.cloud_base_url or default_cloud_gateway_url()
             )
             app.state.strategy_spec_runtime_evaluation_service = StrategySpecRuntimeEvaluationService(
                 runtime_evaluation_repository,

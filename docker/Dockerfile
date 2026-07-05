@@ -17,6 +17,7 @@ COPY src/database ./src/database
 COPY src/redis_client ./src/redis_client
 COPY src/queue_manager ./src/queue_manager
 COPY src/strategy ./src/strategy
+COPY src/strategies ./src/strategies
 
 # Copy only required configuration
 COPY config/scanner_metadata_fallback.json ./config/

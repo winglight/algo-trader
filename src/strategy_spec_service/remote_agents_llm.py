@@ -6,12 +6,12 @@ from typing import Any, Iterator, Mapping
 
 import httpx
 
+from src.common.llm_types import LlmRunResult
 from src.common.license_state import (
     default_cloud_gateway_url,
     default_cloud_session_cookie_name,
     default_cloud_session_token,
 )
-from src.llm import LlmRunResult
 
 _CLOUD_GATEWAY_URL: ContextVar[str | None] = ContextVar("strategy_spec_cloud_gateway_url", default=None)
 _CLOUD_SESSION_TOKEN: ContextVar[str | None] = ContextVar("strategy_spec_cloud_session_token", default=None)

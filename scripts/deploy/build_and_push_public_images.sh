@@ -9,7 +9,6 @@ cd "$PROJECT_ROOT"
 OWNER="${GHCR_USERNAME:-winglight}"
 VERSION=""
 CURRENT_VERSION=""
-DEFAULT_VERSION="0.0.1"
 TAG="${IMAGE_TAG:-}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 BASE_IMAGE="${BASE_IMAGE:-}"
@@ -22,7 +21,7 @@ Usage:
 
 Options:
   --owner <name>        GHCR owner or org. Default: $GHCR_USERNAME or winglight.
-  --version <version>   Image version to publish.
+  --version <version>   Image version to publish. Required unless --current-version or IMAGE_TAG is set.
   --current-version <v> Bump the patch version from the currently published version.
   --tag <tag>           Alias for --version.
   --platforms <list>    Buildx platforms. Default: linux/amd64,linux/arm64.
@@ -97,8 +96,12 @@ if [ -n "$VERSION" ]; then
 elif [ -n "$CURRENT_VERSION" ]; then
   TAG="$(bump_patch "$CURRENT_VERSION")"
 fi
-TAG="${TAG:-$DEFAULT_VERSION}"
 BASE_IMAGE="${BASE_IMAGE:-ghcr.io/${OWNER}/algo-trader/algo-trader-base:latest}"
+
+if [ -z "$TAG" ]; then
+  echo "Image version is required. Pass --version <version>, --current-version <published-version>, or set IMAGE_TAG." >&2
+  exit 1
+fi
 
 if ! docker buildx version >/dev/null 2>&1; then
   echo "Docker Buildx is required." >&2
@@ -107,6 +110,9 @@ fi
 
 echo "Preparing to build public images version: ${TAG}"
 echo "Using backend base image: ${BASE_IMAGE}"
+
+echo "Refreshing public runtime files..."
+bash "${PROJECT_ROOT}/scripts/deploy/update_public_files.sh"
 
 if command -v gh >/dev/null 2>&1; then
   gh auth token | docker login ghcr.io -u "$OWNER" --password-stdin >/dev/null 2>&1 || true

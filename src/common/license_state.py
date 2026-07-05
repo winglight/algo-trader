@@ -97,7 +97,7 @@ def default_cloud_gateway_url() -> str:
     return (
         os.getenv("ATI_CLOUD_GATEWAY_URL")
         or os.getenv("CLOUD_GATEWAY_URL")
-        or "http://127.0.0.1:8200"
+        or "https://ati-gateway.broyustudio.com"
     ).rstrip("/")
 
 

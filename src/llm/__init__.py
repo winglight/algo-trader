@@ -1,9 +1,10 @@
 """Shared LLM module."""
 
+from src.common.llm_types import LlmRunResult
+
 from .service import (
     LlmProviderConfig,
     LlmPromptTemplate,
-    LlmRunResult,
     LlmLogEntry,
     LlmProviderConfigRepository,
     LlmPromptTemplateRepository,

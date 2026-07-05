@@ -26,6 +26,7 @@ from src.common.market_data.bootstrap import (
     RetryPolicy,
 )
 from src.common.market_hours import is_market_open, next_market_open
+from src.common.stage_graph_runtime import StageGraphRuntime
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -52,17 +53,6 @@ from src.strategy.screener_ai import (
     ScreenerAiLogStore,
     resolve_screener_ai_config_path,
     resolve_screener_ai_log_path,
-)
-from src.llm import (
-    LlmLogStore,
-    LlmProviderConfigRepository,
-    LlmProviderConfigStore,
-    LlmPromptTemplateRepository,
-    LlmPromptTemplateStore,
-    LlmService,
-    resolve_llm_log_path,
-    resolve_llm_prompt_templates_path,
-    resolve_llm_provider_config_path,
 )
 from src.strategy.types import normalize_strategy_identifier
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
@@ -98,9 +88,31 @@ from src.server.risk import ExitIntentPayload, OrderEvaluationRequest, RiskServi
 from src.risk.strategy_manager import StrategyRiskManager
 from .news_trade_execution_repository import NewsTradeExecutionRepository
 from .plugin_runtime import StaticPluginLoader
-from .stage_graph import StageGraphRuntime
 from .stream_supervisor import StrategyStreamSupervisor
 from .strategy_command_service import StrategyCommandService
+
+try:
+    from src.llm import (
+        LlmLogStore,
+        LlmProviderConfigRepository,
+        LlmProviderConfigStore,
+        LlmPromptTemplateRepository,
+        LlmPromptTemplateStore,
+        LlmService,
+        resolve_llm_log_path,
+        resolve_llm_prompt_templates_path,
+        resolve_llm_provider_config_path,
+    )
+except ModuleNotFoundError:
+    LlmLogStore = None  # type: ignore[assignment]
+    LlmProviderConfigRepository = None  # type: ignore[assignment]
+    LlmProviderConfigStore = None  # type: ignore[assignment]
+    LlmPromptTemplateRepository = None  # type: ignore[assignment]
+    LlmPromptTemplateStore = None  # type: ignore[assignment]
+    LlmService = None  # type: ignore[assignment]
+    resolve_llm_log_path = None  # type: ignore[assignment]
+    resolve_llm_prompt_templates_path = None  # type: ignore[assignment]
+    resolve_llm_provider_config_path = None  # type: ignore[assignment]
 
 __all__ = ["create_app"]
 
@@ -1006,34 +1018,49 @@ def create_app(
         if watchlist_repository is not None:
             app.state.watchlist_repository = watchlist_repository
 
-        try:
-            llm_config_repository: LlmProviderConfigRepository | None = None
-            llm_template_repository: LlmPromptTemplateRepository | None = None
-            if repository is not None:
-                llm_config_repository = LlmProviderConfigRepository(
-                    repository.session_factory
+        if (
+            LlmProviderConfigStore is not None
+            and LlmPromptTemplateStore is not None
+            and LlmLogStore is not None
+            and LlmService is not None
+            and resolve_llm_provider_config_path is not None
+            and resolve_llm_prompt_templates_path is not None
+            and resolve_llm_log_path is not None
+        ):
+            try:
+                llm_config_repository: LlmProviderConfigRepository | None = None
+                llm_template_repository: LlmPromptTemplateRepository | None = None
+                if (
+                    repository is not None
+                    and LlmProviderConfigRepository is not None
+                    and LlmPromptTemplateRepository is not None
+                ):
+                    llm_config_repository = LlmProviderConfigRepository(
+                        repository.session_factory
+                    )
+                    llm_template_repository = LlmPromptTemplateRepository(
+                        repository.session_factory
+                    )
+                llm_config_store = LlmProviderConfigStore(
+                    resolve_llm_provider_config_path(),
+                    repository=llm_config_repository,
                 )
-                llm_template_repository = LlmPromptTemplateRepository(
-                    repository.session_factory
+                llm_template_store = LlmPromptTemplateStore(
+                    resolve_llm_prompt_templates_path(),
+                    repository=llm_template_repository,
                 )
-            llm_config_store = LlmProviderConfigStore(
-                resolve_llm_provider_config_path(),
-                repository=llm_config_repository,
-            )
-            llm_template_store = LlmPromptTemplateStore(
-                resolve_llm_prompt_templates_path(),
-                repository=llm_template_repository,
-            )
-            await llm_config_store.initialize()
-            await llm_template_store.initialize()
-            llm_log_store = LlmLogStore(resolve_llm_log_path())
-            llm_service = LlmService(
-                config_store=llm_config_store,
-                template_store=llm_template_store,
-                log_store=llm_log_store,
-            )
-        except Exception:
-            LOGGER.exception("Failed to initialize unified LLM services")
+                await llm_config_store.initialize()
+                await llm_template_store.initialize()
+                llm_log_store = LlmLogStore(resolve_llm_log_path())
+                llm_service = LlmService(
+                    config_store=llm_config_store,
+                    template_store=llm_template_store,
+                    log_store=llm_log_store,
+                )
+            except Exception:
+                LOGGER.exception("Failed to initialize unified LLM services")
+        else:
+            LOGGER.info("Local LLM dependencies are not available; unified LLM features stay disabled")
 
         if llm_config_store is not None:
             app.state.llm_config_store = llm_config_store

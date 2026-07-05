@@ -1,0 +1,368 @@
+"""Builtin node classes for Strategy Studio."""
+
+from __future__ import annotations
+
+from typing import Any, Awaitable, Callable
+
+from .node_framework import BaseNode, NodeContext
+from .schemas import StrategyStudioNodeDefinition
+
+
+NodeRunner = Callable[[NodeContext, dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+class _RunnerBackedNode(BaseNode):
+    DEFINITION: StrategyStudioNodeDefinition
+
+    def __init__(self, runner: NodeRunner) -> None:
+        self._runner = runner
+        self.type = self.DEFINITION.node_type
+        self.category = self.DEFINITION.category
+
+    @classmethod
+    def get_definition(cls) -> StrategyStudioNodeDefinition:
+        return cls.DEFINITION
+
+    async def run(self, ctx: NodeContext, inputs: dict[str, Any]) -> dict[str, Any]:
+        await self.validate_config(ctx)
+        await self.validate_inputs(ctx, inputs)
+        await self.before_run(ctx, inputs)
+        output = await self._runner(ctx, inputs)
+        await self.after_run(ctx, output)
+        return output
+
+
+class SourceMarketBarsNode(_RunnerBackedNode):
+    output_type = "market_bars"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="source.market_bars",
+        title="Market Bars",
+        category="source",
+        description="读取内联 bars 或通过 market_data_service / Parquet 拉取历史 K 线。",
+        inputKeys=[],
+        configSchema={"required": ["symbol", "timeframe"]},
+        uiSchema={"fields": [
+            {"name": "symbol", "component": "text"},
+            {"name": "timeframe", "component": "select", "options": ["1m", "5m", "1h", "1d"]},
+            {"name": "lookbackBars", "component": "number"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class SourceMarketQuoteNode(_RunnerBackedNode):
+    output_type = "market_snapshot"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="source.market_quote",
+        title="Market Quote",
+        category="source",
+        description="读取行情快照并输出 market_snapshot。",
+        inputKeys=[],
+        configSchema={"required": ["symbol"]},
+        uiSchema={"fields": [{"name": "symbol", "component": "text"}]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class SourceOptionChainNode(_RunnerBackedNode):
+    output_type = "market_snapshot"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="source.option_chain",
+        title="Option Chain",
+        category="source",
+        description="读取期权链快照并输出 market_snapshot。",
+        inputKeys=[],
+        configSchema={"required": ["symbol"]},
+        uiSchema={"fields": [{"name": "symbol", "component": "text"}]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class SourceRealtimeSubscriptionNode(_RunnerBackedNode):
+    output_type = "market_snapshot"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="source.realtime_subscription",
+        title="Realtime Subscription",
+        category="source",
+        description="输出 research/paper 模式下的实时快照结果。",
+        inputKeys=[],
+        configSchema={"required": ["symbol"]},
+        uiSchema={"fields": [{"name": "symbol", "component": "text"}]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class ContentNewsFetchNode(_RunnerBackedNode):
+    output_type = "content_bundle"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="content.news_fetch",
+        title="News Fetch",
+        category="content",
+        description="读取新闻并输出 content_bundle。",
+        inputKeys=[],
+        configSchema={"required": []},
+        uiSchema={"fields": [{"name": "symbol", "component": "text"}]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class AnalysisNewsSentimentNode(_RunnerBackedNode):
+    output_type = "analysis_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="analysis.news_sentiment",
+        title="News Sentiment",
+        category="analysis",
+        description="对新闻 bundle 做情绪分析，输出 analysis_result。",
+        inputKeys=["content"],
+        configSchema={"required": []},
+        uiSchema={"fields": []},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class AnalysisMarketRegimeNode(_RunnerBackedNode):
+    output_type = "analysis_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="analysis.market_regime",
+        title="Market Regime",
+        category="analysis",
+        description="结合 bars 和新闻上下文判断市场状态。",
+        inputKeys=["bars", "content"],
+        configSchema={"required": []},
+        uiSchema={"fields": []},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class SelectorSymbolRankerNode(_RunnerBackedNode):
+    output_type = "selection_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="selector.symbol_ranker",
+        title="Symbol Ranker",
+        category="selector",
+        description="根据 feature_set 和 analysis_result 输出 selection_result。",
+        inputKeys=["features", "analysis"],
+        configSchema={"required": []},
+        uiSchema={"fields": []},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class FeatureIndicatorPackNode(_RunnerBackedNode):
+    output_type = "feature_set"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="feature.indicator_pack",
+        title="Indicator Pack",
+        category="feature",
+        description="计算 HMA / RSI / ATR / ADX 等技术特征，输出 feature_set。",
+        inputKeys=["bars"],
+        configSchema={"required": []},
+        uiSchema={"fields": [
+            {"name": "hmaLen", "component": "number"},
+            {"name": "rsiLen", "component": "number"},
+            {"name": "adxLen", "component": "number"},
+            {"name": "adxSmooth", "component": "number"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class DecisionSignalRuleEngineNode(_RunnerBackedNode):
+    output_type = "decision_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="decision.signal_rule_engine",
+        title="Signal Rule Engine",
+        category="decision",
+        description="根据 feature_set 和规则配置输出 decision_result。",
+        inputKeys=["features"],
+        configSchema={
+            "required": [],
+            "properties": {
+                "thresholds": {
+                    "type": "object",
+                    "properties": {
+                        "pBuyLong": {"type": "number", "minimum": 0, "maximum": 1},
+                        "pBuyShort": {"type": "number", "minimum": 0, "maximum": 1},
+                    },
+                }
+            },
+        },
+        uiSchema={"fields": [
+            {"name": "thresholds.pBuyLong", "component": "number", "label": "pBuy long threshold"},
+            {"name": "thresholds.pBuyShort", "component": "number", "label": "pBuy short threshold"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class DecisionCodedSignalNode(_RunnerBackedNode):
+    output_type = "decision_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="decision.coded_signal",
+        title="Coded Signal",
+        category="decision",
+        description="通过可编辑 Python 代码实现自定义交易信号逻辑。",
+        inputKeys=[],
+        configSchema={"required": ["sourceCode"]},
+        uiSchema={"fields": [
+            {"name": "entryFunction", "component": "text"},
+            {"name": "promptTemplateId", "component": "text"},
+            {"name": "sourceCode", "component": "textarea"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class DecisionEESignalEngineNode(_RunnerBackedNode):
+    output_type = "decision_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="decision.ee_signal_engine",
+        title="EE Signal Engine",
+        category="decision",
+        description="结合 feature_set 与 analysis_result 输出增强 decision_result。",
+        inputKeys=["features", "analysis"],
+        configSchema={"required": []},
+        uiSchema={"fields": []},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class ExitEERuleNode(_RunnerBackedNode):
+    output_type = "exit_decision"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="exit.ee_rule",
+        title="Exit Engine Rule",
+        category="exit",
+        description="用节点配置表达单条 Exit Engine 规则，并通过共享 ee_engine 语义评估退出动作。",
+        inputKeys=["position", "market"],
+        optionalInputKeys=["risk", "state", "signal"],
+        configSchema={"required": ["ruleId", "layer", "type"]},
+        uiSchema={"fields": [
+            {"name": "ruleId", "component": "text"},
+            {"name": "layer", "component": "text"},
+            {"name": "type", "component": "text"},
+            {"name": "enabled", "component": "boolean"},
+            {"name": "params", "component": "json"},
+            {"name": "runtime", "component": "json"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class RiskSignalGuardrailsNode(_RunnerBackedNode):
+    output_type = "decision_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="risk.signal_guardrails",
+        title="Signal Guardrails",
+        category="risk",
+        description="根据账户与市场快照过滤 decision_result。",
+        inputKeys=["decision", "market", "account"],
+        optionalInputKeys=["market", "account"],
+        configSchema={"required": []},
+        uiSchema={"fields": []},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class RiskTrendGuardrailsNode(_RunnerBackedNode):
+    output_type = "decision_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="risk.trend_guardrails",
+        title="Trend Guardrails",
+        category="risk",
+        description="在开仓前基于多周期趋势、regime、位置和执行质量对 decision_result 做 allow/degrade/block 评估。",
+        inputKeys=["decision", "features"],
+        optionalInputKeys=["trendFeatures", "trendFeaturesList", "market", "execution", "context", "account"],
+        configSchema={"required": []},
+        uiSchema={"fields": [
+            {"name": "requireMtfAlignment", "component": "boolean"},
+            {"name": "minAdx", "component": "number"},
+            {"name": "maxDistanceToVwapAtr", "component": "number"},
+            {"name": "maxSpreadTicks", "component": "number"},
+            {"name": "maxEstimatedSlippageTicks", "component": "number"},
+            {"name": "allowThreshold", "component": "number"},
+            {"name": "degradeThreshold", "component": "number"},
+            {"name": "degradePositionMultiplier", "component": "number"},
+            {"name": "degradeRequireLimitOrder", "component": "boolean"},
+            {"name": "degradeTtlSeconds", "component": "number"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class RiskRuntimeRuleNode(_RunnerBackedNode):
+    output_type = "decision_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="risk.runtime_rule",
+        title="Runtime Risk Rule",
+        category="risk",
+        description="用节点配置表达单条 risk.v2 规则，并通过共享 runtime risk 语义执行 allow/degrade/block。",
+        inputKeys=["decision"],
+        optionalInputKeys=["market", "account", "context"],
+        configSchema={"required": ["scope", "type"]},
+        uiSchema={"fields": [
+            {"name": "scope", "component": "text"},
+            {"name": "type", "component": "text"},
+            {"name": "ruleId", "component": "text"},
+            {"name": "params", "component": "json"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class RiskVolatilityRangeGateNode(_RunnerBackedNode):
+    output_type = "decision_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="risk.volatility_range_gate",
+        title="Volatility Range Gate",
+        category="risk",
+        description="在开仓前过滤 ATR、近期振幅、K 线实体和方向效率不足的低波动压缩时段。",
+        inputKeys=["decision", "bars"],
+        optionalInputKeys=[],
+        configSchema={"required": []},
+        uiSchema={"fields": [
+            {"name": "atrLen", "component": "number"},
+            {"name": "minAtrPoints", "component": "number"},
+            {"name": "rangeLookback", "component": "number"},
+            {"name": "minRangePoints", "component": "number"},
+            {"name": "minRangeAtr", "component": "number"},
+            {"name": "minBodyAtrRatio", "component": "number"},
+            {"name": "minDirectionalEfficiency", "component": "number"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class ExecutionTradeSignalBatchNode(_RunnerBackedNode):
+    output_type = "trade_signal_batch"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="execution.trade_signal_batch",
+        title="Trade Signal Batch",
+        category="execution",
+        description="将 decision_result 标准化为 trade_signal_batch。",
+        inputKeys=["decision"],
+        configSchema={"required": []},
+        uiSchema={"fields": []},
+        outputSchema={
+            "type": "object",
+            "required": ["type", "data"],
+            "properties": {
+                "latestSignal": {"type": ["object", "null"]},
+                "runtimeSignals": {"type": "array"},
+            },
+        },
+    )
+
+
+class SourceAccountPositionsNode(_RunnerBackedNode):
+    output_type = "market_snapshot"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="source.account_positions",
+        title="Account Positions",
+        category="source",
+        description="读取账户/仓位快照并输出 market_snapshot。",
+        inputKeys=[],
+        configSchema={"required": []},
+        uiSchema={"fields": [{"name": "accountId", "component": "text"}]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )

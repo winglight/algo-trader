@@ -13,6 +13,53 @@ PORT="$4"
 UVICORN_APP="$5"
 shift 5
 
+load_env_file() {
+  local env_path="$1"
+  [ -z "$env_path" ] && return 0
+  [ ! -f "$env_path" ] && return 0
+  local line key value trimmed
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    [ -z "$trimmed" ] && continue
+    case "$trimmed" in
+      \#*) continue ;;
+    esac
+    if [ "${trimmed#export }" != "$trimmed" ]; then
+      trimmed="${trimmed#export }"
+    fi
+    if [ "${trimmed#*=}" = "$trimmed" ]; then
+      continue
+    fi
+    key="${trimmed%%=*}"
+    value="${trimmed#*=}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    if [[ "$value" != \"* && "$value" != \'* ]]; then
+      value="${value%%\ #*}"
+    fi
+    if [[ "$value" == \"*\" && "$value" == *\" ]]; then
+      if [ "${#value}" -ge 2 ]; then
+        value="${value:1:${#value}-2}"
+      else
+        value=""
+      fi
+    elif [[ "$value" == \'*\' && "$value" == *\' ]]; then
+      if [ "${#value}" -ge 2 ]; then
+        value="${value:1:${#value}-2}"
+      else
+        value=""
+      fi
+    fi
+    if [ -n "$key" ]; then
+      export "$key=$value"
+    fi
+  done <"$env_path"
+}
+
 cd /app
 
 if [[ -n "${CLOUD_REDIS_URL:-}" ]]; then
@@ -62,15 +109,10 @@ if [[ -f "/app/docker/replace_localhost.sh" ]]; then
 fi
 
 if [[ -f "${ENV_PATH}" ]]; then
-  set -a
   if [[ "${SERVICE_LABEL}" != "strategy-studio-service" && -f ".env" ]]; then
-    # Keep container startup aligned with backend.sh: load shared env first, then service overrides.
-    # shellcheck disable=SC1091
-    source ".env"
+    load_env_file ".env"
   fi
-  # shellcheck disable=SC1090
-  source "${ENV_PATH}"
-  set +a
+  load_env_file "${ENV_PATH}"
   for name in "${!PRESERVED_ENV[@]}"; do
     export "${name}=${PRESERVED_ENV[$name]}"
   done

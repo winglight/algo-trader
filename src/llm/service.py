@@ -22,6 +22,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from src.common.llm_types import LlmRunResult
 from src.common.log_files import LogFileTool
 from src.database import BaseRepository
 
@@ -265,20 +266,6 @@ JSON 必须能被 JSON.parse 直接解析；任何字符串字段都不得包含
             output_schema_hint="JSON object with workflow containing a publishable vectorized SPEC V2 trade_signal_batch graph.",
         ),
     ]
-
-
-@dataclass(slots=True, frozen=True)
-class LlmRunResult:
-    ok: bool
-    text: str | None
-    json_payload: Any
-    error: str | None
-    duration_ms: float | None
-    model: str | None
-    log_id: str | None
-    request_payload: Any = None
-    response_payload: Any = None
-    token_usage: dict[str, int] | None = None
 
 
 @dataclass(slots=True, frozen=True)
