@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from importlib.util import find_spec
 from typing import Any, Awaitable, Callable, Mapping
 from urllib.parse import parse_qs, quote, urlparse
+from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI
@@ -108,7 +109,11 @@ from .market_subscriptions import (
 from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
-from src.common.license_state import LocalLicenseManager
+from src.common.license_state import (
+    LocalLicenseManager,
+    cloud_license_sync_enabled,
+    local_license_controls_enabled,
+)
 from src.common.predictive_runtime import (
     FusionConfig,
     FusionStrategy,
@@ -1073,6 +1078,44 @@ def create_app(
                 app.state.redis_client = await resources.redis_manager.get_client()
             redis_ready_task = asyncio.create_task(_await_redis_ready())
 
+        async def _bootstrap_local_install_anchor() -> None:
+            license_manager = getattr(app.state, "license_manager", None)
+            if not isinstance(license_manager, LocalLicenseManager):
+                return
+            if not local_license_controls_enabled() or not cloud_license_sync_enabled():
+                license_manager.clear_boot_install_anchor()
+                return
+            state = license_manager.load_state()
+            if isinstance(state.get("runtime_lease"), Mapping):
+                license_manager.clear_boot_install_anchor()
+                return
+            try:
+                license_manager.sync_install_anchor_with_cloud()
+            except Exception:
+                LOGGER.exception("Failed to synchronize local installation anchor from cloud")
+                license_manager.clear_boot_install_anchor()
+                return
+
+            redis_client = getattr(app.state, "redis_client", None)
+            if redis_client is None and redis_ready_task is not None:
+                try:
+                    await asyncio.wait_for(asyncio.shield(redis_ready_task), timeout=15)
+                except Exception:
+                    LOGGER.warning("Redis did not become ready while caching local installation anchor")
+                redis_client = getattr(app.state, "redis_client", None)
+            if redis_client is None:
+                return
+            try:
+                await license_manager.cache_boot_install_anchor(
+                    redis_client,
+                    boot_id=str(getattr(app.state, "license_boot_id", "")),
+                    boot_started_at=getattr(app.state, "started_at", None),
+                )
+            except Exception:
+                LOGGER.warning("Failed to cache local installation anchor in Redis", exc_info=True)
+
+        await _bootstrap_local_install_anchor()
+
         app.state.queues = dict(queue_map)
 
         async def _collect_queue_metrics() -> None:
@@ -1681,6 +1724,7 @@ def create_app(
     app.state.settings = settings
     app.state.license_manager = LocalLicenseManager.default()
     app.state.started_at = datetime.now(timezone.utc)
+    app.state.license_boot_id = f"boot_{uuid4().hex[:12]}"
     app.state.resources = resources
     app.state.service_discovery_snapshot = discovery_snapshot
     app.state.metrics = metrics
