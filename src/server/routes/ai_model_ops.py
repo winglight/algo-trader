@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from src.common.predictive_runtime import FusionConfig, PredictiveModelState
 from src.server.ai_model_ops import (
     ActivateModelRequest,
     ActivationOverview,
@@ -44,7 +45,6 @@ from src.server.ai_model_ops import (
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.ai_model_ops_store import JobEventStore, JobEvent
 from src.server.predictive_inference import PredictiveInferenceEngine
-from src.strategies.predictive_strategy import FusionConfig, PredictiveModelState
 
 __all__ = ["router", "compat_router"]
 

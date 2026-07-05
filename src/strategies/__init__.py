@@ -15,7 +15,6 @@ __all__ = [
     "MeanReversionStrategy",
     "NewsLlmTradeStrategy",
     "OpeningRangeBreakoutStrategy",
-    "PredictiveStrategy",
     "ScreenerStrategy",
 ]
 
@@ -31,7 +30,6 @@ _MODULE_MAP = {
     "MeanReversionStrategy": "src.strategies.mean_reversion_strategy",
     "NewsLlmTradeStrategy": "src.strategies.news_llm_trade_strategy",
     "OpeningRangeBreakoutStrategy": "src.strategies.orb_fvg",
-    "PredictiveStrategy": "src.strategies.predictive_strategy",
     "ScreenerStrategy": "src.strategies.screener",
 }
 

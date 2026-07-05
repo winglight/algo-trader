@@ -109,6 +109,12 @@ from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
 from src.common.license_state import LocalLicenseManager
+from src.common.predictive_runtime import (
+    FusionConfig,
+    FusionStrategy,
+    PredictiveModelRepository,
+    PredictiveModelState,
+)
 from src.common.service_clients import (
     DiscoveredServiceClientBootstrap,
     DiscoveredServiceClientSpec,
@@ -141,14 +147,6 @@ from .audit_signal_monitor import AuditSignalMonitor
 from .orders_stream import OrdersSnapshotBroadcaster
 from .telemetry import track_server_start
 from .routes import include_routes
-from src.strategies.predictive_strategy import (
-    FusionConfig,
-    FusionStrategy,
-    PredictiveModelRepository,
-    PredictiveModelState,
-)
-
-
 __all__ = ["create_app"]
 
 

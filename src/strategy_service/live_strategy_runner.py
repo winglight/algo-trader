@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Mapping, MutableMapping, Optional
 
-from src.strategies.predictive_strategy import (
+from src.common.predictive_runtime import (
     FusionConfig,
     FusionStrategy,
     PredictiveModelRepository,
