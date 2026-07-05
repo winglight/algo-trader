@@ -16,6 +16,7 @@ import {
   type ReactFlowInstance
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import studioLogo from '../assets/favicon.svg';
 import {
   appendAgentSessionMessage,
   cancelAgentRun,
@@ -500,9 +501,6 @@ const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
 
 const WORKFLOW_TABS: Array<{ key: WorkflowDetailTab; label: string }> = [
   { key: 'designer', label: 'Designer' },
-  { key: 'stage-jobs', label: 'Stage Jobs' },
-  { key: 'checks', label: 'Checks' },
-  { key: 'runs', label: 'Runs' },
   { key: 'backtests', label: 'Backtests' },
   { key: 'simulations', label: 'Simulations' }
 ];
@@ -10614,7 +10612,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           aria-label="Open workspace"
         >
           <div className={styles.brandLogo}>
-            <img src="/favicon.svg" alt="Algo Trader" />
+            <img src={studioLogo} alt="Algo Trader" />
           </div>
           <div className={styles.brandText}>
             <strong>ATI Strategy Studio</strong>
