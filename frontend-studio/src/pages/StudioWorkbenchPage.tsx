@@ -4153,28 +4153,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
   const refreshBase = useCallback(async (preferredWorkflowId?: string | null) => {
     initialWorkspaceIdRef.current = null;
-    const [
-      workflowListResponse,
-      registryResponse,
-      systemInfoResponse,
-      cloudOverviewResponse,
-      cloudSubscriptionResponse,
-      cloudCreditsResponse,
-      creditLedgerResponse
-    ] = await Promise.all([
-      fetchWorkflows({
-        availability: workspaceWorkflowAvailability,
-        query: workspaceWorkflowQuery || undefined,
-        page: 1,
-        pageSize: WORKSPACE_WORKFLOW_PAGE_SIZE
-      }),
-      fetchNodeRegistry(),
-      fetchStudioSystemInfo().catch(() => null),
-      fetchCloudPrincipalOverview().catch(() => null),
-      fetchCloudSubscriptionSummary().catch(() => null),
-      fetchCloudCreditSummary().catch(() => null),
-      fetchCloudCreditLedger({ pageSize: 8 }).catch(() => null)
-    ]);
+    const workflowListResponse = await fetchWorkflows({
+      availability: workspaceWorkflowAvailability,
+      query: workspaceWorkflowQuery || undefined,
+      page: 1,
+      pageSize: WORKSPACE_WORKFLOW_PAGE_SIZE
+    });
 
     const scopedWorkflowIds = new Set(workflowListResponse.items.map((item) => item.workflowId));
     const preferredExistingWorkflowId =
@@ -4182,8 +4166,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
     setWorkspace({
       workspaceId: DEFAULT_WORKSPACE_ID,
-      ownerUserId: cloudOverviewResponse?.user.id ?? 'user_admin',
-      tenantId: cloudOverviewResponse?.tenant.id ?? 'tenant_admin',
+      ownerUserId: 'user_admin',
+      tenantId: 'tenant_admin',
       name: 'Workspace',
       strategyName: 'Workspace',
       notes: null
@@ -4199,13 +4183,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         return nextHistory;
       });
     }
-    setNodeRegistry(registryResponse.items);
-    setSystemInfo(systemInfoResponse);
-    setCloudOverview(cloudOverviewResponse);
-    setCloudSubscription(cloudSubscriptionResponse);
-    setCloudCredits(cloudCreditsResponse ?? cloudSubscriptionResponse?.credits ?? null);
-    setCreditLedger(creditLedgerResponse?.items ?? []);
-    nodeRegistryRef.current = registryResponse.items;
     setSelectedWorkflowId((previous) => {
       if (preferredExistingWorkflowId) {
         return preferredExistingWorkflowId;
@@ -4215,6 +4192,40 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       }
       return workflowListResponse.items[0]?.workflowId ?? null;
     });
+    void (async () => {
+      const registryResponse = await fetchNodeRegistry().catch(() => null);
+      if (registryResponse) {
+        setNodeRegistry(registryResponse.items);
+        nodeRegistryRef.current = registryResponse.items;
+      }
+
+      const systemInfoResponse = await fetchStudioSystemInfo().catch(() => null);
+      setSystemInfo(systemInfoResponse);
+
+      const cloudOverviewResponse = await fetchCloudPrincipalOverview().catch(() => null);
+      setCloudOverview(cloudOverviewResponse);
+      if (cloudOverviewResponse) {
+        setWorkspace((current) => ({
+          ...(current ?? {
+            workspaceId: DEFAULT_WORKSPACE_ID,
+            name: 'Workspace',
+            strategyName: 'Workspace',
+            notes: null
+          }),
+          ownerUserId: cloudOverviewResponse.user.id,
+          tenantId: cloudOverviewResponse.tenant.id
+        }));
+      }
+
+      const cloudSubscriptionResponse = await fetchCloudSubscriptionSummary().catch(() => null);
+      setCloudSubscription(cloudSubscriptionResponse);
+
+      const cloudCreditsResponse = await fetchCloudCreditSummary().catch(() => null);
+      setCloudCredits(cloudCreditsResponse ?? cloudSubscriptionResponse?.credits ?? null);
+
+      const creditLedgerResponse = await fetchCloudCreditLedger({ pageSize: 8 }).catch(() => null);
+      setCreditLedger(creditLedgerResponse?.items ?? []);
+    })();
   }, [workspaceWorkflowAvailability, workspaceWorkflowQuery]);
 
   const handleWorkspaceWorkflowScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
