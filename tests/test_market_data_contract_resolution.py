@@ -1,12 +1,17 @@
-import pytest
 from types import SimpleNamespace
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
+import httpx
+import pytest
 from ib_async import Future
 
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
-from src.market_data.service import MarketDataService, _SubscriptionHandle
+from src.market_data.service import (
+    ContractQualificationServiceUnavailableError,
+    MarketDataService,
+    _SubscriptionHandle,
+)
 
 
 class _EmptyHistoricalClient:
@@ -160,6 +165,40 @@ async def test_resolve_contract_ignores_stale_qualified_index_future_contract(mo
     assert captured["expiry"] == "20260918"
     assert getattr(contract, "conId", None) == 770561201
     assert config.local_symbol == "MNQU6"
+
+
+@pytest.mark.asyncio
+async def test_resolve_contract_stops_after_broker_runner_unavailable(monkeypatch):
+    settings = MarketDataServiceSettings(allow_degraded_mode=True)
+    service = MarketDataService(settings)
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+    )
+    calls: list[object] = []
+
+    class _Client:
+        async def qualify_contract(self, contract):
+            calls.append(contract)
+            raise httpx.ConnectError("[Errno -2] Name or service not known")
+
+    async def fake_ensure_ib_client():
+        return _Client()
+
+    monkeypatch.setattr(service, "_ensure_ib_client", fake_ensure_ib_client)
+
+    with pytest.raises(
+        ContractQualificationServiceUnavailableError,
+        match="broker runner unavailable",
+    ):
+        await service._resolve_contract(config)
+
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio

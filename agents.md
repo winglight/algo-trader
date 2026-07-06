@@ -5,6 +5,7 @@
   - 运行环境是：后端、基础服务、主程序前端在 docker 容器中运行。
   - 后台重启/启动方法：`docker compose -f docker/docker-compose.yml restart`
   - 主程序前端启动/重启方法：`docker compose -f docker/docker-compose.yml up -d frontend` 或 `docker compose -f docker/docker-compose.yml restart frontend`
+  - 容器启停统一由 `service-watchdog` 负责；主 backend、业务服务、前端或其他容器不得直接调用 Docker API / docker CLI 启停业务容器。需要恢复、启动、停止或重启服务时，必须通过 `SERVICE_WATCHDOG_URL` 的 watchdog HTTP action 委托执行。
 - Cloud Studio / Agents 运行方式：
   - Strategy Studio 前端、Strategy Studio 后端和 Agents 服务已迁移到 `cloud/` 项目；容器启动、停止、重启必须使用 `cloud/docker/docker-compose.cloud-platform.yml`，不要再使用 `docker/docker-compose.yml` 中的旧 Studio 容器。
   - 代码位置容易混淆：Cloud Studio 前端源码在仓库根目录 `frontend-studio/`，不在 `cloud/frontend/`；Strategy Studio 后端和 Agents 业务服务源码在仓库根目录 `src/strategy_studio_service/`、`src/agents_service/`，不在 `cloud/backend/src/`。在 `cloud/` 目录下排查 Studio 问题时，需要先回到上一级仓库根目录再找这些目录。
@@ -107,6 +108,7 @@
   - 若 `.env` 未配置，请参考 `.env.example` 复制为 `.env` 并按需修改。
 - 其他关键变量参考根目录 `.env.example`（日志、认证、数据库、特性开关等）。
 - 服务重启托管：在 `.env` 配置 `APP_MANAGED_SERVICES`（示例见 `.env.example`），启用 `POST /services/strategy/restart` 能重启策略服务。
+- 容器控制边界：`APP_MANAGED_SERVICES` 可把服务声明为 `restart_mode=watchdog`；此时主 backend 只调用 watchdog，不读取或操作 `docker_container` / `docker_host`。所有 Docker 容器元数据和启停权限集中在 `service-watchdog` 的 `SERVICE_WATCHDOG_SERVICES` 中维护。
 
 ## 日志与运行信息
 

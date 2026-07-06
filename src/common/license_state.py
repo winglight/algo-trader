@@ -41,11 +41,15 @@ SERVICE_NAME_ALIASES = {
     "sim": "simulation",
     "market-data": "market_data",
     "market-data-service": "market_data",
+    "broker-runner": "broker_runner",
+    "broker-runner-service": "broker_runner",
+    "broker_runner": "broker_runner",
     "service-watchdog": "service-watchdog",
 }
 
 BASE_ALLOWED_SERVICES = [
     "api",
+    "broker_runner",
     "account",
     "orders",
     "market_data",
@@ -70,9 +74,9 @@ BOOTSTRAP_ALLOWED_SERVICES = [
 ]
 
 CLOUD_TO_LOCAL_SERVICE_MAP = {
-    "core": ["api", "account", "frontend", "service-watchdog"],
-    "market_data": ["market_data"],
-    "orders": ["orders"],
+    "core": ["api", "broker_runner", "account", "frontend", "service-watchdog"],
+    "market_data": ["market_data", "broker_runner"],
+    "orders": ["orders", "broker_runner"],
     "risk": ["risk"],
     "strategy": ["strategy"],
     "studio": ["strategy_studio", "strategy_spec"],
@@ -80,6 +84,8 @@ CLOUD_TO_LOCAL_SERVICE_MAP = {
     "audit": ["audit"],
     "simulation": ["simulation"],
 }
+
+BROKER_RUNNER_DEPENDENT_SERVICES = frozenset({"account", "orders", "market_data"})
 
 
 def local_license_controls_enabled() -> bool:
@@ -282,6 +288,20 @@ def _local_services_from_cloud(cloud_services: list[Any]) -> list[str]:
             normalized = normalize_service_name(service)
             if normalized and normalized not in result:
                 result.append(normalized)
+    return _expand_allowed_services(result)
+
+
+def _expand_allowed_services(services: list[Any]) -> list[str]:
+    result: list[str] = []
+    for item in services:
+        normalized = normalize_service_name(str(item))
+        if normalized and normalized not in result:
+            result.append(normalized)
+    if (
+        "broker_runner" not in result
+        and any(service in result for service in BROKER_RUNNER_DEPENDENT_SERVICES)
+    ):
+        result.append("broker_runner")
     return result
 
 
@@ -319,7 +339,7 @@ def _cloud_runtime_lease_to_local(
 def _default_state() -> dict[str, Any]:
     install_secret = ensure_install_secret()
     now = _utc_now()
-    allowed_services = list(PRO_ALLOWED_SERVICES)
+    allowed_services = _expand_allowed_services(list(PRO_ALLOWED_SERVICES))
     return {
         "license_state": "trialing",
         "environment_id": None,
@@ -380,7 +400,7 @@ def _bypass_state(base_state: Mapping[str, Any] | None = None) -> dict[str, Any]
     seed = dict(base_state or {})
     install_secret = ensure_install_secret()
     now = _utc_now()
-    allowed_services = list(PRO_ALLOWED_SERVICES)
+    allowed_services = _expand_allowed_services(list(PRO_ALLOWED_SERVICES))
     subscription = dict(seed.get("subscription") or {})
     subscription.update(
         {
@@ -624,6 +644,9 @@ class LocalLicenseManager:
                     state["binding_grace_expires_at"] = (
                         legacy_installed_at + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
                     ).isoformat()
+            state["allowed_services"] = _expand_allowed_services(
+                list(state.get("allowed_services") or [])
+            )
             state["available_plans"] = build_plan_catalog(state.get("plan_overrides"))
             state["service_policies"] = _service_policies(
                 list(state.get("allowed_services") or [])
@@ -641,6 +664,9 @@ class LocalLicenseManager:
         with self._lock:
             mutable = dict(state)
             mutable["updated_at"] = _utc_now().isoformat()
+            mutable["allowed_services"] = _expand_allowed_services(
+                list(mutable.get("allowed_services") or [])
+            )
             mutable["available_plans"] = build_plan_catalog(mutable.get("plan_overrides"))
             mutable["service_policies"] = _service_policies(
                 list(mutable.get("allowed_services") or [])

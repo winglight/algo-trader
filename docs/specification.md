@@ -77,6 +77,10 @@
   - 业务服务必须暴露专用的幂等 HTTP 触发接口，在接口内完成开关判断、业务校验、幂等保护、执行记录与审计日志。
   - 新增或调整调度任务时，必须同步更新 `docs/service_scheduler.md` 和部署配置。
   - 禁止在业务服务内新增常驻 cron loop、APScheduler、Celery beat、容器 crontab 或前端轮询来实现项目内业务定时任务；已有业务服务内置调度必须迁移到统一 HTTP Scheduler。
+- 业务容器启停必须统一收敛到 `service-watchdog`：
+  - `service-watchdog` 是唯一允许直接调用 Docker API / docker CLI 对业务容器执行 start、stop、restart 的组件。
+  - 主 backend、各业务服务、前端和其他容器不得直接操作 Docker 容器；需要恢复或重启服务时必须通过 `SERVICE_WATCHDOG_URL` 调用 watchdog HTTP action。
+  - 主 backend 的 `APP_MANAGED_SERVICES` 可以声明 `restart_mode=watchdog`，但不得要求 backend 持有 `docker_container` / `docker_host` 元数据；容器元数据和 Docker 访问权限集中配置在 watchdog 的 `SERVICE_WATCHDOG_SERVICES`。
 - 服务间 HTTP 调用约定统一复用 `src/server/service_client_retry.py`：
   - 所有下游客户端必须在请求前执行就绪探测（`await_service_readiness` + `GET /healthz`），仅在服务状态可用后发起业务请求。
   - 请求重试必须走 `request_with_retry`，并使用指数退避（`retry_backoff * 2**attempt`，受 `retry_max_backoff` 上限约束）。

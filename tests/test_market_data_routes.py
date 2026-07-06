@@ -18,6 +18,7 @@ from src.market_data.routes.subscription import router as subscription_router
 from src.market_data.routes.system import router as system_router
 from src.market_data.service import (
     ActiveSubscriptionSnapshot,
+    ContractQualificationServiceUnavailableError,
     MarketDataService,
     SubscriptionUpsertResult,
 )
@@ -315,6 +316,41 @@ def test_subscription_start_rejects_legacy_bar_stream_without_timeframe() -> Non
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "bar_timeframe is required" in response.text
     assert service.calls == []
+
+
+def test_subscription_start_maps_contract_qualification_service_unavailable_to_503() -> None:
+    class _Service(_FakeSubscriptionService):
+        async def upsert_subscription(
+            self,
+            config: MarketDataSubscription,
+            *,
+            replace_subscription_id: str | None = None,
+            owner_id: str | None = None,
+            force_restart: bool = False,
+        ) -> SubscriptionUpsertResult:
+            _ = (config, replace_subscription_id, owner_id, force_restart)
+            raise ContractQualificationServiceUnavailableError(
+                "Unable to qualify contract for MNQ|bar_5m; broker runner unavailable"
+            )
+
+    service = _Service()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "MNQ",
+                "sec_type": "FUT",
+                "owner_id": "frontend",
+                "source": "frontend",
+                "enable_bars": True,
+                "bar_timeframe": "bar_5m",
+            },
+        )
+
+    assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+    assert "broker runner unavailable" in response.text
 
 
 def test_subscription_start_prefers_exact_subscription_id_over_symbol_match() -> None:

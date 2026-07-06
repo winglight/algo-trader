@@ -57,6 +57,8 @@ _LICENSE_SERVICE_NAME_MAP = {
     "agents-service": "agents",
     "audit-service": "audit",
     "market-data": "market_data",
+    "broker-runner": "broker_runner",
+    "broker-runner-service": "broker_runner",
 }
 
 _strategy_stream_watchdog_module: Any | None = None
@@ -1804,12 +1806,39 @@ async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:
             continue
         if not status_payload.get("exists") or not status_payload.get("running"):
             continue
-        result = await controller.container_action(target.docker_container, "stop")
+        try:
+            result = await controller.container_action(target.docker_container, "stop")
+        except Exception as exc:
+            _log(
+                f"failed to stop unlicensed container for service={target.name} "
+                f"container={target.docker_container}: {exc}"
+            )
+            continue
         if result.get("succeeded"):
             _log(
                 f"stopped unlicensed container for service={target.name} "
                 f"container={target.docker_container}"
             )
+            if normalized == "broker_runner":
+                await _publish_watchdog_notification_async(
+                    title="需要绑定云端用户",
+                    message=(
+                        "broker runner 服务已停止：本地运行环境超过绑定宽限期或当前授权未包含该服务。"
+                        "请在主程序右上角绑定云端用户后再恢复交易服务。"
+                    ),
+                    level="warning",
+                    metadata={
+                        "service": target.name,
+                        "normalized_service": normalized,
+                        "container": target.docker_container,
+                        "action": "stop",
+                        "reason": "license_binding_required",
+                        "source": "service-watchdog",
+                        "license_state": snapshot.get("license_state"),
+                        "activation_required": bool(snapshot.get("activation_required")),
+                        "timestamp": _utc_now().isoformat(),
+                    },
+                )
         else:
             _log(
                 f"failed to stop unlicensed container for service={target.name} "

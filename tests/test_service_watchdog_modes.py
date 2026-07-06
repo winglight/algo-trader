@@ -10,6 +10,11 @@ import tools.service_watchdog as service_watchdog
 import tools as tools_pkg
 
 
+def test_license_service_name_normalizes_broker_runner() -> None:
+    assert service_watchdog._normalize_license_service_name("broker-runner") == "broker_runner"
+    assert service_watchdog._normalize_license_service_name("broker-runner-service") == "broker_runner"
+
+
 def test_parse_services_supports_docker_metadata() -> None:
     raw = (
         "api|http://backend:8000/healthz||"
@@ -118,6 +123,64 @@ def test_publish_watchdog_notification_posts_to_backend(monkeypatch) -> None:
     payload = json.loads(request.data.decode("utf-8"))
     assert payload["category"] == "system"
     assert payload["metadata"]["service"] == "market-data"
+
+
+def test_unlicensed_broker_runner_stop_publishes_binding_notification(monkeypatch) -> None:
+    notifications: list[dict[str, object]] = []
+
+    class _FakeManager:
+        def snapshot(self):
+            return {
+                "license_state": "expired_hard",
+                "activation_required": True,
+                "allowed_services": [],
+            }
+
+        def should_force_shutdown(self):
+            return True
+
+    class _FakeController:
+        def __init__(self, *, host: str, timeout: float) -> None:
+            assert host == "unix:///var/run/docker.sock"
+            assert timeout == 5.0
+
+        async def fetch_container_status(self, container: str):
+            assert container == "algo-trader-broker-runner"
+            return {"exists": True, "running": True}
+
+        async def container_action(self, container: str, action: str):
+            assert container == "algo-trader-broker-runner"
+            assert action == "stop"
+            return {"succeeded": True}
+
+    async def _fake_notify(**kwargs):  # type: ignore[no-untyped-def]
+        notifications.append(kwargs)
+
+    monkeypatch.setattr(service_watchdog.LocalLicenseManager, "default", lambda: _FakeManager())
+    monkeypatch.setattr(service_watchdog, "DockerRuntimeController", _FakeController)
+    monkeypatch.setattr(service_watchdog, "_publish_watchdog_notification_async", _fake_notify)
+
+    asyncio.run(
+        service_watchdog._enforce_license_targets(
+            [
+                service_watchdog.ServiceTarget(
+                    name="broker-runner",
+                    health_url="http://127.0.0.1:8110/healthz",
+                    docker_container="algo-trader-broker-runner",
+                    docker_host="unix:///var/run/docker.sock",
+                )
+            ]
+        )
+    )
+
+    assert notifications
+    notification = notifications[0]
+    assert notification["title"] == "需要绑定云端用户"
+    assert notification["level"] == "warning"
+    metadata = notification["metadata"]
+    assert metadata["normalized_service"] == "broker_runner"
+    assert metadata["reason"] == "license_binding_required"
+    assert metadata["activation_required"] is True
 
 
 def test_ib_gateway_restart_notification_preserves_reason(monkeypatch) -> None:

@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from src.market_data.config import MarketDataSubscription
 from src.market_data.service import (
     ContractQualificationError,
+    ContractQualificationServiceUnavailableError,
     ActiveSubscriptionSnapshot,
     MarketDataService,
     MarketDataServiceError,
@@ -914,6 +915,25 @@ async def start_subscription(
                         replace_subscription_id=replace_subscription_id,
                         owner_id=owner_token,
                     )
+            except ContractQualificationServiceUnavailableError as exc:
+                LOGGER.warning(
+                    "Failed to start subscription because contract qualification service is unavailable: %s",
+                    exc,
+                    extra={
+                        "subscription_id": payload.subscription_id,
+                        "symbol": symbol_key,
+                        "sec_type": sec_type_value,
+                        "exchange": exchange_value,
+                        "currency": payload.currency,
+                        "local_symbol": payload.local_symbol,
+                        "owner_id": payload.owner_id,
+                        "source": payload.source,
+                        "stream": stream,
+                    },
+                )
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+                ) from exc
             except ContractQualificationError as exc:
                 LOGGER.warning(
                     "Failed to start subscription due to contract qualification error: %s",

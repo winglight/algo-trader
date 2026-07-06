@@ -27,6 +27,7 @@ from ib_async import Contract, TagValue, ScannerSubscription
 from src.common.runtime_control import invoke_runtime_action
 from src.common.broker import (
     BrokerCapabilityError,
+    BrokerConnectionError,
     BrokerClientSupervisor,
     BrokerRunnerClient,
     DOMLevel,
@@ -959,6 +960,33 @@ def _is_dom_qualification_error(message: Any) -> bool:
     return any(token in text for token in tokens)
 
 
+def _is_contract_qualification_service_unavailable(exc: BaseException) -> bool:
+    if isinstance(
+        exc,
+        (
+            BrokerConnectionError,
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.PoolTimeout,
+            httpx.ReadTimeout,
+            httpx.RemoteProtocolError,
+        ),
+    ):
+        return True
+    text = _normalise_error_text(exc)
+    if not text:
+        return False
+    tokens = (
+        "name or service not known",
+        "temporary failure in name resolution",
+        "nodename nor servname provided",
+        "connection refused",
+        "all connection attempts failed",
+        "network is unreachable",
+    )
+    return any(token in text for token in tokens)
+
+
 def _is_dom_reset_error(message: Any) -> bool:
     text = _normalise_error_text(message)
     if not text:
@@ -1117,6 +1145,7 @@ def _select_qualified_contract(payload: Any) -> Contract | None:
 __all__ = [
     "MarketDataServiceError",
     "ContractQualificationError",
+    "ContractQualificationServiceUnavailableError",
     "SubscriptionNotFoundError",
     "SymbolSubscriptionError",
     "SymbolSubscriptionNotFoundError",
@@ -1132,6 +1161,10 @@ class MarketDataServiceError(RuntimeError):
 
 class ContractQualificationError(MarketDataServiceError):
     """Raised when a contract cannot be qualified by the IB API."""
+
+
+class ContractQualificationServiceUnavailableError(ContractQualificationError):
+    """Raised when contract qualification cannot reach the broker service."""
 
 
 class SubscriptionNotFoundError(MarketDataServiceError):
@@ -5301,6 +5334,7 @@ class MarketDataService:
                             qualified_payload = await qualifier(candidate)
                         except Exception as exc:
                             last_exc = exc
+                            service_unavailable = _is_contract_qualification_service_unavailable(exc)
                             LOGGER.warning(
                                 "Contract qualification attempt failed for %s: %s",
                                 config.subscription_id,
@@ -5312,6 +5346,12 @@ class MarketDataService:
                                     "snapshot": snapshot,
                                 },
                             )
+                            if service_unavailable:
+                                message = (
+                                    "Unable to qualify contract for "
+                                    f"{config.subscription_id}; broker runner unavailable"
+                                )
+                                raise ContractQualificationServiceUnavailableError(message) from exc
                             continue
 
                         resolved_contract = _select_qualified_contract(qualified_payload)
@@ -5369,6 +5409,8 @@ class MarketDataService:
                             if last_exc is not None:
                                 raise ContractQualificationError(message) from last_exc
                             raise ContractQualificationError(message)
+            except ContractQualificationServiceUnavailableError:
+                raise
             except Exception as exc:
                 if self.settings.allow_degraded_mode:
                     LOGGER.warning(
