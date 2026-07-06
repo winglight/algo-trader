@@ -1332,8 +1332,8 @@ def default_workflow_nodes() -> list[StrategyStudioLegacyWorkflowNode]:
         StrategyStudioLegacyWorkflowNode(
             nodeId="signal-plan",
             stageId="signal",
-            title="交易信号",
-            description="为排名第一的机会生成买卖方向、买入价、止盈价、止损价。",
+            title="研究信号",
+            description="为排名第一的研究机会生成方向假设、观察价位、风险边界和退出情景，供用户自行判断。",
             promptTemplateId="strategy-studio-signal-default",
             config={
                 "emit_fields": ["action", "entry_price", "take_profit", "stop_loss", "reason"],

@@ -277,6 +277,7 @@ async def _publish_restart_notification(
     status_text = "已完成" if succeeded else "未完成"
     message = (
         f"{service_name} 服务重启{status_text}。"
+        f"此通知仅表示本地研究、回测、模拟或 paper 交易环境的服务状态变化。"
         f"时间：{occurred_at.isoformat()}。原因：{reason}"
     )
     if error:

@@ -310,7 +310,7 @@ const TEMPLATE_DETAILS: Record<string, { label: string; tooltip: string; stages:
 
 const TEMPLATE_GOALS: Record<string, string> = {
   deployment_readiness:
-    '目标是判断当前 StrategySpec 是否具备 paper/live 前的部署条件，并定位问题主要来自 signal、Risk、Exit Engine 还是 Order Spec。',
+    '目标是判断当前 StrategySpec 是否具备 paper trading 前的研究与回测条件，并定位问题主要来自 signal、Risk、Exit Engine 还是 Order Spec。',
   signal_diagnostics:
     '目标是诊断趋势判断稳定性和信号频率，重点检查 raw signals、spacing、多周期一致性和参数敏感性。',
   execution_readiness:
@@ -319,7 +319,7 @@ const TEMPLATE_GOALS: Record<string, string> = {
 
 const TEMPLATE_CONCLUSIONS: Record<string, string> = {
   deployment_readiness:
-    '报告会给出 ready / watch / not_ready 结论、各阶段差异、部署风险，以及是否需要调整 Risk、EE、Order 或策略参数。',
+    '报告会给出 ready / watch / not_ready 结论、各阶段差异、paper 验证风险，以及是否需要调整 Risk、EE、Order 或策略参数。',
   signal_diagnostics:
     '报告会给出信号是否过密、趋势是否不稳定、哪些参数组合更接近目标信号频率，以及推荐的 signalPolicy / filter 调整。',
   execution_readiness:

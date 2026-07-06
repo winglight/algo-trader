@@ -742,7 +742,7 @@ const TIMEZONE_OPTIONS = ['America/New_York', 'UTC', 'America/Chicago', 'America
 const INSTRUMENT_OPTIONS = ['futures', 'equity', 'option', 'crypto', 'forex'];
 const DATA_MODE_OPTIONS = ['historical', 'realtime', 'replay', 'inline'];
 const ORDER_TYPE_OPTIONS = ['market', 'limit', 'stop', 'stop_limit', 'marketable_limit'];
-const RUNTIME_MODE_OPTIONS = ['research', 'backtest', 'paper', 'live', 'replay'];
+const RUNTIME_MODE_OPTIONS = ['research', 'backtest', 'paper', 'replay'];
 const DIRECTION_OPTIONS = ['long', 'short', 'long_short'];
 const RULE_LAYER_OPTIONS = ['risk', 'profit', 'state'];
 const RISK_SCOPE_OPTIONS = ['strategy', 'position', 'order', 'symbol', 'account'];
@@ -1596,7 +1596,7 @@ const getOrderTemplateDetail = (templateId: string): TemplateHoverDetail => {
         summary: `${humanizeTemplateKey(templateId)} order template.`,
         goal: 'Provide a reusable order routing and guard configuration.',
         usage: 'Use when you want consistent entry and exit execution behavior across workflows.',
-        strategyTypes: 'General-purpose live, paper, and replay execution.'
+        strategyTypes: 'General-purpose research, paper, and replay execution.'
       };
   }
 };
@@ -1606,7 +1606,7 @@ const simulationTypeStrategyTypes = (simulationType: string | null): string => {
     case 'HISTORICAL_REPLAY':
       return 'Research validation, deterministic backtest-like replay, parameter calibration.';
     case 'DRY_RUN_SHADOW':
-      return 'Paper trading, live shadow validation, broker-safe production rehearsal.';
+      return 'Paper trading, dry-run shadow validation, and broker-safe paper rehearsal.';
     case 'COUNTERFACTUAL_BATCH':
       return 'Scenario comparison, what-if analysis, strategy sensitivity studies.';
     default:
@@ -1632,9 +1632,9 @@ const getSimulationTemplateDetail = (
   }
   if (templateId === 'simulation_template.shadow_live') {
     return {
-      summary: 'Creates a dry-run shadow profile that listens to live feeds without sending real orders.',
-      goal: 'Measure live behavior and decision quality safely before enabling production trading.',
-      usage: 'Use when promoting a strategy from paper validation toward live readiness.',
+      summary: 'Creates a dry-run shadow profile that listens to market feeds without submitting real-account orders.',
+      goal: 'Measure paper behavior and decision quality safely before further manual review.',
+      usage: 'Use when extending a strategy from backtest review toward paper validation.',
       strategyTypes: simulationTypeStrategyTypes('DRY_RUN_SHADOW')
     };
   }
@@ -1946,13 +1946,13 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
       summary: 'Minimum price increment represented by one tick for this symbol.',
       goal: 'Converts tick-based execution settings into actual price offsets.',
       usage: 'Use the contract or venue tick size. MNQ/NQ/ES commonly use 0.25; many equities use 0.01; low-priced or FX/crypto symbols may use 0.001 or smaller.',
-      strategyTypes: 'Review when changing symbols, asset class, exchange, or when live quotes show a finer price grid.'
+      strategyTypes: 'Review when changing symbols, asset class, exchange, or when paper account quotes show a finer price grid.'
     },
     'order.rejectStaleQuoteSeconds': {
       summary: 'Maximum quote age allowed before rejecting an order.',
       goal: 'Avoids sending orders using stale market data.',
       usage: 'Set tighter values for fast strategies and looser values for slow historical replay.',
-      strategyTypes: 'Suggested: 3-10 seconds for live/paper intraday execution.'
+      strategyTypes: 'Suggested: 3-10 seconds for paper intraday execution.'
     },
     'order.limitFormula': {
       summary: 'Price reference used when generating limit prices.',
@@ -1964,12 +1964,12 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
       summary: 'Fallback behavior when the preferred order cannot be priced or filled.',
       goal: 'Defines whether the runtime rejects, reprices once, or stops trying.',
       usage: 'Use reject for strict price control and reprice once when fill probability matters.',
-      strategyTypes: 'Suggested: REJECT_IF_NO_PRICE for research; REPRICE_ONCE for controlled live/paper execution.'
+      strategyTypes: 'Suggested: REJECT_IF_NO_PRICE for research; REPRICE_ONCE for controlled paper execution.'
     },
     'order.orderType': {
       summary: 'Default order type for generated orders.',
       goal: 'Controls the base execution instruction sent by the runtime.',
-      usage: 'Keep market only for simulation/paper-safe flows unless live order behavior is explicitly reviewed.',
+      usage: 'Keep market only for simulation or paper-safe flows after manual review.',
       strategyTypes: 'Suggested: limit for price-sensitive flows; market for replay-only assumptions.'
     },
     'order.timeInForce': {
@@ -1979,9 +1979,9 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
       strategyTypes: 'Recommended: DAY for current futures and equity research workflows.'
     },
     'order.allowLiveOrders': {
-      summary: 'Allows this order spec to be used for live order submission.',
-      goal: 'Prevents research or paper-only specs from accidentally being used for live trading.',
-      usage: 'Leave disabled until the full workflow has completed paper validation and review.',
+      summary: 'Legacy compatibility flag; local workflows should keep it disabled.',
+      goal: 'Keeps Strategy Studio focused on research, backtests, simulations, and paper account review.',
+      usage: 'Leave disabled for local Strategy Studio workflows.',
       strategyTypes: 'Recommended: disabled for Strategy Studio draft workflows.'
     },
     'order.requiresHumanReview': {
@@ -1992,9 +1992,9 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
     },
     'order.exitProtectionEnabled': {
       summary: 'Enables the common Order Runner exit-protection flow.',
-      goal: 'Lets live, backtest, and simulation runtimes interpret the same stop-exit execution contract.',
+      goal: 'Lets research, backtest, paper, and simulation runtimes interpret the same stop-exit execution contract.',
       usage: 'Enable when EE stop exits should be converted into managed MKT/LMT execution plans.',
-      strategyTypes: 'Recommended for paper/live futures workflows that cannot use broker-side stop orders.'
+      strategyTypes: 'Recommended for paper futures workflows that cannot use broker-side stop orders.'
     },
     'order.preExitTicks': {
       summary: 'Number of ticks before the target stop where the runner starts exit execution.',
@@ -2012,7 +2012,7 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
       summary: 'How long the runner waits before replacing an unfilled limit exit attempt.',
       goal: 'Keeps stale limit exits from sitting while price moves away.',
       usage: 'Use shorter timeouts for fast exits and longer timeouts for slower replay/backtest flows.',
-      strategyTypes: 'Suggested: 300-800 ms for urgent paper/live exits.'
+      strategyTypes: 'Suggested: 300-800 ms for urgent paper exits.'
     },
     'order.retryMaxAttempts': {
       summary: 'Maximum number of limit attempts before the runner stops or requests fallback.',
@@ -2058,9 +2058,9 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
     },
     'simulation.type': {
       summary: 'Simulation engine mode for the selected profile.',
-      goal: 'Controls whether the profile replays history, shadows live data, or runs counterfactual sweeps.',
+      goal: 'Controls whether the profile replays history, shadows market data in dry-run mode, or runs counterfactual sweeps.',
       usage: 'Choose the mode that matches the validation question being answered.',
-      strategyTypes: 'Suggested: HISTORICAL_REPLAY for backtest-like review, DRY_RUN_SHADOW for paper/live observation.'
+      strategyTypes: 'Suggested: HISTORICAL_REPLAY for backtest-like review, DRY_RUN_SHADOW for paper observation.'
     },
     'simulation.templateId': {
       summary: 'Template identifier used to seed or track this simulation configuration.',
@@ -7632,12 +7632,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   workflowConfig: {
                     ...(current.workflowConfig ?? {}),
                     runtimeMode: event.target.value as StudioWorkflowDefinition['executionProfile']['mode'],
-                    liveTradingEnabled: event.target.value === 'live'
+                    liveTradingEnabled: false
                   }
                 }))
               }
             >
-              {['research', 'backtest', 'paper', 'live', 'replay'].map((item) => (
+              {RUNTIME_MODE_OPTIONS.map((item) => (
                 <option key={item} value={item}>{item}</option>
               ))}
             </select>
@@ -8278,14 +8278,14 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         placeholder="Reject stale quote seconds"
                       />
                     </FieldInfoWrap>
-                    <FieldInfoWrap label="Allow live orders" detail={getSpecFieldDetail('order.allowLiveOrders')}>
+                    <FieldInfoWrap label="Legacy live-order flag" detail={getSpecFieldDetail('order.allowLiveOrders')}>
                       <label className={styles.formToggle}>
                         <input
                           type="checkbox"
                           checked={Boolean(orderDefaultsDraft.allowLiveOrders)}
                           onChange={(event) => setSpecEditorDraft((current) => updateOrderNestedField(current, 'defaults', 'allowLiveOrders', event.target.checked))}
                         />
-                        <span>Allow live submission</span>
+                        <span>Keep disabled for local workflows</span>
                       </label>
                     </FieldInfoWrap>
                     <FieldInfoWrap label="Human review" detail={getSpecFieldDetail('order.requiresHumanReview')}>
@@ -9782,12 +9782,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   workflowConfig: {
                     ...(current.workflowConfig ?? {}),
                     runtimeMode: event.target.value as StudioWorkflowDefinition['executionProfile']['mode'],
-                    liveTradingEnabled: event.target.value === 'live'
+                    liveTradingEnabled: false
                   }
                 }))
               }
             >
-              {['research', 'backtest', 'paper', 'live', 'replay'].map((item) => (
+              {RUNTIME_MODE_OPTIONS.map((item) => (
                 <option key={item} value={item}>
                   {item}
                 </option>
