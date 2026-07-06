@@ -27,7 +27,6 @@ _LAZY_EXPORTS = {
     "StrategyPerformanceRepository": (".performance_repository", "StrategyPerformanceRepository"),
     "RedisMetricsStore": (".metrics_store", "RedisMetricsStore"),
     "DomRuntimeTelemetryService": (".runtime", "DomRuntimeTelemetryService"),
-    "DomMomentumStrategy": (".templates", "DomMomentumStrategy"),
     "MeanReversionStrategy": (".templates", "MeanReversionStrategy"),
 }
 

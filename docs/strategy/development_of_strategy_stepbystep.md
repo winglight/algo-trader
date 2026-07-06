@@ -2,16 +2,6 @@
 
 ## 1. Understand Built-in Strategy Categories
 
-### DOM Structure Strategies
-- Implemented by `DomStructureStrategy`, combining market structure signals with risk controls.
-- Focus on DOM (depth-of-market) snapshots, structure windows, stacking intensity, and circuit breakers.
-- Provided configuration keys: subscription symbols, structure window size, structural trend thresholds, order book imbalance thresholds, etc.
-- Adaptive quantile baselines now default to 0.75 for OFI and stacking intensity, 0.70 for long-side OBI, and 0.30 for short-side OBI so new deployments benefit from tuned blending targets out of the box.
-
-### DOM Momentum Strategies
-- Implemented by `DomMomentumStrategy`, which mixes `DOMSubscriptionStrategy` (data intake) and `StrategyTemplate` (metadata and scheduling).
-- Monitor the difference between bid and ask depth, apply cooldown timers, and emit buy/sell signals when momentum criteria are met.
-
 ### Mean Reversion Strategies
 - Implemented by `MeanReversionStrategy`, combining `CandleSubscriptionStrategy` with `StrategyTemplate`.
 - Aggregate candles, compute rolling z-scores, and generate entry/exit signals when thresholds are crossed while managing signal queues.
@@ -25,14 +15,13 @@
 
 ## 3. Strategy Templates vs. Data Subscription Types
 - **Strategy Templates (`StrategyTemplate`)**: define parameters, defaults, metadata, and core trading logic. They can run on any data source, including specialized services.
-- **Data Subscription Types**: classes such as `DOMSubscriptionStrategy` or `CandleSubscriptionStrategy` handle connectivity to market data (Redis DOM stream, candle aggregation, etc.) and event dispatching.
-- Most concrete strategies use multiple inheritance to combine a data subscription class with `StrategyTemplate`. Example: `DomMomentumStrategy` inherits from both to reuse data plumbing and expose strategy parameters.
+- **Data Subscription Types**: classes such as `CandleSubscriptionStrategy` handle connectivity to market data (candle aggregation, etc.) and event dispatching.
+- Concrete strategies can use multiple inheritance to combine a data subscription class with `StrategyTemplate` when they need shared data plumbing and template metadata.
 
 ## 4. Building a New Strategy
 1. **Choose the Data Intake Layer**  
-   - Use `DOMSubscriptionStrategy` for DOM snapshots.  
    - Use `CandleSubscriptionStrategy` for candle aggregates.  
-   - For custom services (e.g., DOM structure engine), inherit directly from `StrategyTemplate` and declare dependencies in `set_dependencies`.
+   - For custom services, inherit directly from `StrategyTemplate` and declare dependencies in `set_dependencies`.
 2. **Define Metadata and Parameters**  
    - Provide `strategy_type`, `identifier`, `name`, and descriptive text.  
    - Supply `default_parameters` and `parameter_definitions` to control runtime defaults and UI presentation.  
@@ -71,11 +60,6 @@
   strategy starts, the runner subscribes to the requested symbol/timeframe on the
   market data services so that price events continue to arrive. No DOM or candle
   mixin is required for this lifecycle.
-- The DOM stale-refresh monitor now calls `RedisDomService.refresh_symbol()`
-  directly. Because the service can pull an ad-hoc snapshot even if no strategy
-  has registered the symbol, templates no longer need to inject the DOM service
-  simply to keep background refreshes enabled.
-
 ### Configuring and Deploying
 1. **Template Discovery** – Place `PredictiveStrategy` (or any subclass) under
    `src/strategies`. Restart the strategy service so
@@ -105,37 +89,37 @@
   subclass to tweak fusion logic or decision boundaries while keeping the rest
   of the pipeline unchanged.
 
-## 6. Example: Customizing a DOM Structure Strategy
-You can adjust `DomStructureStrategy` parameters without rewriting its logic.
+## 6. Example: Customizing a Mean Reversion Strategy
+You can adjust `MeanReversionStrategy` parameters without rewriting its logic.
 
 ```python
 from dataclasses import dataclass
 from src.strategy.types import StrategyIdentifier
-from src.strategies.templates import DomStructureStrategy
+from src.strategies.mean_reversion_strategy import MeanReversionStrategy
 
 @dataclass
-class TestDom1(DomStructureStrategy):
-    """DOM structure variant with custom default configuration."""
+class TestMeanReversion(MeanReversionStrategy):
+    """Mean reversion variant with custom default configuration."""
 
-    name: str = "Test DOM 1"
-    identifier: StrategyIdentifier = "test_dom_1"
-    strategy_type: str = "test_dom_1"
+    name: str = "Test Mean Reversion"
+    identifier: StrategyIdentifier = "test_mean_reversion"
+    strategy_type: str = "test_mean_reversion"
 
     # Option 1: override field defaults directly
     cooldown_seconds: float = 5.0
-    trend_threshold: float | None = 0.8
+    entry_zscore: float = 2.0
 
     # Option 2: override default parameters in bulk
     default_parameters = {
-        **DomStructureStrategy.default_parameters,
+        **MeanReversionStrategy.default_parameters,
         "cooldown_seconds": 5.0,
-        "trend_threshold": 0.8,
-        "obi_long_threshold": 0.65,
+        "entry_zscore": 2.0,
+        "exit_zscore": 0.5,
     }
 ```
 
 ### How It Works
-- Inheriting from `DomStructureStrategy` preserves its lifecycle hooks and data subscriptions.
+- Inheriting from `MeanReversionStrategy` preserves its lifecycle hooks and candle subscriptions.
 - Overriding `default_parameters` updates the values shown in UIs/APIs when creating the strategy.
 - A unique `strategy_type` ensures proper registration and configuration persistence.
 - After placing this class under `src/strategies`, restart the service and create an instance via the REST API or console to run with the new defaults.
@@ -147,4 +131,3 @@ class TestDom1(DomStructureStrategy):
 - [ ] Dependencies declared in `set_dependencies`.  
 - [ ] Market data subscriptions verified.  
 - [ ] Strategy registered and start-up validated via logs/telemetry.
-

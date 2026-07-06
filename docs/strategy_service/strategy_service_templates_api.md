@@ -1,14 +1,13 @@
 # Strategy 服务策略模板与 API 实现说明
 
 ## 1. 目标
-- 基于策略基座扩展 DOM 动量与均值回归两个模板策略，提供可调整参数、信号生成与订单输出能力。
+- 基于策略基座扩展 Candle 与均值回归等模板策略，提供可调整参数、信号生成与订单输出能力。
 - 构建 `StrategyRegistry`、`StrategyRunner`、`StrategyMetricsScheduler`、`StrategyPerformanceService` 等核心组件，串联策略生命周期与实时指标刷新。
 - 暴露 `/strategies` REST API，支持策略的创建、启停、参数与日程更新，以及绩效与实时指标查询。
 - 配套单元测试验证模板策略信号、运行器调度、指标汇总与 API CRUD 流程。
 
 ## 2. 核心模块
 ### 2.1 策略模板
-- `DomMomentumStrategy` 根据买卖盘压力差生成买入/卖出信号，提供阈值、下单数量、冷却时间等参数并缓存信号待执行。【F:src/strategy/templates.py†L58-L122】
 - `MeanReversionStrategy` 维护滚动价格窗口计算 Z-Score，当偏离均值达到阈值时开仓，在回归阈值内时平仓，订单通过异步队列产出。【F:src/strategy/templates.py†L125-L210】
 
 ### 2.2 注册与运行
@@ -32,4 +31,4 @@
 ## 4. 后续建议
 - 与 Orders、Risk 服务对接，在 `StrategyRunner` 的订单回调中串联风控校验与真实下单。
 - 将 `StrategyMetricsScheduler` 接入 Redis 或时序数据库，以便主程序与前端读取一致的实时指标。
-- 扩展策略模板基线（如 Buy-the-dip、DOM 共振）并通过配置驱动注册，便于未来模板库扩展。
+- 扩展策略模板基线（如 Buy-the-dip、ORB、VWAP 均值回归）并通过配置驱动注册，便于未来模板库扩展。

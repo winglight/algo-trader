@@ -69,7 +69,6 @@ from src.database import StrategyFeedbackRepository
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.logs import LogReader, LogEntry
 from src.strategies.candle import CandleSubscriptionStrategy
-from src.strategies.dom import DOMSubscriptionStrategy
 
 try:
     from src.llm import (
@@ -107,8 +106,6 @@ _CANDLE_BASE_NAME = CandleSubscriptionStrategy.__name__
 _CANDLE_BASE_PATH = (
     f"{CandleSubscriptionStrategy.__module__}.{CandleSubscriptionStrategy.__name__}"
 )
-_DOM_BASE_NAME = DOMSubscriptionStrategy.__name__
-_DOM_BASE_PATH = f"{DOMSubscriptionStrategy.__module__}.{DOMSubscriptionStrategy.__name__}"
 
 _PARAMETER_DEFINITION_CACHE: dict[tuple[int, str], list[dict[str, Any]]] = {}
 _REGISTRY_REFRESH_INTERVAL_SECONDS = 60.0
@@ -178,8 +175,6 @@ def _instantiate_strategy_class(cls: type[BaseStrategy]) -> BaseStrategy | None:
 def _resolve_base_metadata(cls: type[BaseStrategy]) -> tuple[str, str] | None:
     if issubclass(cls, CandleSubscriptionStrategy):
         return _CANDLE_BASE_NAME, _CANDLE_BASE_PATH
-    if issubclass(cls, DOMSubscriptionStrategy):
-        return _DOM_BASE_NAME, _DOM_BASE_PATH
     return None
 
 

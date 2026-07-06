@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from src.strategies.templates import (  # noqa: F401
-    DomMomentumStrategy,
     MeanReversionStrategy,
     StrategySignal,
     StrategyTemplate,
@@ -12,6 +11,5 @@ from src.strategies.templates import (  # noqa: F401
 __all__ = [
     "StrategySignal",
     "StrategyTemplate",
-    "DomMomentumStrategy",
     "MeanReversionStrategy",
 ]

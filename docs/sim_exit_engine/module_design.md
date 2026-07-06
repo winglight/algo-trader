@@ -33,9 +33,6 @@
   - 默认 `manage_position_exits=false`。
 - `src/strategies/candle.py`
   - 默认 `use_base_exit=false`。
-- `src/strategies/dom_momentum_strategy.py`
-  - 不再因 `exit_mode` 压制反向信号。
-  - `use_risk_service_exit=true` 时，`close_position` 信号不直接生成订单，改委托 risk。
 
 ## 2. 前端模块
 
