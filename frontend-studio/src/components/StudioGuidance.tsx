@@ -78,10 +78,19 @@ export function CreditCostMark({
   estimates?: StudioCreditEstimates | null;
 }) {
   const item = estimates?.items?.[estimateKey];
+  const estimateLabel = useMemo(() => {
+    if (!item) return null;
+    const minCredits = Number(item.minCredits ?? item.credits);
+    const maxCredits = Number(item.maxCredits ?? item.credits);
+    if (Number.isFinite(minCredits) && Number.isFinite(maxCredits) && minCredits !== maxCredits) {
+      return `${minCredits}-${maxCredits} credits`;
+    }
+    return `${item.credits} credits`;
+  }, [item]);
   const title = useMemo(() => {
     if (!item) return 'Consumes credits. Estimate is not configured.';
-    return `${item.label}: estimated ${item.credits} credits${item.description ? `\n${item.description}` : ''}`;
-  }, [item]);
+    return `${item.label}: estimated ${estimateLabel}${item.description ? `\n${item.description}` : ''}`;
+  }, [estimateLabel, item]);
   return (
     <span className={styles.creditMark} title={title} aria-label={title}>
       $
@@ -99,6 +108,14 @@ export function CreditIntro({
   onClose: () => void;
 }) {
   const items = Object.entries(estimates?.items ?? {}).filter(([, item]) => item.credits > 0);
+  const formatEstimate = (item: { credits: number; minCredits?: number | null; maxCredits?: number | null }) => {
+    const minCredits = Number(item.minCredits ?? item.credits);
+    const maxCredits = Number(item.maxCredits ?? item.credits);
+    if (Number.isFinite(minCredits) && Number.isFinite(maxCredits) && minCredits !== maxCredits) {
+      return `${minCredits}-${maxCredits}`;
+    }
+    return `${item.credits}`;
+  };
   return (
     <GuidedIntro
       open={open}
@@ -130,7 +147,7 @@ export function CreditIntro({
               {items.slice(0, 12).map(([key, item]) => (
                 <div key={key}>
                   <span>{item.label}</span>
-                  <strong>{item.credits}</strong>
+                  <strong>{formatEstimate(item)}</strong>
                 </div>
               ))}
               {!items.length ? <p>No estimates are configured yet.</p> : null}

@@ -163,6 +163,8 @@ export interface CloudCreditLedgerEntry {
 export interface StudioCreditEstimateItem {
   label: string;
   credits: number;
+  minCredits?: number | null;
+  maxCredits?: number | null;
   description?: string | null;
 }
 

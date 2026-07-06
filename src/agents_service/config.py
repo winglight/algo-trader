@@ -54,7 +54,6 @@ class AgentsServiceSettings:
     run_updates_channel: str = "agents.run"
     cloud_platform_url: str | None = None
     cloud_service_shared_secret: str | None = None
-    llm_tokens_per_credit: int = 1000
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -173,9 +172,5 @@ def load_agents_service_settings(env: Mapping[str, object] | None = None) -> Age
         cloud_service_shared_secret=(
             (env_map.get("AGENTS_CLOUD_SERVICE_SHARED_SECRET") or env_map.get("CLOUD_SERVICE_SHARED_SECRET") or "").strip()
             or None
-        ),
-        llm_tokens_per_credit=max(
-            1,
-            int(env_map.get("AGENTS_LLM_TOKENS_PER_CREDIT", str(defaults.llm_tokens_per_credit))),
         ),
     )

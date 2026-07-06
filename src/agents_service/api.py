@@ -39,7 +39,6 @@ class LlmProviderConfigRequest(BaseModel):
     model: str = Field(default="gpt-4o-mini")
     timeout_seconds: int = Field(default=300, ge=1, le=600)
     is_new_session: bool = Field(default=True)
-    llm_tokens_per_credit: int = Field(default=1000, alias="llmTokensPerCredit", ge=1)
 
 
 class LlmProviderConfigUpdateRequest(BaseModel):
@@ -135,7 +134,6 @@ def _serialize_llm_provider_config(config: LlmProviderConfig) -> dict[str, objec
         "timeoutSeconds": int(config.timeout_seconds),
         "is_new_session": bool(config.is_new_session),
         "isNewSession": bool(config.is_new_session),
-        "llmTokensPerCredit": int(max(config.llm_tokens_per_credit, 1)),
     }
 
 
@@ -157,7 +155,6 @@ def _to_llm_provider_config(payload: LlmProviderConfigRequest, existing: LlmProv
         model=payload.model.strip() or current.model or "gpt-4o-mini",
         timeout_seconds=max(int(payload.timeout_seconds), 1),
         is_new_session=bool(payload.is_new_session),
-        llm_tokens_per_credit=max(int(payload.llm_tokens_per_credit), 1),
     )
 
 
@@ -592,7 +589,6 @@ async def run_llm_prompt(payload: LlmRunRequest, request: Request) -> dict[str, 
         await report_llm_token_usage(
             platform_url=getattr(settings, "cloud_platform_url", None),
             service_secret=getattr(settings, "cloud_service_shared_secret", None),
-            tokens_per_credit=max(int(_llm_config_store(request).get_config().llm_tokens_per_credit), 1),
             headers=request.headers,
             module=module,
             model=result.model,

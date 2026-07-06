@@ -148,20 +148,6 @@ class StudioResearchService:
         self._subtitle_tasks: set[asyncio.Task[None]] = set()
         self._batch_tasks: dict[str, asyncio.Task[None]] = {}
 
-    def _llm_tokens_per_credit(self) -> int:
-        llm_service = self._llm_service
-        if llm_service is None:
-            return 1000
-        config_store = getattr(llm_service, "_config_store", None)
-        get_config = getattr(config_store, "get_config", None)
-        if not callable(get_config):
-            return 1000
-        try:
-            config = get_config()
-            return max(int(getattr(config, "llm_tokens_per_credit", 1000) or 1000), 1)
-        except Exception:
-            return 1000
-
     async def _report_llm_token_usage(
         self,
         *,
@@ -175,7 +161,6 @@ class StudioResearchService:
         return await report_llm_token_usage(
             platform_url=self._cloud_platform_url,
             service_secret=self._cloud_service_shared_secret,
-            tokens_per_credit=self._llm_tokens_per_credit(),
             tenant_id=tenant_id or self._tenant_id,
             user_id=user_id or self._user_id,
             product=product,

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
-import math
 from typing import Any, Mapping
 
 import httpx
+
+from src.common.cloud_credit_pricing import calculate_llm_credits
 
 LOGGER = logging.getLogger(__name__)
 
@@ -80,22 +81,10 @@ async def report_credit_terminal_failure(
         )
 
 
-def _int_from_mapping(payload: Mapping[str, Any], *keys: str) -> int:
-    for key in keys:
-        try:
-            value = int(payload.get(key) or 0)
-        except (TypeError, ValueError):
-            value = 0
-        if value > 0:
-            return value
-    return 0
-
-
 async def report_llm_token_usage(
     *,
     platform_url: str | None,
     service_secret: str | None,
-    tokens_per_credit: int,
     headers: Mapping[str, str],
     module: str,
     model: str | None,
@@ -104,8 +93,8 @@ async def report_llm_token_usage(
     token_usage: Mapping[str, Any] | None,
 ) -> None:
     usage = token_usage if isinstance(token_usage, Mapping) else {}
-    total_tokens = _int_from_mapping(usage, "totalTokens", "total_tokens")
-    if total_tokens <= 0:
+    credit_usage = calculate_llm_credits(token_usage=usage, model=model)
+    if credit_usage is None:
         return
     tenant_id = str(headers.get("x-cloud-tenant-id") or "").strip()
     if not tenant_id:
@@ -113,7 +102,7 @@ async def report_llm_token_usage(
     if not platform_url:
         LOGGER.warning("Skipping Agents LLM credit usage report: cloud platform URL is not configured")
         return
-    credits = max(1, int(math.ceil(total_tokens / max(int(tokens_per_credit or 1), 1))))
+    credits = int(credit_usage["credits"])
     reference_id = log_id or request_id or f"agents-llm-{module}"
     request_headers = {"X-Request-Id": f"{reference_id}:llm-usage"}
     if service_secret:
@@ -131,7 +120,7 @@ async def report_llm_token_usage(
             "requestId": request_id,
             "logId": log_id,
             "tokenUsage": dict(usage),
-            "tokensPerCredit": int(max(tokens_per_credit, 1)),
+            "creditUsage": credit_usage,
         },
     }
     async with httpx.AsyncClient(timeout=5.0) as client:

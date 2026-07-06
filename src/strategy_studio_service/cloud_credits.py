@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
-import math
 from typing import Any, Mapping
 
 import httpx
+
+from src.common.cloud_credit_pricing import calculate_llm_credits
 
 LOGGER = logging.getLogger(__name__)
 
@@ -79,22 +80,10 @@ async def report_credit_terminal_failure(
         )
 
 
-def _int_from_mapping(payload: Mapping[str, Any], *keys: str) -> int:
-    for key in keys:
-        try:
-            value = int(payload.get(key) or 0)
-        except (TypeError, ValueError):
-            value = 0
-        if value > 0:
-            return value
-    return 0
-
-
 async def report_llm_token_usage(
     *,
     platform_url: str | None,
     service_secret: str | None,
-    tokens_per_credit: int,
     tenant_id: str | None,
     user_id: str | None,
     product: str,
@@ -105,8 +94,8 @@ async def report_llm_token_usage(
     token_usage: Mapping[str, Any] | None,
 ) -> dict[str, Any] | None:
     usage = token_usage if isinstance(token_usage, Mapping) else {}
-    total_tokens = _int_from_mapping(usage, "totalTokens", "total_tokens")
-    if total_tokens <= 0:
+    credit_usage = calculate_llm_credits(token_usage=usage, model=model)
+    if credit_usage is None:
         return None
     normalized_tenant_id = str(tenant_id or "").strip()
     if not normalized_tenant_id:
@@ -114,8 +103,7 @@ async def report_llm_token_usage(
     if not platform_url:
         LOGGER.warning("Skipping Strategy Studio LLM credit usage report: cloud platform URL is not configured")
         return None
-    normalized_tokens_per_credit = max(int(tokens_per_credit or 1), 1)
-    credits = max(1, int(math.ceil(total_tokens / normalized_tokens_per_credit)))
+    credits = int(credit_usage["credits"])
     reference_id = log_id or request_id or f"studio-llm-{module}"
     headers = {"X-Request-Id": f"{reference_id}:llm-usage"}
     if service_secret:
@@ -134,7 +122,7 @@ async def report_llm_token_usage(
             "requestId": request_id,
             "logId": log_id,
             "tokenUsage": dict(usage),
-            "tokensPerCredit": normalized_tokens_per_credit,
+            "creditUsage": credit_usage,
         },
     }
     async with httpx.AsyncClient(timeout=5.0) as client:
@@ -151,7 +139,7 @@ async def report_llm_token_usage(
         )
     return {
         "credits": credits,
-        "totalTokens": total_tokens,
-        "tokensPerCredit": normalized_tokens_per_credit,
+        "totalTokens": credit_usage["totalTokens"],
+        "creditUsage": credit_usage,
         "referenceId": reference_id,
     }
