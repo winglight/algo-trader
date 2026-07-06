@@ -14,7 +14,7 @@ PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 BASE_IMAGE="${BASE_IMAGE:-}"
 PUSH=1
 PRUNE_KEEP="${PRUNE_KEEP_VERSIONS:-1}"
-NO_PRUNE=0
+NO_PRUNE="${NO_PRUNE:-0}"
 
 usage() {
   cat <<'EOF'
@@ -29,6 +29,7 @@ Options:
   --platforms <list>    Buildx platforms. Default: linux/amd64,linux/arm64.
   --base-image <image>  Private builder base image available to the maintainer.
   --prune-keep <count>  Keep newest N GHCR package versions for this tag after push. Default: 1.
+  --prune               Run GHCR duplicate cleanup after push. Enabled by default.
   --no-prune            Skip GHCR duplicate cleanup after push.
   --load                Build locally for the current platform instead of pushing.
 
@@ -82,6 +83,10 @@ while [ "$#" -gt 0 ]; do
       PRUNE_KEEP="$2"
       shift 2
       ;;
+    --prune)
+      NO_PRUNE=0
+      shift
+      ;;
     --no-prune)
       NO_PRUNE=1
       shift
@@ -122,8 +127,8 @@ fi
 
 if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ] && command -v gh >/dev/null 2>&1; then
   AUTH_STATUS="$(gh auth status 2>&1 || true)"
-  if ! printf '%s\n' "$AUTH_STATUS" | grep -q 'delete:packages'; then
-    echo "GHCR cleanup requires delete:packages. Run: gh auth refresh -h github.com -s delete:packages,write:packages" >&2
+  if ! printf '%s\n' "$AUTH_STATUS" | grep -q 'read:packages' || ! printf '%s\n' "$AUTH_STATUS" | grep -q 'delete:packages'; then
+    echo "GHCR cleanup requires read:packages and delete:packages. Run: gh auth refresh -h github.com -s read:packages,delete:packages,write:packages" >&2
     echo "Or rerun this script with --no-prune to skip cleanup." >&2
     exit 1
   fi
