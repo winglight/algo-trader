@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
@@ -98,6 +101,50 @@ async def publish_license_snapshot(request: Request) -> dict[str, Any]:
     if hub is not None:
       await hub.broadcast("license.snapshot", payload)
     return payload
+
+
+async def _recover_broker_runner_after_cloud_sync(snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    allowed_services = {str(item).strip() for item in snapshot.get("allowed_services") or []}
+    if "broker_runner" not in allowed_services:
+        return {
+            "service": "broker-runner",
+            "attempted": False,
+            "reason": "broker_runner_not_allowed",
+        }
+    watchdog_url = (os.environ.get("SERVICE_WATCHDOG_URL") or "").strip()
+    if not watchdog_url:
+        return {
+            "service": "broker-runner",
+            "attempted": False,
+            "reason": "service_watchdog_url_missing",
+        }
+    endpoint = f"{watchdog_url.rstrip('/')}/watchdog/actions/services/{quote('broker-runner', safe='')}/restart"
+    payload = {
+        "reason": "license_cloud_sync_completed",
+        "source": "license.cloud.sync",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response = await client.post(endpoint, json=payload)
+    except httpx.HTTPError as exc:
+        return {
+            "service": "broker-runner",
+            "attempted": True,
+            "succeeded": False,
+            "reason": "watchdog_request_failed",
+            "detail": str(exc),
+        }
+    try:
+        body = response.json()
+    except ValueError:
+        body = {"detail": response.text}
+    return {
+        "service": "broker-runner",
+        "attempted": True,
+        "succeeded": 200 <= response.status_code < 300,
+        "status_code": response.status_code,
+        "watchdog": body,
+    }
 
 
 @router.get("/license/environment/current", summary="Return current local license state")
@@ -257,7 +304,9 @@ async def sync_cloud_license(
         base_url=payload.cloud_gateway_url,
         session_token=payload.cloud_session_token,
     )
-    return await publish_license_snapshot(request)
+    snapshot = await publish_license_snapshot(request)
+    snapshot["runtime_recovery"] = await _recover_broker_runner_after_cloud_sync(snapshot)
+    return snapshot
 
 
 @compat_router.post("/license/cloud/sync", summary="Bind this environment to the cloud account and fetch runtime lease")

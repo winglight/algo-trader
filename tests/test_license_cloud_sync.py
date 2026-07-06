@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -339,6 +340,22 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
 
+    recovery_calls: list[dict[str, Any]] = []
+
+    async def fake_recover(snapshot: dict[str, Any]) -> dict[str, Any]:
+        recovery_calls.append(snapshot)
+        return {
+            "service": "broker-runner",
+            "attempted": True,
+            "succeeded": True,
+        }
+
+    monkeypatch.setattr(
+        license_routes,
+        "_recover_broker_runner_after_cloud_sync",
+        fake_recover,
+    )
+
     app = FastAPI()
     manager = LocalLicenseManager(tmp_path / "license_state.json")
     app.state.license_manager = manager
@@ -369,6 +386,59 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     assert "market_data" in payload["allowed_services"]
     assert payload["cloud_authorization"]["session_token"] is None
     assert payload["cloud_authorization"]["session_token_present"] is True
+    assert payload["runtime_recovery"]["service"] == "broker-runner"
+    assert payload["runtime_recovery"]["succeeded"] is True
+    assert recovery_calls
+    assert recovery_calls[0]["environment_id"] == "env_route"
+
+
+def test_cloud_sync_recovery_delegates_broker_runner_restart_to_watchdog(monkeypatch) -> None:
+    requests: list[tuple[str, Mapping[str, Any]]] = []
+
+    class FakeResponse:
+        status_code = 200
+        text = ""
+
+        def json(self) -> dict[str, Any]:
+            return {"succeeded": True, "service": "broker-runner"}
+
+    class FakeAsyncClient:
+        def __init__(self, *, timeout: float) -> None:
+            assert timeout == 8.0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url: str, *, json: Mapping[str, Any]):
+            requests.append((url, json))
+            return FakeResponse()
+
+    monkeypatch.setenv("SERVICE_WATCHDOG_URL", "http://service-watchdog:8110")
+    monkeypatch.setattr(license_routes.httpx, "AsyncClient", FakeAsyncClient)
+
+    import asyncio
+
+    result = asyncio.run(
+        license_routes._recover_broker_runner_after_cloud_sync(
+            {"allowed_services": ["api", "broker_runner"]}
+        )
+    )
+
+    assert result is not None
+    assert result["attempted"] is True
+    assert result["succeeded"] is True
+    assert requests == [
+        (
+            "http://service-watchdog:8110/watchdog/actions/services/broker-runner/restart",
+            {
+                "reason": "license_cloud_sync_completed",
+                "source": "license.cloud.sync",
+            },
+        )
+    ]
 
 
 def test_local_license_fetches_bound_cloud_account_summary(
@@ -466,6 +536,29 @@ def test_service_registration_requires_active_runtime_lease_for_non_bootstrap_se
     grace["license_state"] = "grace_offline"
     manager.save_state(grace)
     assert manager.is_service_allowed("orders", purpose="registration") is False
+
+
+def test_broker_runner_is_allowed_for_legacy_market_data_license(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager.save_state(
+        {
+            **license_state._default_state(),
+            "license_state": "trialing",
+            "allowed_services": ["api", "market_data"],
+            "runtime_lease": None,
+        }
+    )
+
+    snapshot = manager.snapshot()
+
+    assert "broker_runner" in snapshot["allowed_services"]
+    assert manager.is_service_allowed("broker-runner") is True
 
 
 def test_legacy_license_state_without_install_timestamps_expires_from_persisted_history(
