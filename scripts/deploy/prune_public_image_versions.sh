@@ -109,11 +109,17 @@ fi
 
 AUTH_STATUS="$(gh auth status 2>&1 || true)"
 if ! printf '%s\n' "$AUTH_STATUS" | grep -q 'read:packages'; then
-  echo "GitHub CLI token is missing read:packages. Run: gh auth refresh -h github.com -s read:packages" >&2
+  echo "GitHub CLI token is missing read:packages." >&2
+  echo "Current GitHub CLI auth status:" >&2
+  printf '%s\n' "$AUTH_STATUS" >&2
+  echo "Run: gh auth refresh -h github.com -s read:packages" >&2
   exit 1
 fi
 if [ "$DRY_RUN" -eq 0 ] && ! printf '%s\n' "$AUTH_STATUS" | grep -q 'delete:packages'; then
-  echo "GitHub CLI token is missing delete:packages. Run: gh auth refresh -h github.com -s delete:packages" >&2
+  echo "GitHub CLI token is missing delete:packages." >&2
+  echo "Current GitHub CLI auth status:" >&2
+  printf '%s\n' "$AUTH_STATUS" >&2
+  echo "Run: gh auth refresh -h github.com -s delete:packages" >&2
   exit 1
 fi
 
