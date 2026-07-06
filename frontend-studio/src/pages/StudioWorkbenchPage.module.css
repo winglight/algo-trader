@@ -1,22 +1,33 @@
 .page {
+  --text-primary: #111827;
+  --text-secondary: #536274;
+  --text-tertiary: #7b8798;
+  --studio-bg: #f6f8fb;
+  --studio-panel: #ffffff;
+  --studio-panel-muted: #f8fafc;
+  --studio-border: #dce4ee;
+  --studio-border-strong: #c9d5e4;
+  --studio-green: #059669;
+  --studio-dark: #07111f;
   height: 100vh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background:
-    linear-gradient(135deg, rgba(32, 201, 120, 0.08), transparent 30%),
-    linear-gradient(180deg, #07110e 0%, #0d1d16 100%);
+  background: var(--studio-bg);
   color: var(--text-primary);
 }
 
 .topBar {
+  --text-primary: #f7fbf8;
+  --text-secondary: #d5dee7;
+  --text-tertiary: #8da195;
   position: sticky;
   top: 0;
   z-index: 2000;
   box-sizing: border-box;
   padding: 8px 18px;
-  border-bottom: 1px solid rgba(53, 229, 141, 0.18);
-  background: rgba(7, 17, 14, 0.94);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  background: #07111f;
   backdrop-filter: blur(12px);
   display: flex;
   align-items: center;
@@ -33,6 +44,14 @@
   align-items: center;
   gap: 10px;
   cursor: pointer;
+}
+
+.brandLockup {
+  display: block;
+  height: 36px;
+  max-width: 260px;
+  object-fit: contain;
+  width: auto;
 }
 
 .brandLogo {
@@ -258,7 +277,9 @@
 }
 
 .main {
-  padding: 28px;
+  background: var(--studio-bg);
+  color: var(--text-primary);
+  padding: 18px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -334,10 +355,10 @@
 .detailPane,
 .card,
 .canvasCard {
-  border-radius: 24px;
-  background: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(208, 222, 236, 0.92);
-  box-shadow: 0 22px 48px rgba(131, 154, 180, 0.12);
+  border-radius: 10px;
+  background: var(--studio-panel);
+  border: 1px solid var(--studio-border);
+  box-shadow: 0 12px 26px rgba(15, 23, 42, 0.05);
   min-width: 0;
 }
 
@@ -3210,5 +3231,206 @@
   .statusRow {
     flex-direction: column;
     align-items: stretch;
+  }
+}
+
+/* ATI clean workspace skin. Keep these route-level overrides after the base module rules. */
+.page :where(button, input, textarea, select) {
+  color: inherit;
+}
+
+.page :where(input, textarea, select) {
+  background: #ffffff;
+  border-color: var(--studio-border);
+  color: #111827;
+}
+
+.page :where(input::placeholder, textarea::placeholder) {
+  color: #7b8798;
+}
+
+.topBar :where(button, a) {
+  color: inherit;
+}
+
+.topNav {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  gap: 18px;
+  padding: 0;
+}
+
+.topNavButton {
+  border-radius: 0;
+  color: #d5dee7;
+  font-size: 13px;
+  min-height: 42px;
+  padding: 0 4px;
+}
+
+.topNavButtonActive {
+  background: transparent;
+  box-shadow: inset 0 -2px 0 #c9a94f;
+  color: #ffffff;
+}
+
+.accountMenuButton {
+  background: transparent;
+  border-color: rgba(213, 222, 231, 0.34);
+  color: #ffffff;
+}
+
+.contentLayout {
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 14px;
+}
+
+.workflowRail,
+.detailPane {
+  padding: 14px;
+}
+
+.workflowRail {
+  height: calc(100vh - 106px);
+}
+
+.detailPane {
+  min-height: calc(100vh - 106px);
+}
+
+.workflowAvailabilityTabs,
+.workflowSearchRow input,
+.workspaceSearchRow input,
+.workflowRailToggleButton,
+.squareIconButton,
+.workflowSearchButton,
+.workflowItem,
+.registryItem,
+.timelineItem,
+.edgeItem,
+.workspaceSummary,
+.card,
+.canvasCard,
+.nodeDetailPanel,
+.detailPane,
+.workflowRail {
+  border-color: var(--studio-border);
+  border-radius: 8px;
+}
+
+.workflowAvailabilityTabs {
+  background: #f8fafc;
+}
+
+.workflowAvailabilityTabs .workflowAvailabilityTabActive {
+  background: #07111f;
+  color: #ffffff;
+}
+
+.workflowItem,
+.registryItem,
+.nodeDetailPanel,
+.timelineItem,
+.edgeItem {
+  background: #ffffff;
+  color: #111827;
+}
+
+.workflowItemActive {
+  background: #07111f;
+  border-color: #07111f;
+  color: #ffffff;
+}
+
+.workflowItemActive :where(strong, span, small) {
+  color: inherit;
+}
+
+.workflowDescriptionClamp,
+.workflowItem span,
+.workflowItem small,
+.registryItem span,
+.edgeItem span,
+.timelineItem span,
+.cardText,
+.workspaceSummary p,
+.headerText,
+.workspaceListMeta,
+.listStatus {
+  color: var(--text-secondary);
+}
+
+.workflowItemActive .workflowDescriptionClamp,
+.workflowItemActive span,
+.workflowItemActive small {
+  color: rgba(255, 255, 255, 0.76);
+}
+
+.headerTitle,
+.workspaceSummary h2,
+.agentHistoryTitle,
+.sectionTitle,
+.detailPane h1,
+.detailPane h2,
+.detailPane h3,
+.nodeDetailPanel h2,
+.nodeDetailPanel h3,
+.card h2,
+.card h3 {
+  color: #111827;
+}
+
+.sectionEyebrow,
+.workspaceBadge {
+  background: #eaf2ff;
+  color: #2563eb;
+}
+
+.primaryButton,
+.runButton,
+.saveWorkflowDirtyButton {
+  background: #059669;
+  border-color: #059669;
+  color: #ffffff;
+}
+
+.secondaryButton,
+.squareIconButton,
+.workflowRailToggleButton,
+.workflowSearchButton {
+  background: #ffffff;
+  border-color: var(--studio-border);
+  color: #334155;
+}
+
+.canvasCard {
+  overflow: hidden;
+}
+
+.workflowCanvas {
+  background-color: #ffffff;
+}
+
+.nodeDetailPanel {
+  padding: 12px;
+  border: 1px solid var(--studio-border);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.04);
+}
+
+.nodeDetailPanel :where(input, textarea, select, button) {
+  color: #111827;
+}
+
+@media (max-width: 960px) {
+  .contentLayout,
+  .contentLayoutRailCollapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workflowRail,
+  .detailPane {
+    height: auto;
+    min-height: 0;
   }
 }

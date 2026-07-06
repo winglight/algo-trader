@@ -875,3 +875,263 @@
   }
 
 }
+
+/* ATI clean run-history skin shared by Backtests and Simulations. */
+.page {
+  --text-primary: #111827;
+  --text-secondary: #536274;
+  --text-tertiary: #7b8798;
+  --studio-bg: #f6f8fb;
+  --studio-panel: #ffffff;
+  --studio-panel-muted: #f8fafc;
+  --studio-border: #dce4ee;
+  --studio-border-strong: #c9d5e4;
+  --studio-green: #059669;
+  --studio-blue: #2563eb;
+  background: var(--studio-bg);
+  color: var(--text-primary);
+}
+
+.page,
+.page * {
+  box-sizing: border-box;
+}
+
+.embeddedPage {
+  border-radius: 0;
+}
+
+.sidebar {
+  width: 300px;
+  background: var(--studio-panel);
+  border-right: 1px solid var(--studio-border);
+  color: var(--text-primary);
+}
+
+.main,
+.simulationExpandedContent {
+  background: var(--studio-bg);
+  color: var(--text-primary);
+}
+
+.main {
+  padding: 14px;
+}
+
+.sidebarHeader,
+.filters {
+  padding: 16px;
+  border-color: var(--studio-border);
+}
+
+.title,
+.cardTitle,
+.runTitle,
+.selectAllRow,
+.progressDetail strong,
+.simPlanNote h3,
+.titleLinkButton {
+  color: var(--text-primary);
+}
+
+.subtitle,
+.filterRow label,
+.fieldHint,
+.runMeta,
+.runSummary,
+.groupLabel,
+.listStatus,
+.metricLabel,
+.scenarioTitle,
+.manualEvaluationField,
+.simPlanNote ul,
+.simPlainList {
+  color: var(--text-secondary);
+}
+
+.primaryButton,
+.secondaryButton,
+.dangerButton,
+.ghostButton,
+.filterRow input,
+.filterRow select,
+.formGrid input,
+.formGrid select,
+.formGrid textarea,
+.manualEvaluationField textarea,
+.eeRuleFields input,
+.eeRuleFields select {
+  border-radius: 8px;
+  max-width: 100%;
+}
+
+.primaryButton {
+  background: var(--studio-green);
+  border-color: var(--studio-green);
+  color: #ffffff;
+}
+
+.secondaryButton,
+.ghostButton {
+  background: #ffffff;
+  border-color: var(--studio-border);
+  color: #334155;
+}
+
+.dangerButton {
+  background: #ef858b;
+  border-color: #ef858b;
+  color: #ffffff;
+}
+
+.primaryButton:hover:not(:disabled),
+.secondaryButton:hover:not(:disabled),
+.ghostButton:hover:not(:disabled),
+.dangerButton:hover:not(:disabled) {
+  filter: brightness(0.98);
+}
+
+.filterRow input,
+.filterRow select,
+.formGrid input,
+.formGrid select,
+.formGrid textarea,
+.manualEvaluationField textarea,
+.eeRuleFields input,
+.eeRuleFields select {
+  background: #ffffff;
+  border-color: var(--studio-border);
+  color: var(--text-primary);
+}
+
+.filterRow input::placeholder,
+.formGrid input::placeholder,
+.formGrid textarea::placeholder,
+.manualEvaluationField textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+.runList {
+  background: #ffffff;
+}
+
+.groupLabel {
+  background: #f8fafc;
+  border-color: #edf2f7;
+}
+
+.runItem {
+  background: #ffffff;
+  border-color: #edf2f7;
+  color: var(--text-primary);
+}
+
+.runItem:hover {
+  background: #f8fbff;
+}
+
+.runItemActive {
+  background: #eff6ff;
+  box-shadow: inset 3px 0 0 var(--studio-blue);
+}
+
+.tag,
+.statusTag {
+  background: #eaf2ff;
+  color: #2563eb;
+}
+
+.statusFailed {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.statusRunning {
+  background: #dcfce7;
+  color: #047857;
+}
+
+.card,
+.metric,
+.progressDetail,
+.chartBox,
+.aiEvalSummary,
+.simPlanNote,
+.infoPanel,
+.checkboxLabel,
+.eeRuleCard,
+.modal {
+  background: var(--studio-panel);
+  border-color: var(--studio-border);
+  border-radius: 8px;
+  color: var(--text-primary);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.04);
+}
+
+.metric,
+.progressDetail,
+.simPlanNote,
+.infoPanel,
+.checkboxLabel,
+.eeRuleCard {
+  background: #f8fafc;
+  box-shadow: none;
+}
+
+.eeRuleCardActive {
+  background: #ffffff;
+  border-color: var(--studio-border-strong);
+}
+
+.metricValue,
+.aiEvalSectionTitle,
+.eeRuleToggle {
+  color: var(--text-primary);
+}
+
+.chartToolbar,
+.table th {
+  background: #f8fafc;
+  border-color: var(--studio-border);
+  color: var(--text-secondary);
+}
+
+.table td,
+.table th {
+  border-color: #e8eef5;
+}
+
+.table tr:hover td {
+  background: #f8fbff;
+}
+
+.logs,
+.simCodeBlock {
+  background: #07111f;
+  color: #dbeafe;
+  border-radius: 8px;
+}
+
+.empty {
+  color: var(--text-secondary);
+}
+
+.main > .empty {
+  min-height: calc(100vh - 124px);
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--studio-border);
+  border-radius: 8px;
+  background: var(--studio-panel);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.04);
+}
+
+@media (max-width: 900px) {
+  .sidebar {
+    width: 100%;
+  }
+
+  .main > .empty {
+    min-height: 240px;
+  }
+}

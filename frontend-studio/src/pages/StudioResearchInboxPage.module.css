@@ -1321,3 +1321,158 @@
     flex-direction: column;
   }
 }
+
+/* ATI clean research inbox skin. */
+.shell {
+  --text-primary: #111827;
+  --text-secondary: #536274;
+  --text-tertiary: #7b8798;
+  color: #111827;
+}
+
+.shell,
+.shell * {
+  box-sizing: border-box;
+}
+
+.header h2,
+.detail h1,
+.detail h2,
+.detail h3,
+.detail h4,
+.list h3,
+.form h3,
+.item strong,
+.selectedItem strong {
+  color: #111827;
+}
+
+.header p,
+.item span,
+.selectedItem span,
+.metaGrid span,
+.scoreGrid span {
+  color: #64748b;
+}
+
+.form,
+.list,
+.detail,
+.settingsGrid,
+.settingsPanel,
+.settingsSection,
+.readmePanel,
+.markdownPanel,
+.metaGrid,
+.evaluationPanel,
+.subtitleJobPanel {
+  background: #ffffff;
+  border-color: #dce4ee;
+  border-radius: 8px;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.04);
+  color: #111827;
+}
+
+.layout {
+  gap: 14px;
+  grid-template-columns: 300px minmax(0, 1fr);
+}
+
+.list {
+  max-height: calc(100vh - 138px);
+}
+
+.segmented,
+.sideTabs {
+  border-color: #dce4ee;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.segmented .active,
+.sideTabs .sideTabActive {
+  background: #07111f;
+  color: #ffffff;
+}
+
+.filters input,
+.filters select,
+.form input,
+.form textarea,
+.settingsGrid input,
+.sourceField textarea,
+.inlineForm input,
+.inlineForm textarea,
+.generateBox input {
+  background: #ffffff;
+  border-color: #dce4ee;
+  border-radius: 8px;
+  color: #111827;
+}
+
+.filters button,
+.inlineForm button,
+.generateBox button,
+.subtitleJobPanel button {
+  background: #ffffff;
+  border-color: #dce4ee;
+  border-radius: 8px;
+  color: #334155;
+}
+
+.item,
+.selectedItem {
+  background: #ffffff;
+  border-color: #dce4ee;
+  border-radius: 8px;
+}
+
+.selectedItem {
+  background: #eff8f3;
+  border-color: rgba(5, 150, 105, 0.55);
+  box-shadow: inset 3px 0 0 #059669;
+}
+
+.itemMain {
+  border-radius: 8px;
+}
+
+.statusPill,
+.statusPill b {
+  color: #111827 !important;
+}
+
+.sourcePill svg,
+.sourcePill > span {
+  color: #334155;
+}
+
+.readmeContent,
+.markdownPanel,
+.subtitleJobPanel p {
+  color: #111827;
+}
+
+.metaGrid strong,
+.scoreGrid strong {
+  color: #111827;
+}
+
+.metaGrid a {
+  color: #2563eb;
+}
+
+.primary {
+  background: #059669;
+  color: #ffffff;
+}
+
+@media (max-width: 960px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .list {
+    max-height: none;
+  }
+}

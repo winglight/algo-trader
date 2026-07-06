@@ -16,7 +16,6 @@ import {
   type ReactFlowInstance
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import studioLogo from '../assets/favicon.svg';
 import {
   appendAgentSessionMessage,
   cancelAgentRun,
@@ -10707,13 +10706,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           onClick={() => switchRailView('workspace')}
           aria-label="Open workspace"
         >
-          <div className={styles.brandLogo}>
-            <img src={studioLogo} alt="Algo Trader" />
-          </div>
-          <div className={styles.brandText}>
-            <strong>ALGO Strategy Studio</strong>
-            <span>Cloud workspace</span>
-          </div>
+          <img
+            src="/brand/ATI_primary_horizontal_mono_white.svg"
+            alt="ATI Strategy Studio"
+            className={styles.brandLockup}
+          />
         </button>
 
         <div className={styles.topBarRight}>

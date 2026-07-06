@@ -19,6 +19,7 @@ from src.common.schemas import (
 from src.common.market_data.history_cache import history_cache_bar_key
 from src.redis_client.serialization import serialize_message
 from src.server.risk import OrderEvaluationResponse
+from src.strategy_spec_service import service as strategy_spec_service_module
 from src.strategy_spec_service.schemas import (
     StrategySpecPerformanceDetailResponse,
     StrategySpecRuntimeLogGroupsResponse,
@@ -2279,8 +2280,8 @@ async def test_runtime_prepares_future_contract_identity_from_spec_symbol() -> N
             },
         )
 
-    original_run = StrategyStudioWorkflowEngine.run
-    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    original_run = strategy_spec_service_module.StrategyStudioWorkflowEngine.run
+    strategy_spec_service_module.StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
         execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
@@ -2301,20 +2302,21 @@ async def test_runtime_prepares_future_contract_identity_from_spec_symbol() -> N
 
         await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
     finally:
-        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+        strategy_spec_service_module.StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
 
-    assert market_data_client.symbols == []
+    assert market_data_client.symbols == ["MNQ"]
     assert len(risk_client.requests) == 1
     assert len(orders_client.intents) == 1
     intent = orders_client.intents[0]
     assert intent["localSymbol"].startswith("MNQ")
+    assert intent["localSymbol"] != "MNQ"
     assert intent["lastTradeDate"]
     assert intent["metadata"]["secType"] == "FUT"
     assert event_publisher.messages == []
 
 
 @pytest.mark.asyncio
-async def test_runtime_contract_identity_uses_spec_symbol_before_market_data() -> None:
+async def test_runtime_contract_identity_uses_subscription_before_spec_symbol() -> None:
     market_data_client = _SubscriptionIdentityClient(
         [
             {
@@ -2337,12 +2339,12 @@ async def test_runtime_contract_identity_uses_spec_symbol_before_market_data() -
 
     identity = await service._resolve_strategy_runtime_contract_identity(symbol="MNQ")
 
-    assert market_data_client.list_kwargs is None
+    assert market_data_client.list_kwargs == {"symbols": ["MNQ"], "cache_ttl_seconds": 2.0}
     assert market_data_client.symbols == []
-    assert identity["localSymbol"].startswith("MNQ")
-    assert identity["contractId"] is None
-    assert identity["lastTradeDate"]
-    assert service._contract_identity_token(identity).startswith("local:MNQ")
+    assert identity["localSymbol"] == "MNQU6"
+    assert identity["contractId"] == 793356225
+    assert identity["lastTradeDate"] == "20260918"
+    assert service._contract_identity_token(identity) == "conid:793356225"
 
 
 @pytest.mark.asyncio
@@ -2394,8 +2396,8 @@ async def test_runtime_strategy_signal_uses_prepared_future_contract_identity() 
             },
         )
 
-    original_run = StrategyStudioWorkflowEngine.run
-    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    original_run = strategy_spec_service_module.StrategyStudioWorkflowEngine.run
+    strategy_spec_service_module.StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
         execution_profile=SimpleNamespace(symbol=None, timeframe="5m"),
@@ -2416,19 +2418,19 @@ async def test_runtime_strategy_signal_uses_prepared_future_contract_identity() 
 
         await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
     finally:
-        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+        strategy_spec_service_module.StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
 
-    assert market_data_client.symbols == []
+    assert market_data_client.symbols == ["MNQ"]
     assert len(risk_client.requests) == 1
-    assert risk_client.requests[0].local_symbol.startswith("MNQ")
-    assert risk_client.requests[0].contract_id is None
+    assert risk_client.requests[0].local_symbol == "MNQU6"
+    assert risk_client.requests[0].contract_id == 793356225
     assert len(orders_client.intents) == 1
     intent = orders_client.intents[0]
-    assert intent["localSymbol"].startswith("MNQ")
-    assert intent["contractId"] is None
-    assert intent["lastTradeDate"]
-    assert intent["metadata"]["localSymbol"].startswith("MNQ")
-    assert intent["metadata"]["contractId"] is None
+    assert intent["localSymbol"] == "MNQU6"
+    assert intent["contractId"] == 793356225
+    assert intent["lastTradeDate"] == "202609"
+    assert intent["metadata"]["localSymbol"] == "MNQU6"
+    assert intent["metadata"]["contractId"] == 793356225
 
 
 @pytest.mark.asyncio

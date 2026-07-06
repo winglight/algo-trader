@@ -51,6 +51,7 @@ from src.common.strategy_runtime_simulation import (
     RuntimeSimulationDecision,
     evaluate_strategy_runtime_simulation,
 )
+from src.common.broker.contracts import ContractParams, IBContractFactory
 from src.common.market_hours import is_market_open, next_market_open
 from src.common.market_data.api import MarketDataServiceClient
 from src.common.market_data.api import MarketDataHistoryCacheSyncRequest
@@ -198,6 +199,7 @@ class StrategySpecService:
         self._workflow_engine = StrategyStudioWorkflowEngine(
             market_data_client=market_data_client
         )
+        self._contract_factory = IBContractFactory()
         self._runtime_heartbeat_interval_seconds = max(
             5.0,
             float(runtime_heartbeat_interval_seconds),
@@ -4352,6 +4354,8 @@ class StrategySpecService:
     def _contract_identity_token(identity: Mapping[str, Any] | None) -> str | None:
         if not isinstance(identity, Mapping):
             return None
+        symbol = str(identity.get("symbol") or "").strip().upper()
+        sec_type = str(identity.get("sec_type") or identity.get("secType") or "").strip().upper()
         contract_id = identity.get("contract_id") or identity.get("contractId")
         if contract_id is not None:
             try:
@@ -4364,6 +4368,11 @@ class StrategySpecService:
             identity.get("local_symbol") or identity.get("localSymbol") or ""
         ).strip().upper()
         if local_symbol:
+            if sec_type == "FUT" and not StrategySpecService._is_explicit_future_local_symbol(
+                local_symbol,
+                symbol=symbol,
+            ):
+                return None
             return f"local:{local_symbol}"
         last_trade_date = str(
             identity.get("last_trade_date") or identity.get("lastTradeDate") or ""
@@ -4378,6 +4387,16 @@ class StrategySpecService:
         token = str(symbol or "").strip().upper()
         roots = ("MES", "MNQ", "ES", "NQ", "YM", "MYM", "RTY", "M2K")
         return any(token == root or token.startswith(root) for root in roots)
+
+    @staticmethod
+    def _is_explicit_future_local_symbol(local_symbol: str | None, *, symbol: str | None = None) -> bool:
+        token = re.sub(r"\s+", "", str(local_symbol or "").strip().upper())
+        if not token:
+            return False
+        symbol_token = re.sub(r"\s+", "", str(symbol or "").strip().upper())
+        if symbol_token and token == symbol_token:
+            return False
+        return re.fullmatch(r"[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}", token) is not None
 
     def _resolve_runtime_contract_identity(
         self,
@@ -4499,6 +4518,15 @@ class StrategySpecService:
             return identity
         market_data_client = await self._ensure_market_data_client()
         if market_data_client is None:
+            self._populate_runtime_contract_identity(
+                identity,
+                [self._build_runtime_contract_identity_from_contract_factory(symbol)],
+            )
+            if self._contract_identity_token(identity) is not None:
+                self._runtime_contract_identity_cache[symbol] = (
+                    now_mono + self._runtime_contract_identity_ttl_seconds,
+                    dict(identity),
+                )
             return identity
         list_subscriptions = getattr(market_data_client, "list_subscriptions", None)
         if callable(list_subscriptions):
@@ -4552,6 +4580,15 @@ class StrategySpecService:
                 symbol,
                 exc,
             )
+            self._populate_runtime_contract_identity(
+                identity,
+                [self._build_runtime_contract_identity_from_contract_factory(symbol)],
+            )
+            if self._contract_identity_token(identity) is not None:
+                self._runtime_contract_identity_cache[symbol] = (
+                    now_mono + self._runtime_contract_identity_ttl_seconds,
+                    dict(identity),
+                )
             return identity
         if hasattr(latest_price, "model_dump"):
             payload = latest_price.model_dump(mode="python")
@@ -4569,11 +4606,68 @@ class StrategySpecService:
                 if isinstance(source_metadata, Mapping):
                     sources.append(source_metadata)
         self._populate_runtime_contract_identity(identity, sources)
+        if self._contract_identity_token(identity) is None:
+            self._populate_runtime_contract_identity(
+                identity,
+                [self._build_runtime_contract_identity_from_contract_factory(symbol)],
+            )
         if self._contract_identity_token(identity) is not None:
             self._runtime_contract_identity_cache[symbol] = (
                 now_mono + self._runtime_contract_identity_ttl_seconds,
                 dict(identity),
             )
+        return identity
+
+    def _build_runtime_contract_identity_from_contract_factory(self, symbol: str) -> dict[str, Any]:
+        identity: dict[str, Any] = {"symbol": symbol}
+        if not self._is_index_future_symbol(symbol):
+            return identity
+        try:
+            result = self._contract_factory.build(
+                ContractParams(
+                    symbol=symbol,
+                    sec_type="FUT",
+                    exchange="CME",
+                    currency="USD",
+                    metadata={"reference_date": datetime.now(timezone.utc)},
+                )
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "Unable to build Strategy Spec runtime futures contract identity for %s: %s",
+                symbol,
+                exc,
+            )
+            return identity
+        contract = result.contract
+        last_trade_date = self._string_or_none(
+            getattr(contract, "lastTradeDateOrContractMonth", None)
+        )
+        local_symbol = self._string_or_none(
+            result.local_symbol or getattr(contract, "localSymbol", None)
+        )
+        if local_symbol is not None and not self._is_explicit_future_local_symbol(
+            local_symbol,
+            symbol=symbol,
+        ):
+            local_symbol = None
+        contract_id = self._coerce_int(getattr(contract, "conId", None))
+        if contract_id is not None and contract_id <= 0:
+            contract_id = None
+        identity.update(
+            {
+                "sec_type": "FUT",
+                "secType": "FUT",
+                "exchange": result.exchange or "CME",
+                "currency": result.currency or "USD",
+                "local_symbol": local_symbol,
+                "localSymbol": local_symbol,
+                "contract_id": contract_id,
+                "contractId": contract_id,
+                "last_trade_date": last_trade_date,
+                "lastTradeDate": last_trade_date,
+            }
+        )
         return identity
 
     def _resolve_spec_contract_identity_from_symbol(self, symbol: str) -> dict[str, Any]:
@@ -4586,8 +4680,8 @@ class StrategySpecService:
                 "secType": "FUT",
                 "exchange": "CME",
                 "currency": "USD",
-                "local_symbol": self._string_or_none(symbol.upper()),
-                "localSymbol": self._string_or_none(symbol.upper()),
+                "local_symbol": None,
+                "localSymbol": None,
                 "contract_id": None,
                 "contractId": None,
                 "last_trade_date": None,
@@ -4636,6 +4730,22 @@ class StrategySpecService:
                     or source.get("ibLocalSymbol")
                 )
                 if local_symbol is not None:
+                    sec_type = self._string_or_none(
+                        identity.get("sec_type")
+                        or identity.get("secType")
+                        or source.get("sec_type")
+                        or source.get("secType")
+                    )
+                    symbol = self._string_or_none(identity.get("symbol") or source.get("symbol"))
+                    if (
+                        sec_type is not None
+                        and sec_type.strip().upper() == "FUT"
+                        and not self._is_explicit_future_local_symbol(
+                            local_symbol,
+                            symbol=symbol,
+                        )
+                    ):
+                        continue
                     identity["local_symbol"] = local_symbol
                     identity["localSymbol"] = local_symbol
             if identity.get("contract_id") is None and identity.get("contractId") is None:
