@@ -59,7 +59,8 @@ async def _publish_ib_gateway_restart_notification(
     occurred_at = datetime.now(timezone.utc)
     status_text = "已完成" if succeeded else "未完成"
     message = (
-        f"IB Gateway 重启{status_text}。"
+        f"IB Gateway 连接组件重启{status_text}。"
+        f"此通知仅表示本地研究/paper 交易连接环境状态变化，不代表任何真实账户交易或资金管理动作。"
         f"时间：{occurred_at.isoformat()}。原因：{reason}"
     )
     if error:
@@ -69,7 +70,7 @@ async def _publish_ib_gateway_restart_notification(
             message,
             level="warning" if not succeeded else "info",
             category="system",
-            title="IB Gateway 重启通知",
+            title="IB Gateway 连接组件通知",
             metadata={
                 "service": "ib-gateway",
                 "status": "succeeded" if succeeded else "failed",
@@ -122,6 +123,25 @@ def _extract_image_tag(image_ref: str) -> str | None:
         return None
     tag = ref.rsplit(":", 1)[-1].strip()
     return tag or None
+
+
+def _build_broker_adapter_info() -> dict[str, str]:
+    entrypoint = (
+        os.environ.get("BROKER_RUNNER_ADAPTER_ENTRYPOINT")
+        or "src.broker_adapters.sim:create_adapter"
+    ).strip()
+    normalized = entrypoint.lower()
+    if "ibkr_paper" in normalized:
+        return {
+            "kind": "ib",
+            "label": "IB Adapter(Only for paper account)",
+            "description": "市场数据来自于IB,交易基于IB的paper账户,交易数据会保留在数据库",
+        }
+    return {
+        "kind": "sim",
+        "label": "Sim Adapter(Random data)",
+        "description": "市场数据和交易都是模拟数据和操作,重启系统后会还原",
+    }
 
 
 def _project_root() -> Path:
@@ -323,6 +343,7 @@ async def build_system_info_payload(app, request_id: str | None = None) -> dict[
         "request_id": request_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "service_discovery": discovery_snapshot,
+        "broker_adapter": _build_broker_adapter_info(),
     }
 
 
