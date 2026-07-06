@@ -1154,8 +1154,6 @@ class LocalLicenseManager:
         base_url: str | None = None,
         session_token: str | None = None,
     ) -> dict[str, Any]:
-        if not local_license_controls_enabled():
-            return self.load_state()
         resolved_base_url = (base_url or default_cloud_gateway_url()).rstrip("/")
         resolved_token = session_token if session_token is not None else default_cloud_session_token()
         state = self.load_state()

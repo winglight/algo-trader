@@ -94,6 +94,77 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     assert persisted["binding_grace_expires_at"] is None if "binding_grace_expires_at" in persisted else True
 
 
+def test_cloud_sync_persists_cloud_authorization_when_local_controls_are_disabled(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("ATI_ENABLE_LOCAL_LICENSE", raising=False)
+    monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
+    monkeypatch.setenv("ATI_CLOUD_GATEWAY_URL", "http://cloud-gateway.test")
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+
+    calls: list[str] = []
+
+    def fake_cloud_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        base_url: str,
+        session_token: str,
+        json_payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        calls.append(path)
+        assert base_url == "http://cloud-gateway.test"
+        assert session_token == "session-token"
+        if path == "/cloud/me/local-environments":
+            return {
+                "environment": {
+                    "id": "env_cloud",
+                    "tenantId": "tenant_cloud",
+                    "userId": "user_cloud",
+                    "status": "active",
+                }
+            }
+        if path == "/cloud/license/runtime-lease":
+            return {
+                "lease": {
+                    "id": "lease_cloud",
+                    "environmentId": "env_cloud",
+                    "tenantId": "tenant_cloud",
+                    "userId": "user_cloud",
+                    "status": "active",
+                    "allowedServices": ["core", "market_data"],
+                    "entitlements": {"local_trading.enabled": True},
+                    "createdAt": "2026-06-01T00:00:00+00:00",
+                    "expiresAt": "2026-06-01T06:00:00+00:00",
+                    "offlineHardDeadlineAt": "2026-06-08T00:00:00+00:00",
+                }
+            }
+        raise AssertionError(path)
+
+    monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
+
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    snapshot = manager.sync_with_cloud(
+        username="local-user",
+        base_url="http://cloud-gateway.test",
+        session_token="session-token",
+    )
+
+    assert calls == ["/cloud/me/local-environments", "/cloud/license/runtime-lease"]
+    assert snapshot["license_state"] == "disabled_local_bypass"
+    assert snapshot["cloud_authorization"]["enabled"] is True
+    assert snapshot["cloud_authorization"]["environment_id"] == "env_cloud"
+    assert snapshot["cloud_authorization"]["session_token"] is None
+    assert snapshot["cloud_authorization"]["session_token_present"] is True
+
+    raw_state = manager.load_state()
+    assert raw_state["cloud_authorization"]["enabled"] is True
+    persisted = json.loads(manager.path.read_text(encoding="utf-8"))
+    assert persisted["cloud_authorization"]["session_token"] == "session-token"
+
+
 def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
     tmp_path: Path,
     monkeypatch,
