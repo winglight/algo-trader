@@ -1,4 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <circle cx="50" cy="50" r="50" fill="#2563eb" />
-  <path d="M20 60 L40 40 L60 55 L80 25" fill="none" stroke="white" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="ALGO Trader Intelligence">
+  <defs>
+    <linearGradient id="bg" x1="10" x2="86" y1="8" y2="88" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#07110e"/>
+      <stop offset="1" stop-color="#10251d"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="19" x2="78" y1="76" y2="21" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#19b36b"/>
+      <stop offset="1" stop-color="#35e58d"/>
+    </linearGradient>
+  </defs>
+  <rect width="96" height="96" rx="22" fill="url(#bg)"/>
+  <path d="M15 73 45 20h11l30 53H74L50.5 33.5 28 73H15Z" fill="url(#mark)"/>
+  <path d="M36 73 50 49l14 24H52.5L50 68.5 47.4 73H36Z" fill="#f7fbf8"/>
+  <path d="M64 72V49h5v23h-5Zm8 0V39h5v33h-5Zm8 0V28h5v44h-5Z" fill="#35e58d"/>
 </svg>

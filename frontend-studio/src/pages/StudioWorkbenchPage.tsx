@@ -10711,7 +10711,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             <img src={studioLogo} alt="Algo Trader" />
           </div>
           <div className={styles.brandText}>
-            <strong>ATI Strategy Studio</strong>
+            <strong>ALGO Strategy Studio</strong>
             <span>Cloud workspace</span>
           </div>
         </button>
