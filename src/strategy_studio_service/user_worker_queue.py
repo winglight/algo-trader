@@ -21,6 +21,7 @@ class UserWorkerJob:
     run: WorkerJobCallable
     completion: asyncio.Future[None]
     max_concurrency: int
+    priority: int = 0
     queued_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -46,6 +47,7 @@ class UserWorkerQueue:
         job_type: str,
         run: WorkerJobCallable,
         max_concurrency: int = 1,
+        priority: int = 0,
     ) -> None:
         completion = asyncio.get_running_loop().create_future()
         normalized_user_key = self.normalize_user_key(user_key)
@@ -59,8 +61,10 @@ class UserWorkerQueue:
                     run=run,
                     completion=completion,
                     max_concurrency=max(0, int(max_concurrency or 0)),
+                    priority=int(priority or 0),
                 )
             )
+            state.queue = deque(sorted(state.queue, key=lambda job: (-job.priority, job.queued_at)))
             self._schedule_locked(normalized_user_key, state)
         try:
             await completion
@@ -165,6 +169,7 @@ class UserWorkerQueue:
                             "jobType": job.job_type,
                             "queuedAt": job.queued_at.isoformat(),
                             "maxConcurrency": job.max_concurrency,
+                            "priority": job.priority,
                         }
                         for job in state.active_jobs.values()
                     ],
@@ -175,6 +180,7 @@ class UserWorkerQueue:
                             "jobId": job.job_id,
                             "jobType": job.job_type,
                             "queuedAt": job.queued_at.isoformat(),
+                            "priority": job.priority,
                         }
                         for job in state.queue
                     ],

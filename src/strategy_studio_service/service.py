@@ -4601,6 +4601,7 @@ class StrategyStudioService:
             job_type=job_type,
             run=run,
             max_concurrency=self._resolve_user_worker_concurrency(context),
+            priority=self._resolve_user_worker_priority(context),
         )
 
     def resolve_worker_user_key(
@@ -4662,7 +4663,30 @@ class StrategyStudioService:
     def _resolve_user_worker_concurrency(self, context: Mapping[str, Any] | None) -> int:
         if self._is_admin_worker_context(context):
             return self._admin_user_worker_concurrency
+        payload = context if isinstance(context, Mapping) else {}
+        raw = payload.get("__cloudAsyncMaxConcurrentJobs__") or payload.get("cloudAsyncMaxConcurrentJobs")
+        try:
+            plan_limit = int(raw)
+        except (TypeError, ValueError):
+            plan_limit = 0
+        if plan_limit > 0:
+            return max(1, min(plan_limit, self._user_worker_concurrency))
         return self._user_worker_concurrency
+
+    @staticmethod
+    def _resolve_user_worker_priority(context: Mapping[str, Any] | None) -> int:
+        payload = context if isinstance(context, Mapping) else {}
+        raw = str(payload.get("__cloudAsyncPriority__") or payload.get("cloudAsyncPriority") or "").strip().lower()
+        if raw in {"priority", "high", "pro"}:
+            return 100
+        if raw in {"standard", "normal"}:
+            return 0
+        if raw in {"low", "background"}:
+            return -100
+        try:
+            return int(raw)
+        except ValueError:
+            return 0
 
     @staticmethod
     def _is_admin_worker_context(context: Mapping[str, Any] | None) -> bool:

@@ -63,7 +63,7 @@ class StrategyStudioServiceSettings:
     worker_pool_container_count: int = 4
     worker_pool_container_concurrency: int = 8
     worker_pool_base_url_template: str = "http://cloud-strategy-studio-worker-{index}:8112"
-    user_worker_concurrency: int = 1
+    user_worker_concurrency: int = 2
     admin_user_worker_concurrency: int = 0
     cloud_platform_url: str | None = None
     cloud_service_shared_secret: str | None = None

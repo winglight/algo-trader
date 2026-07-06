@@ -74,6 +74,9 @@ def _cloud_worker_context(request: Request) -> dict[str, Any]:
     credit_reference_id = str(request.headers.get("x-cloud-credit-reference-id") or "").strip()
     credit_reason = str(request.headers.get("x-cloud-credit-reason") or "").strip()
     credit_amount = str(request.headers.get("x-cloud-credit-amount") or "").strip()
+    async_max_concurrent_jobs = str(request.headers.get("x-cloud-async-max-concurrent-jobs") or "").strip()
+    async_priority = str(request.headers.get("x-cloud-async-priority") or "").strip()
+    batch_backtest_enabled = str(request.headers.get("x-cloud-batch-backtest-enabled") or "").strip()
     if tenant_id:
         context["__cloudTenantId__"] = tenant_id
     if user_id:
@@ -88,6 +91,12 @@ def _cloud_worker_context(request: Request) -> dict[str, Any]:
         context["__cloudCreditReason__"] = credit_reason
     if credit_amount:
         context["__cloudCreditAmount__"] = credit_amount
+    if async_max_concurrent_jobs:
+        context["__cloudAsyncMaxConcurrentJobs__"] = async_max_concurrent_jobs
+    if async_priority:
+        context["__cloudAsyncPriority__"] = async_priority
+    if batch_backtest_enabled:
+        context["__cloudBatchBacktestEnabled__"] = batch_backtest_enabled
     return context
 
 
@@ -102,6 +111,12 @@ def _with_worker_context(
     merged.update(context)
     payload.worker_context = merged
     return payload
+
+
+def _require_batch_backtest_entitlement(request: Request) -> None:
+    enabled = str(request.headers.get("x-cloud-batch-backtest-enabled") or "").strip().lower()
+    if enabled and enabled not in {"1", "true", "yes", "on"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Batch backtests require Studio Pro.")
 
 
 @router.get("/strategy-studio/backtests/runs", response_model=StudioBacktestRunsResponse)
@@ -392,6 +407,7 @@ async def preview_backtest_batch(
     payload: StudioBacktestBatchPreviewRequest,
     request: Request,
 ) -> StudioBacktestBatchPreviewResponse:
+    _require_batch_backtest_entitlement(request)
     return _runner(request).preview_batch(payload)
 
 
@@ -405,6 +421,7 @@ async def create_backtest_batch(
     request: Request,
 ) -> StudioBacktestBatchResponse:
     try:
+        _require_batch_backtest_entitlement(request)
         return await _runner(request).create_batch(payload)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
