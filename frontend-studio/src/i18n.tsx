@@ -1,0 +1,322 @@
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+
+type Language = 'zh' | 'en';
+type TranslationEntry = { en: string; zh: string };
+
+const STORAGE_KEY = 'ati.studio.language';
+const ORIGINAL_TEXT = new WeakMap<Text, string>();
+const ATTRIBUTES = ['placeholder', 'title', 'aria-label', 'alt'] as const;
+
+const entries: TranslationEntry[] = [
+  { en: 'Workspace', zh: '工作台' },
+  { en: 'Research', zh: '研究' },
+  { en: 'Agents', zh: 'Agents' },
+  { en: 'Backtests', zh: '回测' },
+  { en: 'Simulations', zh: '仿真' },
+  { en: 'Open workspace', zh: '打开工作台' },
+  { en: 'Studio navigation', zh: 'Studio 导航' },
+  { en: 'User', zh: '用户' },
+  { en: 'Version', zh: '版本' },
+  { en: 'Updated', zh: '更新时间' },
+  { en: 'Subscription', zh: '订阅' },
+  { en: 'Valid until', zh: '有效期至' },
+  { en: 'Credits', zh: 'Credits' },
+  { en: 'Last credit change', zh: '最近 credits 变更' },
+  { en: 'Feedback', zh: '反馈' },
+  { en: 'Logout', zh: '退出登录' },
+  { en: 'Loading studio workspace...', zh: '正在加载 Studio 工作台...' },
+  { en: 'First-time guide', zh: '首次使用指引' },
+  { en: 'Close guide', zh: '关闭指引' },
+  { en: 'Credit-consuming actions', zh: '消耗 credits 的操作' },
+  { en: 'Estimated cost markers', zh: '预估消耗标记' },
+  { en: 'Current estimates', zh: '当前预估' },
+  { en: 'No estimates are configured yet.', zh: '暂未配置预估。' },
+  { en: 'Simulations', zh: '仿真' },
+  { en: 'Strategy-level simulation runs backed by MariaDB.', zh: '由 MariaDB 支撑的策略级仿真运行。' },
+  { en: 'New', zh: '新建' },
+  { en: 'Refresh', zh: '刷新' },
+  { en: 'Delete', zh: '删除' },
+  { en: 'Select all visible', zh: '选择当前可见项' },
+  { en: 'Loading simulations...', zh: '正在加载仿真...' },
+  { en: 'No simulations found.', zh: '未找到仿真运行。' },
+  { en: 'Select a simulation run.', zh: '请选择一个仿真运行。' },
+  { en: 'Collapse simulation details', zh: '收起仿真详情' },
+  { en: 'Expand simulation details', zh: '展开仿真详情' },
+  { en: 'Simulation Again', zh: '再次仿真' },
+  { en: 'Cancel', zh: '取消' },
+  { en: 'Progress', zh: '进度' },
+  { en: 'Last Heartbeat', zh: '最近心跳' },
+  { en: 'Verdict', zh: '结论' },
+  { en: 'Confidence', zh: '置信度' },
+  { en: 'Window', zh: '窗口' },
+  { en: 'Stages', zh: '阶段' },
+  { en: 'Phase', zh: 'Phase' },
+  { en: 'Stage', zh: '阶段' },
+  { en: 'Status', zh: '状态' },
+  { en: 'Scope', zh: '范围' },
+  { en: 'Note', zh: '备注' },
+  { en: 'Report', zh: '报告' },
+  { en: 'Workflow', zh: 'Workflow' },
+  { en: 'Verdict confidence', zh: '结论置信度' },
+  { en: 'Signals/day', zh: 'Signals/日' },
+  { en: 'Orders/day', zh: 'Orders/日' },
+  { en: 'Backtest orders/day', zh: '回测 Orders/日' },
+  { en: 'Objective', zh: '目标' },
+  { en: 'Confidence calculation', zh: '置信度计算' },
+  { en: 'What this run checks', zh: '本次运行检查项' },
+  { en: 'Conclusion', zh: '结论' },
+  { en: 'Diagnostics', zh: '诊断' },
+  { en: 'Trend flips', zh: '趋势翻转' },
+  { en: 'Repeat rate', zh: '重复率' },
+  { en: 'Risk coverage', zh: 'Risk 覆盖率' },
+  { en: 'Exit events', zh: '退出事件' },
+  { en: 'Fill prob', zh: '成交概率' },
+  { en: 'Exp slip', zh: '预期滑点' },
+  { en: 'Trade Performance', zh: '交易表现' },
+  { en: 'Closed trades', zh: '已平仓交易' },
+  { en: 'Total PnL', zh: '总 PnL' },
+  { en: 'Win rate', zh: '胜率' },
+  { en: 'Profit factor', zh: '盈利因子' },
+  { en: 'Max drawdown', zh: '最大回撤' },
+  { en: 'Trades/year', zh: '交易/年' },
+  { en: 'Recommendations', zh: '建议' },
+  { en: 'LLM Evaluation', zh: 'LLM 评估' },
+  { en: 'Recommendation', zh: '建议' },
+  { en: 'LLM Log', zh: 'LLM 日志' },
+  { en: 'Strengths', zh: '优势' },
+  { en: 'Weaknesses', zh: '弱点' },
+  { en: 'Risk Warnings', zh: '风险警告' },
+  { en: 'Next Actions', zh: '下一步' },
+  { en: 'Suggested Comparable Sweep', zh: '建议的可比 Sweep' },
+  { en: 'Custom parameter preview', zh: '自定义参数预览' },
+  { en: 'No further suggested sweep candidates are available for this run.', zh: '本次运行没有更多建议 sweep 候选。' },
+  { en: 'MC Stress', zh: 'MC 压力测试' },
+  { en: 'Loading MC stress report...', zh: '正在加载 MC 压力测试报告...' },
+  { en: 'Score', zh: '分数' },
+  { en: 'Orders', zh: '订单' },
+  { en: 'Worst fill', zh: '最差成交' },
+  { en: 'Worst slip', zh: '最差滑点' },
+  { en: 'Commission', zh: '手续费' },
+  { en: 'Risk block', zh: 'Risk 阻断' },
+  { en: 'Order reject', zh: '订单拒绝' },
+  { en: 'Execution', zh: '执行' },
+  { en: 'Parameter', zh: '参数' },
+  { en: 'Workflow Draft Patch', zh: 'Workflow 草稿补丁' },
+  { en: 'Create a workflow manually', zh: '手动创建 workflow' },
+  { en: 'Create a workflow with AI', zh: '用 AI 创建 workflow' },
+  { en: 'Research ideas', zh: '研究想法' },
+  { en: 'Canvas nodes', zh: '画布节点' },
+  { en: 'Risk and exit specs', zh: 'Risk 与 Exit specs' },
+  { en: 'RUN menu modes', zh: 'RUN 菜单模式' },
+  { en: 'Fullscreen designer', zh: '全屏设计器' },
+  { en: 'Workflow Detail', zh: 'Workflow 详情' },
+  { en: 'Symbol', zh: '标的' },
+  { en: 'Timeframe', zh: '周期' },
+  { en: 'Duration', zh: '时长' },
+  { en: 'Mode', zh: '模式' },
+  { en: 'Asset Family', zh: '资产类别' },
+  { en: 'Timezone', zh: '时区' },
+  { en: 'Position Scope', zh: '持仓范围' },
+  { en: 'Universe', zh: 'Universe' },
+  { en: 'Instrument', zh: '品种' },
+  { en: 'Exchange', zh: '交易所' },
+  { en: 'Currency', zh: '币种' },
+  { en: 'Description', zh: '描述' },
+  { en: 'Preview', zh: '预览' },
+  { en: 'Simulation', zh: '仿真' },
+  { en: 'Notes', zh: '备注' },
+  { en: 'Package', zh: 'Package' },
+  { en: 'Workflow name', zh: 'Workflow 名称' },
+  { en: 'Workflow description', zh: 'Workflow 描述' },
+  { en: 'Category', zh: '分类' },
+  { en: 'Tags', zh: '标签' },
+  { en: 'Primary symbol', zh: '主标的' },
+  { en: 'Universe symbols', zh: 'Universe 标的' },
+  { en: 'Instrument type', zh: '品种类型' },
+  { en: 'Preview enabled', zh: '启用预览' },
+  { en: 'Preview disabled', zh: '禁用预览' },
+  { en: 'Simulation enabled', zh: '启用仿真' },
+  { en: 'Simulation disabled', zh: '禁用仿真' },
+  { en: 'Stage List', zh: '阶段列表' },
+  { en: 'Execution Stages', zh: '执行阶段' },
+  { en: 'Stage Detail', zh: '阶段详情' },
+  { en: 'Job ID', zh: '任务 ID' },
+  { en: 'Action', zh: '操作' },
+  { en: 'Started', zh: '开始时间' },
+  { en: 'Finished', zh: '结束时间' },
+  { en: 'Validation', zh: '校验' },
+  { en: 'No validation issues.', zh: '没有校验问题。' },
+  { en: 'Run validation to inspect workflow diagnostics.', zh: '运行校验以查看 workflow 诊断。' },
+  { en: 'Bindings', zh: '绑定' },
+  { en: 'Resolved Inputs', zh: '解析后的输入' },
+  { en: 'Resolve bindings to inspect the node input map.', zh: '解析绑定以查看节点输入映射。' },
+  { en: 'Async Runs', zh: '异步运行' },
+  { en: 'Workflow Runs', zh: 'Workflow 运行' },
+  { en: 'Run a workflow to create the first run record.', zh: '运行 workflow 后会创建第一条运行记录。' },
+  { en: 'Artifacts', zh: '产物' },
+  { en: 'Node Outputs', zh: '节点输出' },
+  { en: 'Select a run node to inspect artifacts.', zh: '选择运行节点以查看产物。' },
+  { en: 'Debug', zh: '调试' },
+  { en: 'Single Node Debug', zh: '单节点调试' },
+  { en: 'Run node debug to inspect raw output.', zh: '运行节点调试以查看原始输出。' },
+  { en: 'Workflows', zh: 'Workflows' },
+  { en: 'All', zh: '全部' },
+  { en: 'Show workflow list', zh: '显示 workflow 列表' },
+  { en: 'Hide workflow list', zh: '隐藏 workflow 列表' },
+  { en: 'Search workflows', zh: '搜索 workflows' },
+  { en: 'Create workflow', zh: '创建 workflow' },
+  { en: 'Create workflow with agent', zh: '用 agent 创建 workflow' },
+  { en: 'Workflow list count', zh: 'Workflow 列表数量' },
+  { en: 'Loading workflows...', zh: '正在加载 workflows...' },
+  { en: 'No workflow available.', zh: '暂无 workflow。' },
+  { en: 'Loading more...', zh: '正在加载更多...' },
+  { en: 'All workflows loaded.', zh: '已加载全部 workflows。' },
+  { en: 'Conversation History', zh: '对话历史' },
+  { en: 'No agent sessions yet.', zh: '暂无 agent 会话。' },
+  { en: 'Loading more conversations...', zh: '正在加载更多对话...' },
+  { en: 'Agents Detail', zh: 'Agents 详情' },
+  { en: 'Agent session', zh: 'Agent 会话' },
+  { en: 'Messages', zh: '消息' },
+  { en: 'Conversation', zh: '对话' },
+  { en: 'Generated Results', zh: '生成结果' },
+  { en: 'Title', zh: '标题' },
+  { en: 'ID', zh: 'ID' },
+  { en: 'LLM Logs', zh: 'LLM 日志' },
+  { en: 'Requests And Responses', zh: '请求与响应' },
+  { en: 'Model', zh: '模型' },
+  { en: 'Request', zh: '请求' },
+  { en: 'Response', zh: '响应' },
+  { en: 'No LLM request logs found for this conversation.', zh: '该对话暂无 LLM 请求日志。' },
+  { en: 'Select an agent session from the left history list.', zh: '请从左侧历史中选择 agent 会话。' },
+  { en: 'Submit feedback', zh: '提交反馈' },
+  { en: 'Topic', zh: '相关主题类别' },
+  { en: 'Feedback', zh: '反馈内容' },
+  { en: 'Describe the issue, steps, or suggestion.', zh: '请描述问题现象、操作路径或你的建议。' },
+  { en: 'Each user can keep only one open feedback item.', zh: '同一用户当前只能保留一个未关闭的反馈。' },
+  { en: 'Cancel', zh: '取消' },
+  { en: 'Send', zh: '发送' },
+  { en: 'Sending...', zh: '发送中...' },
+  { en: 'Member Center', zh: '会员后台' },
+  { en: 'Enter feedback first', zh: '请填写反馈内容' },
+  { en: 'Feedback submitted to cloud platform', zh: '反馈已提交到云平台' },
+  { en: 'Failed to submit feedback', zh: '提交反馈失败' },
+  { en: 'System error', zh: '系统报错' },
+  { en: 'Usage issue', zh: '使用问题' },
+  { en: 'Membership issue', zh: '会员问题' },
+  { en: 'Hide debug info', zh: '隐藏调试信息' },
+  { en: 'Show debug info', zh: '显示调试信息' },
+  { en: 'Copied', zh: '已复制' },
+  { en: 'Copy error info', zh: '复制错误信息' },
+  { en: 'Submitted', zh: '已提交' },
+  { en: 'Submit failed', zh: '提交失败' },
+  { en: 'Submit issue', zh: '一键提交 issue' },
+  { en: 'Dismiss notification', zh: '关闭通知' },
+  { en: 'Page', zh: '页面' },
+  { en: 'Source', zh: '来源' },
+  { en: 'Priority', zh: '优先级' },
+  { en: 'Operation', zh: '操作' },
+  { en: 'Error message', zh: '错误信息' },
+  { en: 'Frontend error', zh: '前端错误' },
+  { en: 'Backend error', zh: '后端错误' }
+];
+
+const translateByText = new Map<string, TranslationEntry>();
+entries.forEach((entry) => {
+  translateByText.set(entry.en, entry);
+  translateByText.set(entry.zh, entry);
+});
+
+function readInitialLanguage(): Language {
+  if (typeof window === 'undefined') return 'zh';
+  const saved = window.localStorage.getItem(STORAGE_KEY);
+  return saved === 'en' || saved === 'zh' ? saved : 'zh';
+}
+
+function translateText(value: string, language: Language): string {
+  const trimmed = value.trim();
+  const entry = translateByText.get(trimmed);
+  if (!entry) return value;
+  const start = value.indexOf(trimmed);
+  return `${value.slice(0, start)}${entry[language]}${value.slice(start + trimmed.length)}`;
+}
+
+function translateElementAttributes(element: Element, language: Language) {
+  ATTRIBUTES.forEach((attribute) => {
+    const current = element.getAttribute(attribute);
+    if (!current) return;
+    const key = `i18nOriginal${attribute.replace(/-([a-z])/g, (_, char: string) => char.toUpperCase())}`;
+    const htmlElement = element as HTMLElement & { dataset: Record<string, string | undefined> };
+    const original = htmlElement.dataset[key] ?? current;
+    htmlElement.dataset[key] = original;
+    const translated = translateText(original, language);
+    if (current !== translated) element.setAttribute(attribute, translated);
+  });
+}
+
+function translateNode(node: Node, language: Language) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const textNode = node as Text;
+    const original = ORIGINAL_TEXT.get(textNode) ?? textNode.nodeValue ?? '';
+    ORIGINAL_TEXT.set(textNode, original);
+    if (original.trim()) {
+      const translated = translateText(original, language);
+      if (textNode.nodeValue !== translated) textNode.nodeValue = translated;
+    }
+    return;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  const element = node as Element;
+  if (['SCRIPT', 'STYLE', 'CODE', 'PRE'].includes(element.tagName) || element.hasAttribute('data-i18n-skip')) return;
+  translateElementAttributes(element, language);
+  element.childNodes.forEach((child) => translateNode(child, language));
+}
+
+function applyTranslations(language: Language) {
+  if (typeof document === 'undefined') return;
+  translateNode(document.body, language);
+  document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
+}
+
+const I18nContext = createContext<{ language: Language; setLanguage: (language: Language) => void } | null>(null);
+
+export function I18nProvider({ children }: { children: React.ReactNode }) {
+  const [language, setLanguageState] = useState<Language>(readInitialLanguage);
+  const value = useMemo(() => ({
+    language,
+    setLanguage: (next: Language) => {
+      setLanguageState(next);
+      window.localStorage.setItem(STORAGE_KEY, next);
+    }
+  }), [language]);
+
+  useEffect(() => {
+    applyTranslations(language);
+    const observer = new MutationObserver(() => applyTranslations(language));
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: [...ATTRIBUTES] });
+    return () => observer.disconnect();
+  }, [language]);
+
+  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+}
+
+export function useI18n() {
+  const context = useContext(I18nContext);
+  if (!context) throw new Error('useI18n must be used inside I18nProvider');
+  return context;
+}
+
+export function LanguageToggle({ className }: { className?: string }) {
+  const { language, setLanguage } = useI18n();
+  const nextLanguage = language === 'zh' ? 'en' : 'zh';
+  return (
+    <button
+      type="button"
+      className={className}
+      onClick={() => setLanguage(nextLanguage)}
+      title={language === 'zh' ? 'Switch to English' : '切换为中文'}
+      aria-label={language === 'zh' ? 'Switch to English' : '切换为中文'}
+    >
+      {language === 'zh' ? 'EN' : '中文'}
+    </button>
+  );
+}

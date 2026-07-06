@@ -132,6 +132,7 @@ import StudioSimulationsPage from './StudioSimulationsPage';
 import StudioResearchInboxPage from './StudioResearchInboxPage';
 import NotificationCenter from '../components/NotificationCenter';
 import { CreditCostMark, CreditIntro, GuidedIntro, useOnceGuidance } from '../components/StudioGuidance';
+import { LanguageToggle } from '../i18n';
 
 type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs' | 'backtests' | 'simulations';
 type WorkflowVersionView = 'list' | 'tree';
@@ -10727,6 +10728,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             ))}
           </nav>
 
+          <LanguageToggle className={styles.topNavButton} />
           <NotificationCenter />
 
           <div className={styles.accountMenuWrap} ref={accountMenuRef}>
