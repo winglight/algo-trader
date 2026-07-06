@@ -12,6 +12,7 @@ VERSION=""
 CURRENT_VERSION=""
 KEEP="${KEEP_VERSIONS:-1}"
 DRY_RUN=0
+KEEP_UNTAGGED=0
 
 usage() {
   cat <<'EOF'
@@ -24,6 +25,9 @@ Options:
   --current-version <v>    Alias for --version.
   --tag <tag>              Alias for --version.
   --keep <count>           Keep newest N package versions per tag. Default: 1.
+  --keep-untagged          Do not delete untagged versions. By default, only
+                           untagged versions not referenced by retained image
+                           indexes are deleted.
   --dry-run                Print matching versions without deleting them.
   --help, -h               Show this help.
 
@@ -51,6 +55,10 @@ while [ "$#" -gt 0 ]; do
     --keep)
       KEEP="$2"
       shift 2
+      ;;
+    --keep-untagged)
+      KEEP_UNTAGGED=1
+      shift
       ;;
     --dry-run)
       DRY_RUN=1
@@ -89,18 +97,23 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! command -v curl >/dev/null 2>&1; then
+  echo "curl is required." >&2
+  exit 1
+fi
+
 if ! gh auth status >/dev/null 2>&1; then
   echo "GitHub CLI is not authenticated. Run: gh auth login --scopes write:packages,delete:packages,read:packages" >&2
   exit 1
 fi
 
 AUTH_STATUS="$(gh auth status 2>&1 || true)"
-if [ "$DRY_RUN" -eq 0 ] && ! printf '%s\n' "$AUTH_STATUS" | grep -q 'delete:packages'; then
-  echo "GitHub CLI token is missing delete:packages. Run: gh auth refresh -h github.com -s delete:packages" >&2
+if ! printf '%s\n' "$AUTH_STATUS" | grep -q 'read:packages'; then
+  echo "GitHub CLI token is missing read:packages. Run: gh auth refresh -h github.com -s read:packages" >&2
   exit 1
 fi
-if ! printf '%s\n' "$AUTH_STATUS" | grep -Eq 'write:packages|delete:packages|read:packages|repo'; then
-  echo "GitHub CLI token appears to be missing package access scopes." >&2
+if [ "$DRY_RUN" -eq 0 ] && ! printf '%s\n' "$AUTH_STATUS" | grep -q 'delete:packages'; then
+  echo "GitHub CLI token is missing delete:packages. Run: gh auth refresh -h github.com -s delete:packages" >&2
   exit 1
 fi
 
@@ -109,15 +122,57 @@ detect_package_base() {
   local package="$2"
   local enc
   enc="${package//\//%2F}"
-  if gh api "/users/${owner}/packages/container/${enc}" >/dev/null 2>&1; then
+  if gh api "/users/${owner}/packages/container/${enc}/versions?per_page=1" >/dev/null 2>&1; then
     printf '/users/%s/packages/container/%s/versions\n' "$owner" "$enc"
     return 0
   fi
-  if gh api "/orgs/${owner}/packages/container/${enc}" >/dev/null 2>&1; then
+  if gh api "/orgs/${owner}/packages/container/${enc}/versions?per_page=1" >/dev/null 2>&1; then
     printf '/orgs/%s/packages/container/%s/versions\n' "$owner" "$enc"
     return 0
   fi
   return 1
+}
+
+registry_token() {
+  local owner="$1"
+  local package="$2"
+  curl -fsSL "https://ghcr.io/token?service=ghcr.io&scope=repository:${owner}/${package}:pull" | jq -r '.token'
+}
+
+registry_manifest() {
+  local owner="$1"
+  local package="$2"
+  local reference="$3"
+  local token="$4"
+  curl -fsSL \
+    -H "Authorization: Bearer ${token}" \
+    -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+    "https://ghcr.io/v2/${owner}/${package}/manifests/${reference}"
+}
+
+collect_referenced_digests() {
+  local owner="$1"
+  local package="$2"
+  local versions="$3"
+  local keep_ids="$4"
+  local token
+  token="$(registry_token "$owner" "$package")"
+
+  printf '%s\n' "$versions" | jq -r --arg KEEP_IDS "$(printf '%s\n' "$keep_ids" | paste -sd, -)" '
+    ($KEEP_IDS | split(",") | map(select(length > 0))) as $keep_ids
+    | .[]
+    | select((.id | tostring) as $id | ($keep_ids | index($id)))
+    | .name
+  ' | while IFS= read -r digest; do
+    [ -z "$digest" ] && continue
+    printf '%s\n' "$digest"
+    local manifest
+    if ! manifest="$(registry_manifest "$owner" "$package" "$digest" "$token" 2>/dev/null)"; then
+      echo "Warning: unable to inspect retained manifest ${package}@${digest}; keeping digest only." >&2
+      continue
+    fi
+    printf '%s\n' "$manifest" | jq -r '.manifests[]?.digest'
+  done | sort -u
 }
 
 prune_package_versions() {
@@ -125,6 +180,7 @@ prune_package_versions() {
   local package="$2"
   local tag_filter="${3:-}"
   local keep_count="$4"
+  local keep_untagged="$5"
   local base
   if ! base="$(detect_package_base "$owner" "$package")"; then
     echo "Skip ${package}: package not found under owner ${owner}."
@@ -186,7 +242,7 @@ prune_package_versions() {
       echo "Found ${total} matching tagged and ${untagged_total} untagged package version(s) for ${package}:${tag_filter}"
     fi
 
-    if [ "$total" -eq 0 ] && [ "$untagged_total" -eq 0 ]; then
+    if [ "$total" -eq 0 ]; then
       return 0
     fi
   else
@@ -211,14 +267,18 @@ prune_package_versions() {
     echo "Found ${total} package version(s) for ${package} (${tagged_total} tagged, ${untagged_total} untagged)"
   fi
 
+  local protected_digests
+  protected_digests="$(collect_referenced_digests "$owner" "$package" "$versions" "$keep_ids")"
+
   local victims
   victims="$(
     if [ -n "$tag_filter" ]; then
-      printf '%s\n' "$versions" | jq -c --arg TAG "$tag_filter" --arg KEEP_IDS "$(printf '%s\n' "$keep_ids" | paste -sd, -)" '
+      printf '%s\n' "$versions" | jq -c --arg TAG "$tag_filter" --arg KEEP_IDS "$(printf '%s\n' "$keep_ids" | paste -sd, -)" --arg PROTECTED_DIGESTS "$protected_digests" --argjson KEEP_UNTAGGED "$keep_untagged" '
         ($KEEP_IDS | split(",") | map(select(length > 0))) as $keep_ids
+        | ($PROTECTED_DIGESTS | split("\n") | map(select(length > 0))) as $protected_digests
         | .[]
         | select(
-            ((.tags | length) == 0)
+            (((.tags | length) == 0) and ($KEEP_UNTAGGED == 0) and ((.name as $name | $protected_digests | index($name)) | not))
             or (
               (.tags[]? == $TAG)
               and ((.id | tostring) as $id | ($keep_ids | index($id)) | not)
@@ -226,11 +286,12 @@ prune_package_versions() {
           )
       '
     else
-      printf '%s\n' "$versions" | jq -c --arg KEEP_IDS "$(printf '%s\n' "$keep_ids" | paste -sd, -)" '
+      printf '%s\n' "$versions" | jq -c --arg KEEP_IDS "$(printf '%s\n' "$keep_ids" | paste -sd, -)" --arg PROTECTED_DIGESTS "$protected_digests" --argjson KEEP_UNTAGGED "$keep_untagged" '
         ($KEEP_IDS | split(",") | map(select(length > 0))) as $keep_ids
+        | ($PROTECTED_DIGESTS | split("\n") | map(select(length > 0))) as $protected_digests
         | .[]
         | select(
-            ((.tags | length) == 0)
+            (((.tags | length) == 0) and ($KEEP_UNTAGGED == 0) and ((.name as $name | $protected_digests | index($name)) | not))
             or ((.id | tostring) as $id | ($keep_ids | index($id)) | not)
           )
       '
@@ -288,9 +349,14 @@ echo "Keep newest package versions per image: ${KEEP}"
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "Dry-run mode enabled; nothing will be deleted."
 fi
+if [ "$KEEP_UNTAGGED" -eq 1 ]; then
+  echo "Untagged package versions will be kept."
+else
+  echo "Unreferenced untagged package versions will be deleted."
+fi
 
 for image in "${services[@]}"; do
-  prune_package_versions "$OWNER" "algo-trader/${image}" "$TAG" "$KEEP"
+  prune_package_versions "$OWNER" "algo-trader/${image}" "$TAG" "$KEEP" "$KEEP_UNTAGGED"
 done
 
 echo "Prune complete."
