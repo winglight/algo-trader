@@ -127,11 +127,11 @@ fi
 
 if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ] && command -v gh >/dev/null 2>&1; then
   AUTH_STATUS="$(gh auth status 2>&1 || true)"
-  if ! printf '%s\n' "$AUTH_STATUS" | grep -q 'read:packages' || ! printf '%s\n' "$AUTH_STATUS" | grep -q 'delete:packages'; then
-    echo "GHCR cleanup requires read:packages and delete:packages." >&2
+  if ! printf '%s\n' "$AUTH_STATUS" | grep -Eq 'read:packages|write:packages|delete:packages' || ! printf '%s\n' "$AUTH_STATUS" | grep -q 'delete:packages'; then
+    echo "GHCR cleanup requires package read access and delete:packages." >&2
     echo "Current GitHub CLI auth status:" >&2
     printf '%s\n' "$AUTH_STATUS" >&2
-    echo "Run: gh auth refresh -h github.com -s read:packages -s delete:packages -s write:packages" >&2
+    echo "Run: gh auth refresh -h github.com -s write:packages -s delete:packages" >&2
     echo "Or rerun this script with --no-prune to skip cleanup." >&2
     exit 1
   fi
