@@ -28,7 +28,6 @@ STRATEGY_SOURCE_ROOT = (_BASE_DIR / "src" / "strategies").resolve()
 
 _MODULE_PREFIX = "src.strategies"
 _CANDLE_BASE_PATH = "src.strategies.candle.CandleSubscriptionStrategy"
-_DOM_BASE_PATH = "src.strategies.dom.DOMSubscriptionStrategy"
 
 LOGGER = logging.getLogger(__name__)
 
@@ -76,8 +75,6 @@ def _resolve_base_metadata(cls: type[BaseStrategy]) -> tuple[str, str] | None:
         or feed_mode == "kline"
     ):
         return "CandleSubscriptionStrategy", _CANDLE_BASE_PATH
-    if module_name.startswith("src.strategies.dom") or feed_mode == "dom":
-        return "DOMSubscriptionStrategy", _DOM_BASE_PATH
     return None
 
 

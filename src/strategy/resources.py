@@ -7987,19 +7987,10 @@ def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
     except Exception:  # pragma: no cover - optional dependency
         CandleSubscriptionStrategy = None  # type: ignore[assignment]
 
-    try:
-        from src.strategies.dom import DOMSubscriptionStrategy
-    except Exception:  # pragma: no cover - optional dependency
-        DOMSubscriptionStrategy = None  # type: ignore[assignment]
-
     if CandleSubscriptionStrategy is not None and isinstance(
         strategy, CandleSubscriptionStrategy
     ):
         return frozenset({"bar"})
-    if DOMSubscriptionStrategy is not None and isinstance(
-        strategy, DOMSubscriptionStrategy
-    ):
-        return frozenset({"dom"})
 
     inferred: set[str] = set()
     if getattr(strategy, "use_dom_stream", False) or getattr(
