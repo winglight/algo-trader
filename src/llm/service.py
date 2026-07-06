@@ -62,7 +62,6 @@ class LlmProviderConfig:
     model: str = "gpt-4o-mini"
     timeout_seconds: int = _LLM_DEFAULT_TIMEOUT_SECONDS
     is_new_session: bool = True
-    llm_tokens_per_credit: int = 1000
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -78,7 +77,6 @@ class LlmProviderConfig:
             "timeoutSeconds": int(max(self.timeout_seconds, 1)),
             "is_new_session": bool(self.is_new_session),
             "isNewSession": bool(self.is_new_session),
-            "llmTokensPerCredit": int(max(self.llm_tokens_per_credit, 1)),
         }
 
     @classmethod
@@ -105,10 +103,6 @@ class LlmProviderConfig:
             model=str(payload.get("model") or "gpt-4o-mini").strip() or "gpt-4o-mini",
             timeout_seconds=max(timeout_seconds, _LLM_MIN_TIMEOUT_SECONDS),
             is_new_session=_coerce_bool(is_new_session_raw, default=True),
-            llm_tokens_per_credit=_coerce_positive_int(
-                payload.get("llmTokensPerCredit", payload.get("llm_tokens_per_credit")),
-                1000,
-            ),
         )
 
 
@@ -139,7 +133,6 @@ class LlmProviderRegistry:
                     model=item.model.strip() or "gpt-4o-mini",
                     timeout_seconds=max(int(item.timeout_seconds or _LLM_DEFAULT_TIMEOUT_SECONDS), _LLM_MIN_TIMEOUT_SECONDS),
                     is_new_session=bool(item.is_new_session),
-                    llm_tokens_per_credit=max(int(item.llm_tokens_per_credit or 1000), 1),
                 )
             )
         active_provider_id = (self.active_provider_id or "").strip()
@@ -1655,14 +1648,6 @@ def _coerce_bool(value: Any, *, default: bool) -> bool:
     if value is None:
         return default
     return bool(value)
-
-
-def _coerce_positive_int(value: Any, default: int) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        parsed = default
-    return max(parsed, 1)
 
 
 def _string_or_none(value: Any) -> str | None:
