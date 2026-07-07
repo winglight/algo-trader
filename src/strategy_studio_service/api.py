@@ -101,6 +101,11 @@ class StrategyStudioGuestMigrationRequest(BaseModel):
     targetTenantId: str
 
 
+class StrategyStudioDefaultWorkflowProvisionRequest(BaseModel):
+    userId: str
+    tenantId: str
+
+
 class StrategyStudioWorkflowEncryptionEncryptRequest(BaseModel):
     policyId: str = "wfenc-default-v1"
     requestedBy: str = "platform-admin"
@@ -311,6 +316,19 @@ def _safe_workflow_detail(detail: StrategyStudioWorkflowDetailResponse) -> Strat
     return detail.model_copy(update={"workflow": safe_workflow, "workflow_runs": {}})
 
 
+def _require_internal_service_secret(request: Request) -> None:
+    settings = getattr(request.app.state, "settings", None)
+    expected = str(getattr(settings, "cloud_service_shared_secret", "") or "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Internal service secret is not configured",
+        )
+    provided = str(request.headers.get("x-cloud-service-secret") or "").strip()
+    if provided != expected:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid service secret")
+
+
 @router.get("/strategy-studio/system/info")
 async def get_strategy_studio_system_info(request: Request) -> dict[str, Any]:
     settings = getattr(request.app.state, "settings", None)
@@ -333,6 +351,28 @@ async def get_strategy_studio_system_info(request: Request) -> dict[str, Any]:
 @router.get("/internal/admin/studio/resources/snapshot")
 async def internal_admin_studio_resources_snapshot(request: Request) -> dict[str, Any]:
     return _get_service(request).admin_resources_snapshot()
+
+
+@router.post("/internal/admin/studio/users/default-workflow")
+async def internal_admin_provision_default_workflow(
+    request: Request,
+    payload: StrategyStudioDefaultWorkflowProvisionRequest,
+) -> dict[str, Any]:
+    _require_internal_service_secret(request)
+    try:
+        detail, created = await _get_service(request).ensure_default_trendtracker_workflow(
+            owner_user_id=payload.userId,
+            tenant_id=payload.tenantId,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return {
+        "created": created,
+        "workflowId": detail.workflow.workflow_id,
+        "workflowName": detail.workflow.name,
+        "ownerUserId": detail.owner_user_id,
+        "tenantId": detail.tenant_id,
+    }
 
 
 @router.get("/internal/admin/studio/workflow-encryption/storage-stats")
@@ -462,6 +502,7 @@ def _cloud_worker_context(request: Request) -> dict[str, str]:
     user_id = str(request.headers.get("x-cloud-user-id") or "").strip()
     roles = str(request.headers.get("x-cloud-roles") or "").strip()
     is_admin = str(request.headers.get("x-cloud-is-admin") or "").strip()
+    language = str(request.headers.get("x-cloud-user-language") or "").strip().lower()
     context: dict[str, str] = {}
     if tenant_id:
         context["__cloudTenantId__"] = tenant_id
@@ -471,6 +512,8 @@ def _cloud_worker_context(request: Request) -> dict[str, str]:
         context["__cloudRoles__"] = roles
     if is_admin:
         context["__cloudIsAdmin__"] = is_admin
+    if language in {"en", "zh"}:
+        context["__cloudUserLanguage__"] = language
     return context
 
 

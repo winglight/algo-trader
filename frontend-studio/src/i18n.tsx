@@ -1,6 +1,6 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
-type Language = 'zh' | 'en';
+export type Language = 'zh' | 'en';
 type TranslationEntry = { en: string; zh: string };
 
 const STORAGE_KEY = 'ati.studio.language';
@@ -159,6 +159,67 @@ const entries: TranslationEntry[] = [
   { en: 'Debug', zh: '调试' },
   { en: 'Single Node Debug', zh: '单节点调试' },
   { en: 'Run node debug to inspect raw output.', zh: '运行节点调试以查看原始输出。' },
+  { en: 'Node Registry', zh: '节点注册表' },
+  { en: 'input', zh: '输入' },
+  { en: 'source', zh: '数据源' },
+  { en: 'content', zh: '内容' },
+  { en: 'analysis', zh: '分析' },
+  { en: 'selector', zh: '选择器' },
+  { en: 'feature', zh: '特征' },
+  { en: 'decision', zh: '决策' },
+  { en: 'exit', zh: '退出' },
+  { en: 'risk', zh: '风控' },
+  { en: 'execution', zh: '执行' },
+  { en: 'strategy', zh: '策略' },
+  { en: 'output', zh: '输出' },
+  { en: 'workflow', zh: 'Workflow' },
+  { en: 'general', zh: '通用' },
+  { en: 'uncategorized', zh: '未分类' },
+  { en: 'Market Bars', zh: '市场 K 线' },
+  { en: 'Market Quote', zh: '行情快照' },
+  { en: 'Option Chain', zh: '期权链' },
+  { en: 'Realtime Subscription', zh: '实时订阅' },
+  { en: 'News Fetch', zh: '新闻抓取' },
+  { en: 'News Sentiment', zh: '新闻情绪' },
+  { en: 'Market Regime', zh: '市场状态' },
+  { en: 'Symbol Ranker', zh: '标的排序器' },
+  { en: 'Indicator Pack', zh: '指标包' },
+  { en: 'Signal Rule Engine', zh: '信号规则引擎' },
+  { en: 'Coded Signal', zh: '代码信号' },
+  { en: 'EE Signal Engine', zh: 'Exit Engine 信号引擎' },
+  { en: 'Exit Engine Rule', zh: 'Exit Engine 规则' },
+  { en: 'Signal Guardrails', zh: '信号护栏' },
+  { en: 'Trend Guardrails', zh: '趋势护栏' },
+  { en: 'Runtime Risk Rule', zh: '运行时风控规则' },
+  { en: 'Volatility Range Gate', zh: '波动区间门控' },
+  { en: 'Trade Signal Batch', zh: '交易信号批次' },
+  { en: 'Account Positions', zh: '账户持仓' },
+  { en: 'TrendTracker Strategy', zh: 'TrendTracker 策略' },
+  { en: 'Trade Plan', zh: '交易计划' },
+  { en: 'Workflow Subflow', zh: 'Workflow 子流程' },
+  { en: 'Read inline bars or fetch historical candles via market_data_service.', zh: '读取内联 bars 或通过 market_data_service 拉取历史 K 线。' },
+  { en: 'Read inline bars or fetch historical candles via market_data_service / Parquet.', zh: '读取内联 bars 或通过 market_data_service / Parquet 拉取历史 K 线。' },
+  { en: 'Read market quotes and output market_snapshot.', zh: '读取行情快照并输出 market_snapshot。' },
+  { en: 'Read option chain snapshots and output market_snapshot.', zh: '读取期权链快照并输出 market_snapshot。' },
+  { en: 'Output realtime snapshot results in research/paper mode.', zh: '输出 research/paper 模式下的实时快照结果。' },
+  { en: 'Fetch news and output content_bundle.', zh: '读取新闻并输出 content_bundle。' },
+  { en: 'Analyze news bundles and output analysis_result.', zh: '对新闻 bundle 做情绪分析，输出 analysis_result。' },
+  { en: 'Determine market regime from bars and news context.', zh: '结合 bars 和新闻上下文判断市场状态。' },
+  { en: 'Output selection_result from feature_set and analysis_result.', zh: '根据 feature_set 和 analysis_result 输出 selection_result。' },
+  { en: 'Compute HMA / RSI / ATR / ADX technical features and output feature_set.', zh: '计算 HMA / RSI / ATR / ADX 等技术特征，输出 feature_set。' },
+  { en: 'Output decision_result from feature_set and rule configuration.', zh: '根据 feature_set 和规则配置输出 decision_result。' },
+  { en: 'Implement custom trading signal logic with editable Python code.', zh: '通过可编辑 Python 代码实现自定义交易信号逻辑。' },
+  { en: 'Output enhanced decision_result from feature_set and analysis_result.', zh: '结合 feature_set 与 analysis_result 输出增强 decision_result。' },
+  { en: 'Represent one Exit Engine rule with node config and evaluate exit actions through shared ee_engine semantics.', zh: '用节点配置表达单条 Exit Engine 规则，并通过共享 ee_engine 语义评估退出动作。' },
+  { en: 'Filter decision_result using account and market snapshots.', zh: '根据账户与市场快照过滤 decision_result。' },
+  { en: 'Evaluate decision_result as allow/degrade/block before entry using multi-timeframe trend, regime, location, and execution quality.', zh: '在开仓前基于多周期趋势、regime、位置和执行质量对 decision_result 做 allow/degrade/block 评估。' },
+  { en: 'Represent one risk.v2 rule with node config and execute allow/degrade/block through shared runtime risk semantics.', zh: '用节点配置表达单条 risk.v2 规则，并通过共享 runtime risk 语义执行 allow/degrade/block。' },
+  { en: 'Filter low-volatility compression periods before entry using ATR, recent range, candle body, and directional efficiency.', zh: '在开仓前过滤 ATR、近期振幅、K 线实体和方向效率不足的低波动压缩时段。' },
+  { en: 'Normalize decision_result into trade_signal_batch.', zh: '将 decision_result 标准化为 trade_signal_batch。' },
+  { en: 'Read account/position snapshots and output market_snapshot.', zh: '读取账户/仓位快照并输出 market_snapshot。' },
+  { en: 'Run TrendTracker Pine Script strategy logic. `signals` keeps historical triggers, while `runtimeSignals`/`latestSignal` only represent currently actionable signals.', zh: '执行 TrendTracker Pine Script 对应的趋势跟踪策略逻辑。`signals` 保留历史触发，`runtimeSignals`/`latestSignal` 只表示当前运行可发出的信号。' },
+  { en: 'Convert strategy run results into a normalized trade plan.', zh: '将策略运行结果整理为标准化交易计划。' },
+  { en: 'Run an existing sub-workflow and map its output back into the current DAG.', zh: '执行一个已存在的子工作流，并将其输出映射回当前 DAG。' },
   { en: 'Workflows', zh: 'Workflows' },
   { en: 'All', zh: '全部' },
   { en: 'Show workflow list', zh: '显示 workflow 列表' },
@@ -226,13 +287,29 @@ entries.forEach((entry) => {
   translateByText.set(entry.zh, entry);
 });
 
-function readInitialLanguage(): Language {
-  if (typeof window === 'undefined') return 'zh';
-  const saved = window.localStorage.getItem(STORAGE_KEY);
-  return saved === 'en' || saved === 'zh' ? saved : 'zh';
+export function normalizeLanguage(value: unknown): Language | null {
+  const text = String(value ?? '').trim().toLowerCase();
+  if (text === 'zh' || text.startsWith('zh-') || text === 'cn' || text === 'zh_cn') return 'zh';
+  if (text === 'en' || text.startsWith('en-')) return 'en';
+  return null;
 }
 
-function translateText(value: string, language: Language): string {
+export function readBrowserLanguage(): Language {
+  if (typeof navigator === 'undefined') return 'en';
+  const candidates = [
+    ...(Array.isArray(navigator.languages) ? navigator.languages : []),
+    navigator.language
+  ];
+  return candidates.some((item) => normalizeLanguage(item) === 'zh') ? 'zh' : 'en';
+}
+
+function readInitialLanguage(): Language {
+  if (typeof window === 'undefined') return 'en';
+  const saved = window.localStorage.getItem(STORAGE_KEY);
+  return saved === 'en' || saved === 'zh' ? saved : readBrowserLanguage();
+}
+
+export function translateText(value: string, language: Language): string {
   const trimmed = value.trim();
   const entry = translateByText.get(trimmed);
   if (!entry) return value;
@@ -281,13 +358,14 @@ const I18nContext = createContext<{ language: Language; setLanguage: (language: 
 
 export function I18nProvider({ children }: { children: React.ReactNode }) {
   const [language, setLanguageState] = useState<Language>(readInitialLanguage);
+  const setLanguage = useCallback((next: Language) => {
+    setLanguageState(next);
+    if (typeof window !== 'undefined') window.localStorage.setItem(STORAGE_KEY, next);
+  }, []);
   const value = useMemo(() => ({
     language,
-    setLanguage: (next: Language) => {
-      setLanguageState(next);
-      window.localStorage.setItem(STORAGE_KEY, next);
-    }
-  }), [language]);
+    setLanguage
+  }), [language, setLanguage]);
 
   useEffect(() => {
     applyTranslations(language);

@@ -63,6 +63,7 @@ def _cloud_worker_context(request: Request) -> dict[str, Any]:
     credit_amount = str(request.headers.get("x-cloud-credit-amount") or "").strip()
     async_max_concurrent_jobs = str(request.headers.get("x-cloud-async-max-concurrent-jobs") or "").strip()
     async_priority = str(request.headers.get("x-cloud-async-priority") or "").strip()
+    language = str(request.headers.get("x-cloud-user-language") or "").strip().lower()
     if tenant_id:
         context["__cloudTenantId__"] = tenant_id
     if user_id:
@@ -81,6 +82,8 @@ def _cloud_worker_context(request: Request) -> dict[str, Any]:
         context["__cloudAsyncMaxConcurrentJobs__"] = async_max_concurrent_jobs
     if async_priority:
         context["__cloudAsyncPriority__"] = async_priority
+    if language in {"en", "zh"}:
+        context["__cloudUserLanguage__"] = language
     return context
 
 

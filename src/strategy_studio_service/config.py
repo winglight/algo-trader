@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from typing import Mapping
 
+_CLOUD_SERVICE_REGISTRY_KEY = "cloud:services:registry"
+
 
 @dataclass(frozen=True)
 class StrategyStudioServiceSettings:
@@ -30,14 +32,14 @@ class StrategyStudioServiceSettings:
     workflow_run_channel: str = "strategy_studio.run"
     redis_url: str | None = None
     service_discovery_enabled: bool = True
-    service_discovery_registry_key: str = "services:registry"
+    service_discovery_registry_key: str = _CLOUD_SERVICE_REGISTRY_KEY
     service_registry_enabled: bool = True
     service_registry_name: str = "strategy-studio"
     service_registry_scheme: str = "http"
     service_registry_host: str = "127.0.0.1"
     service_registry_port: int = 8112
     service_registry_url: str | None = None
-    service_registry_key: str = "services:registry"
+    service_registry_key: str = _CLOUD_SERVICE_REGISTRY_KEY
     service_registry_heartbeat: float = 30.0
     service_registry_registration_attempts: int = 10
     service_registry_restart_mode: str | None = None

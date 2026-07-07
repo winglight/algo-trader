@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -47,6 +49,45 @@ class _FakeWebsocketHub:
 
     async def broadcast(self, event: str, payload: dict[str, object]) -> None:
         self.events.append((event, payload))
+
+
+@pytest.mark.asyncio
+async def test_broker_adapter_info_uses_running_broker_runner_manifest(monkeypatch) -> None:
+    async def _fake_manifest(_app):  # noqa: ANN001
+        return {
+            "adapter_id": "ibkr_paper",
+            "entrypoint": "src.broker_adapters.ibkr_paper:create_adapter",
+            "environment": "PAPER",
+        }
+
+    monkeypatch.setattr(system_routes, "_fetch_broker_runner_manifest", _fake_manifest)
+
+    info = await system_routes._build_broker_adapter_info(SimpleNamespace(state=SimpleNamespace()))
+
+    assert info["kind"] == "ib"
+    assert info["label"] == "IB Adapter(Only for paper account)"
+
+
+@pytest.mark.asyncio
+async def test_broker_adapter_info_reads_broker_runner_env_file(monkeypatch, tmp_path: Path) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "broker_runner_service.env").write_text(
+        'BROKER_RUNNER_ADAPTER_ENTRYPOINT="src.broker_adapters.ibkr_paper:create_adapter"\n',
+        encoding="utf-8",
+    )
+
+    async def _fake_manifest(_app):  # noqa: ANN001
+        return None
+
+    monkeypatch.delenv("BROKER_RUNNER_ADAPTER_ENTRYPOINT", raising=False)
+    monkeypatch.setattr(system_routes, "_project_root", lambda: tmp_path)
+    monkeypatch.setattr(system_routes, "_fetch_broker_runner_manifest", _fake_manifest)
+
+    info = await system_routes._build_broker_adapter_info(SimpleNamespace(state=SimpleNamespace()))
+
+    assert info["kind"] == "ib"
+    assert info["label"] == "IB Adapter(Only for paper account)"
 
 
 def test_restart_ib_gateway_notification_uses_request_reason_and_source(monkeypatch) -> None:
@@ -100,8 +141,8 @@ def test_restart_ib_gateway_notification_uses_request_reason_and_source(monkeypa
     record = manager.calls[0]
     metadata = record["metadata"]
     assert isinstance(metadata, dict)
-    assert record["title"] == "IB Gateway 重启通知"
-    assert "IB Gateway 重启已完成" in str(record["message"])
+    assert record["title"] == "IB Gateway 连接组件通知"
+    assert "IB Gateway 连接组件重启已完成" in str(record["message"])
     assert metadata["service"] == "ib-gateway"
     assert metadata["reason"] == "ib_market_data_recovery"
     assert metadata["source"] == "market-data:auto-recovery"

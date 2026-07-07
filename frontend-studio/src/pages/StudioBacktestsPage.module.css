@@ -194,8 +194,8 @@
 }
 
 .runItemActive {
-  background: #e9f3ff;
-  box-shadow: inset 3px 0 0 #1667d9;
+  background: #effaf5;
+  box-shadow: inset 4px 0 0 #10b981;
 }
 
 .runMain {
@@ -1031,8 +1031,8 @@
 }
 
 .runItemActive {
-  background: #eff6ff;
-  box-shadow: inset 3px 0 0 var(--studio-blue);
+  background: #effaf5;
+  box-shadow: inset 4px 0 0 #10b981;
 }
 
 .tag,

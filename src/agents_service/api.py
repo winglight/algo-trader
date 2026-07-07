@@ -92,6 +92,20 @@ def _service(request: Request) -> AgentsService:
     return service
 
 
+def _language_from_headers(request: Request) -> str | None:
+    language = str(request.headers.get("x-cloud-user-language") or "").strip().lower()
+    return language if language in {"en", "zh"} else None
+
+
+def _apply_language_context(context: dict[str, object], language: str | None) -> dict[str, object]:
+    if not language:
+        return context
+    next_context = dict(context)
+    next_context["user_language"] = language
+    next_context["response_language"] = "Chinese" if language == "zh" else "English"
+    return next_context
+
+
 def _llm_config_store(request: Request):
     store = getattr(request.app.state, "llm_config_store", None)
     if store is None:
@@ -321,6 +335,7 @@ async def create_session(
 ) -> AgentChatSession:
     service = _service(request)
     try:
+        payload.context = _apply_language_context(payload.context, _language_from_headers(request))
         return await service.create_session(payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found") from exc
@@ -578,10 +593,11 @@ async def run_llm_prompt(payload: LlmRunRequest, request: Request) -> dict[str, 
     module = payload.module.strip().lower()
     if not module:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="module is required")
+    variables = _apply_language_context(payload.variables, _language_from_headers(request))
     result = await service.run(
         module=module,
         template_id=payload.template_id,
-        variables=payload.variables,
+        variables=variables,
         request_id=payload.request_id,
     )
     settings = getattr(request.app.state, "settings", None)

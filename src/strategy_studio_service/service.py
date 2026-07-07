@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -127,6 +128,7 @@ from .schemas import (
     StrategyStudioWorkspace,
     StrategyStudioWorkspaceListResponse,
     StrategyStudioWorkspaceResponse,
+    default_workflow_definitions,
     normalize_strategy_studio_template_id,
     normalize_workflow_edge_from_path,
 )
@@ -1332,6 +1334,85 @@ class StrategyStudioService:
             workspace=workspace,
             updated_at=self._workspace_store.updated_at,
         )
+
+    async def ensure_default_trendtracker_workflow(
+        self,
+        *,
+        owner_user_id: str,
+        tenant_id: str,
+    ) -> tuple[StrategyStudioWorkflowDetailResponse, bool]:
+        normalized_user_id = str(owner_user_id or "").strip()
+        normalized_tenant_id = str(tenant_id or "").strip()
+        if not normalized_user_id or not normalized_tenant_id:
+            raise ValueError("owner_user_id and tenant_id are required")
+        if normalized_user_id == "guest":
+            normalized_user_id = "user_admin"
+        if normalized_tenant_id == "public-cloud":
+            normalized_tenant_id = "tenant_admin"
+
+        source_workflow = next(
+            (
+                workflow
+                for workflow in default_workflow_definitions()
+                if workflow.name == "TrendTracker Strategy Workflow"
+            ),
+            None,
+        )
+        if source_workflow is None:
+            raise RuntimeError("TrendTracker Strategy Workflow default is not available")
+        workflow_records = self._workflow_store.list_owner_records() if self._workflow_store is not None else []
+        stored_source_workflow = next(
+            (
+                candidate
+                for candidate, _owner_user_id, _tenant_id, _updated_at in workflow_records
+                if candidate.name == "TrendTracker Strategy Workflow"
+                and dict(candidate.metadata or {}).get("provisionedDefault") != "trendtracker"
+            ),
+            None,
+        )
+        if stored_source_workflow is not None:
+            source_workflow = stored_source_workflow
+
+        for candidate, candidate_owner_user_id, candidate_tenant_id, _updated_at in workflow_records:
+            metadata = dict(candidate.metadata or {})
+            if candidate_owner_user_id != normalized_user_id or candidate_tenant_id != normalized_tenant_id:
+                continue
+            if (
+                metadata.get("provisionedDefault") == "trendtracker"
+                or metadata.get("sourceWorkflowId") == source_workflow.workflow_id
+                or candidate.name == source_workflow.name
+            ):
+                return await self.get_workflow_detail(candidate.workflow_id), False
+
+        scope_hash = hashlib.sha1(f"{normalized_tenant_id}:{normalized_user_id}".encode("utf-8")).hexdigest()[:12]
+        workflow = source_workflow.model_copy(deep=True)
+        workflow.workflow_id = f"wf-default-trendtracker-{scope_hash}"
+        workflow.metadata = {
+            **dict(source_workflow.metadata or {}),
+            "provisionedDefault": "trendtracker",
+            "sourceWorkflowId": source_workflow.workflow_id,
+            "sourceWorkflowName": source_workflow.name,
+            "ownerUserId": normalized_user_id,
+            "tenantId": normalized_tenant_id,
+        }
+        workflow.origin.source_type = "imported"
+        detail = await self.save_workflow(
+            workflow,
+            owner_user_id=normalized_user_id,
+            tenant_id=normalized_tenant_id,
+            change_note="Provision default TrendTracker workflow",
+        )
+        self._emit_audit_event(
+            "strategy_studio.workflow.default_provisioned",
+            strategy_id=workflow.workflow_id,
+            params={
+                "workflow_id": workflow.workflow_id,
+                "owner_user_id": normalized_user_id,
+                "tenant_id": normalized_tenant_id,
+                "source_workflow_id": source_workflow.workflow_id,
+            },
+        )
+        return detail, True
 
     async def create_workflow(
         self,

@@ -146,6 +146,12 @@ _SPEC_CONFIG_KEYS = {
     "runtimeSpecs",
     "executionWiringSpec",
 }
+_PUBLIC_TEMPLATE_SEED_ORIGIN = "public_template"
+_PUBLIC_TEMPLATE_BASE_CLASS_NAMES = {
+    "BaseStrategy",
+    "CandleSubscriptionStrategy",
+    "StrategyTemplate",
+}
 
 
 def _is_spec_strategy_config(config: StrategyConfigModel) -> bool:
@@ -160,6 +166,79 @@ def _is_spec_strategy_config(config: StrategyConfigModel) -> bool:
     if any(key in parameters for key in _SPEC_CONFIG_KEYS):
         return True
     return False
+
+
+def _json_safe_public_template_value(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Mapping):
+        return {
+            str(key): _json_safe_public_template_value(item)
+            for key, item in value.items()
+            if isinstance(key, (str, int, float, bool))
+        }
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_json_safe_public_template_value(item) for item in value]
+    return str(value)
+
+
+def _public_template_default_parameters(instance: BaseStrategy) -> dict[str, Any]:
+    defaults: dict[str, Any] = {}
+    raw_defaults = getattr(instance, "default_parameters", None)
+    if isinstance(raw_defaults, Mapping):
+        defaults.update(
+            {
+                str(key): _json_safe_public_template_value(value)
+                for key, value in raw_defaults.items()
+                if isinstance(key, str)
+            }
+        )
+    try:
+        definitions = instance.get_parameter_definitions()
+    except Exception:
+        definitions = {}
+    if isinstance(definitions, Mapping):
+        for key, metadata in definitions.items():
+            if not isinstance(key, str) or key in defaults:
+                continue
+            if isinstance(metadata, Mapping) and "default" in metadata:
+                defaults[key] = _json_safe_public_template_value(metadata.get("default"))
+                continue
+            if hasattr(instance, key):
+                defaults[key] = _json_safe_public_template_value(getattr(instance, key))
+    return defaults
+
+
+def _build_public_template_seed_config(
+    identifier: str,
+    template_cls: type[BaseStrategy],
+) -> StrategyConfigModel | None:
+    class_name = getattr(template_cls, "__name__", "")
+    if class_name in _PUBLIC_TEMPLATE_BASE_CLASS_NAMES:
+        return None
+    try:
+        instance = template_cls(name=identifier)
+    except Exception:
+        LOGGER.exception("Failed to instantiate public strategy template '%s'", identifier)
+        return None
+    file_path = str(getattr(instance, "file_path", "") or "").strip()
+    if not file_path:
+        return None
+    parameters = _public_template_default_parameters(instance)
+    primary_symbol = None
+    symbol = parameters.get("symbol")
+    if isinstance(symbol, str) and symbol.strip():
+        primary_symbol = symbol.strip().upper()
+    return StrategyConfigModel(
+        strategy_type=identifier,
+        strategy_origin=_PUBLIC_TEMPLATE_SEED_ORIGIN,
+        title=str(getattr(instance, "name", "") or identifier).strip() or identifier,
+        description=str(getattr(instance, "description", "") or "").strip() or None,
+        enabled=False,
+        parameters=parameters,
+        file_path=file_path,
+        primary_symbol=primary_symbol,
+    )
 
 _MARKET_DATA_OWNER_ID = "strategy-service"
 _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP = 20.0
@@ -6794,6 +6873,53 @@ class StrategyServiceResources:
             loaded.append(strategy.name)
         await self.refresh_risk_settings()
         return loaded
+
+    async def seed_public_strategy_templates(self) -> list[str]:
+        """Persist public package strategy templates that are available locally."""
+
+        if self.repository is None:
+            return []
+        existing_records = await self.repository.list()
+        existing_types = {
+            str(record.strategy_type or "").strip()
+            for record in existing_records
+            if str(record.strategy_type or "").strip()
+        }
+        created: list[str] = []
+        registered_templates = getattr(self.registry, "_templates", {}) or {}
+        for raw_identifier, template_cls in registered_templates.items():
+            identifier = str(raw_identifier or "").strip()
+            if not identifier or identifier in existing_types:
+                continue
+            if not inspect.isclass(template_cls):
+                continue
+            config = _build_public_template_seed_config(identifier, template_cls)
+            if config is None:
+                continue
+            try:
+                record = await self.repository.save(config)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to seed public strategy template '%s'",
+                    identifier,
+                    extra={
+                        "event": "strategy.public_template.seed_failed",
+                        "strategy_type": identifier,
+                    },
+                )
+                continue
+            existing_types.add(identifier)
+            created.append(identifier)
+            LOGGER.info(
+                "Seeded public strategy template '%s' as disabled legacy strategy",
+                identifier,
+                extra={
+                    "event": "strategy.public_template.seeded",
+                    "strategy_type": identifier,
+                    "strategy_id": record.id,
+                },
+            )
+        return created
 
     async def refresh_risk_settings(self) -> None:
         if self.risk_repository is None or self.risk_manager is None:

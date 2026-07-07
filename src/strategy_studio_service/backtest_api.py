@@ -77,6 +77,7 @@ def _cloud_worker_context(request: Request) -> dict[str, Any]:
     async_max_concurrent_jobs = str(request.headers.get("x-cloud-async-max-concurrent-jobs") or "").strip()
     async_priority = str(request.headers.get("x-cloud-async-priority") or "").strip()
     batch_backtest_enabled = str(request.headers.get("x-cloud-batch-backtest-enabled") or "").strip()
+    language = str(request.headers.get("x-cloud-user-language") or "").strip().lower()
     if tenant_id:
         context["__cloudTenantId__"] = tenant_id
     if user_id:
@@ -97,6 +98,8 @@ def _cloud_worker_context(request: Request) -> dict[str, Any]:
         context["__cloudAsyncPriority__"] = async_priority
     if batch_backtest_enabled:
         context["__cloudBatchBacktestEnabled__"] = batch_backtest_enabled
+    if language in {"en", "zh"}:
+        context["__cloudUserLanguage__"] = language
     return context
 
 

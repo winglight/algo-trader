@@ -89,16 +89,19 @@ def _require_research_admin(request: Request) -> ResearchPrincipal:
 
 def _cloud_credit_context(request: Request) -> dict[str, str]:
     reference_id = str(request.headers.get("x-cloud-credit-reference-id") or "").strip()
-    if not reference_id:
-        return {}
     context = {
         "__cloudCreditReferenceId__": reference_id,
         "__cloudTenantId__": str(request.headers.get("x-cloud-tenant-id") or "").strip(),
         "__cloudUserId__": str(request.headers.get("x-cloud-user-id") or "").strip(),
         "__cloudCreditReason__": str(request.headers.get("x-cloud-credit-reason") or "").strip(),
         "__cloudCreditAmount__": str(request.headers.get("x-cloud-credit-amount") or "").strip(),
+        "__cloudUserLanguage__": str(request.headers.get("x-cloud-user-language") or "").strip().lower(),
     }
-    return {key: value for key, value in context.items() if value}
+    return {
+        key: value
+        for key, value in context.items()
+        if value and (key != "__cloudUserLanguage__" or value in {"en", "zh"})
+    }
 
 
 @router.get("/strategy-studio/research/settings", response_model=StudioResearchSettingsResponse)

@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -103,6 +105,13 @@ def test_strategy_studio_redis_requires_dedicated_url() -> None:
     assert _should_auto_configure_redis(dedicated, {}) is True
 
 
+def test_strategy_studio_uses_cloud_service_registry_by_default() -> None:
+    settings = load_strategy_studio_service_settings({})
+
+    assert settings.service_discovery_registry_key == "cloud:services:registry"
+    assert settings.service_registry_key == "cloud:services:registry"
+
+
 def test_strategy_studio_websocket_auth_optional_can_be_disabled(monkeypatch) -> None:
     monkeypatch.setenv("STRATEGY_STUDIO_WEBSOCKET_AUTH_OPTIONAL", "false")
 
@@ -206,6 +215,85 @@ def test_save_workflow_route_creates_from_agent_draft_and_links_research_source(
     assert len(research_service.calls) == 1
     assert research_service.calls[0]["source_id"] == "src_idea_123"
     assert research_service.calls[0]["request"].linked_workflow_id == saved_workflow_id
+
+
+def test_default_trendtracker_workflow_provisioning_is_user_scoped_and_idempotent(tmp_path) -> None:
+    workspace_store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json", workspace_store=workspace_store)
+    service = StrategyStudioService(
+        workspace_store=workspace_store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+
+    async def scenario() -> tuple[object, object, list[tuple[object, str, str, object]]]:
+        first, first_created = await service.ensure_default_trendtracker_workflow(
+            owner_user_id="user_trial",
+            tenant_id="tenant_trial",
+        )
+        second, second_created = await service.ensure_default_trendtracker_workflow(
+            owner_user_id="user_trial",
+            tenant_id="tenant_trial",
+        )
+        return (first, second, workflow_store.list_owner_records(), first_created, second_created)
+
+    first, second, records, first_created, second_created = asyncio.run(scenario())
+
+    assert first_created is True
+    assert second_created is False
+    assert first.workflow.workflow_id == second.workflow.workflow_id
+    assert first.workflow.workflow_id.startswith("wf-default-trendtracker-")
+    assert first.workflow.name == "TrendTracker Strategy Workflow"
+    assert first.workflow.metadata["provisionedDefault"] == "trendtracker"
+    assert first.workflow.metadata["sourceWorkflowId"] == "trend-tracker-v1"
+    assert any(node.node_id == "trend-tracker" and node.config.get("hmaLen") == 30 for node in first.workflow.nodes)
+    scoped_records = [
+        workflow
+        for workflow, owner_user_id, tenant_id, _updated_at in records
+        if owner_user_id == "user_trial" and tenant_id == "tenant_trial"
+    ]
+    assert len(scoped_records) == 1
+
+
+def test_internal_default_workflow_route_requires_service_secret(tmp_path) -> None:
+    workspace_store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json", workspace_store=workspace_store)
+    app = FastAPI()
+    app.include_router(strategy_studio_api.router)
+    app.state.settings = StrategyStudioServiceSettings(cloud_service_shared_secret="shared-secret")
+    app.state.strategy_studio_service = StrategyStudioService(
+        workspace_store=workspace_store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+    client = TestClient(app)
+
+    forbidden = client.post(
+        "/internal/admin/studio/users/default-workflow",
+        json={"userId": "user_trial", "tenantId": "tenant_trial"},
+    )
+    created = client.post(
+        "/internal/admin/studio/users/default-workflow",
+        headers={"X-Cloud-Service-Secret": "shared-secret"},
+        json={"userId": "user_trial", "tenantId": "tenant_trial"},
+    )
+    idempotent = client.post(
+        "/internal/admin/studio/users/default-workflow",
+        headers={"X-Cloud-Service-Secret": "shared-secret"},
+        json={"userId": "user_trial", "tenantId": "tenant_trial"},
+    )
+
+    assert forbidden.status_code == 403
+    assert created.status_code == 200
+    assert created.json()["created"] is True
+    assert created.json()["workflowName"] == "TrendTracker Strategy Workflow"
+    assert idempotent.status_code == 200
+    assert idempotent.json()["created"] is False
+    assert idempotent.json()["workflowId"] == created.json()["workflowId"]
 
 
 def test_research_batch_run_summary_accepts_scope_fields() -> None:

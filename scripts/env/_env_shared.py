@@ -206,22 +206,17 @@ def apply_docker_connection_overrides(
 
 
 def load_cloud_connection_values(*, keep_quotes: bool = False) -> dict[str, str]:
-    """Load cloud Redis/MariaDB URLs with cloud/.env taking precedence."""
+    """Load cloud Redis/MariaDB URLs from cloud environment only."""
 
     cloud_env = _load_env_file(CLOUD_ENV_PATH, keep_quotes=keep_quotes)
-    root_env = _load_env_file(ROOT_DIR / ".env", keep_quotes=keep_quotes)
     values: dict[str, str] = {}
     redis_url = (
         _value_from_environ("CLOUD_REDIS_URL")
         or cloud_env.get("CLOUD_REDIS_URL")
-        or _value_from_environ("REDIS_URL")
-        or root_env.get("REDIS_URL")
     )
     mariadb_url = (
         _value_from_environ("CLOUD_MARIADB_URL")
         or cloud_env.get("CLOUD_MARIADB_URL")
-        or _value_from_environ("MARIADB_URL")
-        or root_env.get("MARIADB_URL")
     )
     if redis_url:
         values["REDIS_URL"] = redis_url
@@ -252,9 +247,8 @@ def apply_cloud_connection_overrides(
 ) -> None:
     """Apply cloud connection URLs to a service env template.
 
-    Cloud services read CLOUD_REDIS_URL/CLOUD_MARIADB_URL from cloud/.env first,
-    then fall back to the repository root REDIS_URL/MARIADB_URL. Generated
-    service env files still expose the conventional REDIS_URL/MARIADB_URL keys.
+    Cloud services read CLOUD_REDIS_URL/CLOUD_MARIADB_URL from cloud/.env.
+    Generated service env files still expose the conventional REDIS_URL/MARIADB_URL keys.
     """
 
     cloud_env = _load_env_file(CLOUD_ENV_PATH, keep_quotes=True)

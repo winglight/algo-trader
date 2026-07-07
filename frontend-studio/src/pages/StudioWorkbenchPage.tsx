@@ -35,6 +35,7 @@ import {
   type StudioAgentSession
 } from '@services/agentsApi';
 import { formatBrowserCompactTime, formatBrowserDateTime } from '../utils/time';
+import { LanguageToggle } from '../i18n';
 import { hasOpenModal, useTopModalDismiss } from '../utils/modalDismiss';
 import { subscribeWebSocket } from '@services/websocketHub';
 import { clearStoredAuthTokens } from '@services/authRedirect';
@@ -83,6 +84,7 @@ import {
   saveWorkflowSource,
   startStageJob,
   submitStudioIssueReport,
+  updateCloudUserPreferences,
   validateRiskEeSpec,
   validateWorkflow,
   StudioApiError,
@@ -132,7 +134,7 @@ import StudioSimulationsPage from './StudioSimulationsPage';
 import StudioResearchInboxPage from './StudioResearchInboxPage';
 import NotificationCenter from '../components/NotificationCenter';
 import { CreditCostMark, CreditIntro, GuidedIntro, useOnceGuidance } from '../components/StudioGuidance';
-import { LanguageToggle } from '../i18n';
+import { readBrowserLanguage, translateText, useI18n } from '../i18n';
 
 type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs' | 'backtests' | 'simulations';
 type WorkflowVersionView = 'list' | 'tree';
@@ -3599,6 +3601,7 @@ interface StudioWorkbenchPageProps {
 
 function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageProps) {
   const dispatch = useAppDispatch();
+  const { language, setLanguage } = useI18n();
   const activeView = useAppSelector((state) => state.studioShell.activeView);
   const initialWorkspaceIdRef = useRef<string | null>(
     typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('workspaceId')
@@ -3998,12 +4001,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       groups.set(key, current);
     });
     return Array.from(groups.entries())
-      .sort(([left], [right]) => left.localeCompare(right))
+      .sort(([left], [right]) => translateText(left, language).localeCompare(translateText(right, language)))
       .map(([category, items]) => ({
         category,
-        items: [...items].sort((left, right) => left.title.localeCompare(right.title))
+        categoryLabel: translateText(category, language),
+        items: [...items].sort((left, right) => (
+          translateText(left.title, language).localeCompare(translateText(right.title, language))
+        ))
       }));
-  }, [nodeRegistry]);
+  }, [language, nodeRegistry]);
   const nodePositions = useMemo(() => readNodePositions(workflowDraft), [workflowDraft]);
   const flowNodes = useMemo(
     () => buildFlowNodes(workflowDraft, nodePositions, runNodes),
@@ -4205,6 +4211,23 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       const cloudOverviewResponse = await fetchCloudPrincipalOverview().catch(() => null);
       setCloudOverview(cloudOverviewResponse);
       if (cloudOverviewResponse) {
+        const serverLanguage = cloudOverviewResponse.user.language === 'zh' || cloudOverviewResponse.user.language === 'en'
+          ? cloudOverviewResponse.user.language
+          : null;
+        if (serverLanguage) {
+          setLanguage(serverLanguage);
+        } else {
+          const browserLanguage = readBrowserLanguage();
+          setLanguage(browserLanguage);
+          updateCloudUserPreferences({ language: browserLanguage })
+            .then((response) => {
+              setCloudOverview((current) => current ? {
+                ...current,
+                user: { ...current.user, language: response.preferences.language }
+              } : current);
+            })
+            .catch(() => undefined);
+        }
         setWorkspace((current) => ({
           ...(current ?? {
             workspaceId: DEFAULT_WORKSPACE_ID,
@@ -4226,7 +4249,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       const creditLedgerResponse = await fetchCloudCreditLedger({ pageSize: 8 }).catch(() => null);
       setCreditLedger(creditLedgerResponse?.items ?? []);
     })();
-  }, [workspaceWorkflowAvailability, workspaceWorkflowQuery]);
+  }, [setLanguage, workspaceWorkflowAvailability, workspaceWorkflowQuery]);
 
   const handleWorkspaceWorkflowScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     const workspaceId = workspace?.workspaceId || DEFAULT_WORKSPACE_ID;
@@ -8985,7 +9008,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       {!loadingRelatedBacktests && !relatedBacktestRuns.length ? <div className={styles.empty}>No backtests found for this workflow.</div> : null}
       <div className={styles.relatedRunList}>
         {relatedBacktestRuns.map((run) => (
-          <button key={run.runId} type="button" className={styles.relatedRunItem} onClick={() => openBacktestRunDetail(run)}>
+          <button
+            key={run.runId}
+            type="button"
+            className={clsx(styles.relatedRunItem, backtestRunId === run.runId && styles.relatedRunItemActive)}
+            onClick={() => openBacktestRunDetail(run)}
+          >
             <div className={styles.relatedRunItemHeader}>
               <strong>{run.strategyName}</strong>
               <span className={styles.badge}>{run.status}</span>
@@ -9018,7 +9046,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       {!loadingRelatedSimulations && !relatedSimulationRuns.length ? <div className={styles.empty}>No simulations found for this workflow.</div> : null}
       <div className={styles.relatedRunList}>
         {relatedSimulationRuns.map((run) => (
-          <button key={run.runId} type="button" className={styles.relatedRunItem} onClick={() => openSimulationRunDetail(run)}>
+          <button
+            key={run.runId}
+            type="button"
+            className={clsx(styles.relatedRunItem, simulationRunId === run.runId && styles.relatedRunItemActive)}
+            onClick={() => openSimulationRunDetail(run)}
+          >
             <div className={styles.relatedRunItemHeader}>
               <strong>{run.strategyName}</strong>
               <span className={styles.badge}>{run.status}</span>
@@ -9214,35 +9247,38 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             <div className={styles.registryList}>
               {groupedNodeRegistry.map((group) => (
                 <div key={group.category} className={styles.registryGroup}>
-                  <div className={styles.registryGroupHeader}>{group.category}</div>
+                  <div className={styles.registryGroupHeader}>{group.categoryLabel}</div>
                   <div className={styles.registryGroupList}>
-                    {group.items.map((definition) => (
-                      <div
-                        key={definition.nodeType}
-                        className={styles.registryItem}
-                        draggable
-                        onDragStart={(event) => {
-                          event.dataTransfer.setData(
-                            'application/strategy-studio-node',
-                            JSON.stringify({ kind: 'registry', nodeType: definition.nodeType })
-                          );
-                        }}
-                      >
-                        <div className={styles.registryItemHeader}>
-                          <strong>{definition.title}</strong>
-                          <button
-                            type="button"
-                            className={styles.iconButton}
-                            onClick={() => insertRegistryNode(definition.nodeType)}
-                            aria-label={`Insert ${definition.title}`}
-                          >
-                            +
-                          </button>
+                    {group.items.map((definition) => {
+                      const title = translateText(definition.title, language);
+                      return (
+                        <div
+                          key={definition.nodeType}
+                          className={styles.registryItem}
+                          draggable
+                          onDragStart={(event) => {
+                            event.dataTransfer.setData(
+                              'application/strategy-studio-node',
+                              JSON.stringify({ kind: 'registry', nodeType: definition.nodeType })
+                            );
+                          }}
+                        >
+                          <div className={styles.registryItemHeader}>
+                            <strong>{title}</strong>
+                            <button
+                              type="button"
+                              className={styles.iconButton}
+                              onClick={() => insertRegistryNode(definition.nodeType)}
+                              aria-label={language === 'zh' ? `插入 ${title}` : `Insert ${title}`}
+                            >
+                              +
+                            </button>
+                          </div>
+                          <span>{definition.nodeType}</span>
+                          <span>{translateText(definition.description, language)}</span>
                         </div>
-                        <span>{definition.nodeType}</span>
-                        <span>{definition.description}</span>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               ))}
@@ -10617,9 +10653,20 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const versionLabel = systemInfo?.displayVersion || (systemInfo?.version ? `v${systemInfo.version}` : 'unknown');
   const systemUpdatedAt = systemInfo?.sourceUpdatedAt || systemInfo?.gitUpdatedAt || systemInfo?.timestamp || '';
   const workspaceIdLabel = workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID;
-  const accountUserName =
-    String(cloudOverview?.user.displayName || cloudOverview?.user.username || cloudOverview?.user.email || workspaceOwnerLabel || 'Guest');
   const accountWorkspaceLabel = cloudOverview?.tenant.name || cloudOverview?.tenant.id || workspaceIdLabel;
+  const cloudAccountDisplayName = (
+    cloudOverview?.user.displayName ||
+    cloudOverview?.user.username ||
+    cloudOverview?.user.email ||
+    ''
+  ).trim();
+  const accountUserName = (
+    cloudAccountDisplayName ||
+    'Guest'
+  ).trim();
+  const accountRoleLabel = cloudOverview?.isAdmin
+    ? 'admin'
+    : cloudOverview?.roles?.filter(Boolean).join(', ') || 'member';
   const accountSubscription = cloudSubscription?.subscription ?? null;
   const accountPlan = cloudSubscription?.plan ?? cloudSubscription?.activePlan ?? null;
   const accountSubscriptionStatus = String(accountSubscription?.status || accountPlan?.status || 'unknown');
@@ -10632,11 +10679,17 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const accountCreditsBalance = cloudCredits?.balance ?? cloudSubscription?.credits?.balance ?? null;
   const latestCreditEntry = creditLedger[0] ?? null;
   const cloudPlatformHomeUrl = resolveCloudPlatformUrl('/');
+  const cloudStudioHomeUrl = resolveCloudPlatformUrl('/studio');
 
   const openCloudUserCenter = useCallback(() => {
     setAccountMenuOpen(false);
     window.location.assign(cloudPlatformHomeUrl);
   }, [cloudPlatformHomeUrl]);
+
+  const openCloudStudioHome = useCallback(() => {
+    setAccountMenuOpen(false);
+    window.location.assign(cloudStudioHomeUrl);
+  }, [cloudStudioHomeUrl]);
 
   const openFeedbackModal = useCallback(() => {
     setAccountMenuOpen(false);
@@ -10698,6 +10751,25 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     window.location.replace(cloudPlatformHomeUrl);
   }, [cloudPlatformHomeUrl, dispatch]);
 
+  const handleLanguageChange = useCallback((nextLanguage: 'zh' | 'en') => {
+    if (nextLanguage === language) return;
+    setLanguage(nextLanguage);
+    setCloudOverview((current) => current ? {
+      ...current,
+      user: { ...current.user, language: nextLanguage }
+    } : current);
+    updateCloudUserPreferences({ language: nextLanguage })
+      .then((response) => {
+        setCloudOverview((current) => current ? {
+          ...current,
+          user: { ...current.user, language: response.preferences.language }
+        } : current);
+      })
+      .catch((error) => {
+        dispatch(addToast({ message: error instanceof Error ? error.message : 'Failed to save language', variant: 'error' }));
+      });
+  }, [dispatch, language, setLanguage]);
+
   return (
     <div className={styles.page}>
       <header className={styles.topBar}>
@@ -10728,7 +10800,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             ))}
           </nav>
 
-          <LanguageToggle className={styles.topNavButton} />
           <NotificationCenter />
 
           <div className={styles.accountMenuWrap} ref={accountMenuRef}>
@@ -10738,50 +10809,89 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               onClick={() => setAccountMenuOpen((current) => !current)}
               aria-expanded={accountMenuOpen}
               aria-haspopup="menu"
+              title={accountUserName}
             >
-              <span className={styles.accountMenuName}>{accountUserName}</span>
+              <span className={styles.accountMenuInfo}>
+                <span className={styles.accountMenuName}>{accountUserName}</span>
+                <span className={styles.accountMenuVersion}>{accountRoleLabel}</span>
+              </span>
+              <span className={styles.accountMenuCaret}>▾</span>
             </button>
             {accountMenuOpen ? (
               <div className={styles.accountMenuDropdown} role="menu">
-                <div className={styles.accountMenuRow}>
-                  <span>User</span>
-                  <strong>{accountUserName}</strong>
+                <div className={styles.accountMenuIdentityRow}>
+                  <span className={styles.accountMenuTitle}>{accountUserName}</span>
+                  <span className={styles.accountMenuSubtitle}>{accountRoleLabel}</span>
                 </div>
-                <div className={styles.accountMenuRow}>
-                  <span>Workspace</span>
-                  <strong>{accountWorkspaceLabel}</strong>
+                <div className={styles.accountLanguageRow}>
+                  <span>Language</span>
+                  <div className={styles.accountLanguageControl} role="group" aria-label="Language">
+                    <button
+                      type="button"
+                      className={clsx(styles.accountLanguageButton, language === 'zh' && styles.accountLanguageButtonActive)}
+                      onClick={() => handleLanguageChange('zh')}
+                    >
+                      中
+                    </button>
+                    <button
+                      type="button"
+                      className={clsx(styles.accountLanguageButton, language === 'en' && styles.accountLanguageButtonActive)}
+                      onClick={() => handleLanguageChange('en')}
+                    >
+                      En
+                    </button>
+                  </div>
                 </div>
-                <div className={styles.accountMenuRow}>
-                  <span>Version</span>
-                  <strong>{versionLabel}</strong>
+                <div className={styles.accountMenuDivider} />
+                <div className={styles.accountSubscriptionPanel}>
+                  <div className={styles.accountSubscriptionHeader}>
+                    <span>Cloud subscription</span>
+                    <span className={styles.accountSubscriptionBadge}>Bound</span>
+                  </div>
+                  <div className={styles.accountSubscriptionRows}>
+                    <div>
+                      <span className={styles.accountSubscriptionLabel}>Cloud user</span>
+                      <span className={styles.accountSubscriptionValue}>{accountUserName}</span>
+                    </div>
+                    <div>
+                      <span className={styles.accountSubscriptionLabel}>Credits</span>
+                      <span className={styles.accountSubscriptionValue}>
+                        {accountCreditsBalance == null ? '—' : accountCreditsBalance}
+                      </span>
+                    </div>
+                    <div>
+                      <span className={styles.accountSubscriptionLabel}>Plan</span>
+                      <span className={styles.accountSubscriptionValue}>{accountSubscriptionStatus}</span>
+                    </div>
+                    <div>
+                      <span className={styles.accountSubscriptionLabel}>Valid until</span>
+                      <span className={styles.accountSubscriptionValue}>
+                        {accountSubscriptionExpiry ? formatBrowserDateTime(accountSubscriptionExpiry) : 'n/a'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className={styles.accountMenuCloudActions}>
+                    <button type="button" className={styles.accountActionButton} onClick={openCloudStudioHome}>
+                      Open Studio
+                    </button>
+                    <button type="button" className={styles.accountActionButton} onClick={openCloudUserCenter}>
+                      Member page
+                    </button>
+                  </div>
                 </div>
                 {systemUpdatedAt ? (
-                  <div className={styles.accountMenuRow}>
-                    <span>Updated</span>
-                    <strong>{formatBrowserDateTime(systemUpdatedAt)}</strong>
+                  <div className={styles.accountMenuVersionBlock}>
+                    <span className={styles.accountMenuTitle}>{formatBrowserDateTime(systemUpdatedAt)}</span>
+                    <span className={styles.accountMenuSubtitle}>Version</span>
                   </div>
                 ) : null}
-                <div className={styles.accountMenuRow}>
-                  <span>Subscription</span>
-                  <strong>{accountSubscriptionStatus}</strong>
-                </div>
-                <div className={styles.accountMenuRow}>
-                  <span>Valid until</span>
-                  <strong>{accountSubscriptionExpiry ? formatBrowserDateTime(accountSubscriptionExpiry) : 'n/a'}</strong>
-                </div>
-                <div className={styles.accountMenuRow}>
-                  <span>Credits</span>
-                  <strong>{accountCreditsBalance == null ? 'n/a' : accountCreditsBalance}</strong>
-                </div>
                 {latestCreditEntry ? (
                   <div className={styles.accountMenuFootnote}>
                     Last credit change {latestCreditEntry.creditsDelta > 0 ? '+' : ''}{latestCreditEntry.creditsDelta}
                   </div>
                 ) : null}
+                <div className={styles.accountMenuDivider} />
                 <div className={styles.accountMenuActions}>
-                  <button type="button" className={styles.accountActionButton} onClick={openCloudUserCenter}>
-                    会员后台
-                  </button>
                   <button type="button" className={styles.accountActionButton} onClick={openFeedbackModal}>
                     Feedback
                   </button>

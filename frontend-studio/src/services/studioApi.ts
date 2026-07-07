@@ -116,6 +116,7 @@ export interface CloudPrincipalOverview {
     displayName?: string | null;
     username?: string | null;
     status?: string | null;
+    language?: 'zh' | 'en' | null;
   };
   tenant: {
     id: string;
@@ -1119,6 +1120,16 @@ export function submitStudioIssueReport(payload: StudioIssueReportPayload) {
 
 export function fetchCloudPrincipalOverview() {
   return requestJson<CloudPrincipalOverview>('/cloud/me/overview');
+}
+
+export function updateCloudUserPreferences(payload: { language: 'zh' | 'en' }) {
+  return requestJson<{
+    user: CloudPrincipalOverview['user'];
+    preferences: { language: 'zh' | 'en' };
+  }>('/cloud/me/preferences', {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
 }
 
 export function fetchCloudSubscriptionSummary() {

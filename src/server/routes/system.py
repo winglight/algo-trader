@@ -7,12 +7,15 @@ import logging
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Mapping
+from urllib.parse import urljoin
 
 from anyio import to_thread
 from fastapi import APIRouter, HTTPException, Query, Request, status
 import httpx
 from pydantic import BaseModel
 
+from src.common.env_shared import load_env_file
 from src.common.ib_gateway import IBGatewaySettings
 from src.server.documentation import ServiceDocsAggregator
 from src.server.logs import (
@@ -125,13 +128,20 @@ def _extract_image_tag(image_ref: str) -> str | None:
     return tag or None
 
 
-def _build_broker_adapter_info() -> dict[str, str]:
-    entrypoint = (
-        os.environ.get("BROKER_RUNNER_ADAPTER_ENTRYPOINT")
-        or "src.broker_adapters.sim:create_adapter"
-    ).strip()
-    normalized = entrypoint.lower()
-    if "ibkr_paper" in normalized:
+def _broker_adapter_info_from_source(
+    *,
+    adapter_id: str | None = None,
+    entrypoint: str | None = None,
+    environment: str | None = None,
+) -> dict[str, str]:
+    normalized_id = str(adapter_id or "").strip().lower()
+    normalized_entrypoint = str(entrypoint or "").strip().lower()
+    normalized_environment = str(environment or "").strip().upper()
+    if (
+        normalized_id in {"ib", "ibkr", "ibkr_paper"}
+        or "ibkr_paper" in normalized_entrypoint
+        or normalized_environment in {"PAPER", "LIVE"}
+    ):
         return {
             "kind": "ib",
             "label": "IB Adapter(Only for paper account)",
@@ -142,6 +152,122 @@ def _build_broker_adapter_info() -> dict[str, str]:
         "label": "Sim Adapter(Random data)",
         "description": "市场数据和交易都是模拟数据和操作,重启系统后会还原",
     }
+
+
+def _load_broker_runner_env() -> dict[str, str]:
+    env_path = _project_root() / "config" / "broker_runner_service.env"
+    return load_env_file(env_path)
+
+
+def _broker_runner_url_from_env_file(env_map: Mapping[str, str]) -> str | None:
+    raw_url = str(env_map.get("BROKER_RUNNER_SERVICE_REGISTRY_URL") or "").strip()
+    if raw_url:
+        return raw_url.rstrip("/")
+    host = str(env_map.get("BROKER_RUNNER_SERVICE_REGISTRY_HOST") or "").strip()
+    port = str(env_map.get("BROKER_RUNNER_SERVICE_REGISTRY_PORT") or "").strip()
+    scheme = str(env_map.get("BROKER_RUNNER_SERVICE_REGISTRY_SCHEME") or "http").strip() or "http"
+    if host and port:
+        return f"{scheme}://{host}:{port}".rstrip("/")
+    return None
+
+
+def _candidate_broker_runner_urls(app) -> list[str]:
+    candidates: list[str] = []
+    discovery = getattr(app.state, "service_discovery", None)
+    if discovery is not None:
+        candidates.append("__discovery__")
+    registry = getattr(app.state, "service_registry", None)
+    for name in ("broker-runner", "broker_runner"):
+        if registry is None:
+            continue
+        try:
+            service = registry.get(name)
+        except Exception:
+            continue
+        health_url = str(getattr(service, "health_url", "") or "").strip()
+        if health_url.endswith("/healthz"):
+            candidates.append(health_url[: -len("/healthz")])
+        elif health_url:
+            candidates.append(health_url)
+    env_map = _load_broker_runner_env()
+    for value in (
+        os.environ.get("BROKER_RUNNER_URL"),
+        os.environ.get("ACCOUNT_BROKER_RUNNER_URL"),
+        os.environ.get("ORDERS_BROKER_RUNNER_URL"),
+        os.environ.get("MARKET_DATA_BROKER_RUNNER_URL"),
+        _broker_runner_url_from_env_file(env_map),
+    ):
+        text = str(value or "").strip()
+        if text:
+            candidates.append(text.rstrip("/"))
+    if _is_docker_runtime():
+        candidates.append("http://broker-runner-service:8115")
+    candidates.append("http://127.0.0.1:8115")
+
+    unique: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        unique.append(candidate)
+    return unique
+
+
+async def _fetch_broker_runner_manifest(app) -> Mapping[str, object] | None:
+    discovery = getattr(app.state, "service_discovery", None)
+    if discovery is not None:
+        try:
+            instance = await discovery.get_service("broker-runner")
+            if instance is None:
+                instance = await discovery.get_service("broker_runner")
+        except Exception:
+            instance = None
+        if instance is not None and str(getattr(instance, "url", "") or "").strip():
+            base_url = str(instance.url).strip().rstrip("/")
+            manifest = await _fetch_broker_runner_manifest_from_url(base_url)
+            if manifest is not None:
+                return manifest
+
+    urls = [url for url in _candidate_broker_runner_urls(app) if url != "__discovery__"]
+    results = await asyncio.gather(
+        *(_fetch_broker_runner_manifest_from_url(url) for url in urls[:4]),
+        return_exceptions=True,
+    )
+    for result in results:
+        if isinstance(result, Mapping):
+            return result
+    return None
+
+
+async def _fetch_broker_runner_manifest_from_url(base_url: str) -> Mapping[str, object] | None:
+    try:
+        timeout = httpx.Timeout(0.5, connect=0.2)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(urljoin(f"{base_url.rstrip('/')}/", "broker/manifest"))
+        response.raise_for_status()
+        payload = response.json()
+    except Exception:
+        return None
+    return payload if isinstance(payload, Mapping) else None
+
+
+async def _build_broker_adapter_info(app) -> dict[str, str]:
+    manifest = await _fetch_broker_runner_manifest(app)
+    if manifest is not None:
+        return _broker_adapter_info_from_source(
+            adapter_id=str(manifest.get("adapter_id") or ""),
+            entrypoint=str(manifest.get("entrypoint") or ""),
+            environment=str(manifest.get("environment") or ""),
+        )
+
+    env_map = _load_broker_runner_env()
+    entrypoint = (
+        os.environ.get("BROKER_RUNNER_ADAPTER_ENTRYPOINT")
+        or env_map.get("BROKER_RUNNER_ADAPTER_ENTRYPOINT")
+        or "src.broker_adapters.sim:create_adapter"
+    )
+    return _broker_adapter_info_from_source(entrypoint=entrypoint)
 
 
 def _project_root() -> Path:
@@ -346,7 +472,7 @@ async def build_system_info_payload(app, request_id: str | None = None) -> dict[
         "request_id": request_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "service_discovery": discovery_snapshot,
-        "broker_adapter": _build_broker_adapter_info(),
+        "broker_adapter": await _build_broker_adapter_info(app),
     }
 
 

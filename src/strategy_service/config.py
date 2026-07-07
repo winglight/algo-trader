@@ -81,6 +81,7 @@ class StrategyServiceSettings:
     market_timezone: str = "UTC"
     strategy_source_dir: str = "src/strategies"
     strategy_package: str = "src.strategies"
+    auto_seed_public_templates: bool = False
     screener_results_channel: str = "strategy.screener"
     screener_metadata_cache_path: str | None = str(
         (Path.home() / ".cache" / "algo-trader" / "screener_metadata.json")
@@ -349,6 +350,7 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_MARKET_TIMEZONE": defaults.market_timezone,
         "STRATEGY_SOURCE_DIR": defaults.strategy_source_dir,
         "STRATEGY_PACKAGE": defaults.strategy_package,
+        "STRATEGY_AUTO_SEED_PUBLIC_TEMPLATES": defaults.auto_seed_public_templates,
         "STRATEGY_MARKET_DATA_BASE_URL": (
             defaults.market_data_rest_base_url or ""
         ),
@@ -602,6 +604,10 @@ def load_strategy_service_settings(
     strategy_package = env_map.get(
         "STRATEGY_PACKAGE",
         defaults.strategy_package,
+    )
+    auto_seed_public_templates = _coerce_bool(
+        env_map.get("STRATEGY_AUTO_SEED_PUBLIC_TEMPLATES"),
+        default=defaults.auto_seed_public_templates,
     )
     market_data_channel_prefix = _coerce_optional_str(
         _select_env_value(
@@ -1004,6 +1010,7 @@ def load_strategy_service_settings(
         market_timezone=market_timezone,
         strategy_source_dir=strategy_source_dir,
         strategy_package=strategy_package,
+        auto_seed_public_templates=auto_seed_public_templates,
         screener_results_channel=screener_results_channel,
         screener_metadata_cache_path=screener_metadata_cache_path,
         market_data_channel_prefix=market_data_channel_prefix,

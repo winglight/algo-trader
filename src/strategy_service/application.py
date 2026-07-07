@@ -1418,6 +1418,8 @@ def create_app(
             if repository is None:
                 return True
             try:
+                if getattr(settings, "auto_seed_public_templates", False):
+                    await resources.seed_public_strategy_templates()
                 loaded = await resources.load_persisted_strategies()
             except Exception as exc:
                 LOGGER.exception("Failed to load persisted strategies: %s", exc)

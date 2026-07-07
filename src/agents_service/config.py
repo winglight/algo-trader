@@ -16,6 +16,7 @@ _ENV_EXAMPLE_PATH = Path(__file__).resolve().parents[2] / "config" / "agents_ser
 _TRUTHY = {"1", "true", "yes", "on"}
 _CONTAINER_STRATEGY_STUDIO_HOSTS = {"strategy-studio-service", "cloud-strategy-studio-service"}
 _LOCAL_STRATEGY_STUDIO_HOSTS = {"127.0.0.1", "localhost", "0.0.0.0"}
+_CLOUD_SERVICE_REGISTRY_KEY = "cloud:services:registry"
 
 
 @dataclass(slots=True, frozen=True)
@@ -44,7 +45,7 @@ class AgentsServiceSettings:
     service_registry_host: str = "127.0.0.1"
     service_registry_port: int = 8113
     service_registry_url: str | None = None
-    service_registry_key: str = "services:registry"
+    service_registry_key: str = _CLOUD_SERVICE_REGISTRY_KEY
     service_registry_heartbeat: float = 30.0
     service_registry_registration_attempts: int = 10
     service_registry_restart_mode: str | None = None

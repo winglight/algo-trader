@@ -1638,11 +1638,16 @@ class AgentsService:
             deduped_files.append(item)
         files = deduped_files
         request_context_hint = _build_attachment_context_hint(files)
+        user_language = str(session.context.get("user_language") or "").strip().lower()
+        if user_language not in {"en", "zh"}:
+            user_language = "en"
         return {
             "latest_user_request": latest_request,
             "conversation": self._render_conversation(session),
             "request_context_hint": request_context_hint,
             "attachment_context_hint": request_context_hint,
+            "user_language": user_language,
+            "response_language": "Chinese" if user_language == "zh" else "English",
             "files": files,
         }
 
