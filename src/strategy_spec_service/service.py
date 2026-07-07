@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import ValidationError
 
+from src.common.license_state import LocalLicenseManager, default_cloud_gateway_url
 from src.common.strategy_bundle_signing import (
     sign_release_metadata,
     verify_release_metadata_signature,
@@ -164,6 +165,14 @@ def _normalize_runtime_timeframe(value: Any) -> str | None:
         "daily": "1d",
     }
     return aliases.get(token, token)
+
+
+class CloudAuthorizationRequiredError(RuntimeError):
+    """Raised when the bound cloud account session is missing or expired."""
+
+
+class CloudAuthorizationForbiddenError(RuntimeError):
+    """Raised when the bound cloud account is authenticated but not allowed."""
 
 
 class StrategySpecService:
@@ -6376,7 +6385,10 @@ class StrategySpecService:
         if package_ids:
             packages = [row for row in packages if int(row["id"]) in package_ids]
         items: list[StrategySpecUpdateCheckItem] = []
-        async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+        async with httpx.AsyncClient(
+            timeout=self._request_timeout,
+            headers=self._cloud_authorization_headers(),
+        ) as client:
             for package in packages:
                 package_id = int(package["id"])
                 package_key = str(package["package_key"])
@@ -6554,7 +6566,10 @@ class StrategySpecService:
         if isinstance(workflow_identity, str):
             raise ValueError(workflow_identity)
         workflow_id, source_workspace_id, remote_package_key = workflow_identity
-        async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+        async with httpx.AsyncClient(
+            timeout=self._request_timeout,
+            headers=self._cloud_authorization_headers(),
+        ) as client:
             target_version_number = self._parse_workflow_version_label(request.target_version_label)
             if target_version_number is None:
                 selected_remote = await self._fetch_remote_workflow_active_version(
@@ -9796,8 +9811,11 @@ class StrategySpecService:
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     async def list_cloud_workflows(self) -> StrategySpecCloudWorkflowListResponse:
-        base_url = self._require_cloud_base_url()
-        async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+        base_url = self._resolve_cloud_base_url(None)
+        async with httpx.AsyncClient(
+            timeout=self._request_timeout,
+            headers=self._cloud_authorization_headers(),
+        ) as client:
             payload = await self._fetch_json(
                 client,
                 f"{base_url}/strategy-studio/workflows",
@@ -9820,11 +9838,14 @@ class StrategySpecService:
         self,
         request: StrategySpecCloudWorkflowImportRequest,
     ) -> StrategySpecBundleSaveResponse:
-        base_url = self._require_cloud_base_url()
+        base_url = self._resolve_cloud_base_url(None)
         workflow_id = request.workflow_id.strip()
         if not workflow_id:
             raise ValueError("workflowId is required")
-        async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+        async with httpx.AsyncClient(
+            timeout=self._request_timeout,
+            headers=self._cloud_authorization_headers(),
+        ) as client:
             detail_payload = await self._fetch_json(
                 client,
                 f"{base_url}/strategy-studio/workflows/{workflow_id}",
@@ -10262,7 +10283,16 @@ class StrategySpecService:
         candidate = (explicit_value or "").strip().rstrip("/")
         if candidate:
             return candidate
-        return self._require_cloud_base_url()
+        if self._cloud_base_url:
+            return self._cloud_base_url
+        context = LocalLicenseManager.default().cloud_authorization_context()
+        context_gateway_url = str(context.get("gateway_url") or "").strip().rstrip("/")
+        return context_gateway_url or default_cloud_gateway_url()
+
+    def _cloud_authorization_headers(self) -> dict[str, str]:
+        context = LocalLicenseManager.default().cloud_authorization_context()
+        headers = context.get("headers")
+        return dict(headers) if isinstance(headers, Mapping) else {}
 
     async def _fetch_json(
         self,
@@ -10274,6 +10304,13 @@ class StrategySpecService:
         try:
             response = await client.get(url)
             response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            if status_code == 401:
+                raise CloudAuthorizationRequiredError("cloud_auth_required") from exc
+            if status_code == 403:
+                raise CloudAuthorizationForbiddenError("cloud_auth_forbidden") from exc
+            raise RuntimeError(f"{error_prefix}: {exc}") from exc
         except httpx.HTTPError as exc:
             raise RuntimeError(f"{error_prefix}: {exc}") from exc
         try:
@@ -10297,6 +10334,13 @@ class StrategySpecService:
             if response.status_code in allowed_status_codes:
                 return None
             response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            if status_code == 401:
+                raise CloudAuthorizationRequiredError("cloud_auth_required") from exc
+            if status_code == 403:
+                raise CloudAuthorizationForbiddenError("cloud_auth_forbidden") from exc
+            raise RuntimeError(f"{error_prefix}: {exc}") from exc
         except httpx.HTTPError as exc:
             raise RuntimeError(f"{error_prefix}: {exc}") from exc
         try:
