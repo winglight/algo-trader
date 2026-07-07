@@ -7,7 +7,6 @@ from urllib.parse import urlsplit, urlunsplit
 from fastapi import Request
 
 from src.common.license_state import (
-    build_cloud_session_cookie_header,
     default_cloud_gateway_url,
     default_cloud_session_cookie_name,
     default_cloud_session_token,
@@ -58,10 +57,10 @@ def cloud_session_token_from_request(request: Request) -> str:
 
 
 def cloud_session_headers_from_request(request: Request) -> dict[str, str]:
-    token = cloud_session_token_from_request(request)
-    if not token:
-        return {}
-    return {"cookie": build_cloud_session_cookie_header(token)}
+    manager = get_license_manager(request)
+    context = manager.cloud_authorization_context()
+    headers = context.get("headers")
+    return dict(headers) if isinstance(headers, dict) else {}
 
 
 def cloud_context_headers_from_request(request: Request) -> dict[str, str]:
