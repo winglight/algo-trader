@@ -14,7 +14,7 @@ services:
       SERVICE_WATCHDOG_URL: http://service-watchdog:8110
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       OPTIONAL_DISCOVERY_SERVICES: audit,simulation,strategy-studio,strategy-spec
-    command: ["./scripts/run/backend.sh", "--no-reload", "api"]
+    command: ["/bin/sh", "-lc", "./docker/replace_localhost.sh /app && ./scripts/run/backend.sh --no-reload api"]
     restart: unless-stopped
     networks:
       default:
