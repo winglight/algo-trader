@@ -591,8 +591,10 @@
 }
 
 .squareIconButton {
-  display: inline-grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
   width: 40px;
   min-width: 40px;
   height: 40px;
@@ -606,6 +608,7 @@
   font-size: 18px;
   line-height: 1;
   padding: 0;
+  white-space: nowrap;
 }
 
 .squareIconButton svg {
