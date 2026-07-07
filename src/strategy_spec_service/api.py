@@ -140,8 +140,9 @@ async def list_cloud_workflows(
     request: Request,
 ) -> StrategySpecCloudWorkflowListResponse:
     try:
-<<<<<<< HEAD
-        return await _get_service(request).list_cloud_workflows()
+        return await _get_service(request).list_cloud_workflows(
+            cloud_base_url=_cloud_base_url_from_request(request),
+        )
     except CloudAuthorizationRequiredError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -152,11 +153,6 @@ async def list_cloud_workflows(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="cloud_auth_forbidden",
         ) from exc
-=======
-        return await _get_service(request).list_cloud_workflows(
-            cloud_base_url=_cloud_base_url_from_request(request),
-        )
->>>>>>> a31b678253ab6208520b6062123fc1f3e32186a2
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -173,8 +169,10 @@ async def import_cloud_workflow(
     payload: StrategySpecCloudWorkflowImportRequest,
 ) -> StrategySpecBundleSaveResponse:
     try:
-<<<<<<< HEAD
-        return await _get_service(request).import_cloud_workflow(payload)
+        return await _get_service(request).import_cloud_workflow(
+            payload,
+            cloud_base_url=_cloud_base_url_from_request(request),
+        )
     except CloudAuthorizationRequiredError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -185,12 +183,6 @@ async def import_cloud_workflow(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="cloud_auth_forbidden",
         ) from exc
-=======
-        return await _get_service(request).import_cloud_workflow(
-            payload,
-            cloud_base_url=_cloud_base_url_from_request(request),
-        )
->>>>>>> a31b678253ab6208520b6062123fc1f3e32186a2
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:

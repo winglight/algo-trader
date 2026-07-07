@@ -1,13 +1,9 @@
 from __future__ import annotations
 
-<<<<<<< HEAD
-=======
 import os
 from pathlib import Path
-from typing import Mapping
 from urllib.parse import urlsplit, urlunsplit
 
->>>>>>> ab70994c1c5080e04e18a76cbe9805eaddc0a7b7
 from fastapi import Request
 
 from src.common.license_state import (

@@ -9810,21 +9810,15 @@ class StrategySpecService:
         canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-<<<<<<< HEAD
-    async def list_cloud_workflows(self) -> StrategySpecCloudWorkflowListResponse:
-        base_url = self._resolve_cloud_base_url(None)
-        async with httpx.AsyncClient(
-            timeout=self._request_timeout,
-            headers=self._cloud_authorization_headers(),
-        ) as client:
-=======
     async def list_cloud_workflows(
         self,
         cloud_base_url: str | None = None,
     ) -> StrategySpecCloudWorkflowListResponse:
         base_url = self._resolve_cloud_base_url(cloud_base_url)
-        async with httpx.AsyncClient(timeout=self._request_timeout) as client:
->>>>>>> a31b678253ab6208520b6062123fc1f3e32186a2
+        async with httpx.AsyncClient(
+            timeout=self._request_timeout,
+            headers=self._cloud_authorization_headers(),
+        ) as client:
             payload = await self._fetch_json(
                 client,
                 f"{base_url}/strategy-studio/workflows",
@@ -9848,11 +9842,7 @@ class StrategySpecService:
         request: StrategySpecCloudWorkflowImportRequest,
         cloud_base_url: str | None = None,
     ) -> StrategySpecBundleSaveResponse:
-<<<<<<< HEAD
-        base_url = self._resolve_cloud_base_url(None)
-=======
         base_url = self._resolve_cloud_base_url(cloud_base_url)
->>>>>>> a31b678253ab6208520b6062123fc1f3e32186a2
         workflow_id = request.workflow_id.strip()
         if not workflow_id:
             raise ValueError("workflowId is required")
