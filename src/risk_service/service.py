@@ -1433,7 +1433,7 @@ class RiskService:
         price: Any,
         atr_value: float | None,
     ) -> tuple[float | None, float | None]:
-        if rule is None:
+        if rule is None and not exit_config:
             return None, None
 
         position_qty = float(position.quantity) if position is not None else 0.0
@@ -1492,6 +1492,7 @@ class RiskService:
             and atr_value is not None
             and atr_value > 0
             and abs(position_qty) > 1e-9
+            and rule is not None
         ):
             summary_rule = rule
             if (rule.rule_type or "").strip().lower() == "strategy_exit":
@@ -2795,18 +2796,32 @@ class RiskService:
                 if matching_targets:
                     latest_target = max(matching_targets, key=lambda item: item.updated_at)
                     spec_runtime_take_profit = float(latest_target.target_price)
-            if spec_runtime_stop_loss is not None or spec_runtime_take_profit is not None:
-                resolved_stop_loss = spec_runtime_stop_loss
-                resolved_take_profit = spec_runtime_take_profit
-            else:
-                resolved_stop_loss, resolved_take_profit = self._resolve_summary_exit_prices(
-                    rule=rule,
-                    exit_config=spec_exit_config or effective_exit_config or exit_config,
-                    position=position,
-                    price=price,
-                    atr_value=active_atr_value,
-                )
             active_exit_config = spec_exit_config or effective_exit_config or exit_config
+            atr_timeframe = self._normalize_atr_timeframe(active_exit_config.get("atr_timeframe"))
+            uses_atr = any(
+                str(active_exit_config.get(field) or "").strip().lower() in {"atr", "trail_atr", "trailing_atr"}
+                for field in ("exit_mode", "stop_loss_mode", "take_profit_mode")
+            )
+            active_atr_value = (
+                (await store.get_atr(key, atr_timeframe)) if store is not None and uses_atr else None
+            )
+            computed_stop_loss, computed_take_profit = self._resolve_summary_exit_prices(
+                rule=rule,
+                exit_config=spec_exit_config or effective_exit_config or exit_config,
+                position=position,
+                price=price,
+                atr_value=active_atr_value,
+            )
+            resolved_stop_loss = (
+                spec_runtime_stop_loss
+                if spec_runtime_stop_loss is not None
+                else computed_stop_loss
+            )
+            resolved_take_profit = (
+                spec_runtime_take_profit
+                if spec_runtime_take_profit is not None
+                else computed_take_profit
+            )
             active_rule_id = (
                 f"spec-ee:{getattr(spec_record, 'strategy_id', '')}:strategy_ee"
                 if spec_record is not None
@@ -5407,11 +5422,44 @@ class RiskService:
             if not getattr(rule, "enabled", False):
                 continue
             rule_id = str(getattr(rule, "rule_id", "") or "").strip()
+            rule_type = str(getattr(rule, "type", "") or "").strip()
             params = getattr(rule, "params", None)
             params_map = dict(params or {}) if isinstance(params, Mapping) else {}
-            if rule_id == "take_profit.rr":
+            rr_value = self._to_float(
+                params_map.get("rr")
+                or params_map.get("riskRewardRatio")
+                or params_map.get("risk_reward_ratio")
+                or params_map.get("rMultiple")
+                or params_map.get("r_multiple")
+            )
+            target_price = self._to_float(
+                params_map.get("targetPrice")
+                or params_map.get("target_price")
+                or params_map.get("price")
+            )
+            take_profit_mode = str(
+                params_map.get("mode")
+                or params_map.get("unit")
+                or params_map.get("takeProfitMode")
+                or params_map.get("take_profit_mode")
+                or ""
+            ).strip()
+            is_take_profit_rule = (
+                rule_id == "take_profit.rr"
+                or rule_id.startswith("take_profit.")
+                or rule_type in {"takeProfit", "take_profit"}
+            )
+            if is_take_profit_rule and rr_value is not None:
                 config["take_profit_mode"] = "rr"
-                config["take_profit_offset"] = self._to_float(params_map.get("rr"))
+                config["take_profit_offset"] = rr_value
+                continue
+            if (
+                is_take_profit_rule
+                and target_price is not None
+                and take_profit_mode in {"fixed_price", "fixed", "price", ""}
+            ):
+                config["take_profit_mode"] = "fixed_price"
+                config["take_profit_price"] = target_price
                 continue
             if rule_id == "trailing_stop.atr":
                 config["trailing_enabled"] = True

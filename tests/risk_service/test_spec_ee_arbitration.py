@@ -406,6 +406,52 @@ def _trailing_registry() -> SpecRiskRuntimeRegistry:
     return registry
 
 
+def _semantic_take_profit_registry() -> SpecRiskRuntimeRegistry:
+    registry = SpecRiskRuntimeRegistry()
+    registry.register(
+        build_spec_runtime_record(
+            {
+                "workflowId": "wf-semantic-tp",
+                "strategyId": "strategy-semantic-tp",
+                "specHash": "hash-semantic-tp",
+                "exitEngineSpec": {
+                    "schemaVersion": "ee.v2",
+                    "eeSpecId": "ee.semantic-tp",
+                    "enabled": True,
+                    "strategyEESpec": {
+                        "scope": "strategy_position",
+                        "runtime": {"timeframe": "5m"},
+                        "layers": {
+                            "risk": [
+                                {
+                                    "ruleId": "hard_stop.atr_multiple",
+                                    "type": "hardStop",
+                                    "layer": "risk",
+                                    "enabled": True,
+                                    "params": {"value": 1.5},
+                                }
+                            ],
+                            "profit": [
+                                {
+                                    "ruleId": "profit_target.r_multiple",
+                                    "type": "takeProfit",
+                                    "layer": "profit",
+                                    "enabled": True,
+                                    "params": {"riskRewardRatio": 2.0},
+                                }
+                            ],
+                            "state": [],
+                        },
+                    },
+                    "fallbackPolicy": {},
+                },
+                "metadata": {"deploymentId": 11, "symbolOverride": "MNQ"},
+            }
+        )
+    )
+    return registry
+
+
 @pytest.mark.asyncio
 async def test_exit_summary_reports_strategy_ee_settings_when_spec_shadows_asset_rule() -> None:
     registry = _trailing_registry()
@@ -479,6 +525,164 @@ async def test_exit_summary_reports_strategy_ee_settings_when_spec_shadows_asset
     assert runtime["atr_value"] == pytest.approx(61.75)
     assert runtime["stop_loss_price"] == pytest.approx(30016.125)
     assert runtime["take_profit_price"] == pytest.approx(30294.0)
+
+
+@pytest.mark.asyncio
+async def test_exit_summary_uses_spec_atr_without_asset_level_atr_rule() -> None:
+    registry = _trailing_registry()
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": -4,
+                    "avg_cost": 29_752.25,
+                    "account": "DU123",
+                    "local_symbol": "MNQU6",
+                    "contract_id": 793356225,
+                }
+            ]
+        }
+    )
+    await store.update_price({"symbol": "MNQ", "last": 29_613.50})
+    bars = [
+        {
+            "timestamp": (
+                datetime(2026, 7, 7, 4, 0, tzinfo=timezone.utc)
+                + timedelta(minutes=5 * index)
+            ).isoformat(),
+            "open": 29_610.0,
+            "high": 29_638.0,
+            "low": 29_610.0,
+            "close": 29_620.0,
+        }
+        for index in range(15)
+    ]
+    await store.update_atr_from_bars("MNQ", bars, source_timeframe="5m", lookback=14)
+
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=store,
+        spec_runtime_registry=registry,
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=10)
+
+    settings = summary["items"][0]["settings"]
+    assert settings["rule_id"] == "spec-ee:strategy-trail:strategy_ee"
+    assert settings["stop_loss_mode"] == "atr"
+    assert settings["atr_timeframe"] == "5m"
+    runtime = summary["items"][0]["runtime"]
+    assert runtime["atr_value"] == pytest.approx(28.0)
+    assert runtime["stop_loss_price"] == pytest.approx(29_794.25)
+    assert runtime["take_profit_price"] == pytest.approx(29_668.25)
+
+
+@pytest.mark.asyncio
+async def test_exit_summary_parses_semantic_take_profit_rr_rule() -> None:
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": -4,
+                    "avg_cost": 29_752.25,
+                    "account": "DU123",
+                }
+            ]
+        }
+    )
+    await store.update_price({"symbol": "MNQ", "last": 29_595.00})
+    bars = [
+        {
+            "timestamp": (
+                datetime(2026, 7, 7, 4, 0, tzinfo=timezone.utc)
+                + timedelta(minutes=5 * index)
+            ).isoformat(),
+            "open": 29_590.0,
+            "high": 29_617.0,
+            "low": 29_590.0,
+            "close": 29_600.0,
+        }
+        for index in range(15)
+    ]
+    await store.update_atr_from_bars("MNQ", bars, source_timeframe="5m", lookback=14)
+
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=store,
+        spec_runtime_registry=_semantic_take_profit_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=10)
+
+    settings = summary["items"][0]["settings"]
+    assert settings["take_profit_mode"] == "rr"
+    assert settings["take_profit_offset"] == 2.0
+    runtime = summary["items"][0]["runtime"]
+    assert runtime["stop_loss_price"] == pytest.approx(29_792.75)
+    assert runtime["take_profit_price"] == pytest.approx(29_671.25)
+
+
+@pytest.mark.asyncio
+async def test_exit_summary_computes_missing_take_profit_when_runtime_stop_exists() -> None:
+    registry = _semantic_take_profit_registry()
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": -4,
+                    "avg_cost": 29_752.25,
+                    "account": "DU123",
+                }
+            ]
+        }
+    )
+    await store.update_price({"symbol": "MNQ", "last": 29_587.00})
+    bars = [
+        {
+            "timestamp": (
+                datetime(2026, 7, 7, 4, 0, tzinfo=timezone.utc)
+                + timedelta(minutes=5 * index)
+            ).isoformat(),
+            "open": 29_587.0,
+            "high": 29_614.0,
+            "low": 29_587.0,
+            "close": 29_595.0,
+        }
+        for index in range(15)
+    ]
+    await store.update_atr_from_bars("MNQ", bars, source_timeframe="5m", lookback=14)
+
+    spec_store = SpecEEStateStore()
+    record = registry.records_for_symbol("MNQ")[0]
+    ee_context = spec_store.get_or_create(
+        record=record,
+        symbol="MNQ",
+        quantity=-4,
+        avg_cost=29_752.25,
+        side="short",
+    )
+    ee_context.risk.current_stop_price = 29_650.50
+
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=store,
+        spec_runtime_registry=registry,
+        spec_ee_state_store=spec_store,
+    )
+
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=10)
+
+    runtime = summary["items"][0]["runtime"]
+    assert runtime["stop_loss_price"] == pytest.approx(29_650.50)
+    assert runtime["take_profit_price"] == pytest.approx(29_671.25)
 
 
 @pytest.mark.asyncio
