@@ -240,6 +240,12 @@ class StudioResearchActionResponse(BaseModel):
     source: StudioResearchSourceSummary
 
 
+class StudioResearchSourceNotesRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    notes: str = ""
+
+
 class StudioResearchEvaluationResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 

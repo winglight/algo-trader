@@ -23,6 +23,7 @@ from .research_schemas import (
     StudioResearchManualSourceRequest,
     StudioResearchSettings,
     StudioResearchSettingsResponse,
+    StudioResearchSourceNotesRequest,
     StudioResearchSourceBatchResponse,
     StudioResearchSourceListResponse,
     StudioResearchSourceResponse,
@@ -416,6 +417,29 @@ async def apply_research_source_action(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return StudioResearchActionResponse(action=action, source=source)
+
+
+@router.put(
+    "/strategy-studio/research/sources/{source_id}/notes",
+    response_model=StudioResearchSourceResponse,
+)
+async def update_research_source_notes(
+    source_id: str,
+    payload: StudioResearchSourceNotesRequest,
+    request: Request,
+) -> StudioResearchSourceResponse:
+    principal = _principal(request)
+    try:
+        source = await _service(request).update_source_notes(
+            source_id,
+            payload.notes,
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            owner_user_id=principal.owner_scope,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
+    return StudioResearchSourceResponse(source=source)
 
 
 @router.post(

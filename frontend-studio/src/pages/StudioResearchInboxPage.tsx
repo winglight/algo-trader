@@ -21,6 +21,7 @@ import {
   saveResearchSettings,
   startResearchBatchRun,
   StudioApiError,
+  updateResearchSourceNotes,
   type StudioResearchBatchSnapshot,
   type StudioResearchBatchRun,
   type StudioResearchCollectRun,
@@ -422,6 +423,14 @@ const batchCurrentIdeaLabel = (run: StudioResearchBatchRun, sources: StudioResea
 const sourceString = (source: Record<string, unknown>, key: string): string | null => {
   const value = source[key];
   return typeof value === 'string' && value.trim() ? value.trim() : null;
+};
+const hasCompletedCrawl = (source: StudioResearchSource): boolean =>
+  sourceString(source.source, 'crawlStatus') === 'completed';
+const hasCompletedEvaluation = (source: StudioResearchSource): boolean => {
+  if (!source.latestEvaluation) {
+    return false;
+  }
+  return JSON.stringify(source.latestEvaluation).trim().length > 10;
 };
 const subtitleJobFromSource = (source: StudioResearchSource | null | undefined): SubtitleJobState | null => {
   if (!source || source.sourceType !== 'youtube') {
@@ -1504,6 +1513,10 @@ function StudioResearchInboxPage({
     setSourceManualInputImages([]);
     setManualInputTarget(source);
   };
+  const openNotesForSource = (source: StudioResearchSource) => {
+    setNoteText(sourceString(source.source, 'notes') ?? '');
+    setNoteModalOpen(true);
+  };
 
   const readPastedImage = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -1618,17 +1631,12 @@ function StudioResearchInboxPage({
     }
   };
 
-  const addNote = async (sourceId: string) => {
-    if (!noteText.trim()) {
-      setError('Note is required.');
-      return;
-    }
+  const saveNotes = async (sourceId: string) => {
     setError(null);
-    const result = await applyResearchSourceAction(sourceId, { actionType: 'add_note', note: noteText.trim() });
+    const result = await updateResearchSourceNotes(sourceId, { notes: noteText });
     setSources((current) => mergeSource(current, result.source));
-    setNoteText('');
     setNoteModalOpen(false);
-    setFeedback('Note saved.');
+    setFeedback('Notes saved.');
   };
 
   const markDuplicate = async (sourceId: string) => {
@@ -2244,7 +2252,75 @@ function StudioResearchInboxPage({
           <div className={styles.detail}>
             {selected ? (
               <>
-                <h3>{selected.title}</h3>
+                <div className={styles.detailHeader}>
+                  <h3>{selected.title}</h3>
+                  <div className={styles.detailTitleActions}>
+                    <button type="button" onClick={() => openManualInputForSource(selected)}>Manual Input</button>
+                    <button type="button" onClick={() => openNotesForSource(selected)}>Notes</button>
+                    {selectedPinescript ? (
+                      <button type="button" onClick={() => setPinescriptModalOpen(true)}>Pinescript</button>
+                    ) : null}
+                    <button type="button" onClick={() => void generateWorkflow(selected)}>
+                      {linkedWorkflowId(selected) ? 'Update Workflow' : 'Generate Workflow'} <CreditCostMark estimateKey="research_workflow" estimates={studioCloudConfig?.creditEstimates} />
+                    </button>
+                    {linkedWorkflowId(selected) && onOpenWorkflow ? (
+                      <button type="button" onClick={() => void openLinkedWorkflow(selected)}>Open Workflow</button>
+                    ) : null}
+                    <details className={styles.ideaStatusMenu}>
+                      <summary>{statusBadgeText(selected.processingStatus)}</summary>
+                      <div className={styles.ideaStatusMenuPanel}>
+                        {selected.processingStatus === 'user_watch' ? (
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.currentTarget.closest('details')?.removeAttribute('open');
+                              void applyAction(selected.sourceId, 'unwatch');
+                            }}
+                          >
+                            Unwatch
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.currentTarget.closest('details')?.removeAttribute('open');
+                              void applyAction(selected.sourceId, 'watch');
+                            }}
+                          >
+                            Watch
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.currentTarget.closest('details')?.removeAttribute('open');
+                            void applyAction(selected.sourceId, 'review');
+                          }}
+                        >
+                          Mark Review
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.currentTarget.closest('details')?.removeAttribute('open');
+                            void applyAction(selected.sourceId, 'reject');
+                          }}
+                        >
+                          Reject
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.currentTarget.closest('details')?.removeAttribute('open');
+                            setDuplicateModalOpen(true);
+                          }}
+                        >
+                          Mark Duplicate
+                        </button>
+                      </div>
+                    </details>
+                  </div>
+                </div>
                 {selectedDescriptionBlocks.length ? (
                   <div className={styles.markdownPanel}>
                     <MarkdownContent blocks={selectedDescriptionBlocks} />
@@ -2278,61 +2354,74 @@ function StudioResearchInboxPage({
                   </div>
                 ) : null}
                 <div className={styles.metaGrid}>
-                  <span>Source ID</span>
-                  <strong>{selected.sourceId}</strong>
-                  <span>URL</span>
-                  <strong>
-                    {selected.url ? (
-                      <a href={selected.url} target="_blank" rel="noreferrer">{selected.url}</a>
-                    ) : 'n/a'}
-                  </strong>
-                  <span>Status</span>
-                  <strong>{selected.processingStatus}</strong>
-                  <span>Subtitle</span>
-                  <strong>{sourceString(selected.source, 'subtitleStatus') || 'n/a'}</strong>
-                  <span>Imported</span>
-                  <strong>{formatDateTime(selected.collectedAt)}</strong>
-                  <span>Action</span>
-                  <strong>{String(selected.latestAction?.actionType || 'none')}</strong>
-                  <span>Workflow</span>
-                  <strong>{linkedWorkflowId(selected) ?? 'n/a'}</strong>
-                  <span>Recommended</span>
-                  <strong>{String(selected.latestEvaluation?.recommendedAction || 'n/a')}</strong>
+                  <div className={styles.metaGridItem}>
+                    <span>Source ID</span>
+                    <strong>{selected.sourceId}</strong>
+                  </div>
+                  <div className={styles.metaGridItem}>
+                    <span>URL</span>
+                    <strong>
+                      {selected.url ? (
+                        <a href={selected.url} target="_blank" rel="noreferrer">{selected.url}</a>
+                      ) : 'n/a'}
+                    </strong>
+                  </div>
+                  <div className={styles.metaGridItem}>
+                    <span>Status</span>
+                    <strong>{selected.processingStatus}</strong>
+                  </div>
+                  <div className={styles.metaGridItem}>
+                    <span>Imported</span>
+                    <strong>{formatDateTime(selected.collectedAt)}</strong>
+                  </div>
+                  <div className={styles.metaGridItem}>
+                    <span>Recommended</span>
+                    <strong>{String(selected.latestEvaluation?.recommendedAction || 'n/a')}</strong>
+                  </div>
                 </div>
-                {selected.sourceType === 'youtube' && selectedSubtitleJob ? (
+                {selected.sourceType === 'youtube' ? (
                   <div className={styles.subtitleJobPanel}>
                     <div className={styles.subtitleJobHeader}>
                       <span>Subtitle job</span>
-                      <strong className={`${styles.subtitleStatusBadge} ${subtitleStatusClass(selectedSubtitleJob.status)}`}>
-                        {subtitleStatusLabel(selectedSubtitleJob.status)}
-                      </strong>
-                    </div>
-                    <p>{selectedSubtitleJob.message}</p>
-                    <div className={styles.subtitleJobMeta}>
-                      <span>Updated</span>
-                      <strong>{formatDateTime(selectedSubtitleJob.updatedAt)}</strong>
-                      {selectedSubtitleJob.language ? (
-                        <>
-                          <span>Language</span>
-                          <strong>{selectedSubtitleJob.language}</strong>
-                        </>
-                      ) : null}
-                      {selectedSubtitleJob.format ? (
-                        <>
-                          <span>Format</span>
-                          <strong>{selectedSubtitleJob.format}</strong>
-                        </>
-                      ) : null}
-                      {selectedSubtitleJob.source ? (
-                        <>
-                          <span>Command</span>
-                          <strong>{selectedSubtitleJob.source}</strong>
-                        </>
+                      {selectedSubtitleJob ? (
+                        <strong className={`${styles.subtitleStatusBadge} ${subtitleStatusClass(selectedSubtitleJob.status)}`}>
+                          {subtitleStatusLabel(selectedSubtitleJob.status)}
+                        </strong>
                       ) : null}
                     </div>
-                    {selectedSubtitleText && selectedSubtitleJob.status === 'completed' ? (
-                      <button type="button" onClick={() => setSubtitleModalOpen(true)}>Open Subtitles</button>
+                    {selectedSubtitleJob && selectedSubtitleJob.status !== 'completed' ? <p>{selectedSubtitleJob.message}</p> : null}
+                    {selectedSubtitleJob ? (
+                      <div className={styles.subtitleJobMeta}>
+                        <div className={styles.subtitleJobMetaItem}>
+                          <span>Updated</span>
+                          <strong>{formatDateTime(selectedSubtitleJob.updatedAt)}</strong>
+                        </div>
+                        {selectedSubtitleJob.language ? (
+                          <div className={styles.subtitleJobMetaItem}>
+                            <span>Language</span>
+                            <strong>{selectedSubtitleJob.language}</strong>
+                          </div>
+                        ) : null}
+                        {selectedSubtitleJob.format ? (
+                          <div className={styles.subtitleJobMetaItem}>
+                            <span>Format</span>
+                            <strong>{selectedSubtitleJob.format}</strong>
+                          </div>
+                        ) : null}
+                      </div>
                     ) : null}
+                    <div className={styles.subtitleJobActions}>
+                      {selectedSubtitleText && selectedSubtitleJob?.status === 'completed' ? (
+                        <button type="button" onClick={() => setSubtitleModalOpen(true)}>Open Subtitles</button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => void generateSubtitles(selected)}
+                        disabled={generatingSubtitlesId === selected.sourceId}
+                      >
+                        {generatingSubtitlesId === selected.sourceId ? 'Generating...' : 'Generate Sub'} <CreditCostMark estimateKey="research_subtitles" estimates={studioCloudConfig?.creditEstimates} />
+                      </button>
+                    </div>
                   </div>
                 ) : null}
                 <div className={styles.scoreGrid}>
@@ -2346,54 +2435,23 @@ function StudioResearchInboxPage({
                   {selected.timeframesMentioned.map((item) => <span key={item}>{item}</span>)}
                 </div>
                 <div className={styles.actions}>
-                  <button
-                    type="button"
-                    onClick={() => void crawlSource(selected)}
-                    disabled={!selected.url || crawlingSourceId === selected.sourceId}
-                  >
-                    {crawlingSourceId === selected.sourceId ? 'Crawling...' : 'Crawl'} <CreditCostMark estimateKey="research_crawl" estimates={studioCloudConfig?.creditEstimates} />
-                  </button>
-                  <button type="button" onClick={() => openManualInputForSource(selected)}>Manual Input</button>
-                  {selectedPinescript ? (
-                    <button type="button" onClick={() => setPinescriptModalOpen(true)}>Pinescript</button>
-                  ) : null}
-                  <button type="button" onClick={() => setJsonModalOpen(true)}>JSON</button>
-                  <button
-                    type="button"
-                    onClick={() => void runEvaluation(selected.sourceId)}
-                    disabled={evaluatingSourceId === selected.sourceId}
-                  >
-                    {evaluatingSourceId === selected.sourceId ? 'Evaluating...' : 'Evaluate'} <CreditCostMark estimateKey="research_evaluate" estimates={studioCloudConfig?.creditEstimates} />
-                  </button>
-                  {selected.processingStatus === 'user_watch' ? (
-                    <button type="button" onClick={() => void applyAction(selected.sourceId, 'unwatch')}>Unwatch</button>
-                  ) : (
-                    <button type="button" onClick={() => void applyAction(selected.sourceId, 'watch')}>Watch</button>
-                  )}
-                  <button type="button" title="Mark for manual review" onClick={() => void applyAction(selected.sourceId, 'review')}>Mark Review</button>
-                  <button type="button" onClick={() => void applyAction(selected.sourceId, 'reject')}>Reject</button>
-                  {selected.sourceType === 'youtube' ? (
+                  {!hasCompletedCrawl(selected) ? (
                     <button
                       type="button"
-                      onClick={() => {
-                        if (selectedSubtitleText) {
-                          setSubtitleModalOpen(true);
-                          return;
-                        }
-                        void generateSubtitles(selected);
-                      }}
-                      disabled={generatingSubtitlesId === selected.sourceId}
+                      onClick={() => void crawlSource(selected)}
+                      disabled={!selected.url || crawlingSourceId === selected.sourceId}
                     >
-                      {generatingSubtitlesId === selected.sourceId ? 'Generating...' : selectedSubtitleText ? 'Sub' : 'Generate Sub'} <CreditCostMark estimateKey="research_subtitles" estimates={studioCloudConfig?.creditEstimates} />
+                      {crawlingSourceId === selected.sourceId ? 'Crawling...' : 'Crawl'} <CreditCostMark estimateKey="research_crawl" estimates={studioCloudConfig?.creditEstimates} />
                     </button>
                   ) : null}
-                  <button type="button" onClick={() => setNoteModalOpen(true)}>Add Note</button>
-                  <button type="button" onClick={() => setDuplicateModalOpen(true)}>Mark Duplicate</button>
-                  <button type="button" onClick={() => void generateWorkflow(selected)}>
-                    {linkedWorkflowId(selected) ? 'Update Workflow' : 'Generate Workflow'} <CreditCostMark estimateKey="research_workflow" estimates={studioCloudConfig?.creditEstimates} />
-                  </button>
-                  {linkedWorkflowId(selected) && onOpenWorkflow ? (
-                    <button type="button" onClick={() => void openLinkedWorkflow(selected)}>Open Workflow</button>
+                  {!hasCompletedEvaluation(selected) ? (
+                    <button
+                      type="button"
+                      onClick={() => void runEvaluation(selected.sourceId)}
+                      disabled={evaluatingSourceId === selected.sourceId}
+                    >
+                      {evaluatingSourceId === selected.sourceId ? 'Evaluating...' : 'Evaluate'} <CreditCostMark estimateKey="research_evaluate" estimates={studioCloudConfig?.creditEstimates} />
+                    </button>
                   ) : null}
                 </div>
                 {selected.latestEvaluation ? (
@@ -2586,15 +2644,15 @@ function StudioResearchInboxPage({
       ) : null}
       {selected && noteModalOpen ? (
         <div className={styles.modalBackdrop} role="presentation" onClick={noteModalDismiss.handleBackdropClick}>
-          <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void addNote(selected.sourceId); }}>
+          <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void saveNotes(selected.sourceId); }}>
             <div className={styles.modalHeader}>
-              <h3>Add Note</h3>
+              <h3>Notes</h3>
               <button type="button" aria-label="Close" onClick={() => setNoteModalOpen(false)}>×</button>
             </div>
-            <textarea placeholder="Add note" value={noteText} onChange={(event) => setNoteText(event.target.value)} />
+            <textarea placeholder="Edit notes" value={noteText} onChange={(event) => setNoteText(event.target.value)} />
             <div className={styles.modalActions}>
               <button type="button" onClick={() => setNoteModalOpen(false)}>Cancel</button>
-              <button type="submit" className={styles.primary}>Save note</button>
+              <button type="submit" className={styles.primary}>Save notes</button>
             </div>
           </form>
         </div>
@@ -2758,11 +2816,11 @@ function StudioResearchInboxPage({
         steps={[
           {
             title: 'Source actions',
-            body: <p>Crawl refreshes the URL, Manual Input adds your own context, Pinescript/JSON opens saved source payloads, and Evaluate runs AI scoring.</p>
+            body: <p>Crawl refreshes the URL, Manual Input adds your own context, Pinescript opens saved source payloads, and Evaluate runs AI scoring.</p>
           },
           {
             title: 'Curation actions',
-            body: <p>Watch, Review, Reject, Add Note, and Mark Duplicate help curate the inbox before you turn an idea into a workflow.</p>
+            body: <p>Watch, Review, Reject, Notes, and Mark Duplicate help curate the inbox before you turn an idea into a workflow.</p>
           },
           {
             title: 'Workflow actions',

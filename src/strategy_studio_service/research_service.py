@@ -450,7 +450,7 @@ class StudioResearchService:
     ) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(
             source_id,
-            tenant_id=self._tenant_id,
+            tenant_id=tenant_id or self._tenant_id,
             workspace_id=self._workspace_id,
             owner_user_id=owner_user_id,
         )
@@ -2079,6 +2079,37 @@ class StudioResearchService:
             },
         )
         return action, updated_source
+
+    async def update_source_notes(
+        self,
+        source_id: str,
+        notes: str,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+        owner_user_id: str | None = None,
+    ) -> StudioResearchSourceSummary:
+        source = await self._repository.get_source(
+            source_id,
+            tenant_id=self._tenant_id,
+            workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
+        )
+        if source is None:
+            raise KeyError(source_id)
+        source_json = dict(source.get("source") or {})
+        source_json["notes"] = notes
+        source_json["notesUpdatedAt"] = datetime.now(UTC).isoformat()
+        await self._repository.update_source_payload(source_id, source=source_json)
+        updated_source = await self.get_source(source_id, owner_user_id=owner_user_id)
+        await self._publish_research_event(
+            "research.source.notes_updated",
+            {
+                "sourceId": source_id,
+                "source": updated_source.model_dump(by_alias=True),
+            },
+        )
+        return updated_source
 
     async def _apply_manual_input(
         self,

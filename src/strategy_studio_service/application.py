@@ -431,7 +431,7 @@ def create_app(
             await workspace_store.initialize()
             workflow_encryption_provider: CloudPlatformWorkflowEncryptionProvider | None = None
             workflow_storage_codec = None
-            if settings.cloud_platform_url:
+            if settings.cloud_platform_url and settings.cloud_service_shared_secret:
                 workflow_encryption_provider = CloudPlatformWorkflowEncryptionProvider(
                     platform_base_url=settings.cloud_platform_url,
                     service_secret=settings.cloud_service_shared_secret,

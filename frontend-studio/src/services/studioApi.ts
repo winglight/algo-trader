@@ -2121,6 +2121,13 @@ export function applyResearchSourceAction(
   );
 }
 
+export function updateResearchSourceNotes(sourceId: string, payload: { notes: string }) {
+  return requestJson<{ source: StudioResearchSource }>(
+    `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/notes`,
+    { method: 'PUT', body: JSON.stringify(payload) }
+  );
+}
+
 export function generateResearchWorkflow(
   sourceId: string,
   payload: { workflowId?: string | null; name?: string | null } = {}

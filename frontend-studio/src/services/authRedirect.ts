@@ -1,4 +1,7 @@
+import { getCloudPlatformBaseUrl } from './config';
+
 const AUTH_STORAGE_KEYS = ['access_token', 'auth.token', 'ati_access_token'];
+let redirectingToLogin = false;
 
 const isLoopbackHost = (host: string): boolean => {
   const normalized = host.toLowerCase();
@@ -32,17 +35,21 @@ export const redirectToCloudLogin = (): void => {
   if (typeof window === 'undefined' || !window.location) {
     return;
   }
-  const { hostname, origin, href } = window.location;
-  if (isLoopbackHost(hostname)) {
+  if (redirectingToLogin) {
     return;
   }
+  const { hostname, origin, href } = window.location;
 
   clearStoredAuthTokens();
+  redirectingToLogin = true;
 
   const loginOrigin = hostname === 'ati.broyustudio.com'
     ? origin
+    : isLoopbackHost(hostname)
+      ? getCloudPlatformBaseUrl()
     : 'https://ati.broyustudio.com';
   const url = new URL(loginOrigin);
   url.searchParams.set('returnTo', href);
+  url.hash = 'login';
   window.location.replace(url.toString());
 };

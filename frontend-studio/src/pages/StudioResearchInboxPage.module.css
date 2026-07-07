@@ -95,6 +95,82 @@
   margin: 0 0 8px;
 }
 
+.detailHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.detailHeader h3 {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.detailTitleActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: min(100%, 420px);
+}
+
+.detailTitleActions button,
+.ideaStatusMenu summary {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  padding: 8px 10px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+}
+
+.ideaStatusMenu {
+  position: relative;
+}
+
+.ideaStatusMenu summary {
+  list-style: none;
+}
+
+.ideaStatusMenu summary::-webkit-details-marker {
+  display: none;
+}
+
+.ideaStatusMenu summary::after {
+  content: "▾";
+  margin-left: 8px;
+  color: #64748b;
+  font-size: 11px;
+}
+
+.ideaStatusMenuPanel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  display: grid;
+  gap: 4px;
+  min-width: 180px;
+  border: 1px solid #dbe4ef;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 6px;
+  box-shadow: 0 18px 36px rgba(15, 23, 42, 0.14);
+}
+
+.ideaStatusMenuPanel button {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+}
+
 .form input,
 .form textarea,
 .settingsGrid input,
@@ -548,13 +624,25 @@
 }
 
 .metaGrid {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 6px 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 28px;
+  align-items: flex-start;
   border: 1px solid #e2e8f0;
   border-radius: 16px;
   padding: 10px;
   margin: 10px 0;
+}
+
+.metaGridItem {
+  display: grid;
+  gap: 4px;
+  min-width: 140px;
+  max-width: 100%;
+}
+
+.metaGridItem:has(a) {
+  flex: 1 1 360px;
 }
 
 .metaGrid span,
@@ -629,6 +717,12 @@
   overflow-wrap: anywhere;
 }
 
+.subtitleJobActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .subtitleJobPanel button {
   justify-self: start;
   border: 1px solid #cbd5e1;
@@ -642,12 +736,20 @@
 }
 
 .subtitleJobMeta {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 4px 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  align-items: flex-start;
 }
 
-.subtitleJobMeta strong {
+.subtitleJobMetaItem {
+  display: inline-flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.subtitleJobMetaItem strong {
   min-width: 0;
   overflow-wrap: anywhere;
 }
