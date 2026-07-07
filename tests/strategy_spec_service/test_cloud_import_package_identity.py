@@ -47,6 +47,19 @@ class _UpdateCheckRepository:
         return None
 
 
+class _UpdateCheckRemoteVersionRepository:
+    async def list_packages(self) -> list[dict[str, object]]:
+        return [{"id": 1, "package_key": "cloud-workflow-a", "latest_version_id": 18, "latest_version_label": "v18"}]
+
+    async def get_version(self, version_id: int) -> dict[str, object] | None:
+        if version_id != 18:
+            return None
+        return {"id": 18, "spec_hash": "same-spec-hash", "remote_version_label": "v38"}
+
+    async def get_version_bundle(self, version_id: int) -> None:
+        return None
+
+
 class _InstallUpdateRepository:
     async def get_package(self, package_id: int) -> dict[str, object] | None:
         if package_id != 7:
@@ -380,6 +393,48 @@ async def test_check_updates_uses_remote_workflow_change_note_as_release_notes()
 
     assert len(response.items) == 1
     assert response.items[0].release_notes == "Adjusted TrendTracker thresholds"
+
+
+@pytest.mark.asyncio
+async def test_check_updates_uses_installed_remote_workflow_version_as_current_version() -> None:
+    service = StrategySpecService(
+        repository=_UpdateCheckRemoteVersionRepository(),  # type: ignore[arg-type]
+        cloud_base_url="http://cloud.test",
+    )
+
+    async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
+        return ("workflow-a", "cloud-workflow-a")
+
+    async def _fetch_remote_workflow_active_version(**kwargs):  # type: ignore[no-untyped-def]
+        return {
+            "version": 38,
+            "updatedAt": "2026-07-02T14:35:03+00:00",
+            "isActiveVersion": True,
+            "isLatestVersion": True,
+            "changeNote": "Fix V37 no-op EE tuning.",
+        }
+
+    async def _fetch_remote_workflow_version_spec(**kwargs):  # type: ignore[no-untyped-def]
+        return (
+            object(),
+            StrategySpecDocument(metadata=StrategySpecMetadata(workflowId="workflow-a", name="Workflow A")),
+        )
+
+    service._resolve_remote_workflow_identity = _resolve_remote_workflow_identity  # type: ignore[method-assign]
+    service._fetch_remote_workflow_active_version = _fetch_remote_workflow_active_version  # type: ignore[method-assign]
+    service._fetch_remote_workflow_version_spec = _fetch_remote_workflow_version_spec  # type: ignore[method-assign]
+    service._stable_strategy_spec_hash = lambda spec: "different-spec-hash"  # type: ignore[method-assign]
+
+    response = await service.check_updates(StrategySpecUpdateCheckRequest(packageIds=[1]))
+
+    assert len(response.items) == 1
+    item = response.items[0]
+    assert item.local_version_label == "v38"
+    assert item.current_version_label == "v38"
+    assert item.current_workflow_version == 38
+    assert item.remote_version_label == "v38"
+    assert item.remote_workflow_version == 38
+    assert item.has_update is False
 
 
 @pytest.mark.asyncio

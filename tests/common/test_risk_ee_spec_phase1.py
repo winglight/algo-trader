@@ -774,7 +774,7 @@ def test_strategy_studio_export_maps_runtime_ee_spec_to_strategy_spec(tmp_path) 
     workspace.workflow_definitions = [workflow]
     workspace.selected_workflow_id = workflow.workflow_id
 
-    spec = service._build_strategy_spec(workspace)
+    spec = service._build_strategy_spec(workflow)
     issues = service._validate_strategy_spec_document(spec)
 
     assert spec.exit_engine_spec is not None

@@ -6408,6 +6408,8 @@ class StrategySpecService:
                     str((latest_version or {}).get("remote_version_label") or package.get("latest_version_label") or "").strip()
                     or None
                 )
+                current_version_label = local_version_label
+                current_workflow_version = self._parse_workflow_version_label(current_version_label)
                 if workflow_id is not None:
                     latest_remote = await self._fetch_remote_workflow_active_version(
                         client=client,
@@ -6421,7 +6423,10 @@ class StrategySpecService:
                             packageId=package_id,
                             packageKey=package_key,
                             localVersionLabel=local_version_label,
+                            currentVersionLabel=current_version_label,
+                            currentWorkflowVersion=current_workflow_version,
                             remoteVersionLabel=None,
+                            remoteWorkflowVersion=None,
                             remoteSpecHash=None,
                             remotePublishedAt=None,
                             hasUpdate=False,
@@ -6438,7 +6443,10 @@ class StrategySpecService:
                             packageId=package_id,
                             packageKey=package_key,
                             localVersionLabel=local_version_label,
+                            currentVersionLabel=current_version_label,
+                            currentWorkflowVersion=current_workflow_version,
                             remoteVersionLabel=None,
+                            remoteWorkflowVersion=None,
                             remoteSpecHash=None,
                             remotePublishedAt=None,
                             hasUpdate=False,
@@ -6468,7 +6476,10 @@ class StrategySpecService:
                                 packageId=package_id,
                                 packageKey=package_key,
                                 localVersionLabel=local_version_label,
+                                currentVersionLabel=current_version_label,
+                                currentWorkflowVersion=current_workflow_version,
                                 remoteVersionLabel=remote_version_label,
+                                remoteWorkflowVersion=remote_version_number,
                                 remoteSpecHash=None,
                                 remotePublishedAt=self._string_or_none(latest_remote.get("updatedAt")),
                                 hasUpdate=False,
@@ -6480,18 +6491,11 @@ class StrategySpecService:
                         continue
                     _, remote_spec = remote_version_spec
                     remote_spec_hash = self._stable_strategy_spec_hash(remote_spec)
-                local_version_number = self._parse_workflow_version_label(local_version_label)
-                local_spec_hash = self._string_or_none((latest_version or {}).get("spec_hash"))
                 has_update = bool(
                     remote_version_number is not None
                     and (
-                        local_version_number is None
-                        or remote_version_number > local_version_number
-                        or (
-                            remote_version_number == local_version_number
-                            and remote_spec_hash is not None
-                            and local_spec_hash != remote_spec_hash
-                        )
+                        current_workflow_version is None
+                        or remote_version_number > current_workflow_version
                     )
                 )
                 items.append(
@@ -6499,7 +6503,10 @@ class StrategySpecService:
                         packageId=package_id,
                         packageKey=package_key,
                         localVersionLabel=local_version_label,
+                        currentVersionLabel=current_version_label,
+                        currentWorkflowVersion=current_workflow_version,
                         remoteVersionLabel=remote_version_label,
+                        remoteWorkflowVersion=remote_version_number,
                         remoteSpecHash=remote_spec_hash,
                         remotePublishedAt=self._string_or_none(latest_remote.get("updatedAt")),
                         hasUpdate=has_update,
