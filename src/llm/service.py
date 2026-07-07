@@ -837,6 +837,7 @@ class LlmService:
         if rendered_files is not None:
             rendered_variables["files"] = rendered_files
         prompt = render_prompt(template.template, rendered_variables)
+        prompt = apply_prompt_language_instruction(prompt, rendered_variables)
         prompt = prompt.strip() or "请根据附件和上下文生成结构化结果。"
         request_variables = _summarize_request_variables(rendered_variables)
         request_payload = {
@@ -962,6 +963,20 @@ def render_prompt(template: str, variables: Mapping[str, Any]) -> str:
     for key, value in variables.items():
         rendered = rendered.replace(f"{{{{{key}}}}}", _format_prompt_value(value))
     return rendered
+
+
+def apply_prompt_language_instruction(prompt: str, variables: Mapping[str, Any]) -> str:
+    user_language = str(variables.get("user_language") or variables.get("language") or "").strip().lower()
+    if user_language not in {"en", "zh"}:
+        return prompt
+    response_language = "Chinese" if user_language == "zh" else "English"
+    instruction = (
+        f"Respond in {response_language}. Keep JSON keys, identifiers, code, and schema field names unchanged."
+    )
+    normalized_prompt = prompt.strip()
+    if not normalized_prompt:
+        return instruction
+    return f"{instruction}\n\n{normalized_prompt}"
 
 
 def extract_json_payload(text: str | None) -> Any:

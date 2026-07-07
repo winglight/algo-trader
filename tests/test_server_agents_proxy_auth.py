@@ -68,3 +68,7 @@ def test_agents_service_guest_access_env_defaults_to_enabled() -> None:
         load_agents_service_settings(env={"AGENTS_GUEST_ACCESS_ENABLED": "false"}).guest_access_enabled
         is False
     )
+
+
+def test_agents_service_uses_cloud_service_registry_by_default() -> None:
+    assert load_agents_service_settings(env={}).service_registry_key == "cloud:services:registry"

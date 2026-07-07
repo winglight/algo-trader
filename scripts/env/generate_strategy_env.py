@@ -136,6 +136,7 @@ def _default_content() -> str:
         "STRATEGY_MARKET_TIMEZONE": service_settings.market_timezone,
         "STRATEGY_SOURCE_DIR": service_settings.strategy_source_dir,
         "STRATEGY_PACKAGE": service_settings.strategy_package,
+        "STRATEGY_AUTO_SEED_PUBLIC_TEMPLATES": service_settings.auto_seed_public_templates,
         "STRATEGY_PREDICTIVE_RESULT_CHANNEL": service_settings.predictive.result_channel,
         "STRATEGY_PREDICTIVE_ACTIVATION_CHANNEL": service_settings.predictive.activation_channel,
         "STRATEGY_PREDICTIVE_MODEL_NAME": service_settings.predictive.model_name,
