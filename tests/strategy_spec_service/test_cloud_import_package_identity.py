@@ -14,7 +14,10 @@ from src.strategy_spec_service.schemas import (
     StrategySpecPackageDetailResponse,
     StrategySpecUpdateCheckRequest,
 )
-from src.strategy_spec_service.service import StrategySpecService
+from src.strategy_spec_service.service import (
+    CloudAuthorizationRequiredError,
+    StrategySpecService,
+)
 
 
 class _PackageKeyRepository:
@@ -112,6 +115,31 @@ async def test_cloud_import_treats_missing_deployments_endpoint_as_optional() ->
         )
 
     assert payload is None
+
+
+def test_cloud_authorization_headers_reuse_local_license_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ATI_CLOUD_SESSION_COOKIE_NAME", "cloud_session")
+    monkeypatch.setenv("ATI_CLOUD_SESSION_TOKEN", "token-from-bound-local-env")
+
+    service = StrategySpecService()
+
+    assert service._cloud_authorization_headers() == {
+        "cookie": "cloud_session=token-from-bound-local-env"
+    }
+
+
+@pytest.mark.asyncio
+async def test_cloud_fetch_maps_unauthorized_to_cloud_auth_required() -> None:
+    service = StrategySpecService()
+    transport = httpx.MockTransport(lambda request: httpx.Response(401, json={"detail": "unauthorized"}))
+
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(CloudAuthorizationRequiredError):
+            await service._fetch_json(
+                client,
+                "http://cloud.test/strategy-studio/workflows",
+                error_prefix="cloud workflow list request failed",
+            )
 
 
 def test_update_retargets_downloaded_bundle_to_selected_local_package_key() -> None:

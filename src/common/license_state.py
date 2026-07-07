@@ -119,6 +119,10 @@ def default_cloud_session_cookie_name() -> str:
     )
 
 
+def build_cloud_session_cookie_header(session_token: str) -> str:
+    return f"{default_cloud_session_cookie_name()}={session_token}"
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -915,6 +919,28 @@ class LocalLicenseManager:
             state["cloud_authorization"] = cloud_authorization
         return state
 
+    def cloud_authorization_context(self) -> dict[str, Any]:
+        state = self.load_state()
+        authorization = state.get("cloud_authorization")
+        cloud_authorization = authorization if isinstance(authorization, Mapping) else {}
+        gateway_url = str(
+            cloud_authorization.get("gateway_url") or default_cloud_gateway_url()
+        ).strip().rstrip("/")
+        session_token = str(
+            cloud_authorization.get("session_token") or default_cloud_session_token()
+        ).strip()
+        headers: dict[str, str] = {}
+        if session_token:
+            headers["cookie"] = build_cloud_session_cookie_header(session_token)
+        return {
+            "enabled": bool(cloud_authorization.get("enabled")),
+            "gateway_url": gateway_url,
+            "session_token": session_token,
+            "headers": headers,
+            "environment_id": cloud_authorization.get("environment_id"),
+            "runtime_lease_id": cloud_authorization.get("runtime_lease_id"),
+        }
+
     def is_service_allowed(
         self,
         service_name: str,
@@ -1224,7 +1250,7 @@ class LocalLicenseManager:
             raise PermissionError("cloud_session_token_required")
         me_response = self._cloud_request(
             "GET",
-            "/auth/me",
+            "/cloud/auth/me",
             base_url=resolved_base_url,
             session_token=resolved_token,
         )

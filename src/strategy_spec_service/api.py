@@ -61,7 +61,11 @@ from .runtime_evaluation_schemas import (
 )
 from .remote_agents_llm import remote_agents_llm_context
 from .runtime_evaluation_service import StrategySpecRuntimeEvaluationService
-from .service import StrategySpecService
+from .service import (
+    CloudAuthorizationForbiddenError,
+    CloudAuthorizationRequiredError,
+    StrategySpecService,
+)
 
 router = APIRouter(tags=["strategy-spec"])
 
@@ -133,6 +137,16 @@ async def list_cloud_workflows(
 ) -> StrategySpecCloudWorkflowListResponse:
     try:
         return await _get_service(request).list_cloud_workflows()
+    except CloudAuthorizationRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="cloud_auth_required",
+        ) from exc
+    except CloudAuthorizationForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="cloud_auth_forbidden",
+        ) from exc
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -150,6 +164,16 @@ async def import_cloud_workflow(
 ) -> StrategySpecBundleSaveResponse:
     try:
         return await _get_service(request).import_cloud_workflow(payload)
+    except CloudAuthorizationRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="cloud_auth_required",
+        ) from exc
+    except CloudAuthorizationForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="cloud_auth_forbidden",
+        ) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
