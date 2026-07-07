@@ -48,9 +48,16 @@ class ResearchPrincipal:
     user_id: str | None
     is_admin: bool
     is_cloud: bool
+    can_use_research_batch: bool
 
     @property
     def owner_scope(self) -> str | None:
+        if self.is_admin:
+            return None
+        return self.user_id or "guest"
+
+    @property
+    def batch_user_scope(self) -> str | None:
         if self.is_admin:
             return None
         return self.user_id or "guest"
@@ -60,6 +67,24 @@ def _scope(request: Request) -> tuple[str | None, str | None]:
     tenant_id = request.headers.get("x-cloud-tenant-id") or request.headers.get("x-tenant-id")
     user_id = request.headers.get("x-cloud-user-id") or request.headers.get("x-user-id")
     return tenant_id, user_id
+
+
+def _truthy(value: str | None) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _cloud_entitlement_enabled(request: Request, key: str) -> bool:
+    dedicated_headers = {
+        "studio.research_batch.enabled": "x-cloud-research-batch-enabled",
+    }
+    header_name = dedicated_headers.get(key)
+    if header_name and request.headers.get(header_name) is not None:
+        return _truthy(request.headers.get(header_name))
+    for item in str(request.headers.get("x-cloud-entitlements") or "").split(","):
+        name, sep, value = item.partition("=")
+        if sep and name.strip() == key:
+            return _truthy(value)
+    return False
 
 
 def _principal(request: Request) -> ResearchPrincipal:
@@ -77,13 +102,27 @@ def _principal(request: Request) -> ResearchPrincipal:
         or "platform_super_admin" in roles
         or not is_cloud
     )
-    return ResearchPrincipal(tenant_id=tenant_id, user_id=user_id, is_admin=is_admin, is_cloud=is_cloud)
+    can_use_research_batch = is_admin or _cloud_entitlement_enabled(request, "studio.research_batch.enabled")
+    return ResearchPrincipal(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        is_admin=is_admin,
+        is_cloud=is_cloud,
+        can_use_research_batch=can_use_research_batch,
+    )
 
 
 def _require_research_admin(request: Request) -> ResearchPrincipal:
     principal = _principal(request)
     if not principal.is_admin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Research admin access required")
+    return principal
+
+
+def _require_research_batch(request: Request) -> ResearchPrincipal:
+    principal = _principal(request)
+    if not principal.can_use_research_batch:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Research batch features require Studio Pro.")
     return principal
 
 
@@ -148,19 +187,19 @@ async def list_research_collect_runs(
     page: int = 1,
     page_size: int = 20,
 ) -> StudioResearchCollectRunListResponse:
-    principal = _require_research_admin(request)
+    principal = _require_research_batch(request)
     items, total = await _service(request).list_collect_runs(
         page=max(page, 1),
         page_size=min(max(page_size, 1), 100),
-        user_id=None if principal.is_admin else principal.user_id,
+        user_id=principal.batch_user_scope,
     )
     return StudioResearchCollectRunListResponse(items=items, total=total)
 
 
 @router.get("/strategy-studio/research/batch-runs/latest", response_model=StudioResearchBatchRunResponse)
 async def get_latest_research_batch_run(request: Request) -> StudioResearchBatchRunResponse:
-    principal = _require_research_admin(request)
-    run = await _service(request).latest_batch_run(user_id=None if principal.is_admin else principal.user_id)
+    principal = _require_research_batch(request)
+    run = await _service(request).latest_batch_run(user_id=principal.batch_user_scope)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No research batch run found")
     return StudioResearchBatchRunResponse(run=run)
@@ -172,19 +211,19 @@ async def list_research_batch_runs(
     page: int = 1,
     page_size: int = 20,
 ) -> StudioResearchBatchRunListResponse:
-    principal = _require_research_admin(request)
+    principal = _require_research_batch(request)
     items, total = await _service(request).list_batch_runs(
         page=max(page, 1),
         page_size=min(max(page_size, 1), 100),
-        user_id=None if principal.is_admin else principal.user_id,
+        user_id=principal.batch_user_scope,
     )
     return StudioResearchBatchRunListResponse(items=items, total=total)
 
 
 @router.get("/strategy-studio/research/batch-runs/snapshot", response_model=StudioResearchBatchSnapshotResponse)
 async def get_research_batch_snapshot(request: Request) -> StudioResearchBatchSnapshotResponse:
-    _require_research_admin(request)
-    snapshot = await _service(request).batch_snapshot()
+    principal = _require_research_batch(request)
+    snapshot = await _service(request).batch_snapshot(owner_user_id=principal.batch_user_scope)
     return StudioResearchBatchSnapshotResponse.model_validate(snapshot)
 
 
@@ -194,7 +233,7 @@ async def get_research_batch_snapshot(request: Request) -> StudioResearchBatchSn
     status_code=status.HTTP_201_CREATED,
 )
 async def start_research_batch_run(request: Request) -> StudioResearchBatchRunResponse:
-    principal = _require_research_admin(request)
+    principal = _require_research_batch(request)
     run = await _service(request).start_batch_run(
         tenant_id=principal.tenant_id,
         user_id=principal.user_id,
@@ -208,9 +247,9 @@ async def start_research_batch_run(request: Request) -> StudioResearchBatchRunRe
     response_model=StudioResearchBatchRunResponse,
 )
 async def pause_research_batch_run(run_id: str, request: Request) -> StudioResearchBatchRunResponse:
-    _require_research_admin(request)
+    principal = _require_research_batch(request)
     try:
-        run = await _service(request).pause_batch_run(run_id)
+        run = await _service(request).pause_batch_run(run_id, owner_user_id=principal.batch_user_scope)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research batch run not found") from exc
     return StudioResearchBatchRunResponse(run=run)
@@ -221,9 +260,9 @@ async def pause_research_batch_run(run_id: str, request: Request) -> StudioResea
     response_model=StudioResearchBatchRunResponse,
 )
 async def resume_research_batch_run(run_id: str, request: Request) -> StudioResearchBatchRunResponse:
-    _require_research_admin(request)
+    principal = _require_research_batch(request)
     try:
-        run = await _service(request).resume_batch_run(run_id)
+        run = await _service(request).resume_batch_run(run_id, owner_user_id=principal.batch_user_scope)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research batch run not found") from exc
     return StudioResearchBatchRunResponse(run=run)
@@ -234,9 +273,9 @@ async def resume_research_batch_run(run_id: str, request: Request) -> StudioRese
     response_model=StudioResearchBatchRunResponse,
 )
 async def cancel_research_batch_run(run_id: str, request: Request) -> StudioResearchBatchRunResponse:
-    _require_research_admin(request)
+    principal = _require_research_batch(request)
     try:
-        run = await _service(request).cancel_batch_run(run_id)
+        run = await _service(request).cancel_batch_run(run_id, owner_user_id=principal.batch_user_scope)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research batch run not found") from exc
     return StudioResearchBatchRunResponse(run=run)
@@ -251,7 +290,7 @@ async def create_research_collect_run(
     payload: StudioResearchCollectRunRequest,
     request: Request,
 ) -> StudioResearchCollectRunResponse:
-    principal = _require_research_admin(request)
+    principal = _require_research_batch(request)
     run = await _service(request).run_collect(
         payload,
         tenant_id=principal.tenant_id,
@@ -310,7 +349,7 @@ async def create_research_sources_from_input(
         sources = await _service(request).create_sources_from_input_for_user(
             payload,
             owner_user_id=principal.user_id or "guest",
-            allow_url_batch=principal.is_admin,
+            allow_url_batch=principal.can_use_research_batch,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc

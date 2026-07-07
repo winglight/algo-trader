@@ -37,6 +37,7 @@ import styles from './StudioResearchInboxPage.module.css';
 
 interface StudioResearchInboxPageProps {
   isResearchAdmin?: boolean;
+  canUseResearchBatch?: boolean;
   onOpenAgentForIdea?: (source: StudioResearchSource, target: 'workflow') => void;
   onOpenWorkflow?: (workflowId: string) => void;
   studioCloudConfig?: StudioCloudConfigResponse | null;
@@ -663,6 +664,7 @@ const markdownBlocks = (markdown: string): MarkdownBlock[] => {
 
 function StudioResearchInboxPage({
   isResearchAdmin = false,
+  canUseResearchBatch = false,
   onOpenAgentForIdea,
   onOpenWorkflow,
   studioCloudConfig,
@@ -819,10 +821,11 @@ function StudioResearchInboxPage({
     }
     return subtitleJobs[selected.sourceId] ?? subtitleJobFromSource(selected);
   }, [selected, subtitleJobs]);
+  const researchBatchEnabled = isResearchAdmin || canUseResearchBatch;
   const manualInputIsUrlBatch = useMemo(() => {
     const lines = manualInput.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    return isResearchAdmin && lines.length > 0 && lines.every(isHttpUrl);
-  }, [isResearchAdmin, manualInput]);
+    return researchBatchEnabled && lines.length > 0 && lines.every(isHttpUrl);
+  }, [researchBatchEnabled, manualInput]);
 
   const loadSources = useCallback(async (page: number, append = false) => {
     if (append) {
@@ -887,7 +890,7 @@ function StudioResearchInboxPage({
   };
 
   const loadSettingsAndRuns = useCallback(async () => {
-    if (!isResearchAdmin) {
+    if (!researchBatchEnabled) {
       setSettings(defaultSettings);
       setCollectRuns([]);
       setBatchRuns([]);
@@ -897,7 +900,7 @@ function StudioResearchInboxPage({
       return;
     }
     const [settingsPayload, collectRunsPayload, batchSnapshotPayload] = await Promise.all([
-      fetchResearchSettings(),
+      isResearchAdmin ? fetchResearchSettings() : Promise.resolve({ settings: defaultSettings }),
       fetchResearchCollectRuns({ pageSize: 5 }),
       fetchResearchBatchSnapshot()
     ]);
@@ -924,10 +927,10 @@ function StudioResearchInboxPage({
       activeCollectRunIdRef.current = next.runId;
       return next;
     });
-  }, [isResearchAdmin, selectCollectRun]);
+  }, [isResearchAdmin, researchBatchEnabled, selectCollectRun]);
 
   const loadCollectRuns = useCallback(async () => {
-    if (!isResearchAdmin) {
+    if (!researchBatchEnabled) {
       setCollectRuns([]);
       selectCollectRun(null);
       return [];
@@ -943,10 +946,10 @@ function StudioResearchInboxPage({
       return next;
     });
     return collectRunsPayload.items;
-  }, [isResearchAdmin, selectCollectRun]);
+  }, [researchBatchEnabled, selectCollectRun]);
 
   const loadBatchRuns = useCallback(async () => {
-    if (!isResearchAdmin) {
+    if (!researchBatchEnabled) {
       setBatchSnapshot(null);
       setBatchRuns([]);
       setActiveBatchRun(null);
@@ -967,7 +970,7 @@ function StudioResearchInboxPage({
       ? batchRunsPayload.items.find((run) => run.runId === current.runId) ?? batchRunsPayload.items[0] ?? current
       : batchRunsPayload.items[0] ?? null);
     return batchRunsPayload.items;
-  }, [isResearchAdmin]);
+  }, [researchBatchEnabled]);
 
   const refreshInitial = useCallback(async () => {
     setLoading(true);
@@ -1275,13 +1278,15 @@ function StudioResearchInboxPage({
   }, [dispatch, error]);
 
   useEffect(() => {
-    if (!isResearchAdmin && mode !== 'inbox') {
+    if (!researchBatchEnabled && mode !== 'inbox') {
       setMode('inbox');
+    } else if (!isResearchAdmin && mode === 'settings') {
+      setMode('batch');
     }
-    if (!isResearchAdmin && sidebarTab !== 'ideas') {
+    if (!researchBatchEnabled && sidebarTab !== 'ideas') {
       setSidebarTab('ideas');
     }
-  }, [isResearchAdmin, mode, sidebarTab]);
+  }, [isResearchAdmin, mode, researchBatchEnabled, sidebarTab]);
 
   const submitManualIdea = async () => {
     if (!manualInput.trim()) {
@@ -1289,8 +1294,8 @@ function StudioResearchInboxPage({
       return;
     }
     const lines = manualInput.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    if (!isResearchAdmin && lines.length > 1 && lines.every(isHttpUrl)) {
-      setError('Batch URL crawl is only available to administrators.');
+    if (!researchBatchEnabled && lines.length > 1 && lines.every(isHttpUrl)) {
+      setError('Batch URL crawl requires Studio Pro.');
       return;
     }
     setError(null);
@@ -1307,7 +1312,7 @@ function StudioResearchInboxPage({
       await loadSources(1, false);
       setSelectedId(response.sources[0]?.sourceId ?? null);
       const runId = response.sources.map((source) => sourceString(source.source, 'crawlRunId')).find(Boolean);
-      if (isResearchAdmin && manualInputIsUrlBatch && runId) {
+      if (researchBatchEnabled && manualInputIsUrlBatch && runId) {
         const runs = await fetchResearchCollectRuns({ pageSize: 5 });
         setCollectRuns(runs.items);
         selectCollectRun(runs.items.find((run) => run.runId === runId) ?? null);
@@ -1320,8 +1325,8 @@ function StudioResearchInboxPage({
   };
 
   const runCollect = async () => {
-    if (!isResearchAdmin) {
-      setError('Scheduled collection is only available to administrators.');
+    if (!researchBatchEnabled) {
+      setError('Batch idea collection requires Studio Pro.');
       return;
     }
     onCreditAction?.();
@@ -1362,8 +1367,8 @@ function StudioResearchInboxPage({
   };
 
   const runBatchProcessing = async () => {
-    if (!isResearchAdmin) {
-      setError('Batch processing is only available to administrators.');
+    if (!researchBatchEnabled) {
+      setError('Batch processing requires Studio Pro.');
       return;
     }
     setError(null);
@@ -1820,19 +1825,23 @@ function StudioResearchInboxPage({
         </div>
         <div className={styles.segmented}>
           <button type="button" className={mode === 'inbox' ? styles.active : ''} onClick={() => setMode('inbox')}>Inbox</button>
-          {isResearchAdmin ? (
+          {researchBatchEnabled || isResearchAdmin ? (
             <>
-              <button
-                type="button"
-                className={mode === 'batch' ? styles.active : ''}
-                onClick={() => {
-                  setMode('batch');
-                  void loadBatchRuns();
-                }}
-              >
-                Batch
-              </button>
-              <button type="button" className={mode === 'settings' ? styles.active : ''} onClick={() => setMode('settings')}>Settings</button>
+              {researchBatchEnabled ? (
+                <button
+                  type="button"
+                  className={mode === 'batch' ? styles.active : ''}
+                  onClick={() => {
+                    setMode('batch');
+                    void loadBatchRuns();
+                  }}
+                >
+                  Batch
+                </button>
+              ) : null}
+              {isResearchAdmin ? (
+                <button type="button" className={mode === 'settings' ? styles.active : ''} onClick={() => setMode('settings')}>Settings</button>
+              ) : null}
             </>
           ) : null}
         </div>
@@ -2110,7 +2119,7 @@ function StudioResearchInboxPage({
               >
                 Ideas {loading ? '...' : `(${sources.length}/${sourcesTotal})`}
               </button>
-              {isResearchAdmin ? (
+              {researchBatchEnabled ? (
                 <button
                   type="button"
                   className={sidebarTab === 'runs' ? styles.sideTabActive : undefined}
@@ -2137,9 +2146,12 @@ function StudioResearchInboxPage({
                     />
                     <button type="submit" aria-label="Search ideas" title="Search ideas">⌕</button>
                     <button type="button" aria-label="New manual idea" title="New manual idea" onClick={() => setManualModalOpen(true)}>+</button>
-                    {isResearchAdmin ? (
+                    {researchBatchEnabled ? (
                       <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>
-                        ↓<CreditCostMark estimateKey="research_collect" estimates={studioCloudConfig?.creditEstimates} />
+                        <span className={styles.collectButtonContent}>
+                          <span aria-hidden="true">↓</span>
+                          <CreditCostMark estimateKey="research_collect" estimates={studioCloudConfig?.creditEstimates} />
+                        </span>
                       </button>
                     ) : null}
                   </form>
@@ -2454,7 +2466,7 @@ function StudioResearchInboxPage({
             </div>
             <textarea
               className={styles.manualInput}
-              placeholder={isResearchAdmin ? 'Paste a markdown idea, or paste one URL per line' : 'Paste a markdown idea or one URL'}
+              placeholder={researchBatchEnabled ? 'Paste a markdown idea, or paste one URL per line' : 'Paste a markdown idea or one URL'}
               value={manualInput}
               onChange={(event) => setManualInput(event.target.value)}
             />
@@ -2727,7 +2739,7 @@ function StudioResearchInboxPage({
         steps={[
           {
             title: 'New idea',
-            body: <p>Use the <strong>+</strong> button to add your own idea text or a URL. Non-admin users can submit one URL at a time.</p>
+            body: <p>Use the <strong>+</strong> button to add your own idea text or URLs. Studio Pro can submit one URL per line for batch crawl.</p>
           },
           {
             title: 'Idea sources',

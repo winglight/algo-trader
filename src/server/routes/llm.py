@@ -17,6 +17,7 @@ from src.server.routes.cloud_gateway import (
 )
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.strategy import StrategyServiceClient, StrategyServiceResponseError
+from src.common.user_preferences import get_user_preferences_repository
 
 router = APIRouter(prefix="/llm", tags=["llm"])
 
@@ -105,7 +106,11 @@ def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
     return {key: value for key, value in headers.items() if key.lower() in allowed}
 
 
-async def _proxy_request(request: Request, path: str) -> Response:
+def _language_for_user(user: AuthenticatedUser) -> str:
+    return get_user_preferences_repository().get(user.username).language or "en"
+
+
+async def _proxy_request(request: Request, path: str, user: AuthenticatedUser) -> Response:
     require_service_license(request, "agents", label="agents")
     base_url, timeout, warning, via_cloud_gateway = await _resolve_service_url(request)
     if not base_url:
@@ -118,6 +123,7 @@ async def _proxy_request(request: Request, path: str) -> Response:
     upstream_path = f"/agents/llm/{normalized}" if normalized else "/agents/llm"
     payload = await request.body()
     headers = _filter_headers(request.headers)
+    headers["X-Cloud-User-Language"] = _language_for_user(user)
     if via_cloud_gateway:
         headers.update(cloud_session_headers_from_request(request))
 
@@ -196,7 +202,7 @@ async def proxy_llm(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, path)
+    return await _proxy_request(request, path, user)
 
 
 @router.api_route("", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
@@ -204,4 +210,4 @@ async def proxy_llm_root(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, "")
+    return await _proxy_request(request, "", user)

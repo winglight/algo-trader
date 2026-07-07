@@ -787,6 +787,25 @@
   stroke-width: 2.4;
 }
 
+.compactCreditButtonContent {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: fit-content;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.compactCreditButtonContent > span {
+  flex: 0 0 auto;
+}
+
+.compactCreditButtonContent > span:last-child {
+  margin-left: 0;
+}
+
 .squareIconButton:hover,
 .squareIconButton:focus-visible {
   border-color: rgba(96, 165, 250, 0.9);
@@ -3495,6 +3514,26 @@
 .topBar .accountMenuDropdown {
   background: #ffffff;
   color: #111827;
+}
+
+.topBar .accountLanguageButton {
+  background: transparent;
+  color: #536274;
+}
+
+.topBar .accountLanguageButton:hover {
+  background: #eef4ff;
+  color: #1d4ed8;
+}
+
+.topBar .accountLanguageButtonActive {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.topBar .accountLanguageButtonActive:hover {
+  background: #1d4ed8;
+  color: #ffffff;
 }
 
 .topBar .accountActionButton {

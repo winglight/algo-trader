@@ -209,17 +209,40 @@
 }
 
 .searchRow button {
-  display: grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: row;
+  gap: 2px;
   padding: 0;
   font-size: 18px;
   line-height: 1;
   min-height: 40px;
+  white-space: nowrap;
 }
 
 .searchRow button:disabled {
   cursor: progress;
   opacity: 0.6;
+}
+
+.collectButtonContent {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: fit-content;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.collectButtonContent > span {
+  flex: 0 0 auto;
+}
+
+.collectButtonContent > span:last-child {
+  margin-left: 0;
 }
 
 .searchHistoryList {

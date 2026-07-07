@@ -24,6 +24,7 @@ import httpx
 
 from src.common.llm_types import LlmRunResult
 from src.common.log_files import LogFileTool
+from src.common.user_preferences import get_user_preferences_repository, normalize_language
 from src.database import BaseRepository
 
 LOGGER = logging.getLogger(__name__)
@@ -965,10 +966,24 @@ def render_prompt(template: str, variables: Mapping[str, Any]) -> str:
     return rendered
 
 
+def _default_prompt_language() -> str:
+    configured_language = normalize_language(
+        os.environ.get("USER_LANGUAGE") or os.environ.get("APP_LANGUAGE")
+    )
+    if configured_language:
+        return configured_language
+    username = os.environ.get("ADMIN_USERNAME", "admin")
+    try:
+        return get_user_preferences_repository().get(username).language or "en"
+    except Exception:
+        LOGGER.warning("Failed to load persisted prompt language preference", exc_info=True)
+        return "en"
+
+
 def apply_prompt_language_instruction(prompt: str, variables: Mapping[str, Any]) -> str:
-    user_language = str(variables.get("user_language") or variables.get("language") or "").strip().lower()
-    if user_language not in {"en", "zh"}:
-        return prompt
+    user_language = normalize_language(
+        variables.get("user_language") or variables.get("language")
+    ) or _default_prompt_language()
     response_language = "Chinese" if user_language == "zh" else "English"
     instruction = (
         f"Respond in {response_language}. Keep JSON keys, identifiers, code, and schema field names unchanged."

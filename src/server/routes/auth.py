@@ -8,8 +8,10 @@ from fastapi import HTTPException, status
 from pydantic import BaseModel, Field
 
 from datetime import timedelta
+from typing import Literal
 
 from src.server.security import AuthenticatedUser, create_access_token, get_current_user
+from src.common.user_preferences import get_user_preferences_repository
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 public_router = APIRouter(tags=["auth"])
@@ -26,6 +28,20 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int
+
+
+class UserPreferencesUpdate(BaseModel):
+    language: Literal["en", "zh"]
+
+
+def _user_payload(user: AuthenticatedUser) -> dict:
+    preferences = get_user_preferences_repository().get(user.username)
+    return {
+        "username": user.username,
+        "roles": list(user.roles),
+        "expires_at": user.expires_at.isoformat(),
+        "language": preferences.language,
+    }
 
 
 @public_router.post("/login", response_model=TokenResponse, summary="Authenticate user")
@@ -63,11 +79,22 @@ async def compat_login(payload: LoginRequest, request: Request) -> TokenResponse
 
 @router.get("/me", response_model=dict, summary="Return current user details")
 async def current_user(user: AuthenticatedUser = Depends(get_current_user)) -> dict:
-    return {
-        "username": user.username,
-        "roles": list(user.roles),
-        "expires_at": user.expires_at.isoformat(),
-    }
+    return _user_payload(user)
+
+
+@router.put("/preferences", response_model=dict, summary="Update current user preferences")
+async def update_preferences(
+    payload: UserPreferencesUpdate,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict:
+    try:
+        get_user_preferences_repository().update(user.username, language=payload.language)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    return _user_payload(user)
 
 
 @compat_router.get("/auth/me", response_model=dict, summary="Return current user details (compat)")
@@ -75,3 +102,15 @@ async def compat_current_user(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict:
     return await current_user(user)
+
+
+@compat_router.put(
+    "/auth/preferences",
+    response_model=dict,
+    summary="Update current user preferences (compat)",
+)
+async def compat_update_preferences(
+    payload: UserPreferencesUpdate,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict:
+    return await update_preferences(payload, user)

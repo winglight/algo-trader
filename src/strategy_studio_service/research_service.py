@@ -312,7 +312,7 @@ class StudioResearchService:
         lines = [line.strip() for line in content.splitlines() if line.strip()]
         if lines and all(self._is_http_url(line) for line in lines):
             if not allow_url_batch and len(lines) > 1:
-                raise ValueError("Batch URL crawl is only available to administrators")
+                raise ValueError("Batch URL crawl requires Studio Pro")
             settings, _ = await self.get_settings()
             run_id = f"crawl_{uuid4().hex[:16]}"
             sources: list[StudioResearchSourceSummary] = []
@@ -1201,11 +1201,11 @@ class StudioResearchService:
         enriched["errors"] = errors
         return enriched
 
-    async def batch_snapshot(self) -> dict[str, Any]:
+    async def batch_snapshot(self, *, owner_user_id: str | None = None) -> dict[str, Any]:
         active = await self._repository.latest_batch_run(
             tenant_id=self._tenant_id,
             workspace_id=self._workspace_id,
-            user_id=self._user_id or "guest",
+            user_id=owner_user_id or self._user_id or "guest",
         )
         if active is not None and str(active.get("status") or "") in {"queued", "running", "paused"}:
             return {
@@ -1216,6 +1216,7 @@ class StudioResearchService:
         sources = await self._repository.list_sources_for_batch(
             tenant_id=self._tenant_id,
             workspace_id=self._workspace_id,
+            owner_user_id=owner_user_id,
         )
         return {
             "status": "idle",
@@ -1242,10 +1243,17 @@ class StudioResearchService:
         await self._publish_batch_update(active, event_type="research.batch.resumed")
         self._schedule_batch_run(run_id)
 
-    async def pause_batch_run(self, run_id: str) -> StudioResearchBatchRunSummary:
+    def _ensure_batch_run_owner(self, run: dict[str, Any], owner_user_id: str | None) -> None:
+        if not owner_user_id:
+            return
+        if str(run.get("userId") or "").strip() != owner_user_id:
+            raise KeyError(str(run.get("runId") or ""))
+
+    async def pause_batch_run(self, run_id: str, *, owner_user_id: str | None = None) -> StudioResearchBatchRunSummary:
         run = await self._repository.get_batch_run(run_id)
         if run is None:
             raise KeyError(run_id)
+        self._ensure_batch_run_owner(run, owner_user_id)
         if str(run.get("status") or "") not in {"queued", "running"}:
             return StudioResearchBatchRunSummary.model_validate(run)
         task = self._batch_tasks.get(run_id)
@@ -1257,10 +1265,11 @@ class StudioResearchService:
             task.cancel()
         return StudioResearchBatchRunSummary.model_validate(run)
 
-    async def resume_batch_run(self, run_id: str) -> StudioResearchBatchRunSummary:
+    async def resume_batch_run(self, run_id: str, *, owner_user_id: str | None = None) -> StudioResearchBatchRunSummary:
         run = await self._repository.get_batch_run(run_id)
         if run is None:
             raise KeyError(run_id)
+        self._ensure_batch_run_owner(run, owner_user_id)
         if str(run.get("status") or "") != "paused":
             return StudioResearchBatchRunSummary.model_validate(run)
         current_source_id = str(run.get("currentSourceId") or "").strip()
@@ -1277,10 +1286,11 @@ class StudioResearchService:
         self._schedule_batch_run(run_id)
         return StudioResearchBatchRunSummary.model_validate(run)
 
-    async def cancel_batch_run(self, run_id: str) -> StudioResearchBatchRunSummary:
+    async def cancel_batch_run(self, run_id: str, *, owner_user_id: str | None = None) -> StudioResearchBatchRunSummary:
         run = await self._repository.get_batch_run(run_id)
         if run is None:
             raise KeyError(run_id)
+        self._ensure_batch_run_owner(run, owner_user_id)
         if str(run.get("status") or "") in {"completed", "completed_with_errors", "failed", "canceled"}:
             return StudioResearchBatchRunSummary.model_validate(run)
         task = self._batch_tasks.get(run_id)
@@ -1322,6 +1332,7 @@ class StudioResearchService:
         sources = await self._repository.list_sources_for_batch(
             tenant_id=self._tenant_id,
             workspace_id=self._workspace_id,
+            owner_user_id=target_user_id,
         )
         now = datetime.now(UTC).replace(tzinfo=None)
         run = {
@@ -1381,6 +1392,7 @@ class StudioResearchService:
             sources = await self._repository.list_sources_for_batch(
                 tenant_id=self._tenant_id,
                 workspace_id=self._workspace_id,
+                owner_user_id=str(run.get("userId") or "").strip() or None,
             )
             for source in sources:
                 run = await self._wait_if_batch_paused_or_stop(run_id, run)
@@ -1415,6 +1427,7 @@ class StudioResearchService:
             latest_sources = await self._repository.list_sources_for_batch(
                 tenant_id=self._tenant_id,
                 workspace_id=self._workspace_id,
+                owner_user_id=str(run.get("userId") or "").strip() or None,
             )
             run["status"] = "completed" if not run.get("errors") else "completed_with_errors"
             run["finishedAt"] = datetime.now(UTC).replace(tzinfo=None)

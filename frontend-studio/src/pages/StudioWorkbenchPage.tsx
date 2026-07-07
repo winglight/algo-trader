@@ -35,7 +35,6 @@ import {
   type StudioAgentSession
 } from '@services/agentsApi';
 import { formatBrowserCompactTime, formatBrowserDateTime } from '../utils/time';
-import { LanguageToggle } from '../i18n';
 import { hasOpenModal, useTopModalDismiss } from '../utils/modalDismiss';
 import { subscribeWebSocket } from '@services/websocketHub';
 import { clearStoredAuthTokens } from '@services/authRedirect';
@@ -10378,8 +10377,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 aria-label="Create workflow with agent"
                 title="Create workflow with agent"
               >
-                <span aria-hidden="true">A</span>
-                <CreditCostMark estimateKey="workflow_ai_generate" estimates={studioCloudConfig?.creditEstimates} />
+                <span className={styles.compactCreditButtonContent}>
+                  <span aria-hidden="true">A</span>
+                  <CreditCostMark estimateKey="workflow_ai_generate" estimates={studioCloudConfig?.creditEstimates} />
+                </span>
               </button>
             </div>
             {workspaceWorkflowSearchHistory.length ? (
@@ -10653,20 +10654,18 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const versionLabel = systemInfo?.displayVersion || (systemInfo?.version ? `v${systemInfo.version}` : 'unknown');
   const systemUpdatedAt = systemInfo?.sourceUpdatedAt || systemInfo?.gitUpdatedAt || systemInfo?.timestamp || '';
   const workspaceIdLabel = workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID;
-  const accountWorkspaceLabel = cloudOverview?.tenant.name || cloudOverview?.tenant.id || workspaceIdLabel;
   const cloudAccountDisplayName = (
     cloudOverview?.user.displayName ||
     cloudOverview?.user.username ||
     cloudOverview?.user.email ||
     ''
   ).trim();
-  const accountUserName = (
-    cloudAccountDisplayName ||
-    'Guest'
-  ).trim();
-  const accountRoleLabel = cloudOverview?.isAdmin
-    ? 'admin'
-    : cloudOverview?.roles?.filter(Boolean).join(', ') || 'member';
+  const accountUserName = cloudAccountDisplayName;
+  const accountRoleLabel = cloudOverview
+    ? (cloudOverview.isAdmin ? 'admin' : cloudOverview.roles.filter(Boolean).join(', ') || 'member')
+    : '';
+  const accountDisplayName = accountUserName || '...';
+  const accountDisplayRole = accountRoleLabel || '...';
   const accountSubscription = cloudSubscription?.subscription ?? null;
   const accountPlan = cloudSubscription?.plan ?? cloudSubscription?.activePlan ?? null;
   const accountSubscriptionStatus = String(accountSubscription?.status || accountPlan?.status || 'unknown');
@@ -10809,19 +10808,19 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
               onClick={() => setAccountMenuOpen((current) => !current)}
               aria-expanded={accountMenuOpen}
               aria-haspopup="menu"
-              title={accountUserName}
+              title={`${accountDisplayName} ${accountDisplayRole}`.trim()}
             >
               <span className={styles.accountMenuInfo}>
-                <span className={styles.accountMenuName}>{accountUserName}</span>
-                <span className={styles.accountMenuVersion}>{accountRoleLabel}</span>
+                <span className={styles.accountMenuName}>{accountDisplayName}</span>
+                <span className={styles.accountMenuVersion}>{accountDisplayRole}</span>
               </span>
               <span className={styles.accountMenuCaret}>▾</span>
             </button>
             {accountMenuOpen ? (
               <div className={styles.accountMenuDropdown} role="menu">
                 <div className={styles.accountMenuIdentityRow}>
-                  <span className={styles.accountMenuTitle}>{accountUserName}</span>
-                  <span className={styles.accountMenuSubtitle}>{accountRoleLabel}</span>
+                  <span className={styles.accountMenuTitle}>{accountDisplayName}</span>
+                  <span className={styles.accountMenuSubtitle}>{accountDisplayRole}</span>
                 </div>
                 <div className={styles.accountLanguageRow}>
                   <span>Language</span>
@@ -10851,7 +10850,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <div className={styles.accountSubscriptionRows}>
                     <div>
                       <span className={styles.accountSubscriptionLabel}>Cloud user</span>
-                      <span className={styles.accountSubscriptionValue}>{accountUserName}</span>
+                      <span className={styles.accountSubscriptionValue}>{accountDisplayName}</span>
                     </div>
                     <div>
                       <span className={styles.accountSubscriptionLabel}>Credits</span>
@@ -10915,6 +10914,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         {!loading && activeView === 'research' ? (
           <StudioResearchInboxPage
             isResearchAdmin={cloudOverview?.isAdmin === true}
+            canUseResearchBatch={cloudOverview?.entitlements?.['studio.research_batch.enabled'] === true}
             onOpenAgentForIdea={openResearchAgentDialog}
             onOpenWorkflow={openWorkflowFromRun}
             studioCloudConfig={studioCloudConfig}
