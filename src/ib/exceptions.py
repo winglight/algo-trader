@@ -1,8 +1,6 @@
 """Custom exceptions for the :mod:`ib_async` integration layer."""
 
-
-class IBError(RuntimeError):
-    """Base error for IB integration issues."""
+from src.common.broker.errors import IBError
 
 
 class IBConnectionError(IBError):

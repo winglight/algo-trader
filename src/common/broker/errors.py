@@ -47,6 +47,10 @@ class BrokerConnectionError(BrokerError):
         super().__init__(message, code="broker_connection_error", details=details)
 
 
+class IBError(RuntimeError):
+    """Base error for Interactive Brokers compatibility callers."""
+
+
 class BrokerOrderError(BrokerError):
     """Raised for invalid or failed broker order operations."""
 

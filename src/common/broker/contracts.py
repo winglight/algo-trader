@@ -1,14 +1,12 @@
 """Broker contract compatibility helpers.
 
-Services should import contract helpers from this module instead of reaching
-into ``src.ib`` directly. The current implementation re-exports the existing
-IB contract builder while the broker runner migration keeps service code on
-the common broker boundary.
+Services should import contract helpers from this module so contract metadata
+construction stays inside the common broker boundary.
 """
 
 from __future__ import annotations
 
-from src.ib.contract_builder import (
+from src.common.broker.contract_builder import (
     ContractDefaults,
     ContractParams,
     FUTURE_EXCHANGE_FALLBACKS,
@@ -23,7 +21,7 @@ from src.ib.contract_builder import (
     normalize_index_future_exchange,
     resolve_index_future_root,
 )
-from src.ib.exceptions import IBError
+from src.common.broker.errors import IBError
 
 __all__ = [
     "ContractDefaults",
