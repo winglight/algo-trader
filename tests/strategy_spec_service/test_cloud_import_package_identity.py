@@ -99,12 +99,18 @@ def test_select_remote_workflow_version_prefers_active_latest_marker_over_highes
 
 
 @pytest.mark.asyncio
-async def test_cloud_workflow_list_accepts_explicit_gateway_url() -> None:
+async def test_cloud_workflow_list_accepts_explicit_gateway_url_and_auth_headers() -> None:
     service = StrategySpecService(cloud_base_url="http://remote-cloud.test")
     captured_urls: list[str] = []
+    captured_cookie: list[str | None] = []
+
+    service._cloud_authorization_headers = lambda: {  # type: ignore[method-assign]
+        "cookie": "cloud_session=bound-token"
+    }
 
     async def _fetch_json(client, url, *, error_prefix):  # type: ignore[no-untyped-def]
         captured_urls.append(url)
+        captured_cookie.append(client.headers.get("cookie"))
         return {
             "items": [
                 {
@@ -123,6 +129,7 @@ async def test_cloud_workflow_list_accepts_explicit_gateway_url() -> None:
 
     assert len(response.items) == 1
     assert captured_urls == ["http://127.0.0.1:8200/strategy-studio/workflows"]
+    assert captured_cookie == ["cloud_session=bound-token"]
 
 
 def test_cloud_workflow_list_route_uses_gateway_header() -> None:
