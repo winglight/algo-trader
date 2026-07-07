@@ -299,7 +299,7 @@ export const subscribeAgentSessionEvents = (options: {
 
   const subscription = subscribeWebSocket({
     name: 'studio-agents-session-events',
-    path: '/ws/events',
+    path: '/agents/ws/events',
     onOpen: () => {
       subscribed = false;
       sendSubscribe(subscription);
@@ -383,7 +383,7 @@ export const subscribeAgentRunEvents = (options: {
 
   const subscription = subscribeWebSocket({
     name: 'studio-agents-run-events',
-    path: '/ws/events',
+    path: '/agents/ws/events',
     onOpen: () => {
       subscribed = false;
       sendSubscribe(subscription);

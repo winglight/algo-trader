@@ -39,9 +39,9 @@ export const redirectToCloudLogin = (): void => {
 
   clearStoredAuthTokens();
 
-  const loginOrigin = hostname === 'ati-cloud.broyustudio.com'
+  const loginOrigin = hostname === 'ati.broyustudio.com'
     ? origin
-    : 'https://ati-cloud.broyustudio.com';
+    : 'https://ati.broyustudio.com';
   const url = new URL(loginOrigin);
   url.searchParams.set('returnTo', href);
   window.location.replace(url.toString());

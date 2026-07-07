@@ -28,6 +28,7 @@ class StrategyStudioServiceSettings:
     signal_channel: str = "strategy_studio.trade_signals"
     stage_job_channel: str = "strategy_studio.job"
     workflow_run_channel: str = "strategy_studio.run"
+    redis_url: str | None = None
     service_discovery_enabled: bool = True
     service_discovery_registry_key: str = "services:registry"
     service_registry_enabled: bool = True
@@ -176,6 +177,10 @@ def load_strategy_studio_service_settings(
         workflow_run_channel=(
             env_map.get("STRATEGY_STUDIO_WORKFLOW_RUN_CHANNEL", defaults.workflow_run_channel)
             or defaults.workflow_run_channel
+        ),
+        redis_url=(
+            (env_map.get("STRATEGY_STUDIO_REDIS_URL") or "").strip()
+            or defaults.redis_url
         ),
         service_discovery_enabled=bool(
             _parse_bool(env_map.get("STRATEGY_STUDIO_SERVICE_DISCOVERY_ENABLED"))

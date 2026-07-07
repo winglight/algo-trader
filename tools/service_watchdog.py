@@ -991,15 +991,43 @@ def _us_equity_market_open(now: datetime | None = None) -> bool:
     )
 
 
+def _format_duration(seconds: float) -> str:
+    remaining = max(0, int(round(seconds)))
+    hours, remainder = divmod(remaining, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours > 0:
+        return f"{hours}h {minutes}m {secs}s"
+    if minutes > 0:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _next_us_equity_market_closed_at(now: datetime | None = None) -> datetime | None:
+    moment = now or _utc_now()
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    if not _us_equity_market_open(moment):
+        return moment
+
+    cursor = moment
+    # The regular session is at most 6.5h. Scan by minute to keep the logic
+    # aligned with src.common.market_hours, including holidays and early closes.
+    for _ in range(24 * 60):
+        cursor += timedelta(minutes=1)
+        if not _us_equity_market_open(cursor):
+            return cursor
+    return None
+
+
 def _ib_gateway_restart_allowed(
     config: IBGatewayWatchdogConfig,
     *,
     reason: str | None = None,
     source: str | None = None,
     now: datetime | None = None,
-) -> tuple[bool, str | None]:
+) -> tuple[bool, str | None, datetime | None]:
     if not config.enabled:
-        return False, "ib gateway watchdog disabled"
+        return False, "ib gateway watchdog disabled", None
     restart_reason = (reason or "").strip()
     restart_source = (source or "").strip()
     maintenance_restart = (
@@ -1011,8 +1039,8 @@ def _ib_gateway_restart_allowed(
         and maintenance_restart
         and _us_equity_market_open(now)
     ):
-        return False, "us_equity_market_open"
-    return True, None
+        return False, "us_equity_market_open", _next_us_equity_market_closed_at(now)
+    return True, None, None
 
 
 async def _restart_ib_gateway(
@@ -1021,23 +1049,40 @@ async def _restart_ib_gateway(
     reason: str,
     source: str = "service-watchdog",
 ) -> dict[str, Any]:
-    allowed, blocked_reason = _ib_gateway_restart_allowed(
+    now = _utc_now()
+    allowed, blocked_reason, retry_at = _ib_gateway_restart_allowed(
         config,
         reason=reason,
         source=source,
+        now=now,
     )
     if not allowed:
+        retry_after_seconds = None
+        retry_after_text = None
+        if retry_at is not None:
+            retry_after_seconds = max(0.0, (retry_at - now).total_seconds()) + 60.0
+            retry_at = now + timedelta(seconds=retry_after_seconds)
+            retry_after_text = _format_duration(retry_after_seconds)
+        detail = "美股开市期间禁止自动重启 IB Gateway"
+        if retry_after_text:
+            detail = f"{detail}，预计 {retry_after_text} 后重试"
         result = {
             "container": config.container,
             "action": "restart",
             "succeeded": False,
             "blocked": True,
             "reason": blocked_reason,
-            "detail": "美股开市期间禁止自动重启 IB Gateway",
+            "detail": detail,
         }
+        if retry_after_seconds is not None and retry_at is not None:
+            result["retry_after_seconds"] = round(retry_after_seconds, 3)
+            result["retry_at"] = retry_at.isoformat()
         await _publish_watchdog_notification_async(
             title="IB Gateway 重启被阻止",
-            message=f"IB Gateway 自动重启被阻止。原因：{blocked_reason}",
+            message=(
+                f"IB Gateway 自动重启被阻止。原因：{blocked_reason}"
+                + (f"，预计 {retry_after_text} 后重试" if retry_after_text else "")
+            ),
             level="warning",
             metadata={
                 "service": "ib_gateway",
@@ -1047,7 +1092,11 @@ async def _restart_ib_gateway(
                 "requested_reason": reason,
                 "source": source,
                 "container": config.container,
-                "timestamp": _utc_now().isoformat(),
+                "timestamp": now.isoformat(),
+                "retry_after_seconds": round(retry_after_seconds, 3)
+                if retry_after_seconds is not None
+                else None,
+                "retry_at": retry_at.isoformat() if retry_at is not None else None,
             },
         )
         return result
@@ -1087,8 +1136,12 @@ async def _run_ib_gateway_watchdog_once(
     config: IBGatewayWatchdogConfig,
     *,
     last_restart_at: datetime | None,
+    next_attempt_at: datetime | None = None,
 ) -> dict[str, Any] | None:
     if not config.enabled or config.max_uptime_seconds <= 0:
+        return None
+    now = _utc_now()
+    if next_attempt_at is not None and now < next_attempt_at:
         return None
 
     controller = DockerRuntimeController(
@@ -1109,7 +1162,6 @@ async def _run_ib_gateway_watchdog_once(
     started_at = await controller.fetch_container_started_at(config.container)
     if started_at is None:
         return None
-    now = _utc_now()
     uptime_seconds = max(0.0, (now - started_at).total_seconds())
     if uptime_seconds < config.max_uptime_seconds:
         return None
@@ -2218,6 +2270,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     async def _loop() -> None:
         next_strategy_stream_probe_at: float = 0.0
         last_ib_gateway_restart_at: datetime | None = None
+        next_ib_gateway_restart_attempt_at: datetime | None = None
         if startup_delay > 0:
             _log(f"startup delay {startup_delay:.1f}s")
             await asyncio.sleep(startup_delay)
@@ -2272,10 +2325,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ib_result = await _run_ib_gateway_watchdog_once(
                     ib_gateway_watchdog,
                     last_restart_at=last_ib_gateway_restart_at,
+                    next_attempt_at=next_ib_gateway_restart_attempt_at,
                 )
                 if ib_result is not None:
                     if ib_result.get("succeeded"):
                         last_ib_gateway_restart_at = _utc_now()
+                        next_ib_gateway_restart_attempt_at = None
                         _log(
                             "ib gateway restart triggered "
                             f"(reason={ib_result.get('reason')} uptime={ib_result.get('uptime_seconds')})"
@@ -2283,9 +2338,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         if ib_gateway_watchdog.post_restart_grace_seconds > 0:
                             await asyncio.sleep(ib_gateway_watchdog.post_restart_grace_seconds)
                     elif ib_result.get("blocked"):
+                        parsed_retry_at = _parse_timestamp(ib_result.get("retry_at"))
+                        if parsed_retry_at is not None:
+                            next_ib_gateway_restart_attempt_at = parsed_retry_at
                         _log(
                             "ib gateway restart deferred "
-                            f"(reason={ib_result.get('reason')} detail={ib_result.get('detail')})"
+                            f"(reason={ib_result.get('reason')} detail={ib_result.get('detail')} "
+                            f"retry_at={ib_result.get('retry_at')})"
                         )
                     elif ib_result.get("reason") == "container_not_found":
                         _log(str(ib_result.get("detail")))

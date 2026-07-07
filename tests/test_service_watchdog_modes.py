@@ -572,7 +572,13 @@ def test_run_once_restarts_only_one_service_per_cycle(monkeypatch) -> None:
 def test_ib_gateway_restart_allowed_blocks_during_us_equity_market_hours(
     monkeypatch,
 ) -> None:
+    retry_at = datetime(2026, 4, 29, 20, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(service_watchdog, "_us_equity_market_open", lambda now=None: True)
+    monkeypatch.setattr(
+        service_watchdog,
+        "_next_us_equity_market_closed_at",
+        lambda now=None: retry_at,
+    )
     config = service_watchdog.IBGatewayWatchdogConfig(
         enabled=True,
         container="ib-gateway",
@@ -584,7 +590,7 @@ def test_ib_gateway_restart_allowed_blocks_during_us_equity_market_hours(
         skip_us_equity_market_hours=True,
     )
 
-    allowed, reason = service_watchdog._ib_gateway_restart_allowed(
+    allowed, reason, next_retry_at = service_watchdog._ib_gateway_restart_allowed(
         config,
         reason="uptime_exceeded:50401",
         source="service-watchdog",
@@ -592,6 +598,7 @@ def test_ib_gateway_restart_allowed_blocks_during_us_equity_market_hours(
 
     assert allowed is False
     assert reason == "us_equity_market_open"
+    assert next_retry_at == retry_at
 
 
 def test_ib_gateway_restart_allowed_permits_explicit_recovery_during_us_equity_market_hours(
@@ -609,7 +616,7 @@ def test_ib_gateway_restart_allowed_permits_explicit_recovery_during_us_equity_m
         skip_us_equity_market_hours=True,
     )
 
-    allowed, reason = service_watchdog._ib_gateway_restart_allowed(
+    allowed, reason, next_retry_at = service_watchdog._ib_gateway_restart_allowed(
         config,
         reason="ib_market_data_recovery",
         source="market-data:auto-recovery",
@@ -617,6 +624,52 @@ def test_ib_gateway_restart_allowed_permits_explicit_recovery_during_us_equity_m
 
     assert allowed is True
     assert reason is None
+    assert next_retry_at is None
+
+
+def test_ib_gateway_blocked_restart_notification_includes_retry_after(monkeypatch) -> None:
+    now = datetime(2026, 4, 29, 15, 0, tzinfo=timezone.utc)
+    market_close = datetime(2026, 4, 29, 20, 0, tzinfo=timezone.utc)
+    notifications: list[dict[str, object]] = []
+
+    async def _fake_notify(**kwargs):  # type: ignore[no-untyped-def]
+        notifications.append(kwargs)
+
+    monkeypatch.setattr(service_watchdog, "_utc_now", lambda: now)
+    monkeypatch.setattr(service_watchdog, "_us_equity_market_open", lambda now=None: True)
+    monkeypatch.setattr(
+        service_watchdog,
+        "_next_us_equity_market_closed_at",
+        lambda now=None: market_close,
+    )
+    monkeypatch.setattr(service_watchdog, "_publish_watchdog_notification_async", _fake_notify)
+
+    result = asyncio.run(
+        service_watchdog._restart_ib_gateway(
+            service_watchdog.IBGatewayWatchdogConfig(
+                enabled=True,
+                container="ib-gateway",
+                docker_host="unix:///var/run/docker.sock",
+                restart_timeout=30.0,
+                max_uptime_seconds=14 * 3600.0,
+                restart_cooldown_seconds=3600.0,
+                post_restart_grace_seconds=60.0,
+                skip_us_equity_market_hours=True,
+            ),
+            reason="uptime_exceeded:50401",
+            source="service-watchdog",
+        )
+    )
+
+    assert result["blocked"] is True
+    assert result["reason"] == "us_equity_market_open"
+    assert result["retry_after_seconds"] == 18060.0
+    assert result["retry_at"] == "2026-04-29T20:01:00+00:00"
+    assert notifications
+    assert "预计 5h 1m 0s 后重试" in str(notifications[0]["message"])
+    metadata = notifications[0]["metadata"]
+    assert metadata["retry_after_seconds"] == 18060.0
+    assert metadata["retry_at"] == "2026-04-29T20:01:00+00:00"
 
 
 def test_ib_gateway_watchdog_restarts_when_uptime_exceeded(monkeypatch) -> None:
@@ -669,3 +722,35 @@ def test_ib_gateway_watchdog_restarts_when_uptime_exceeded(monkeypatch) -> None:
     assert result["succeeded"] is True
     assert str(result["reason"]).startswith("uptime_exceeded:")
     assert float(result["uptime_seconds"]) >= 15 * 3600.0
+
+
+def test_ib_gateway_watchdog_skips_until_next_attempt(monkeypatch) -> None:
+    now = datetime(2026, 4, 29, 15, 0, tzinfo=timezone.utc)
+
+    class _UnexpectedController:
+        def __init__(self, host: str, timeout: float) -> None:
+            raise AssertionError("IB Gateway watchdog should not inspect during retry backoff")
+
+    monkeypatch.setattr(service_watchdog, "DockerRuntimeController", _UnexpectedController)
+    monkeypatch.setattr(service_watchdog, "_utc_now", lambda: now)
+
+    config = service_watchdog.IBGatewayWatchdogConfig(
+        enabled=True,
+        container="ib-gateway",
+        docker_host="unix:///var/run/docker.sock",
+        restart_timeout=30.0,
+        max_uptime_seconds=14 * 3600.0,
+        restart_cooldown_seconds=3600.0,
+        post_restart_grace_seconds=60.0,
+        skip_us_equity_market_hours=True,
+    )
+
+    result = asyncio.run(
+        service_watchdog._run_ib_gateway_watchdog_once(
+            config,
+            last_restart_at=None,
+            next_attempt_at=now + timedelta(minutes=30),
+        )
+    )
+
+    assert result is None

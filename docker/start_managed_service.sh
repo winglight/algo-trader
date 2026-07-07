@@ -60,6 +60,25 @@ load_env_file() {
   done <"$env_path"
 }
 
+redis_url_with_db() {
+  local url="$1"
+  local db="$2"
+  local base query
+  if [[ "$url" == *\?* ]]; then
+    base="${url%%\?*}"
+    query="?${url#*\?}"
+  else
+    base="$url"
+    query=""
+  fi
+  if [[ "$base" == */[0-9]* ]]; then
+    base="${base%/*}/${db}"
+  else
+    base="${base%/}/${db}"
+  fi
+  printf '%s%s' "$base" "$query"
+}
+
 cd /app
 
 if [[ -n "${CLOUD_REDIS_URL:-}" ]]; then
@@ -72,6 +91,10 @@ if [[ -n "${REDIS_URL:-}" ]]; then
   REDIS_URL="${REDIS_URL//127.0.0.1/host.docker.internal}"
   REDIS_URL="${REDIS_URL//localhost/host.docker.internal}"
   export REDIS_URL
+fi
+if [[ "${SERVICE_LABEL}" == "strategy-studio-service" && -z "${STRATEGY_STUDIO_REDIS_URL:-}" && -n "${REDIS_URL:-}" ]]; then
+  STRATEGY_STUDIO_REDIS_URL="$(redis_url_with_db "${REDIS_URL}" "2")"
+  export STRATEGY_STUDIO_REDIS_URL
 fi
 if [[ -n "${MARIADB_URL:-}" ]]; then
   MARIADB_URL="${MARIADB_URL//127.0.0.1/host.docker.internal}"

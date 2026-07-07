@@ -197,13 +197,13 @@ def _require_database_engine(env: Mapping[str, str]) -> AsyncEngine:
     return create_async_engine(db_settings)
 
 
-def _should_auto_configure_redis(env: Mapping[str, str]) -> bool:
+def _should_auto_configure_redis(settings: StrategyStudioServiceSettings, env: Mapping[str, str]) -> bool:
     raw = env.get("STRATEGY_STUDIO_AUTO_CONFIGURE_REDIS")
     if raw is not None:
         parsed = _parse_bool(raw)
         if parsed is not None:
             return parsed
-    return bool(env.get("REDIS_URL"))
+    return bool(settings.redis_url)
 
 
 def _redis_settings_from_url(url: str) -> RedisSettings:
@@ -484,8 +484,8 @@ def create_app(
             except Exception:
                 LOGGER.exception("Failed to initialize LLM service for Strategy Studio")
 
-            if _should_auto_configure_redis(env_map):
-                redis_url = (env_map.get("REDIS_URL") or "").strip()
+            if _should_auto_configure_redis(settings, env_map):
+                redis_url = (settings.redis_url or "").strip()
                 if redis_url:
                     try:
                         redis_manager = RedisClientManager(_redis_settings_from_url(redis_url))

@@ -996,7 +996,7 @@ function StudioResearchInboxPage({
     };
     const subscription = subscribeWebSocket({
       name: 'strategy-studio-research-events',
-      path: '/ws/events',
+      path: '/studio/ws/events',
       onOpen: () => {
         subscribed = false;
         sendSubscribe(subscription);
