@@ -30,6 +30,30 @@ def test_merge_managed_services_uses_market_data_standard_name() -> None:
     )
 
 
+def test_merge_managed_services_excludes_cloud_only_discovery_entries() -> None:
+    discovered = {
+        "market-data": ServiceInstance(name="market-data", url="http://127.0.0.1:8102"),
+        "strategy-studio": ServiceInstance(name="strategy-studio", url="http://127.0.0.1:8112"),
+        "agents": ServiceInstance(name="agents", url="http://127.0.0.1:8113"),
+    }
+
+    merged = _merge_managed_services_with_discovery((), discovered)
+
+    assert [service.name for service in merged] == ["market-data"]
+
+
+def test_merge_managed_services_excludes_legacy_cloud_only_base_entries() -> None:
+    base = (
+        ManagedServiceConfig(name="strategy-studio", health_url="http://127.0.0.1:8112/healthz"),
+        ManagedServiceConfig(name="agents", health_url="http://127.0.0.1:8113/healthz"),
+        ManagedServiceConfig(name="risk", health_url="http://127.0.0.1:8103/healthz"),
+    )
+
+    merged = _merge_managed_services_with_discovery(base, {})
+
+    assert [service.name for service in merged] == ["risk"]
+
+
 def test_service_url_from_discovery_requires_exact_name_match() -> None:
     discovered = {
         "market-data": ServiceInstance(name="market-data", url="http://127.0.0.1:8102"),

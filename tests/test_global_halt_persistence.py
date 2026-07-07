@@ -98,9 +98,12 @@ class _SpyCache:
         self.cleared_halt_snapshot = False
         self.halt_until: str | None = None
         self.halt_snapshot: dict[str, Any] | None = None
+        self.initial_equity: float | None = None
+        self.peak_equity: float | None = None
         self.drawdown_ratio = 0.2
         self.loss_streak_trades = 0
         self.loss_streak_days = 0
+        self.evaluate_calls = 0
 
     async def load_settings(self):
         return SimpleNamespace(
@@ -156,6 +159,18 @@ class _SpyCache:
     async def set_drawdown_ratio(self, ratio: float) -> None:
         self.drawdown_ratio = ratio
 
+    async def get_day_initial_equity(self) -> float | None:
+        return self.initial_equity
+
+    async def set_day_initial_equity(self, value: float) -> None:
+        self.initial_equity = value
+
+    async def get_day_peak_equity(self) -> float | None:
+        return self.peak_equity
+
+    async def set_day_peak_equity(self, value: float) -> None:
+        self.peak_equity = value
+
     async def get_day_date(self) -> str | None:
         return None
 
@@ -164,6 +179,10 @@ class _SpyCache:
 
     async def clear_day_initial_equity(self) -> None:
         self.cleared_initial_equity = True
+        self.initial_equity = None
+
+    async def clear_day_peak_equity(self) -> None:
+        self.peak_equity = None
 
 
 @pytest.mark.asyncio
@@ -248,6 +267,75 @@ async def test_reset_daily_halt_clears_initial_equity() -> None:
     assert spy_cache.daily_halt_calls[-1] == (False, None)
     assert spy_cache.cleared_initial_equity is True
     assert spy_cache.cleared_halt_snapshot is True
+    assert spy_cache.peak_equity is None
+
+
+@pytest.mark.asyncio
+async def test_account_snapshot_positive_pnl_clears_stale_drawdown_baseline() -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+    spy_cache = _SpyCache()
+    spy_cache.initial_equity = 125_880.0
+    spy_cache.peak_equity = 125_880.0
+    spy_cache.drawdown_ratio = 0.1891
+    runtime._cache = spy_cache  # type: ignore[assignment]
+
+    async def _fake_evaluate() -> None:
+        spy_cache.evaluate_calls += 1
+
+    runtime._evaluate_daily_halt = _fake_evaluate  # type: ignore[method-assign]
+
+    await runtime._update_drawdown_from_account_snapshot(
+        {
+            "metrics": {
+                "NetLiquidation": 102_075.97,
+                "RealizedPnL": 0.0,
+                "UnrealizedPnL": 857.02,
+            }
+        }
+    )
+
+    assert spy_cache.drawdown_ratio == 0.0
+    assert spy_cache.initial_equity == 102_075.97
+    assert spy_cache.peak_equity == 102_075.97
+    assert spy_cache.evaluate_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_account_snapshot_drawdown_tracks_intraday_peak() -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+    spy_cache = _SpyCache()
+    spy_cache.initial_equity = 100_000.0
+    spy_cache.peak_equity = 105_000.0
+    spy_cache.drawdown_ratio = 0.0
+    runtime._cache = spy_cache  # type: ignore[assignment]
+
+    async def _fake_evaluate() -> None:
+        spy_cache.evaluate_calls += 1
+
+    runtime._evaluate_daily_halt = _fake_evaluate  # type: ignore[method-assign]
+
+    await runtime._update_drawdown_from_account_snapshot(
+        {
+            "metrics": {
+                "NetLiquidation": 99_750.0,
+                "DailyPnL": -250.0,
+            }
+        }
+    )
+
+    assert spy_cache.drawdown_ratio == pytest.approx(0.05)
+    assert spy_cache.peak_equity == 105_000.0
+    assert spy_cache.evaluate_calls == 1
 
 
 @pytest.mark.asyncio

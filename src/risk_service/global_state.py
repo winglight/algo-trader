@@ -17,6 +17,7 @@ from .config import RiskServiceSettings
 
 _KEY_SETTINGS = "risk:global:settings"
 _KEY_INITIAL = "risk:global:today:initial_equity"
+_KEY_PEAK = "risk:global:today:peak_equity"
 _KEY_DRAW_RATIO = "risk:global:today:drawdown_ratio"
 _KEY_LOSS_STREAK_TRADES = "risk:global:loss_streak:trades"
 _KEY_LOSS_STREAK_DAYS = "risk:global:loss_streak:days"
@@ -85,6 +86,22 @@ class GlobalRiskCache:
     async def clear_day_initial_equity(self) -> None:
         client = await self._client()
         await client.delete(_KEY_INITIAL)
+
+    async def set_day_peak_equity(self, value: float) -> None:
+        client = await self._client()
+        await client.set(_KEY_PEAK, str(float(value)))
+
+    async def clear_day_peak_equity(self) -> None:
+        client = await self._client()
+        await client.delete(_KEY_PEAK)
+
+    async def get_day_peak_equity(self) -> float | None:
+        client = await self._client()
+        raw = await client.get(_KEY_PEAK)
+        try:
+            return float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
 
     async def get_day_initial_equity(self) -> float | None:
         client = await self._client()
@@ -457,27 +474,135 @@ class GlobalRiskRuntime:
             async for payload in await self._pubsub.listen(channel):
                 if not isinstance(payload, Mapping):
                     continue
-                metrics = payload.get("metrics")
-                if not isinstance(metrics, Mapping):
-                    continue
-                equity_raw = metrics.get("NetLiquidation") or metrics.get("EquityWithLoanValue")
-                try:
-                    equity = float(equity_raw) if equity_raw is not None else None
-                except (TypeError, ValueError):
-                    equity = None
-                if equity is None:
-                    continue
-                await self._ensure_initial_equity()
-                initial = await self._cache.get_day_initial_equity()
-                if initial is None:
-                    await self._cache.set_day_initial_equity(equity)
-                    initial = equity
-                if initial and initial > 0:
-                    ratio = max(0.0, (initial - equity) / initial)
-                    await self._cache.set_drawdown_ratio(ratio)
-                    await self._evaluate_daily_halt()
+                await self._update_drawdown_from_account_snapshot(payload)
         except asyncio.CancelledError:
             raise
+
+    async def _update_drawdown_from_account_snapshot(self, payload: Mapping[str, Any]) -> None:
+        metrics = payload.get("metrics")
+        if not isinstance(metrics, Mapping):
+            return
+        fields = payload.get("fields")
+        if not isinstance(fields, Mapping):
+            fields = {}
+
+        equity = self._metric_float(
+            metrics,
+            fields,
+            ("NetLiquidation", "EquityWithLoanValue"),
+        )
+        if equity is None or equity <= 0:
+            return
+
+        daily_pnl = self._metric_float(
+            metrics,
+            fields,
+            ("DailyPnL", "RealizedPnLToday", "PnLDay"),
+        )
+        if daily_pnl is None:
+            realized = self._metric_float(
+                metrics,
+                fields,
+                (
+                    "RealizedPnL",
+                    "realized_pnl",
+                    "RealizedPnl",
+                    "RealizedPNL",
+                    "PNLRealized",
+                    "pnl_realized",
+                    "PnLRealized",
+                ),
+            )
+            unrealized = self._metric_float(
+                metrics,
+                fields,
+                (
+                    "UnrealizedPnL",
+                    "unrealized_pnl",
+                    "UnrealizedPnl",
+                    "UnrealizedPNL",
+                    "PNLUnrealized",
+                    "pnl_unrealized",
+                    "PnLUnrealized",
+                ),
+            )
+            if realized is not None or unrealized is not None:
+                daily_pnl = float(realized or 0.0) + float(unrealized or 0.0)
+
+        await self._ensure_initial_equity()
+        initial = await self._cache.get_day_initial_equity()
+        if initial is None or initial <= 0:
+            await self._cache.set_day_initial_equity(equity)
+            initial = equity
+
+        peak = await self._cache.get_day_peak_equity()
+        if peak is None or peak <= 0:
+            peak = max(initial, equity)
+
+        if daily_pnl is not None and daily_pnl >= 0:
+            await self._cache.set_day_initial_equity(equity)
+            await self._cache.set_day_peak_equity(equity)
+            await self._cache.set_drawdown_ratio(0.0)
+            await self._evaluate_daily_halt()
+            return
+
+        if equity >= peak:
+            peak = equity
+            ratio = 0.0
+        else:
+            ratio = max(0.0, (peak - equity) / peak)
+
+        await self._cache.set_day_peak_equity(peak)
+        await self._cache.set_drawdown_ratio(ratio)
+        await self._evaluate_daily_halt()
+
+    @staticmethod
+    def _metric_float(
+        metrics: Mapping[str, Any],
+        fields: Mapping[str, Any],
+        keys: Sequence[str],
+    ) -> float | None:
+        for key in keys:
+            raw = metrics.get(key)
+            value = GlobalRiskRuntime._coerce_metric_float(raw)
+            if value is not None:
+                return value
+            field_raw = fields.get(key)
+            if isinstance(field_raw, Mapping):
+                value = GlobalRiskRuntime._coerce_metric_float(field_raw.get("value"))
+            else:
+                value = GlobalRiskRuntime._coerce_metric_float(field_raw)
+            if value is not None:
+                return value
+        return None
+
+    @staticmethod
+    def _coerce_metric_float(value: Any) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, bytes):
+            try:
+                value = value.decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            negative = text.startswith("(") and text.endswith(")")
+            if negative:
+                text = text[1:-1]
+            text = text.replace(",", "").replace("$", "")
+            try:
+                number = float(text)
+            except ValueError:
+                return None
+            return -number if negative else number
+        return None
 
     async def _consume_account_positions(self, channel: str) -> None:
         try:
@@ -659,6 +784,7 @@ class GlobalRiskRuntime:
         await self._cache.set_loss_streak_trades(0)
         await self._cache.set_drawdown_ratio(0.0)
         await self._cache.clear_day_initial_equity()
+        await self._cache.clear_day_peak_equity()
 
     async def _ensure_initial_equity(self) -> None:
         # Placeholder for ensure initial equity logic if needed
