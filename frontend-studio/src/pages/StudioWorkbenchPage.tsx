@@ -10678,17 +10678,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const accountCreditsBalance = cloudCredits?.balance ?? cloudSubscription?.credits?.balance ?? null;
   const latestCreditEntry = creditLedger[0] ?? null;
   const cloudPlatformHomeUrl = resolveCloudPlatformUrl('/');
-  const cloudStudioHomeUrl = resolveCloudPlatformUrl('/studio');
 
   const openCloudUserCenter = useCallback(() => {
     setAccountMenuOpen(false);
     window.location.assign(cloudPlatformHomeUrl);
   }, [cloudPlatformHomeUrl]);
-
-  const openCloudStudioHome = useCallback(() => {
-    setAccountMenuOpen(false);
-    window.location.assign(cloudStudioHomeUrl);
-  }, [cloudStudioHomeUrl]);
 
   const openFeedbackModal = useCallback(() => {
     setAccountMenuOpen(false);
@@ -10870,11 +10864,11 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     </div>
                   </div>
                   <div className={styles.accountMenuCloudActions}>
-                    <button type="button" className={styles.accountActionButton} onClick={openCloudStudioHome}>
-                      Open Studio
-                    </button>
                     <button type="button" className={styles.accountActionButton} onClick={openCloudUserCenter}>
                       Member page
+                    </button>
+                    <button type="button" className={styles.accountActionButton} onClick={openFeedbackModal}>
+                      Submit feedback
                     </button>
                   </div>
                 </div>
@@ -10890,10 +10884,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   </div>
                 ) : null}
                 <div className={styles.accountMenuDivider} />
-                <div className={styles.accountMenuActions}>
-                  <button type="button" className={styles.accountActionButton} onClick={openFeedbackModal}>
-                    Feedback
-                  </button>
+                <div className={clsx(styles.accountMenuActions, styles.accountMenuLogoutActions)}>
                   <button
                     type="button"
                     className={clsx(styles.accountActionButton, styles.accountActionButtonDanger)}

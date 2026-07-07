@@ -250,6 +250,8 @@ const entries: TranslationEntry[] = [
   { en: 'No LLM request logs found for this conversation.', zh: '该对话暂无 LLM 请求日志。' },
   { en: 'Select an agent session from the left history list.', zh: '请从左侧历史中选择 agent 会话。' },
   { en: 'Submit feedback', zh: '提交反馈' },
+  { en: 'Open Studio', zh: '打开studio' },
+  { en: 'Member page', zh: '会员中心' },
   { en: 'Topic', zh: '相关主题类别' },
   { en: 'Feedback', zh: '反馈内容' },
   { en: 'Describe the issue, steps, or suggestion.', zh: '请描述问题现象、操作路径或你的建议。' },
@@ -317,13 +319,18 @@ export function translateText(value: string, language: Language): string {
   return `${value.slice(0, start)}${entry[language]}${value.slice(start + trimmed.length)}`;
 }
 
+function isStoredTranslation(value: string, original: string): boolean {
+  return value === original || value === translateText(original, 'en') || value === translateText(original, 'zh');
+}
+
 function translateElementAttributes(element: Element, language: Language) {
   ATTRIBUTES.forEach((attribute) => {
     const current = element.getAttribute(attribute);
     if (!current) return;
     const key = `i18nOriginal${attribute.replace(/-([a-z])/g, (_, char: string) => char.toUpperCase())}`;
     const htmlElement = element as HTMLElement & { dataset: Record<string, string | undefined> };
-    const original = htmlElement.dataset[key] ?? current;
+    const storedOriginal = htmlElement.dataset[key];
+    const original = storedOriginal && isStoredTranslation(current, storedOriginal) ? storedOriginal : current;
     htmlElement.dataset[key] = original;
     const translated = translateText(original, language);
     if (current !== translated) element.setAttribute(attribute, translated);
@@ -333,7 +340,9 @@ function translateElementAttributes(element: Element, language: Language) {
 function translateNode(node: Node, language: Language) {
   if (node.nodeType === Node.TEXT_NODE) {
     const textNode = node as Text;
-    const original = ORIGINAL_TEXT.get(textNode) ?? textNode.nodeValue ?? '';
+    const current = textNode.nodeValue ?? '';
+    const storedOriginal = ORIGINAL_TEXT.get(textNode);
+    const original = storedOriginal && isStoredTranslation(current, storedOriginal) ? storedOriginal : current;
     ORIGINAL_TEXT.set(textNode, original);
     if (original.trim()) {
       const translated = translateText(original, language);

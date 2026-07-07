@@ -363,6 +363,10 @@
   gap: 8px;
 }
 
+.accountMenuLogoutActions {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .accountActionButton {
   border: 1px solid #dce4ee;
   border-radius: 8px;
