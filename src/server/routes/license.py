@@ -38,6 +38,8 @@ class OnboardingCompleteRequest(BaseModel):
 class CloudLicenseSyncRequest(BaseModel):
     cloud_session_token: str = Field(..., min_length=1)
     cloud_gateway_url: str | None = None
+    cloud_runtime_token: str | None = None
+    cloud_runtime_token_expires_at: str | None = None
 
 
 class BillingIntervalRequest(BaseModel):
@@ -303,6 +305,8 @@ async def sync_cloud_license(
         username=user.username,
         base_url=payload.cloud_gateway_url,
         session_token=payload.cloud_session_token,
+        runtime_access_token=payload.cloud_runtime_token,
+        runtime_access_token_expires_at=payload.cloud_runtime_token_expires_at,
     )
     snapshot = await publish_license_snapshot(request)
     snapshot["runtime_recovery"] = await _recover_broker_runner_after_cloud_sync(snapshot)

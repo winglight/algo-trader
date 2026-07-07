@@ -195,6 +195,37 @@ def test_cloud_authorization_headers_reuse_local_license_session(monkeypatch: py
     }
 
 
+def test_cloud_authorization_headers_prefer_runtime_access_token(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "src.common.license_state.default_license_state_path",
+        lambda: tmp_path / "license_state.json",
+    )
+    from src.common import license_state
+    from src.common.license_state import LocalLicenseManager
+
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager.save_state(
+        {
+            **license_state._default_state(),
+            "cloud_authorization": {
+                "enabled": True,
+                "gateway_url": "http://cloud.test",
+                "session_token": "session-token",
+                "runtime_access_token": "runtime-token",
+            },
+        }
+    )
+
+    service = StrategySpecService()
+
+    assert service._cloud_authorization_headers() == {
+        "Authorization": "Bearer runtime-token"
+    }
+
+
 @pytest.mark.asyncio
 async def test_cloud_fetch_maps_unauthorized_to_cloud_auth_required() -> None:
     service = StrategySpecService()

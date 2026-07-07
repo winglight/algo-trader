@@ -389,6 +389,8 @@ def _default_state() -> dict[str, Any]:
             "environment_id": None,
             "runtime_lease_id": None,
             "session_token": None,
+            "runtime_access_token": None,
+            "runtime_access_token_expires_at": None,
             "last_sync_at": None,
             "last_heartbeat_at": None,
             "last_error": None,
@@ -716,14 +718,17 @@ class LocalLicenseManager:
         *,
         base_url: str,
         session_token: str | None = None,
+        runtime_access_token: str | None = None,
         json_payload: Mapping[str, Any] | None = None,
         require_session_token: bool = True,
     ) -> dict[str, Any]:
-        if require_session_token and not session_token:
+        if require_session_token and not session_token and not runtime_access_token:
             raise PermissionError("cloud_session_token_required")
         body = None
         headers = {"content-type": "application/json"}
-        if session_token:
+        if runtime_access_token:
+            headers["Authorization"] = f"Bearer {runtime_access_token}"
+        elif session_token:
             headers["cookie"] = f"{default_cloud_session_cookie_name()}={session_token}"
         if json_payload is not None:
             body = json.dumps(json_payload).encode("utf-8")
@@ -877,6 +882,8 @@ class LocalLicenseManager:
         *,
         base_url: str,
         session_token: str | None = None,
+        runtime_access_token: str | None = None,
+        runtime_access_token_expires_at: str | None = None,
         environment: Mapping[str, Any],
         lease: Mapping[str, Any],
         operation: str,
@@ -902,6 +909,12 @@ class LocalLicenseManager:
             "session_token": session_token
             if session_token is not None
             else dict(mutable.get("cloud_authorization") or {}).get("session_token"),
+            "runtime_access_token": runtime_access_token
+            if runtime_access_token is not None
+            else dict(mutable.get("cloud_authorization") or {}).get("runtime_access_token"),
+            "runtime_access_token_expires_at": runtime_access_token_expires_at
+            if runtime_access_token_expires_at is not None
+            else dict(mutable.get("cloud_authorization") or {}).get("runtime_access_token_expires_at"),
             "last_sync_at": _utc_now().isoformat(),
             "last_heartbeat_at": local_lease.get("last_heartbeat_at"),
             "last_operation": operation,
@@ -916,6 +929,10 @@ class LocalLicenseManager:
         if cloud_authorization.get("session_token"):
             cloud_authorization["session_token"] = None
             cloud_authorization["session_token_present"] = True
+        if cloud_authorization.get("runtime_access_token"):
+            cloud_authorization["runtime_access_token"] = None
+            cloud_authorization["runtime_access_token_present"] = True
+        if cloud_authorization.get("session_token_present") or cloud_authorization.get("runtime_access_token_present"):
             state["cloud_authorization"] = cloud_authorization
         return state
 
@@ -929,13 +946,18 @@ class LocalLicenseManager:
         session_token = str(
             cloud_authorization.get("session_token") or default_cloud_session_token()
         ).strip()
+        runtime_access_token = str(cloud_authorization.get("runtime_access_token") or "").strip()
         headers: dict[str, str] = {}
-        if session_token:
+        if runtime_access_token:
+            headers["Authorization"] = f"Bearer {runtime_access_token}"
+        elif session_token:
             headers["cookie"] = build_cloud_session_cookie_header(session_token)
         return {
             "enabled": bool(cloud_authorization.get("enabled")),
             "gateway_url": gateway_url,
             "session_token": session_token,
+            "runtime_access_token": runtime_access_token,
+            "runtime_access_token_expires_at": cloud_authorization.get("runtime_access_token_expires_at"),
             "headers": headers,
             "environment_id": cloud_authorization.get("environment_id"),
             "runtime_lease_id": cloud_authorization.get("runtime_lease_id"),
@@ -1179,6 +1201,8 @@ class LocalLicenseManager:
         username: str | None = None,
         base_url: str | None = None,
         session_token: str | None = None,
+        runtime_access_token: str | None = None,
+        runtime_access_token_expires_at: str | None = None,
     ) -> dict[str, Any]:
         resolved_base_url = (base_url or default_cloud_gateway_url()).rstrip("/")
         resolved_token = session_token if session_token is not None else default_cloud_session_token()
@@ -1212,10 +1236,32 @@ class LocalLicenseManager:
             lease = lease_response.get("lease")
             if not isinstance(lease, Mapping):
                 raise ValueError("cloud_lease_missing")
+            resolved_runtime_token = str(
+                lease_response.get("runtimeToken") or ""
+            ).strip() or runtime_access_token
+            resolved_runtime_token_expires_at = (
+                str(lease_response.get("runtimeTokenExpiresAt") or "").strip()
+                or runtime_access_token_expires_at
+                or None
+            )
+            if not resolved_runtime_token:
+                token_response = self._cloud_request(
+                    "POST",
+                    f"/cloud/license/runtime-lease/{lease.get('id')}/access-token",
+                    base_url=resolved_base_url,
+                    session_token=resolved_token,
+                    json_payload={},
+                )
+                resolved_runtime_token = str(token_response.get("runtimeToken") or "").strip()
+                resolved_runtime_token_expires_at = str(
+                    token_response.get("runtimeTokenExpiresAt") or ""
+                ).strip() or None
             return self._apply_cloud_runtime_lease(
                 state,
                 base_url=resolved_base_url,
                 session_token=resolved_token,
+                runtime_access_token=resolved_runtime_token or None,
+                runtime_access_token_expires_at=resolved_runtime_token_expires_at,
                 environment=environment,
                 lease=lease,
                 operation="sync",
@@ -1246,19 +1292,27 @@ class LocalLicenseManager:
         resolved_token = str(
             cloud_authorization.get("session_token") or default_cloud_session_token()
         ).strip()
-        if not resolved_token:
+        runtime_access_token = str(cloud_authorization.get("runtime_access_token") or "").strip()
+        if not resolved_token and not runtime_access_token:
             raise PermissionError("cloud_session_token_required")
+        auth_kwargs = (
+            {"runtime_access_token": runtime_access_token}
+            if runtime_access_token
+            else {}
+        )
         me_response = self._cloud_request(
             "GET",
             "/cloud/auth/me",
             base_url=resolved_base_url,
             session_token=resolved_token,
+            **auth_kwargs,
         )
         credits_response = self._cloud_request(
             "GET",
             "/cloud/me/credits",
             base_url=resolved_base_url,
             session_token=resolved_token,
+            **auth_kwargs,
         )
         user = me_response.get("user") if isinstance(me_response.get("user"), Mapping) else {}
         credits = credits_response if isinstance(credits_response, Mapping) else {}
@@ -1285,12 +1339,19 @@ class LocalLicenseManager:
         if cloud_license_sync_enabled() and cloud_lease_id:
             resolved_base_url = str(cloud_authorization.get("gateway_url") or default_cloud_gateway_url()).rstrip("/")
             resolved_token = str(cloud_authorization.get("session_token") or default_cloud_session_token())
+            runtime_access_token = str(cloud_authorization.get("runtime_access_token") or "").strip()
+            auth_kwargs = (
+                {"runtime_access_token": runtime_access_token}
+                if runtime_access_token
+                else {}
+            )
             response = self._cloud_request(
                 "POST",
                 f"/cloud/license/runtime-lease/{cloud_lease_id}/renew",
                 base_url=resolved_base_url,
                 session_token=resolved_token,
                 json_payload={},
+                **auth_kwargs,
             )
             lease = response.get("lease")
             if not isinstance(lease, Mapping):
@@ -1304,6 +1365,9 @@ class LocalLicenseManager:
                 state,
                 base_url=resolved_base_url,
                 session_token=resolved_token,
+                runtime_access_token=str(response.get("runtimeToken") or runtime_access_token or "").strip() or None,
+                runtime_access_token_expires_at=str(response.get("runtimeTokenExpiresAt") or "").strip()
+                or cloud_authorization.get("runtime_access_token_expires_at"),
                 environment=environment,
                 lease=lease,
                 operation="renew",
@@ -1345,12 +1409,19 @@ class LocalLicenseManager:
         if cloud_license_sync_enabled() and cloud_lease_id:
             resolved_base_url = str(cloud_authorization.get("gateway_url") or default_cloud_gateway_url()).rstrip("/")
             resolved_token = str(cloud_authorization.get("session_token") or default_cloud_session_token())
+            runtime_access_token = str(cloud_authorization.get("runtime_access_token") or "").strip()
+            auth_kwargs = (
+                {"runtime_access_token": runtime_access_token}
+                if runtime_access_token
+                else {}
+            )
             response = self._cloud_request(
                 "POST",
                 f"/cloud/license/runtime-lease/{cloud_lease_id}/heartbeat",
                 base_url=resolved_base_url,
                 session_token=resolved_token,
                 json_payload={},
+                **auth_kwargs,
             )
             lease = response.get("lease")
             if not isinstance(lease, Mapping):
@@ -1364,6 +1435,8 @@ class LocalLicenseManager:
                 state,
                 base_url=resolved_base_url,
                 session_token=resolved_token,
+                runtime_access_token=runtime_access_token or None,
+                runtime_access_token_expires_at=cloud_authorization.get("runtime_access_token_expires_at"),
                 environment=environment,
                 lease=lease,
                 operation="heartbeat",

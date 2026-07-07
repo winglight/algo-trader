@@ -38,6 +38,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
         *,
         base_url: str,
         session_token: str,
+        runtime_access_token: str | None = None,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         calls.append((method, path, json_payload))
@@ -67,6 +68,11 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
                     "offlineHardDeadlineAt": offline_deadline,
                 }
             }
+        if path == "/cloud/license/runtime-lease/lease_cloud/access-token":
+            return {
+                "runtimeToken": "runtime-token",
+                "runtimeTokenExpiresAt": offline_deadline,
+            }
         raise AssertionError(path)
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
@@ -77,6 +83,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     assert [path for _, path, _ in calls] == [
         "/cloud/me/local-environments",
         "/cloud/license/runtime-lease",
+        "/cloud/license/runtime-lease/lease_cloud/access-token",
     ]
     assert state["license_state"] == "active"
     assert state["environment_id"] == "env_cloud"
@@ -86,9 +93,12 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     assert state["cloud_authorization"]["gateway_url"] == "http://cloud-gateway.test"
     assert state["cloud_authorization"]["session_token"] is None
     assert state["cloud_authorization"]["session_token_present"] is True
+    assert state["cloud_authorization"]["runtime_access_token"] is None
+    assert state["cloud_authorization"]["runtime_access_token_present"] is True
 
     raw_state = manager.load_state()
     assert raw_state["cloud_authorization"]["session_token"] == "session-token"
+    assert raw_state["cloud_authorization"]["runtime_access_token"] == "runtime-token"
     persisted = json.loads(manager.path.read_text(encoding="utf-8"))
     assert persisted["installed_at"] is None if "installed_at" in persisted else True
     assert persisted["binding_grace_expires_at"] is None if "binding_grace_expires_at" in persisted else True
@@ -112,6 +122,7 @@ def test_cloud_sync_persists_cloud_authorization_when_local_controls_are_disable
         *,
         base_url: str,
         session_token: str,
+        runtime_access_token: str | None = None,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         calls.append(path)
@@ -141,6 +152,11 @@ def test_cloud_sync_persists_cloud_authorization_when_local_controls_are_disable
                     "offlineHardDeadlineAt": "2026-06-08T00:00:00+00:00",
                 }
             }
+        if path == "/cloud/license/runtime-lease/lease_cloud/access-token":
+            return {
+                "runtimeToken": "runtime-token",
+                "runtimeTokenExpiresAt": "2026-06-08T00:00:00+00:00",
+            }
         raise AssertionError(path)
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
@@ -152,17 +168,24 @@ def test_cloud_sync_persists_cloud_authorization_when_local_controls_are_disable
         session_token="session-token",
     )
 
-    assert calls == ["/cloud/me/local-environments", "/cloud/license/runtime-lease"]
+    assert calls == [
+        "/cloud/me/local-environments",
+        "/cloud/license/runtime-lease",
+        "/cloud/license/runtime-lease/lease_cloud/access-token",
+    ]
     assert snapshot["license_state"] == "disabled_local_bypass"
     assert snapshot["cloud_authorization"]["enabled"] is True
     assert snapshot["cloud_authorization"]["environment_id"] == "env_cloud"
     assert snapshot["cloud_authorization"]["session_token"] is None
     assert snapshot["cloud_authorization"]["session_token_present"] is True
+    assert snapshot["cloud_authorization"]["runtime_access_token"] is None
+    assert snapshot["cloud_authorization"]["runtime_access_token_present"] is True
 
     raw_state = manager.load_state()
     assert raw_state["cloud_authorization"]["enabled"] is True
     persisted = json.loads(manager.path.read_text(encoding="utf-8"))
     assert persisted["cloud_authorization"]["session_token"] == "session-token"
+    assert persisted["cloud_authorization"]["runtime_access_token"] == "runtime-token"
 
 
 def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
@@ -184,6 +207,7 @@ def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
         *,
         base_url: str,
         session_token: str,
+        runtime_access_token: str | None = None,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         paths.append(path)
@@ -407,6 +431,11 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
                     "offlineHardDeadlineAt": "2026-06-08T00:00:00+00:00",
                 }
             }
+        if path == "/cloud/license/runtime-lease/lease_route/access-token":
+            return {
+                "runtimeToken": "runtime-route-token",
+                "runtimeTokenExpiresAt": "2026-06-08T00:00:00+00:00",
+            }
         raise AssertionError(path)
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
@@ -532,7 +561,7 @@ def test_local_license_fetches_bound_cloud_account_summary(
         assert base_url == "https://ati-gateway.broyustudio.com"
         assert session_token == "stored-session-token"
         assert json_payload is None
-        if path == "/auth/me":
+        if path == "/cloud/auth/me":
             return {
                 "user": {
                     "id": "user_cloud",
