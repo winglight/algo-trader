@@ -9795,8 +9795,11 @@ class StrategySpecService:
         canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    async def list_cloud_workflows(self) -> StrategySpecCloudWorkflowListResponse:
-        base_url = self._require_cloud_base_url()
+    async def list_cloud_workflows(
+        self,
+        cloud_base_url: str | None = None,
+    ) -> StrategySpecCloudWorkflowListResponse:
+        base_url = self._resolve_cloud_base_url(cloud_base_url)
         async with httpx.AsyncClient(timeout=self._request_timeout) as client:
             payload = await self._fetch_json(
                 client,
@@ -9819,8 +9822,9 @@ class StrategySpecService:
     async def import_cloud_workflow(
         self,
         request: StrategySpecCloudWorkflowImportRequest,
+        cloud_base_url: str | None = None,
     ) -> StrategySpecBundleSaveResponse:
-        base_url = self._require_cloud_base_url()
+        base_url = self._resolve_cloud_base_url(cloud_base_url)
         workflow_id = request.workflow_id.strip()
         if not workflow_id:
             raise ValueError("workflowId is required")
