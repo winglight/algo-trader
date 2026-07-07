@@ -102,7 +102,6 @@ class StrategySpecPackageDetailResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     package: StrategySpecPackageSummary
-    versions: list[StrategySpecVersionSummary] = Field(default_factory=list)
 
 
 class StrategySpecUpdateCheckItem(BaseModel):
@@ -235,7 +234,6 @@ class StrategySpecCloudWorkflowSummary(BaseModel):
     tags: list[str] = Field(default_factory=list)
     status: str | None = None
     publishable: bool = False
-    source_workspace_id: str = Field(alias="sourceWorkspaceId")
     bound_strategy_id: str | None = Field(default=None, alias="boundStrategyId")
     bound_strategy_name: str | None = Field(default=None, alias="boundStrategyName")
     online: bool = False
@@ -252,7 +250,6 @@ class StrategySpecCloudWorkflowImportRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     workflow_id: str = Field(alias="workflowId")
-    source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
     overwrite_existing: bool = Field(default=False, alias="overwriteExisting")
 
 

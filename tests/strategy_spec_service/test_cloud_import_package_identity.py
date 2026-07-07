@@ -69,6 +69,23 @@ class _InstallUpdateRepository:
             "remote_package_key": "cloud-workflow-a",
         }
 
+    async def get_version_by_label(self, package_id: int, version_label: str) -> dict[str, object] | None:
+        if package_id != 7 or version_label != "v16":
+            return None
+        return {
+            "id": 16,
+            "package_id": package_id,
+            "package_key": "local-workflow-a",
+            "package_name": "Workflow A",
+            "version_no": 16,
+            "version_label": "v16",
+            "state": "active",
+            "schema_version": "spec.v2",
+            "spec_hash": "remote-spec-hash",
+            "import_source": "cloud_release",
+            "import_bundle_hash": "bundle-hash",
+        }
+
 
 class _CloudWorkflowListService(StrategySpecService):
     def __init__(self) -> None:
@@ -116,7 +133,6 @@ async def test_cloud_workflow_list_accepts_explicit_gateway_url_and_auth_headers
                 {
                     "workflowId": "workflow-a",
                     "name": "Workflow A",
-                    "sourceWorkspaceId": "workspace-a",
                 }
             ]
         }
@@ -130,6 +146,50 @@ async def test_cloud_workflow_list_accepts_explicit_gateway_url_and_auth_headers
     assert len(response.items) == 1
     assert captured_urls == ["http://127.0.0.1:8200/strategy-studio/workflows"]
     assert captured_cookie == ["cloud_session=bound-token"]
+
+
+@pytest.mark.asyncio
+async def test_cloud_workflow_list_rewrites_platform_url_to_gateway() -> None:
+    service = StrategySpecService()
+    captured_urls: list[str] = []
+
+    async def _fetch_json(client, url, *, error_prefix):  # type: ignore[no-untyped-def]
+        captured_urls.append(url)
+        return {"items": []}
+
+    service._fetch_json = _fetch_json  # type: ignore[method-assign]
+
+    response = await service.list_cloud_workflows(
+        cloud_base_url="http://cloud-platform:8201"
+    )
+
+    assert response.items == []
+    assert captured_urls == ["http://cloud-gateway:8200/strategy-studio/workflows"]
+
+
+@pytest.mark.asyncio
+async def test_cloud_workflow_list_keeps_items_without_workspace_identity() -> None:
+    service = StrategySpecService()
+
+    async def _fetch_json(client, url, *, error_prefix):  # type: ignore[no-untyped-def]
+        return {
+            "items": [
+                {
+                    "workflowId": "workflow-without-source-workspace",
+                    "name": "Workflow Without Source Workspace",
+                    "status": "draft",
+                }
+            ]
+        }
+
+    service._fetch_json = _fetch_json  # type: ignore[method-assign]
+
+    response = await service.list_cloud_workflows(
+        cloud_base_url="http://cloud-gateway:8200"
+    )
+
+    assert len(response.items) == 1
+    assert response.items[0].workflow_id == "workflow-without-source-workspace"
 
 
 def test_cloud_workflow_list_route_uses_gateway_header() -> None:
@@ -184,7 +244,14 @@ async def test_cloud_import_treats_missing_deployments_endpoint_as_optional() ->
     assert payload is None
 
 
-def test_cloud_authorization_headers_reuse_local_license_session(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cloud_authorization_headers_reuse_local_license_session(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "src.common.license_state.default_license_state_path",
+        lambda: tmp_path / "license_state.json",
+    )
     monkeypatch.setenv("ATI_CLOUD_SESSION_COOKIE_NAME", "cloud_session")
     monkeypatch.setenv("ATI_CLOUD_SESSION_TOKEN", "token-from-bound-local-env")
 
@@ -288,7 +355,7 @@ async def test_check_updates_uses_remote_workflow_change_note_as_release_notes()
     )
 
     async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
-        return ("workflow-a", "workspace-a", "cloud-workflow-a")
+        return ("workflow-a", "cloud-workflow-a")
 
     async def _fetch_remote_workflow_active_version(**kwargs):  # type: ignore[no-untyped-def]
         return {
@@ -363,6 +430,54 @@ async def test_remote_active_version_merges_release_notes_from_version_list() ->
 
 
 @pytest.mark.asyncio
+async def test_remote_workflow_spec_requests_do_not_include_workspace_id() -> None:
+    service = StrategySpecService(repository=SimpleNamespace(), cloud_base_url="http://cloud.test")
+    captured_urls: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured_urls.append(str(request.url))
+        if request.url.path == "/strategy-studio/workflows/workflow-a/versions/16":
+            return httpx.Response(
+                200,
+                json={"workflow": {"workflowId": "workflow-a", "name": "Workflow A"}},
+            )
+        if request.url.path == "/strategy-studio/spec":
+            return httpx.Response(
+                200,
+                json={
+                    "apiVersion": "strategy.spec/v2",
+                    "kind": "StrategySpec",
+                    "metadata": {"workflowId": "workflow-a", "name": "Workflow A"},
+                },
+            )
+        if request.url.path == "/strategy-studio/spec/runtime-baseline":
+            return httpx.Response(200, json={"runtimeBaseline": {"tradeCount": 12}})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        version_spec = await service._fetch_remote_workflow_version_spec(
+            client=client,
+            cloud_base_url="http://cloud.test",
+            workflow_id="workflow-a",
+            version=16,
+        )
+        runtime_baseline = await service._fetch_remote_workflow_runtime_baseline(
+            client=client,
+            cloud_base_url="http://cloud.test",
+            workflow_id="workflow-a",
+            version=16,
+        )
+
+    assert not isinstance(version_spec, str)
+    assert runtime_baseline == {"tradeCount": 12}
+    assert captured_urls == [
+        "http://cloud.test/strategy-studio/workflows/workflow-a/versions/16",
+        "http://cloud.test/strategy-studio/spec?workflow_id=workflow-a&version=16",
+        "http://cloud.test/strategy-studio/spec/runtime-baseline?workflow_id=workflow-a&version=16",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_install_update_uses_active_remote_version_without_listing_all_versions() -> None:
     service = StrategySpecService(
         repository=_InstallUpdateRepository(),  # type: ignore[arg-type]
@@ -372,7 +487,7 @@ async def test_install_update_uses_active_remote_version_without_listing_all_ver
     captured_runtime_baselines: list[dict[str, object] | None] = []
 
     async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
-        return ("workflow-a", "workspace-a", "cloud-workflow-a")
+        return ("workflow-a", "cloud-workflow-a")
 
     async def _fetch_remote_workflow_active_version(**kwargs):  # type: ignore[no-untyped-def]
         return {
@@ -434,21 +549,6 @@ async def test_install_update_uses_active_remote_version_without_listing_all_ver
                     "latestVersionNo": 16,
                     "latestVersionLabel": "v16",
                 },
-                "versions": [
-                    {
-                        "id": 16,
-                        "packageId": package_id,
-                        "packageKey": "local-workflow-a",
-                        "packageName": "Workflow A",
-                        "versionNo": 16,
-                        "versionLabel": "v16",
-                        "state": "active",
-                        "schemaVersion": "spec.v2",
-                        "specHash": "remote-spec-hash",
-                        "importSource": "cloud_release",
-                        "importBundleHash": "bundle-hash",
-                    }
-                ],
             }
         )
 
