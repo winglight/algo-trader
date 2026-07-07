@@ -482,6 +482,69 @@ async def test_exit_summary_reports_strategy_ee_settings_when_spec_shadows_asset
 
 
 @pytest.mark.asyncio
+async def test_exit_summary_uses_asset_rule_for_legacy_position_even_with_single_spec_record() -> None:
+    orders = _OrdersClient(
+        [
+            {
+                "symbol": "MNQ",
+                "side": "SELL",
+                "quantity": 1,
+                "filled_quantity": 1,
+                "strategy": "dom-legacy",
+                "strategy_name": "Legacy DOM",
+            }
+        ]
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": -1,
+                    "avg_cost": 100,
+                    "account": "DU123",
+                }
+            ]
+        }
+    )
+    await store.update_price({"symbol": "MNQ", "last": 101})
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        state_store=store,
+        spec_runtime_registry=_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+    service.engine.upsert_rule(
+        RiskRule(
+            id="asset-legacy-exit",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            stop_loss_offset=1.0,
+            take_profit_offset=2.0,
+            notes=(
+                'exit_config: {"strategy_id":"dom-legacy","strategy_name":"Legacy DOM",'
+                '"exit_mode":"fixed_rr","stop_loss_mode":"offset",'
+                '"take_profit_mode":"rr","stop_loss_offset":1.0,"take_profit_offset":2.0}'
+            ),
+        )
+    )
+
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=10)
+
+    settings = summary["items"][0]["settings"]
+    assert orders.list_calls == 1
+    assert settings["rule_id"] == "asset-legacy-exit"
+    assert settings["rule_type"] == "strategy_exit"
+    assert settings["exit_mode"] == "fixed_rr"
+    runtime = summary["items"][0]["runtime"]
+    assert runtime["stop_loss_price"] == pytest.approx(101.0)
+    assert runtime["take_profit_price"] == pytest.approx(98.0)
+
+
+@pytest.mark.asyncio
 async def test_local_asset_strategy_exit_still_runs_without_spec_ee(monkeypatch) -> None:
     orders = _OrdersClient()
     store = RiskStateStore(position_epsilon=1e-6)

@@ -2746,7 +2746,13 @@ class RiskService:
                     local_symbol=position.local_symbol,
                     contract_id=position.contract_id,
                 )
-                spec_record = self._resolve_spec_exit_record_for_position(spec_context)
+                require_spec_attribution = self._orders_client is not None
+                if require_spec_attribution:
+                    await self._ensure_spec_position_management_for_context(spec_context)
+                spec_record = self._resolve_spec_exit_record_for_position(
+                    spec_context,
+                    require_attribution=require_spec_attribution,
+                )
                 if spec_record is not None:
                     spec_exit_config = self._summary_exit_config_from_spec_record(spec_record)
                     side = "long" if position.quantity > 0 else "short"
@@ -5234,7 +5240,12 @@ class RiskService:
             return parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc)
 
-    def _resolve_spec_exit_record_for_position(self, context: PositionRiskContext):
+    def _resolve_spec_exit_record_for_position(
+        self,
+        context: PositionRiskContext,
+        *,
+        require_attribution: bool = False,
+    ):
         registry = self._spec_runtime_registry
         normalized_symbol = self._normalize_symbol(context.symbol)
         if registry is None or not normalized_symbol:
@@ -5255,8 +5266,12 @@ class RiskService:
             )
             if matched is not None:
                 return matched
+            if require_attribution:
+                return None
             if self._identities_include_spec_position(cache_entry.identities):
                 return None
+        if require_attribution:
+            return None
         if len(records) == 1:
             return records[0]
         return None

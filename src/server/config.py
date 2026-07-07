@@ -26,6 +26,28 @@ __all__ = [
     "load_app_settings",
 ]
 
+_CLOUD_ONLY_MANAGED_SERVICE_NAMES = {
+    "agents",
+    "agents-service",
+    "cloud-agents",
+    "cloud-agents-service",
+    "cloud-frontend-studio",
+    "cloud-strategy-studio",
+    "cloud-strategy-studio-service",
+    "studio",
+    "strategy-studio",
+    "strategy-studio-service",
+}
+
+
+def _normalize_managed_service_name(name: str | None) -> str:
+    return str(name or "").strip().lower().replace("_", "-")
+
+
+def _is_local_managed_service_name(name: str | None) -> bool:
+    normalized = _normalize_managed_service_name(name)
+    return bool(normalized) and normalized not in _CLOUD_ONLY_MANAGED_SERVICE_NAMES
+
 
 @dataclass(slots=True, frozen=True)
 class ServiceDocConfig:
@@ -591,17 +613,22 @@ def _merge_managed_services_with_discovery(
     base: tuple[ManagedServiceConfig, ...],
     discovered: Mapping[str, ServiceInstance | None],
 ) -> tuple[ManagedServiceConfig, ...]:
+    local_base = tuple(
+        config for config in base if _is_local_managed_service_name(config.name)
+    )
     if not discovered:
-        return base
+        return local_base
 
     merged: list[ManagedServiceConfig] = []
     seen: set[str] = set()
-    for config in base:
+    for config in local_base:
         seen.add(config.name)
         instance = discovered.get(config.name)
         merged.append(_merge_managed_service_config(config, instance))
 
     for discovered_name, instance in discovered.items():
+        if not _is_local_managed_service_name(discovered_name):
+            continue
         if discovered_name in seen:
             continue
         created = _config_from_discovery(discovered_name, instance)
