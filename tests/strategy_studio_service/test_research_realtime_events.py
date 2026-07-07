@@ -1102,6 +1102,29 @@ def test_link_strategy_action_publishes_source_update() -> None:
     asyncio.run(scenario())
 
 
+def test_update_source_notes_overwrites_without_action_record() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        publisher = _CapturePublisher()
+        service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
+
+        await service.update_source_notes("src_realtime", "first note")
+        source = await service.update_source_notes("src_realtime", "replacement note")
+
+        assert source.source["notes"] == "replacement note"
+        assert "notesUpdatedAt" in source.source
+        assert repository.action is None
+        events = [
+            payload
+            for channel, payload in publisher.messages
+            if channel == "strategy_studio.research"
+            and payload.get("eventType") == "research.source.notes_updated"
+        ]
+        assert events[-1]["source"]["source"]["notes"] == "replacement note"
+
+    asyncio.run(scenario())
+
+
 def test_evaluate_source_sends_brief_target_and_idea_json_attachment() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
