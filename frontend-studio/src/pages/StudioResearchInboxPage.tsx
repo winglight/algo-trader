@@ -2411,16 +2411,18 @@ function StudioResearchInboxPage({
                       </div>
                     ) : null}
                     <div className={styles.subtitleJobActions}>
-                      {selectedSubtitleText && selectedSubtitleJob?.status === 'completed' ? (
+                      {selectedSubtitleText ? (
                         <button type="button" onClick={() => setSubtitleModalOpen(true)}>Open Subtitles</button>
                       ) : null}
-                      <button
-                        type="button"
-                        onClick={() => void generateSubtitles(selected)}
-                        disabled={generatingSubtitlesId === selected.sourceId}
-                      >
-                        {generatingSubtitlesId === selected.sourceId ? 'Generating...' : 'Generate Sub'} <CreditCostMark estimateKey="research_subtitles" estimates={studioCloudConfig?.creditEstimates} />
-                      </button>
+                      {!selectedSubtitleText ? (
+                        <button
+                          type="button"
+                          onClick={() => void generateSubtitles(selected)}
+                          disabled={generatingSubtitlesId === selected.sourceId}
+                        >
+                          {generatingSubtitlesId === selected.sourceId ? 'Generating...' : 'Generate Sub'} <CreditCostMark estimateKey="research_subtitles" estimates={studioCloudConfig?.creditEstimates} />
+                        </button>
+                      ) : null}
                     </div>
                   </div>
                 ) : null}
