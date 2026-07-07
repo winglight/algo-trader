@@ -568,7 +568,7 @@ def test_apply_spec_templates_uses_backend_builders_and_validates(tmp_path) -> N
     workspace = store.get_workspace()
     workspace.workflow_definitions = [old_workflow]
     workspace.selected_workflow_id = old_workflow.workflow_id
-    workspace.strategy_spec = service._build_strategy_spec(workspace)
+    workspace.strategy_spec = service._build_strategy_spec(old_workflow)
     workspace.strategy_spec_hash = workspace.strategy_spec.spec_hash
     store._workspaces[workspace.workspace_id] = workspace
     asyncio.run(workflow_store.save_workflow(old_workflow, source_workspace_id=workspace.workspace_id))
@@ -3208,10 +3208,7 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
 
     updated_workflow = loaded.workflow.model_copy(deep=True)
     updated_workflow.description = "Workflow-first phase 1"
-    updated = await service.save_workflow(
-        updated_workflow,
-        source_workspace_id=loaded.source_workspace_id,
-    )
+    updated = await service.save_workflow(updated_workflow)
     assert updated.workflow.description == "Workflow-first phase 1"
 
     cloned = await service.create_workflow(
@@ -3226,6 +3223,37 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     assert deleted is True
     with pytest.raises(KeyError):
         service.get_workflow(created.workflow.workflow_id)
+
+
+@pytest.mark.asyncio
+async def test_versioned_strategy_spec_export_uses_workflow_id_without_workspace(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    await workflow_store.initialize()
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    created = await service.create_workflow(name="Versioned Export")
+    updated_workflow = created.workflow.model_copy(deep=True)
+    updated_workflow.name = "Versioned Export v2"
+    updated = await service.save_workflow(updated_workflow)
+
+    spec = await service.get_strategy_spec_document_for_version(
+        workflow_id=updated.workflow.workflow_id,
+        version=1,
+    )
+
+    assert spec.metadata.workflow_id == updated.workflow.workflow_id
+    assert spec.metadata.name == "Versioned Export v2"
 
 
 @pytest.mark.asyncio

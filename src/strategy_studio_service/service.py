@@ -2515,7 +2515,7 @@ class StrategyStudioService:
             return True
         if not spec.data_subscription_spec.subscriptions:
             return True
-        expected_spec = self._build_strategy_spec(workspace)
+        expected_spec = self._build_strategy_spec(workflow)
         if self._canonical_strategy_spec_refresh_payload(spec) != self._canonical_strategy_spec_refresh_payload(expected_spec):
             return True
         return False
@@ -3054,9 +3054,9 @@ class StrategyStudioService:
 
     def _build_strategy_spec(
         self,
-        workspace: StrategyStudioWorkspace,
+        workflow: StrategyStudioWorkflowDefinition,
     ) -> StrategySpecDocument:
-        workflow = self._normalize_workflow_definition(self._resolve_selected_workflow(workspace))
+        workflow = self._normalize_workflow_definition(workflow)
         subscriptions = self._derive_workflow_subscriptions(workflow)
         stage_nodes = [
             StageGraphNodeSpec(
@@ -3218,7 +3218,7 @@ class StrategyStudioService:
         selected_workflow = self._resolve_selected_workflow(hydrated)
         strategy_spec = hydrated.strategy_spec
         if self._strategy_spec_needs_refresh(hydrated, strategy_spec):
-            strategy_spec = self._build_strategy_spec(hydrated)
+            strategy_spec = self._build_strategy_spec(selected_workflow)
         strategy_spec.spec_hash = compute_strategy_spec_hash(strategy_spec)
         hydrated.strategy_spec = strategy_spec
         hydrated.strategy_spec_hash = strategy_spec.spec_hash
@@ -3339,22 +3339,20 @@ class StrategyStudioService:
 
     def _build_spec_summary(
         self,
-        workspace: StrategyStudioWorkspace,
+        *,
+        workflow: StrategyStudioWorkflowDefinition,
+        spec: StrategySpecDocument,
+        workspace_id: str = "",
     ) -> StrategyStudioSpecSummaryResponse:
-        hydrated = self._prepare_workspace_for_strategy_spec(workspace=workspace)
-        workflow = self._resolve_selected_workflow(hydrated)
-        spec = hydrated.strategy_spec
-        if spec is None:
-            raise ValueError("strategy spec unavailable")
         return StrategyStudioSpecSummaryResponse(
-            workspaceId=hydrated.workspace_id,
+            workspaceId=workspace_id,
             workflowId=workflow.workflow_id,
             workflowName=workflow.name,
             schemaVersion=spec.metadata.schema_version,
             specHash=spec.spec_hash or compute_strategy_spec_hash(spec),
             generatedAt=spec.metadata.generated_at,
             mappings={
-                "selectedWorkflowId": hydrated.selected_workflow_id,
+                "selectedWorkflowId": workflow.workflow_id,
                 "selectedWorkflowName": workflow.name,
                 "workflowNodeCount": len(workflow.nodes),
                 "specNodeCount": len(spec.stage_graph_spec.nodes),
@@ -3478,7 +3476,7 @@ class StrategyStudioService:
             spec = request.workspace.strategy_spec.model_copy(deep=True)
             source = "workspace"
         elif request.workspace is not None:
-            spec = self._build_strategy_spec(request.workspace)
+            spec = self._build_strategy_spec(self._resolve_selected_workflow(request.workspace))
             source = "derived"
         else:
             workspace = self._hydrate_workspace_strategy_spec(self._workspace_store.get_workspace())
@@ -3986,22 +3984,12 @@ class StrategyStudioService:
             spec.spec_hash = compute_strategy_spec_hash(spec)
             return spec
         if request.workflow is not None:
-            workspace = (
-                request.workspace.model_copy(deep=True)
-                if request.workspace is not None
-                else self._workspace_store.get_workspace().model_copy(deep=True)
-            )
             workflow = request.workflow.model_copy(deep=True)
             workflow.metadata = {
                 **(workflow.metadata or {}),
                 "_preferInlineForSpecExport": True,
             }
-            workspace.workflow_definitions = [workflow]
-            workspace.selected_workflow_id = request.workflow.workflow_id
-            workspace.strategy_spec = None
-            workspace.strategy_spec_hash = None
-            workspace.strategy_spec_updated_at = None
-            spec = self._build_strategy_spec(workspace)
+            spec = self._build_strategy_spec(workflow)
             spec.spec_hash = compute_strategy_spec_hash(spec)
             return spec
         workspace = self._prepare_workspace_for_strategy_spec(
@@ -4282,12 +4270,9 @@ class StrategyStudioService:
         request: StrategyStudioSpecMigrationRequest,
     ) -> StrategyStudioSpecMigrationResponse:
         workspace, workflow = self._find_workflow(workflow_id)
-        before_spec = self._build_strategy_spec(
-            workspace.model_copy(deep=True, update={"workflow_definitions": [workflow], "selected_workflow_id": workflow_id})
-        )
+        before_spec = self._build_strategy_spec(workflow)
         migrated, changed_paths, warnings, requires_review = self._migrate_workflow_runtime_specs(workflow)
-        after_workspace = workspace.model_copy(deep=True, update={"workflow_definitions": [migrated], "selected_workflow_id": workflow_id})
-        after_spec = self._build_strategy_spec(after_workspace)
+        after_spec = self._build_strategy_spec(migrated)
         applied = False
         if request.apply and changed_paths:
             await self.save_workflow(migrated, source_workspace_id=workspace.workspace_id)
@@ -4311,6 +4296,9 @@ class StrategyStudioService:
         workspace_id: str | None = None,
         workflow_id: str | None = None,
     ) -> StrategySpecDocument:
+        if workflow_id:
+            _, workflow = self._find_workflow(workflow_id)
+            return self._build_strategy_spec(workflow)
         workspace = self._prepare_workspace_for_strategy_spec(
             workspace=self._workspace_store.get_workspace(workspace_id),
             workflow_id=workflow_id,
@@ -4318,39 +4306,6 @@ class StrategyStudioService:
         if workspace.strategy_spec is None:
             raise ValueError("strategy spec unavailable")
         return workspace.strategy_spec
-
-    async def _prepare_workspace_for_strategy_spec_version(
-        self,
-        *,
-        workspace_id: str | None = None,
-        workflow_id: str,
-        version: int,
-    ) -> StrategyStudioWorkspace:
-        version_detail = await self.get_workflow_version_detail(workflow_id, version)
-        resolved_workspace_id = workspace_id or version_detail.source_workspace_id
-        workspace = self._workspace_store.get_workspace(resolved_workspace_id)
-        versioned_workspace = workspace.model_copy(deep=True)
-        replaced = False
-        versioned_workflow = version_detail.workflow.model_copy(deep=True)
-        versioned_workflow.metadata = {
-            **versioned_workflow.metadata,
-            "_preferInlineForSpecExport": True,
-        }
-        for index, item in enumerate(versioned_workspace.workflow_definitions):
-            if item.workflow_id == workflow_id:
-                versioned_workspace.workflow_definitions[index] = versioned_workflow
-                replaced = True
-                break
-        if not replaced:
-            versioned_workspace.workflow_definitions.append(versioned_workflow)
-        versioned_workspace.selected_workflow_id = workflow_id
-        versioned_workspace.strategy_spec = None
-        versioned_workspace.strategy_spec_hash = None
-        versioned_workspace.strategy_spec_updated_at = None
-        return self._prepare_workspace_for_strategy_spec(
-            workspace=versioned_workspace,
-            workflow_id=workflow_id,
-        )
 
     async def get_strategy_spec_document_for_version(
         self,
@@ -4359,14 +4314,8 @@ class StrategyStudioService:
         workflow_id: str,
         version: int,
     ) -> StrategySpecDocument:
-        workspace = await self._prepare_workspace_for_strategy_spec_version(
-            workspace_id=workspace_id,
-            workflow_id=workflow_id,
-            version=version,
-        )
-        if workspace.strategy_spec is None:
-            raise ValueError("strategy spec unavailable")
-        return workspace.strategy_spec
+        version_detail = await self.get_workflow_version_detail(workflow_id, version)
+        return self._build_strategy_spec(version_detail.workflow)
 
     def get_strategy_spec_summary(
         self,
@@ -4374,11 +4323,26 @@ class StrategyStudioService:
         workspace_id: str | None = None,
         workflow_id: str | None = None,
     ) -> StrategyStudioSpecSummaryResponse:
+        if workflow_id:
+            workspace, workflow = self._find_workflow(workflow_id)
+            spec = self._build_strategy_spec(workflow)
+            return self._build_spec_summary(
+                workflow=workflow,
+                spec=spec,
+                workspace_id=workspace.workspace_id,
+            )
         workspace = self._prepare_workspace_for_strategy_spec(
             workspace=self._workspace_store.get_workspace(workspace_id),
             workflow_id=workflow_id,
         )
-        return self._build_spec_summary(workspace)
+        workflow = self._resolve_selected_workflow(workspace)
+        if workspace.strategy_spec is None:
+            raise ValueError("strategy spec unavailable")
+        return self._build_spec_summary(
+            workflow=workflow,
+            spec=workspace.strategy_spec,
+            workspace_id=workspace.workspace_id,
+        )
 
     async def get_strategy_spec_summary_for_version(
         self,
@@ -4387,12 +4351,14 @@ class StrategyStudioService:
         workflow_id: str,
         version: int,
     ) -> StrategyStudioSpecSummaryResponse:
-        workspace = await self._prepare_workspace_for_strategy_spec_version(
-            workspace_id=workspace_id,
-            workflow_id=workflow_id,
-            version=version,
+        workspace, _ = self._find_workflow(workflow_id)
+        version_detail = await self.get_workflow_version_detail(workflow_id, version)
+        spec = self._build_strategy_spec(version_detail.workflow)
+        return self._build_spec_summary(
+            workflow=version_detail.workflow,
+            spec=spec,
+            workspace_id=workspace.workspace_id,
         )
-        return self._build_spec_summary(workspace)
 
     def list_spec_deployments(
         self,
