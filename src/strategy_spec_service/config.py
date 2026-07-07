@@ -112,7 +112,7 @@ def load_strategy_spec_service_example_defaults() -> dict[str, str]:
         "STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_HOST": (
             defaults.service_registry_docker_host or ""
         ),
-        "STRATEGY_SPEC_STUDIO_BASE_URL": defaults.cloud_base_url or "",
+        "STRATEGY_SPEC_CLOUD_GATEWAY_URL": defaults.cloud_base_url or "",
         "SERVICE_DISCOVERY_ENABLED": (
             "true" if defaults.service_discovery_enabled else "false"
         ),

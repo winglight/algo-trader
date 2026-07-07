@@ -37,6 +37,7 @@ ${BASE_DIR}/config/risk_service.env \
 ${BASE_DIR}/config/sim_service.env \
 ${BASE_DIR}/config/strategy_service.env \
 ${BASE_DIR}/config/strategy_studio_service.env \
+${BASE_DIR}/config/strategy_spec_service.env \
 ${BASE_DIR}/config/optimizer_service.env \
 "
 
@@ -58,6 +59,7 @@ for file in $files_to_process; do
     sedi 's|http://localhost:8104|http://strategy-service:8104|g' "$file"
     sedi 's|http://localhost:8105|http://optimizer-service:8105|g' "$file"
     sedi 's|http://localhost:8111|http://simulation-service:8111|g' "$file"
+    sedi 's|http://localhost:8200|http://cloud-gateway:8200|g' "$file"
     sedi 's|localhost:8000|backend:8000|g' "$file"
     sedi 's|localhost:8100|account-service:8100|g' "$file"
     sedi 's|localhost:8101|orders-service:8101|g' "$file"
@@ -66,6 +68,7 @@ for file in $files_to_process; do
     sedi 's|localhost:8104|strategy-service:8104|g' "$file"
     sedi 's|localhost:8105|optimizer-service:8105|g' "$file"
     sedi 's|localhost:8111|simulation-service:8111|g' "$file"
+    sedi 's|localhost:8200|cloud-gateway:8200|g' "$file"
     sedi 's|http://127.0.0.1:8000|http://backend:8000|g' "$file"
     sedi 's|http://127.0.0.1:8100|http://account-service:8100|g' "$file"
     sedi 's|http://127.0.0.1:8101|http://orders-service:8101|g' "$file"
@@ -74,6 +77,7 @@ for file in $files_to_process; do
     sedi 's|http://127.0.0.1:8104|http://strategy-service:8104|g' "$file"
     sedi 's|http://127.0.0.1:8105|http://optimizer-service:8105|g' "$file"
     sedi 's|http://127.0.0.1:8111|http://simulation-service:8111|g' "$file"
+    sedi 's|http://127.0.0.1:8200|http://cloud-gateway:8200|g' "$file"
     sedi 's|127.0.0.1:8000|backend:8000|g' "$file"
     sedi 's|127.0.0.1:8100|account-service:8100|g' "$file"
     sedi 's|127.0.0.1:8101|orders-service:8101|g' "$file"
@@ -82,6 +86,7 @@ for file in $files_to_process; do
     sedi 's|127.0.0.1:8104|strategy-service:8104|g' "$file"
     sedi 's|127.0.0.1:8105|optimizer-service:8105|g' "$file"
     sedi 's|127.0.0.1:8111|simulation-service:8111|g' "$file"
+    sedi 's|127.0.0.1:8200|cloud-gateway:8200|g' "$file"
     sedi 's|192.168.50.70:8000|backend:8000|g' "$file"
     sedi 's|192.168.50.70:8100|account-service:8100|g' "$file"
     sedi 's|192.168.50.70:8101|orders-service:8101|g' "$file"
