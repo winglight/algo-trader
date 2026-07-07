@@ -14,7 +14,7 @@ import uuid
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -6294,10 +6294,8 @@ class StrategySpecService:
         package = await self.repository.get_package(package_id)
         if package is None:
             return None
-        versions = await self.repository.list_versions_for_package(package_id)
         return StrategySpecPackageDetailResponse(
             package=StrategySpecPackageSummary.model_validate(package),
-            versions=[StrategySpecVersionSummary.model_validate(item) for item in versions],
         )
 
     async def delete_package(self, package_id: int) -> None:
@@ -6403,9 +6401,8 @@ class StrategySpecService:
                 if isinstance(workflow_identity, str):
                     remote_error = workflow_identity
                     workflow_id = None
-                    source_workspace_id = None
                 else:
-                    workflow_id, source_workspace_id, _remote_package_key = workflow_identity
+                    workflow_id, _remote_package_key = workflow_identity
                     remote_error = None
                 local_version_label = (
                     str((latest_version or {}).get("remote_version_label") or package.get("latest_version_label") or "").strip()
@@ -6458,16 +6455,11 @@ class StrategySpecService:
                     else None
                 )
                 remote_spec_hash = None
-                if (
-                    workflow_id is not None
-                    and source_workspace_id is not None
-                    and remote_version_number is not None
-                ):
+                if workflow_id is not None and remote_version_number is not None:
                     remote_version_spec = await self._fetch_remote_workflow_version_spec(
                         client=client,
                         cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
                         workflow_id=workflow_id,
-                        source_workspace_id=source_workspace_id,
                         version=remote_version_number,
                     )
                     if isinstance(remote_version_spec, str):
@@ -6565,7 +6557,7 @@ class StrategySpecService:
         )
         if isinstance(workflow_identity, str):
             raise ValueError(workflow_identity)
-        workflow_id, source_workspace_id, remote_package_key = workflow_identity
+        workflow_id, remote_package_key = workflow_identity
         async with httpx.AsyncClient(
             timeout=self._request_timeout,
             headers=self._cloud_authorization_headers(),
@@ -6616,7 +6608,6 @@ class StrategySpecService:
                 client=client,
                 cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
                 workflow_id=workflow_id,
-                source_workspace_id=source_workspace_id,
                 version=target_version_number,
             )
             if isinstance(remote_workflow, str):
@@ -6625,7 +6616,6 @@ class StrategySpecService:
                 client=client,
                 cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
                 workflow_id=workflow_id,
-                source_workspace_id=source_workspace_id,
                 version=target_version_number,
             )
         create_request = StrategySpecCreateFromSpecRequest(
@@ -6643,7 +6633,7 @@ class StrategySpecService:
         bundle = self._retarget_bundle_package_key(bundle, package_key)
         remote_spec_uri = (
             f"{self._resolve_cloud_base_url(request.cloud_base_url)}/strategy-studio/spec?"
-            f"{urlencode({'workspace_id': source_workspace_id, 'workflow_id': workflow_id, 'version': target_version_number})}"
+            f"{urlencode({'workflow_id': workflow_id, 'version': target_version_number})}"
         )
         import_request = StrategySpecImportRequest(
             bundle=bundle,
@@ -6662,10 +6652,8 @@ class StrategySpecService:
         package_detail = await self.get_package(package_id)
         if package_detail is None:
             raise RuntimeError("package disappeared after update install")
-        version = next(
-            (item for item in package_detail.versions if item.version_label == remote_version_label),
-            None,
-        )
+        version_row = await self.repository.get_version_by_label(package_id, remote_version_label)
+        version = None if version_row is None else StrategySpecVersionSummary.model_validate(version_row)
         if version is None:
             raise RuntimeError("installed version was not found after import")
         return StrategySpecInstallUpdateResponse(
@@ -9858,20 +9846,14 @@ class StrategySpecService:
             workflow_payload = detail_payload.get("workflow")
             if not isinstance(workflow_payload, dict):
                 raise RuntimeError("cloud workflow detail payload is invalid")
-            source_workspace_id = (
-                request.source_workspace_id
-                or str(detail_payload.get("sourceWorkspaceId") or "").strip()
-            )
-            if not source_workspace_id:
-                raise RuntimeError("cloud workflow source workspace is missing")
             spec_payload = await self._fetch_json(
                 client,
-                f"{base_url}/strategy-studio/spec?{urlencode({'workspace_id': source_workspace_id, 'workflow_id': workflow_id})}",
+                f"{base_url}/strategy-studio/spec?{urlencode({'workflow_id': workflow_id})}",
                 error_prefix="cloud workflow spec request failed",
             )
             deployment_payload = await self._fetch_optional_json(
                 client,
-                f"{base_url}/strategy-studio/spec/deployments?{urlencode({'workspace_id': source_workspace_id, 'workflow_id': workflow_id})}",
+                f"{base_url}/strategy-studio/spec/deployments?{urlencode({'workflow_id': workflow_id})}",
                 error_prefix="cloud workflow deployment request failed",
                 allowed_status_codes={404},
             )
@@ -9879,7 +9861,6 @@ class StrategySpecService:
                 client=client,
                 cloud_base_url=base_url,
                 workflow_id=workflow_id,
-                source_workspace_id=source_workspace_id,
                 version=None,
             )
 
@@ -9888,7 +9869,6 @@ class StrategySpecService:
             {
                 **workflow_payload,
                 "workflowId": workflow_id,
-                "sourceWorkspaceId": source_workspace_id,
             }
         )
         deployments = deployment_payload.get("items") if deployment_payload is not None else None
@@ -9902,7 +9882,7 @@ class StrategySpecService:
                 remote_version_label = str(first_item.get("versionLabel") or "").strip() or None
                 release_notes = str(first_item.get("changeNote") or "").strip() or None
 
-        remote_import_package_key = remote_package_key or f"{source_workspace_id}__{workflow_id}"
+        remote_import_package_key = remote_package_key or workflow_id
         package_key = self._normalize_package_key(remote_import_package_key, workflow_id)
         if not request.overwrite_existing:
             package_key = await self._allocate_unique_import_package_key(
@@ -10065,24 +10045,12 @@ class StrategySpecService:
             return None
         return parsed if parsed >= 1 else None
 
-    @staticmethod
-    def _infer_source_workspace_id(
-        remote_package_key: str | None,
-        workflow_id: str,
-    ) -> str | None:
-        package_key = str(remote_package_key or "").strip()
-        suffix = f"__{workflow_id}"
-        if package_key.endswith(suffix):
-            source_workspace_id = package_key[: -len(suffix)].strip()
-            return source_workspace_id or None
-        return None
-
     async def _resolve_remote_workflow_identity(
         self,
         *,
         package: Mapping[str, Any],
         latest_version: Mapping[str, Any] | None,
-    ) -> tuple[str, str, str] | str:
+    ) -> tuple[str, str] | str:
         latest_version_id = self._coerce_int(package.get("latest_version_id"))
         if latest_version_id is None:
             return "local package has no installed version"
@@ -10095,15 +10063,10 @@ class StrategySpecService:
         remote_package_key = str(
             (latest_version or {}).get("remote_package_key")
             or package.get("package_key")
-            or f"{bundle.normalized_spec.metadata.source_workspace_id or ''}__{workflow_id}"
+            or workflow_id
         ).strip()
-        source_workspace_id = str(bundle.normalized_spec.metadata.source_workspace_id or "").strip()
-        if not source_workspace_id:
-            source_workspace_id = self._infer_source_workspace_id(remote_package_key, workflow_id) or ""
-        if not source_workspace_id:
-            return "local package workflow metadata is missing sourceWorkspaceId"
-        remote_tracking_key = remote_package_key or f"{source_workspace_id}__{workflow_id}"
-        return workflow_id, source_workspace_id, remote_tracking_key
+        remote_tracking_key = remote_package_key or workflow_id
+        return workflow_id, remote_tracking_key
 
     async def _fetch_remote_workflow_versions(
         self,
@@ -10212,7 +10175,6 @@ class StrategySpecService:
         client: httpx.AsyncClient,
         cloud_base_url: str,
         workflow_id: str,
-        source_workspace_id: str,
         version: int,
     ) -> tuple[StrategySpecCloudWorkflowSummary, StrategySpecDocument] | str:
         base = cloud_base_url.rstrip("/")
@@ -10224,7 +10186,7 @@ class StrategySpecService:
             )
             spec_payload = await self._fetch_json(
                 client,
-                f"{base}/strategy-studio/spec?{urlencode({'workspace_id': source_workspace_id, 'workflow_id': workflow_id, 'version': version})}",
+                f"{base}/strategy-studio/spec?{urlencode({'workflow_id': workflow_id, 'version': version})}",
                 error_prefix="cloud workflow version spec request failed",
             )
         except RuntimeError as exc:
@@ -10232,18 +10194,11 @@ class StrategySpecService:
         workflow_payload = detail_payload.get("workflow")
         if not isinstance(workflow_payload, dict):
             return "cloud workflow version detail payload is invalid"
-        resolved_source_workspace_id = (
-            self._string_or_none(detail_payload.get("sourceWorkspaceId"))
-            or source_workspace_id
-        )
-        if not resolved_source_workspace_id:
-            return "cloud workflow version source workspace is missing"
         try:
             remote_workflow = StrategySpecCloudWorkflowSummary.model_validate(
                 {
                     **workflow_payload,
                     "workflowId": workflow_id,
-                    "sourceWorkspaceId": resolved_source_workspace_id,
                 }
             )
             normalized_spec = StrategySpecDocument.model_validate(spec_payload)
@@ -10257,11 +10212,9 @@ class StrategySpecService:
         client: httpx.AsyncClient,
         cloud_base_url: str,
         workflow_id: str,
-        source_workspace_id: str,
         version: int | None,
     ) -> dict[str, Any] | None:
         query: dict[str, Any] = {
-            "workspace_id": source_workspace_id,
             "workflow_id": workflow_id,
         }
         if version is not None:
@@ -10286,12 +10239,28 @@ class StrategySpecService:
     def _resolve_cloud_base_url(self, explicit_value: str | None) -> str:
         candidate = (explicit_value or "").strip().rstrip("/")
         if candidate:
-            return candidate
+            return self._normalize_cloud_gateway_base_url(candidate)
         if self._cloud_base_url:
-            return self._cloud_base_url
+            return self._normalize_cloud_gateway_base_url(self._cloud_base_url)
         context = LocalLicenseManager.default().cloud_authorization_context()
         context_gateway_url = str(context.get("gateway_url") or "").strip().rstrip("/")
-        return context_gateway_url or default_cloud_gateway_url()
+        return self._normalize_cloud_gateway_base_url(context_gateway_url or default_cloud_gateway_url())
+
+    @staticmethod
+    def _normalize_cloud_gateway_base_url(value: str) -> str:
+        candidate = value.strip().rstrip("/")
+        if not candidate:
+            return candidate
+        try:
+            parsed = urlsplit(candidate)
+        except ValueError:
+            return candidate
+        hostname = (parsed.hostname or "").lower()
+        if hostname == "cloud-platform":
+            return urlunsplit((parsed.scheme or "http", "cloud-gateway:8200", parsed.path.rstrip("/"), "", ""))
+        if hostname in {"127.0.0.1", "localhost"} and (parsed.port == 8201):
+            return urlunsplit((parsed.scheme or "http", f"{hostname}:8200", parsed.path.rstrip("/"), "", ""))
+        return candidate
 
     def _cloud_authorization_headers(self) -> dict[str, str]:
         context = LocalLicenseManager.default().cloud_authorization_context()
