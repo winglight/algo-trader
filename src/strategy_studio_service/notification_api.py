@@ -15,7 +15,7 @@ from .notification_channels import (
     STUDIO_NOTIFICATIONS_WEBSOCKET_TOPIC,
 )
 
-router = APIRouter(prefix="/notifications", tags=["strategy-studio-notifications"])
+router = APIRouter(prefix="/strategy-studio/notifications", tags=["strategy-studio-notifications"])
 
 
 class NotificationCreate(BaseModel):

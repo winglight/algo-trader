@@ -24,7 +24,7 @@ export const clearStudioLaunchToken = (): void => {
 };
 
 const runStudioLaunchExchange = async (token: string): Promise<void> => {
-  const response = await fetch(resolveApiUrl('/auth/studio-launch/exchange'), {
+  const response = await fetch(resolveApiUrl('/cloud/auth/studio-launch/exchange'), {
     method: 'POST',
     credentials: 'include',
     headers: {

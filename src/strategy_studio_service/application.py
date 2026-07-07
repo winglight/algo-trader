@@ -809,6 +809,7 @@ def create_app(
     app.include_router(research_router, prefix=settings.api_prefix)
     app.include_router(notification_router, prefix=settings.api_prefix)
     app.include_router(websocket_router)
+    app.include_router(websocket_router, prefix="/strategy-studio")
     install_audit_http_middleware(app, service="strategy_studio", reporter=audit_reporter)
     return app
 

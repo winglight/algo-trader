@@ -1,5 +1,5 @@
 const ABSOLUTE_URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
-const GATEWAY_ROOT_PREFIXES = ['/agents', '/auth', '/cloud', '/admin', '/studio'];
+const GATEWAY_ROOT_PREFIXES = ['/agents', '/cloud', '/strategy-studio'];
 const CLOUD_PLATFORM_PORT_BY_STUDIO_PORT: Record<string, string> = {
   '5174': '5273',
   '5274': '5273'

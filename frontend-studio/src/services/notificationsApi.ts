@@ -82,7 +82,7 @@ const requestJson = async <T>(path: string, init?: RequestInit): Promise<T> => {
 export const listNotifications = async (params: { limit?: number; offset?: number } = {}): Promise<{ items: NotificationItem[]; total: number; unread: number }> => {
   const limit = params.limit ?? 10;
   const offset = params.offset ?? 0;
-  const payload = await requestJson<NotificationListResponse>(`/notifications?limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`);
+  const payload = await requestJson<NotificationListResponse>(`/strategy-studio/notifications?limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`);
   const items = (payload.items ?? []).map(mapNotificationRecord);
   return {
     items,
@@ -92,24 +92,24 @@ export const listNotifications = async (params: { limit?: number; offset?: numbe
 };
 
 export const acknowledgeNotification = async (id: string): Promise<NotificationItem> => {
-  const payload = await requestJson<NotificationRecord>(`/notifications/${encodeURIComponent(id)}/ack`, { method: 'POST' });
+  const payload = await requestJson<NotificationRecord>(`/strategy-studio/notifications/${encodeURIComponent(id)}/ack`, { method: 'POST' });
   return mapNotificationRecord(payload);
 };
 
 export const acknowledgeAllNotifications = async (): Promise<void> => {
-  await requestJson('/notifications/ack-all', { method: 'POST' });
+  await requestJson('/strategy-studio/notifications/ack-all', { method: 'POST' });
 };
 
 export const deleteNotification = async (id: string): Promise<void> => {
-  await requestJson(`/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  await requestJson(`/strategy-studio/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
 };
 
 export const fetchNotificationSettings = async (): Promise<NotificationSettings> => {
-  return await requestJson<NotificationSettings>('/notifications/settings');
+  return await requestJson<NotificationSettings>('/strategy-studio/notifications/settings');
 };
 
 export const updateNotificationSettings = async (settings: NotificationSettings): Promise<NotificationSettings> => {
-  return await requestJson<NotificationSettings>('/notifications/settings', {
+  return await requestJson<NotificationSettings>('/strategy-studio/notifications/settings', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(settings)

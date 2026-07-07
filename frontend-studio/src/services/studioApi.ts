@@ -1137,7 +1137,7 @@ export function fetchCloudSubscriptionSummary() {
 }
 
 export function logoutCloudSession() {
-  return requestJson<{ status: string }>('/auth/logout', { method: 'POST' });
+  return requestJson<{ status: string }>('/cloud/auth/logout', { method: 'POST' });
 }
 
 export function fetchCloudCreditSummary() {

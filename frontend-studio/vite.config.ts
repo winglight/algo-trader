@@ -9,7 +9,7 @@ const gatewayProxyTarget =
   process.env.VITE_DEV_PROXY_TARGET ??
   'http://localhost:8200';
 
-const studioProxyPrefixes = ['/strategy-studio', '/notifications'];
+const studioProxyPrefixes = ['/strategy-studio'];
 
 const isStudioProxyPath = (url: string | undefined): boolean => {
   if (!url) {
@@ -25,11 +25,8 @@ const isHtmlNavigationRequest = (req: IncomingMessage): boolean => {
 };
 
 const toGatewayStudioPath = (url: string): string => {
-  if (url.startsWith('/notifications')) {
-    return `/studio${url}`;
-  }
   if (url.startsWith('/strategy-studio')) {
-    return `/studio${url}`;
+    return url;
   }
   return `/studio${url.startsWith('/') ? url : `/${url}`}`;
 };
@@ -134,15 +131,7 @@ export default defineConfig({
     port: 5174,
     host: '0.0.0.0',
     proxy: {
-      '/auth': {
-        target: gatewayProxyTarget,
-        changeOrigin: true
-      },
       '/agents': {
-        target: gatewayProxyTarget,
-        changeOrigin: true
-      },
-      '/studio': {
         target: gatewayProxyTarget,
         changeOrigin: true
       },
@@ -150,15 +139,11 @@ export default defineConfig({
         target: gatewayProxyTarget,
         changeOrigin: true
       },
-      '/notifications': {
-        target: gatewayProxyTarget,
-        changeOrigin: true
-      },
       '/ws/events': {
         target: gatewayProxyTarget,
         changeOrigin: true,
         ws: true,
-        rewrite: () => '/agents/ws/events'
+        rewrite: () => '/strategy-studio/ws/events'
       }
     }
   }

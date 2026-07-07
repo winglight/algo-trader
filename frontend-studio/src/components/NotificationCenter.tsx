@@ -76,7 +76,7 @@ export default function NotificationCenter() {
     let subscription: WebSocketSubscription | null = null;
     subscription = subscribeWebSocket({
       name: 'studio-notifications',
-      path: '/studio/ws/events',
+      path: '/strategy-studio/ws/events',
       onOpen: () => {
         subscription?.send({ action: 'subscribe', topics: ['notifications'] });
       },

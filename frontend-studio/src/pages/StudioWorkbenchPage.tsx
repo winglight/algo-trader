@@ -4837,7 +4837,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     };
     const subscription = subscribeWebSocket({
       name: 'strategy-studio-workflow-run-events',
-      path: '/studio/ws/events',
+      path: '/strategy-studio/ws/events',
       onOpen: () => {
         subscribed = false;
         sendSubscribe(subscription);
