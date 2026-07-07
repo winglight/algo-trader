@@ -4,10 +4,14 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from src.common.schemas import StrategySpecDocument, StrategySpecMetadata
+from src.strategy_spec_service.api import router as strategy_spec_router
 from src.strategy_spec_service.schemas import (
     StrategySpecCreateFromSpecRequest,
+    StrategySpecCloudWorkflowListResponse,
     StrategySpecImportResponse,
     StrategySpecImportSummary,
     StrategySpecInstallUpdateRequest,
@@ -66,6 +70,19 @@ class _InstallUpdateRepository:
         }
 
 
+class _CloudWorkflowListService(StrategySpecService):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cloud_base_url: str | None = None
+
+    async def list_cloud_workflows(
+        self,
+        cloud_base_url: str | None = None,
+    ) -> StrategySpecCloudWorkflowListResponse:
+        self.cloud_base_url = cloud_base_url
+        return StrategySpecCloudWorkflowListResponse(items=[])
+
+
 def test_select_remote_workflow_version_prefers_active_latest_marker_over_highest_version() -> None:
     service = StrategySpecService(repository=SimpleNamespace(), cloud_base_url="http://cloud.test")
 
@@ -79,6 +96,49 @@ def test_select_remote_workflow_version_prefers_active_latest_marker_over_highes
 
     assert selected is not None
     assert selected["version"] == 32
+
+
+@pytest.mark.asyncio
+async def test_cloud_workflow_list_accepts_explicit_gateway_url() -> None:
+    service = StrategySpecService(cloud_base_url="http://remote-cloud.test")
+    captured_urls: list[str] = []
+
+    async def _fetch_json(client, url, *, error_prefix):  # type: ignore[no-untyped-def]
+        captured_urls.append(url)
+        return {
+            "items": [
+                {
+                    "workflowId": "workflow-a",
+                    "name": "Workflow A",
+                    "sourceWorkspaceId": "workspace-a",
+                }
+            ]
+        }
+
+    service._fetch_json = _fetch_json  # type: ignore[method-assign]
+
+    response = await service.list_cloud_workflows(
+        cloud_base_url="http://127.0.0.1:8200"
+    )
+
+    assert len(response.items) == 1
+    assert captured_urls == ["http://127.0.0.1:8200/strategy-studio/workflows"]
+
+
+def test_cloud_workflow_list_route_uses_gateway_header() -> None:
+    app = FastAPI()
+    service = _CloudWorkflowListService()
+    app.state.strategy_spec_service = service
+    app.include_router(strategy_spec_router)
+
+    response = TestClient(app).get(
+        "/spec/cloud/workflows",
+        headers={"x-ati-cloud-gateway-url": "http://127.0.0.1:8200"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"items": []}
+    assert service.cloud_base_url == "http://127.0.0.1:8200"
 
 
 @pytest.mark.asyncio

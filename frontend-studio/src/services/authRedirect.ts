@@ -2,6 +2,7 @@ import { getCloudPlatformBaseUrl } from './config';
 
 const AUTH_STORAGE_KEYS = ['access_token', 'auth.token', 'ati_access_token'];
 let redirectingToLogin = false;
+const MAX_RETURN_TO_UNWRAP_DEPTH = 20;
 
 const isLoopbackHost = (host: string): boolean => {
   const normalized = host.toLowerCase();
@@ -31,6 +32,49 @@ export const clearStoredAuthTokens = (): void => {
   }
 };
 
+const parseReturnToUrl = (value: string): URL | null => {
+  try {
+    return new URL(value, window.location.origin);
+  } catch {
+    return null;
+  }
+};
+
+const stripLoginHash = (url: URL): void => {
+  if (!url.hash) {
+    return;
+  }
+  const fragments = url.hash
+    .slice(1)
+    .split('#')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  if (fragments.length > 0 && fragments.every((item) => item === 'login')) {
+    url.hash = '';
+  }
+};
+
+const normalizeReturnTo = (value: string): string => {
+  let current = parseReturnToUrl(value);
+  for (let depth = 0; depth < MAX_RETURN_TO_UNWRAP_DEPTH && current; depth += 1) {
+    const nested = current.searchParams.get('returnTo');
+    if (!nested) {
+      break;
+    }
+    const next = parseReturnToUrl(nested);
+    if (!next || next.toString() === current.toString()) {
+      break;
+    }
+    current = next;
+  }
+  if (!current) {
+    return value;
+  }
+  stripLoginHash(current);
+  current.searchParams.delete('returnTo');
+  return current.toString();
+};
+
 export const redirectToCloudLogin = (): void => {
   if (typeof window === 'undefined' || !window.location) {
     return;
@@ -49,7 +93,7 @@ export const redirectToCloudLogin = (): void => {
       ? getCloudPlatformBaseUrl()
     : 'https://ati.broyustudio.com';
   const url = new URL(loginOrigin);
-  url.searchParams.set('returnTo', href);
+  url.searchParams.set('returnTo', normalizeReturnTo(href));
   url.hash = 'login';
   window.location.replace(url.toString());
 };
