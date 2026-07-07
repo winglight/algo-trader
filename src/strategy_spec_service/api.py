@@ -97,6 +97,10 @@ def _get_evaluation_service(request: Request) -> StrategySpecRuntimeEvaluationSe
     return service
 
 
+def _cloud_base_url_from_request(request: Request) -> str | None:
+    return str(request.headers.get("x-ati-cloud-gateway-url") or "").strip() or None
+
+
 @router.get("/healthz")
 async def healthz() -> dict[str, str]:
     return {"status": "ok"}
@@ -132,7 +136,9 @@ async def list_cloud_workflows(
     request: Request,
 ) -> StrategySpecCloudWorkflowListResponse:
     try:
-        return await _get_service(request).list_cloud_workflows()
+        return await _get_service(request).list_cloud_workflows(
+            cloud_base_url=_cloud_base_url_from_request(request),
+        )
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -149,7 +155,10 @@ async def import_cloud_workflow(
     payload: StrategySpecCloudWorkflowImportRequest,
 ) -> StrategySpecBundleSaveResponse:
     try:
-        return await _get_service(request).import_cloud_workflow(payload)
+        return await _get_service(request).import_cloud_workflow(
+            payload,
+            cloud_base_url=_cloud_base_url_from_request(request),
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
