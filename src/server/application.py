@@ -73,6 +73,7 @@ from .anyio_compat import register_asyncio_loop
 from .middleware import (
     AuthMiddleware,
     CredentialedWildcardCORSMiddleware,
+    DemoModeMiddleware,
     RequestIdMiddleware,
 )
 try:  # pragma: no cover - optional database dependency
@@ -3010,6 +3011,7 @@ def create_app(
     )
 
     app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(DemoModeMiddleware)
     install_audit_http_middleware(app, service="api", reporter=audit_reporter)
     if not settings.allow_anonymous_access:
         app.add_middleware(

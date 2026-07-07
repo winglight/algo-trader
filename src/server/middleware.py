@@ -8,6 +8,7 @@ import traceback
 import uuid
 from datetime import datetime, timezone
 from importlib.util import find_spec
+import os
 from typing import Sequence
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -30,9 +31,103 @@ __all__ = [
     "RequestIdMiddleware",
     "AuthMiddleware",
     "CredentialedWildcardCORSMiddleware",
+    "DemoModeMiddleware",
 ]
 
 LOGGER = logging.getLogger(__name__)
+
+
+DEMO_MODE_BLOCKED_DETAIL = "Demo mode is read-only. This operation is disabled."
+
+
+def _is_demo_mode_enabled() -> bool:
+    return os.environ.get("APP_ENV", "").strip().lower() == "demo"
+
+
+def _normalize_request_path(path: str) -> str:
+    normalized = path or "/"
+    if len(normalized) > 1 and normalized.endswith("/"):
+        normalized = normalized.rstrip("/")
+    if normalized == "/api":
+        return "/"
+    if normalized.startswith("/api/"):
+        return normalized[4:] or "/"
+    return normalized
+
+
+def _starts_with_any(path: str, prefixes: Sequence[str]) -> bool:
+    return any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)
+
+
+class DemoModeMiddleware(BaseHTTPMiddleware):
+    """Block user-triggered write operations when APP_ENV=demo."""
+
+    _safe_methods = frozenset({"GET", "HEAD", "OPTIONS"})
+    _write_block_prefixes = (
+        "/admin",
+        "/account",
+        "/audit",
+        "/config",
+        "/data",
+        "/license/cloud",
+        "/license/onboarding",
+        "/license/unbind",
+        "/market",
+        "/news-service/news-llm",
+        "/notifications",
+        "/orders",
+        "/risk",
+        "/services",
+        "/sim/templates",
+        "/spec",
+        "/specs",
+        "/strategies",
+        "/strategy",
+        "/system/runtime",
+        "/trade_logs",
+    )
+    _write_block_exact_paths = (
+        "/app/subscription/change-billing-interval",
+        "/app/subscription/checkout",
+        "/app/subscription/trial/request",
+        "/license/activate",
+        "/license/eula/accept",
+        "/license/renew",
+        "/license/waiting-list",
+        "/orders/cancel_all",
+        "/orders/sync",
+    )
+    _write_block_contains = (
+        "/delete",
+        "/llm/",
+        "/manual-llm-evaluation",
+    )
+
+    async def dispatch(self, request, call_next):  # type: ignore[override]
+        if not _is_demo_mode_enabled():
+            return await call_next(request)
+
+        method = request.method.upper()
+        if method in self._safe_methods:
+            return await call_next(request)
+
+        path = _normalize_request_path(request.url.path)
+        should_block = (
+            method == "DELETE"
+            or path in self._write_block_exact_paths
+            or _starts_with_any(path, self._write_block_prefixes)
+            or any(token in path for token in self._write_block_contains)
+        )
+        if not should_block:
+            return await call_next(request)
+
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": DEMO_MODE_BLOCKED_DETAIL,
+                "code": "demo_mode_read_only",
+            },
+        )
 
 
 class CredentialedWildcardCORSMiddleware(BaseHTTPMiddleware):

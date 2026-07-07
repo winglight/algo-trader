@@ -5,6 +5,7 @@ import src.strategy_studio_service.api as strategy_studio_api
 from src.strategy_studio_service.api import _research_source_id_from_workflow_metadata
 from src.strategy_studio_service.application import (
     _effective_coded_signal_execution_mode,
+    _should_auto_configure_redis,
     _studio_redis_channel_mappings,
     _studio_redis_forward_channels,
     _studio_websocket_allowed_topics,
@@ -63,9 +64,9 @@ def test_strategy_studio_notifications_use_isolated_redis_channel() -> None:
 
     assert "notifications" in _studio_websocket_allowed_topics(channels)
     assert "notifications" not in _studio_redis_forward_channels(channels)
-    assert "strategy_studio.notifications" in _studio_redis_forward_channels(channels)
+    assert "cloud.strategy_studio.notifications" in _studio_redis_forward_channels(channels)
     assert _studio_redis_channel_mappings() == {
-        "strategy_studio.notifications": "notifications",
+        "cloud.strategy_studio.notifications": "notifications",
     }
 
 
@@ -86,6 +87,20 @@ def test_strategy_studio_websocket_accepts_notifications_subscription() -> None:
         "action": "subscribe",
         "topics": ["notifications"],
     }
+
+
+def test_strategy_studio_redis_requires_dedicated_url() -> None:
+    inherited_only = load_strategy_studio_service_settings(
+        {"REDIS_URL": "redis://127.0.0.1:6379/0"}
+    )
+    dedicated = load_strategy_studio_service_settings(
+        {"STRATEGY_STUDIO_REDIS_URL": "redis://127.0.0.1:6379/2"}
+    )
+
+    assert inherited_only.redis_url is None
+    assert _should_auto_configure_redis(inherited_only, {}) is False
+    assert dedicated.redis_url == "redis://127.0.0.1:6379/2"
+    assert _should_auto_configure_redis(dedicated, {}) is True
 
 
 def test_strategy_studio_websocket_auth_optional_can_be_disabled(monkeypatch) -> None:

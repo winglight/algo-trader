@@ -332,9 +332,12 @@ async def build_system_info_payload(app, request_id: str | None = None) -> dict[
         image_tag = await _fetch_container_image_tag()
         if image_tag:
             display_version = image_tag
+    app_env = os.environ.get("APP_ENV", "").strip()
     return {
         "name": settings.app_name,
         "version": settings.version,
+        "app_env": app_env or None,
+        "demo_mode": app_env.lower() == "demo",
         "display_version": display_version,
         "debug": settings.debug,
         "docs_url": settings.docs_url,

@@ -1164,7 +1164,7 @@ def test_evaluate_source_task_keeps_parse_failed_status_for_array_payload() -> N
         notification_event = next(
             payload
             for channel, payload in publisher.messages
-            if channel == "strategy_studio.notifications"
+            if channel == "cloud.strategy_studio.notifications"
         )
         assert notification_event["metadata"]["event"] == "research.evaluation.failed"
 
