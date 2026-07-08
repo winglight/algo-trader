@@ -1158,7 +1158,6 @@ const buildRuleTemplateDetail = (ruleId: string): TemplateHoverDetail => {
         usage: 'Use when order quality matters as much as signal quality, especially in live mode.',
         strategyTypes: 'Live execution, fast intraday systems, automation with broker integration.'
       };
-    case 'max_open_positions':
     case 'max_symbol_position':
     case 'max_strategy_exposure':
       return {
@@ -1836,17 +1835,11 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
       usage: 'Set from account risk budget, instrument volatility, and expected daily trade count.',
       strategyTypes: 'Suggested: paper small accounts 200-500; larger accounts 0.5%-1.0% of daily risk capital.'
     },
-    'risk.maxOpenPositions': {
-      summary: 'Maximum number of concurrent open strategy positions.',
-      goal: 'Limits how many distinct symbols or position groups can be open at the same time.',
-      usage: 'Use this for basket breadth. Use max symbol position to cap contracts or shares in one symbol.',
-      strategyTypes: 'Suggested: 1 for single-symbol futures strategies; 2-4 for basket workflows.'
-    },
     'risk.maxSymbolPosition': {
       summary: 'Maximum allowed position quantity for one symbol.',
       goal: 'Prevents repeated same-direction entries from increasing one instrument beyond the intended size.',
-      usage: 'Set this to the maximum contracts or shares allowed per symbol, such as MNQ max 2 contracts.',
-      strategyTypes: 'Suggested: 1-2 for small futures strategies; raise only for explicit scale-in systems.'
+      usage: 'Template defaults set futures to 2 contracts and stocks to 100 shares.',
+      strategyTypes: 'Suggested: 2 for futures workflows; 100 for stock workflows unless the strategy explicitly scales differently.'
     },
     'risk.maxRiskPerTrade': {
       summary: 'Maximum allowed risk budget for one trade.',
@@ -2327,7 +2320,6 @@ const riskRuleGroupFor = (ruleId: string): 'preEntry' | 'order' | 'position' | '
   }
   if (
     [
-      'max_open_positions',
       'max_symbol_position',
       'max_strategy_exposure',
       'max_unrealized_loss',
@@ -2349,10 +2341,8 @@ const defaultRiskRuleParams = (ruleId: string): Record<string, unknown> => {
       return { maxTradesPerDay: 5 };
     case 'max_order_quantity':
       return { maxQuantity: 1 };
-    case 'max_open_positions':
-      return { maxOpenPositions: 1 };
     case 'max_symbol_position':
-      return { maxSymbolPosition: 1 };
+      return { maxSymbolPosition: 100 };
     case 'daily_max_loss':
       return { maxDailyLoss: 500 };
     case 'market_data_freshness_gate':
@@ -2446,7 +2436,6 @@ const formatHardStopSummary = (...candidates: Record<string, unknown>[]): { valu
 const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: number): string[] => {
   const dailyTradeParams = findRiskRuleParams(spec, 'preEntry', 'daily_trade_limit');
   const orderQuantityParams = findRiskRuleParams(spec, 'order', 'max_order_quantity');
-  const openPositionParams = findRiskRuleParams(spec, 'position', 'max_open_positions');
   const symbolPositionParams = findRiskRuleParams(spec, 'position', 'max_symbol_position');
   const riskPerTradeParams = findRiskRuleParams(spec, 'order', 'max_risk_per_trade');
   const dailyLossParams = findRiskRuleParams(spec, 'account', 'daily_max_loss');
@@ -2454,7 +2443,6 @@ const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: numbe
     `Schema: ${summarizeValue(spec.schemaVersion)}`,
     `Mode: ${summarizeValue(spec.mode)}`,
     `Max order qty: ${formatRuleValue(orderQuantityParams.maxQuantity)}`,
-    `Max open positions: ${formatRuleValue(openPositionParams.maxOpenPositions)}`,
     `Max symbol position: ${formatRuleValue(symbolPositionParams.maxSymbolPosition)}`,
     `Max trades/day: ${formatRuleValue(dailyTradeParams.maxTradesPerDay)}`,
     `Max risk/trade: ${formatRuleValue(riskPerTradeParams.maxRiskPerTrade)}`,
@@ -2772,6 +2760,24 @@ const firstFiniteNumber = (...values: unknown[]): number | null => {
 
 const symbolRoot = (symbol?: string | null): string => String(symbol ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
 
+const FUTURE_RISK_SYMBOL_ROOTS = ['MNQ', 'MES', 'MYM', 'M2K', 'RTY', 'NQ', 'ES', 'YM'];
+
+const defaultMaxSymbolPositionForWorkflow = (workflow?: StudioWorkflowDefinition | null): number => {
+  const instrumentType = String(workflow?.universeSpec?.instrumentType ?? workflow?.workflowConfig?.assetFamily ?? '').trim().toUpperCase();
+  const assetTokens = instrumentType.split(/[^A-Z0-9]+/).filter(Boolean);
+  if (['FUT', 'FUTURE', 'FUTURES', 'FOP', 'FUTOPT'].includes(instrumentType) || assetTokens.some((token) => ['FUT', 'FUTURE', 'FUTURES'].includes(token))) {
+    return 2;
+  }
+  if (['STK', 'STOCK', 'STOCKS', 'EQUITY', 'EQUITIES', 'ETF'].includes(instrumentType) || assetTokens.some((token) => ['STK', 'STOCK', 'EQUITY', 'ETF'].includes(token))) {
+    return 100;
+  }
+  const symbols = workflow?.universeSpec?.symbols ?? [];
+  if (symbols.some((symbol) => FUTURE_RISK_SYMBOL_ROOTS.some((root) => symbolRoot(symbol) === root || symbolRoot(symbol).startsWith(root)))) {
+    return 2;
+  }
+  return 100;
+};
+
 const inferSuggestedPriceTickSize = (
   symbol?: string | null,
   instrumentType?: string | null,
@@ -3086,13 +3092,18 @@ const subscriptionDisplayLabel = (subscription: StudioSubscriptionTargetDefiniti
     ? `${subscription.symbol}:${subscription.stream}:${subscription.timeframe ?? 'unknown'}`
     : `${subscription.symbol}:${subscription.stream}`;
 
-const DEFAULT_RISK_SPEC = {
+const buildDefaultRiskSpec = (workflow?: StudioWorkflowDefinition | null): Record<string, unknown> => ({
   schemaVersion: 'risk.v2',
   riskSpecId: 'risk.default.minimal_guardrails',
   enabled: true,
   mode: 'strategy_first',
   scope: 'strategy',
-  target: { workflowId: null, strategyId: null, symbols: [], assetClass: null },
+  target: {
+    workflowId: workflow?.workflowId ?? null,
+    strategyId: workflow?.metadata?.strategyId ?? workflow?.workflowId ?? null,
+    symbols: workflow?.universeSpec?.symbols ?? [],
+    assetClass: workflow?.universeSpec?.instrumentType ?? workflow?.workflowConfig?.assetFamily ?? null
+  },
   fallbackPolicy: {
     whenStrategyRiskMissing: 'reject_spec',
     whenSameSymbolConflicts: 'strategy_overrides_asset',
@@ -3106,14 +3117,18 @@ const DEFAULT_RISK_SPEC = {
       { ruleId: 'max_risk_per_trade.default', type: 'max_risk_per_trade', enabled: true, params: { maxRiskPerTrade: 100 } }
     ],
     position: [
-      { ruleId: 'max_open_positions.default', type: 'max_open_positions', enabled: true, params: { maxOpenPositions: 1 } },
-      { ruleId: 'max_symbol_position.default', type: 'max_symbol_position', enabled: true, params: { maxSymbolPosition: 1 } }
+      {
+        ruleId: 'max_symbol_position.default',
+        type: 'max_symbol_position',
+        enabled: true,
+        params: { maxSymbolPosition: defaultMaxSymbolPositionForWorkflow(workflow) }
+      }
     ],
     account: [{ ruleId: 'daily_max_loss.default', type: 'daily_max_loss', enabled: true, params: { maxDailyLoss: 500 } }]
   },
   arbitration: { decisionPolicy: 'most_restrictive', allowDegrade: true, blockOnCritical: true },
   telemetry: { emitDecisionTrace: true, emitRuleBreakdown: true }
-};
+});
 
 const DEFAULT_EE_SPEC = {
   schemaVersion: 'ee.v2',
@@ -4054,7 +4069,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       currentWorkflowDesignerSignature !== null &&
       currentWorkflowDesignerSignature !== workflowDesignerBaseline
     );
-  const currentRiskSpec = (workflowDraft?.runtimeSpecs?.riskSpec ?? DEFAULT_RISK_SPEC) as Record<string, unknown>;
+  const currentRiskSpec = (workflowDraft?.runtimeSpecs?.riskSpec ?? buildDefaultRiskSpec(workflowDraft)) as Record<string, unknown>;
   const currentEeSpec = (workflowDraft?.runtimeSpecs?.eeSpec ?? DEFAULT_EE_SPEC) as Record<string, unknown>;
   const currentOrderSpec = mergeOrderSpecDefaults(workflowDraft?.runtimeSpecs?.orderSpec as Record<string, unknown> | undefined);
   const currentSimulationSpec = normalizeSimulationSpec(workflowDraft?.simulationSpec as Record<string, unknown> | undefined);
@@ -7925,15 +7940,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     <option value="strategy_first">strategy_first</option>
                     <option value="legacy_first">legacy_first</option>
                   </select>
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Max open positions" detail={getSpecFieldDetail('risk.maxOpenPositions')}>
-                  <input
-                    className={styles.formInput}
-                    type="number"
-                    value={String(findRiskRuleParams(specEditorDraft, 'position', 'max_open_positions').maxOpenPositions ?? '')}
-                    onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'position', 'max_open_positions', { maxOpenPositions: Number(event.target.value || 0) }))}
-                    placeholder="Max open positions"
-                  />
                 </FieldInfoWrap>
                 <FieldInfoWrap label="Max symbol position" detail={getSpecFieldDetail('risk.maxSymbolPosition')}>
                   <input

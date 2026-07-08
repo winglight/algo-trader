@@ -175,6 +175,43 @@ def test_default_risk_and_ee_specs_are_validator_clean() -> None:
     assert [issue.model_dump() for issue in validate_strategy_spec_risk_ee(spec)] == []
 
 
+def test_default_risk_spec_uses_asset_specific_symbol_position_limit() -> None:
+    futures_spec = build_minimal_risk_management_spec(
+        workflow_id="wf-futures",
+        strategy_id="strategy-futures",
+        symbols=["MNQ"],
+        asset_class="futures",
+    )
+    stock_spec = build_minimal_risk_management_spec(
+        workflow_id="wf-stock",
+        strategy_id="strategy-stock",
+        symbols=["AAPL"],
+        asset_class="stock",
+    )
+
+    futures_position_rules = futures_spec["rules"]["position"]
+    stock_position_rules = stock_spec["rules"]["position"]
+
+    assert all(rule["type"] != "max_open_positions" for rule in futures_position_rules)
+    assert all(rule["type"] != "max_open_positions" for rule in stock_position_rules)
+    assert futures_position_rules == [
+        {
+            "ruleId": "max_symbol_position.default",
+            "type": "max_symbol_position",
+            "enabled": True,
+            "params": {"maxSymbolPosition": 2},
+        }
+    ]
+    assert stock_position_rules == [
+        {
+            "ruleId": "max_symbol_position.default",
+            "type": "max_symbol_position",
+            "enabled": True,
+            "params": {"maxSymbolPosition": 100},
+        }
+    ]
+
+
 def test_missing_strategy_ee_requires_explicit_legacy_fallback() -> None:
     spec = _spec({"schemaVersion": "ee.v2", "eeSpecId": "ee.invalid", "strategyEESpec": None})
 

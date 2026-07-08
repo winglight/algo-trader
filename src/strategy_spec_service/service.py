@@ -7247,14 +7247,14 @@ class StrategySpecService:
         current = cls._mapping(spec)
         daily_trade = cls._runtime_rule_params(current, "preEntry", "daily_trade_limit")
         order_quantity = cls._runtime_rule_params(current, "order", "max_order_quantity")
-        open_position = cls._runtime_rule_params(current, "position", "max_open_positions")
+        symbol_position = cls._runtime_rule_params(current, "position", "max_symbol_position")
         risk_per_trade = cls._runtime_rule_params(current, "order", "max_risk_per_trade")
         daily_loss = cls._runtime_rule_params(current, "account", "daily_max_loss")
         return [
             f"schema {current.get('schemaVersion') or 'legacy'}",
             f"mode {current.get('mode') or 'unspecified'}",
             f"max order qty {cls._runtime_rule_value(order_quantity.get('maxQuantity'))}",
-            f"max open positions {cls._runtime_rule_value(open_position.get('maxOpenPositions'))}",
+            f"max symbol position {cls._runtime_rule_value(symbol_position.get('maxSymbolPosition'))}",
             f"max trades/day {cls._runtime_rule_value(daily_trade.get('maxTradesPerDay'))}",
             f"max risk/trade {cls._runtime_rule_value(risk_per_trade.get('maxRiskPerTrade'))}",
             f"daily max loss {cls._runtime_rule_value(daily_loss.get('maxDailyLoss'))}",

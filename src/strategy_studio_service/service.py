@@ -47,6 +47,7 @@ from src.common.risk_ee_spec import (
     get_ee_rule_registry,
     get_ee_template_registry,
     get_risk_rule_registry,
+    resolve_default_max_symbol_position,
     validate_strategy_spec_risk_ee,
 )
 from src.common.workflow_timeframes import normalize_workflow_payload_timeframes, normalize_workflow_timeframe_token
@@ -1263,15 +1264,10 @@ class StrategyStudioService:
                         }
                     )
                 if risk_spec.get("maxOpenPositions") is not None:
-                    rules["position"][0]["params"]["maxOpenPositions"] = risk_spec.get("maxOpenPositions")
-                    rules["position"].append(
-                        {
-                            "ruleId": "max_symbol_position.default",
-                            "type": "max_symbol_position",
-                            "enabled": True,
-                            "params": {"maxSymbolPosition": risk_spec.get("maxOpenPositions")},
-                        }
-                    )
+                    for rule in rules["position"]:
+                        if str(rule.get("type") or "") == "max_symbol_position":
+                            rule["params"]["maxSymbolPosition"] = risk_spec.get("maxOpenPositions")
+                            break
                 if risk_spec.get("maxDailyLoss") is not None:
                     rules["account"].append(
                         {
@@ -1576,7 +1572,7 @@ class StrategyStudioService:
         elif kind in {"risk", "ee", "order"}:
             runtime_specs = next_workflow.runtime_specs.model_copy(deep=True)
             if kind == "risk":
-                runtime_specs.risk_spec = dict(draft)
+                runtime_specs.risk_spec = self._normalize_workflow_risk_position_limits(next_workflow, draft)
             elif kind == "ee":
                 runtime_specs.ee_spec = dict(draft)
             else:
@@ -1593,7 +1589,7 @@ class StrategyStudioService:
     ) -> dict[str, Any]:
         workflow = self._get_workflow_draft(workflow_id)
         if kind == "risk":
-            spec = dict(workflow.runtime_specs.risk_spec or {})
+            spec = self._normalize_workflow_risk_position_limits(workflow, workflow.runtime_specs.risk_spec or {})
             return {key: spec[key] for key in ("schemaVersion", "riskSpecId", "mode", "rules") if key in spec}
         if kind == "ee":
             spec = dict(workflow.runtime_specs.ee_spec or {})
@@ -1613,6 +1609,49 @@ class StrategyStudioService:
                 if key in spec
             }
         raise ValueError(f"Unsupported spec editor kind: {kind}")
+
+    @staticmethod
+    def _normalize_workflow_risk_position_limits(
+        workflow: StrategyStudioWorkflowDefinition,
+        risk_spec: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        spec = dict(risk_spec)
+        rules = dict(spec.get("rules") or {}) if isinstance(spec.get("rules"), Mapping) else {}
+        position_rules = list(rules.get("position") or []) if isinstance(rules.get("position"), list) else []
+        normalized_position_rules: list[Any] = []
+        symbol_limit_rule: dict[str, Any] | None = None
+        for rule in position_rules:
+            if not isinstance(rule, Mapping):
+                normalized_position_rules.append(rule)
+                continue
+            rule_type = str(rule.get("type") or rule.get("ruleType") or "").strip()
+            if rule_type == "max_open_positions":
+                continue
+            next_rule = dict(rule)
+            if rule_type == "max_symbol_position" and symbol_limit_rule is None:
+                symbol_limit_rule = next_rule
+            normalized_position_rules.append(next_rule)
+        default_limit = resolve_default_max_symbol_position(
+            asset_class=workflow.universe_spec.instrument_type or workflow.workflow_config.asset_family,
+            symbols=list(workflow.universe_spec.symbols or []),
+        )
+        if symbol_limit_rule is None:
+            normalized_position_rules.append(
+                {
+                    "ruleId": "max_symbol_position.default",
+                    "type": "max_symbol_position",
+                    "enabled": True,
+                    "params": {"maxSymbolPosition": default_limit},
+                }
+            )
+        else:
+            params = dict(symbol_limit_rule.get("params") or {}) if isinstance(symbol_limit_rule.get("params"), Mapping) else {}
+            if params.get("maxSymbolPosition") is None:
+                params["maxSymbolPosition"] = default_limit
+            symbol_limit_rule["params"] = params
+        rules["position"] = normalized_position_rules
+        spec["rules"] = rules
+        return spec
 
     def apply_workflow_node_config_patch(
         self,
@@ -3511,6 +3550,7 @@ class StrategyStudioService:
                     **({"status": UNIMPLEMENTED_STATUS} if rule_id in UNIMPLEMENTED_RISK_SPEC_SETTINGS else {}),
                 }
                 for rule_id in sorted(get_risk_rule_registry())
+                if rule_id != "max_open_positions"
             ]
             return StrategyStudioSpecTemplateListResponse(kind="risk", items=items)
         items = [
@@ -3539,6 +3579,7 @@ class StrategyStudioService:
                 "notes": "Strategy Studio local SPEC V2 runtime rule contract.",
             }
             for rule_type in sorted(get_risk_rule_registry())
+            if rule_type != "max_open_positions"
         ]
         exit_templates = [
             {
