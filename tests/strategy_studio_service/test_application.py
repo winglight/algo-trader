@@ -19,7 +19,13 @@ from src.strategy_studio_service.config import (
 )
 from src.strategy_studio_service.repository import StrategyStudioWorkflowDefinitionStore, StrategyStudioWorkspaceStore
 from src.strategy_studio_service.research_schemas import StudioResearchBatchRunSummary
-from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition, StrategyStudioWorkflowNode
+from src.strategy_studio_service.schemas import (
+    StrategyStudioSpecMigrationResponse,
+    StrategyStudioWorkflowDefinition,
+    StrategyStudioWorkflowDetailResponse,
+    StrategyStudioWorkflowListResponse,
+    StrategyStudioWorkflowNode,
+)
 from src.strategy_studio_service.service import StrategyStudioService
 
 
@@ -111,6 +117,76 @@ def test_strategy_studio_uses_cloud_service_registry_by_default() -> None:
 
     assert settings.service_discovery_registry_key == "cloud:services:registry"
     assert settings.service_registry_key == "cloud:services:registry"
+
+
+def test_cloud_workflow_list_requires_authenticated_owner_scope(monkeypatch) -> None:
+    class _Service:
+        def list_workflows(self, **_kwargs):  # type: ignore[no-untyped-def]
+            return StrategyStudioWorkflowListResponse(items=[])
+
+    monkeypatch.setattr(strategy_studio_api, "_get_service", lambda _request: _Service())
+    app = FastAPI()
+    app.include_router(strategy_studio_api.router)
+    client = TestClient(app)
+
+    missing = client.get("/strategy-studio/workflows")
+    guest = client.get(
+        "/strategy-studio/workflows",
+        headers={"X-Cloud-User-Id": "guest", "X-Cloud-Tenant-Id": "public-cloud"},
+    )
+
+    assert missing.status_code == 401
+    assert guest.status_code == 401
+
+
+def test_cloud_workflow_write_routes_pass_authenticated_owner_scope(monkeypatch) -> None:
+    calls: list[tuple[str, str, str]] = []
+    workflow = StrategyStudioWorkflowDefinition(workflowId="wf-cloud", name="Cloud Workflow", nodes=[], edges=[])
+
+    class _Service:
+        async def update_workflow_metadata(self, _workflow, *, owner_user_id, tenant_id):  # type: ignore[no-untyped-def]
+            calls.append(("metadata", owner_user_id, tenant_id))
+            return StrategyStudioWorkflowDetailResponse(
+                workflow=workflow,
+                ownerUserId=owner_user_id,
+                tenantId=tenant_id,
+            )
+
+        async def archive_workflow(self, _workflow_id, *, owner_user_id, tenant_id):  # type: ignore[no-untyped-def]
+            calls.append(("archive", owner_user_id, tenant_id))
+            return StrategyStudioWorkflowDetailResponse(
+                workflow=workflow,
+                ownerUserId=owner_user_id,
+                tenantId=tenant_id,
+            )
+
+        async def migrate_workflow_spec_v2(self, _workflow_id, _payload, *, owner_user_id, tenant_id):  # type: ignore[no-untyped-def]
+            calls.append(("migrate", owner_user_id, tenant_id))
+            return StrategyStudioSpecMigrationResponse(
+                migrationId="risk-ee-v2-test",
+                changedPaths=[],
+                workflow=workflow,
+            )
+
+    monkeypatch.setattr(strategy_studio_api, "_get_service", lambda _request: _Service())
+    app = FastAPI()
+    app.include_router(strategy_studio_api.router)
+    client = TestClient(app)
+    headers = {"X-Cloud-User-Id": "user_cloud", "X-Cloud-Tenant-Id": "tenant_cloud"}
+    payload = {"workflow": workflow.model_dump(by_alias=True)}
+
+    metadata = client.put("/strategy-studio/workflows/wf-cloud/metadata", headers=headers, json=payload)
+    archive = client.post("/strategy-studio/workflows/wf-cloud/archive", headers=headers)
+    migrate = client.post("/strategy-studio/workflows/wf-cloud/migrate-spec-v2", headers=headers, json={"apply": True})
+
+    assert metadata.status_code == 200
+    assert archive.status_code == 200
+    assert migrate.status_code == 200
+    assert calls == [
+        ("metadata", "user_cloud", "tenant_cloud"),
+        ("archive", "user_cloud", "tenant_cloud"),
+        ("migrate", "user_cloud", "tenant_cloud"),
+    ]
 
 
 def test_strategy_studio_websocket_auth_optional_can_be_disabled(monkeypatch) -> None:

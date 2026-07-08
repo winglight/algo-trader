@@ -2057,6 +2057,8 @@ class StrategyStudioService:
         self,
         workflow: StrategyStudioWorkflowDefinition,
         *,
+        owner_user_id: str,
+        tenant_id: str,
         source_workspace_id: str | None = None,
     ) -> StrategyStudioWorkflowDetailResponse:
         workspace, existing = self._find_workflow(workflow.workflow_id)
@@ -2084,6 +2086,8 @@ class StrategyStudioService:
             await self._workflow_store.save_workflow(
                 updated,
                 source_workspace_id=workspace.workspace_id,
+                owner_user_id=owner_user_id,
+                tenant_id=tenant_id,
                 record_version=False,
             )
 
@@ -2101,6 +2105,8 @@ class StrategyStudioService:
         self,
         workflow_id: str,
         *,
+        owner_user_id: str,
+        tenant_id: str,
         source_workspace_id: str | None = None,
     ) -> StrategyStudioWorkflowDetailResponse:
         workspace, workflow = self._find_workflow(workflow_id)
@@ -2112,6 +2118,8 @@ class StrategyStudioService:
             await self._workflow_store.save_workflow(
                 archived,
                 source_workspace_id=workspace.workspace_id,
+                owner_user_id=owner_user_id,
+                tenant_id=tenant_id,
                 record_version=False,
             )
         workspace.selected_workflow_id = None if workspace.selected_workflow_id == workflow_id else workspace.selected_workflow_id
@@ -4337,6 +4345,9 @@ class StrategyStudioService:
         self,
         workflow_id: str,
         request: StrategyStudioSpecMigrationRequest,
+        *,
+        owner_user_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> StrategyStudioSpecMigrationResponse:
         workspace, workflow = self._find_workflow(workflow_id)
         before_spec = self._build_strategy_spec(workflow)
@@ -4344,7 +4355,14 @@ class StrategyStudioService:
         after_spec = self._build_strategy_spec(migrated)
         applied = False
         if request.apply and changed_paths:
-            await self.save_workflow(migrated, source_workspace_id=workspace.workspace_id)
+            if not owner_user_id or not tenant_id:
+                raise ValueError("cloud user scope is required to save workflow migration")
+            await self.save_workflow(
+                migrated,
+                source_workspace_id=workspace.workspace_id,
+                owner_user_id=owner_user_id,
+                tenant_id=tenant_id,
+            )
             applied = True
         return StrategyStudioSpecMigrationResponse(
             migrationId=f"risk-ee-v2-{uuid4().hex[:12]}",

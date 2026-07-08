@@ -521,10 +521,10 @@ def _cloud_worker_context(request: Request) -> dict[str, str]:
 def _cloud_owner_scope(request: Request) -> tuple[str, str]:
     user_id = str(request.headers.get("x-cloud-user-id") or "").strip()
     tenant_id = str(request.headers.get("x-cloud-tenant-id") or "").strip()
-    if user_id == "guest" or not user_id:
-        user_id = "user_admin"
-    if tenant_id == "public-cloud" or not tenant_id:
-        tenant_id = "tenant_admin"
+    if not user_id or not tenant_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Cloud session is required")
+    if user_id in {"guest", "user_admin"} or tenant_id in {"public-cloud", "tenant_admin"}:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Cloud user session is required")
     return user_id, tenant_id
 
 
@@ -933,8 +933,11 @@ async def update_workflow_metadata(
     workflow = payload.workflow.model_copy(deep=True)
     workflow.workflow_id = workflow_id
     try:
+        owner_user_id, tenant_id = _cloud_owner_scope(request)
         return _safe_workflow_detail(await _get_service(request).update_workflow_metadata(
             workflow,
+            owner_user_id=owner_user_id,
+            tenant_id=tenant_id,
         ))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
@@ -949,7 +952,12 @@ async def archive_workflow(
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        return _safe_workflow_detail(await _get_service(request).archive_workflow(workflow_id))
+        owner_user_id, tenant_id = _cloud_owner_scope(request)
+        return _safe_workflow_detail(await _get_service(request).archive_workflow(
+            workflow_id,
+            owner_user_id=owner_user_id,
+            tenant_id=tenant_id,
+        ))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
@@ -1374,6 +1382,7 @@ async def delete_workflow(
     workflow_id: str,
     request: Request,
 ) -> dict[str, bool]:
+    _cloud_owner_scope(request)
     deleted = await _get_service(request).delete_workflow(workflow_id)
     return {"deleted": deleted}
 
@@ -1603,7 +1612,13 @@ async def migrate_workflow_spec_v2(
     payload: StrategyStudioSpecMigrationRequest,
 ) -> StrategyStudioSpecMigrationResponse:
     try:
-        return await _get_service(request).migrate_workflow_spec_v2(workflow_id, payload)
+        owner_user_id, tenant_id = _cloud_owner_scope(request)
+        return await _get_service(request).migrate_workflow_spec_v2(
+            workflow_id,
+            payload,
+            owner_user_id=owner_user_id,
+            tenant_id=tenant_id,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValueError as exc:
