@@ -172,6 +172,7 @@ const entries: TranslationEntry[] = [
   { en: 'execution', zh: '执行' },
   { en: 'strategy', zh: '策略' },
   { en: 'output', zh: '输出' },
+  { en: 'planning', zh: '计划' },
   { en: 'workflow', zh: 'Workflow' },
   { en: 'general', zh: '通用' },
   { en: 'uncategorized', zh: '未分类' },

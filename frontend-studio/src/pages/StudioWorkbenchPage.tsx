@@ -5305,13 +5305,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       try {
         const response = await applyWorkflowDesignerPatch(selectedWorkflowId, payload);
         setValidationResult(response);
-        if (!response.ok || response.issues.some((issue) => issue.severity === 'error')) {
-          setError(response.issues.find((issue) => issue.severity === 'error')?.message ?? 'Workflow validation failed.');
-          return null;
-        }
         setWorkflowDraft(response.normalizedWorkflow);
         setWorkflowDesignerDirtyFromBackend(Boolean(response.isDirty));
-        setError(null);
+        const blockingIssue = response.issues.find((issue) => issue.severity === 'error');
+        setError(blockingIssue?.message ?? null);
         return response;
       } catch (patchError) {
         setError(patchError instanceof Error ? patchError.message : 'Failed to update workflow designer.');

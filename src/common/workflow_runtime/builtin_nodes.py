@@ -338,8 +338,8 @@ class ExecutionTradeSignalBatchNode(_RunnerBackedNode):
     DEFINITION = StrategyStudioNodeDefinition(
         nodeType="execution.trade_signal_batch",
         title="Trade Signal Batch",
-        category="execution",
-        description="将 decision_result 标准化为 trade_signal_batch。",
+        category="output",
+        description="将 decision_result 标准化为可发布 workflow 的 trade_signal_batch 最终输出。",
         inputKeys=["decision"],
         configSchema={"required": []},
         uiSchema={"fields": []},

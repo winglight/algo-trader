@@ -1807,7 +1807,7 @@ class StrategyStudioService:
             next_workflow.edges = [edge for index, edge in enumerate(next_workflow.edges) if index != edge_index]
         else:
             raise ValueError(f"Unsupported designer operation: {operation}")
-        return self._validate_and_store_workflow_draft(workflow_id, next_workflow)
+        return self._validate_and_store_workflow_draft(workflow_id, next_workflow, allow_validation_errors=True)
 
     @staticmethod
     def _build_designer_node_id(node_type: str, existing_ids: set[str]) -> str:
@@ -1859,10 +1859,12 @@ class StrategyStudioService:
         self,
         workflow_id: str,
         workflow: StrategyStudioWorkflowDefinition,
+        *,
+        allow_validation_errors: bool = False,
     ) -> StrategyStudioWorkflowValidateResponse:
         workflow.workflow_id = workflow_id
         response = self.validate_workflow(StrategyStudioWorkflowValidateRequest(workflow=workflow, workflowId=workflow_id))
-        if response.ok and not any(item.severity == "error" for item in response.issues):
+        if allow_validation_errors or (response.ok and not any(item.severity == "error" for item in response.issues)):
             self._workflow_drafts[workflow_id] = response.normalized_workflow.model_copy(deep=True)
         return response
 
