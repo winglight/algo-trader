@@ -133,7 +133,17 @@ class _CapturingWorkflowRepository(StrategyStudioWorkflowDefinitionRepository):
         super().__init__(lambda: None)  # type: ignore[arg-type]
         self.payloads: list[dict[str, Any]] = []
 
-    async def save_workflow(self, workflow, *, source_workspace_id, record_version=True, change_note=None, storage_payload=None):  # type: ignore[override, no-untyped-def]
+    async def save_workflow(  # type: ignore[override, no-untyped-def]
+        self,
+        workflow,
+        *,
+        source_workspace_id,
+        owner_user_id="user_admin",
+        tenant_id="tenant_admin",
+        record_version=True,
+        change_note=None,
+        storage_payload=None,
+    ):
         assert storage_payload is not None
         self.payloads.append({
             "workflowId": workflow.workflow_id,

@@ -66,6 +66,7 @@ import {
   fetchSpecTemplates,
   fetchStageJob,
   fetchWorkflowDetail,
+  fetchWorkflowNodeConfigs,
   fetchWorkflowSpecEditorDraft,
   fetchWorkflowVersionDetail,
   fetchWorkflowVersions,
@@ -115,6 +116,7 @@ import {
   type StudioWorkflowDefinition,
   type StudioWorkflowDetailResponse,
   type StudioWorkflowEdgeDefinition,
+  type StudioWorkflowNodeConfigProjectionResponse,
   type StudioWorkflowNodeDefinition,
   type StudioWorkflowNodeRun,
   type StudioWorkflowRunState,
@@ -1057,6 +1059,32 @@ const simulationSpecForWorkflow = (workflow?: StudioWorkflowDefinition | null): 
   return firstRecord(workflow?.simulationSpec, rawWorkflow.simulation_spec);
 };
 
+const applyNodeConfigProjection = (
+  workflow: StudioWorkflowDefinition,
+  projection: StudioWorkflowNodeConfigProjectionResponse
+): StudioWorkflowDefinition => {
+  const configByNodeId = new Map(projection.nodes.map((node) => [node.nodeId, cloneJson(node.config)]));
+  return {
+    ...workflow,
+    nodes: workflow.nodes.map((node) => (
+      configByNodeId.has(node.nodeId)
+        ? { ...node, config: configByNodeId.get(node.nodeId) as Record<string, unknown> }
+        : node
+    ))
+  };
+};
+
+const fetchWorkflowDetailWithNodeConfigs = async (workflowId: string): Promise<StudioWorkflowDetailResponse> => {
+  const [response, nodeConfigProjection] = await Promise.all([
+    fetchWorkflowDetail(workflowId),
+    fetchWorkflowNodeConfigs(workflowId)
+  ]);
+  return {
+    ...response,
+    workflow: applyNodeConfigProjection(response.workflow, nodeConfigProjection)
+  };
+};
+
 const deepMergeRecord = (base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> => {
   const merged: Record<string, unknown> = { ...base };
   Object.entries(patch).forEach(([key, value]) => {
@@ -1066,57 +1094,6 @@ const deepMergeRecord = (base: Record<string, unknown>, patch: Record<string, un
       : cloneJson(value);
   });
   return merged;
-};
-
-const setNestedConfigPreviewValue = (
-  target: Record<string, unknown>,
-  path: string[],
-  value: unknown
-) => {
-  if (!path.length) {
-    return;
-  }
-  let cursor = target;
-  path.slice(0, -1).forEach((segment) => {
-    const current = asRecord(cursor[segment]);
-    if (current === cursor[segment]) {
-      cursor = current;
-      return;
-    }
-    const next: Record<string, unknown> = {};
-    cursor[segment] = next;
-    cursor = next;
-  });
-  cursor[path[path.length - 1]] = value;
-};
-
-const materializeConfigForDisplay = (
-  config: Record<string, unknown>,
-  definition: StudioNodeRegistryResponse['items'][number] | null | undefined
-): Record<string, unknown> => {
-  if (Object.keys(config).length > 0 || !definition) {
-    return config;
-  }
-  const preview: Record<string, unknown> = {};
-  const properties = asRecord(definition.configSchema?.properties);
-  Object.entries(properties).forEach(([key, schema]) => {
-    const schemaRecord = asRecord(schema);
-    preview[key] = schemaRecord.default ?? '';
-  });
-  (definition.configUiSchema?.fields ?? []).forEach((field) => {
-    const path = field.name.split('.').filter(Boolean);
-    if (!path.length || getConfigValueAtPath(preview, path) !== undefined) {
-      return;
-    }
-    const schemaDefault = asRecord(getSchemaForConfigPath(definition.configSchema, path)).default;
-    setNestedConfigPreviewValue(preview, path, schemaDefault ?? '');
-  });
-  (COMMON_CONFIG_KEY_OPTIONS[definition.nodeType] ?? []).forEach((key) => {
-    if (preview[key] === undefined) {
-      preview[key] = '';
-    }
-  });
-  return preview;
 };
 
 const applySimulationRecommendationOperations = (
@@ -2449,6 +2426,33 @@ const findRiskRule = (spec: Record<string, unknown>, ruleId: string): Record<str
     }
   }
   return null;
+};
+
+type RiskRuleEditorItem = {
+  key: string;
+  group: 'preEntry' | 'order' | 'position' | 'account';
+  ruleId: string;
+  normalized: string;
+  rule: Record<string, unknown>;
+};
+
+const riskRuleEditorItems = (spec: Record<string, unknown>): RiskRuleEditorItem[] => {
+  const rules = asRecord(spec.rules);
+  const items: RiskRuleEditorItem[] = [];
+  (['preEntry', 'order', 'position', 'account'] as const).forEach((group) => {
+    asArray(rules[group]).forEach((rule, index) => {
+      const ruleId = String(rule.ruleId ?? rule.type ?? `${group}.${index}`).trim() || `${group}.${index}`;
+      const normalized = normalizeRiskRuleId(String(rule.type ?? ruleId));
+      items.push({
+        key: `${group}:${ruleId}:${index}`,
+        group,
+        ruleId,
+        normalized,
+        rule
+      });
+    });
+  });
+  return items;
 };
 
 const setRiskRuleEnabled = (spec: Record<string, unknown>, ruleId: string, enabled: boolean): Record<string, unknown> => {
@@ -4103,10 +4107,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     () => nodeRegistry.find((item) => item.nodeType === selectedEditorNode?.type) ?? null,
     [nodeRegistry, selectedEditorNode]
   );
-  const selectedEditorNodeConfigForDisplay = useMemo(
-    () => materializeConfigForDisplay(asRecord(selectedEditorNode?.config), selectedEditorNodeDefinition),
-    [selectedEditorNode, selectedEditorNodeDefinition]
-  );
   const selectedStageState = stageJobs[selectedStageId];
   const groupedNodeRegistry = useMemo(() => {
     const groups = new Map<string, StudioNodeRegistryResponse['items']>();
@@ -4139,6 +4139,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const visibleRiskTemplates = useMemo(
     () => riskTemplates.filter((template) => !isUnimplementedStatus(template.status)),
     [riskTemplates]
+  );
+  const currentRiskRuleEditorItems = useMemo(
+    () => riskRuleEditorItems(specEditorKind === 'risk' ? specEditorDraft : {}),
+    [specEditorDraft, specEditorKind]
   );
   const visibleEeTemplates = useMemo(
     () => eeTemplates.filter((template) => !isUnimplementedStatus(template.status)),
@@ -4633,7 +4637,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       try {
         const workspaceId = workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID;
         const [response, specResponse] = await Promise.all([
-          fetchWorkflowDetail(selectedWorkflowId),
+          fetchWorkflowDetailWithNodeConfigs(selectedWorkflowId),
           fetchSpecSummary({ workspaceId, workflowId: selectedWorkflowId })
         ]);
         if (cancelled) {
@@ -6366,7 +6370,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       if (!workflowId) {
         return false;
       }
-      const response = await fetchWorkflowDetail(workflowId);
+      const response = await fetchWorkflowDetailWithNodeConfigs(workflowId);
       setWorkflowDetail(response);
       setWorkflowDraft(response.workflow);
       setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
@@ -7992,32 +7996,28 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   </button>
                 </TemplateInfoWrap>
               </div>
-              {visibleRiskTemplates.length ? (
+              {currentRiskRuleEditorItems.length ? (
                 <div className={styles.ruleToggleGrid}>
-                  {visibleRiskTemplates.slice(0, 10).map((template) => {
-                    const ruleId = String(template.ruleId);
-                    const rule = findRiskRule(specEditorDraft, ruleId);
-                    const enabled = rule !== null && rule.enabled !== false;
-                    const params = { ...defaultRiskRuleParams(ruleId), ...asRecord(rule?.params) };
-                    const group = riskRuleGroupFor(ruleId);
-                    const normalized = normalizeRiskRuleId(ruleId);
+                  {currentRiskRuleEditorItems.map((item) => {
+                    const enabled = item.rule.enabled !== false;
+                    const params = { ...defaultRiskRuleParams(item.normalized), ...asRecord(item.rule.params) };
                     return (
-                      <div key={ruleId} className={styles.ruleEditorCard}>
-                        <TemplateInfoWrap label={ruleId} detail={getRiskTemplateDetail(ruleId)}>
+                      <div key={item.key} className={styles.ruleEditorCard}>
+                        <TemplateInfoWrap label={item.ruleId} detail={getRiskTemplateDetail(item.normalized)}>
                           <label className={styles.ruleEditorToggle}>
                             <input
                               type="checkbox"
                               checked={enabled}
-                              onChange={(event) => setSpecEditorDraft((current) => setRiskRuleEnabled(current, ruleId, event.target.checked))}
+                              onChange={(event) => setSpecEditorDraft((current) => setRiskRuleEnabled(current, item.normalized, event.target.checked))}
                             />
-                            <span>{ruleId}</span>
+                            <span>{item.ruleId}</span>
                           </label>
                         </TemplateInfoWrap>
                         {enabled && Object.keys(params).length ? (
                           <div className={styles.ruleParamGrid}>
                             {Object.entries(params).map(([paramKey, paramValue]) =>
                               renderRuleParamField(paramKey, paramValue, (value) =>
-                                setSpecEditorDraft((current) => updateRiskRuleParams(current, group, normalized, { [paramKey]: value }))
+                                setSpecEditorDraft((current) => updateRiskRuleParams(current, item.group, item.normalized, { [paramKey]: value }))
                               )
                             )}
                           </div>
@@ -9453,7 +9453,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     <code>{selectedEditorNode.nodeId}</code>
                   </div>
                   <div className={styles.configList} aria-label="Node config properties">
-                    {renderConfigRows(selectedEditorNodeConfigForDisplay)}
+                    {renderConfigRows(selectedEditorNode.config ?? {})}
                   </div>
                 </>
               ) : (

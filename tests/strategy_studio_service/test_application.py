@@ -19,6 +19,7 @@ from src.strategy_studio_service.config import (
 )
 from src.strategy_studio_service.repository import StrategyStudioWorkflowDefinitionStore, StrategyStudioWorkspaceStore
 from src.strategy_studio_service.research_schemas import StudioResearchBatchRunSummary
+from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition, StrategyStudioWorkflowNode
 from src.strategy_studio_service.service import StrategyStudioService
 
 
@@ -255,6 +256,45 @@ def test_default_trendtracker_workflow_provisioning_is_user_scoped_and_idempoten
         if owner_user_id == "user_trial" and tenant_id == "tenant_trial"
     ]
     assert len(scoped_records) == 1
+
+
+def test_workflow_node_config_projection_returns_real_config_while_detail_is_safe(tmp_path) -> None:
+    workspace_store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json", workspace_store=workspace_store)
+    service = StrategyStudioService(
+        workspace_store=workspace_store,
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-node-config-projection",
+        name="Node Config Projection",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="features_5m",
+                type="feature.indicator_pack",
+                title="Features 5m",
+                config={"hmaLen": 55, "rsiLen": 14},
+            )
+        ],
+    )
+    asyncio.run(workflow_store.save_workflow(workflow, source_workspace_id="workspace_1"))
+    app = FastAPI()
+    app.include_router(strategy_studio_api.router)
+    app.state.strategy_studio_service = service
+    client = TestClient(app)
+
+    detail = client.get("/strategy-studio/workflows/wf-node-config-projection")
+    projection = client.get("/strategy-studio/workflows/wf-node-config-projection/node-configs")
+
+    assert detail.status_code == 200
+    assert detail.json()["workflow"]["nodes"][0]["config"] == {}
+    assert projection.status_code == 200
+    assert projection.json()["nodes"] == [
+        {"nodeId": "features_5m", "config": {"hmaLen": 55, "rsiLen": 14}}
+    ]
 
 
 def test_internal_default_workflow_route_requires_service_secret(tmp_path) -> None:

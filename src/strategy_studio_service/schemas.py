@@ -936,6 +936,20 @@ class StrategyStudioWorkflowDetailResponse(BaseModel):
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
+class StrategyStudioWorkflowNodeConfigProjection(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    node_id: str = Field(alias="nodeId")
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategyStudioWorkflowNodeConfigProjectionResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow_id: str = Field(alias="workflowId")
+    nodes: list[StrategyStudioWorkflowNodeConfigProjection] = Field(default_factory=list)
+
+
 class StrategyStudioWorkflowVersionSummary(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 

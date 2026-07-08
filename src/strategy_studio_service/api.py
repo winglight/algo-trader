@@ -31,6 +31,7 @@ from .schemas import (
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowDetailResponse,
     StrategyStudioWorkflowListResponse,
+    StrategyStudioWorkflowNodeConfigProjectionResponse,
     StrategyStudioWorkflowVersionListResponse,
     StrategyStudioWorkflowBindingResolutionResponse,
     StrategyStudioWorkspaceCreateRequest,
@@ -902,6 +903,20 @@ async def get_workflow_binding(
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
         return _safe_workflow_detail(_get_service(request).get_workflow_binding(workflow_id))
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+
+
+@router.get(
+    "/strategy-studio/workflows/{workflow_id}/node-configs",
+    response_model=StrategyStudioWorkflowNodeConfigProjectionResponse,
+)
+async def get_workflow_node_config_projection(
+    workflow_id: str,
+    request: Request,
+) -> StrategyStudioWorkflowNodeConfigProjectionResponse:
+    try:
+        return _get_service(request).get_workflow_node_config_projection(workflow_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 

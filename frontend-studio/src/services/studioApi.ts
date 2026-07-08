@@ -245,6 +245,14 @@ export interface StudioWorkflowDetailResponse {
   updatedAt?: string | null;
 }
 
+export interface StudioWorkflowNodeConfigProjectionResponse {
+  workflowId: string;
+  nodes: Array<{
+    nodeId: string;
+    config: Record<string, unknown>;
+  }>;
+}
+
 export interface StudioWorkflowVersionSummary {
   workflowId: string;
   version: number;
@@ -1207,6 +1215,12 @@ export function createWorkflowFromSource(payload: {
 export function fetchWorkflowDetail(workflowId: string) {
   return requestJson<StudioWorkflowDetailResponse>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}`
+  );
+}
+
+export function fetchWorkflowNodeConfigs(workflowId: string) {
+  return requestJson<StudioWorkflowNodeConfigProjectionResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/node-configs`
   );
 }
 

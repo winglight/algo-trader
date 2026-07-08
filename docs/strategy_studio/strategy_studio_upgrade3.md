@@ -179,13 +179,13 @@ spec_runtime_event
 
 ## 3.5 dataSubscriptionSpec
 
-`dataSubscriptionSpec.subscriptions` 中的 `bars` 项是 SPEC V2 workflow 的 timeframe 业务来源；`source.market_bars` / `input.market_bars` 节点只是同一订阅的图形化编辑入口。`executionProfile.timeframe`、`universeSpec.primaryTimeframe`、Risk / EE / Simulation 中的 `timeframe`、`monitorTimeframe`、`requiredTimeframe` 必须由该订阅周期派生同步。
+`dataSubscriptionSpec.subscriptions` 中的 `bars` 项是 SPEC V2 workflow 的 timeframe 业务来源；`source.market_bars` / `input.market_bars` 节点是这些订阅的图形化编辑入口。workflow 可以同时声明多个 bars 周期；`executionProfile.timeframe`、`universeSpec.primaryTimeframe`、Risk / EE / Simulation 中的 `timeframe`、`monitorTimeframe`、`requiredTimeframe` 必须由最小 bars 周期派生同步。
 
 约束：
 
-- 不允许在非市场数据节点中定义与 bars 订阅不同的主 timeframe；若节点保留 `config.timeframe`，必须与 market bars timeframe 一致。
-- 修改 symbol/timeframe 时，必须同步 market bars 节点、`dataSubscriptionSpec`、`executionProfile.subscriptionTargets`、`executionProfile.timeframe`、`universeSpec.primaryTimeframe`、Risk/EE/Simulation 中所有周期字段。
-- 如果多个 market bars 节点或节点 `config.timeframe` 不一致，validator 必须返回具体 JSON path；不得通过选择最小 timeframe 或旧订阅值来兜底。
+- 多个 market bars 节点和多个 bars 订阅可以使用不同周期，例如 `5m`、`1h`、`1d` 同时存在。
+- 修改主 timeframe 时，必须同步 `executionProfile.timeframe`、`universeSpec.primaryTimeframe`、Risk/EE/Simulation 中所有主周期派生字段。
+- validator 必须校验 workflow 主 timeframe 与 bars 订阅中的最小 timeframe 一致；不允许因为存在更高周期 bars 节点而报错，也不得把更高周期订阅强制覆盖成主周期。
 
 ```json
 {
