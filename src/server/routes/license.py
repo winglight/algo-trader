@@ -346,6 +346,31 @@ async def get_cloud_account_summary_compat(
     return await get_cloud_account_summary(request, user)
 
 
+@router.post("/license/cloud/revalidate", summary="Revalidate current cloud local environment binding")
+async def revalidate_cloud_license(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    try:
+        manager.revalidate_cloud_binding()
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    return await publish_license_snapshot(request)
+
+
+@compat_router.post("/license/cloud/revalidate", summary="Revalidate current cloud local environment binding")
+async def revalidate_cloud_license_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await revalidate_cloud_license(request, user)
+
+
 @router.post("/license/renew", summary="Renew the local runtime lease")
 async def renew_license(request: Request) -> dict[str, Any]:
     manager = get_license_manager(request)

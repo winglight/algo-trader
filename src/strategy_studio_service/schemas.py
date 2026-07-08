@@ -1149,6 +1149,7 @@ class StrategyStudioNodeDefinition(BaseModel):
     title: str
     category: str
     description: str
+    status: str | None = None
     input_keys: list[str] = Field(default_factory=list, alias="inputKeys")
     optional_input_keys: list[str] = Field(default_factory=list, alias="optionalInputKeys")
     config_schema: dict[str, Any] = Field(default_factory=dict, alias="configSchema")
@@ -1165,6 +1166,7 @@ class StrategyStudioNodeRegistryItem(BaseModel):
     title: str
     category: str
     description: str
+    status: str | None = None
     input_keys: list[str] = Field(default_factory=list, alias="inputKeys")
     optional_input_keys: list[str] = Field(default_factory=list, alias="optionalInputKeys")
     config_schema: dict[str, Any] = Field(default_factory=dict, alias="configSchema")

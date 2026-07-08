@@ -194,6 +194,28 @@ type TemplateHoverDetail = {
   strategyTypes: string;
 };
 
+const UNIMPLEMENTED_STATUS = '未实现';
+
+const isUnimplementedStatus = (status: unknown): boolean => (
+  typeof status === 'string' && status.trim() === UNIMPLEMENTED_STATUS
+);
+
+const markUnimplementedLabel = (label: string, status: unknown): string => (
+  isUnimplementedStatus(status) ? `${label}*` : label
+);
+
+const withImplementationStatus = (detail: TemplateHoverDetail, status: unknown): TemplateHoverDetail => {
+  if (!isUnimplementedStatus(status)) {
+    return detail;
+  }
+  return {
+    summary: `${detail.summary} *`,
+    goal: '该功能目前还未实现。',
+    usage: '暂时不可选择、添加或启用；需要等 runner 和后端语义接入后再使用。',
+    strategyTypes: detail.strategyTypes
+  };
+};
+
 const asPlainRecord = (value: unknown): Record<string, unknown> | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return null;
@@ -7876,19 +7898,22 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     const params = { ...defaultRiskRuleParams(ruleId), ...asRecord(rule?.params) };
                     const group = riskRuleGroupFor(ruleId);
                     const normalized = normalizeRiskRuleId(ruleId);
+                    const unimplemented = isUnimplementedStatus(template.status);
+                    const label = markUnimplementedLabel(ruleId, template.status);
                     return (
-                      <div key={ruleId} className={styles.ruleEditorCard}>
-                        <TemplateInfoWrap label={ruleId} detail={getRiskTemplateDetail(ruleId)}>
+                      <div key={ruleId} className={clsx(styles.ruleEditorCard, unimplemented && styles.ruleEditorCardDisabled)}>
+                        <TemplateInfoWrap label={label} detail={withImplementationStatus(getRiskTemplateDetail(ruleId), template.status)}>
                           <label className={styles.ruleEditorToggle}>
                             <input
                               type="checkbox"
                               checked={enabled}
+                              disabled={unimplemented}
                               onChange={(event) => setSpecEditorDraft((current) => setRiskRuleEnabled(current, ruleId, event.target.checked))}
                             />
-                            <span>{ruleId}</span>
+                            <span>{label}</span>
                           </label>
                         </TemplateInfoWrap>
-                        {enabled && Object.keys(params).length ? (
+                        {enabled && !unimplemented && Object.keys(params).length ? (
                           <div className={styles.ruleParamGrid}>
                             {Object.entries(params).map(([paramKey, paramValue]) =>
                               renderRuleParamField(paramKey, paramValue, (value) =>
@@ -7954,21 +7979,28 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           {specEditorKind === 'ee' ? (
             <>
               <div className={styles.cardActions}>
-                {eeTemplates.map((template) => (
-                  <TemplateInfoWrap
-                    key={String(template.templateId)}
-                    label={String(template.templateId).replace('ee_template.', '')}
-                    detail={getEeTemplateDetail(String(template.templateId))}
-                  >
-                    <button
-                      type="button"
-                      className={styles.secondaryButton}
-                      onClick={() => selectSpecTemplate('ee', String(template.templateId))}
+                {eeTemplates.map((template) => {
+                  const templateId = String(template.templateId);
+                  const label = templateId.replace('ee_template.', '');
+                  const unimplemented = isUnimplementedStatus(template.status);
+                  const displayLabel = markUnimplementedLabel(label, template.status);
+                  return (
+                    <TemplateInfoWrap
+                      key={templateId}
+                      label={displayLabel}
+                      detail={withImplementationStatus(getEeTemplateDetail(templateId), template.status)}
                     >
-                      {String(template.templateId).replace('ee_template.', '')}
-                    </button>
-                  </TemplateInfoWrap>
-                ))}
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        disabled={unimplemented}
+                        onClick={() => selectSpecTemplate('ee', templateId)}
+                      >
+                        {displayLabel}
+                      </button>
+                    </TemplateInfoWrap>
+                  );
+                })}
                 <TemplateInfoWrap label="Default Layered" detail={getEeTemplateDetail('ee_template.default_layered')}>
                   <button
                     type="button"
@@ -8346,6 +8378,34 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         <option value="LMT">LMT only</option>
                       </select>
                     </FieldInfoWrap>
+                    <FieldInfoWrap
+                      label="Broker stop orders*"
+                      detail={withImplementationStatus(getSpecFieldDetail('order.brokerSupportsStopOrders'), UNIMPLEMENTED_STATUS)}
+                    >
+                      <label className={clsx(styles.formToggle, styles.formToggleDisabled)}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(orderCapabilitiesDraft.brokerSupportsStopOrders)}
+                          disabled
+                          readOnly
+                        />
+                        <span>Broker stop orders*</span>
+                      </label>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap
+                      label="Broker take-profit orders*"
+                      detail={withImplementationStatus(getSpecFieldDetail('order.brokerSupportsTakeProfitOrders'), UNIMPLEMENTED_STATUS)}
+                    >
+                      <label className={clsx(styles.formToggle, styles.formToggleDisabled)}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(orderCapabilitiesDraft.brokerSupportsTakeProfitOrders)}
+                          disabled
+                          readOnly
+                        />
+                        <span>Broker take-profit orders*</span>
+                      </label>
+                    </FieldInfoWrap>
                     <FieldInfoWrap label="Tick size" detail={getSpecFieldDetail('order.tickSize')}>
                       <input
                         className={styles.formInput}
@@ -8432,30 +8492,35 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           {specEditorKind === 'simulation' ? (
             <>
               <div className={styles.cardActions}>
-                {simulationTemplates.slice(0, 3).map((template) => (
-                  <TemplateInfoWrap
-                    key={template.template_id}
-                    label={template.name}
-                    detail={getSimulationTemplateDetail(template.template_id, template.name, template.config)}
-                  >
-                    <button
-                      type="button"
-                      className={styles.secondaryButton}
-                      onClick={() =>
-                      setSpecEditorDraft(
-                          cloneJson(applyWorkflowTickSizeToSimulationSpec({
-                            enabled: template.enabled,
-                            templateId: template.template_id,
-                            name: template.name,
-                            ...template.config
-                          }))
-                        )
-                      }
+                {simulationTemplates.slice(0, 3).map((template) => {
+                  const unimplemented = isUnimplementedStatus(template.status);
+                  const label = markUnimplementedLabel(template.name, template.status);
+                  return (
+                    <TemplateInfoWrap
+                      key={template.template_id}
+                      label={label}
+                      detail={withImplementationStatus(getSimulationTemplateDetail(template.template_id, template.name, template.config), template.status)}
                     >
-                      {template.name}
-                    </button>
-                  </TemplateInfoWrap>
-                ))}
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        disabled={unimplemented}
+                        onClick={() =>
+                        setSpecEditorDraft(
+                            cloneJson(applyWorkflowTickSizeToSimulationSpec({
+                              enabled: template.enabled,
+                              templateId: template.template_id,
+                              name: template.name,
+                              ...template.config
+                            }))
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    </TemplateInfoWrap>
+                  );
+                })}
                 <TemplateInfoWrap
                   label="Historical Replay"
                   detail={getSimulationTemplateDetail('simulation_template.historical_replay', 'Historical Replay')}
@@ -8490,12 +8555,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   </button>
                 </TemplateInfoWrap>
                 <TemplateInfoWrap
-                  label="Shadow / Dry Run"
-                  detail={getSimulationTemplateDetail('simulation_template.shadow_live', 'Shadow / Dry Run')}
+                  label="Shadow / Dry Run*"
+                  detail={withImplementationStatus(getSimulationTemplateDetail('simulation_template.shadow_live', 'Shadow / Dry Run'), UNIMPLEMENTED_STATUS)}
                 >
                   <button
                     type="button"
                     className={styles.secondaryButton}
+                    disabled
                     onClick={() =>
                       setSpecEditorDraft(
                         cloneJson(applyWorkflowTickSizeToSimulationSpec({
@@ -9250,12 +9316,19 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <div className={styles.registryGroupList}>
                     {group.items.map((definition) => {
                       const title = translateText(definition.title, language);
+                      const unimplemented = isUnimplementedStatus(definition.status);
+                      const displayTitle = markUnimplementedLabel(title, definition.status);
                       return (
                         <div
                           key={definition.nodeType}
-                          className={styles.registryItem}
-                          draggable
+                          className={clsx(styles.registryItem, unimplemented && styles.registryItemDisabled)}
+                          draggable={!unimplemented}
+                          title={unimplemented ? '还未实现' : undefined}
                           onDragStart={(event) => {
+                            if (unimplemented) {
+                              event.preventDefault();
+                              return;
+                            }
                             event.dataTransfer.setData(
                               'application/strategy-studio-node',
                               JSON.stringify({ kind: 'registry', nodeType: definition.nodeType })
@@ -9263,12 +9336,14 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                           }}
                         >
                           <div className={styles.registryItemHeader}>
-                            <strong>{title}</strong>
+                            <strong>{displayTitle}</strong>
                             <button
                               type="button"
                               className={styles.iconButton}
+                              disabled={unimplemented}
                               onClick={() => insertRegistryNode(definition.nodeType)}
-                              aria-label={language === 'zh' ? `插入 ${title}` : `Insert ${title}`}
+                              aria-label={unimplemented ? `${displayTitle} 还未实现` : language === 'zh' ? `插入 ${title}` : `Insert ${title}`}
+                              title={unimplemented ? '还未实现' : undefined}
                             >
                               +
                             </button>

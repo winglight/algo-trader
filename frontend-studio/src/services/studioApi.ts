@@ -333,6 +333,7 @@ export interface StudioNodeRegistryResponse {
     title: string;
     category: string;
     description: string;
+    status?: string | null;
     inputKeys: string[];
     optionalInputKeys?: string[];
     configSchema: {
@@ -466,6 +467,7 @@ export interface StudioSimulationTemplate {
   template_id: string;
   name: string;
   enabled: boolean;
+  status?: string | null;
   config: Record<string, unknown>;
 }
 

@@ -14,6 +14,10 @@ import httpx
 
 from src.common.discovery import ServiceDiscovery, ServiceDiscoveryError, build_service_url
 from src.common.node_semantics_registry import WORKFLOW_NODE_TYPES
+from src.common.node_semantics_registry import (
+    UNIMPLEMENTED_RISK_SPEC_SETTINGS,
+    UNIMPLEMENTED_WORKFLOW_NODE_TYPES,
+)
 from src.common.schemas import build_subscription_item_id
 from src.common.ee_engine import SUPPORTED_EE_RULE_IDS
 from src.common.risk_ee_spec import (
@@ -1721,7 +1725,7 @@ class AgentsService:
                 " Risk Policy、Exit Engine、Order Spec、Simulation 对应字段分别是 runtimeSpecs.riskSpec、runtimeSpecs.eeSpec、runtimeSpecs.orderSpec、simulationSpec。"
                 " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
                 " riskSpec.mode 只能是 strategy_first、legacy_first 或 global_only；不得生成 mode=research、strategyRisk、guards、riskGuards 或 policy 字段。"
-                " eeSpec.mode 只能是 strategy_first 或 legacy_asset_only；必须显式声明 strategyEESpec 或 legacyAssetEESpec；不得生成 templates、exits、guards、strategyExit 或 exitRules 字段。"
+                " eeSpec.mode 只能是 strategy_first；必须显式声明 strategyEESpec；不得生成 legacyAssetEESpec、templates、exits、guards、strategyExit 或 exitRules 字段。"
                 " 如果本次目标涉及节点或连线，必须严格遵循 node_registry.json 中 outputContract/inputContracts；未附带 node_registry.json 时不得改节点和边。"
                 " 如变更 symbol/timeframe 或 Risk/EE/Order/Simulation template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
@@ -1784,12 +1788,15 @@ class AgentsService:
 
     @staticmethod
     def _build_workflow_schema() -> dict[str, Any]:
+        supported_risk_rule_types = sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES - UNIMPLEMENTED_RISK_SPEC_SETTINGS)
+        supported_ee_rule_ids = sorted(SUPPORTED_EE_RULE_IDS)
+        supported_node_types = sorted(WORKFLOW_NODE_TYPES - UNIMPLEMENTED_WORKFLOW_NODE_TYPES - {"decision.coded_signal"})
         risk_runtime_rule_schema = {
             "type": "object",
             "additionalProperties": True,
             "required": ["type", "enabled", "params"],
             "properties": {
-                "type": {"type": "string", "enum": sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES)},
+                "type": {"type": "string", "enum": supported_risk_rule_types},
                 "enabled": {"type": "boolean"},
                 "scope": {"type": ["string", "null"], "enum": ["preEntry", "order", "position", "account", "global", None]},
                 "params": {"type": "object"},
@@ -1807,7 +1814,7 @@ class AgentsService:
             "additionalProperties": False,
             "required": ["ruleId", "scope", "config"],
             "properties": {
-                "ruleId": {"type": "string", "enum": sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES)},
+                "ruleId": {"type": "string", "enum": supported_risk_rule_types},
                 "scope": {"type": "string", "enum": ["strategy", "asset", "global"]},
                 "symbol": {"type": ["string", "null"]},
                 "config": {"type": "object"},
@@ -1864,7 +1871,7 @@ class AgentsService:
             "additionalProperties": False,
             "required": ["ruleId", "layer", "type"],
             "properties": {
-                "ruleId": {"type": "string", "enum": sorted(SUPPORTED_EE_RULE_IDS)},
+                "ruleId": {"type": "string", "enum": supported_ee_rule_ids},
                 "layer": {"type": "string", "enum": ["risk", "profit", "state"]},
                 "type": {"type": "string", "minLength": 1},
                 "enabled": {"type": "boolean"},
@@ -1905,18 +1912,6 @@ class AgentsService:
                 "telemetry": {"type": "object"},
             },
         }
-        legacy_asset_ee_schema = {
-            "type": "object",
-            "additionalProperties": False,
-            "properties": {
-                "schemaVersion": {"type": "string", "const": "legacy_asset_ee.v1"},
-                "scope": {"type": "string", "const": "asset"},
-                "compatibilityMode": {"type": "boolean"},
-                "source": {"type": "string"},
-                "supportedModes": {"type": "array", "items": {"type": "string"}},
-                "activation": {"type": "object"},
-            },
-        }
         ee_spec_schema = {
             "type": "object",
             "additionalProperties": False,
@@ -1925,9 +1920,8 @@ class AgentsService:
                 "schemaVersion": {"type": "string", "const": "ee.v2"},
                 "eeSpecId": {"type": ["string", "null"]},
                 "enabled": {"type": "boolean"},
-                "mode": {"type": "string", "enum": ["strategy_first", "legacy_asset_only"]},
+                "mode": {"type": "string", "enum": ["strategy_first"]},
                 "strategyEESpec": strategy_ee_schema,
-                "legacyAssetEESpec": legacy_asset_ee_schema,
                 "fallbackPolicy": {
                     "type": "object",
                     "required": ["whenRuleUnsupported"],
@@ -1942,7 +1936,6 @@ class AgentsService:
             },
             "anyOf": [
                 {"required": ["strategyEESpec"]},
-                {"required": ["legacyAssetEESpec"]},
             ],
             "not": {
                 "anyOf": [
@@ -1975,14 +1968,12 @@ class AgentsService:
                 },
                 "capabilities": {
                     "type": "object",
-                    "required": ["allowedOrderTypes", "brokerSupportsStopOrders", "brokerSupportsTakeProfitOrders"],
+                    "required": ["allowedOrderTypes"],
                     "properties": {
                         "allowedOrderTypes": {
                             "type": "array",
                             "items": {"type": "string", "enum": ["MKT", "LMT"]},
                         },
-                        "brokerSupportsStopOrders": {"type": "boolean", "const": False},
-                        "brokerSupportsTakeProfitOrders": {"type": "boolean", "const": False},
                     },
                     "additionalProperties": True,
                 },
@@ -2023,7 +2014,7 @@ class AgentsService:
             "required": ["nodeId", "type", "title", "enabled", "config"],
             "properties": {
                 "nodeId": {"type": "string", "minLength": 1},
-                "type": {"type": "string", "minLength": 1, "description": "Must match a node_registry.json item nodeType."},
+                "type": {"type": "string", "enum": supported_node_types, "description": "Must match a node_registry.json item nodeType."},
                 "title": {"type": "string", "minLength": 1},
                 "description": {"type": ["string", "null"]},
                 "enabled": {"type": "boolean"},
@@ -2188,6 +2179,12 @@ class AgentsService:
 
     @staticmethod
     def _build_workflow_spec_summary() -> dict[str, Any]:
+        supported_risk_rule_types = sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES - UNIMPLEMENTED_RISK_SPEC_SETTINGS)
+        supported_risk_rule_scopes = {
+            rule_type: sorted(scopes)
+            for rule_type, scopes in sorted(SUPPORTED_RUNTIME_RISK_RULE_SCOPES.items())
+            if rule_type not in UNIMPLEMENTED_RISK_SPEC_SETTINGS
+        }
         return {
             "schema": "Strategy Studio SPEC V2 workflow draft",
             "requiredTopLevelFields": [
@@ -2286,11 +2283,8 @@ class AgentsService:
                         "field": "rules",
                         "requiredRuleKey": "type",
                         "forbiddenRuleKeys": ["ruleType", "ruleId"],
-                        "supportedRuleTypes": sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES),
-                        "supportedRuleScopes": {
-                            rule_type: sorted(scopes)
-                            for rule_type, scopes in sorted(SUPPORTED_RUNTIME_RISK_RULE_SCOPES.items())
-                        },
+                        "supportedRuleTypes": supported_risk_rule_types,
+                        "supportedRuleScopes": supported_risk_rule_scopes,
                         "unsupportedExamples": [
                             "environment_gate",
                             "bar_confirmation_gate",
@@ -2305,8 +2299,8 @@ class AgentsService:
                 "eeSpec": {
                     "required": True,
                     "schemaVersion": "ee.v2",
-                    "allowedMode": ["strategy_first", "legacy_asset_only"],
-                    "mustDeclareOneOf": ["strategyEESpec", "legacyAssetEESpec"],
+                    "allowedMode": ["strategy_first"],
+                    "mustDeclareOneOf": ["strategyEESpec"],
                     "mustDeclare": ["fallbackPolicy.whenRuleUnsupported"],
                     "strategyEERules": {
                         "field": "strategyEESpec.layers",
@@ -2350,7 +2344,7 @@ class AgentsService:
     def _build_prompt_node_registry() -> list[dict[str, Any]]:
         registry: list[dict[str, Any]] = []
         for node_type in sorted(WORKFLOW_NODE_TYPES):
-            if node_type == "decision.coded_signal":
+            if node_type == "decision.coded_signal" or node_type in UNIMPLEMENTED_WORKFLOW_NODE_TYPES:
                 continue
             output_type = _PROMPT_NODE_OUTPUT_CONTRACT_BY_TYPE.get(node_type, "generic_object")
             compatible_paths = _PROMPT_NODE_OUTPUT_FROM_PATHS.get(output_type, ("$",))

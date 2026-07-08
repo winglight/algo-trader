@@ -18,7 +18,12 @@ from zoneinfo import ZoneInfo
 
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EERiskState, EEStateMetrics, evaluate_ee
-from src.common.node_semantics_registry import COMBINED_RSI_PIVOT_STRATEGY_TYPE, TRENDTRACKER_SIGNAL_STRATEGY_TYPES
+from src.common.node_semantics_registry import (
+    COMBINED_RSI_PIVOT_STRATEGY_TYPE,
+    TRENDTRACKER_SIGNAL_STRATEGY_TYPES,
+    UNIMPLEMENTED_STATUS,
+    UNIMPLEMENTED_WORKFLOW_NODE_TYPES,
+)
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
 from src.common.risk_runtime import evaluate_runtime_risk_rule
 from src.common.schemas.strategy_spec import ExitEngineSpec
@@ -1031,8 +1036,10 @@ class StrategyStudioWorkflowEngine:
         return self._decorate_node_definition(self._definitions[node_type])
 
     def _decorate_node_definition(self, definition: StrategyStudioNodeDefinition) -> StrategyStudioNodeDefinition:
+        status = UNIMPLEMENTED_STATUS if definition.node_type in UNIMPLEMENTED_WORKFLOW_NODE_TYPES else definition.status
         return definition.model_copy(
             update={
+                "status": status,
                 "input_contracts": strategy_studio_node_input_contracts(
                     definition.node_type,
                     definition.input_keys,

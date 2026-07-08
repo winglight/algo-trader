@@ -52,6 +52,13 @@ from src.common.risk_ee_spec import (
 from src.common.workflow_timeframes import normalize_workflow_payload_timeframes, normalize_workflow_timeframe_token
 from src.common.service_channels import SPEC_CHANNEL_DEFAULTS
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
+from src.common.node_semantics_registry import (
+    UNIMPLEMENTED_EE_SPEC_SETTINGS,
+    UNIMPLEMENTED_ORDER_SPEC_SETTINGS,
+    UNIMPLEMENTED_RISK_SPEC_SETTINGS,
+    UNIMPLEMENTED_SIMULATION_SPEC_SETTINGS,
+    UNIMPLEMENTED_STATUS,
+)
 from src.llm import LlmService
 
 from .repository import (
@@ -2336,6 +2343,7 @@ class StrategyStudioService:
             title=definition.title,
             category=definition.category,
             description=definition.description,
+            status=definition.status,
             inputKeys=definition.input_keys,
             optionalInputKeys=definition.optional_input_keys,
             configSchema=config_schema,
@@ -3497,13 +3505,20 @@ class StrategyStudioService:
 
     def list_spec_templates(self, kind: Literal["risk", "ee"]) -> StrategyStudioSpecTemplateListResponse:
         if kind == "risk":
-            items = [{"ruleId": rule_id} for rule_id in sorted(get_risk_rule_registry())]
+            items = [
+                {
+                    "ruleId": rule_id,
+                    **({"status": UNIMPLEMENTED_STATUS} if rule_id in UNIMPLEMENTED_RISK_SPEC_SETTINGS else {}),
+                }
+                for rule_id in sorted(get_risk_rule_registry())
+            ]
             return StrategyStudioSpecTemplateListResponse(kind="risk", items=items)
         items = [
             {
                 "templateId": template.template_id,
                 "rules": list(template.rules),
                 "params": dict(template.params),
+                **({"status": UNIMPLEMENTED_STATUS} if template.template_id in UNIMPLEMENTED_EE_SPEC_SETTINGS else {}),
             }
             for template in get_ee_template_registry().values()
         ]
@@ -3519,6 +3534,7 @@ class StrategyStudioService:
                 "symbol": normalized_symbol,
                 "enabled": True,
                 "ruleType": rule_type,
+                **({"status": UNIMPLEMENTED_STATUS} if rule_type in UNIMPLEMENTED_RISK_SPEC_SETTINGS else {}),
                 "config": {},
                 "notes": "Strategy Studio local SPEC V2 runtime rule contract.",
             }
@@ -3558,6 +3574,24 @@ class StrategyStudioService:
                 "riskSpecSchemaVersion": "risk.v2",
                 "eeSpecSchemaVersion": "ee.v2",
                 "orderSpecSchemaVersion": "order.v2",
+                "settingStatuses": {
+                    "riskSpec": {
+                        key: UNIMPLEMENTED_STATUS
+                        for key in sorted(UNIMPLEMENTED_RISK_SPEC_SETTINGS)
+                    },
+                    "eeSpec": {
+                        key: UNIMPLEMENTED_STATUS
+                        for key in sorted(UNIMPLEMENTED_EE_SPEC_SETTINGS)
+                    },
+                    "orderSpec": {
+                        key: UNIMPLEMENTED_STATUS
+                        for key in sorted(UNIMPLEMENTED_ORDER_SPEC_SETTINGS)
+                    },
+                    "simulationSpec": {
+                        key: UNIMPLEMENTED_STATUS
+                        for key in sorted(UNIMPLEMENTED_SIMULATION_SPEC_SETTINGS)
+                    },
+                },
             },
         }
 
@@ -3585,6 +3619,7 @@ class StrategyStudioService:
                 "template_id": "simulation_template.shadow_live",
                 "name": "Shadow / Dry Run",
                 "enabled": True,
+                "status": UNIMPLEMENTED_STATUS,
                 "config": {
                     "description": "Strategy Studio local live shadow profile contract without live orders.",
                     "profiles": [
