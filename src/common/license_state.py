@@ -1314,11 +1314,28 @@ class LocalLicenseManager:
             if runtime_access_token
             else {}
         )
+        binding_relevant = bool(
+            state.get("environment_id")
+            or cloud_authorization.get("environment_id")
+            or cloud_authorization.get("enabled")
+        )
         binding_active = bool(
-            not state.get("activation_required")
-            and str(state.get("license_state") or "") not in {"revoked", "expired_hard"}
+            cloud_authorization.get("enabled")
+            and not state.get("activation_required")
+            and str(state.get("license_state") or "")
+            not in {"revoked", "expired_hard", "disabled_local_bypass"}
             and state.get("environment_id")
         )
+        if (
+            cloud_license_sync_enabled()
+            and binding_relevant
+            and not binding_active
+            and not state.get("activation_required")
+        ):
+            state = self._mark_cloud_binding_inactive(
+                state,
+                reason="cloud_environment_not_active",
+            )
         me_response: dict[str, Any] = {}
         credits_response: dict[str, Any] = {}
         if cloud_authorization.get("enabled") and (resolved_token or runtime_access_token):
