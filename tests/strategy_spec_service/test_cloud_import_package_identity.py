@@ -221,6 +221,16 @@ def test_cloud_workflow_list_route_uses_gateway_header() -> None:
     assert service.cloud_base_url == "http://127.0.0.1:8200"
 
 
+def test_version_bundle_plaintext_routes_are_not_public() -> None:
+    app = FastAPI()
+    app.state.strategy_spec_service = StrategySpecService()
+    app.include_router(strategy_spec_router)
+    client = TestClient(app)
+
+    assert client.get("/spec/versions/7/bundle").status_code == 404
+    assert client.put("/spec/versions/7/bundle", json={"bundle": {}}).status_code == 404
+
+
 @pytest.mark.asyncio
 async def test_cloud_import_allocates_new_local_package_key_for_existing_workflow() -> None:
     service = StrategySpecService(

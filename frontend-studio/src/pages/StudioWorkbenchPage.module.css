@@ -3705,6 +3705,13 @@
   color: #334155;
 }
 
+.secondaryButton.saveWorkflowDirtyButton:not(:disabled) {
+  background: #059669;
+  border-color: #059669;
+  color: #ffffff;
+  box-shadow: 0 10px 22px rgba(20, 184, 166, 0.24);
+}
+
 .canvasCard {
   overflow: hidden;
 }

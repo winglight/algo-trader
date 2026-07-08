@@ -69,8 +69,6 @@ from src.server.risk import OrderEvaluationRequest, RiskServiceClient
 from .repository import StrategySpecRepository
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
 from .schemas import (
-    StrategySpecBundleResponse,
-    StrategySpecBundleSaveRequest,
     StrategySpecBundleSaveResponse,
     StrategySpecCloudWorkflowImportRequest,
     StrategySpecCloudWorkflowListResponse,
@@ -6310,19 +6308,6 @@ class StrategySpecService:
             return None
         return StrategySpecVersionSummary.model_validate(row)
 
-    async def get_version_bundle(self, version_id: int) -> StrategySpecBundleResponse | None:
-        version = await self.repository.get_version(version_id)
-        if version is None:
-            return None
-        bundle = await self.repository.get_version_bundle(version_id)
-        if bundle is None:
-            return None
-        return StrategySpecBundleResponse(
-            packageId=int(version["package_id"]),
-            versionId=version_id,
-            bundle=bundle,
-        )
-
     def _sign_bundle(self, bundle: StrategyPackageBundle) -> StrategyPackageBundle:
         next_bundle = bundle.model_copy(deep=True)
         next_bundle.release_metadata.spec_hash = compute_strategy_spec_hash(next_bundle.normalized_spec)
@@ -6342,37 +6327,6 @@ class StrategySpecService:
         next_bundle = bundle.model_copy(deep=True)
         next_bundle.release_metadata.package_key = package_key
         return self._sign_bundle(next_bundle)
-
-    async def save_version_bundle(
-        self,
-        version_id: int,
-        request: StrategySpecBundleSaveRequest,
-    ) -> StrategySpecBundleSaveResponse:
-        version = await self.repository.get_version(version_id)
-        if version is None:
-            raise KeyError("version not found")
-        package = await self.repository.get_package(int(version["package_id"]))
-        if package is None:
-            raise KeyError("package not found")
-        bundle = request.bundle
-        if bundle.release_metadata.package_key != str(package["package_key"]):
-            raise ValueError("bundle packageKey does not match target package")
-        if bundle.release_metadata.version_label != str(version["version_label"]):
-            raise ValueError("bundle versionLabel does not match target version")
-        bundle = self._sign_bundle(bundle)
-        import_request = StrategySpecImportRequest(
-            bundle=bundle,
-            source="inline_json",
-            overwriteExisting=True,
-        )
-        import_result = await self.import_bundle(import_request)
-        if not import_result.accepted:
-            raise ValueError("bundle save failed validation")
-        return await self._build_bundle_save_response(
-            package_key=bundle.release_metadata.package_key,
-            version_label=bundle.release_metadata.version_label,
-            import_result=import_result,
-        )
 
     async def check_updates(
         self,

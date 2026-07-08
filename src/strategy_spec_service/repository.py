@@ -648,6 +648,7 @@ class StrategySpecRepository(BaseRepository):
                 v.id AS latest_version_id,
                 v.version_no AS latest_version_no,
                 v.version_label AS latest_version_label,
+                v.remote_version_label AS latest_remote_version_label,
                 v.spec_hash AS latest_spec_hash
             FROM strategy_packages p
             LEFT JOIN strategy_package_versions v
@@ -674,6 +675,7 @@ class StrategySpecRepository(BaseRepository):
                 v.id AS latest_version_id,
                 v.version_no AS latest_version_no,
                 v.version_label AS latest_version_label,
+                v.remote_version_label AS latest_remote_version_label,
                 v.spec_hash AS latest_spec_hash
             FROM strategy_packages p
             LEFT JOIN strategy_package_versions v
@@ -701,6 +703,7 @@ class StrategySpecRepository(BaseRepository):
                 v.id AS latest_version_id,
                 v.version_no AS latest_version_no,
                 v.version_label AS latest_version_label,
+                v.remote_version_label AS latest_remote_version_label,
                 v.spec_hash AS latest_spec_hash
             FROM strategy_packages p
             LEFT JOIN strategy_package_versions v
@@ -1041,6 +1044,7 @@ class StrategySpecRepository(BaseRepository):
             "latest_version_id": int(row["latest_version_id"]) if row.get("latest_version_id") is not None else None,
             "latest_version_no": int(row["latest_version_no"]) if row.get("latest_version_no") is not None else None,
             "latest_version_label": row.get("latest_version_label"),
+            "latest_remote_version_label": row.get("latest_remote_version_label"),
             "latest_spec_hash": row.get("latest_spec_hash"),
             "created_at": self._stringify_datetime(row.get("created_at")),
             "updated_at": self._stringify_datetime(row.get("updated_at")),
