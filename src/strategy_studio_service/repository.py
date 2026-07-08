@@ -14,6 +14,7 @@ from src.database import BaseRepository
 from .schemas import (
     StrategyStudioBinding,
     StrategyStudioWorkflowDefinition,
+    StrategyStudioWorkflowSummary,
     StrategyStudioWorkflowRunState,
     StrategyStudioWorkflowNodeRun,
     StrategyStudioWorkflowValidationIssue,
@@ -41,141 +42,6 @@ _DB_BINDING_CONFIG_KEY = "strategy_studio.publish_bindings"
 _DB_BINDING_DESCRIPTION = "Strategy Studio publish bindings"
 _DB_RUN_CONFIG_KEY = "strategy_studio.workflow_runs"
 _DB_RUN_DESCRIPTION = "Strategy Studio workflow runs"
-_STUDIO_WORKSPACE_TABLE = "studio_workspace"
-
-
-class StrategyStudioWorkspaceRepository(BaseRepository):
-    async def ensure_schema(self) -> None:
-        await self.execute(
-            "ALTER TABLE config MODIFY COLUMN config_value LONGTEXT NULL"
-        )
-        await self.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS {_STUDIO_WORKSPACE_TABLE} (
-                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                workspace_id VARCHAR(191) NOT NULL,
-                owner_user_id VARCHAR(191) NOT NULL,
-                tenant_id VARCHAR(191) NOT NULL,
-                name VARCHAR(255) NOT NULL,
-                strategy_name VARCHAR(255) NOT NULL,
-                is_selected TINYINT(1) NOT NULL DEFAULT 0,
-                workspace_json LONGTEXT NOT NULL,
-                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                CONSTRAINT uq_studio_workspace_workspace_id UNIQUE KEY (workspace_id),
-                KEY idx_studio_workspace_selected (is_selected),
-                KEY idx_studio_workspace_updated_at (updated_at)
-            )
-            """
-        )
-        count_row = await self.fetch_one(
-            f"SELECT COUNT(*) AS total FROM {_STUDIO_WORKSPACE_TABLE}"
-        )
-        if int((count_row or {}).get("total") or 0) > 0:
-            return
-        legacy = await self.fetch_one(
-            "SELECT config_value FROM config WHERE config_key = ?",
-            (_DB_CONFIG_KEY,),
-        )
-        if legacy is None:
-            return
-        payload = _parse_config_value(legacy.get("config_value"))
-        if not payload:
-            return
-        workspaces, selected_workspace_id = _decode_workspace_payload(payload)
-        if not workspaces:
-            return
-        await self.save(workspaces, selected_workspace_id=selected_workspace_id)
-
-    async def load(self) -> tuple[dict[str, StrategyStudioWorkspace], str | None, str | None] | None:
-        rows = await self.fetch_all(
-            f"""
-            SELECT workspace_id, owner_user_id, tenant_id, name, strategy_name,
-                   is_selected, workspace_json, updated_at
-            FROM {_STUDIO_WORKSPACE_TABLE}
-            ORDER BY updated_at DESC, workspace_id ASC
-            """
-        )
-        if not rows:
-            return None
-        workspaces: dict[str, StrategyStudioWorkspace] = {}
-        selected_workspace_id: str | None = None
-        updated_at: str | None = None
-        for row in rows:
-            payload = _parse_config_value(row.get("workspace_json"))
-            if not payload:
-                payload = {}
-            payload = {
-                **payload,
-                "workspaceId": row.get("workspace_id"),
-                "ownerUserId": row.get("owner_user_id"),
-                "tenantId": row.get("tenant_id"),
-                "name": row.get("name"),
-                "strategyName": row.get("strategy_name"),
-            }
-            try:
-                workspace = StrategyStudioWorkspace.model_validate(payload)
-            except Exception:
-                continue
-            workspaces[workspace.workspace_id] = workspace
-            row_updated_at = _normalize_timestamp(row.get("updated_at"))
-            if row_updated_at and (updated_at is None or row_updated_at > updated_at):
-                updated_at = row_updated_at
-            if bool(row.get("is_selected")):
-                selected_workspace_id = workspace.workspace_id
-        if not workspaces:
-            return None
-        if selected_workspace_id is None:
-            selected_workspace_id = next(iter(workspaces), None)
-        return workspaces, selected_workspace_id, updated_at
-
-    async def save(
-        self,
-        workspaces: Mapping[str, StrategyStudioWorkspace],
-        *,
-        selected_workspace_id: str | None,
-    ) -> str:
-        existing_rows = await self.fetch_all(
-            f"SELECT workspace_id FROM {_STUDIO_WORKSPACE_TABLE}"
-        )
-        existing_ids = {str(row.get("workspace_id") or "").strip() for row in existing_rows}
-        current_ids = set(workspaces)
-        for workspace in workspaces.values():
-            payload = workspace.model_dump(by_alias=True)
-            payload["workflowDefinitions"] = []
-            await self.execute(
-                f"""
-                INSERT INTO {_STUDIO_WORKSPACE_TABLE}
-                (workspace_id, owner_user_id, tenant_id, name, strategy_name, is_selected, workspace_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())
-                ON DUPLICATE KEY UPDATE
-                    owner_user_id = VALUES(owner_user_id),
-                    tenant_id = VALUES(tenant_id),
-                    name = VALUES(name),
-                    strategy_name = VALUES(strategy_name),
-                    is_selected = VALUES(is_selected),
-                    workspace_json = VALUES(workspace_json),
-                    updated_at = UTC_TIMESTAMP()
-                """,
-                (
-                    workspace.workspace_id,
-                    workspace.owner_user_id,
-                    workspace.tenant_id,
-                    workspace.name,
-                    workspace.strategy_name,
-                    1 if workspace.workspace_id == selected_workspace_id else 0,
-                    json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-                ),
-            )
-        for workspace_id in existing_ids - current_ids:
-            await self.execute(
-                f"DELETE FROM {_STUDIO_WORKSPACE_TABLE} WHERE workspace_id = ?",
-                (workspace_id,),
-            )
-        row = await self.fetch_one(
-            f"SELECT MAX(updated_at) AS updated_at FROM {_STUDIO_WORKSPACE_TABLE}"
-        )
-        return _normalize_timestamp(row.get("updated_at") if row else None) or datetime.now(UTC).isoformat()
 
 
 class _StrategyStudioJsonConfigRepository(BaseRepository):
@@ -265,23 +131,6 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         )
         await self.execute(
             """
-            UPDATE studio_workflow_definitions d
-            LEFT JOIN studio_workspace w ON w.workspace_id = d.source_workspace_id
-            SET d.owner_user_id = CASE
-                    WHEN COALESCE(NULLIF(w.owner_user_id, ''), NULLIF(d.owner_user_id, ''), 'user_admin') = 'guest'
-                    THEN 'user_admin'
-                    ELSE COALESCE(NULLIF(w.owner_user_id, ''), NULLIF(d.owner_user_id, ''), 'user_admin')
-                END,
-                d.tenant_id = CASE
-                    WHEN COALESCE(NULLIF(w.tenant_id, ''), NULLIF(d.tenant_id, ''), 'tenant_admin') = 'public-cloud'
-                    THEN 'tenant_admin'
-                    ELSE COALESCE(NULLIF(w.tenant_id, ''), NULLIF(d.tenant_id, ''), 'tenant_admin')
-                END
-            WHERE d.owner_user_id IN ('', 'guest', 'user_admin') OR d.tenant_id IN ('', 'public-cloud', 'tenant_admin')
-            """
-        )
-        await self.execute(
-            """
             CREATE INDEX IF NOT EXISTS idx_studio_workflow_definitions_owner
             ON studio_workflow_definitions (tenant_id, owner_user_id, updated_at)
             """
@@ -306,6 +155,73 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             """
         )
         self._version_schema_ready = True
+
+    async def list_workflow_summaries(
+        self,
+        *,
+        owner_user_id: str,
+        tenant_id: str,
+        availability: str | None = None,
+        query: str | None = None,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> tuple[list[StrategyStudioWorkflowSummary], int, int | None, int | None]:
+        await self._ensure_workflow_version_schema()
+        normalized_availability = str(availability or "").strip().lower()
+        normalized_query = str(query or "").strip()
+        clauses = ["d.owner_user_id = ?", "d.tenant_id = ?"]
+        parameters: list[Any] = [owner_user_id, tenant_id]
+        if normalized_availability in {"available", "active"}:
+            clauses.append("d.status <> 'archived'")
+        elif normalized_availability == "archived":
+            clauses.append("d.status = 'archived'")
+        if normalized_query:
+            clauses.append("LOWER(d.name) LIKE ?")
+            parameters.append(f"%{normalized_query.lower()}%")
+        where_sql = " AND ".join(clauses)
+        total_row = await self.fetch_one(
+            f"SELECT COUNT(*) AS total FROM studio_workflow_definitions d WHERE {where_sql}",
+            tuple(parameters),
+        )
+        total = int((total_row or {}).get("total") or 0)
+        normalized_page: int | None = None
+        normalized_page_size: int | None = None
+        limit_sql = ""
+        row_parameters = list(parameters)
+        if page is not None or page_size is not None:
+            normalized_page = max(int(page or 1), 1)
+            normalized_page_size = min(max(int(page_size or 10), 1), 100)
+            offset = (normalized_page - 1) * normalized_page_size
+            limit_sql = " LIMIT ? OFFSET ?"
+            row_parameters.extend([normalized_page_size, offset])
+        rows = await self.fetch_all(
+            f"""
+            SELECT d.workflow_id, d.name, d.category, d.description, d.status,
+                   d.owner_user_id, d.tenant_id, d.updated_at
+            FROM studio_workflow_definitions d
+            WHERE {where_sql}
+            ORDER BY d.updated_at DESC, d.workflow_id ASC
+            {limit_sql}
+            """,
+            tuple(row_parameters),
+        )
+        items: list[StrategyStudioWorkflowSummary] = []
+        for row in rows:
+            items.append(
+                StrategyStudioWorkflowSummary(
+                    workflowId=str(row.get("workflow_id") or ""),
+                    name=str(row.get("name") or ""),
+                    category=str(row.get("category") or "general"),
+                    description=row.get("description"),
+                    tags=[],
+                    status=str(row.get("status") or "draft"),
+                    publishable=False,
+                    ownerUserId=str(row.get("owner_user_id") or ""),
+                    tenantId=str(row.get("tenant_id") or ""),
+                    updatedAt=_normalize_timestamp(row.get("updated_at")),
+                )
+            )
+        return items, total, normalized_page, normalized_page_size
 
     async def get_workflow_storage_state(
         self,
@@ -1110,12 +1026,10 @@ class StrategyStudioWorkspaceStore:
         self,
         path: Path | None = None,
         *,
-        repository: StrategyStudioWorkspaceRepository | None = None,
         defaults: StrategyStudioWorkspace | None = None,
         multi_workspace_enabled: bool = False,
     ) -> None:
         self._path = path
-        self._repository = repository
         self._multi_workspace_enabled = multi_workspace_enabled
         default_workspace = defaults or StrategyStudioWorkspace()
         self._workspaces: dict[str, StrategyStudioWorkspace] = {
@@ -1133,31 +1047,19 @@ class StrategyStudioWorkspaceStore:
         return self._selected_workspace_id
 
     async def initialize(self) -> None:
-        if self._repository is None:
-            if self._path is None or not self._path.exists():
-                self._updated_at = datetime.now(UTC).isoformat()
-                return
-            try:
-                payload = _parse_config_value(self._path.read_text(encoding="utf-8"))
-            except OSError:
-                payload = {}
-            workspaces, selected_workspace_id = _decode_workspace_payload(payload)
-            if workspaces:
-                self._workspaces = workspaces
-                self._selected_workspace_id = selected_workspace_id
-                self._ensure_selected_workspace()
+        if self._path is None or not self._path.exists():
             self._updated_at = datetime.now(UTC).isoformat()
             return
-        await self._repository.ensure_schema()
-        loaded = await self._repository.load()
-        if loaded is not None:
-            self._workspaces, self._selected_workspace_id, self._updated_at = loaded
+        try:
+            payload = _parse_config_value(self._path.read_text(encoding="utf-8"))
+        except OSError:
+            payload = {}
+        workspaces, selected_workspace_id = _decode_workspace_payload(payload)
+        if workspaces:
+            self._workspaces = workspaces
+            self._selected_workspace_id = selected_workspace_id
             self._ensure_selected_workspace()
-            return
-        self._updated_at = await self._repository.save(
-            self._workspaces,
-            selected_workspace_id=self._selected_workspace_id,
-        )
+        self._updated_at = datetime.now(UTC).isoformat()
 
     def list_workspaces(self) -> StrategyStudioWorkspaceListResponse:
         items = [
@@ -1296,26 +1198,20 @@ class StrategyStudioWorkspaceStore:
     async def _persist(self) -> str:
         self._ensure_selected_workspace()
         self._updated_at = datetime.now(UTC).isoformat()
-        if self._repository is None:
-            if self._path is None:
-                return self._updated_at
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "items": [
-                    workspace.model_dump(by_alias=True)
-                    for workspace in self._workspaces.values()
-                ],
-                "selectedWorkspaceId": self._selected_workspace_id,
-                "updatedAt": self._updated_at,
-            }
-            self._path.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+        if self._path is None:
             return self._updated_at
-        self._updated_at = await self._repository.save(
-            self._workspaces,
-            selected_workspace_id=self._selected_workspace_id,
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "items": [
+                workspace.model_dump(by_alias=True)
+                for workspace in self._workspaces.values()
+            ],
+            "selectedWorkspaceId": self._selected_workspace_id,
+            "updatedAt": self._updated_at,
+        }
+        self._path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
         )
         return self._updated_at
 
@@ -1801,14 +1697,6 @@ class StrategyStudioWorkflowRunStore:
                 self._updated_at = await self._repository.save(payload)
             payload["updatedAt"] = self._updated_at
         return self._updated_at
-
-
-def resolve_strategy_studio_workspace_path(path_value: str | None = None) -> Path:
-    candidate = path_value or "data/strategy_studio/workspace.json"
-    path = Path(candidate)
-    if not path.is_absolute():
-        path = Path(__file__).resolve().parents[2] / path
-    return path
 
 
 def resolve_strategy_studio_workflow_path(path_value: str | None = None) -> Path:

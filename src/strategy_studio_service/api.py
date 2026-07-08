@@ -787,7 +787,7 @@ async def run_backtest_worker_job(run_id: str, request: Request) -> dict[str, An
 async def list_workflows(request: Request) -> StrategyStudioWorkflowListResponse:
     query = request.query_params
     owner_user_id, tenant_id = _cloud_owner_scope(request)
-    return _get_service(request).list_workflows(
+    return await _get_service(request).list_workflows_async(
         owner_user_id=owner_user_id,
         tenant_id=tenant_id,
         availability=query.get("availability"),

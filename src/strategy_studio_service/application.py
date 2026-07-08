@@ -90,7 +90,6 @@ from .repository import (
     StrategyStudioWorkflowDefinitionRepository,
     StrategyStudioWorkflowRunStore,
     StrategyStudioWorkflowRunRepository,
-    StrategyStudioWorkspaceRepository,
     StrategyStudioWorkspaceStore,
 )
 from .service import StrategyStudioService
@@ -338,7 +337,6 @@ def create_app(
         app.state.audit_reporter = audit_reporter
 
         database_engine: AsyncEngine | None = None
-        workspace_repository: StrategyStudioWorkspaceRepository | None = None
         workflow_repository: StrategyStudioWorkflowDefinitionRepository | None = None
         binding_repository: StrategyStudioBindingRepository | None = None
         run_repository: StrategyStudioWorkflowRunRepository | None = None
@@ -366,9 +364,6 @@ def create_app(
         workflow_run_cleanup_task: asyncio.Task[None] | None = None
         try:
             database_engine = _require_database_engine(env_map)
-            workspace_repository = StrategyStudioWorkspaceRepository(
-                database_engine.session_factory()
-            )
             workflow_repository = StrategyStudioWorkflowDefinitionRepository(
                 database_engine.session_factory()
             )
@@ -418,7 +413,6 @@ def create_app(
             await monte_carlo_repository.ensure_schema()
             await asset_sim_repository.ensure_compat_schema()
             workspace_store = StrategyStudioWorkspaceStore(
-                repository=workspace_repository,
                 defaults=StrategyStudioWorkspace(
                     workspaceId=settings.default_workspace_id,
                     ownerUserId=settings.default_owner_user_id,
@@ -456,13 +450,13 @@ def create_app(
             await run_store.initialize()
             try:
                 llm_config_repository = (
-                    LlmProviderConfigRepository(workspace_repository.session_factory)
-                    if workspace_repository is not None
+                    LlmProviderConfigRepository(database_engine.session_factory())
+                    if database_engine is not None
                     else None
                 )
                 llm_template_repository = (
-                    LlmPromptTemplateRepository(workspace_repository.session_factory)
-                    if workspace_repository is not None
+                    LlmPromptTemplateRepository(database_engine.session_factory())
+                    if database_engine is not None
                     else None
                 )
                 llm_config_store = LlmProviderConfigStore(

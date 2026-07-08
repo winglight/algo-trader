@@ -1057,6 +1057,45 @@ class StrategyStudioService:
         )
         return self._workflow_list_response(items, page=page, page_size=page_size)
 
+    async def list_workflows_async(
+        self,
+        *,
+        owner_user_id: str | None = None,
+        tenant_id: str | None = None,
+        availability: str | None = None,
+        query: str | None = None,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> StrategyStudioWorkflowListResponse:
+        if (
+            self._workflow_store is not None
+            and isinstance(self._workflow_store.repository, StrategyStudioWorkflowDefinitionRepository)
+            and owner_user_id
+            and tenant_id
+        ):
+            items, total, normalized_page, normalized_page_size = await self._workflow_store.repository.list_workflow_summaries(
+                owner_user_id=owner_user_id,
+                tenant_id=tenant_id,
+                availability=availability,
+                query=query,
+                page=page,
+                page_size=page_size,
+            )
+            return StrategyStudioWorkflowListResponse(
+                items=items,
+                total=total,
+                page=normalized_page,
+                pageSize=normalized_page_size,
+            )
+        return self.list_workflows(
+            owner_user_id=owner_user_id,
+            tenant_id=tenant_id,
+            availability=availability,
+            query=query,
+            page=page,
+            page_size=page_size,
+        )
+
     @staticmethod
     def _filter_workflow_summaries(
         items: list[StrategyStudioWorkflowSummary],

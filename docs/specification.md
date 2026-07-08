@@ -346,7 +346,7 @@
   - 审计：`src/common/audit.py`、`src/common/audit_middleware.py`
   - 数据库：`src/database`
   - Redis：`src/redis_client`
-- 工作台配置必须写入独立表 `studio_workspace`；`config` 表中的 `strategy_studio.workspace` 与 `strategy_studio.workflow_selected` 仅作为历史迁移来源，不再作为运行时存储。
+- Workflow 运行时数据必须写入 `studio_workflow_definitions`、`studio_workflow_versions`、`studio_workflow_runs` 等 workflow 专用表；`studio_workspace` 已废弃，运行时不得创建、读取或写入该表。
 - Strategy Studio 不再提供 preset 数据模型、preset API 或 preset -> workflow 生成链路；复用与变体维护统一通过 workflow version 管理。
 - 当前未实现多用户和授权时，Strategy Studio 运行在单用户模式：系统固定使用 `guest` 用户与 `guest-default-workspace`，该 workspace 是用户级容器，内部可包含多个 `workflow` 和多个已发布 `package/version` 产物。
 - 为未来 SaaS 化预留的数据模型必须保留 `ownerUserId / tenantId` 维度；后续扩展为多用户时，应切换为“一用户一个 workspace”，而不是重新引入“一个 workflow 一个 workspace”的模型。
