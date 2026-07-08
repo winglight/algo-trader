@@ -1282,7 +1282,7 @@ class LocalLicenseManager:
             raise
 
     def fetch_cloud_account_summary(self) -> dict[str, Any]:
-        state = self.load_state()
+        state = self.revalidate_cloud_binding()
         cloud_authorization = dict(state.get("cloud_authorization") or {})
         if not cloud_authorization.get("enabled"):
             raise PermissionError("cloud_not_bound")
@@ -1300,24 +1300,41 @@ class LocalLicenseManager:
             if runtime_access_token
             else {}
         )
-        me_response = self._cloud_request(
-            "GET",
-            "/cloud/auth/me",
-            base_url=resolved_base_url,
-            session_token=resolved_token,
-            **auth_kwargs,
+        binding_active = bool(
+            not state.get("activation_required")
+            and str(state.get("license_state") or "") not in {"revoked", "expired_hard"}
+            and state.get("environment_id")
         )
-        credits_response = self._cloud_request(
-            "GET",
-            "/cloud/me/credits",
-            base_url=resolved_base_url,
-            session_token=resolved_token,
-            **auth_kwargs,
-        )
+        try:
+            me_response = self._cloud_request(
+                "GET",
+                "/cloud/auth/me",
+                base_url=resolved_base_url,
+                session_token=resolved_token,
+                **auth_kwargs,
+            )
+            credits_response = self._cloud_request(
+                "GET",
+                "/cloud/me/credits",
+                base_url=resolved_base_url,
+                session_token=resolved_token,
+                **auth_kwargs,
+            )
+        except PermissionError:
+            if binding_active:
+                raise
+            me_response = {}
+            credits_response = {}
         user = me_response.get("user") if isinstance(me_response.get("user"), Mapping) else {}
         credits = credits_response if isinstance(credits_response, Mapping) else {}
         return {
             "gateway_url": resolved_base_url,
+            "local_environment_binding": {
+                "environment_id": state.get("environment_id"),
+                "status": "active" if binding_active else "revoked",
+                "active": binding_active,
+            },
+            "license_snapshot": self.snapshot(),
             "user": {
                 "id": str(user.get("id") or ""),
                 "email": str(user.get("email") or ""),
@@ -1331,6 +1348,71 @@ class LocalLicenseManager:
                 "spent": int(credits.get("spent") or 0),
             },
         }
+
+    def revalidate_cloud_binding(self) -> dict[str, Any]:
+        state = self.load_state()
+        cloud_authorization = dict(state.get("cloud_authorization") or {})
+        environment_id = str(
+            state.get("environment_id") or cloud_authorization.get("environment_id") or ""
+        ).strip()
+        if not cloud_authorization.get("enabled") or not environment_id:
+            return self.snapshot()
+        resolved_base_url = str(
+            cloud_authorization.get("gateway_url") or default_cloud_gateway_url()
+        ).rstrip("/")
+        resolved_token = str(
+            cloud_authorization.get("session_token") or default_cloud_session_token()
+        ).strip()
+        runtime_access_token = str(cloud_authorization.get("runtime_access_token") or "").strip()
+        auth_kwargs = (
+            {}
+            if resolved_token
+            else {"runtime_access_token": runtime_access_token}
+            if runtime_access_token
+            else {}
+        )
+        try:
+            response = self._cloud_request(
+                "GET",
+                "/cloud/me/local-environments",
+                base_url=resolved_base_url,
+                session_token=resolved_token,
+                **auth_kwargs,
+            )
+        except PermissionError as exc:
+            if "cloud_request_failed:403:" not in str(exc) and "cloud_request_failed:404:" not in str(exc):
+                raise
+            state["license_state"] = "revoked"
+            state["activation_required"] = True
+            state["allowed_services"] = []
+            state["runtime_lease"] = None
+            cloud_authorization["last_error"] = "cloud_environment_not_active"
+            cloud_authorization["last_revalidated_at"] = _utc_now().isoformat()
+            state["cloud_authorization"] = cloud_authorization
+            return self.save_state(state)
+        items = response.get("items") if isinstance(response.get("items"), list) else []
+        active_environment = next(
+            (
+                item
+                for item in items
+                if isinstance(item, Mapping)
+                and str(item.get("id") or "").strip() == environment_id
+                and str(item.get("status") or "").strip().lower() == "active"
+            ),
+            None,
+        )
+        cloud_authorization["last_revalidated_at"] = _utc_now().isoformat()
+        if active_environment is None:
+            state["license_state"] = "revoked"
+            state["activation_required"] = True
+            state["allowed_services"] = []
+            state["runtime_lease"] = None
+            cloud_authorization["last_error"] = "cloud_environment_not_active"
+        else:
+            cloud_authorization["last_error"] = None
+        state["cloud_authorization"] = cloud_authorization
+        self.save_state(state)
+        return self.snapshot()
 
     def renew_runtime_lease(self) -> dict[str, Any]:
         state = self.load_state()

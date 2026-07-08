@@ -73,6 +73,47 @@ WORKFLOW_NODE_TYPES: frozenset[str] = frozenset(
     }
 )
 
+UNIMPLEMENTED_STATUS = "未实现"
+
+UNIMPLEMENTED_WORKFLOW_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "source.market_quote",
+        "source.option_chain",
+        "source.realtime_subscription",
+        "source.account_positions",
+        "content.news_fetch",
+        "selector.symbol_ranker",
+        "risk.signal_guardrails",
+    }
+)
+
+UNIMPLEMENTED_RISK_SPEC_SETTINGS: frozenset[str] = frozenset(
+    {
+        "event_blackout_gate",
+    }
+)
+
+UNIMPLEMENTED_EE_SPEC_SETTINGS: frozenset[str] = frozenset(
+    {
+        "legacyAssetEESpec",
+        "ee_template.legacy_asset_compatibility",
+    }
+)
+
+UNIMPLEMENTED_ORDER_SPEC_SETTINGS: frozenset[str] = frozenset(
+    {
+        "capabilities.brokerSupportsStopOrders",
+        "capabilities.brokerSupportsTakeProfitOrders",
+    }
+)
+
+UNIMPLEMENTED_SIMULATION_SPEC_SETTINGS: frozenset[str] = frozenset(
+    {
+        "simulation_template.shadow_live",
+        "profiles[].dataSource.live_feed_shadow",
+    }
+)
+
 
 BUSINESS_NODE_SEMANTICS: dict[str, WorkflowNodeSemanticCoverage] = {
     "decision.signal_rule_engine": WorkflowNodeSemanticCoverage(

@@ -1041,6 +1041,8 @@ def create_app(
         logger = None
         queue_metrics_task: asyncio.Task | None = None
         redis_ready_task: asyncio.Task | None = None
+        license_monitor_task: asyncio.Task | None = None
+        license_monitor_stop = asyncio.Event()
         queue_metrics_stop = asyncio.Event()
         if resources.logging_config is not None:
             logger = setup_logging(resources.logging_config)
@@ -1142,6 +1144,58 @@ def create_app(
 
         if app.state.queues:
             queue_metrics_task = asyncio.create_task(_collect_queue_metrics())
+
+        async def _broadcast_license_snapshot() -> None:
+            license_manager = getattr(app.state, "license_manager", None)
+            if not isinstance(license_manager, LocalLicenseManager):
+                return
+            payload = {
+                **license_manager.snapshot(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            hub = getattr(app.state, "websocket_hub", None)
+            if hub is not None:
+                await hub.broadcast("license.snapshot", payload)
+
+        async def _cloud_license_monitor() -> None:
+            try:
+                interval = max(
+                    3600.0,
+                    float(os.getenv("LICENSE_CLOUD_MONITOR_INTERVAL_SECONDS", "86400")),
+                )
+            except (TypeError, ValueError):
+                interval = 86400.0
+            try:
+                while not license_monitor_stop.is_set():
+                    license_manager = getattr(app.state, "license_manager", None)
+                    if (
+                        isinstance(license_manager, LocalLicenseManager)
+                        and local_license_controls_enabled()
+                        and cloud_license_sync_enabled()
+                    ):
+                        try:
+                            state = license_manager.revalidate_cloud_binding()
+                            if (
+                                not state.get("activation_required")
+                                and isinstance(state.get("runtime_lease"), Mapping)
+                            ):
+                                state = license_manager.renew_runtime_lease()
+                            await _broadcast_license_snapshot()
+                        except ConnectionError:
+                            LOGGER.warning("Cloud license monitor could not reach cloud gateway", exc_info=True)
+                        except Exception:
+                            LOGGER.warning("Cloud license monitor failed", exc_info=True)
+                    try:
+                        await asyncio.wait_for(license_monitor_stop.wait(), timeout=interval)
+                    except asyncio.TimeoutError:
+                        continue
+            except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
+                raise
+
+        license_monitor_task = asyncio.create_task(
+            _cloud_license_monitor(),
+            name="cloud-license-monitor",
+        )
 
         database_engine = None
         session_factory = None
@@ -1618,6 +1672,11 @@ def create_app(
                 queue_metrics_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await queue_metrics_task
+            license_monitor_stop.set()
+            if license_monitor_task is not None:
+                license_monitor_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await license_monitor_task
             if strategy_spec_proxy_warm_task is not None:
                 strategy_spec_proxy_warm_task.cancel()
                 with suppress(asyncio.CancelledError):
