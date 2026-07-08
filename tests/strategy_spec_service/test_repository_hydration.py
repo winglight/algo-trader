@@ -23,6 +23,7 @@ def test_hydrate_package_row_includes_latest_version_no() -> None:
             "latest_version_id": 11,
             "latest_version_no": 3,
             "latest_version_label": "release-2026-05",
+            "latest_remote_version_label": "v41",
             "latest_spec_hash": "abc",
             "created_at": None,
             "updated_at": None,
@@ -30,6 +31,7 @@ def test_hydrate_package_row_includes_latest_version_no() -> None:
     )
 
     assert row["latest_version_no"] == 3
+    assert row["latest_remote_version_label"] == "v41"
 
 
 def test_hydrate_deployment_row_uses_deployment_version_not_id() -> None:

@@ -60,6 +60,7 @@ class StrategySpecPackageSummary(BaseModel):
     latest_version_id: int | None = Field(default=None, alias="latestVersionId")
     latest_version_no: int | None = Field(default=None, alias="latestVersionNo")
     latest_version_label: str | None = Field(default=None, alias="latestVersionLabel")
+    latest_remote_version_label: str | None = Field(default=None, alias="latestRemoteVersionLabel")
     latest_spec_hash: str | None = Field(default=None, alias="latestSpecHash")
     created_at: str | None = Field(default=None, alias="createdAt")
     updated_at: str | None = Field(default=None, alias="updatedAt")
@@ -154,14 +155,6 @@ class StrategySpecInstallUpdateResponse(BaseModel):
     import_result: StrategySpecImportResponse = Field(alias="importResult")
 
 
-class StrategySpecBundleResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    package_id: int = Field(alias="packageId")
-    version_id: int = Field(alias="versionId")
-    bundle: StrategyPackageBundle
-
-
 class StrategySpecDeploymentDetailBundle(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -174,12 +167,6 @@ class StrategySpecDeploymentDetailBundle(BaseModel):
     runtime_baseline: dict[str, Any] | None = Field(default=None, alias="runtimeBaseline")
     release_metadata: dict[str, Any] = Field(default_factory=dict, alias="releaseMetadata")
     compatibility_reports: list[dict[str, Any]] = Field(default_factory=list, alias="compatibilityReports")
-
-
-class StrategySpecBundleSaveRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    bundle: StrategyPackageBundle
 
 
 class StrategySpecBundleSaveResponse(BaseModel):
