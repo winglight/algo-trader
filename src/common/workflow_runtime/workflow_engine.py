@@ -939,8 +939,8 @@ class StrategyStudioWorkflowEngine:
             "execution.trade_signal_batch": StrategyStudioNodeDefinition(
                 nodeType="execution.trade_signal_batch",
                 title="Trade Signal Batch",
-                category="execution",
-                description="将 decision_result 标准化为 trade_signal_batch。",
+                category="output",
+                description="将 decision_result 标准化为可发布 workflow 的 trade_signal_batch 最终输出。",
                 inputKeys=["decision"],
                 configSchema={"required": []},
                 outputSchema={
@@ -979,8 +979,8 @@ class StrategyStudioWorkflowEngine:
             "signal.trade_plan": StrategyStudioNodeDefinition(
                 nodeType="signal.trade_plan",
                 title="Trade Plan",
-                category="output",
-                description="将策略运行结果整理为标准化交易计划。",
+                category="planning",
+                description="将策略运行结果整理为供 UI/人工检查使用的交易计划，不作为可发布 workflow 的最终输出。",
                 inputKeys=["strategy"],
                 configSchema={"required": []},
                 outputSchema={"type": "object", "required": ["status", "latestSignal", "summary"]},
