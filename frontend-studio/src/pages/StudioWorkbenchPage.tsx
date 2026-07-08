@@ -7402,16 +7402,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                       >
                         {agentBusy ? 'Running...' : 'Send'} <CreditCostMark estimateKey="workflow_ai_generate" estimates={studioCloudConfig?.creditEstimates} />
                       </button>
-                      {agentSession ? (
-                        <button
-                          type="button"
-                          className={clsx(styles.secondaryButton, styles.agentRevisionButton)}
-                          onClick={() => void handleRunAgent(agentDialogMode)}
-                          disabled={agentBusy}
-                        >
-                          Start New Revision <CreditCostMark estimateKey="workflow_ai_generate" estimates={studioCloudConfig?.creditEstimates} />
-                        </button>
-                      ) : null}
                       <button
                         type="button"
                         className={clsx(styles.secondaryButton, styles.agentHelpButton)}

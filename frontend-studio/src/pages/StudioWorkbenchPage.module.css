@@ -2770,10 +2770,6 @@
 }
 
 .agentSendButton {
-  grid-column: 1 / -1;
-}
-
-.agentRevisionButton {
   grid-column: 1;
 }
 
@@ -3041,7 +3037,7 @@
 }
 
 .templateInfoCard {
-  z-index: 3000;
+  z-index: 6000;
   width: min(320px, 70vw);
   display: grid;
   gap: 8px;
