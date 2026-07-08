@@ -8,6 +8,12 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from src.common.schemas import StrategyPackageBundle
+from src.common.workflow_storage_encryption import (
+    JsonStorageCodec,
+    StaticWorkflowEncryptionSettingsProvider,
+    UnconfiguredJsonStorageCodec,
+    WorkflowEncryptionSettingsProvider,
+)
 from src.database import BaseRepository
 
 __all__ = ["StrategySpecRepository"]
@@ -19,10 +25,20 @@ _RUNTIME_EVENT_PRUNE_INTERVAL = 200
 class StrategySpecRepository(BaseRepository):
     """Persist imported strategy packages and versions."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        bundle_encryption_settings_provider: WorkflowEncryptionSettingsProvider | None = None,
+        bundle_storage_codec: JsonStorageCodec | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._table_exists_cache: dict[str, bool] = {}
         self._column_cache: dict[str, set[str]] = {}
+        self._bundle_encryption_settings_provider = (
+            bundle_encryption_settings_provider or StaticWorkflowEncryptionSettingsProvider()
+        )
+        self._bundle_storage_codec = bundle_storage_codec or UnconfiguredJsonStorageCodec()
 
     async def _build_spec_order_filters(
         self,
@@ -183,6 +199,12 @@ class StrategySpecRepository(BaseRepository):
                 compatibility_reports_json LONGTEXT NULL,
                 release_metadata_json LONGTEXT NOT NULL,
                 ui_layout_json LONGTEXT NULL,
+                bundle_storage_mode VARCHAR(32) NOT NULL DEFAULT 'plaintext',
+                bundle_encryption_policy_id VARCHAR(191) NULL,
+                encrypted_bundle_json LONGTEXT NULL,
+                encrypted_bundle_ref TEXT NULL,
+                bundle_ciphertext_hash VARCHAR(128) NULL,
+                bundle_plaintext_hash VARCHAR(128) NULL,
                 spec_hash CHAR(64) NOT NULL,
                 compiler_version VARCHAR(64) NULL,
                 import_source VARCHAR(32) NOT NULL DEFAULT 'manual_upload',
@@ -468,6 +490,12 @@ class StrategySpecRepository(BaseRepository):
         await self._ensure_table_columns(
             "strategy_package_versions",
             {
+                "bundle_storage_mode": "VARCHAR(32) NOT NULL DEFAULT 'plaintext'",
+                "bundle_encryption_policy_id": "VARCHAR(191) NULL",
+                "encrypted_bundle_json": "LONGTEXT NULL",
+                "encrypted_bundle_ref": "TEXT NULL",
+                "bundle_ciphertext_hash": "VARCHAR(128) NULL",
+                "bundle_plaintext_hash": "VARCHAR(128) NULL",
                 "import_diagnostics_json": "LONGTEXT NULL",
             },
         )
@@ -547,21 +575,43 @@ class StrategySpecRepository(BaseRepository):
 
         bundle_hash = self.compute_bundle_hash(bundle)
         remote_published_at = self._parse_utc_datetime(bundle.release_metadata.exported_at)
+        bundle_payload = bundle.model_dump(by_alias=True, mode="json")
+        bundle_storage = await self._bundle_storage_codec.encode_json_for_storage(
+            bundle_payload,
+            settings=await self._bundle_encryption_settings_provider.current(),
+            context_id=f"{package_key}:{version_label}",
+            ref_kind="strategy-spec-bundle",
+        )
+        store_encrypted_bundle = bundle_storage.storage_mode == "encrypted"
+        package_manifest_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.manifest.model_dump(by_alias=True, mode="json"))
+        normalized_spec_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.normalized_spec.model_dump(by_alias=True, mode="json"))
+        compiled_spec_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.compiled_spec)
+        compile_diagnostics_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.compile_diagnostics)
+        simulation_summary_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.simulation_summary)
+        compatibility_reports_json = "[]" if store_encrypted_bundle else self._dump_json(
+            [item.model_dump(by_alias=True, mode="json") for item in bundle.compatibility_reports]
+        )
+        release_metadata_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.release_metadata.model_dump(by_alias=True, mode="json"))
+        ui_layout_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.ui_layout)
         values = (
             package_id,
             version_no,
             version_label,
             bundle.release_metadata.schema_version,
-            self._dump_json(bundle.manifest.model_dump(by_alias=True, mode="json")),
-            self._dump_json(bundle.normalized_spec.model_dump(by_alias=True, mode="json")),
-            self._dump_json(bundle.compiled_spec),
-            self._dump_json(bundle.compile_diagnostics),
-            self._dump_json(bundle.simulation_summary),
-            self._dump_json(
-                [item.model_dump(by_alias=True, mode="json") for item in bundle.compatibility_reports]
-            ),
-            self._dump_json(bundle.release_metadata.model_dump(by_alias=True, mode="json")),
-            self._dump_json(bundle.ui_layout),
+            package_manifest_json,
+            normalized_spec_json,
+            compiled_spec_json,
+            compile_diagnostics_json,
+            simulation_summary_json,
+            compatibility_reports_json,
+            release_metadata_json,
+            ui_layout_json,
+            bundle_storage.storage_mode,
+            bundle_storage.encryption_policy_id,
+            bundle_storage.payload_json if store_encrypted_bundle else None,
+            bundle_storage.encrypted_ref,
+            bundle_storage.ciphertext_hash,
+            bundle_storage.plaintext_hash,
             bundle.release_metadata.spec_hash,
             bundle.release_metadata.compiler_version,
             source,
@@ -582,6 +632,8 @@ class StrategySpecRepository(BaseRepository):
                     schema_version = ?, package_manifest_json = ?, normalized_spec_json = ?,
                     compiled_spec_json = ?, compile_diagnostics_json = ?, simulation_summary_json = ?,
                     compatibility_reports_json = ?, release_metadata_json = ?, ui_layout_json = ?,
+                    bundle_storage_mode = ?, bundle_encryption_policy_id = ?, encrypted_bundle_json = ?,
+                    encrypted_bundle_ref = ?, bundle_ciphertext_hash = ?, bundle_plaintext_hash = ?,
                     spec_hash = ?, compiler_version = ?, import_source = ?, import_bundle_hash = ?,
                     imported_at = CURRENT_TIMESTAMP, imported_by = ?, remote_package_key = ?,
                     remote_version_label = ?, remote_published_at = ?, update_channel = ?,
@@ -597,11 +649,13 @@ class StrategySpecRepository(BaseRepository):
                     package_id, version_no, version_label, state, schema_version,
                     package_manifest_json, normalized_spec_json, compiled_spec_json,
                     compile_diagnostics_json, simulation_summary_json, compatibility_reports_json,
-                    release_metadata_json, ui_layout_json, spec_hash, compiler_version,
+                    release_metadata_json, ui_layout_json, bundle_storage_mode,
+                    bundle_encryption_policy_id, encrypted_bundle_json, encrypted_bundle_ref,
+                    bundle_ciphertext_hash, bundle_plaintext_hash, spec_hash, compiler_version,
                     import_source, import_bundle_hash, imported_by, remote_package_key,
                     remote_version_label, remote_published_at, update_channel,
                     installed_from_release_uri, import_diagnostics_json
-                ) VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values,
             )
@@ -891,7 +945,10 @@ class StrategySpecRepository(BaseRepository):
                 compile_diagnostics_json,
                 simulation_summary_json,
                 release_metadata_json,
-                compatibility_reports_json
+                compatibility_reports_json,
+                bundle_storage_mode,
+                bundle_encryption_policy_id,
+                encrypted_bundle_json
             FROM strategy_package_versions
             WHERE id = ?
             """,
@@ -899,6 +956,13 @@ class StrategySpecRepository(BaseRepository):
         )
         if row is None:
             return None
+        storage_mode = str(row.get("bundle_storage_mode") or "plaintext").strip().lower()
+        if storage_mode == "encrypted":
+            payload = await self._bundle_storage_codec.decode_json_for_internal_use(
+                row,
+                payload_field="encrypted_bundle_json",
+            )
+            return StrategyPackageBundle.model_validate(payload)
         payload = {
             "manifest": self._load_json_object(row.get("package_manifest_json")),
             "normalizedSpec": self._load_json_object(row.get("normalized_spec_json")),

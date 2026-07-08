@@ -10,18 +10,22 @@ from typing import Any, Mapping
 import csv
 import hashlib
 import json
+import time
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import logging
 
+import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.server.orders import OrderServiceClient, OrderServiceResponseError, OrderServiceUnavailable
+from src.server.routes.cloud_gateway import cloud_gateway_service_url_from_request, cloud_session_headers_from_request
+from src.server.routes.llm import _language_for_user, _resolve_service_url as _resolve_llm_service_url
 from src.server.security import AuthenticatedUser, get_current_user
-from src.server.strategy import StrategyServiceClient, StrategyServiceResponseError, StrategyServiceUnavailable
+from src.server.strategy import StrategyServiceClient
 
 __all__ = ["router", "compat_router"]
 
@@ -31,6 +35,8 @@ compat_router = APIRouter(prefix="/api", tags=["trade_logs"], include_in_schema=
 LOGGER = logging.getLogger(__name__)
 _AI_GENERATION_GUARD = asyncio.Lock()
 _AI_GENERATION_INFLIGHT_KEYS: set[str] = set()
+_AI_CREDIT_ESTIMATE_CACHE_TTL_SECONDS = 300.0
+_AI_CREDIT_ESTIMATE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 _SUPPORTED_PERIODS = {"daily", "weekly", "monthly", "yearly"}
 _MARKET_TZ = ZoneInfo("America/New_York")
@@ -139,6 +145,106 @@ def _get_orders_client(request: Request) -> OrderServiceClient:
 def _get_strategy_client(request: Request) -> StrategyServiceClient | None:
     client = getattr(request.app.state, "strategy_client", None)
     return client if isinstance(client, StrategyServiceClient) else None
+
+
+def _coerce_int(value: Any, fallback: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _normalize_credit_estimate_item(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError("pnl_review_credit_estimate_missing")
+    item = value
+    credits = _coerce_int(item.get("credits"), 0)
+    min_credits = _coerce_int(item.get("minCredits"), credits)
+    max_credits = _coerce_int(item.get("maxCredits"), credits)
+    if credits <= 0 or min_credits < 0 or max_credits < 0 or min_credits > max_credits:
+        raise ValueError("invalid_pnl_review_credit_estimate")
+    return {
+        "code": "pnl_review",
+        "label": str(item.get("label") or "PnL review AI generation"),
+        "credits": credits,
+        "minCredits": min_credits,
+        "maxCredits": max_credits,
+        "description": str(item.get("description") or ""),
+        "source": "cloud_platform",
+    }
+
+
+async def _fetch_pnl_review_credit_estimate(request: Request) -> dict[str, Any]:
+    gateway_url = cloud_gateway_service_url_from_request(request).rstrip("/")
+    cache_key = gateway_url or "default"
+    cached = _AI_CREDIT_ESTIMATE_CACHE.get(cache_key)
+    now = time.monotonic()
+    if cached is not None and cached[0] > now:
+        return dict(cached[1])
+
+    headers = {"Accept": "application/json", **cloud_session_headers_from_request(request)}
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.get(f"{gateway_url}/cloud/studio/config", headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+        credit_estimates = payload.get("creditEstimates") if isinstance(payload, Mapping) else {}
+        items = credit_estimates.get("items") if isinstance(credit_estimates, Mapping) else {}
+        estimate = _normalize_credit_estimate_item(items.get("pnl_review") if isinstance(items, Mapping) else None)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=exc.response.status_code,
+            detail=exc.response.text.strip() or "Failed to load cloud credit estimate",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc) or "Failed to load cloud credit estimate",
+        ) from exc
+
+    _AI_CREDIT_ESTIMATE_CACHE[cache_key] = (now + _AI_CREDIT_ESTIMATE_CACHE_TTL_SECONDS, dict(estimate))
+    return estimate
+
+
+async def _run_trade_log_llm(
+    request: Request,
+    user: AuthenticatedUser,
+    body: Mapping[str, Any],
+) -> dict[str, Any]:
+    base_url, timeout, warning, via_cloud_gateway = await _resolve_llm_service_url(request)
+    if not base_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=warning or "Agents LLM service is unavailable",
+        )
+    if via_cloud_gateway:
+        base_url = cloud_gateway_service_url_from_request(request)
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "X-Cloud-User-Language": _language_for_user(user),
+    }
+    if via_cloud_gateway:
+        headers.update(cloud_session_headers_from_request(request))
+    try:
+        async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
+            response = await client.post("/agents/llm/run", json=dict(body), headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        detail = exc.response.text.strip() or "Cloud Agents LLM request failed"
+        raise HTTPException(status_code=exc.response.status_code, detail=detail) from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc).strip() or "Cloud Agents LLM request failed",
+        ) from exc
+    if not isinstance(payload, Mapping):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Cloud Agents LLM returned an unexpected payload",
+        )
+    return dict(payload)
 
 
 def _handle_response_error(exc: OrderServiceResponseError) -> HTTPException:
@@ -323,37 +429,6 @@ def _extract_json_mapping_from_text(text: Any) -> Mapping[str, Any] | None:
     if isinstance(match, Mapping):
         return match
     return None
-
-
-async def _load_generated_json_from_llm_logs(
-    *,
-    strategy_client: StrategyServiceClient,
-    log_id: str,
-) -> Mapping[str, Any] | None:
-    try:
-        logs_payload = await strategy_client.list_llm_logs(limit=80, module="pnl_review")
-    except Exception:
-        return None
-    items = logs_payload.get("items")
-    if not isinstance(items, list):
-        return None
-    target: Mapping[str, Any] | None = None
-    for item in items:
-        if not isinstance(item, Mapping):
-            continue
-        entry_id = str(item.get("id") or "").strip()
-        if entry_id == log_id:
-            target = item
-            break
-    if target is None:
-        return None
-    response_payload = target.get("response_payload")
-    if not isinstance(response_payload, Mapping):
-        return None
-    response_json = response_payload.get("json")
-    if isinstance(response_json, Mapping):
-        return response_json
-    return _extract_json_mapping_from_text(response_payload.get("text"))
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
@@ -553,6 +628,19 @@ async def delete_trade_log(
 compat_router.include_router(router)
 
 
+@router.get(
+    "/trade_logs/ai/credit-estimate",
+    summary="Retrieve cached cloud credit estimate for trade log AI generation",
+)
+async def get_trade_log_ai_credit_estimate(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    del user
+    estimate = await _fetch_pnl_review_credit_estimate(request)
+    return {"estimate": estimate}
+
+
 @router.post(
     "/trade_logs/ai/generate",
     summary="Generate trade log payload with AI",
@@ -576,11 +664,6 @@ async def generate_trade_log_by_ai(
     orders_client = _get_orders_client(request)
     strategy_client = _get_strategy_client(request)
     headers = _extract_identity_headers(request, user)
-    if strategy_client is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Strategy service unavailable for LLM generation",
-        )
 
     user_scope = headers.get("X-User-Id", "anon-user")
     account_scope = headers.get("X-Account-Id", "anon-account")
@@ -652,32 +735,33 @@ async def generate_trade_log_by_ai(
                 trade_logs_client_payload = []
 
             strategies_payload: list[dict[str, Any]] = []
-            try:
-                listing = await strategy_client.list_strategies(compact=True)
-                raw_strategies = [entry.model_dump(mode="json") for entry in listing.strategies]
-                all_strategies_payload = [
-                    _compact_strategy_for_review(item) for item in raw_strategies
-                ]
-                referenced_strategy_ids = {
-                    str(item.get("strategy") or "").strip()
-                    for item in compact_orders
-                    if str(item.get("strategy") or "").strip()
-                }
-                referenced_strategy_names = {
-                    str(item.get("strategy_name") or "").strip()
-                    for item in compact_orders
-                    if str(item.get("strategy_name") or "").strip()
-                }
-                strategies_payload = [
-                    item
-                    for item in all_strategies_payload
-                    if (
-                        str(item.get("id") or "").strip() in referenced_strategy_ids
-                        or str(item.get("name") or "").strip() in referenced_strategy_names
-                    )
-                ]
-            except Exception:
-                strategies_payload = []
+            if strategy_client is not None:
+                try:
+                    listing = await strategy_client.list_strategies(compact=True)
+                    raw_strategies = [entry.model_dump(mode="json") for entry in listing.strategies]
+                    all_strategies_payload = [
+                        _compact_strategy_for_review(item) for item in raw_strategies
+                    ]
+                    referenced_strategy_ids = {
+                        str(item.get("strategy") or "").strip()
+                        for item in compact_orders
+                        if str(item.get("strategy") or "").strip()
+                    }
+                    referenced_strategy_names = {
+                        str(item.get("strategy_name") or "").strip()
+                        for item in compact_orders
+                        if str(item.get("strategy_name") or "").strip()
+                    }
+                    strategies_payload = [
+                        item
+                        for item in all_strategies_payload
+                        if (
+                            str(item.get("id") or "").strip() in referenced_strategy_ids
+                            or str(item.get("name") or "").strip() in referenced_strategy_names
+                        )
+                    ]
+                except Exception:
+                    strategies_payload = []
             strategies_csv = _rows_to_csv(strategies_payload, _STRATEGY_REVIEW_FIELDS)
             yield _build_stream_event(
                 "processing",
@@ -729,12 +813,9 @@ async def generate_trade_log_by_ai(
             )
             LOGGER.info("trade_logs.ai.generate.llm_call request_id=%s", request_id)
             try:
-                llm_result = await strategy_client.run_llm(llm_body)
-            except StrategyServiceUnavailable:
-                yield _build_stream_event("error", message="Strategy service unavailable for LLM generation")
-                return
-            except StrategyServiceResponseError as exc:
-                yield _build_stream_event("error", message=exc.detail or "LLM service request failed")
+                llm_result = await _run_trade_log_llm(request, user, llm_body)
+            except HTTPException as exc:
+                yield _build_stream_event("error", message=str(exc.detail or "LLM service request failed"))
                 return
 
             generated_json = llm_result.get("json")
@@ -742,11 +823,6 @@ async def generate_trade_log_by_ai(
                 generated_json = _extract_json_mapping_from_text(llm_result.get("text"))
 
             llm_log_id = str(llm_result.get("log_id") or "").strip() or None
-            if not isinstance(generated_json, Mapping) and llm_log_id:
-                generated_json = await _load_generated_json_from_llm_logs(
-                    strategy_client=strategy_client,
-                    log_id=llm_log_id,
-                )
             if not isinstance(generated_json, Mapping):
                 generated_json = {}
 
