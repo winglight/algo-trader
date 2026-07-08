@@ -121,7 +121,7 @@ def test_strategy_studio_uses_cloud_service_registry_by_default() -> None:
 
 def test_cloud_workflow_list_requires_authenticated_owner_scope(monkeypatch) -> None:
     class _Service:
-        def list_workflows(self, **_kwargs):  # type: ignore[no-untyped-def]
+        async def list_workflows_async(self, **_kwargs):  # type: ignore[no-untyped-def]
             return StrategyStudioWorkflowListResponse(items=[])
 
     monkeypatch.setattr(strategy_studio_api, "_get_service", lambda _request: _Service())
@@ -143,7 +143,7 @@ def test_cloud_workflow_list_accepts_authenticated_admin_principal(monkeypatch) 
     seen: dict[str, str] = {}
 
     class _Service:
-        def list_workflows(self, **kwargs):  # type: ignore[no-untyped-def]
+        async def list_workflows_async(self, **kwargs):  # type: ignore[no-untyped-def]
             seen.update({"owner": kwargs["owner_user_id"], "tenant": kwargs["tenant_id"]})
             return StrategyStudioWorkflowListResponse(items=[])
 
