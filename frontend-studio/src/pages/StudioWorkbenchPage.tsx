@@ -44,6 +44,7 @@ import {
   applyWorkflowDesignerPatch,
   applyWorkflowNodeConfigPatch,
   applyRuntimeDefaults,
+  applySpecTemplate,
   applyWorkflowSpecEditorDraft,
   archiveWorkflow,
   createWorkflowFromSource,
@@ -102,6 +103,7 @@ import {
   type StudioRiskEEValidateResponse,
   type StudioEffectiveRuntimePreviewResponse,
   type StudioResearchSource,
+  type StudioRuntimeSpecsDefinition,
   type StudioSimulationRecommendationPatch,
   type StudioSimulationRunSummary,
   type StudioSimulationTemplate,
@@ -1030,6 +1032,31 @@ const asRecord = (value: unknown): Record<string, unknown> =>
 const asArray = (value: unknown): Array<Record<string, unknown>> =>
   Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item))) : [];
 
+const firstRecord = (...values: unknown[]): Record<string, unknown> => {
+  for (const value of values) {
+    const record = asRecord(value);
+    if (record === value) {
+      return record;
+    }
+  }
+  return {};
+};
+
+const runtimeSpecsForWorkflow = (workflow?: StudioWorkflowDefinition | null): StudioRuntimeSpecsDefinition => {
+  const rawWorkflow = asRecord(workflow);
+  const runtimeSpecs = firstRecord(workflow?.runtimeSpecs, rawWorkflow.runtime_specs);
+  return {
+    riskSpec: firstRecord(runtimeSpecs.riskSpec, runtimeSpecs.risk_spec, runtimeSpecs.riskManagementSpec, runtimeSpecs.risk_management_spec),
+    eeSpec: firstRecord(runtimeSpecs.eeSpec, runtimeSpecs.ee_spec, runtimeSpecs.exitEngineSpec, runtimeSpecs.exit_engine_spec),
+    orderSpec: firstRecord(runtimeSpecs.orderSpec, runtimeSpecs.order_spec),
+  };
+};
+
+const simulationSpecForWorkflow = (workflow?: StudioWorkflowDefinition | null): Record<string, unknown> => {
+  const rawWorkflow = asRecord(workflow);
+  return firstRecord(workflow?.simulationSpec, rawWorkflow.simulation_spec);
+};
+
 const deepMergeRecord = (base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> => {
   const merged: Record<string, unknown> = { ...base };
   Object.entries(patch).forEach(([key, value]) => {
@@ -1039,6 +1066,57 @@ const deepMergeRecord = (base: Record<string, unknown>, patch: Record<string, un
       : cloneJson(value);
   });
   return merged;
+};
+
+const setNestedConfigPreviewValue = (
+  target: Record<string, unknown>,
+  path: string[],
+  value: unknown
+) => {
+  if (!path.length) {
+    return;
+  }
+  let cursor = target;
+  path.slice(0, -1).forEach((segment) => {
+    const current = asRecord(cursor[segment]);
+    if (current === cursor[segment]) {
+      cursor = current;
+      return;
+    }
+    const next: Record<string, unknown> = {};
+    cursor[segment] = next;
+    cursor = next;
+  });
+  cursor[path[path.length - 1]] = value;
+};
+
+const materializeConfigForDisplay = (
+  config: Record<string, unknown>,
+  definition: StudioNodeRegistryResponse['items'][number] | null | undefined
+): Record<string, unknown> => {
+  if (Object.keys(config).length > 0 || !definition) {
+    return config;
+  }
+  const preview: Record<string, unknown> = {};
+  const properties = asRecord(definition.configSchema?.properties);
+  Object.entries(properties).forEach(([key, schema]) => {
+    const schemaRecord = asRecord(schema);
+    preview[key] = schemaRecord.default ?? '';
+  });
+  (definition.configUiSchema?.fields ?? []).forEach((field) => {
+    const path = field.name.split('.').filter(Boolean);
+    if (!path.length || getConfigValueAtPath(preview, path) !== undefined) {
+      return;
+    }
+    const schemaDefault = asRecord(getSchemaForConfigPath(definition.configSchema, path)).default;
+    setNestedConfigPreviewValue(preview, path, schemaDefault ?? '');
+  });
+  (COMMON_CONFIG_KEY_OPTIONS[definition.nodeType] ?? []).forEach((key) => {
+    if (preview[key] === undefined) {
+      preview[key] = '';
+    }
+  });
+  return preview;
 };
 
 const applySimulationRecommendationOperations = (
@@ -2125,7 +2203,7 @@ const HARD_STOP_RULE_IDS = new Set(['hard_stop.fixed_points', 'hard_stop.percent
 const isHardStopRuleId = (ruleId?: string): boolean => Boolean(ruleId && HARD_STOP_RULE_IDS.has(ruleId));
 
 const findRuntimeRule = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state', ruleId: string): Record<string, unknown> | null => {
-  const strategySpec = asRecord(spec.strategyEESpec);
+  const strategySpec = firstRecord(spec.strategyEESpec, spec.strategy_ee_spec);
   const layers = asRecord(strategySpec.layers);
   const rules = asArray(layers[layer]);
   if (ruleId === 'hard_stop.fixed_points') {
@@ -2408,6 +2486,15 @@ const formatRuleValue = (value: unknown, suffix = ''): string => {
   return `${String(value)}${suffix}`;
 };
 
+const firstValue = (source: Record<string, unknown>, ...keys: string[]): unknown => {
+  for (const key of keys) {
+    if (source[key] !== undefined && source[key] !== null && source[key] !== '') {
+      return source[key];
+    }
+  }
+  return undefined;
+};
+
 const formatEeTrigger = (params: Record<string, unknown>, fallbackTimeframe?: unknown): string => {
   const mode = String(params.triggerMode ?? params.trigger_mode ?? 'realtime_price');
   if (mode === 'realtime_price' || mode === 'realtime' || mode === 'real_time_price') {
@@ -2421,11 +2508,11 @@ const findEeRuleParams = (spec: Record<string, unknown>, layer: 'risk' | 'profit
   asRecord(findRuntimeRule(spec, layer, ruleId)?.params);
 
 const formatHardStopSummary = (...candidates: Record<string, unknown>[]): { value: string; params: Record<string, unknown> } => {
-  const params = candidates.find((candidate) => candidate.value != null || candidate.atrMultiplier != null || candidate.atrMultiple != null) ?? {};
+  const params = candidates.find((candidate) => candidate.value != null || candidate.atrMultiplier != null || candidate.atrMultiple != null || candidate.atr_multiple != null) ?? {};
   const mode = String(params.mode ?? '').trim();
   const unit = String(params.unit ?? '').trim();
   if (mode === 'atr_multiple' || unit === 'atr') {
-    return { value: `${formatRuleValue(params.value ?? params.atrMultiplier ?? params.atrMultiple)} ATR`, params };
+    return { value: `${formatRuleValue(params.value ?? params.atrMultiplier ?? params.atrMultiple ?? params.atr_multiple)} ATR`, params };
   }
   if (mode === 'percent' || unit === 'percent' || unit === 'pct') {
     return { value: `${formatRuleValue(params.value ?? params.percent ?? params.pct)} percent`, params };
@@ -2440,20 +2527,20 @@ const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: numbe
   const riskPerTradeParams = findRiskRuleParams(spec, 'order', 'max_risk_per_trade');
   const dailyLossParams = findRiskRuleParams(spec, 'account', 'daily_max_loss');
   return [
-    `Schema: ${summarizeValue(spec.schemaVersion)}`,
+    `Schema: ${summarizeValue(firstValue(spec, 'schemaVersion', 'schema_version'))}`,
     `Mode: ${summarizeValue(spec.mode)}`,
-    `Max order qty: ${formatRuleValue(orderQuantityParams.maxQuantity)}`,
-    `Max symbol position: ${formatRuleValue(symbolPositionParams.maxSymbolPosition)}`,
-    `Max trades/day: ${formatRuleValue(dailyTradeParams.maxTradesPerDay)}`,
-    `Max risk/trade: ${formatRuleValue(riskPerTradeParams.maxRiskPerTrade)}`,
-    `Daily max loss: ${formatRuleValue(dailyLossParams.maxDailyLoss)}`,
+    `Max order qty: ${formatRuleValue(orderQuantityParams.maxQuantity ?? orderQuantityParams.max_quantity)}`,
+    `Max symbol position: ${formatRuleValue(symbolPositionParams.maxSymbolPosition ?? symbolPositionParams.max_symbol_position)}`,
+    `Max trades/day: ${formatRuleValue(dailyTradeParams.maxTradesPerDay ?? dailyTradeParams.max_trades_per_day)}`,
+    `Max risk/trade: ${formatRuleValue(riskPerTradeParams.maxRiskPerTrade ?? riskPerTradeParams.max_risk_per_trade)}`,
+    `Daily max loss: ${formatRuleValue(dailyLossParams.maxDailyLoss ?? dailyLossParams.dailyMaxLoss ?? dailyLossParams.max_daily_loss ?? dailyLossParams.daily_max_loss)}`,
     `Available templates: ${templateCount}`,
-    `Template: ${summarizeValue(spec.riskSpecId)}`
+    `Template: ${summarizeValue(firstValue(spec, 'riskSpecId', 'risk_spec_id', 'templateId', 'template_id'))}`
   ];
 };
 
 const summarizeExitEngine = (spec: Record<string, unknown>, templateCount: number): string[] => {
-  const strategy = asRecord(spec.strategyEESpec);
+  const strategy = firstRecord(spec.strategyEESpec, spec.strategy_ee_spec);
   const runtime = asRecord(strategy.runtime);
   const fixedStopParams = findEeRuleParams(spec, 'risk', 'hard_stop.fixed_points');
   const percentStopParams = findEeRuleParams(spec, 'risk', 'hard_stop.percent');
@@ -2464,15 +2551,15 @@ const summarizeExitEngine = (spec: Record<string, unknown>, templateCount: numbe
   const trailingParams = findEeRuleParams(spec, 'profit', 'trailing_stop.atr');
   const hardStop = formatHardStopSummary(fixedStopParams, percentStopParams, atrStopParams);
   return [
-    `Schema: ${summarizeValue(spec.schemaVersion)}`,
+    `Schema: ${summarizeValue(firstValue(spec, 'schemaVersion', 'schema_version'))}`,
     `Mode: ${summarizeValue(spec.mode)}`,
     `Hard stop: ${hardStop.value} · ${formatEeTrigger(hardStop.params, runtime.timeframe)}`,
     `Take profit RR: ${formatRuleValue(takeProfitParams.rr)} · ${formatEeTrigger(takeProfitParams, runtime.timeframe)}`,
-    `Break-even RR: ${formatRuleValue(breakEvenParams.activateAtRR)} · ${formatEeTrigger(breakEvenParams, runtime.timeframe)}`,
-    `Trailing ATR: ${formatRuleValue(trailingParams.atrMultiple)} · update ${formatEeTrigger(trailingParams, runtime.timeframe)}; stop real-time`,
-    `Time stop bars: ${formatRuleValue(timeStopParams.maxHoldingBars)} · ${formatEeTrigger(timeStopParams, runtime.timeframe)}`,
+    `Break-even RR: ${formatRuleValue(breakEvenParams.activateAtRR ?? breakEvenParams.activate_at_rr)} · ${formatEeTrigger(breakEvenParams, runtime.timeframe)}`,
+    `Trailing ATR: ${formatRuleValue(trailingParams.atrMultiple ?? trailingParams.atr_multiple)} · update ${formatEeTrigger(trailingParams, runtime.timeframe)}; stop real-time`,
+    `Time stop bars: ${formatRuleValue(timeStopParams.maxHoldingBars ?? timeStopParams.max_holding_bars)} · ${formatEeTrigger(timeStopParams, runtime.timeframe)}`,
     `Available templates: ${templateCount}`,
-    `Template: ${summarizeValue(strategy.templateId)}`
+    `Template: ${summarizeValue(firstValue(strategy, 'templateId', 'template_id'))}`
   ];
 };
 
@@ -4016,6 +4103,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     () => nodeRegistry.find((item) => item.nodeType === selectedEditorNode?.type) ?? null,
     [nodeRegistry, selectedEditorNode]
   );
+  const selectedEditorNodeConfigForDisplay = useMemo(
+    () => materializeConfigForDisplay(asRecord(selectedEditorNode?.config), selectedEditorNodeDefinition),
+    [selectedEditorNode, selectedEditorNodeDefinition]
+  );
   const selectedStageState = stageJobs[selectedStageId];
   const groupedNodeRegistry = useMemo(() => {
     const groups = new Map<string, StudioNodeRegistryResponse['items']>();
@@ -4069,10 +4160,15 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       currentWorkflowDesignerSignature !== null &&
       currentWorkflowDesignerSignature !== workflowDesignerBaseline
     );
-  const currentRiskSpec = (workflowDraft?.runtimeSpecs?.riskSpec ?? buildDefaultRiskSpec(workflowDraft)) as Record<string, unknown>;
-  const currentEeSpec = (workflowDraft?.runtimeSpecs?.eeSpec ?? DEFAULT_EE_SPEC) as Record<string, unknown>;
-  const currentOrderSpec = mergeOrderSpecDefaults(workflowDraft?.runtimeSpecs?.orderSpec as Record<string, unknown> | undefined);
-  const currentSimulationSpec = normalizeSimulationSpec(workflowDraft?.simulationSpec as Record<string, unknown> | undefined);
+  const currentRuntimeSpecs = runtimeSpecsForWorkflow(workflowDraft);
+  const currentRiskSpec = Object.keys(asRecord(currentRuntimeSpecs.riskSpec)).length
+    ? asRecord(currentRuntimeSpecs.riskSpec)
+    : buildDefaultRiskSpec(workflowDraft);
+  const currentEeSpec = Object.keys(asRecord(currentRuntimeSpecs.eeSpec)).length
+    ? asRecord(currentRuntimeSpecs.eeSpec)
+    : DEFAULT_EE_SPEC;
+  const currentOrderSpec = mergeOrderSpecDefaults(currentRuntimeSpecs.orderSpec as Record<string, unknown> | undefined);
+  const currentSimulationSpec = normalizeSimulationSpec(simulationSpecForWorkflow(workflowDraft));
   const openSpecEditor = useCallback(
     async (kind: SpecEditorKind) => {
       if (!selectedWorkflowId) {
@@ -4084,13 +4180,22 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       try {
         const response = await fetchWorkflowSpecEditorDraft(selectedWorkflowId, kind);
         const draft = cloneJson(response.draft);
-        setSpecEditorDraft(kind === 'simulation' ? stripUnimplementedSimulationSpecSettings(draft) : draft);
+        const fallbackDraft =
+          kind === 'risk'
+            ? currentRiskSpec
+            : kind === 'ee'
+              ? currentEeSpec
+              : kind === 'order'
+                ? currentOrderSpec
+                : currentSimulationSpec;
+        const nextDraft = Object.keys(asRecord(draft)).length ? draft : cloneJson(fallbackDraft);
+        setSpecEditorDraft(kind === 'simulation' ? stripUnimplementedSimulationSpecSettings(nextDraft) : nextDraft);
       } catch (loadError) {
         setSpecEditorKind(null);
         setError(loadError instanceof Error ? loadError.message : 'Failed to load spec editor draft.');
       }
     },
-    [selectedWorkflowId]
+    [currentEeSpec, currentOrderSpec, currentRiskSpec, currentSimulationSpec, selectedWorkflowId]
   );
 
   const closeSpecEditor = useCallback(() => {
@@ -5515,25 +5620,25 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     setError(null);
   };
 
-  const selectSpecTemplate = (kind: 'risk' | 'ee', templateId: string) => {
+  const selectSpecTemplate = async (kind: 'risk' | 'ee', templateId: string) => {
     if (!specEditorKind || specEditorKind !== kind) {
       return;
     }
-    setSpecEditorDraft((current) => (
-      kind === 'risk'
-        ? { ...current, templateId, riskSpecId: String(current.riskSpecId || templateId) }
-        : {
-            ...current,
-            eeSpecId: String(current.eeSpecId || templateId.replace('ee_template.', 'ee.')),
-            strategyEESpec: {
-              ...asRecord(current.strategyEESpec),
-              templateId
-            }
-          }
-    ));
-    setRiskEeValidation(null);
-    setStatus('Template selected. Apply the spec editor to update the workflow draft.');
-    setError(null);
+    try {
+      const response = await applySpecTemplate({
+        kind,
+        templateId,
+        workflow: workflowDraft ?? null,
+        workflowId: selectedWorkflowId,
+        currentSpec: specEditorDraft
+      });
+      setSpecEditorDraft(cloneJson(response.spec));
+      setRiskEeValidation(response.validation ?? null);
+      setStatus('Template applied to editor draft.');
+      setError(null);
+    } catch (templateError) {
+      setError(templateError instanceof Error ? templateError.message : 'Failed to apply template.');
+    }
   };
 
   const handleApplySpecEditor = async () => {
@@ -7864,7 +7969,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                 <button
                   type="button"
                   className={styles.secondaryButton}
-                  onClick={() => selectSpecTemplate('risk', 'risk_template.minimal_guardrails')}
+                  onClick={() => void selectSpecTemplate('risk', 'risk_template.minimal_guardrails')}
                 >
                   Minimal Guardrails
                 </button>
@@ -7872,7 +7977,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <button
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() => selectSpecTemplate('risk', 'risk_template.trend_guardrails')}
+                    onClick={() => void selectSpecTemplate('risk', 'risk_template.trend_guardrails')}
                   >
                     Trend Guardrails
                   </button>
@@ -7881,7 +7986,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <button
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() => selectSpecTemplate('risk', 'risk_template.position_loss_controls')}
+                    onClick={() => void selectSpecTemplate('risk', 'risk_template.position_loss_controls')}
                   >
                     Position Loss Controls
                   </button>
@@ -7977,7 +8082,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                       <button
                         type="button"
                         className={styles.secondaryButton}
-                        onClick={() => selectSpecTemplate('ee', templateId)}
+                        onClick={() => void selectSpecTemplate('ee', templateId)}
                       >
                         {label}
                       </button>
@@ -7988,7 +8093,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <button
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() => selectSpecTemplate('ee', 'ee_template.default_layered')}
+                    onClick={() => void selectSpecTemplate('ee', 'ee_template.default_layered')}
                   >
                     Default Layered
                   </button>
@@ -9348,7 +9453,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     <code>{selectedEditorNode.nodeId}</code>
                   </div>
                   <div className={styles.configList} aria-label="Node config properties">
-                    {renderConfigRows(selectedEditorNode.config ?? {})}
+                    {renderConfigRows(selectedEditorNodeConfigForDisplay)}
                   </div>
                 </>
               ) : (
