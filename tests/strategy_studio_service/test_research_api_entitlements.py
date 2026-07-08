@@ -90,6 +90,7 @@ def _cloud_headers(*, research_batch: bool = False) -> dict[str, str]:
     headers = {
         "X-Cloud-Tenant-Id": "tenant_1",
         "X-Cloud-User-Id": "user_1",
+        "X-Cloud-Session-Id": "session_1",
         "X-Cloud-Is-Admin": "false",
     }
     if research_batch:
