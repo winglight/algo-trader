@@ -601,6 +601,29 @@ def test_apply_spec_templates_uses_backend_builders_and_validates(tmp_path) -> N
     assert risk_response.validation is not None
     assert risk_response.validation.ok is True
     assert risk_response.validation.normalized_spec.metadata.workflow_id == workflow.workflow_id
+    risk_template_rule_types: dict[str, set[str]] = {}
+    for template_id in [
+        "risk_template.minimal_guardrails",
+        "risk_template.trend_guardrails",
+        "risk_template.position_loss_controls",
+    ]:
+        response = service.apply_spec_template(
+            StrategyStudioSpecTemplateApplyRequest(
+                kind="risk",
+                templateId=template_id,
+                workflow=workflow,
+                workflowId=workflow.workflow_id,
+            )
+        )
+        risk_template_rule_types[template_id] = {
+            str(rule["type"])
+            for rules in response.spec["rules"].values()
+            for rule in rules
+        }
+    assert risk_template_rule_types["risk_template.trend_guardrails"] > risk_template_rule_types["risk_template.minimal_guardrails"]
+    assert risk_template_rule_types["risk_template.position_loss_controls"] > risk_template_rule_types["risk_template.minimal_guardrails"]
+    assert "market_data_freshness_gate" in risk_template_rule_types["risk_template.trend_guardrails"]
+    assert "max_unrealized_loss" in risk_template_rule_types["risk_template.position_loss_controls"]
     assert ee_response.validation is not None
     assert ee_response.validation.ok is True
     assert ee_response.validation.normalized_spec.metadata.workflow_id == workflow.workflow_id
