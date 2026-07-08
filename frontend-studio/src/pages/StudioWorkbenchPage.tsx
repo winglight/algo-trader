@@ -200,22 +200,6 @@ const isUnimplementedStatus = (status: unknown): boolean => (
   typeof status === 'string' && status.trim() === UNIMPLEMENTED_STATUS
 );
 
-const markUnimplementedLabel = (label: string, status: unknown): string => (
-  isUnimplementedStatus(status) ? `${label}*` : label
-);
-
-const withImplementationStatus = (detail: TemplateHoverDetail, status: unknown): TemplateHoverDetail => {
-  if (!isUnimplementedStatus(status)) {
-    return detail;
-  }
-  return {
-    summary: `${detail.summary} *`,
-    goal: '该功能目前还未实现。',
-    usage: '暂时不可选择、添加或启用；需要等 runner 和后端语义接入后再使用。',
-    strategyTypes: detail.strategyTypes
-  };
-};
-
 const asPlainRecord = (value: unknown): Record<string, unknown> | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return null;
@@ -1149,13 +1133,6 @@ const buildRuleTemplateDetail = (ruleId: string): TemplateHoverDetail => {
         usage: 'Use when the setup must occur near VWAP, support/resistance, or breakout retest zones.',
         strategyTypes: 'Pullback entries, key-level retests, structured discretionary templates.'
       };
-    case 'event_blackout_gate':
-      return {
-        summary: 'Blocks trading around scheduled high-impact events.',
-        goal: 'Reduce headline risk and liquidity shocks around macro releases or earnings-like catalysts.',
-        usage: 'Use when the workflow should stay flat before and after known events.',
-        strategyTypes: 'Index futures, news-sensitive equities, event-risk aware strategies.'
-      };
     case 'max_order_quantity':
       return {
         summary: 'Places a hard ceiling on single-order size.',
@@ -1345,13 +1322,6 @@ const getEeTemplateDetail = (templateId: string): TemplateHoverDetail => {
         goal: 'Force defensive exits when market behavior becomes abnormal or infrastructure becomes unreliable.',
         usage: 'Use in volatile sessions or strategies exposed to headline shocks and execution risk.',
         strategyTypes: 'News-sensitive strategies, fast futures trading, high-volatility event sessions.'
-      };
-    case 'ee_template.legacy_asset_compatibility':
-      return {
-        summary: 'Bridges the new strategy EE model with legacy asset-level exit behavior.',
-        goal: 'Preserve compatibility while a workflow transitions to full EE v2 strategy rules.',
-        usage: 'Use when older runtime paths still need to operate without a complete strategy EE spec.',
-        strategyTypes: 'Migration scenarios, mixed runtime deployments, backward-compatible strategies.'
       };
     case 'ee_template.default_layered':
       return {
@@ -1629,8 +1599,6 @@ const simulationTypeStrategyTypes = (simulationType: string | null): string => {
   switch (simulationType) {
     case 'HISTORICAL_REPLAY':
       return 'Research validation, deterministic backtest-like replay, parameter calibration.';
-    case 'DRY_RUN_SHADOW':
-      return 'Paper trading, dry-run shadow validation, and broker-safe paper rehearsal.';
     case 'COUNTERFACTUAL_BATCH':
       return 'Scenario comparison, what-if analysis, strategy sensitivity studies.';
     default:
@@ -1652,14 +1620,6 @@ const getSimulationTemplateDetail = (
       goal: 'Validate the workflow on past market data with consistent execution assumptions.',
       usage: 'Use when you want a fast baseline replay profile without manually wiring data and execution models.',
       strategyTypes: simulationTypeStrategyTypes('HISTORICAL_REPLAY')
-    };
-  }
-  if (templateId === 'simulation_template.shadow_live') {
-    return {
-      summary: 'Creates a dry-run shadow profile that listens to market feeds without submitting real-account orders.',
-      goal: 'Measure paper behavior and decision quality safely before further manual review.',
-      usage: 'Use when extending a strategy from backtest review toward paper validation.',
-      strategyTypes: simulationTypeStrategyTypes('DRY_RUN_SHADOW')
     };
   }
   if (templateId === 'simulation_template.counterfactual') {
@@ -2058,15 +2018,15 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
     },
     'simulation.enabled': {
       summary: 'Enables or disables simulation behavior for this workflow.',
-      goal: 'Controls whether the runtime should use simulation profiles for replay, shadow, or counterfactual evaluation.',
-      usage: 'Enable for research, paper validation, and dry-run analysis; disable for plain config-only workflows.',
-      strategyTypes: 'Suggested: enabled during research and paper validation.'
+      goal: 'Controls whether the runtime should use simulation profiles for replay or counterfactual evaluation.',
+      usage: 'Enable for research and validation; disable for plain config-only workflows.',
+      strategyTypes: 'Suggested: enabled during research validation.'
     },
     'simulation.defaultProfileId': {
       summary: 'Profile id selected by default when running simulations.',
       goal: 'Determines which simulation profile is used when no explicit profile is chosen.',
       usage: 'Point this to the profile that best matches the current validation workflow.',
-      strategyTypes: 'Example: default_historical_replay, shadow_live, counterfactual_batch.'
+      strategyTypes: 'Example: default_historical_replay, counterfactual_batch.'
     },
     'simulation.mode': {
       summary: 'Runtime enforcement mode for order-impact simulation.',
@@ -2078,31 +2038,31 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
       summary: 'Human-readable name for the first simulation profile.',
       goal: 'Makes simulation runs easier to identify in reports and review screens.',
       usage: 'Use a concise name that describes the run mode or scenario.',
-      strategyTypes: 'Example: Default Historical Replay, Shadow Live, Counterfactual Batch.'
+      strategyTypes: 'Example: Default Historical Replay, Counterfactual Batch.'
     },
     'simulation.type': {
       summary: 'Simulation engine mode for the selected profile.',
-      goal: 'Controls whether the profile replays history, shadows market data in dry-run mode, or runs counterfactual sweeps.',
+      goal: 'Controls whether the profile replays history or runs counterfactual sweeps.',
       usage: 'Choose the mode that matches the validation question being answered.',
-      strategyTypes: 'Suggested: HISTORICAL_REPLAY for backtest-like review, DRY_RUN_SHADOW for paper observation.'
+      strategyTypes: 'Suggested: HISTORICAL_REPLAY for backtest-like review, COUNTERFACTUAL_BATCH for scenario comparison.'
     },
     'simulation.templateId': {
       summary: 'Template identifier used to seed or track this simulation configuration.',
       goal: 'Makes it clear which reusable simulation profile family produced the current settings.',
       usage: 'Keep it aligned with the template button used, or set a descriptive custom id.',
-      strategyTypes: 'Example: simulation_template.historical_replay, simulation_template.shadow_live.'
+      strategyTypes: 'Example: simulation_template.historical_replay, simulation_template.counterfactual.'
     },
     'simulation.profileId': {
       summary: 'Stable id for the editable simulation profile.',
       goal: 'Allows runtime requests and reports to reference the exact profile.',
       usage: 'Use a short id and set Default profile id to this value when it is the primary profile.',
-      strategyTypes: 'Example: default_historical_replay, shadow_live.'
+      strategyTypes: 'Example: default_historical_replay, counterfactual_batch.'
     },
     'simulation.dataSourceType': {
       summary: 'Market data source used by the simulation profile.',
-      goal: 'Determines whether the simulation reads historical bars, live feed snapshots, or another source.',
-      usage: 'Use historical bars for replay and live feed for shadow/dry-run behavior.',
-      strategyTypes: 'Suggested: HISTORICAL_BARS for research; LIVE_FEED for dry-run shadowing.'
+      goal: 'Determines whether the simulation reads historical bars or another implemented source.',
+      usage: 'Use historical bars for replay-oriented validation.',
+      strategyTypes: 'Suggested: HISTORICAL_BARS for research.'
     },
     'simulation.subscriptionRefs': {
       summary: 'Comma-separated subscription ids used by the profile.',
@@ -2181,9 +2141,6 @@ const findRuntimeRule = (spec: Record<string, unknown>, layer: 'risk' | 'profit'
   return rules.find((rule) => rule.ruleId === ruleId) ?? null;
 };
 
-const runtimeLayerCount = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state'): number =>
-  asArray(asRecord(asRecord(spec.strategyEESpec).layers)[layer]).length;
-
 const visibleRuntimeLayerCount = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state'): number => {
   const rules = asArray(asRecord(asRecord(spec.strategyEESpec).layers)[layer]).filter((rule) => rule.enabled !== false);
   if (layer !== 'risk') {
@@ -2191,22 +2148,6 @@ const visibleRuntimeLayerCount = (spec: Record<string, unknown>, layer: 'risk' |
   }
   const hardStopCount = rules.some((rule) => HARD_STOP_RULE_IDS.has(String(rule.ruleId ?? ''))) ? 1 : 0;
   return hardStopCount + rules.filter((rule) => !HARD_STOP_RULE_IDS.has(String(rule.ruleId ?? ''))).length;
-};
-
-const hasStrategyEeRules = (spec: Record<string, unknown>): boolean =>
-  runtimeLayerCount(spec, 'risk') + runtimeLayerCount(spec, 'profit') + runtimeLayerCount(spec, 'state') > 0;
-
-const hasLegacyEeSpec = (spec: Record<string, unknown>): boolean =>
-  Object.keys(asRecord(spec.legacyAssetEESpec)).length > 0;
-
-const eeRuntimeModeLabel = (spec: Record<string, unknown>): string => {
-  if (hasStrategyEeRules(spec)) {
-    return 'strategy rules enabled';
-  }
-  if (hasLegacyEeSpec(spec)) {
-    return 'legacy asset fallback';
-  }
-  return 'not configured';
 };
 
 const updateRuntimeRuleParams = (
@@ -2566,15 +2507,27 @@ const summarizeOrderSpec = (spec: Record<string, unknown>): string[] => {
 
 const summarizeSimulationSpec = (spec: Record<string, unknown>, templateCount: number): string[] => {
   const profiles = Array.isArray(spec.profiles) ? spec.profiles.filter((item) => item && typeof item === 'object') : [];
-  const firstProfile = asRecord(profiles[0]);
-  return [
+  const visibleProfiles = profiles
+    .map((profile) => asRecord(profile))
+    .filter((profile) => !isUnimplementedSimulationProfile(profile));
+  const firstProfile = visibleProfiles[0];
+  const templateId = String(spec.templateId ?? '');
+  const defaultProfileId = String(spec.defaultProfileId ?? '');
+  const lines = [
     `Enabled: ${summarizeValue(spec.enabled ?? false)}`,
-    `Default profile: ${summarizeValue(spec.defaultProfileId)}`,
-    `Profile name: ${summarizeValue(firstProfile.name)}`,
-    `Simulation type: ${summarizeValue(firstProfile.simulationType)}`,
-    `Backend templates: ${templateCount}`,
-    `Template: ${summarizeValue(spec.templateId)}`
+    `Backend templates: ${templateCount}`
   ];
+  if (defaultProfileId && defaultProfileId !== 'shadow_live') {
+    lines.splice(1, 0, `Default profile: ${summarizeValue(defaultProfileId)}`);
+  }
+  if (firstProfile) {
+    lines.splice(-1, 0, `Profile name: ${summarizeValue(firstProfile.name)}`);
+    lines.splice(-1, 0, `Simulation type: ${summarizeValue(firstProfile.simulationType)}`);
+  }
+  if (templateId && !isUnimplementedSimulationTemplateId(templateId)) {
+    lines.push(`Template: ${summarizeValue(templateId)}`);
+  }
+  return lines;
 };
 
 const updateOrderSectionField = (
@@ -2720,7 +2673,7 @@ const parameterOptionsFor = (paramKey: string, ruleId?: string, params?: Record<
     case 'commissionModel':
       return ['IBKR_DEFAULT', 'NONE'];
     case 'type':
-      return ['HISTORICAL_BARS', 'LIVE_FEED'];
+      return ['HISTORICAL_BARS'];
     case 'fallback':
       return ['REJECT_IF_NO_PRICE', 'REPRICE_ONCE', 'REJECT_IF_NO_FILL'];
     case 'limitFormula':
@@ -3285,13 +3238,49 @@ const normalizeSimulationMode = (value: unknown): string => {
   return 'shadow';
 };
 
+const isUnimplementedSimulationTemplateId = (templateId: unknown): boolean => {
+  const value = String(templateId ?? '').trim();
+  return value === 'simulation_template.shadow_live' || value === 'shadow_live';
+};
+
+const isUnimplementedSimulationProfile = (profile: Record<string, unknown>): boolean => {
+  const dataSource = asRecord(profile.dataSource);
+  return (
+    String(profile.profileId ?? '').trim() === 'shadow_live'
+    || String(profile.simulationType ?? '').trim() === 'DRY_RUN_SHADOW'
+    || String(dataSource.type ?? '').trim() === 'LIVE_FEED'
+  );
+};
+
+const stripUnimplementedSimulationSpecSettings = (spec: Record<string, unknown>): Record<string, unknown> => {
+  const profiles = Array.isArray(spec.profiles)
+    ? spec.profiles.map((profile) => asRecord(profile)).filter((profile) => !isUnimplementedSimulationProfile(profile))
+    : [];
+  const nextSpec: Record<string, unknown> = {
+    ...spec,
+    profiles
+  };
+  if (isUnimplementedSimulationTemplateId(nextSpec.templateId)) {
+    delete nextSpec.templateId;
+  }
+  if (String(nextSpec.defaultProfileId ?? '').trim() === 'shadow_live') {
+    const firstProfileId = String(profiles[0]?.profileId ?? '').trim();
+    if (firstProfileId) {
+      nextSpec.defaultProfileId = firstProfileId;
+    } else {
+      delete nextSpec.defaultProfileId;
+    }
+  }
+  return nextSpec;
+};
+
 const normalizeSimulationSpec = (spec?: Record<string, unknown> | null): Record<string, unknown> => {
   const current = asRecord(spec);
   const mode = normalizeSimulationMode(current.mode ?? current.enforcementMode);
   const profiles = Array.isArray(current.profiles) && current.profiles.length
     ? current.profiles
     : cloneJson(DEFAULT_SIMULATION_SPEC.profiles);
-  return {
+  return stripUnimplementedSimulationSpecSettings({
     ...cloneJson(DEFAULT_SIMULATION_SPEC),
     ...current,
     schemaVersion: String(current.schemaVersion ?? DEFAULT_SIMULATION_SPEC.schemaVersion),
@@ -3300,7 +3289,7 @@ const normalizeSimulationSpec = (spec?: Record<string, unknown> | null): Record<
     enforcementMode: mode,
     defaultProfileId: current.defaultProfileId ?? DEFAULT_SIMULATION_SPEC.defaultProfileId,
     profiles
-  };
+  });
 };
 
 const mergeOrderSpecDefaults = (spec?: Record<string, unknown> | null): Record<string, unknown> => {
@@ -4016,6 +4005,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const groupedNodeRegistry = useMemo(() => {
     const groups = new Map<string, StudioNodeRegistryResponse['items']>();
     nodeRegistry.forEach((item) => {
+      if (isUnimplementedStatus(item.status)) {
+        return;
+      }
       const key = item.category?.trim() || 'general';
       const current = groups.get(key) ?? [];
       current.push(item);
@@ -4038,6 +4030,18 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   );
   const flowEdges = useMemo(() => buildFlowEdges(workflowDraft), [workflowDraft]);
   const derivedSubscriptions = useMemo(() => deriveWorkflowSubscriptions(workflowDraft), [workflowDraft]);
+  const visibleRiskTemplates = useMemo(
+    () => riskTemplates.filter((template) => !isUnimplementedStatus(template.status)),
+    [riskTemplates]
+  );
+  const visibleEeTemplates = useMemo(
+    () => eeTemplates.filter((template) => !isUnimplementedStatus(template.status)),
+    [eeTemplates]
+  );
+  const visibleSimulationTemplates = useMemo(
+    () => simulationTemplates.filter((template) => !isUnimplementedStatus(template.status)),
+    [simulationTemplates]
+  );
   const currentWorkflowDesignerSignature = useMemo(
     () => (workflowDraft ? workflowDesignerSignature(workflowDraft, derivedSubscriptions) : null),
     [derivedSubscriptions, workflowDraft]
@@ -4064,7 +4068,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setError(null);
       try {
         const response = await fetchWorkflowSpecEditorDraft(selectedWorkflowId, kind);
-        setSpecEditorDraft(cloneJson(response.draft));
+        const draft = cloneJson(response.draft);
+        setSpecEditorDraft(kind === 'simulation' ? stripUnimplementedSimulationSpecSettings(draft) : draft);
       } catch (loadError) {
         setSpecEditorKind(null);
         setError(loadError instanceof Error ? loadError.message : 'Failed to load spec editor draft.');
@@ -7008,13 +7013,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       kind: 'risk',
       title: 'Risk Policy',
       eyebrow: 'Runtime Rules',
-      summary: summarizeRiskPolicy(currentRiskSpec, riskTemplates.length)
+      summary: summarizeRiskPolicy(currentRiskSpec, visibleRiskTemplates.length)
     },
     {
       kind: 'ee',
       title: 'Exit Engine',
       eyebrow: 'Runtime Rules',
-      summary: summarizeExitEngine(currentEeSpec, eeTemplates.length)
+      summary: summarizeExitEngine(currentEeSpec, visibleEeTemplates.length)
     },
     {
       kind: 'order',
@@ -7026,7 +7031,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       kind: 'simulation',
       title: 'Simulation',
       eyebrow: 'Config Block',
-      summary: summarizeSimulationSpec(currentSimulationSpec, simulationTemplates.length)
+      summary: summarizeSimulationSpec(currentSimulationSpec, visibleSimulationTemplates.length)
     }
   ];
 
@@ -7794,18 +7799,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             <input
               type="radio"
               name="runtime-ee-choice"
-              checked={runtimeRulesEeChoice === 'legacy_asset_default'}
-              onChange={() => handleRuntimeRulesEeChoiceChange('legacy_asset_default')}
-            />
-            <span>
-              <strong>Legacy Asset EE</strong>
-              <small>Use explicit `use_legacy_asset_ee` fallback and preserve asset-level exit behavior.</small>
-            </span>
-          </label>
-          <label className={styles.runtimeChoiceCard}>
-            <input
-              type="radio"
-              name="runtime-ee-choice"
               checked={runtimeRulesEeChoice === 'intraday_trend_atr_trailing'}
               onChange={() => handleRuntimeRulesEeChoiceChange('intraday_trend_atr_trailing')}
             />
@@ -7889,31 +7882,28 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   </button>
                 </TemplateInfoWrap>
               </div>
-              {riskTemplates.length ? (
+              {visibleRiskTemplates.length ? (
                 <div className={styles.ruleToggleGrid}>
-                  {riskTemplates.slice(0, 10).map((template) => {
+                  {visibleRiskTemplates.slice(0, 10).map((template) => {
                     const ruleId = String(template.ruleId);
                     const rule = findRiskRule(specEditorDraft, ruleId);
                     const enabled = rule !== null && rule.enabled !== false;
                     const params = { ...defaultRiskRuleParams(ruleId), ...asRecord(rule?.params) };
                     const group = riskRuleGroupFor(ruleId);
                     const normalized = normalizeRiskRuleId(ruleId);
-                    const unimplemented = isUnimplementedStatus(template.status);
-                    const label = markUnimplementedLabel(ruleId, template.status);
                     return (
-                      <div key={ruleId} className={clsx(styles.ruleEditorCard, unimplemented && styles.ruleEditorCardDisabled)}>
-                        <TemplateInfoWrap label={label} detail={withImplementationStatus(getRiskTemplateDetail(ruleId), template.status)}>
+                      <div key={ruleId} className={styles.ruleEditorCard}>
+                        <TemplateInfoWrap label={ruleId} detail={getRiskTemplateDetail(ruleId)}>
                           <label className={styles.ruleEditorToggle}>
                             <input
                               type="checkbox"
                               checked={enabled}
-                              disabled={unimplemented}
                               onChange={(event) => setSpecEditorDraft((current) => setRiskRuleEnabled(current, ruleId, event.target.checked))}
                             />
-                            <span>{label}</span>
+                            <span>{ruleId}</span>
                           </label>
                         </TemplateInfoWrap>
-                        {enabled && !unimplemented && Object.keys(params).length ? (
+                        {enabled && Object.keys(params).length ? (
                           <div className={styles.ruleParamGrid}>
                             {Object.entries(params).map(([paramKey, paramValue]) =>
                               renderRuleParamField(paramKey, paramValue, (value) =>
@@ -7979,24 +7969,21 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           {specEditorKind === 'ee' ? (
             <>
               <div className={styles.cardActions}>
-                {eeTemplates.map((template) => {
+                {visibleEeTemplates.map((template) => {
                   const templateId = String(template.templateId);
                   const label = templateId.replace('ee_template.', '');
-                  const unimplemented = isUnimplementedStatus(template.status);
-                  const displayLabel = markUnimplementedLabel(label, template.status);
                   return (
                     <TemplateInfoWrap
                       key={templateId}
-                      label={displayLabel}
-                      detail={withImplementationStatus(getEeTemplateDetail(templateId), template.status)}
+                      label={label}
+                      detail={getEeTemplateDetail(templateId)}
                     >
                       <button
                         type="button"
                         className={styles.secondaryButton}
-                        disabled={unimplemented}
                         onClick={() => selectSpecTemplate('ee', templateId)}
                       >
-                        {displayLabel}
+                        {label}
                       </button>
                     </TemplateInfoWrap>
                   );
@@ -8378,34 +8365,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         <option value="LMT">LMT only</option>
                       </select>
                     </FieldInfoWrap>
-                    <FieldInfoWrap
-                      label="Broker stop orders*"
-                      detail={withImplementationStatus(getSpecFieldDetail('order.brokerSupportsStopOrders'), UNIMPLEMENTED_STATUS)}
-                    >
-                      <label className={clsx(styles.formToggle, styles.formToggleDisabled)}>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(orderCapabilitiesDraft.brokerSupportsStopOrders)}
-                          disabled
-                          readOnly
-                        />
-                        <span>Broker stop orders*</span>
-                      </label>
-                    </FieldInfoWrap>
-                    <FieldInfoWrap
-                      label="Broker take-profit orders*"
-                      detail={withImplementationStatus(getSpecFieldDetail('order.brokerSupportsTakeProfitOrders'), UNIMPLEMENTED_STATUS)}
-                    >
-                      <label className={clsx(styles.formToggle, styles.formToggleDisabled)}>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(orderCapabilitiesDraft.brokerSupportsTakeProfitOrders)}
-                          disabled
-                          readOnly
-                        />
-                        <span>Broker take-profit orders*</span>
-                      </label>
-                    </FieldInfoWrap>
                     <FieldInfoWrap label="Tick size" detail={getSpecFieldDetail('order.tickSize')}>
                       <input
                         className={styles.formInput}
@@ -8492,19 +8451,16 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           {specEditorKind === 'simulation' ? (
             <>
               <div className={styles.cardActions}>
-                {simulationTemplates.slice(0, 3).map((template) => {
-                  const unimplemented = isUnimplementedStatus(template.status);
-                  const label = markUnimplementedLabel(template.name, template.status);
+                {visibleSimulationTemplates.slice(0, 3).map((template) => {
                   return (
                     <TemplateInfoWrap
                       key={template.template_id}
-                      label={label}
-                      detail={withImplementationStatus(getSimulationTemplateDetail(template.template_id, template.name, template.config), template.status)}
+                      label={template.name}
+                      detail={getSimulationTemplateDetail(template.template_id, template.name, template.config)}
                     >
                       <button
                         type="button"
                         className={styles.secondaryButton}
-                        disabled={unimplemented}
                         onClick={() =>
                         setSpecEditorDraft(
                             cloneJson(applyWorkflowTickSizeToSimulationSpec({
@@ -8516,7 +8472,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                           )
                         }
                       >
-                        {label}
+                        {template.name}
                       </button>
                     </TemplateInfoWrap>
                   );
@@ -8552,40 +8508,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     }
                   >
                     Historical Replay
-                  </button>
-                </TemplateInfoWrap>
-                <TemplateInfoWrap
-                  label="Shadow / Dry Run*"
-                  detail={withImplementationStatus(getSimulationTemplateDetail('simulation_template.shadow_live', 'Shadow / Dry Run'), UNIMPLEMENTED_STATUS)}
-                >
-                  <button
-                    type="button"
-                    className={styles.secondaryButton}
-                    disabled
-                    onClick={() =>
-                      setSpecEditorDraft(
-                        cloneJson(applyWorkflowTickSizeToSimulationSpec({
-                          enabled: true,
-                          mode: 'shadow',
-                          enforcementMode: 'shadow',
-                          defaultProfileId: 'shadow_live',
-                          profiles: [
-                            {
-                              profileId: 'shadow_live',
-                              name: 'Shadow Live',
-                              simulationType: 'DRY_RUN_SHADOW',
-                              dataSource: { type: 'LIVE_FEED', subscriptionRefs: derivedSubscriptions.map((item) => item.subscriptionId) },
-                              executionModel: { fillModel: 'LIVE_BOOK_ESTIMATE', slippageModel: 'BOOK_DEPTH' },
-                              riskModel: { useRiskSpec: true },
-                              exitModel: { useEESpec: true },
-                              orderModel: { useOrderSpec: true }
-                            }
-                          ]
-                        }))
-                      )
-                    }
-                  >
-                    Shadow / Dry Run
                   </button>
                 </TemplateInfoWrap>
                 <TemplateInfoWrap
@@ -8693,7 +8615,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileField(current, 'simulationType', event.target.value))}
                       >
                         <option value="HISTORICAL_REPLAY">Historical replay</option>
-                        <option value="DRY_RUN_SHADOW">Dry-run shadow</option>
                         <option value="COUNTERFACTUAL_BATCH">Counterfactual batch</option>
                       </select>
                     </FieldInfoWrap>
@@ -8709,7 +8630,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'dataSource', 'type', event.target.value))}
                       >
                         <option value="HISTORICAL_BARS">Historical bars</option>
-                        <option value="LIVE_FEED">Live feed</option>
                       </select>
                     </FieldInfoWrap>
                     <FieldInfoWrap label="Subscription refs" detail={getSpecFieldDetail('simulation.subscriptionRefs')}>
@@ -9316,19 +9236,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                   <div className={styles.registryGroupList}>
                     {group.items.map((definition) => {
                       const title = translateText(definition.title, language);
-                      const unimplemented = isUnimplementedStatus(definition.status);
-                      const displayTitle = markUnimplementedLabel(title, definition.status);
                       return (
                         <div
                           key={definition.nodeType}
-                          className={clsx(styles.registryItem, unimplemented && styles.registryItemDisabled)}
-                          draggable={!unimplemented}
-                          title={unimplemented ? '还未实现' : undefined}
+                          className={styles.registryItem}
+                          draggable
                           onDragStart={(event) => {
-                            if (unimplemented) {
-                              event.preventDefault();
-                              return;
-                            }
                             event.dataTransfer.setData(
                               'application/strategy-studio-node',
                               JSON.stringify({ kind: 'registry', nodeType: definition.nodeType })
@@ -9336,14 +9249,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                           }}
                         >
                           <div className={styles.registryItemHeader}>
-                            <strong>{displayTitle}</strong>
+                            <strong>{title}</strong>
                             <button
                               type="button"
                               className={styles.iconButton}
-                              disabled={unimplemented}
                               onClick={() => insertRegistryNode(definition.nodeType)}
-                              aria-label={unimplemented ? `${displayTitle} 还未实现` : language === 'zh' ? `插入 ${title}` : `Insert ${title}`}
-                              title={unimplemented ? '还未实现' : undefined}
+                              aria-label={language === 'zh' ? `插入 ${title}` : `Insert ${title}`}
                             >
                               +
                             </button>
