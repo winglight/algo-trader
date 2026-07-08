@@ -923,6 +923,24 @@ class LocalLicenseManager:
         self.save_state(mutable)
         return self.snapshot()
 
+    def _mark_cloud_binding_inactive(
+        self,
+        state: Mapping[str, Any],
+        *,
+        reason: str,
+    ) -> dict[str, Any]:
+        mutable = dict(state)
+        cloud_authorization = dict(mutable.get("cloud_authorization") or {})
+        mutable["license_state"] = "revoked"
+        mutable["activation_required"] = True
+        mutable["allowed_services"] = []
+        mutable["runtime_lease"] = None
+        cloud_authorization["last_error"] = reason
+        cloud_authorization["last_revalidated_at"] = _utc_now().isoformat()
+        mutable["cloud_authorization"] = cloud_authorization
+        self.save_state(mutable)
+        return self.snapshot()
+
     def snapshot(self) -> dict[str, Any]:
         state = self.load_state()
         cloud_authorization = dict(state.get("cloud_authorization") or {})
@@ -1284,8 +1302,6 @@ class LocalLicenseManager:
     def fetch_cloud_account_summary(self) -> dict[str, Any]:
         state = self.revalidate_cloud_binding()
         cloud_authorization = dict(state.get("cloud_authorization") or {})
-        if not cloud_authorization.get("enabled"):
-            raise PermissionError("cloud_not_bound")
         resolved_base_url = str(
             cloud_authorization.get("gateway_url") or default_cloud_gateway_url()
         ).rstrip("/")
@@ -1293,8 +1309,6 @@ class LocalLicenseManager:
             cloud_authorization.get("session_token") or default_cloud_session_token()
         ).strip()
         runtime_access_token = str(cloud_authorization.get("runtime_access_token") or "").strip()
-        if not resolved_token and not runtime_access_token:
-            raise PermissionError("cloud_session_token_required")
         auth_kwargs = (
             {"runtime_access_token": runtime_access_token}
             if runtime_access_token
@@ -1305,26 +1319,39 @@ class LocalLicenseManager:
             and str(state.get("license_state") or "") not in {"revoked", "expired_hard"}
             and state.get("environment_id")
         )
-        try:
-            me_response = self._cloud_request(
-                "GET",
-                "/cloud/auth/me",
-                base_url=resolved_base_url,
-                session_token=resolved_token,
-                **auth_kwargs,
+        me_response: dict[str, Any] = {}
+        credits_response: dict[str, Any] = {}
+        if cloud_authorization.get("enabled") and (resolved_token or runtime_access_token):
+            try:
+                me_response = self._cloud_request(
+                    "GET",
+                    "/cloud/auth/me",
+                    base_url=resolved_base_url,
+                    session_token=resolved_token,
+                    **auth_kwargs,
+                )
+                credits_response = self._cloud_request(
+                    "GET",
+                    "/cloud/me/credits",
+                    base_url=resolved_base_url,
+                    session_token=resolved_token,
+                    **auth_kwargs,
+                )
+            except PermissionError:
+                if binding_active:
+                    state = self._mark_cloud_binding_inactive(
+                        state,
+                        reason="cloud_account_authorization_failed",
+                    )
+                    binding_active = False
+                me_response = {}
+                credits_response = {}
+        elif binding_active:
+            state = self._mark_cloud_binding_inactive(
+                state,
+                reason="cloud_session_token_required",
             )
-            credits_response = self._cloud_request(
-                "GET",
-                "/cloud/me/credits",
-                base_url=resolved_base_url,
-                session_token=resolved_token,
-                **auth_kwargs,
-            )
-        except PermissionError:
-            if binding_active:
-                raise
-            me_response = {}
-            credits_response = {}
+            binding_active = False
         user = me_response.get("user") if isinstance(me_response.get("user"), Mapping) else {}
         credits = credits_response if isinstance(credits_response, Mapping) else {}
         return {
@@ -1380,16 +1407,17 @@ class LocalLicenseManager:
                 **auth_kwargs,
             )
         except PermissionError as exc:
-            if "cloud_request_failed:403:" not in str(exc) and "cloud_request_failed:404:" not in str(exc):
+            detail = str(exc)
+            if (
+                "cloud_request_failed:403:" not in detail
+                and "cloud_request_failed:404:" not in detail
+                and "cloud_session_token_required" not in detail
+            ):
                 raise
-            state["license_state"] = "revoked"
-            state["activation_required"] = True
-            state["allowed_services"] = []
-            state["runtime_lease"] = None
-            cloud_authorization["last_error"] = "cloud_environment_not_active"
-            cloud_authorization["last_revalidated_at"] = _utc_now().isoformat()
-            state["cloud_authorization"] = cloud_authorization
-            return self.save_state(state)
+            return self._mark_cloud_binding_inactive(
+                state,
+                reason="cloud_environment_not_active",
+            )
         items = response.get("items") if isinstance(response.get("items"), list) else []
         active_environment = next(
             (
@@ -1403,11 +1431,10 @@ class LocalLicenseManager:
         )
         cloud_authorization["last_revalidated_at"] = _utc_now().isoformat()
         if active_environment is None:
-            state["license_state"] = "revoked"
-            state["activation_required"] = True
-            state["allowed_services"] = []
-            state["runtime_lease"] = None
-            cloud_authorization["last_error"] = "cloud_environment_not_active"
+            return self._mark_cloud_binding_inactive(
+                state,
+                reason="cloud_environment_not_active",
+            )
         else:
             cloud_authorization["last_error"] = None
         state["cloud_authorization"] = cloud_authorization
