@@ -30,6 +30,9 @@ _EE_RULES: dict[str, dict[str, Any]] = {
 }
 
 _RISK_RULES: set[str] = set(SUPPORTED_RUNTIME_RISK_RULE_TYPES)
+_FUTURE_ASSET_CLASS_MARKERS = frozenset({"FUT", "FUTURE", "FUTURES", "FOP", "FUTOPT"})
+_STOCK_ASSET_CLASS_MARKERS = frozenset({"STK", "STOCK", "STOCKS", "EQUITY", "EQUITIES", "ETF"})
+_INDEX_FUTURE_ROOTS = frozenset({"ES", "MES", "NQ", "MNQ", "YM", "MYM", "RTY", "M2K"})
 
 
 class SpecValidationIssue(BaseModel):
@@ -128,6 +131,20 @@ def get_risk_rule_registry() -> set[str]:
     return set(_RISK_RULES)
 
 
+def resolve_default_max_symbol_position(*, asset_class: str | None = None, symbols: list[str] | None = None) -> int:
+    normalized_asset_class = str(asset_class or "").strip().upper()
+    asset_tokens = {item for item in normalized_asset_class.replace("-", "_").replace("/", "_").split("_") if item}
+    if normalized_asset_class in _FUTURE_ASSET_CLASS_MARKERS or asset_tokens.intersection(_FUTURE_ASSET_CLASS_MARKERS):
+        return 2
+    if normalized_asset_class in _STOCK_ASSET_CLASS_MARKERS or asset_tokens.intersection(_STOCK_ASSET_CLASS_MARKERS):
+        return 100
+    normalized_symbols = [str(item).strip().upper() for item in symbols or [] if str(item).strip()]
+    sorted_future_roots = sorted(_INDEX_FUTURE_ROOTS, key=len, reverse=True)
+    if any(any(symbol == root or symbol.startswith(root) for root in sorted_future_roots) for symbol in normalized_symbols):
+        return 2
+    return 100
+
+
 def build_minimal_risk_management_spec(
     *,
     workflow_id: str | None = None,
@@ -136,6 +153,7 @@ def build_minimal_risk_management_spec(
     asset_class: str | None = None,
 ) -> dict[str, Any]:
     normalized_symbols = [str(item).strip().upper() for item in symbols or [] if str(item).strip()]
+    max_symbol_position = resolve_default_max_symbol_position(asset_class=asset_class, symbols=normalized_symbols)
     return {
         "schemaVersion": "risk.v2",
         "riskSpecId": f"risk.{strategy_id or workflow_id or 'workflow'}.minimal_guardrails",
@@ -173,16 +191,10 @@ def build_minimal_risk_management_spec(
             ],
             "position": [
                 {
-                    "ruleId": "max_open_positions.default",
-                    "type": "max_open_positions",
-                    "enabled": True,
-                    "params": {"maxOpenPositions": 1},
-                },
-                {
                     "ruleId": "max_symbol_position.default",
                     "type": "max_symbol_position",
                     "enabled": True,
-                    "params": {"maxSymbolPosition": 1},
+                    "params": {"maxSymbolPosition": max_symbol_position},
                 }
             ],
             "account": [],
