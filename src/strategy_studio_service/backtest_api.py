@@ -103,6 +103,37 @@ def _cloud_worker_context(request: Request) -> dict[str, Any]:
     return context
 
 
+def _cloud_scope(request: Request) -> tuple[str | None, str | None]:
+    tenant_id = str(request.headers.get("x-cloud-tenant-id") or "").strip()
+    user_id = str(request.headers.get("x-cloud-user-id") or "").strip()
+    if not tenant_id and not user_id:
+        return None, None
+    if not tenant_id or not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Cloud session is required")
+    return tenant_id, user_id
+
+
+def _worker_context_matches_scope(worker_context: dict[str, Any], tenant_id: str | None, user_id: str | None) -> bool:
+    if not tenant_id and not user_id:
+        return True
+    context_tenant = str(worker_context.get("__cloudTenantId__") or worker_context.get("cloudTenantId") or "").strip()
+    context_user = str(worker_context.get("__cloudUserId__") or worker_context.get("cloudUserId") or "").strip()
+    return context_tenant == tenant_id and context_user == user_id
+
+
+async def _require_run_scope(request: Request, run_id: str) -> None:
+    tenant_id, user_id = _cloud_scope(request)
+    if not tenant_id and not user_id:
+        return
+    try:
+        payload = await _runner(request).get_run_request_payload_async(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    worker_context = payload.get("workerContext") if isinstance(payload, dict) else None
+    if not isinstance(worker_context, dict) or not _worker_context_matches_scope(worker_context, tenant_id, user_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+
+
 def _with_worker_context(
     payload: StudioBacktestRunCreateRequest,
     request: Request,
@@ -133,10 +164,13 @@ async def list_backtest_runs(
 ) -> StudioBacktestRunsResponse:
     normalized_page = max(int(page or 1), 1)
     normalized_page_size = min(max(int(page_size or 10), 1), 100)
+    tenant_id, user_id = _cloud_scope(request)
     items, total = await _runner(request).list_runs_page_async(
         workflow_id=workflow_id,
         status=status,
         symbol=symbol,
+        tenant_id=tenant_id,
+        user_id=user_id,
         page=normalized_page,
         page_size=normalized_page_size,
     )
@@ -169,6 +203,7 @@ async def create_backtest_run(
 @router.get("/strategy-studio/backtests/runs/{run_id}", response_model=StudioBacktestRunResponse)
 async def get_backtest_run(run_id: str, request: Request) -> StudioBacktestRunResponse:
     try:
+        await _require_run_scope(request, run_id)
         runner = _runner(request)
         run = await runner.get_run_async(run_id)
         request_payload = await runner.get_run_request_payload_async(run_id)
@@ -184,6 +219,7 @@ async def get_backtest_run(run_id: str, request: Request) -> StudioBacktestRunRe
 )
 async def rerun_backtest_run(run_id: str, request: Request) -> StudioBacktestRunResponse:
     try:
+        await _require_run_scope(request, run_id)
         run = await _runner(request).rerun(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -196,6 +232,7 @@ async def rerun_backtest_run(run_id: str, request: Request) -> StudioBacktestRun
 async def stream_backtest_run(run_id: str, request: Request) -> StreamingResponse:
     runner = _runner(request)
     try:
+        await _require_run_scope(request, run_id)
         initial = await runner.progress_payload_async(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -235,6 +272,7 @@ async def stream_backtest_run(run_id: str, request: Request) -> StreamingRespons
 @router.post("/strategy-studio/backtests/runs/{run_id}/cancel", response_model=StudioBacktestRunResponse)
 async def cancel_backtest_run(run_id: str, request: Request) -> StudioBacktestRunResponse:
     try:
+        await _require_run_scope(request, run_id)
         run = _runner(request).cancel_run(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -243,7 +281,10 @@ async def cancel_backtest_run(run_id: str, request: Request) -> StudioBacktestRu
 
 @router.delete("/strategy-studio/backtests/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_backtest_run(run_id: str, request: Request) -> Response:
-    await _runner(request).delete_run(run_id)
+    tenant_id, user_id = _cloud_scope(request)
+    deleted = await _runner(request).delete_runs([run_id], tenant_id=tenant_id, user_id=user_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -252,13 +293,15 @@ async def delete_backtest_runs(
     payload: StudioBacktestBulkDeleteRequest,
     request: Request,
 ) -> StudioBacktestBulkDeleteResponse:
-    deleted = await _runner(request).delete_runs(payload.run_ids)
+    tenant_id, user_id = _cloud_scope(request)
+    deleted = await _runner(request).delete_runs(payload.run_ids, tenant_id=tenant_id, user_id=user_id)
     return StudioBacktestBulkDeleteResponse(deleted=deleted, total=len(deleted))
 
 
 @router.get("/strategy-studio/backtests/runs/{run_id}/logs", response_model=StudioBacktestLogsResponse)
 async def get_backtest_logs(run_id: str, request: Request) -> StudioBacktestLogsResponse:
     try:
+        await _require_run_scope(request, run_id)
         items = await _runner(request).get_logs_async(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -275,6 +318,7 @@ async def get_backtest_trades(
     sort_order: str = "asc",
 ) -> StudioBacktestTradesResponse:
     try:
+        await _require_run_scope(request, run_id)
         items, total = await _runner(request).get_trades_page_async(
             run_id,
             offset=offset,
@@ -292,6 +336,7 @@ async def get_backtest_trades(
 @router.get("/strategy-studio/backtests/runs/{run_id}/report", response_model=StudioBacktestReportResponse)
 async def get_backtest_report(run_id: str, request: Request) -> StudioBacktestReportResponse:
     try:
+        await _require_run_scope(request, run_id)
         return await _runner(request).get_report_async(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
@@ -300,6 +345,7 @@ async def get_backtest_report(run_id: str, request: Request) -> StudioBacktestRe
 @router.get("/strategy-studio/backtests/runs/{run_id}/report/summary", response_model=StudioBacktestReportSummaryResponse)
 async def get_backtest_report_summary(run_id: str, request: Request) -> StudioBacktestReportSummaryResponse:
     try:
+        await _require_run_scope(request, run_id)
         return await _runner(request).get_report_summary_async(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
@@ -308,6 +354,7 @@ async def get_backtest_report_summary(run_id: str, request: Request) -> StudioBa
 @router.get("/strategy-studio/backtests/runs/{run_id}/curves", response_model=StudioBacktestCurvesResponse)
 async def get_backtest_curves(run_id: str, request: Request) -> StudioBacktestCurvesResponse:
     try:
+        await _require_run_scope(request, run_id)
         return StudioBacktestCurvesResponse(runId=run_id, curves=await _runner(request).get_curves_async(run_id))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Curves not found") from exc
@@ -321,6 +368,7 @@ async def get_backtest_chart(
     limit: int = 500,
 ) -> StudioBacktestChartResponse:
     try:
+        await _require_run_scope(request, run_id)
         return StudioBacktestChartResponse(
             runId=run_id,
             chart=await _runner(request).get_chart_async(run_id, offset=offset, limit=limit),
@@ -335,6 +383,7 @@ async def get_backtest_chart(
 )
 async def get_backtest_ai_evaluation(run_id: str, request: Request) -> StudioBacktestAiEvaluationResponse:
     try:
+        await _require_run_scope(request, run_id)
         evaluation = await _ai_evaluation_service(request).latest(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -351,6 +400,7 @@ async def generate_backtest_ai_evaluation(
     request: Request,
 ) -> StudioBacktestAiEvaluationGenerateResponse:
     try:
+        await _require_run_scope(request, run_id)
         evaluation = await _ai_evaluation_service(request).generate(run_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -375,6 +425,7 @@ async def save_backtest_ai_evaluation(
     request: Request,
 ) -> StudioBacktestAiEvaluationGenerateResponse:
     try:
+        await _require_run_scope(request, run_id)
         evaluation = await _ai_evaluation_service(request).save_manual(run_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -394,6 +445,8 @@ async def compare_backtests(
     request: Request,
 ) -> StudioBacktestCompareResponse:
     try:
+        for run_id in payload.run_ids:
+            await _require_run_scope(request, run_id)
         response = await _runner(request).compare_async(payload)
         mc_runner = _monte_carlo_runner(request)
         if mc_runner is not None:

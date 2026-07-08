@@ -884,6 +884,31 @@ class StrategyStudioService:
             return False
         return True
 
+    def workflow_owner_scope(self, workflow_id: str) -> tuple[str, str]:
+        if self._workflow_store is not None:
+            self._workflow_store.get_workflow(workflow_id)
+            return self._workflow_store.workflow_owner_scope(workflow_id)
+        workspace, _ = self._find_workflow(workflow_id)
+        return workspace.owner_user_id, workspace.tenant_id
+
+    def count_workflows_for_owner(self, *, owner_user_id: str, tenant_id: str) -> int:
+        if self._workflow_store is not None:
+            return sum(
+                1
+                for workflow, record_owner_user_id, record_tenant_id, _updated_at in self._workflow_store.list_owner_records()
+                if record_owner_user_id == owner_user_id
+                and record_tenant_id == tenant_id
+                and workflow.status != "archived"
+            )
+        return sum(
+            1
+            for workspace in self._workspace_store.list_workspace_models()
+            for workflow in workspace.workflow_definitions
+            if workspace.owner_user_id == owner_user_id
+            and workspace.tenant_id == tenant_id
+            and workflow.status != "archived"
+        )
+
     @staticmethod
     def _workflow_encryption_migration_result_payload(result: Any) -> dict[str, Any]:
         return {

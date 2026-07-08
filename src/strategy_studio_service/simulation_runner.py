@@ -343,8 +343,14 @@ class StudioSimulationRunner:
             self._terminate_worker(run_id)
         self._shutdown_replay_executor(terminate=True)
 
-    async def list_runs(self, workflow_id: str | None = None) -> list[StudioSimulationRunSummary]:
-        return await self._repository.list_runs(workflow_id=workflow_id)
+    async def list_runs(
+        self,
+        workflow_id: str | None = None,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> list[StudioSimulationRunSummary]:
+        return await self._repository.list_runs(workflow_id=workflow_id, tenant_id=tenant_id, user_id=user_id)
 
     async def get_run(self, run_id: str) -> StudioSimulationRunSummary:
         run = await self._repository.get_run(run_id)
@@ -582,8 +588,27 @@ class StudioSimulationRunner:
     async def delete_run(self, run_id: str) -> bool:
         return bool(await self.delete_runs([run_id]))
 
-    async def delete_runs(self, run_ids: list[str]) -> list[str]:
+    async def delete_runs(
+        self,
+        run_ids: list[str],
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> list[str]:
         normalized = [run_id for run_id in dict.fromkeys(str(item).strip() for item in run_ids if str(item).strip())]
+        if tenant_id or user_id:
+            allowed: list[str] = []
+            for run_id in normalized:
+                request = await self._repository.get_request(run_id)
+                if request is None:
+                    continue
+                context = request.worker_context or {}
+                if tenant_id and _worker_context_value(context, "__cloudTenantId__", "cloudTenantId", default="") != tenant_id:
+                    continue
+                if user_id and _worker_context_value(context, "__cloudUserId__", "cloudUserId", default="") != user_id:
+                    continue
+                allowed.append(run_id)
+            normalized = allowed
         for run_id in normalized:
             task = self._tasks.pop(run_id, None)
             if task is not None and not task.done():
@@ -595,7 +620,7 @@ class StudioSimulationRunner:
             self._cancel_requested.discard(run_id)
             self._conditions.pop(run_id, None)
             self._stream_versions.pop(run_id, None)
-        return await self._repository.delete_runs(normalized)
+        return await self._repository.delete_runs(normalized, tenant_id=tenant_id, user_id=user_id)
 
     async def get_logs(self, run_id: str):
         await self.get_run(run_id)

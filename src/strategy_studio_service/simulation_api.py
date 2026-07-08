@@ -87,6 +87,33 @@ def _cloud_worker_context(request: Request) -> dict[str, Any]:
     return context
 
 
+def _cloud_scope(request: Request) -> tuple[str | None, str | None]:
+    tenant_id = str(request.headers.get("x-cloud-tenant-id") or "").strip()
+    user_id = str(request.headers.get("x-cloud-user-id") or "").strip()
+    if not tenant_id and not user_id:
+        return None, None
+    if not tenant_id or not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Cloud session is required")
+    return tenant_id, user_id
+
+
+def _worker_context_matches_scope(worker_context: dict[str, Any], tenant_id: str | None, user_id: str | None) -> bool:
+    if not tenant_id and not user_id:
+        return True
+    context_tenant = str(worker_context.get("__cloudTenantId__") or worker_context.get("cloudTenantId") or "").strip()
+    context_user = str(worker_context.get("__cloudUserId__") or worker_context.get("cloudUserId") or "").strip()
+    return context_tenant == tenant_id and context_user == user_id
+
+
+async def _require_run_scope(request: Request, run_id: str) -> None:
+    tenant_id, user_id = _cloud_scope(request)
+    if not tenant_id and not user_id:
+        return
+    payload = await _runner(request).repository.get_request(run_id)
+    if payload is None or not _worker_context_matches_scope(payload.worker_context or {}, tenant_id, user_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+
+
 def _with_worker_context(
     payload: StudioSimulationRunCreateRequest,
     request: Request,
@@ -105,7 +132,8 @@ async def list_simulation_runs(
     request: Request,
     workflow_id: str | None = None,
 ) -> StudioSimulationRunsResponse:
-    items = await _runner(request).list_runs(workflow_id=workflow_id)
+    tenant_id, user_id = _cloud_scope(request)
+    items = await _runner(request).list_runs(workflow_id=workflow_id, tenant_id=tenant_id, user_id=user_id)
     return StudioSimulationRunsResponse(items=items, total=len(items))
 
 
@@ -132,7 +160,8 @@ async def delete_simulation_runs(
     payload: StudioSimulationBulkDeleteRequest,
     request: Request,
 ) -> StudioSimulationBulkDeleteResponse:
-    deleted = await _runner(request).delete_runs(payload.run_ids)
+    tenant_id, user_id = _cloud_scope(request)
+    deleted = await _runner(request).delete_runs(payload.run_ids, tenant_id=tenant_id, user_id=user_id)
     return StudioSimulationBulkDeleteResponse(deleted=deleted, total=len(deleted))
 
 
@@ -140,6 +169,7 @@ async def delete_simulation_runs(
 async def get_simulation_run(run_id: str, request: Request) -> StudioSimulationRunResponse:
     runner = _runner(request)
     try:
+        await _require_run_scope(request, run_id)
         run = await runner.get_run(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -155,6 +185,7 @@ async def get_simulation_run(run_id: str, request: Request) -> StudioSimulationR
 )
 async def rerun_simulation_run(run_id: str, request: Request) -> StudioSimulationRunResponse:
     try:
+        await _require_run_scope(request, run_id)
         run = await _runner(request).rerun(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -170,6 +201,7 @@ async def rerun_simulation_run(run_id: str, request: Request) -> StudioSimulatio
 )
 async def rerun_simulation_with_suggested_sweep(run_id: str, request: Request) -> StudioSimulationRunResponse:
     try:
+        await _require_run_scope(request, run_id)
         run = await _runner(request).rerun_with_suggested_sweep(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -181,6 +213,7 @@ async def rerun_simulation_with_suggested_sweep(run_id: str, request: Request) -
 @router.post("/strategy-studio/simulations/runs/{run_id}/cancel", response_model=StudioSimulationRunResponse)
 async def cancel_simulation_run(run_id: str, request: Request) -> StudioSimulationRunResponse:
     try:
+        await _require_run_scope(request, run_id)
         run = await _runner(request).cancel_run(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -189,7 +222,10 @@ async def cancel_simulation_run(run_id: str, request: Request) -> StudioSimulati
 
 @router.delete("/strategy-studio/simulations/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_simulation_run(run_id: str, request: Request) -> Response:
-    await _runner(request).delete_run(run_id)
+    tenant_id, user_id = _cloud_scope(request)
+    deleted = await _runner(request).delete_runs([run_id], tenant_id=tenant_id, user_id=user_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -197,6 +233,7 @@ async def delete_simulation_run(run_id: str, request: Request) -> Response:
 async def stream_simulation_run(run_id: str, request: Request) -> StreamingResponse:
     runner = _runner(request)
     try:
+        await _require_run_scope(request, run_id)
         initial = await _simulation_stream_payload(request, runner, run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -268,6 +305,7 @@ def _stream_has_active_ai_evaluation(payload: dict[str, object]) -> bool:
 @router.get("/strategy-studio/simulations/runs/{run_id}/logs", response_model=StudioSimulationLogsResponse)
 async def get_simulation_logs(run_id: str, request: Request) -> StudioSimulationLogsResponse:
     try:
+        await _require_run_scope(request, run_id)
         items = await _runner(request).get_logs(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -277,6 +315,7 @@ async def get_simulation_logs(run_id: str, request: Request) -> StudioSimulation
 @router.get("/strategy-studio/simulations/runs/{run_id}/stages", response_model=StudioSimulationStagesResponse)
 async def get_simulation_stages(run_id: str, request: Request) -> StudioSimulationStagesResponse:
     try:
+        await _require_run_scope(request, run_id)
         items = await _runner(request).get_stages(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -287,6 +326,7 @@ async def get_simulation_stages(run_id: str, request: Request) -> StudioSimulati
 async def get_simulation_signals(run_id: str, request: Request, limit: int = 500) -> dict[str, object]:
     runner = _runner(request)
     try:
+        await _require_run_scope(request, run_id)
         await runner.get_run(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -298,6 +338,7 @@ async def get_simulation_signals(run_id: str, request: Request, limit: int = 500
 async def get_simulation_risk_events(run_id: str, request: Request, limit: int = 500) -> dict[str, object]:
     runner = _runner(request)
     try:
+        await _require_run_scope(request, run_id)
         await runner.get_run(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -309,6 +350,7 @@ async def get_simulation_risk_events(run_id: str, request: Request, limit: int =
 async def get_simulation_exit_events(run_id: str, request: Request, limit: int = 500) -> dict[str, object]:
     runner = _runner(request)
     try:
+        await _require_run_scope(request, run_id)
         await runner.get_run(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -320,6 +362,7 @@ async def get_simulation_exit_events(run_id: str, request: Request, limit: int =
 async def get_simulation_order_events(run_id: str, request: Request, limit: int = 500) -> dict[str, object]:
     runner = _runner(request)
     try:
+        await _require_run_scope(request, run_id)
         await runner.get_run(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -330,6 +373,7 @@ async def get_simulation_order_events(run_id: str, request: Request, limit: int 
 @router.get("/strategy-studio/simulations/runs/{run_id}/report", response_model=StudioSimulationReportResponse)
 async def get_simulation_report(run_id: str, request: Request) -> StudioSimulationReportResponse:
     try:
+        await _require_run_scope(request, run_id)
         return await _runner(request).get_report(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
@@ -338,6 +382,7 @@ async def get_simulation_report(run_id: str, request: Request) -> StudioSimulati
 @router.get("/strategy-studio/simulations/runs/{run_id}/report/summary", response_model=StudioSimulationReportSummaryResponse)
 async def get_simulation_report_summary(run_id: str, request: Request) -> StudioSimulationReportSummaryResponse:
     try:
+        await _require_run_scope(request, run_id)
         report = await _runner(request).get_report(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
@@ -353,6 +398,7 @@ async def get_simulation_recommendation_patch(
     request: Request,
 ) -> StudioSimulationRecommendationPatchResponse:
     try:
+        await _require_run_scope(request, run_id)
         return await _runner(request).build_recommendation_patch(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Simulation report not found") from exc
@@ -361,6 +407,7 @@ async def get_simulation_recommendation_patch(
 @router.get("/strategy-studio/simulations/runs/{run_id}/suggested-sweep")
 async def get_simulation_suggested_sweep(run_id: str, request: Request) -> dict[str, object]:
     try:
+        await _require_run_scope(request, run_id)
         return await _runner(request).build_suggested_sweep_preview(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Simulation report not found") from exc
@@ -374,6 +421,7 @@ async def get_simulation_suggested_sweep(run_id: str, request: Request) -> dict[
 )
 async def get_simulation_ai_evaluation(run_id: str, request: Request) -> StudioSimulationAiEvaluationResponse:
     try:
+        await _require_run_scope(request, run_id)
         evaluation = await _ai_evaluation_service(request).latest(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -391,6 +439,7 @@ async def generate_simulation_ai_evaluation(
     request: Request,
 ) -> StudioSimulationAiEvaluationGenerateResponse:
     try:
+        await _require_run_scope(request, run_id)
         evaluation = await _ai_evaluation_service(request).generate(run_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -414,6 +463,7 @@ async def save_manual_simulation_ai_evaluation(
     request: Request,
 ) -> StudioSimulationAiEvaluationGenerateResponse:
     try:
+        await _require_run_scope(request, run_id)
         evaluation = await _ai_evaluation_service(request).save_manual(run_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc

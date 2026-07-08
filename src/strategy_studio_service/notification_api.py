@@ -60,8 +60,15 @@ def _manager(request: Request) -> NotificationManager:
 
 
 def _scope(request: Request) -> tuple[str, str]:
+    cloud_headers_present = any(key.lower().startswith("x-cloud-") for key in request.headers.keys())
     tenant_id = str(request.headers.get("x-cloud-tenant-id") or getattr(request.app.state, "default_tenant_id", "") or "").strip()
     user_id = str(request.headers.get("x-cloud-user-id") or getattr(request.app.state, "anonymous_username", "") or "").strip()
+    if cloud_headers_present:
+        session_id = str(request.headers.get("x-cloud-session-id") or "").strip()
+        if not tenant_id or not user_id or not session_id:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Cloud session is required")
+        if tenant_id == "public-cloud" or user_id == "guest" or session_id == "public-guest":
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Cloud user session is required")
     return tenant_id or "public-cloud", user_id or "guest"
 
 

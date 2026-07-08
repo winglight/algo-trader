@@ -213,14 +213,35 @@ class StudioSimulationRepository(BaseRepository):
         )
         return await self.get_run(run_id)  # type: ignore[return-value]
 
-    async def list_runs(self, *, workflow_id: str | None = None) -> list[StudioSimulationRunSummary]:
+    async def list_runs(
+        self,
+        *,
+        workflow_id: str | None = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> list[StudioSimulationRunSummary]:
+        filters: list[str] = []
+        params: list[Any] = []
         if workflow_id:
-            rows = await self.fetch_all(
-                f"SELECT * FROM {_RUNS} WHERE workflow_id = ? ORDER BY created_at DESC, id DESC",
-                (workflow_id,),
+            filters.append("workflow_id = ?")
+            params.append(workflow_id)
+        if tenant_id:
+            filters.append(
+                "(JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.__cloudTenantId__')) = ? "
+                "OR JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.cloudTenantId')) = ?)"
             )
-        else:
-            rows = await self.fetch_all(f"SELECT * FROM {_RUNS} ORDER BY created_at DESC, id DESC")
+            params.extend([tenant_id, tenant_id])
+        if user_id:
+            filters.append(
+                "(JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.__cloudUserId__')) = ? "
+                "OR JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.cloudUserId')) = ?)"
+            )
+            params.extend([user_id, user_id])
+        where_sql = f" WHERE {' AND '.join(filters)}" if filters else ""
+        rows = await self.fetch_all(
+            f"SELECT * FROM {_RUNS}{where_sql} ORDER BY created_at DESC, id DESC",
+            tuple(params),
+        )
         return [self._run_from_row(row) for row in rows]
 
     async def get_run(self, run_id: str) -> StudioSimulationRunSummary | None:
@@ -338,18 +359,39 @@ class StudioSimulationRepository(BaseRepository):
     async def delete_run(self, run_id: str) -> bool:
         return bool(await self.delete_runs([run_id]))
 
-    async def delete_runs(self, run_ids: Sequence[str]) -> list[str]:
+    async def delete_runs(
+        self,
+        run_ids: Sequence[str],
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> list[str]:
         normalized = [run_id for run_id in dict.fromkeys(str(item).strip() for item in run_ids if str(item).strip())]
         if not normalized:
             return []
         placeholders = ", ".join("?" for _ in normalized)
+        scope_filters: list[str] = []
+        scope_params: list[Any] = []
+        if tenant_id:
+            scope_filters.append(
+                "(JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.__cloudTenantId__')) = ? "
+                "OR JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.cloudTenantId')) = ?)"
+            )
+            scope_params.extend([tenant_id, tenant_id])
+        if user_id:
+            scope_filters.append(
+                "(JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.__cloudUserId__')) = ? "
+                "OR JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.cloudUserId')) = ?)"
+            )
+            scope_params.extend([user_id, user_id])
+        scope_sql = f" AND {' AND '.join(scope_filters)}" if scope_filters else ""
         existing_rows = await self.fetch_all(
             f"""
             SELECT run_id FROM {_RUNS}
-            WHERE run_id IN ({placeholders})
+            WHERE run_id IN ({placeholders}){scope_sql}
             ORDER BY FIELD(run_id, {placeholders})
             """,
-            (*normalized, *normalized),
+            (*normalized, *scope_params, *normalized),
         )
         deleted = [str(row.get("run_id")) for row in existing_rows if row.get("run_id")]
         if not deleted:

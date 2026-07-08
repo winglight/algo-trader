@@ -139,11 +139,40 @@ def test_cloud_workflow_list_requires_authenticated_owner_scope(monkeypatch) -> 
     assert guest.status_code == 401
 
 
+def test_cloud_workflow_list_accepts_authenticated_admin_principal(monkeypatch) -> None:
+    seen: dict[str, str] = {}
+
+    class _Service:
+        def list_workflows(self, **kwargs):  # type: ignore[no-untyped-def]
+            seen.update({"owner": kwargs["owner_user_id"], "tenant": kwargs["tenant_id"]})
+            return StrategyStudioWorkflowListResponse(items=[])
+
+    monkeypatch.setattr(strategy_studio_api, "_get_service", lambda _request: _Service())
+    app = FastAPI()
+    app.include_router(strategy_studio_api.router)
+    client = TestClient(app)
+
+    response = client.get(
+        "/strategy-studio/workflows",
+        headers={
+            "X-Cloud-User-Id": "user_admin",
+            "X-Cloud-Tenant-Id": "tenant_admin",
+            "X-Cloud-Session-Id": "session_admin",
+        },
+    )
+
+    assert response.status_code == 200
+    assert seen == {"owner": "user_admin", "tenant": "tenant_admin"}
+
+
 def test_cloud_workflow_write_routes_pass_authenticated_owner_scope(monkeypatch) -> None:
     calls: list[tuple[str, str, str]] = []
     workflow = StrategyStudioWorkflowDefinition(workflowId="wf-cloud", name="Cloud Workflow", nodes=[], edges=[])
 
     class _Service:
+        def workflow_owner_scope(self, _workflow_id):  # type: ignore[no-untyped-def]
+            return "user_cloud", "tenant_cloud"
+
         async def update_workflow_metadata(self, _workflow, *, owner_user_id, tenant_id):  # type: ignore[no-untyped-def]
             calls.append(("metadata", owner_user_id, tenant_id))
             return StrategyStudioWorkflowDetailResponse(
@@ -172,7 +201,7 @@ def test_cloud_workflow_write_routes_pass_authenticated_owner_scope(monkeypatch)
     app = FastAPI()
     app.include_router(strategy_studio_api.router)
     client = TestClient(app)
-    headers = {"X-Cloud-User-Id": "user_cloud", "X-Cloud-Tenant-Id": "tenant_cloud"}
+    headers = {"X-Cloud-User-Id": "user_cloud", "X-Cloud-Tenant-Id": "tenant_cloud", "X-Cloud-Session-Id": "session_cloud"}
     payload = {"workflow": workflow.model_dump(by_alias=True)}
 
     metadata = client.put("/strategy-studio/workflows/wf-cloud/metadata", headers=headers, json=payload)
@@ -231,6 +260,12 @@ def test_save_workflow_route_creates_from_agent_draft_and_links_research_source(
 
     response = client.put(
         "/strategy-studio/workflows/agent-draft-17d80ff6c8",
+        headers={
+            "X-Cloud-User-Id": "user_cloud",
+            "X-Cloud-Tenant-Id": "tenant_cloud",
+            "X-Cloud-Session-Id": "session_cloud",
+            "X-Cloud-Entitlements": "studio.workflow.max_count=3",
+        },
         json={
             "changeNote": "Save agent-generated workflow draft",
             "workflow": {
@@ -356,14 +391,22 @@ def test_workflow_node_config_projection_returns_real_config_while_detail_is_saf
             )
         ],
     )
-    asyncio.run(workflow_store.save_workflow(workflow, source_workspace_id="workspace_1"))
+    asyncio.run(
+        workflow_store.save_workflow(
+            workflow,
+            source_workspace_id="workspace_1",
+            owner_user_id="user_cloud",
+            tenant_id="tenant_cloud",
+        )
+    )
     app = FastAPI()
     app.include_router(strategy_studio_api.router)
     app.state.strategy_studio_service = service
     client = TestClient(app)
 
-    detail = client.get("/strategy-studio/workflows/wf-node-config-projection")
-    projection = client.get("/strategy-studio/workflows/wf-node-config-projection/node-configs")
+    headers = {"X-Cloud-User-Id": "user_cloud", "X-Cloud-Tenant-Id": "tenant_cloud", "X-Cloud-Session-Id": "session_cloud"}
+    detail = client.get("/strategy-studio/workflows/wf-node-config-projection", headers=headers)
+    projection = client.get("/strategy-studio/workflows/wf-node-config-projection/node-configs", headers=headers)
 
     assert detail.status_code == 200
     assert detail.json()["workflow"]["nodes"][0]["config"] == {}

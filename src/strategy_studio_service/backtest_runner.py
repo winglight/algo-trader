@@ -272,6 +272,8 @@ class StudioBacktestRunner:
         *,
         status: str | None = None,
         symbol: str | None = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
         page: int | None = None,
         page_size: int | None = None,
     ) -> list[StudioBacktestRunSummary]:
@@ -299,6 +301,17 @@ class StudioBacktestRunner:
         items = [state.summary for state in self._runs.values()]
         if workflow_id:
             items = [item for item in items if item.workflow_id == workflow_id]
+        if tenant_id or user_id:
+            scoped_items = []
+            for state in self._runs.values():
+                context = state.request.worker_context or {}
+                if tenant_id and _worker_context_value(context, "__cloudTenantId__", "cloudTenantId", default="") != tenant_id:
+                    continue
+                if user_id and _worker_context_value(context, "__cloudUserId__", "cloudUserId", default="") != user_id:
+                    continue
+                scoped_items.append(state.summary)
+            scoped_ids = {item.run_id for item in scoped_items}
+            items = [item for item in items if item.run_id in scoped_ids]
         normalized_status = str(status or "").strip().lower()
         if normalized_status:
             items = [item for item in items if item.status == normalized_status]
@@ -323,6 +336,8 @@ class StudioBacktestRunner:
         *,
         status: str | None = None,
         symbol: str | None = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
         page: int | None = None,
         page_size: int | None = None,
     ) -> tuple[list[StudioBacktestRunSummary], int]:
@@ -331,6 +346,8 @@ class StudioBacktestRunner:
                 workflow_id=workflow_id,
                 status=status,
                 symbol=symbol,
+                tenant_id=tenant_id,
+                user_id=user_id,
                 page=max(int(page or 1), 1),
                 page_size=min(max(int(page_size or 10), 1), 100),
             )
@@ -338,6 +355,8 @@ class StudioBacktestRunner:
             workflow_id=workflow_id,
             status=status,
             symbol=symbol,
+            tenant_id=tenant_id,
+            user_id=user_id,
             page=page,
             page_size=page_size,
         )
@@ -800,16 +819,43 @@ class StudioBacktestRunner:
     async def delete_run(self, run_id: str) -> bool:
         return bool(await self.delete_runs([run_id]))
 
-    async def delete_runs(self, run_ids: list[str]) -> list[str]:
+    async def delete_runs(
+        self,
+        run_ids: list[str],
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> list[str]:
         normalized = [run_id for run_id in dict.fromkeys(str(item).strip() for item in run_ids if str(item).strip())]
         if not normalized:
             return []
+        if tenant_id or user_id:
+            allowed: list[str] = []
+            for run_id in normalized:
+                state = self._runs.get(run_id)
+                if state is None and self._repository is not None:
+                    try:
+                        request, summary = await self._repository.get_state(run_id)
+                    except KeyError:
+                        continue
+                    state = self._runs.get(run_id) or _RunState(request=request, summary=summary)
+                if state is None:
+                    continue
+                context = state.request.worker_context or {}
+                if tenant_id and _worker_context_value(context, "__cloudTenantId__", "cloudTenantId", default="") != tenant_id:
+                    continue
+                if user_id and _worker_context_value(context, "__cloudUserId__", "cloudUserId", default="") != user_id:
+                    continue
+                allowed.append(run_id)
+            normalized = allowed
+            if not normalized:
+                return []
         for run_id in normalized:
             state = self._runs.pop(run_id, None)
             if state is not None and state.task is not None and not state.task.done():
                 state.task.cancel()
         if self._repository is not None:
-            return await self._repository.delete_runs(normalized)
+            return await self._repository.delete_runs(normalized, tenant_id=tenant_id, user_id=user_id)
         return normalized
 
     def progress_payload(self, run_id: str) -> dict[str, Any]:

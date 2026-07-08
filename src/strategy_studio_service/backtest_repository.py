@@ -272,6 +272,8 @@ class StudioBacktestRepository(BaseRepository):
         workflow_id: str | None = None,
         status: str | None = None,
         symbol: str | None = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
         page: int = 1,
         page_size: int = 10,
     ) -> tuple[list[StudioBacktestRunSummary], int]:
@@ -288,6 +290,18 @@ class StudioBacktestRepository(BaseRepository):
         if normalized_symbol:
             filters.append("UPPER(symbols_json) LIKE ?")
             params.append(f'%"{normalized_symbol}"%')
+        if tenant_id:
+            filters.append(
+                "(JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.__cloudTenantId__')) = ? "
+                "OR JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.cloudTenantId')) = ?)"
+            )
+            params.extend([tenant_id, tenant_id])
+        if user_id:
+            filters.append(
+                "(JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.__cloudUserId__')) = ? "
+                "OR JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.cloudUserId')) = ?)"
+            )
+            params.extend([user_id, user_id])
         where_sql = " AND ".join(filters)
         count_row = await self.fetch_one(
             f"SELECT COUNT(*) AS total FROM {_RUNS} WHERE {where_sql}",
@@ -752,19 +766,40 @@ class StudioBacktestRepository(BaseRepository):
     async def delete_run(self, run_id: str) -> bool:
         return bool(await self.delete_runs([run_id]))
 
-    async def delete_runs(self, run_ids: list[str]) -> list[str]:
+    async def delete_runs(
+        self,
+        run_ids: list[str],
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> list[str]:
         normalized = [run_id for run_id in dict.fromkeys(str(item).strip() for item in run_ids if str(item).strip())]
         if not normalized:
             return []
         placeholders = ", ".join("?" for _ in normalized)
+        scope_filters: list[str] = []
+        scope_params: list[Any] = []
+        if tenant_id:
+            scope_filters.append(
+                "(JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.__cloudTenantId__')) = ? "
+                "OR JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.cloudTenantId')) = ?)"
+            )
+            scope_params.extend([tenant_id, tenant_id])
+        if user_id:
+            scope_filters.append(
+                "(JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.__cloudUserId__')) = ? "
+                "OR JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.workerContext.cloudUserId')) = ?)"
+            )
+            scope_params.extend([user_id, user_id])
+        scope_sql = f" AND {' AND '.join(scope_filters)}" if scope_filters else ""
         rows = await self.fetch_all(
             f"""
             SELECT run_id
             FROM {_RUNS}
-            WHERE run_id IN ({placeholders})
+            WHERE run_id IN ({placeholders}){scope_sql}
             ORDER BY FIELD(run_id, {placeholders})
             """,
-            (*normalized, *normalized),
+            (*normalized, *scope_params, *normalized),
         )
         deleted = [str(row.get("run_id")) for row in rows if row.get("run_id")]
         if not deleted:

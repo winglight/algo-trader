@@ -91,6 +91,14 @@ def _cloud_entitlement_enabled(request: Request, key: str) -> bool:
 def _principal(request: Request) -> ResearchPrincipal:
     tenant_id, user_id = _scope(request)
     is_cloud = any(key.lower().startswith("x-cloud-") for key in request.headers.keys())
+    if is_cloud:
+        normalized_tenant = str(tenant_id or "").strip()
+        normalized_user = str(user_id or "").strip()
+        session_id = str(request.headers.get("x-cloud-session-id") or "").strip()
+        if not normalized_tenant or not normalized_user or not session_id:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Cloud session is required")
+        if normalized_tenant == "public-cloud" or normalized_user == "guest" or session_id == "public-guest":
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Cloud user session is required")
     is_admin_header = str(request.headers.get("x-cloud-is-admin") or "").strip().lower()
     roles = {
         item.strip()

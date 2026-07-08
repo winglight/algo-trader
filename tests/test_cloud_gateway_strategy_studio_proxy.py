@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
 
 
@@ -56,6 +57,22 @@ def test_strategy_studio_gateway_preserves_upstream_path(monkeypatch) -> None:
     _FakeAsyncClient.calls = []
     monkeypatch.setattr("cloud_gateway.routes.proxy.httpx.AsyncClient", _FakeAsyncClient)
 
+    async def _verified_principal(_request: Any) -> dict[str, Any]:
+        return {
+            "user": {"id": "user_cloud", "email": "user@example.com"},
+            "tenant": {"id": "tenant_cloud", "name": "Tenant"},
+            "roles": ["member"],
+            "permissions": ["studio.access", "studio.workflow.read"],
+            "entitlements": {"studio.enabled": True},
+            "isAdmin": False,
+            "sessionId": "session_cloud",
+        }
+
+    monkeypatch.setattr(
+        "cloud_gateway.routes.proxy._verify_principal",
+        _verified_principal,
+    )
+
     app = create_app()
     app.state.settings = settings
     with TestClient(app) as client:
@@ -67,6 +84,69 @@ def test_strategy_studio_gateway_preserves_upstream_path(monkeypatch) -> None:
     assert upstream_call["method"] == "GET"
     assert upstream_call["url"] == "http://strategy-studio-service.test/strategy-studio/workflows"
     assert str(upstream_call["kwargs"]["params"]) == "limit=20"
+    assert upstream_call["kwargs"]["headers"]["X-Cloud-User-Id"] == "user_cloud"
+    assert upstream_call["kwargs"]["headers"]["X-Cloud-Tenant-Id"] == "tenant_cloud"
+
+
+def test_strategy_studio_gateway_enforces_route_permission(monkeypatch) -> None:
+    monkeypatch.setenv("CLOUD_GUEST_LOGIN_ENABLED", "1")
+    monkeypatch.setenv("CLOUD_REGISTRY_BACKEND", "memory")
+    monkeypatch.setenv("CLOUD_SERVICE_SHARED_SECRET", "")
+    settings = load_settings()
+    ServiceRegistry(settings).register(
+        "cloud-strategy-studio-service",
+        "http://strategy-studio-service.test",
+    )
+    _FakeAsyncClient.calls = []
+    monkeypatch.setattr("cloud_gateway.routes.proxy.httpx.AsyncClient", _FakeAsyncClient)
+
+    async def _verified_principal(_request: Any) -> dict[str, Any]:
+        return {
+            "user": {"id": "user_cloud", "email": "user@example.com"},
+            "tenant": {"id": "tenant_cloud", "name": "Tenant"},
+            "roles": ["member"],
+            "permissions": ["studio.access", "studio.workflow.read"],
+            "entitlements": {"studio.enabled": True},
+            "isAdmin": False,
+            "sessionId": "session_cloud",
+        }
+
+    monkeypatch.setattr("cloud_gateway.routes.proxy._verify_principal", _verified_principal)
+
+    app = create_app()
+    app.state.settings = settings
+    with TestClient(app) as client:
+        response = client.post("/strategy-studio/backtests/runs", json={})
+
+    assert response.status_code == 403
+    assert "studio.runtime.run" in response.text
+    assert _FakeAsyncClient.calls == []
+
+
+def test_strategy_studio_gateway_rejects_missing_session(monkeypatch) -> None:
+    monkeypatch.setenv("CLOUD_GUEST_LOGIN_ENABLED", "1")
+    monkeypatch.setenv("CLOUD_REGISTRY_BACKEND", "memory")
+    monkeypatch.setenv("CLOUD_SERVICE_SHARED_SECRET", "")
+    settings = load_settings()
+    ServiceRegistry(settings).register(
+        "cloud-strategy-studio-service",
+        "http://strategy-studio-service.test",
+    )
+    _FakeAsyncClient.calls = []
+    monkeypatch.setattr("cloud_gateway.routes.proxy.httpx.AsyncClient", _FakeAsyncClient)
+
+    async def _missing_principal(_request: Any) -> dict[str, Any]:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+
+    monkeypatch.setattr("cloud_gateway.routes.proxy._verify_principal", _missing_principal)
+
+    app = create_app()
+    app.state.settings = settings
+    with TestClient(app) as client:
+        response = client.get("/strategy-studio/workflows?limit=20")
+
+    assert response.status_code == 401
+    assert _FakeAsyncClient.calls == []
 
 
 def test_cloud_edge_configs_do_not_rewrite_strategy_studio_path() -> None:
