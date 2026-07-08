@@ -168,6 +168,9 @@ _DEFAULT_OPTIONAL_DISCOVERY_SERVICES = frozenset(
         "agents",
         "ai-model-ops",
         "news-service",
+        "strategy-studio",
+        "strategy-studio-service",
+        "strategy_studio",
     }
 )
 
@@ -199,6 +202,7 @@ def _resolve_optional_discovery_service_names(settings: AppSettings) -> set[str]
         "risk": settings.risk_service_url,
         "simulation": settings.simulation_service_url,
         "strategy": settings.strategy_service_url,
+        "strategy-studio": settings.strategy_studio_service_url,
         "ai-model-ops": settings.ai_model_ops_service_url,
         "news-service": settings.news_service_url,
         "audit": settings.audit_service_url,

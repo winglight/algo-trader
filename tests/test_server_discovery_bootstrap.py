@@ -21,6 +21,18 @@ def test_optional_discovery_names_always_include_agents(monkeypatch) -> None:
     assert "agents" in optional_names
 
 
+def test_optional_discovery_names_always_include_strategy_studio(monkeypatch) -> None:
+    monkeypatch.delenv("OPTIONAL_DISCOVERY_SERVICES", raising=False)
+
+    settings = AppSettings(
+        strategy_studio_service_url="http://strategy-studio-service:8112",
+    )
+
+    optional_names = _resolve_optional_discovery_service_names(settings)
+
+    assert "strategy-studio" in optional_names
+
+
 @pytest.mark.asyncio
 async def test_wait_for_redis_manager_ready_retries_until_client_is_available(
     monkeypatch,
