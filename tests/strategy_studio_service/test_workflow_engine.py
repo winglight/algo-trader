@@ -668,13 +668,11 @@ def test_workflow_summary_filters_availability_and_name_query() -> None:
 
     available = StrategyStudioService._filter_workflow_summaries(
         items,
-        source_workspace_id="guest",
         availability="available",
         query="bollinger",
     )
     all_matches = StrategyStudioService._filter_workflow_summaries(
         items,
-        source_workspace_id="guest",
         availability="all",
         query="bollinger",
     )
@@ -754,17 +752,23 @@ async def test_non_versioned_workflow_save_preserves_existing_change_note() -> N
         async def execute(self, sql, parameters=None, *, commit=True):  # type: ignore[override, no-untyped-def]
             normalized_sql = " ".join(str(sql).split())
             params = tuple(parameters or ())
+            if normalized_sql.startswith("ALTER TABLE studio_workflow_definitions"):
+                return SimpleNamespace(rowcount=0)
             if normalized_sql.startswith("ALTER TABLE studio_workflow_versions"):
                 return SimpleNamespace(rowcount=0)
             if normalized_sql.startswith("UPDATE studio_workflow_versions SET updated_at = created_at"):
+                return SimpleNamespace(rowcount=0)
+            if normalized_sql.startswith("UPDATE studio_workflow_definitions d"):
+                return SimpleNamespace(rowcount=0)
+            if normalized_sql.startswith("CREATE INDEX IF NOT EXISTS idx_studio_workflow_definitions_owner"):
                 return SimpleNamespace(rowcount=0)
             if normalized_sql.startswith("UPDATE studio_workflow_definitions SET name ="):
                 self.definition["current_version"] = int(params[5])
                 self.definition["workflow_json"] = params[6]
                 self.definition["updated_at"] = "2026-06-22T10:05:00+00:00"
                 return SimpleNamespace(rowcount=1)
-            if normalized_sql.startswith("UPDATE studio_workflow_versions SET workflow_json = ?, updated_at = UTC_TIMESTAMP()"):
-                version = int(params[2])
+            if normalized_sql.startswith("UPDATE studio_workflow_versions SET workflow_json = ?"):
+                version = int(params[7])
                 self.versions[version]["workflow_json"] = params[0]
                 self.versions[version]["updated_at"] = "2026-06-22T10:05:00+00:00"
                 return SimpleNamespace(rowcount=1)
@@ -773,7 +777,7 @@ async def test_non_versioned_workflow_save_preserves_existing_change_note() -> N
         async def fetch_one(self, sql, parameters=None):  # type: ignore[override, no-untyped-def]
             normalized_sql = " ".join(str(sql).split())
             params = tuple(parameters or ())
-            if normalized_sql.startswith("SELECT id, current_version, workflow_json FROM studio_workflow_definitions"):
+            if normalized_sql.startswith("SELECT id, current_version, workflow_json"):
                 return dict(self.definition)
             if normalized_sql.startswith("SELECT current_version FROM studio_workflow_definitions"):
                 return {"current_version": self.definition["current_version"]}
@@ -861,9 +865,15 @@ async def test_versioned_workflow_save_records_parent_version_from_active_versio
         async def execute(self, sql, parameters=None, *, commit=True):  # type: ignore[override, no-untyped-def]
             normalized_sql = " ".join(str(sql).split())
             params = tuple(parameters or ())
+            if normalized_sql.startswith("ALTER TABLE studio_workflow_definitions"):
+                return SimpleNamespace(rowcount=0)
             if normalized_sql.startswith("ALTER TABLE studio_workflow_versions"):
                 return SimpleNamespace(rowcount=0)
             if normalized_sql.startswith("UPDATE studio_workflow_versions SET updated_at = created_at"):
+                return SimpleNamespace(rowcount=0)
+            if normalized_sql.startswith("UPDATE studio_workflow_definitions d"):
+                return SimpleNamespace(rowcount=0)
+            if normalized_sql.startswith("CREATE INDEX IF NOT EXISTS idx_studio_workflow_definitions_owner"):
                 return SimpleNamespace(rowcount=0)
             if normalized_sql.startswith("UPDATE studio_workflow_definitions SET name ="):
                 self.definition["current_version"] = int(params[5])
@@ -874,19 +884,19 @@ async def test_versioned_workflow_save_records_parent_version_from_active_versio
                 version = int(params[1])
                 self.versions[version] = {
                     "id": version,
-                    "version": version,
-                    "parent_version": params[2],
-                    "workflow_json": params[3],
-                    "change_note": params[4],
-                    "updated_at": "2026-06-22T10:05:00+00:00",
-                }
+                        "version": version,
+                        "parent_version": params[2],
+                        "workflow_json": params[3],
+                        "change_note": params[9],
+                        "updated_at": "2026-06-22T10:05:00+00:00",
+                    }
                 return SimpleNamespace(rowcount=1)
             raise AssertionError(f"Unexpected execute SQL: {normalized_sql}")
 
         async def fetch_one(self, sql, parameters=None):  # type: ignore[override, no-untyped-def]
             normalized_sql = " ".join(str(sql).split())
             params = tuple(parameters or ())
-            if normalized_sql.startswith("SELECT id, current_version, workflow_json FROM studio_workflow_definitions"):
+            if normalized_sql.startswith("SELECT id, current_version, workflow_json"):
                 return dict(self.definition)
             if normalized_sql.startswith("SELECT current_version FROM studio_workflow_definitions"):
                 return {"current_version": self.definition["current_version"]}
