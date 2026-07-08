@@ -57,6 +57,7 @@ class StrategySpecServiceSettings:
     bundle_signature_key_id: str = "studio-default"
     bundle_signature_secret: str = "strategy-studio-dev-signing-secret"
     require_bundle_signature: bool = True
+    cloud_service_shared_secret: str | None = None
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -135,6 +136,7 @@ def load_strategy_spec_service_example_defaults() -> dict[str, str]:
         "STRATEGY_SPEC_REQUIRE_BUNDLE_SIGNATURE": (
             "true" if defaults.require_bundle_signature else "false"
         ),
+        "STRATEGY_SPEC_CLOUD_SERVICE_SHARED_SECRET": defaults.cloud_service_shared_secret or "",
     }
 
 
@@ -287,5 +289,11 @@ def load_strategy_spec_service_settings(
         require_bundle_signature=_coerce_bool(
             env_map.get("STRATEGY_SPEC_REQUIRE_BUNDLE_SIGNATURE"),
             default=defaults.require_bundle_signature,
+        ),
+        cloud_service_shared_secret=(
+            env_map.get("STRATEGY_SPEC_CLOUD_SERVICE_SHARED_SECRET")
+            or env_map.get("CLOUD_SERVICE_SHARED_SECRET")
+            or defaults.cloud_service_shared_secret
+            or None
         ),
     )

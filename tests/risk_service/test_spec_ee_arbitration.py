@@ -1963,6 +1963,87 @@ async def test_spec_move_stop_replaces_tracked_protective_stop(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
+async def test_spec_virtual_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeypatch) -> None:
+    orders = _OrdersClient(
+        [
+            {
+                "symbol": "MNQ",
+                "side": "BUY",
+                "filled_quantity": 1,
+                "account": "DU123",
+                "strategy": "strategy-trail",
+                "deployment_id": 10,
+                "executed_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ]
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 100,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                }
+            ]
+        }
+    )
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        state_store=store,
+        spec_runtime_registry=_trailing_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=100.0,
+            atr_value=10.0,
+        )
+    )
+    key = next(iter(service._protective_stops))
+    assert service._protective_stops[key].stop_price == 85
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=120.0,
+            atr_value=10.0,
+        )
+    )
+    assert service._protective_stops[key].stop_price == 85
+
+    events = await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=107.0,
+            atr_value=10.0,
+        )
+    )
+
+    assert events
+    assert orders.submissions
+    assert orders.submissions[-1].position_effect == "CLOSE"
+    assert "current_stop_crossed" in (orders.submissions[-1].notes or "")
+
+
+@pytest.mark.asyncio
 async def test_spec_virtual_stop_breach_exits_after_trailing_move(monkeypatch) -> None:
     orders = _OrdersClient(
         [

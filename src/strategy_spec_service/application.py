@@ -31,6 +31,10 @@ from src.common.service_config import (
     resolve_service_base_url,
 )
 from src.common.stage_graph_runtime import StageGraphExecutionContext, StageGraphRuntime
+from src.common.workflow_storage_encryption import (
+    CloudPlatformJsonStorageCodec,
+    CloudPlatformWorkflowEncryptionProvider,
+)
 from src.database.engine import AsyncEngine, create_async_engine
 from src.database.settings import DatabaseSettings
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
@@ -253,7 +257,19 @@ def create_app(
             if auto_factory is not None:
                 database_engine = auto_factory()
                 app.state.database_engine = database_engine
-                repository = StrategySpecRepository(database_engine.session_factory())
+                bundle_encryption_provider: CloudPlatformWorkflowEncryptionProvider | None = None
+                bundle_storage_codec = None
+                if settings.cloud_base_url and settings.cloud_service_shared_secret:
+                    bundle_encryption_provider = CloudPlatformWorkflowEncryptionProvider(
+                        platform_base_url=settings.cloud_base_url,
+                        service_secret=settings.cloud_service_shared_secret,
+                    )
+                    bundle_storage_codec = CloudPlatformJsonStorageCodec(bundle_encryption_provider)
+                repository = StrategySpecRepository(
+                    database_engine.session_factory(),
+                    bundle_encryption_settings_provider=bundle_encryption_provider,
+                    bundle_storage_codec=bundle_storage_codec,
+                )
                 await repository.ensure_compat_schema()
                 app.state.strategy_spec_repository = repository
                 runtime_evaluation_repository = StrategySpecRuntimeEvaluationRepository(

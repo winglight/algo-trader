@@ -6048,7 +6048,6 @@ class RiskService:
                         existing.stop_price,
                         target_price,
                     )
-                    self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
                     return
                 submitted_at = existing.submitted_at
             else:

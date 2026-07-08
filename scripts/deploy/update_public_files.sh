@@ -144,6 +144,7 @@ for file in "${FILES_TO_PROCESS[@]}"; do
     sedi '/^ATI_CLOUD_GATEWAY_URL=/d' "$file"
     sedi '/^CLOUD_GATEWAY_URL=/d' "$file"
     sedi '/^STRATEGY_SPEC_CLOUD_GATEWAY_URL=/d' "$file"
+    sedi '/^STRATEGY_SPEC_CLOUD_SERVICE_SHARED_SECRET=/d' "$file"
     sedi '/^STRATEGY_NEWS_TRADE_SIGNAL_CHANNEL=/d' "$file"
     sedi '/^STRATEGY_STRATEGY_STUDIO_SIGNAL_CHANNEL=/d' "$file"
     sedi '/^STRATEGY_PREDICTIVE_/d' "$file"
