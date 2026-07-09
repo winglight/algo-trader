@@ -777,6 +777,23 @@ class StrategyStudioWorkflowDefinition(BaseModel):
                     edge.from_path = preferred_path
                     continue
             edge.from_path = normalized_path
+        publishable_trade_signal_batch = self.output_contract.publishable or self.output_contract.type == "trade_signal_batch"
+        current_output_node = next((node for node in self.nodes if node.node_id == self.output_node_id), None) if self.output_node_id else None
+        if publishable_trade_signal_batch and current_output_node is not None and current_output_node.type != "execution.trade_signal_batch":
+            terminal_node_ids = {node.node_id for node in self.nodes}
+            for edge in self.edges:
+                terminal_node_ids.discard(edge.from_node_id)
+            inferred_output = next(
+                (
+                    node
+                    for node in reversed(self.nodes)
+                    if node.type == "execution.trade_signal_batch" and node.node_id in terminal_node_ids
+                ),
+                None,
+            ) or next((node for node in reversed(self.nodes) if node.type == "execution.trade_signal_batch"), None)
+            if inferred_output is not None:
+                self.output_node_id = inferred_output.node_id
+                current_output_node = inferred_output
         if not self.output_node_id and self.nodes:
             preferred_types = (
                 "execution.trade_signal_batch",
@@ -792,7 +809,7 @@ class StrategyStudioWorkflowDefinition(BaseModel):
             if not self.output_node_id:
                 self.output_node_id = self.nodes[-1].node_id
         if self.output_node_id:
-            output_node = next((node for node in self.nodes if node.node_id == self.output_node_id), None)
+            output_node = current_output_node or next((node for node in self.nodes if node.node_id == self.output_node_id), None)
             if output_node is not None and output_node.type == "execution.trade_signal_batch":
                 self.output_contract.type = "trade_signal_batch"
                 self.output_contract.publishable = True
