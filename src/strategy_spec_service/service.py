@@ -329,6 +329,18 @@ class StrategySpecService:
                             deployment_id,
                         )
                 if (
+                    not list(deployment.get("subscription_bindings") or [])
+                    and self._market_data_client is not None
+                ):
+                    await self._sync_history_cache_targets(deployment)
+                    await self._ensure_market_data_subscriptions(
+                        deployment,
+                        collect_history_snapshot=False,
+                        force=True,
+                    )
+                    await self._ensure_runtime_task(deployment_id)
+                    continue
+                if (
                     subscription_snapshots is not None
                     and self._deployment_market_data_subscriptions_current(
                         deployment,
@@ -857,6 +869,14 @@ class StrategySpecService:
                     dict(deployment),
                     project_events=False,
                 )
+                if not list(projected.get("subscription_bindings") or []):
+                    await self._ensure_market_data_subscriptions(
+                        projected,
+                        raise_on_failure=True,
+                        collect_history_snapshot=False,
+                        force=True,
+                    )
+                    continue
                 if snapshots_available:
                     history_snapshots = await self._load_cached_history_snapshots(
                         projected,
@@ -3786,11 +3806,14 @@ class StrategySpecService:
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
         deployment_id = int(deployment.get("deployment_id") or 0)
         subscription_bindings = list(deployment.get("subscription_bindings") or [])
+        had_subscription_bindings = bool(subscription_bindings)
         if not subscription_bindings:
             subscription_bindings = self._build_subscription_bindings(bundle, deployment)
         runtime_state = dict(deployment.get("runtime_state") or {})
         last_ensured_at = self._parse_datetime(runtime_state.get("subscriptionsEnsuredAt"))
         if (
+            had_subscription_bindings
+            and
             not force
             and
             not raise_on_failure
@@ -8811,6 +8834,37 @@ class StrategySpecService:
             else {}
         )
         if recover_market_data:
+            if not list(deployment.get("subscription_bindings") or []):
+                try:
+                    deployment = await self._ensure_market_data_subscriptions(
+                        dict(deployment),
+                        raise_on_failure=True,
+                        collect_history_snapshot=False,
+                        force=True,
+                    )
+                    loaded_subscription_snapshots = (
+                        await self._load_market_data_subscription_snapshots_for_bindings(
+                            list(deployment.get("subscription_bindings") or []),
+                            owner_id=self._deployment_owner_id(
+                                int(deployment.get("deployment_id") or 0)
+                            ),
+                        )
+                    )
+                    subscription_snapshots = loaded_subscription_snapshots or {}
+                    subscription_snapshots_available = loaded_subscription_snapshots is not None
+                    history_snapshots = (
+                        await self._load_cached_history_snapshots(
+                            deployment,
+                            snapshots=subscription_snapshots,
+                        )
+                        if subscription_snapshots_available and load_history_snapshots
+                        else {}
+                    )
+                except Exception:
+                    LOGGER.exception(
+                        "Failed to rebuild missing Strategy Spec market-data subscription bindings for deployment %s",
+                        deployment_id,
+                    )
             if subscription_snapshots_available:
                 self._trigger_missing_market_data_subscription_recovery(
                     deployment,
