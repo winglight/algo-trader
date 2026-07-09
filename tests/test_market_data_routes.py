@@ -19,7 +19,9 @@ from src.market_data.routes.system import router as system_router
 from src.market_data.service import (
     ActiveSubscriptionSnapshot,
     ContractQualificationServiceUnavailableError,
+    MarketDataServiceError,
     MarketDataService,
+    RealTimeDataUnavailableError,
     SubscriptionUpsertResult,
 )
 
@@ -840,6 +842,44 @@ async def test_latest_price_symbol_lookup_returns_cached_subscription_price() ->
 
     assert latest is not None
     assert latest["price"] == 29812.0
+
+
+@pytest.mark.asyncio
+async def test_latest_price_symbol_lookup_reports_broker_unavailable_during_contract_resolution() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+
+    async def _resolve_contract(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise MarketDataServiceError("Failed to start IB supervisor")
+
+    service._resolve_contract = _resolve_contract  # type: ignore[method-assign]
+
+    with pytest.raises(RealTimeDataUnavailableError) as exc_info:
+        await service.get_latest_price_by_symbol("MNQ", ensure_snapshot=True)
+
+    assert exc_info.value.reason == "ib_unavailable"
+
+
+def test_latest_price_route_returns_503_when_realtime_snapshot_unavailable() -> None:
+    class _LatestPriceService(_FakeSubscriptionService):
+        async def get_latest_price_by_symbol(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            raise RealTimeDataUnavailableError(
+                "IB client unavailable for latest price snapshot MNQ",
+                reason="ib_unavailable",
+            )
+
+    service = _LatestPriceService()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.get("/market/price/latest?symbol=MNQ")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": {
+            "message": "IB client unavailable for latest price snapshot MNQ",
+            "reason": "ib_unavailable",
+        }
+    }
 
 
 def test_market_healthz_reports_disconnected_ib_as_degraded() -> None:
