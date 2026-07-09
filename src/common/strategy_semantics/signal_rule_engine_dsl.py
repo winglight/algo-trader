@@ -116,9 +116,17 @@ def compile_signal_rule_engine_config(
                 )
             seen.add(rule_id)
             operator = str(rule.get("operator") or "").strip().lower()
+            if not operator:
+                _fail(
+                    "Signal rule operator is required.",
+                    code="signal_rule_dsl_missing_operator",
+                    path=f"{rules_path}[{index}].operator",
+                    node_id=node_id,
+                    rule_id=rule_id,
+                )
             if operator not in SIGNAL_RULE_ENGINE_DSL_OPERATORS:
                 _fail(
-                    f"Unsupported signal rule operator: {operator or '-'}",
+                    f"Unsupported signal rule operator: {operator}",
                     code="signal_rule_dsl_invalid_operator",
                     path=f"{rules_path}[{index}].operator",
                     node_id=node_id,

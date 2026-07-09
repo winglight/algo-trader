@@ -88,13 +88,6 @@ CLOUD_TO_LOCAL_SERVICE_MAP = {
 BROKER_RUNNER_DEPENDENT_SERVICES = frozenset({"account", "orders", "market_data"})
 
 
-def local_license_controls_enabled() -> bool:
-    """Keep local license controls disabled until the cloud platform is ready."""
-
-    token = str(os.getenv("ATI_ENABLE_LOCAL_LICENSE", "0")).strip().lower()
-    return token in {"1", "true", "yes", "on"}
-
-
 def cloud_license_sync_enabled() -> bool:
     token = str(os.getenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "0")).strip().lower()
     return token in {"1", "true", "yes", "on"}
@@ -400,59 +393,6 @@ def _default_state() -> dict[str, Any]:
     }
 
 
-def _bypass_state(base_state: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Return a permissive snapshot so local development remains usable before cloud rollout."""
-
-    seed = dict(base_state or {})
-    install_secret = ensure_install_secret()
-    now = _utc_now()
-    allowed_services = _expand_allowed_services(list(PRO_ALLOWED_SERVICES))
-    subscription = dict(seed.get("subscription") or {})
-    subscription.update(
-        {
-            "status": "active",
-            "plan_code": "pro",
-            "billing_interval": "monthly",
-            "trial_days": DEFAULT_TRIAL_DAYS,
-            "trial_ends_at": None,
-            "current_period_end": None,
-            "auto_convert_to_billing_interval": "monthly",
-        }
-    )
-    return {
-        **_default_state(),
-        **seed,
-        "license_state": "disabled_local_bypass",
-        "environment_id": seed.get("environment_id") or "env_local_bypass",
-        "install_id": seed.get("install_id") or f"inst_{uuid4().hex[:12]}",
-        "machine_fingerprint_hash": seed.get("machine_fingerprint_hash")
-        or compute_machine_fingerprint(install_secret=install_secret),
-        "activation_required": False,
-        "activation_session_id": None,
-        "last_online_at": now.isoformat(),
-        "updated_at": now.isoformat(),
-        "subscription": subscription,
-        "runtime_lease": {
-            "iss": "ati-local-bypass",
-            "aud": "ati-local-runtime",
-            "sub": seed.get("environment_id") or "env_local_bypass",
-            "plan_code": "pro",
-            "license_status": "active",
-            "allowed_services": allowed_services,
-            "machine_fingerprint_hash": seed.get("machine_fingerprint_hash")
-            or compute_machine_fingerprint(install_secret=install_secret),
-            "issued_at": now.isoformat(),
-            "expires_at": (now + timedelta(days=3650)).isoformat(),
-            "offline_hard_deadline_at": (now + timedelta(days=3650)).isoformat(),
-            "token_version": 0,
-            "jti": "lease_local_bypass",
-        },
-        "allowed_services": allowed_services,
-        "service_policies": _service_policies(allowed_services),
-        "available_plans": build_plan_catalog(seed.get("plan_overrides")),
-    }
-
-
 def _refresh_expiration_state(state: dict[str, Any]) -> dict[str, Any]:
     return _refresh_expiration_state_with_anchor(state)
 
@@ -598,8 +538,6 @@ class LocalLicenseManager:
                 and self._cached_mtime_ns == current_mtime_ns
             ):
                 cached = dict(self._cached_state)
-                if not local_license_controls_enabled():
-                    return _bypass_state(cached)
                 return _refresh_expiration_state_with_anchor(
                     cached,
                     install_anchor=self._boot_install_anchor,
@@ -609,8 +547,6 @@ class LocalLicenseManager:
                 state = _default_state()
                 self._write_state_unlocked(state)
                 self._cache_state_unlocked(state)
-                if not local_license_controls_enabled():
-                    return _bypass_state(state)
                 return _refresh_expiration_state_with_anchor(
                     state,
                     install_anchor=self._boot_install_anchor,
@@ -622,8 +558,6 @@ class LocalLicenseManager:
                 payload = _default_state()
                 self._write_state_unlocked(payload)
                 self._cache_state_unlocked(payload)
-                if not local_license_controls_enabled():
-                    return _bypass_state(payload)
                 return _refresh_expiration_state_with_anchor(
                     payload,
                     install_anchor=self._boot_install_anchor,
@@ -633,8 +567,6 @@ class LocalLicenseManager:
                 payload = _default_state()
                 self._write_state_unlocked(payload)
                 self._cache_state_unlocked(payload)
-                if not local_license_controls_enabled():
-                    return _bypass_state(payload)
                 return _refresh_expiration_state_with_anchor(
                     payload,
                     install_anchor=self._boot_install_anchor,
@@ -658,8 +590,6 @@ class LocalLicenseManager:
                 list(state.get("allowed_services") or [])
             )
             self._cache_state_unlocked(state)
-            if not local_license_controls_enabled():
-                return _bypass_state(state)
             return _refresh_expiration_state_with_anchor(
                 state,
                 install_anchor=self._boot_install_anchor,
@@ -685,8 +615,6 @@ class LocalLicenseManager:
             persisted = self._state_for_persistence(mutable)
             self._write_state_unlocked(persisted)
             self._cache_state_unlocked(persisted)
-            if not local_license_controls_enabled():
-                return _bypass_state(mutable)
             return mutable
 
     def _write_state_unlocked(self, state: Mapping[str, Any]) -> None:
@@ -987,8 +915,6 @@ class LocalLicenseManager:
         *,
         purpose: Literal["runtime", "registration"] = "runtime",
     ) -> bool:
-        if not local_license_controls_enabled():
-            return True
         state = self.load_state()
         license_state = str(state.get("license_state") or "unbound")
         normalized_service = normalize_service_name(service_name)
@@ -1012,14 +938,10 @@ class LocalLicenseManager:
         return normalized_service in allowed
 
     def should_force_shutdown(self) -> bool:
-        if not local_license_controls_enabled():
-            return False
         state = self.load_state()
         return str(state.get("license_state") or "") in {"expired_hard", "revoked"}
 
     def is_eula_accepted(self, username: str | None) -> bool:
-        if not local_license_controls_enabled():
-            return True
         if not username:
             return False
         state = self.load_state()
@@ -1323,7 +1245,7 @@ class LocalLicenseManager:
             cloud_authorization.get("enabled")
             and not state.get("activation_required")
             and str(state.get("license_state") or "")
-            not in {"revoked", "expired_hard", "disabled_local_bypass"}
+            not in {"revoked", "expired_hard"}
             and state.get("environment_id")
             and isinstance(state.get("runtime_lease"), Mapping)
         )

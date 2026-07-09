@@ -113,7 +113,6 @@ from src.common.audit_middleware import install_audit_http_middleware
 from src.common.license_state import (
     LocalLicenseManager,
     cloud_license_sync_enabled,
-    local_license_controls_enabled,
 )
 from src.common.predictive_runtime import (
     FusionConfig,
@@ -1089,7 +1088,7 @@ def create_app(
             license_manager = getattr(app.state, "license_manager", None)
             if not isinstance(license_manager, LocalLicenseManager):
                 return
-            if not local_license_controls_enabled() or not cloud_license_sync_enabled():
+            if not cloud_license_sync_enabled():
                 license_manager.clear_boot_install_anchor()
                 return
             state = license_manager.load_state()
@@ -1174,7 +1173,6 @@ def create_app(
                     license_manager = getattr(app.state, "license_manager", None)
                     if (
                         isinstance(license_manager, LocalLicenseManager)
-                        and local_license_controls_enabled()
                         and cloud_license_sync_enabled()
                     ):
                         try:

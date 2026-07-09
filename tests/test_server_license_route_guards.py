@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ from src.server.routes import simulation as simulation_routes
 from src.server.routes import strategy as strategy_routes
 from src.server.routes import strategy_spec as strategy_spec_routes
 from src.server.routes import strategy_studio as strategy_studio_routes
+from src.server.security import AuthenticatedUser
 
 
 @pytest.mark.parametrize(
@@ -65,12 +67,23 @@ def _manager_without_services(tmp_path) -> LocalLicenseManager:
     state = manager.load_state()
     state["license_state"] = "active"
     state["allowed_services"] = []
+    now = datetime.now(timezone.utc)
     state["runtime_lease"] = {
-        "expires_at": "2026-06-08T00:00:00+00:00",
-        "offline_hard_deadline_at": "2026-06-08T00:00:00+00:00",
+        "expires_at": (now + timedelta(hours=6)).isoformat(),
+        "offline_hard_deadline_at": (now + timedelta(days=7)).isoformat(),
     }
     manager.save_state(state)
     return manager
+
+
+def _test_user() -> AuthenticatedUser:
+    now = datetime.now(timezone.utc)
+    return AuthenticatedUser(
+        username="tester",
+        roles=(),
+        issued_at=now,
+        expires_at=now + timedelta(minutes=5),
+    )
 
 
 @pytest.mark.asyncio
@@ -91,18 +104,19 @@ async def test_proxy_routes_require_local_license(
     path: str,
     expected_detail: str,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     request = _request_with_license_manager(_manager_without_services(tmp_path))
 
     with pytest.raises(HTTPException) as exc_info:
-        await route(request, path)
+        if route is llm_routes._proxy_request:
+            await route(request, path, _test_user())
+        else:
+            await route(request, path)
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == expected_detail
 
 
 def test_simulation_client_requires_local_license(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     request = _request_with_license_manager(_manager_without_services(tmp_path))
 
     with pytest.raises(HTTPException) as exc_info:
@@ -114,7 +128,6 @@ def test_simulation_client_requires_local_license(tmp_path, monkeypatch: pytest.
 
 @pytest.mark.asyncio
 async def test_account_routes_require_local_license(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     request = _request_with_license_manager(_manager_without_services(tmp_path))
 
     with pytest.raises(HTTPException) as exc_info:
@@ -139,7 +152,6 @@ def test_core_trading_service_clients_require_local_license(
     getter,
     expected_detail: str,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     request = _request_with_license_manager(_manager_without_services(tmp_path))
 
     with pytest.raises(HTTPException) as exc_info:
