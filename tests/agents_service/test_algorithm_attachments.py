@@ -672,7 +672,6 @@ async def test_modify_workflow_manual_workflow_json_uses_save_workflow_draft_flo
             "agentMode": "modify-workflow",
             "workflow": {
                 "workflowId": "wf-existing",
-                "sourceWorkspaceId": "workspace-main",
             },
         },
         createdAt="2026-06-22T00:00:00Z",
@@ -694,8 +693,10 @@ async def test_modify_workflow_manual_workflow_json_uses_save_workflow_draft_flo
     assert updated is not None
     assert updated.state == "workflow_draft_ready"
     assert updated.artifacts[-1].type == "workflow_draft"
-    assert updated.artifacts[-1].metadata["workflowId"] == "wf-existing"
-    assert updated.artifacts[-1].metadata["sourceWorkspaceId"] == "workspace-main"
+    assert updated.artifacts[-1].metadata == {
+        "workflowId": "wf-existing",
+        "source": "manual_user_input",
+    }
     assert updated.messages[-1].actions[0].action_id == "save_workflow"
 
 

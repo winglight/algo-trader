@@ -3,7 +3,7 @@ from __future__ import annotations
 import yaml
 import pytest
 
-from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
+from src.strategy_studio_service.repository import StrategyStudioWorkflowDefinitionStore
 from src.strategy_studio_service.schemas import (
     StrategyStudioEffectiveRuntimePreviewRequest,
     StrategyStudioRiskEEValidateRequest,
@@ -15,7 +15,6 @@ from src.strategy_studio_service.service import StrategyStudioService
 
 def _service(tmp_path) -> StrategyStudioService:
     return StrategyStudioService(
-        workspace_store=StrategyStudioWorkspaceStore(tmp_path / "workspace.json"),
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -62,25 +61,19 @@ def _legacy_workflow() -> StrategyStudioWorkflowDefinition:
 
 
 @pytest.mark.asyncio
-async def test_guest_workspace_migration_updates_admin_owner(tmp_path) -> None:
+async def test_guest_workspace_migration_is_removed(tmp_path) -> None:
     service = _service(tmp_path)
 
-    result = await service.migrate_guest_resources_to_admin(
-        target_user_id="user_admin",
-        target_tenant_id="tenant_admin",
-    )
-    workspace = service.list_workspaces().items[0]
-
-    assert result["migratedResources"]["workspaces"] == 1
-    assert workspace.owner_user_id == "user_admin"
-    assert workspace.tenant_id == "tenant_admin"
-    assert workspace.name == "Admin Strategy Studio"
+    with pytest.raises(RuntimeError, match="guest resource migration has been removed"):
+        await service.migrate_guest_resources_to_admin(
+            target_user_id="user_admin",
+            target_tenant_id="tenant_admin",
+        )
 
 
 class _WorkflowVersionUpdatedAtStore:
-    def __init__(self, workflow: StrategyStudioWorkflowDefinition, source_workspace_id: str) -> None:
+    def __init__(self, workflow: StrategyStudioWorkflowDefinition) -> None:
         self._workflow = workflow
-        self._source_workspace_id = source_workspace_id
         self._version_updated_at = "2026-06-01T07:18:11+00:00"
         self._definition_updated_at = "2026-06-03T08:22:50+00:00"
 
@@ -88,15 +81,20 @@ class _WorkflowVersionUpdatedAtStore:
     def updated_at(self) -> str:
         return self._definition_updated_at
 
-    def get_workflow(self, workflow_id: str | None = None) -> tuple[StrategyStudioWorkflowDefinition, str]:
+    def get_workflow(self, workflow_id: str | None = None) -> StrategyStudioWorkflowDefinition:
         if workflow_id not in (None, self._workflow.workflow_id):
             raise KeyError(workflow_id)
-        return self._workflow.model_copy(deep=True), self._source_workspace_id
+        return self._workflow.model_copy(deep=True)
 
-    async def get_current_version_state(self, workflow_id: str) -> tuple[int | None, str | None, bool, str | None]:
+    def workflow_owner_scope(self, workflow_id: str) -> tuple[str, str]:
         if workflow_id != self._workflow.workflow_id:
             raise KeyError(workflow_id)
-        return 3, self._version_updated_at, False, None
+        return "user_admin", "tenant_admin"
+
+    async def get_current_version_state(self, workflow_id: str) -> tuple[int | None, str | None]:
+        if workflow_id != self._workflow.workflow_id:
+            raise KeyError(workflow_id)
+        return 3, self._version_updated_at
 
     async def get_latest_workflow_version_number(self, workflow_id: str) -> int:
         if workflow_id != self._workflow.workflow_id:
@@ -107,16 +105,16 @@ class _WorkflowVersionUpdatedAtStore:
         self,
         workflow_id: str,
         version: int,
-    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None]:
         if workflow_id != self._workflow.workflow_id or version != 3:
             raise KeyError(workflow_id)
-        return self._workflow.model_copy(deep=True), self._version_updated_at, False, None
+        return self._workflow.model_copy(deep=True), self._version_updated_at
 
     async def activate_workflow_version(
         self,
         workflow_id: str,
         version: int,
-    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None]:
         return await self.get_workflow_version(workflow_id, version)
 
     async def list_workflow_versions(
@@ -140,9 +138,8 @@ class _WorkflowVersionUpdatedAtStore:
 
 
 class _RecordingWorkflowVersionStore:
-    def __init__(self, workflow: StrategyStudioWorkflowDefinition, source_workspace_id: str) -> None:
+    def __init__(self, workflow: StrategyStudioWorkflowDefinition) -> None:
         self._workflow = workflow.model_copy(deep=True)
-        self._source_workspace_id = source_workspace_id
         self._version = 3
         self.recorded_versions: list[bool] = []
         self.recorded_change_notes: list[str | None] = []
@@ -151,31 +148,36 @@ class _RecordingWorkflowVersionStore:
     def updated_at(self) -> str:
         return "2026-06-03T08:22:50+00:00"
 
-    def get_workflow(self, workflow_id: str | None = None) -> tuple[StrategyStudioWorkflowDefinition, str]:
+    def get_workflow(self, workflow_id: str | None = None) -> StrategyStudioWorkflowDefinition:
         if workflow_id not in (None, self._workflow.workflow_id):
             raise KeyError(workflow_id)
-        return self._workflow.model_copy(deep=True), self._source_workspace_id
+        return self._workflow.model_copy(deep=True)
+
+    def workflow_owner_scope(self, workflow_id: str) -> tuple[str, str]:
+        if workflow_id != self._workflow.workflow_id:
+            raise KeyError(workflow_id)
+        return "user_admin", "tenant_admin"
 
     async def save_workflow(
         self,
         workflow: StrategyStudioWorkflowDefinition,
         *,
-        source_workspace_id: str,
+        owner_user_id: str = "user_admin",
+        tenant_id: str = "tenant_admin",
         record_version: bool = True,
         change_note: str | None = None,
     ) -> str:
         self._workflow = workflow.model_copy(deep=True)
-        self._source_workspace_id = source_workspace_id
         self.recorded_versions.append(record_version)
         self.recorded_change_notes.append(change_note)
         if record_version:
             self._version += 1
         return self.updated_at
 
-    async def get_current_version_state(self, workflow_id: str) -> tuple[int | None, str | None, bool, str | None]:
+    async def get_current_version_state(self, workflow_id: str) -> tuple[int | None, str | None]:
         if workflow_id != self._workflow.workflow_id:
             raise KeyError(workflow_id)
-        return self._version, self.updated_at, False, None
+        return self._version, self.updated_at
 
     async def get_latest_workflow_version_number(self, workflow_id: str) -> int:
         if workflow_id != self._workflow.workflow_id:
@@ -186,10 +188,10 @@ class _RecordingWorkflowVersionStore:
         self,
         workflow_id: str,
         version: int,
-    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None]:
         if workflow_id != self._workflow.workflow_id or version != self._version:
             raise KeyError(workflow_id)
-        return self._workflow.model_copy(deep=True), self.updated_at, False, None
+        return self._workflow.model_copy(deep=True), self.updated_at
 
 
 def test_phase2_spec_template_api_service_methods(tmp_path) -> None:
@@ -202,14 +204,18 @@ def test_phase2_spec_template_api_service_methods(tmp_path) -> None:
     assert any(item["templateId"] == "ee_template.scalping_fixed_rr" for item in ee.items)
 
 
+@pytest.mark.asyncio
 async def test_phase2_workflow_migration_returns_reviewable_diff(tmp_path) -> None:
-    service = _service(tmp_path)
-    workspace = service._workspace_store.get_workspace().model_copy(deep=True)
     workflow = _legacy_workflow()
-    workspace.workflow_definitions = [workflow]
-    workspace.selected_workflow_id = workflow.workflow_id
-    service._workspace_store._workspaces = {workspace.workspace_id: workspace}
-    service._workspace_store._selected_workspace_id = workspace.workspace_id
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json")
+    await workflow_store.initialize()
+    await workflow_store.save_workflow(workflow)
+    service = StrategyStudioService(
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
 
     response = await service.migrate_workflow_spec_v2(
         workflow.workflow_id,
@@ -256,16 +262,9 @@ def test_phase2_validate_accepts_frontend_ee_template_id(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_workflow_detail_uses_active_version_updated_at(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow = _legacy_workflow()
-    workspace = store.get_workspace().model_copy(deep=True)
-    workspace.workflow_definitions = [workflow]
-    workspace.selected_workflow_id = workflow.workflow_id
-    store._workspaces = {workspace.workspace_id: workspace}
-    store._selected_workspace_id = workspace.workspace_id
-    version_store = _WorkflowVersionUpdatedAtStore(workflow, workspace.workspace_id)
+    version_store = _WorkflowVersionUpdatedAtStore(workflow)
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=version_store,  # type: ignore[arg-type]
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -283,27 +282,14 @@ async def test_workflow_detail_uses_active_version_updated_at(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_workflow_runtime_config_change_records_new_version(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow = _legacy_workflow()
     workflow = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
     )._migrate_workflow_runtime_specs(workflow)[0]
-    workspace = store.get_workspace().model_copy(deep=True)
-    workspace.workflow_definitions = [workflow]
-    workspace.selected_workflow_id = workflow.workflow_id
-    store._workspaces = {workspace.workspace_id: workspace}
-    store._selected_workspace_id = workspace.workspace_id
-
-    async def _persist_workspace_for_test() -> str:
-        return "2026-06-03T08:22:50+00:00"
-
-    store._persist = _persist_workspace_for_test  # type: ignore[method-assign]
-    version_store = _RecordingWorkflowVersionStore(workflow, workspace.workspace_id)
+    version_store = _RecordingWorkflowVersionStore(workflow)
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=version_store,  # type: ignore[arg-type]
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -312,7 +298,7 @@ async def test_workflow_runtime_config_change_records_new_version(tmp_path) -> N
 
     updated_workflow = workflow.model_copy(deep=True)
     updated_workflow.runtime_specs.risk_spec["rules"]["position"][0]["params"]["maxOpenPositions"] = 4
-    saved = await service.save_workflow(updated_workflow, source_workspace_id=workspace.workspace_id)
+    saved = await service.save_workflow(updated_workflow)
 
     assert version_store.recorded_versions == [True]
     assert saved.active_version_number == 4
@@ -320,21 +306,9 @@ async def test_workflow_runtime_config_change_records_new_version(tmp_path) -> N
 
 @pytest.mark.asyncio
 async def test_workflow_save_records_change_note(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow = _legacy_workflow()
-    workspace = store.get_workspace().model_copy(deep=True)
-    workspace.workflow_definitions = [workflow]
-    workspace.selected_workflow_id = workflow.workflow_id
-    store._workspaces = {workspace.workspace_id: workspace}
-    store._selected_workspace_id = workspace.workspace_id
-
-    async def _persist_workspace_for_test() -> str:
-        return "2026-06-03T08:22:50+00:00"
-
-    store._persist = _persist_workspace_for_test  # type: ignore[method-assign]
-    version_store = _RecordingWorkflowVersionStore(workflow, workspace.workspace_id)
+    version_store = _RecordingWorkflowVersionStore(workflow)
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=version_store,  # type: ignore[arg-type]
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -346,7 +320,6 @@ async def test_workflow_save_records_change_note(tmp_path) -> None:
 
     await service.save_workflow(
         updated_workflow,
-        source_workspace_id=workspace.workspace_id,
         change_note="Adjusted TrendTracker thresholds for v4",
     )
 
