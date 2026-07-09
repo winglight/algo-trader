@@ -262,6 +262,9 @@ export interface StudioWorkflowValidationIssue {
   severity: 'error' | 'warning';
   path: string;
   message: string;
+  code?: string | null;
+  nodeId?: string | null;
+  ruleId?: string | null;
 }
 
 export interface StudioWorkflowValidateResponse {
@@ -354,6 +357,41 @@ export interface StudioNodeRegistryResponse {
       primaryFromPath?: string;
     };
   }>;
+}
+
+export interface StudioSignalRuleEngineOperator {
+  operator: string;
+  arity: 'unary' | 'binary';
+  category: string;
+  description: string;
+}
+
+export interface StudioSignalRuleEngineOperatorListResponse {
+  version: string;
+  items: StudioSignalRuleEngineOperator[];
+}
+
+export interface StudioSignalRuleEngineSchemaResponse {
+  version: string;
+  configSchema: Record<string, unknown>;
+  ruleSchema: Record<string, unknown>;
+  operandSchema: Record<string, unknown>;
+  operators: string[];
+}
+
+export interface StudioSignalRuleEngineValidateRequest {
+  config: Record<string, unknown>;
+  availableFeatures?: string[];
+  availableBarFields?: string[];
+  nodeId?: string | null;
+}
+
+export interface StudioSignalRuleEngineValidateResponse {
+  ok: boolean;
+  issues: StudioWorkflowValidationIssue[];
+  version?: string | null;
+  entryRuleCount: number;
+  exitRuleCount: number;
 }
 
 export interface StudioConfigSchemaNode {
@@ -1418,6 +1456,21 @@ export function resolveWorkflowBindings(workflowId: string) {
 
 export function fetchNodeRegistry() {
   return requestJson<StudioNodeRegistryResponse>('/strategy-studio/node-registry', { cacheTtlMs: 60_000 });
+}
+
+export function fetchSignalRuleEngineSchema() {
+  return requestJson<StudioSignalRuleEngineSchemaResponse>('/strategy-studio/signal-rule-engine/schema', { cacheTtlMs: 60_000 });
+}
+
+export function fetchSignalRuleEngineOperators() {
+  return requestJson<StudioSignalRuleEngineOperatorListResponse>('/strategy-studio/signal-rule-engine/operators', { cacheTtlMs: 60_000 });
+}
+
+export function validateSignalRuleEngineConfig(payload: StudioSignalRuleEngineValidateRequest) {
+  return requestJson<StudioSignalRuleEngineValidateResponse>('/strategy-studio/signal-rule-engine/validate', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
 }
 
 export function fetchSpecSummary(params: { workflowId?: string | null }) {

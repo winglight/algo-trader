@@ -579,12 +579,21 @@ def test_local_license_fetches_bound_cloud_account_summary(
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
 
+    now = datetime.now(timezone.utc)
     manager = LocalLicenseManager(tmp_path / "license_state.json")
     manager.save_state(
         {
             **license_state._default_state(),
             "license_state": "active",
             "environment_id": "env_cloud",
+            "runtime_lease": {
+                "sub": "env_cloud",
+                "cloud_lease_id": "lease_cloud",
+                "user_id": "user_cloud",
+                "tenant_id": "tenant_cloud",
+                "expires_at": (now + timedelta(hours=6)).isoformat(),
+                "offline_hard_deadline_at": (now + timedelta(days=7)).isoformat(),
+            },
             "cloud_authorization": {
                 "enabled": True,
                 "gateway_url": "https://ati-gateway.broyustudio.com",
@@ -599,6 +608,71 @@ def test_local_license_fetches_bound_cloud_account_summary(
     assert summary["user"]["display_name"] == "Cloud User"
     assert summary["credits"]["balance"] == 1234
     assert summary["gateway_url"] == "https://ati-gateway.broyustudio.com"
+
+
+def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
+    monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
+
+    calls: list[str] = []
+
+    def fake_cloud_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        base_url: str,
+        session_token: str,
+        runtime_access_token: str | None = None,
+        json_payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        calls.append(path)
+        if path == "/cloud/auth/me":
+            raise PermissionError("cloud_request_failed:401:not_authenticated")
+        if path == "/cloud/me/credits":
+            return {"balance": 0, "purchased": 0, "spent": 0}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
+
+    now = datetime.now(timezone.utc)
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager.save_state(
+        {
+            **license_state._default_state(),
+            "license_state": "active",
+            "activation_required": False,
+            "environment_id": "env_cloud",
+            "runtime_lease": {
+                "sub": "env_cloud",
+                "cloud_lease_id": "lease_cloud",
+                "user_id": "user_cloud",
+                "tenant_id": "tenant_cloud",
+                "expires_at": (now + timedelta(hours=6)).isoformat(),
+                "offline_hard_deadline_at": (now + timedelta(days=7)).isoformat(),
+            },
+            "allowed_services": ["core", "market_data"],
+            "cloud_authorization": {
+                "enabled": True,
+                "gateway_url": "https://ati-gateway.broyustudio.com",
+                "environment_id": "env_cloud",
+                "runtime_lease_id": "lease_cloud",
+                "runtime_access_token": "runtime-token",
+            },
+        }
+    )
+
+    summary = manager.fetch_cloud_account_summary()
+    state = manager.load_state()
+
+    assert calls == ["/cloud/auth/me"]
+    assert summary["local_environment_binding"]["active"] is True
+    assert state["license_state"] == "active"
+    assert state["activation_required"] is False
+    assert state["runtime_lease"]["cloud_lease_id"] == "lease_cloud"
 
 
 def test_service_registration_requires_active_runtime_lease_for_non_bootstrap_services(

@@ -157,17 +157,17 @@ _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
     "selector.symbol_ranker": {"required": []},
     "feature.indicator_pack": {"required": []},
     "decision.signal_rule_engine": {
-        "required": ["strategyType"],
+        "required": ["version", "entryRules"],
         "properties": {
-            "strategyType": {
+            "version": {
                 "type": "string",
-                "minLength": 1,
-                "description": (
-                    "Stable strategy semantic id used by backtest, simulation, and shared "
-                    "signal_rule_engine implementations. Must be machine-readable, for example "
-                    "mnq_5m_tension_flow_bos."
-                ),
-            }
+                "const": "signal_rule_engine.dsl.v1",
+                "description": "Signal Rule Engine DSL version required by vectorized execution.",
+            },
+            "direction": {"type": "string", "enum": ["long_only", "short_only", "long_short"]},
+            "combine": {"type": "string", "enum": ["all", "any"]},
+            "entryRules": {"type": "array", "minItems": 1},
+            "exitRules": {"type": "array"},
         },
     },
     "decision.ee_signal_engine": {"required": []},
@@ -263,7 +263,7 @@ def _build_workflow_generation_hint(*, has_related_workflow: bool) -> str:
         " strategy_intent.json 为权威需求来源；workflow_schema.json、node_registry.json、workflow_spec_summary.json 约束字段/节点/运行规格。"
         " workflow.metadata 只使用 workflow_spec_summary.json 的 metadataAllowedKeys。"
         " timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步；symbol 同步到 executionProfile/universeSpec/subscriptions/market_bars。"
-        " decision.signal_rule_engine 必须设置非空 config.strategyType。"
+        " signal_rule_engine 必须设置 DSL v1 config.version 与可编译 entryRules；logic/notes 不参与执行。"
         f"{related_workflow_hint}"
     )
 
@@ -2066,9 +2066,13 @@ class AgentsService:
                         "properties": {
                             "config": {
                                 "type": "object",
-                                "required": ["strategyType"],
+                                "required": ["version", "entryRules"],
                                 "properties": {
-                                    "strategyType": {"type": "string", "minLength": 1},
+                                    "version": {"type": "string", "const": "signal_rule_engine.dsl.v1"},
+                                    "entryRules": {"type": "array", "minItems": 1},
+                                    "exitRules": {"type": "array"},
+                                    "direction": {"type": "string", "enum": ["long_only", "short_only", "long_short"]},
+                                    "combine": {"type": "string", "enum": ["all", "any"]},
                                 },
                             }
                         }
@@ -2275,10 +2279,12 @@ class AgentsService:
                 "codedSignalMigration": "Existing coded signal logic maps to feature.indicator_pack plus decision.signal_rule_engine, with unsupported residual logic recorded in notes/migrationDiff.requiresReview.",
                 "nodeConfigRequirements": {
                     "decision.signal_rule_engine": {
-                        "required": ["config.strategyType"],
-                        "strategyType": (
-                            "Required non-empty machine-readable strategy semantic id. It is not a display label; "
-                            "backtest, simulation, and shared strategy semantics use it to select the rule implementation."
+                        "required": ["config.version", "config.entryRules"],
+                        "version": "Must be signal_rule_engine.dsl.v1.",
+                        "entryRules": (
+                            "Required machine-executable DSL rules with id, left operand, operator, and right operand where needed. "
+                            "Supported operands are feature, bar, constant, and parameter; supported operators are gt/gte/lt/lte/eq/neq/"
+                            "crosses_above/crosses_below/rising/falling/is_true/is_false."
                         ),
                     }
                 },

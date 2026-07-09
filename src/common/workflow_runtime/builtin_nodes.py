@@ -173,23 +173,28 @@ class DecisionSignalRuleEngineNode(_RunnerBackedNode):
         nodeType="decision.signal_rule_engine",
         title="Signal Rule Engine",
         category="decision",
-        description="根据 feature_set 和规则配置输出 decision_result。",
+        description="根据 feature_set 和 Signal Rule DSL 输出 decision_result 和历史 signal rows。",
         inputKeys=["features"],
         configSchema={
-            "required": [],
+            "required": ["version", "entryRules"],
             "properties": {
-                "thresholds": {
+                "version": {"type": "string", "const": "signal_rule_engine.dsl.v1"},
+                "direction": {"type": "string", "enum": ["long_only", "short_only", "long_short"]},
+                "combine": {"type": "string", "enum": ["all", "any"]},
+                "entryRules": {"type": "array"},
+                "exitRules": {"type": "array"},
+                "metadata": {
                     "type": "object",
-                    "properties": {
-                        "pBuyLong": {"type": "number", "minimum": 0, "maximum": 1},
-                        "pBuyShort": {"type": "number", "minimum": 0, "maximum": 1},
-                    },
                 }
             },
         },
         uiSchema={"fields": [
-            {"name": "thresholds.pBuyLong", "component": "number", "label": "pBuy long threshold"},
-            {"name": "thresholds.pBuyShort", "component": "number", "label": "pBuy short threshold"},
+            {"name": "version", "component": "text"},
+            {"name": "direction", "component": "select"},
+            {"name": "combine", "component": "select"},
+            {"name": "entryRules", "component": "json"},
+            {"name": "exitRules", "component": "json"},
+            {"name": "metadata", "component": "json"},
         ]},
         outputSchema={"type": "object", "required": ["type", "data"]},
     )

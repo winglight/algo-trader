@@ -5,15 +5,11 @@ from pathlib import Path
 from src.common.ee_engine import SUPPORTED_EE_RULE_IDS
 from src.common.node_semantics_registry import (
     BUSINESS_NODE_SEMANTICS,
-    BASIC_SIGNAL_RULE_STRATEGY_KEY,
-    COMBINED_RSI_PIVOT_STRATEGY_TYPE,
     EE_RULE_SEMANTICS,
     LEGACY_RUNTIME_RULE_GAPS,
     RISK_RULE_SEMANTICS,
-    SIGNAL_RULE_ENGINE_STRATEGY_SEMANTICS,
-    TRENDTRACKER_SIGNAL_STRATEGY_TYPES,
+    SIGNAL_RULE_ENGINE_DSL_OPERATORS,
     WORKFLOW_NODE_TYPES,
-    signal_rule_engine_strategy_semantics,
     workflow_node_backed_rules,
 )
 from src.common.risk_ee_spec import get_ee_rule_registry, get_risk_rule_registry
@@ -87,18 +83,22 @@ def test_rule_backed_nodes_are_declared_as_business_nodes() -> None:
         assert coverage.node_type in BUSINESS_NODE_SEMANTICS
 
 
-def test_signal_rule_engine_strategy_semantics_are_registered() -> None:
-    expected = {
-        BASIC_SIGNAL_RULE_STRATEGY_KEY,
-        COMBINED_RSI_PIVOT_STRATEGY_TYPE,
-        *TRENDTRACKER_SIGNAL_STRATEGY_TYPES,
+def test_signal_rule_engine_dsl_operator_semantics_are_registered() -> None:
+    assert set(SIGNAL_RULE_ENGINE_DSL_OPERATORS) == {
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq",
+        "neq",
+        "crosses_above",
+        "crosses_below",
+        "rising",
+        "falling",
+        "is_true",
+        "is_false",
     }
-
-    assert set(SIGNAL_RULE_ENGINE_STRATEGY_SEMANTICS) == expected
-    assert signal_rule_engine_strategy_semantics("unknown_strategy").strategy_type == BASIC_SIGNAL_RULE_STRATEGY_KEY
-    assert all(item.node_type == "decision.signal_rule_engine" for item in SIGNAL_RULE_ENGINE_STRATEGY_SEMANTICS.values())
-    assert all(item.shared_semantics for item in SIGNAL_RULE_ENGINE_STRATEGY_SEMANTICS.values())
-    assert all(item.backtest_fast_path for item in SIGNAL_RULE_ENGINE_STRATEGY_SEMANTICS.values())
+    assert all(description for description in SIGNAL_RULE_ENGINE_DSL_OPERATORS.values())
 
 
 def test_all_supported_rules_are_workflow_node_backed() -> None:
@@ -170,7 +170,7 @@ def test_workflow_runners_use_canonical_strategy_studio_engine() -> None:
     files_and_required_tokens = {
         "src/strategy_studio_service/service.py": ("self._workflow_engine.run(",),
         "src/strategy_studio_service/backtest_runner.py": ("self._studio_service._workflow_engine.run(",),
-        "src/strategy_studio_service/simulation_runner.py": ("StrategyStudioWorkflowEngine()", "engine.run("),
+        "src/strategy_studio_service/simulation_runner.py": ("StrategyStudioWorkflowEngine(", "engine.run("),
         "src/strategy_spec_service/service.py": ("StrategyStudioWorkflowEngine(", "workflow_engine.run("),
     }
     forbidden_class_tokens = (
@@ -185,3 +185,8 @@ def test_workflow_runners_use_canonical_strategy_studio_engine() -> None:
             assert token in text, f"{relative_path} must use canonical workflow engine token {token!r}"
         for token in forbidden_class_tokens:
             assert token not in text, f"{relative_path} must not define alternate workflow interpreter {token!r}"
+
+    wrapper_text = (REPO_ROOT / "src/strategy_studio_service/workflow_engine.py").read_text(encoding="utf-8")
+    assert "from src.common.workflow_runtime.workflow_engine import" in wrapper_text
+    assert "class StrategyStudioWorkflowEngine(_CommonStrategyStudioWorkflowEngine)" in wrapper_text
+    assert "async def _execute_signal_rule_engine" not in wrapper_text

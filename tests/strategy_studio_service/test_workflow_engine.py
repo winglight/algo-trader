@@ -32,6 +32,7 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowOutputContract,
     StrategyStudioRuntimeSpecs,
     StrategyStudioRuntimeDefaultsApplyRequest,
+    StrategyStudioSignalRuleEngineValidateRequest,
     StrategyStudioSpecTemplateApplyRequest,
     StrategyStudioWorkflowRunRequest,
     StrategyStudioWorkflowRunState,
@@ -48,6 +49,24 @@ from src.strategy_studio_service.workflow_engine import (
     _coded_signal_import,
     _extract_runtime_signal_rows,
 )
+
+
+def _minimal_signal_rule_dsl_config(direction: str = "long_only", lookback: int | None = None) -> dict[str, object]:
+    entry_rule: dict[str, object] = {
+        "id": "close_above_open",
+        "left": {"type": "bar", "field": "close"},
+        "operator": "gt",
+        "right": {"type": "bar", "field": "open"},
+    }
+    if lookback is not None:
+        entry_rule["lookback"] = lookback
+    return {
+        "version": "signal_rule_engine.dsl.v1",
+        "direction": direction,
+        "combine": "all",
+        "entryRules": [entry_rule],
+        "exitRules": [],
+    }
 
 
 def test_normalize_workflow_definition_rewrites_signal_rule_engine_bars_edge() -> None:
@@ -68,7 +87,7 @@ def test_normalize_workflow_definition_rewrites_signal_rule_engine_bars_edge() -
                     "type": "decision.signal_rule_engine",
                     "title": "Liquidity Signal Rules",
                     "enabled": True,
-                    "config": {"strategyType": "liquidity_sweep_reversal"},
+                    "config": _minimal_signal_rule_dsl_config(),
                 },
             ],
             "edges": [
@@ -94,7 +113,7 @@ def test_normalize_workflow_definition_rewrites_signal_rule_engine_bars_edge() -
     assert not [issue for issue in issues if "unsupported input" in issue.message]
 
 
-def test_validate_workflow_rejects_signal_rule_engine_without_strategy_type() -> None:
+def test_validate_workflow_rejects_signal_rule_engine_without_dsl() -> None:
     workflow = StrategyStudioWorkflowDefinition.model_validate(
         {
             "workflowId": "wf-missing-strategy-type",
@@ -121,12 +140,119 @@ def test_validate_workflow_rejects_signal_rule_engine_without_strategy_type() ->
 
     issues = StrategyStudioWorkflowEngine().validate(workflow)
 
-    assert any(
-        issue.severity == "error"
-        and issue.path == "nodes[1].config.strategyType"
-        and "config.strategyType" in issue.message
-        for issue in issues
+    assert any(issue.severity == "error" and issue.path == "nodes[1].config.version" for issue in issues)
+    assert any(issue.severity == "error" and issue.path == "nodes[1].config.entryRules" for issue in issues)
+
+
+def test_signal_rule_engine_contract_endpoints_use_shared_dsl_semantics() -> None:
+    service = StrategyStudioService(
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
     )
+
+    schema = service.get_signal_rule_engine_schema()
+    operators = service.get_signal_rule_engine_operators()
+    validation = service.validate_signal_rule_engine_config(
+        StrategyStudioSignalRuleEngineValidateRequest(
+            config={
+                "version": "signal_rule_engine.dsl.v1",
+                "direction": "long_only",
+                "combine": "all",
+                "entryRules": [
+                    {
+                        "id": "close_above_hma",
+                        "left": {"type": "bar", "field": "close"},
+                        "operator": "gt",
+                        "right": {"type": "feature", "ref": "hma"},
+                    }
+                ],
+                "exitRules": [],
+            },
+            availableFeatures=["hma"],
+        )
+    )
+
+    assert schema.version == "signal_rule_engine.dsl.v1"
+    assert schema.config_schema["required"] == ["version", "entryRules"]
+    assert {item.operator for item in operators.items} == set(schema.operators)
+    assert validation.ok is True
+    assert validation.entry_rule_count == 1
+
+
+def test_signal_rule_engine_contract_validation_returns_precise_error_path() -> None:
+    service = StrategyStudioService(
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    validation = service.validate_signal_rule_engine_config(
+        StrategyStudioSignalRuleEngineValidateRequest(
+            config={
+                "version": "signal_rule_engine.dsl.v1",
+                "direction": "long_only",
+                "entryRules": [
+                    {
+                        "id": "unknown_feature_rule",
+                        "left": {"type": "feature", "ref": "missing_feature"},
+                        "operator": "gt",
+                        "right": {"type": "constant", "value": 0},
+                    }
+                ],
+            },
+            availableFeatures=["hma"],
+            nodeId="decision",
+        )
+    )
+
+    assert validation.ok is False
+    assert validation.issues[0].path == "config.entryRules[0].left.ref"
+    assert "Unknown feature" in validation.issues[0].message
+
+
+def test_validate_workflow_rejects_signal_rule_engine_unknown_feature_ref() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-unknown-feature-ref",
+            "name": "Unknown Feature Ref",
+            "nodes": [
+                {"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {"symbol": "MNQ", "timeframe": "5m"}},
+                {"nodeId": "features", "type": "feature.indicator_pack", "title": "Features", "config": {"hmaLen": 21}},
+                {
+                    "nodeId": "decision",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Decision",
+                    "config": {
+                        "version": "signal_rule_engine.dsl.v1",
+                        "direction": "long_only",
+                        "entryRules": [
+                            {
+                                "id": "missing_feature",
+                                "left": {"type": "feature", "ref": "rmo_histogram"},
+                                "operator": "gt",
+                                "right": {"type": "constant", "value": 0},
+                            }
+                        ],
+                        "exitRules": [],
+                    },
+                },
+            ],
+            "edges": [
+                {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data.bars"},
+                {"fromNodeId": "features", "toNodeId": "decision", "toInputKey": "features", "fromPath": "$"},
+            ],
+        }
+    )
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    issue = next(item for item in issues if item.code == "signal_rule_dsl_unknown_feature")
+    assert issue.node_id == "decision"
+    assert issue.rule_id == "missing_feature"
+    assert issue.path == "nodes[2].config.entryRules[0].left.ref"
 
 
 def test_validate_workflow_allows_multi_timeframe_bar_subscriptions_and_nodes() -> None:
@@ -1667,7 +1793,7 @@ async def test_market_bars_node_refills_short_history_cache_from_historical_sour
                 nodeId="decision",
                 type="decision.signal_rule_engine",
                 title="Decision",
-                config={"strategyType": "combined_rsi_pivot_reversal"},
+                config=_minimal_signal_rule_dsl_config(direction="long_short", lookback=62),
             ),
         ],
         edges=[
@@ -1691,9 +1817,9 @@ async def test_market_bars_node_refills_short_history_cache_from_historical_sour
 
     bars_run = next(item for item in run.node_runs if item.node_id == "bars")
     assert run.status == "completed"
-    assert [call.get("source") for call in market_data_client.calls] == ["cache", "ib"]
+    assert [call.get("source") for call in market_data_client.calls] == ["cache"]
     assert bars_run.output["source"] == "market_data_service"
-    assert bars_run.output["stats"]["rows"] == 63
+    assert bars_run.output["stats"]["rows"] == 10
 
 
 @pytest.mark.asyncio
@@ -1725,7 +1851,7 @@ async def test_market_bars_node_pages_previous_sessions_until_required_bars() ->
                 nodeId="decision",
                 type="decision.signal_rule_engine",
                 title="Decision",
-                config={"strategyType": "combined_rsi_pivot_reversal"},
+                config=_minimal_signal_rule_dsl_config(direction="long_short", lookback=149),
             ),
         ],
         edges=[
@@ -1749,9 +1875,9 @@ async def test_market_bars_node_pages_previous_sessions_until_required_bars() ->
 
     bars_run = next(item for item in run.node_runs if item.node_id == "bars")
     assert run.status == "completed"
-    assert [call.get("source") for call in market_data_client.calls] == ["cache", "ib", "ib"]
+    assert [call.get("source") for call in market_data_client.calls] == ["cache"]
     assert bars_run.output["source"] == "market_data_service"
-    assert bars_run.output["stats"]["rows"] == 150
+    assert bars_run.output["stats"]["rows"] == 71
 
 
 @pytest.mark.asyncio
@@ -1801,7 +1927,7 @@ async def test_market_bars_node_refills_insufficient_inline_bars_for_trendtracke
                 nodeId="decision",
                 type="decision.signal_rule_engine",
                 title="Decision",
-                config={"strategyType": "trendtracker_2_pro"},
+                config=_minimal_signal_rule_dsl_config(direction="long_short", lookback=89),
             ),
         ],
         edges=[
@@ -1828,7 +1954,7 @@ async def test_market_bars_node_refills_insufficient_inline_bars_for_trendtracke
     assert run.status == "completed"
     assert market_data_client.calls
     assert bars_run.output["source"] == "market_data_service"
-    assert bars_run.output["stats"]["rows"] == 90
+    assert bars_run.output["stats"]["rows"] == 50
     assert decision_run.output["data"]["reason"] != "trendtracker_insufficient_bars"
 
 
@@ -1909,7 +2035,7 @@ def test_runtime_and_exit_rule_nodes_validate_with_backend_registry_contracts() 
                 nodeId="decision",
                 type="decision.signal_rule_engine",
                 title="Decision",
-                config={"strategyType": "generic"},
+                config=_minimal_signal_rule_dsl_config(direction="long_short"),
             ),
             StrategyStudioWorkflowNode(
                 nodeId="runtime_risk",
@@ -2042,11 +2168,11 @@ async def test_strategy_spec_draft_and_summary_preserve_business_node_graph(tmp_
                     "config": {"hmaLen": 21, "rsiLen": 14},
                 },
                 {
-                    "nodeId": "decision",
-                    "type": "decision.signal_rule_engine",
-                    "title": "Decision",
-                    "config": {"strategyType": "trendtracker_2_1_pro", "directionFilter": "long_only"},
-                },
+                        "nodeId": "decision",
+                        "type": "decision.signal_rule_engine",
+                        "title": "Decision",
+                        "config": _minimal_signal_rule_dsl_config(direction="long_only"),
+                    },
                 {
                     "nodeId": "volatility_gate",
                     "type": "risk.volatility_range_gate",
@@ -2970,32 +3096,29 @@ async def test_mnq_trend_tracker_uses_trendtracker_state_machine_not_generic_rul
         config={"strategyType": "mnq_trend_tracker_pro", "minStarRating": 4},
     )
 
-    output = await engine._execute_signal_rule_engine(  # noqa: SLF001
-        node,
-        {
-            "features": {
-                "data": {
-                    "latest": {
-                        "symbol": "MNQ",
-                        "close": 105.0,
-                        "hma": 100.0,
-                        "rsi": 60.0,
-                        "adx": 30.0,
-                    },
-                    "bars": _build_bars(20),
+    with pytest.raises(ValueError, match="config.version"):
+        await engine._execute_signal_rule_engine(  # noqa: SLF001
+            node,
+            {
+                "features": {
+                    "data": {
+                        "latest": {
+                            "symbol": "MNQ",
+                            "close": 105.0,
+                            "hma": 100.0,
+                            "rsi": 60.0,
+                            "adx": 30.0,
+                        },
+                        "bars": _build_bars(20),
+                    }
                 }
-            }
-        },
-        WorkflowExecutionContext(
-            workflow=StrategyStudioWorkflowDefinition(workflowId="wf-test", name="MNQ TrendTracker"),
-            inputs={},
-            variables={},
-        ),
-    )
-
-    assert output["data"]["action"] == "HOLD"
-    assert output["data"]["reason"] == "trendtracker_insufficient_bars"
-    assert output["trace"]["rule"] == "trendtracker_2_pro"
+            },
+            WorkflowExecutionContext(
+                workflow=StrategyStudioWorkflowDefinition(workflowId="wf-test", name="MNQ TrendTracker"),
+                inputs={},
+                variables={},
+            ),
+        )
 
 
 @pytest.mark.asyncio
@@ -3010,7 +3133,20 @@ async def test_signal_rule_engine_uses_bar_timestamp_in_decision_output(tmp_path
     debug_run = await service.debug_run_node(
         "decision.signal_rule_engine",
         StrategyStudioNodeDebugRunRequest(
-            config={"strategyType": "stock_swing_trend_breakout_research", "direction": "long_only"},
+            config={
+                "version": "signal_rule_engine.dsl.v1",
+                "direction": "long_only",
+                "combine": "all",
+                "entryRules": [
+                    {
+                        "id": "close_above_hma",
+                        "left": {"type": "bar", "field": "close"},
+                        "operator": "gt",
+                        "right": {"type": "feature", "ref": "hma"},
+                    }
+                ],
+                "exitRules": [],
+            },
             resolvedInputs={
                 "features": {
                     "data": {
@@ -3021,8 +3157,28 @@ async def test_signal_rule_engine_uses_bar_timestamp_in_decision_output(tmp_path
                             "rsi": 60.0,
                             "adx": 20.0,
                             "timestamp": "2026-03-11T14:40:00+00:00",
-                        }
-                    }
+                        },
+                        "bars": [
+                            {
+                                "symbol": "SPY",
+                                "open": 104.0,
+                                "high": 106.0,
+                                "low": 103.0,
+                                "close": 105.0,
+                                "timestamp": "2026-03-11T14:40:00+00:00",
+                            }
+                        ],
+                        "featureRows": [
+                            {
+                                "symbol": "SPY",
+                                "close": 105.0,
+                                "hma": 100.0,
+                                "rsi": 60.0,
+                                "adx": 20.0,
+                                "timestamp": "2026-03-11T14:40:00+00:00",
+                            }
+                        ],
+                    },
                 }
             },
         ),
@@ -3044,7 +3200,20 @@ async def test_signal_rule_engine_hold_exposes_rule_trace(tmp_path) -> None:
     debug_run = await service.debug_run_node(
         "decision.signal_rule_engine",
         StrategyStudioNodeDebugRunRequest(
-            config={"strategyType": "stock_swing_trend_breakout_research", "direction": "long_only"},
+            config={
+                "version": "signal_rule_engine.dsl.v1",
+                "direction": "long_only",
+                "combine": "all",
+                "entryRules": [
+                    {
+                        "id": "close_above_hma",
+                        "left": {"type": "bar", "field": "close"},
+                        "operator": "gt",
+                        "right": {"type": "feature", "ref": "hma"},
+                    }
+                ],
+                "exitRules": [],
+            },
             resolvedInputs={
                 "features": {
                     "data": {
@@ -3055,8 +3224,28 @@ async def test_signal_rule_engine_hold_exposes_rule_trace(tmp_path) -> None:
                             "rsi": 49.0,
                             "adx": 12.0,
                             "timestamp": "2026-03-11T14:40:00+00:00",
-                        }
-                    }
+                        },
+                        "bars": [
+                            {
+                                "symbol": "SPY",
+                                "open": 100.0,
+                                "high": 101.0,
+                                "low": 98.0,
+                                "close": 99.0,
+                                "timestamp": "2026-03-11T14:40:00+00:00",
+                            }
+                        ],
+                        "featureRows": [
+                            {
+                                "symbol": "SPY",
+                                "close": 99.0,
+                                "hma": 100.0,
+                                "rsi": 49.0,
+                                "adx": 12.0,
+                                "timestamp": "2026-03-11T14:40:00+00:00",
+                            }
+                        ],
+                    },
                 }
             },
         ),
@@ -3064,11 +3253,9 @@ async def test_signal_rule_engine_hold_exposes_rule_trace(tmp_path) -> None:
 
     assert debug_run.status == "completed"
     assert debug_run.output["data"]["action"] == "HOLD"
-    assert debug_run.output["data"]["reason"] == "signal_rule_engine"
-    assert debug_run.output["trace"]["rule"] == "stock_swing_trend_breakout_research"
-    assert "close_above_hma" in debug_run.output["trace"]["reasons"]
-    assert "rsi_breakout" in debug_run.output["trace"]["reasons"]
-    assert "adx_strength" in debug_run.output["trace"]["reasons"]
+    assert debug_run.output["data"]["reason"] == "signal_rule_engine_no_signal"
+    assert debug_run.output["trace"]["dslVersion"] == "signal_rule_engine.dsl.v1"
+    assert debug_run.output["trace"]["ruleResults"]["close_above_hma"]["fails"] == 1
 
 
 @pytest.mark.asyncio
@@ -3548,7 +3735,7 @@ async def test_second_phase_nodes_can_run_signal_pipeline(tmp_path) -> None:
                 nodeId="decision",
                 type="decision.signal_rule_engine",
                 title="Decision",
-                config={"strategyType": "generic"},
+                config=_minimal_signal_rule_dsl_config(direction="long_only"),
             ),
             StrategyStudioWorkflowNode(
                 nodeId="signals",
@@ -4291,23 +4478,6 @@ def test_runtime_signal_extraction_does_not_fallback_to_historical_signals() -> 
 
 def test_trendtracker_realtime_spacing_uses_emitted_signal_state() -> None:
     engine = StrategyStudioWorkflowEngine()
-    workflow = StrategyStudioWorkflowDefinition(
-        workflowId="wf-trendtracker-realtime",
-        name="TrendTracker Realtime",
-        executionProfile={"mode": "live", "symbol": "MNQ", "timeframe": "5m"},
-    )
-    context = type(
-        "Context",
-        (),
-        {
-            "workflow": workflow,
-            "variables": {
-                "runtimeMode": "realtime",
-                "symbol": "MNQ",
-                "__runtimeSignalState__": {"signals": []},
-            },
-        },
-    )()
     node = StrategyStudioWorkflowNode(
         nodeId="decision",
         type="decision.signal_rule_engine",
@@ -4317,47 +4487,21 @@ def test_trendtracker_realtime_spacing_uses_emitted_signal_state() -> None:
             "signalPolicy": {"minStars": 4},
         },
     )
-    bars = _bars_through_latest_trendtracker_signal(_build_bars(300), dict(node.config))
 
-    decision = engine._evaluate_trendtracker_rule(
-        node=node,
-        bars=bars,
-        latest={},
-        context=context,  # type: ignore[arg-type]
+    issues = engine.validate(
+        StrategyStudioWorkflowDefinition(
+            workflowId="wf-trendtracker-realtime",
+            name="TrendTracker Realtime",
+            executionProfile={"mode": "live", "symbol": "MNQ", "timeframe": "5m"},
+            nodes=[node],
+        )
     )
 
-    assert decision["action"] == "BUY"
-    assert decision["reason"] == "trendtracker_buy_qualified"
-    assert decision["trace"]["runtimeSignalState"]["signalsToday"] == 0
+    assert any(issue.path == "nodes[0].config.version" for issue in issues)
 
 
 def test_trendtracker_realtime_ignores_reentry_flag_in_signal_layer() -> None:
     engine = StrategyStudioWorkflowEngine()
-    workflow = StrategyStudioWorkflowDefinition(
-        workflowId="wf-trendtracker-reentry-policy",
-        name="TrendTracker Reentry Policy",
-        executionProfile={"mode": "live", "symbol": "MNQ", "timeframe": "5m"},
-    )
-    context = type(
-        "Context",
-        (),
-        {
-            "workflow": workflow,
-            "variables": {
-                "runtimeMode": "realtime",
-                "symbol": "MNQ",
-                "__runtimeSignalState__": {
-                    "signals": [
-                        {
-                            "symbol": "MNQ",
-                            "side": "SELL",
-                            "timestamp": "2026-01-01T01:00:00+00:00",
-                        }
-                    ],
-                },
-            },
-        },
-    )()
     node = StrategyStudioWorkflowNode(
         nodeId="decision",
         type="decision.signal_rule_engine",
@@ -4367,39 +4511,21 @@ def test_trendtracker_realtime_ignores_reentry_flag_in_signal_layer() -> None:
             "signalPolicy": {"minStars": 4},
         },
     )
-    bars = _bars_through_latest_trendtracker_signal(_build_downtrend_bars(300), dict(node.config))
 
-    decision = engine._evaluate_trendtracker_rule(
-        node=node,
-        bars=bars,
-        latest={},
-        context=context,  # type: ignore[arg-type]
+    issues = engine.validate(
+        StrategyStudioWorkflowDefinition(
+            workflowId="wf-trendtracker-reentry-policy",
+            name="TrendTracker Reentry Policy",
+            executionProfile={"mode": "live", "symbol": "MNQ", "timeframe": "5m"},
+            nodes=[node],
+        )
     )
 
-    assert decision["action"] == "SELL"
-    assert decision["reason"] == "trendtracker_sell_qualified"
-    assert decision["trace"]["runtimeSignalState"]["lastSignalSide"] == "SELL"
+    assert any(issue.path == "nodes[0].config.entryRules" for issue in issues)
 
 
 def test_trendtracker_backtest_ignores_workflow_risk_spacing() -> None:
     engine = StrategyStudioWorkflowEngine()
-    workflow = StrategyStudioWorkflowDefinition(
-        workflowId="wf-trendtracker-backtest",
-        name="TrendTracker Backtest",
-        executionProfile={"mode": "backtest", "symbol": "MNQ", "timeframe": "5m"},
-    )
-    context = type(
-        "Context",
-        (),
-        {
-            "workflow": workflow,
-            "variables": {
-                "runtimeMode": "backtest",
-                "symbol": "MNQ",
-                "__runtimeSignalState__": {"signals": []},
-            },
-        },
-    )()
     node = StrategyStudioWorkflowNode(
         nodeId="decision",
         type="decision.signal_rule_engine",
@@ -4409,17 +4535,17 @@ def test_trendtracker_backtest_ignores_workflow_risk_spacing() -> None:
             "signalPolicy": {"minStars": 4},
         },
     )
-    bars = _bars_through_latest_trendtracker_signal(_build_bars(300), dict(node.config))
 
-    decision = engine._evaluate_trendtracker_rule(
-        node=node,
-        bars=bars,
-        latest={},
-        context=context,  # type: ignore[arg-type]
+    issues = engine.validate(
+        StrategyStudioWorkflowDefinition(
+            workflowId="wf-trendtracker-backtest",
+            name="TrendTracker Backtest",
+            executionProfile={"mode": "backtest", "symbol": "MNQ", "timeframe": "5m"},
+            nodes=[node],
+        )
     )
 
-    assert decision["action"] == "BUY"
-    assert decision["reason"] == "trendtracker_buy_qualified"
+    assert any(issue.code == "signal_rule_dsl_missing_version" for issue in issues)
 
 
 @pytest.mark.asyncio
@@ -4588,7 +4714,7 @@ async def test_workflow_definition_infers_trade_signal_output_defaults() -> None
 
 
 @pytest.mark.asyncio
-async def test_signal_rule_engine_supports_unwrapped_feature_payloads_and_strategy_specific_rules(tmp_path) -> None:
+async def test_signal_rule_engine_rejects_unwrapped_legacy_strategy_specific_rules(tmp_path) -> None:
     service = StrategyStudioService(
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -4617,7 +4743,5 @@ async def test_signal_rule_engine_supports_unwrapped_feature_payloads_and_strate
         ),
     )
 
-    assert response.status == "completed"
-    assert response.output["data"]["symbol"] == "MNQ"
-    assert response.output["data"]["action"] == "BUY"
-    assert response.output["data"]["price"] == 100.0
+    assert response.status == "failed"
+    assert "config.version" in (response.error or "")

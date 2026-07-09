@@ -49,6 +49,14 @@ from .live_guardrails import (
     resolve_spread_ticks,
     resolve_total_depth,
 )
+from .signal_rule_engine_dsl import (
+    DSL_VERSION,
+    SIGNAL_RULE_ENGINE_DSL_OPERATORS,
+    SignalRuleEngineDslError,
+    SignalRuleEngineEvaluation,
+    compile_signal_rule_engine_config,
+    evaluate_signal_rule_engine_vectorized,
+)
 
 __all__ = [
     "TrendBiasContext",
@@ -56,6 +64,10 @@ __all__ = [
     "AeSmfEvaluation",
     "QuadraticProjectionEvaluation",
     "TensionFlowBosEvaluation",
+    "DSL_VERSION",
+    "SIGNAL_RULE_ENGINE_DSL_OPERATORS",
+    "SignalRuleEngineDslError",
+    "SignalRuleEngineEvaluation",
     "adx_series",
     "atr_series",
     "compute_trend_bias_series",
@@ -67,6 +79,8 @@ __all__ = [
     "evaluate_live_entry_guardrails",
     "evaluate_quadratic_projection_signals",
     "evaluate_tension_flow_bos_signals",
+    "compile_signal_rule_engine_config",
+    "evaluate_signal_rule_engine_vectorized",
     "evaluate_volatility_range_gate",
     "hma_series",
     "infer_interval_seconds_from_timestamps",

@@ -833,6 +833,9 @@ class StrategyStudioWorkflowValidationIssue(BaseModel):
     severity: Literal["error", "warning"] = "error"
     path: str
     message: str
+    code: str | None = None
+    node_id: str | None = Field(default=None, alias="nodeId")
+    rule_id: str | None = Field(default=None, alias="ruleId")
 
 
 class StrategyStudioWorkflowNodeRun(BaseModel):

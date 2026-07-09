@@ -24,20 +24,12 @@ from uuid import uuid4
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, ee_signal_context_from_action, estimate_ee_atr_series, evaluate_ee
 from src.common.monte_carlo import MonteCarloAnalysisConfig, MonteCarloInputSet, run_monte_carlo
-from src.common.node_semantics_registry import TRENDTRACKER_SIGNAL_STRATEGY_TYPES
 from src.common.order_runner import ExecutionQuote, ExitExecutionIntent, build_exit_execution_plan
 from src.common.runtime_baseline import build_simulation_runtime_baseline_artifact
 from src.common.risk_runtime import evaluate_runtime_risk_rule, order_quantity
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
-    emit_trendtracker_state_machine_signals,
-    evaluate_ae_smf_liquidity_sweep,
-    evaluate_quadratic_projection_signals,
-    evaluate_tension_flow_bos_signals,
-    supports_ae_smf_semantics,
-    supports_quadratic_projection_semantics,
-    supports_tension_flow_bos_semantics,
     trend_bias_context_at as _shared_trend_bias_context_at,
 )
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
@@ -2525,44 +2517,43 @@ class StudioSimulationRunner:
         strategy_node = self._find_strategy_node(workflow)
         if strategy_node is None:
             return []
-        config = dict(getattr(strategy_node, "config", {}) or {})
-        strategy_type = str(config.get("strategyType") or config.get("strategy") or "").strip().lower()
-        node_type = str(getattr(strategy_node, "type", "") or "")
-        indicator_config = self._resolve_indicator_pack_config(workflow)
-        if indicator_config and supports_ae_smf_semantics(indicator_config, config):
-            ae_smf = evaluate_ae_smf_liquidity_sweep(
-                replay_data.primary_bars,
-                indicator_config,
-                config,
-                symbol=request.symbols[0] if request.symbols else replay_data.primary_symbol,
-                replay_source="simulation_runner_ae_smf",
+        inputs: dict[str, Any] = {
+            "bars": replay_data.primary_bars,
+            "bar": replay_data.primary_bars[-1] if replay_data.primary_bars else None,
+            "symbol": request.symbols[0] if request.symbols else replay_data.primary_symbol,
+            "timeframe": request.timeframe or replay_data.primary_timeframe,
+            "barsBySubscription": {
+                f"{symbol}|{timeframe}": bars
+                for (symbol, timeframe), bars in replay_data.bars_by_key.items()
+            },
+        }
+        for subscription in replay_data.subscriptions:
+            if not subscription.node_id:
+                continue
+            inputs[subscription.node_id] = {
+                "symbol": subscription.symbol,
+                "timeframe": subscription.timeframe,
+                "bars": replay_data.bars_by_node.get(subscription.node_id)
+                or replay_data.bars_by_key.get((subscription.symbol, subscription.timeframe), []),
+            }
+        engine = StrategyStudioWorkflowEngine(coded_signal_execution_mode=_effective_worker_coded_signal_execution_mode())
+        run = asyncio.run(
+            engine.run(
+                workflow,
+                inputs=inputs,
+                variables={
+                    "runtimeMode": "backtest",
+                    "simulationReplay": True,
+                    "symbol": request.symbols[0] if request.symbols else replay_data.primary_symbol,
+                    "timeframe": request.timeframe or replay_data.primary_timeframe,
+                    "timezone": "America/New_York",
+                },
             )
-            signals = [{**dict(signal), "experimentId": experiment_id} for signal in ae_smf.signals]
-            return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
-        if indicator_config and supports_quadratic_projection_semantics(indicator_config, config):
-            projection = evaluate_quadratic_projection_signals(
-                replay_data.primary_bars,
-                indicator_config,
-                config,
-                symbol=request.symbols[0] if request.symbols else replay_data.primary_symbol,
-                replay_source="simulation_runner_quadratic_projection",
-            )
-            signals = [{**dict(signal), "experimentId": experiment_id} for signal in projection.signals]
-            return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
-        if indicator_config and supports_tension_flow_bos_semantics(indicator_config, config):
-            tension = evaluate_tension_flow_bos_signals(
-                replay_data.primary_bars,
-                indicator_config,
-                config,
-                symbol=request.symbols[0] if request.symbols else replay_data.primary_symbol,
-                replay_source="simulation_runner_tension_flow_bos",
-            )
-            signals = [{**dict(signal), "experimentId": experiment_id} for signal in tension.signals]
-            return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
-        if node_type == "strategy.trend_tracker" or strategy_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
-            signals = self._compute_trendtracker_2_pro_signals(replay_data.primary_bars, request, config, experiment_id)
-            return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
-        return []
+        )
+        if run.status != "completed":
+            raise RuntimeError(f"Workflow replay failed with status {run.status}: {run.error or 'unknown error'}")
+        signals = self._normalize_signals(self._extract_replay_signal_rows(run.output), request, experiment_id)
+        return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
 
     def _apply_trend_guardrails_to_replay_signals(
         self,
@@ -2761,21 +2752,6 @@ class StudioSimulationRunner:
                 configs.setdefault(timeframe, config_map)
         return configs
 
-    def _compute_trendtracker_2_pro_signals(
-        self,
-        bars: list[dict[str, Any]],
-        request: StudioSimulationRunCreateRequest,
-        config: Mapping[str, Any],
-        experiment_id: str,
-    ) -> list[dict[str, Any]]:
-        return emit_trendtracker_state_machine_signals(
-            bars,
-            config,
-            symbol=request.symbols[0] if request.symbols else None,
-            experiment_id=experiment_id,
-            replay_source="simulation_runner_trendtracker_2_pro",
-        )
-
     @staticmethod
     def _find_strategy_node(workflow: Any) -> Any | None:
         fallback = None
@@ -2865,11 +2841,7 @@ class StudioSimulationRunner:
         target, target_source = self._target_signals_per_day(request, workflow)
         avg = annualized_signals / _TRADING_DAYS_PER_YEAR
         target_comparable = self._target_source_is_policy_comparable(target_source)
-        sequence_policy = (
-            "emits_on_direction_change_only"
-            if any(str(item.get("replaySource") or "") in {"simulation_runner_trendtracker_2_pro"} for item in signals)
-            else "raw_signal_sequence"
-        )
+        sequence_policy = "raw_signal_sequence"
         signal_deviation = (
             round(abs(avg - target) / target, 4)
             if target_comparable and target is not None and target > 0
@@ -5014,114 +4986,6 @@ class StudioSimulationRunner:
         signal_node = self._find_node(workflow, "decision.signal_rule_engine")
         signal_node_id = self._node_id(signal_node)
         signal_config = dict(getattr(signal_node, "config", {}) or {}) if signal_node is not None else {}
-        strategy_type = str(signal_config.get("strategyType") or "").strip().lower()
-        trendtracker_like = strategy_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES
-
-        if signal_node_id and trendtracker_like:
-            signal_rules = signal_config.get("signalRules") if isinstance(signal_config.get("signalRules"), Mapping) else {}
-            buy_rule = dict(signal_rules.get("BUY") or {}) if isinstance(signal_rules, Mapping) else {}
-            sell_rule = dict(signal_rules.get("SELL") or {}) if isinstance(signal_rules, Mapping) else {}
-            buy_conditions = [item for item in buy_rule.get("conditions", []) if str(item).strip()] if isinstance(buy_rule.get("conditions"), Sequence) and not isinstance(buy_rule.get("conditions"), (str, bytes)) else []
-            sell_conditions = [item for item in sell_rule.get("conditions", []) if str(item).strip()] if isinstance(sell_rule.get("conditions"), Sequence) and not isinstance(sell_rule.get("conditions"), (str, bytes)) else []
-            buy_min = max(self._coerce_positive_int(buy_rule.get("minScore"), 4), 1)
-            sell_min = max(self._coerce_positive_int(sell_rule.get("minScore"), 5), 1)
-            if objective == "increase_trade_count" and (buy_min > 1 or sell_min > 1):
-                candidates.append(
-                    {
-                        "id": "suggested_signal_score_minus_1",
-                        "description": "Suggested activity sweep: lower signal-rule score by one point.",
-                        "generatedBy": "simulation_runner.suggested_next_sweep",
-                        "rationale": "Selected because the simulation objective is to increase executable trade activity.",
-                        "nodeOverrides": {
-                            signal_node_id: {
-                                "signalRules": {
-                                    "BUY": {"minScore": max(buy_min - 1, 1)},
-                                    "SELL": {"minScore": max(sell_min - 1, 1)},
-                                }
-                            }
-                        },
-                    }
-                )
-            elif not previous_degenerate_strict_score and buy_min < len(buy_conditions) and sell_min < len(sell_conditions):
-                candidates.append(
-                    {
-                        "id": "suggested_signal_score_plus_1",
-                        "description": "Suggested comparable sweep: require one additional signal-rule point.",
-                        "generatedBy": "simulation_runner.suggested_next_sweep",
-                        "rationale": "Only included when previous strict-score candidates have not already collapsed the sample.",
-                        "nodeOverrides": {
-                            signal_node_id: {
-                                "signalRules": {
-                                    "BUY": {"minScore": buy_min + 1},
-                                    "SELL": {"minScore": sell_min + 1},
-                                }
-                            }
-                        },
-                    }
-                )
-            current_min_bars = max(self._coerce_positive_int(signal_config.get("minBarsConfirm"), 1), 1)
-            current_slope_lookback = max(self._coerce_positive_int(signal_config.get("slopeLookback"), 4), 1)
-            current_hyst = self._coerce_float(signal_config.get("trendHystPct"), 2.0)
-            current_strong_slope = self._coerce_float(signal_config.get("strongSlopePct"), 10.0)
-            if objective == "increase_trade_count":
-                candidates.extend(
-                    [
-                        {
-                            "id": "suggested_faster_trend_confirmation",
-                            "description": "Suggested activity sweep: allow faster trend confirmation before emitting BUY/SELL signals.",
-                            "generatedBy": "simulation_runner.suggested_next_sweep",
-                            "rationale": "Tests whether spec-v2 gating became too conservative after normalization.",
-                            "nodeOverrides": {
-                                signal_node_id: {
-                                    "minBarsConfirm": max(current_min_bars - 1, 1),
-                                    "slopeLookback": max(current_slope_lookback - 1, 1),
-                                    "trendHystPct": max(current_hyst - 0.5, 0.0),
-                                }
-                            },
-                        },
-                        {
-                            "id": "suggested_weaker_slope_state",
-                            "description": "Suggested activity sweep: lower strong-slope threshold for state transitions.",
-                            "generatedBy": "simulation_runner.suggested_next_sweep",
-                            "rationale": "Targets low signal volume by testing a less restrictive slope state.",
-                            "nodeOverrides": {
-                                signal_node_id: {
-                                    "strongSlopePct": max(current_strong_slope - 2.5, 0.0),
-                                }
-                            },
-                        },
-                    ]
-                )
-            else:
-                candidates.extend(
-                    [
-                        {
-                            "id": "suggested_trend_persistence_confirmation",
-                            "description": "Suggested structural sweep: require more trend persistence before emitting BUY/SELL signals.",
-                            "generatedBy": "simulation_runner.suggested_next_sweep",
-                            "rationale": "Targets alternating direction at the signal source instead of mechanically moving HMA or downstream ADX thresholds.",
-                            "nodeOverrides": {
-                                signal_node_id: {
-                                    "minBarsConfirm": current_min_bars + 1,
-                                    "slopeLookback": current_slope_lookback + 2,
-                                    "trendHystPct": current_hyst + 1.0,
-                                }
-                            },
-                        },
-                        {
-                            "id": "suggested_stronger_slope_state",
-                            "description": "Suggested structural sweep: require stronger slope state before signal emission.",
-                            "generatedBy": "simulation_runner.suggested_next_sweep",
-                            "rationale": "Tests whether signal churn is caused by weak slope transitions while preserving a comparable replay sample.",
-                            "nodeOverrides": {
-                                signal_node_id: {
-                                    "minBarsConfirm": current_min_bars + 2,
-                                    "strongSlopePct": current_strong_slope + 5.0,
-                                }
-                            },
-                        },
-                    ]
-                )
 
         risk_node = self._find_node(workflow, "risk.trend_guardrails")
         risk_node_id = self._node_id(risk_node)
@@ -5244,114 +5108,7 @@ class StudioSimulationRunner:
             )
 
     def _system_generated_candidates(self, workflow: Any, *, objective: str = "balanced_activity") -> list[Mapping[str, Any]]:
-        signal_node = self._find_node(workflow, "decision.signal_rule_engine")
-        if signal_node is None:
-            return []
-        signal_node_id = str(getattr(signal_node, "node_id", "") or getattr(signal_node, "nodeId", "") or "")
-        signal_config = dict(getattr(signal_node, "config", {}) or {})
-        strategy_type = str(signal_config.get("strategyType") or "").strip().lower()
-        if strategy_type not in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
-            return []
-        risk_node = self._find_node(workflow, "risk.trend_guardrails")
-        risk_node_id = str(getattr(risk_node, "node_id", "") or getattr(risk_node, "nodeId", "") or "") if risk_node is not None else ""
-        signal_rules = signal_config.get("signalRules") if isinstance(signal_config.get("signalRules"), Mapping) else {}
-        buy_rule = dict(signal_rules.get("BUY") or {}) if isinstance(signal_rules, Mapping) else {}
-        sell_rule = dict(signal_rules.get("SELL") or {}) if isinstance(signal_rules, Mapping) else {}
-        buy_min = max(self._coerce_positive_int(buy_rule.get("minScore"), 4), 1)
-        sell_min = max(self._coerce_positive_int(sell_rule.get("minScore"), 5), 1)
-        risk_config = dict(getattr(risk_node, "config", {}) or {}) if risk_node is not None else {}
-        min_adx = self._coerce_float(risk_config.get("minAdx"), 20.0)
-        candidates: list[Mapping[str, Any]] = []
-        buy_conditions = [item for item in buy_rule.get("conditions", []) if str(item).strip()] if isinstance(buy_rule.get("conditions"), Sequence) and not isinstance(buy_rule.get("conditions"), (str, bytes)) else []
-        sell_conditions = [item for item in sell_rule.get("conditions", []) if str(item).strip()] if isinstance(sell_rule.get("conditions"), Sequence) and not isinstance(sell_rule.get("conditions"), (str, bytes)) else []
-        can_tighten_score = buy_min < len(buy_conditions) and sell_min < len(sell_conditions)
-        if signal_node_id and objective == "increase_trade_count" and (buy_min > 1 or sell_min > 1):
-            candidates.append(
-                {
-                    "id": "system_looser_signal_score",
-                    "description": "System-generated: lower TrendTracker rule score by one point to test whether spec-v2 gating is too conservative.",
-                    "generatedBy": "simulation_runner",
-                    "nodeOverrides": {
-                        signal_node_id: {
-                            "signalRules": {
-                                "BUY": {"minScore": max(buy_min - 1, 1)},
-                                "SELL": {"minScore": max(sell_min - 1, 1)},
-                            }
-                        }
-                    },
-                }
-            )
-        elif signal_node_id and can_tighten_score:
-            strict_signal_override = {
-                "signalRules": {
-                    "BUY": {"minScore": buy_min + 1},
-                    "SELL": {"minScore": sell_min + 1},
-                }
-            }
-            candidates.append(
-                {
-                    "id": "system_stricter_signal_score",
-                    "description": "System-generated: require one additional TrendTracker rule point before emitting BUY/SELL signals.",
-                    "generatedBy": "simulation_runner",
-                    "nodeOverrides": {signal_node_id: strict_signal_override},
-                }
-            )
-        if risk_node_id and objective == "increase_trade_count":
-            for step in (2.0, 4.0, 6.0):
-                candidates.append(
-                    {
-                        "id": f"system_trend_guardrail_adx_minus_{int(step)}",
-                        "description": f"System-generated: lower Trend Guardrails minimum ADX by {step:g} points.",
-                        "generatedBy": "simulation_runner",
-                        "nodeOverrides": {risk_node_id: {"minAdx": max(min_adx - step, 0.0)}},
-                    }
-                )
-        elif risk_node_id:
-            for step in (2.0, 4.0, 6.0):
-                candidates.append(
-                    {
-                        "id": f"system_trend_guardrail_adx_plus_{int(step)}",
-                        "description": f"System-generated: raise Trend Guardrails minimum ADX by {step:g} points.",
-                        "generatedBy": "simulation_runner",
-                        "nodeOverrides": {risk_node_id: {"minAdx": min_adx + step}},
-                    }
-                )
-        if signal_node_id and risk_node_id and objective == "increase_trade_count" and (buy_min > 1 or sell_min > 1):
-            candidates.append(
-                {
-                    "id": "system_loose_signal_and_guardrail",
-                    "description": "System-generated: combine lower signal score with lower ADX guardrail.",
-                    "generatedBy": "simulation_runner",
-                    "nodeOverrides": {
-                        signal_node_id: {
-                            "signalRules": {
-                                "BUY": {"minScore": max(buy_min - 1, 1)},
-                                "SELL": {"minScore": max(sell_min - 1, 1)},
-                            }
-                        },
-                        risk_node_id: {"minAdx": max(min_adx - 2.0, 0.0)},
-                    },
-                }
-            )
-        elif signal_node_id and risk_node_id and can_tighten_score:
-            candidates.append(
-                {
-                    "id": "system_strict_signal_and_guardrail",
-                    "description": "System-generated: combine stricter signal score with stricter ADX guardrail.",
-                    "generatedBy": "simulation_runner",
-                    "nodeOverrides": {
-                        signal_node_id: {
-                            "signalRules": {
-                                "BUY": {"minScore": buy_min + 1},
-                                "SELL": {"minScore": sell_min + 1},
-                            }
-                        },
-                        risk_node_id: {"minAdx": min_adx + 2.0},
-                    },
-                }
-            )
-        candidates.extend(self._system_generated_runtime_spec_candidates(workflow, objective=objective))
-        return candidates
+        return self._system_generated_runtime_spec_candidates(workflow, objective=objective)
 
     def _system_generated_runtime_spec_candidates(self, workflow: Any, *, objective: str = "balanced_activity") -> list[Mapping[str, Any]]:
         candidates: list[Mapping[str, Any]] = []

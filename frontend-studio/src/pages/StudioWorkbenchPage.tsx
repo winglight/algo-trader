@@ -65,6 +65,8 @@ import {
   fetchSpecSummary,
   fetchSpecTemplates,
   fetchStageJob,
+  fetchSignalRuleEngineOperators,
+  fetchSignalRuleEngineSchema,
   fetchWorkflowDetail,
   fetchWorkflowNodeConfigs,
   fetchWorkflowSpecEditorDraft,
@@ -87,6 +89,7 @@ import {
   submitStudioIssueReport,
   updateCloudUserPreferences,
   validateRiskEeSpec,
+  validateSignalRuleEngineConfig,
   validateWorkflow,
   StudioApiError,
   type StudioArtifactChartResponse,
@@ -105,6 +108,9 @@ import {
   type StudioEffectiveRuntimePreviewResponse,
   type StudioResearchSource,
   type StudioRuntimeSpecsDefinition,
+  type StudioSignalRuleEngineOperatorListResponse,
+  type StudioSignalRuleEngineSchemaResponse,
+  type StudioSignalRuleEngineValidateResponse,
   type StudioSimulationRecommendationPatch,
   type StudioSimulationRunSummary,
   type StudioSimulationTemplate,
@@ -774,12 +780,13 @@ const FEATURE_NAME_OPTIONS = [
 const COMMON_CONFIG_KEY_OPTIONS: Record<string, string[]> = {
   'source.market_bars': ['symbol', 'symbols', 'timeframe', 'timezone', 'lookbackBars', 'historyLookback', 'instrument', 'dataMode', 'barCloseRequired'],
   'feature.indicator_pack': ['hmaLen', 'rsiLen', 'atrLen', 'adxLen', 'adxSmooth', 'volumeSmaLen', 'timeframe'],
-  'decision.signal_rule_engine': ['strategyType', 'directions', 'minStarRating', 'signalRules', 'signalPayload', 'riskModel', 'minBarsConfirm', 'slopeLookback', 'trendHystPct'],
-  'decision.signal_rule_engine.signalRules': ['BUY', 'SELL'],
-  'decision.signal_rule_engine.signalRules.BUY': ['conditions', 'minScore'],
-  'decision.signal_rule_engine.signalRules.SELL': ['conditions', 'minScore'],
-  'decision.signal_rule_engine.signalPayload': ['orderType', 'quantity', 'requiresReview'],
-  'decision.signal_rule_engine.riskModel': ['maxTradesPerDay', 'maxPositions', 'riskPerTradePct', 'dailyLossLimitPct', 'requireStopLoss'],
+  'decision.signal_rule_engine': ['version', 'direction', 'combine', 'entryRules', 'exitRules', 'cooldown', 'metadata'],
+  'decision.signal_rule_engine.entryRules': ['id', 'enabled', 'required', 'side', 'left', 'operator', 'right', 'lookback', 'window', 'weight', 'reason'],
+  'decision.signal_rule_engine.exitRules': ['id', 'enabled', 'required', 'side', 'left', 'operator', 'right', 'lookback', 'window', 'weight', 'reason'],
+  'decision.signal_rule_engine.entryRules.left': ['type', 'ref', 'field', 'value'],
+  'decision.signal_rule_engine.entryRules.right': ['type', 'ref', 'field', 'value'],
+  'decision.signal_rule_engine.exitRules.left': ['type', 'ref', 'field', 'value'],
+  'decision.signal_rule_engine.exitRules.right': ['type', 'ref', 'field', 'value'],
   'risk.trend_guardrails': [
     'mode',
     'direction',
@@ -1120,6 +1127,60 @@ const asString = (value: unknown): string | null => {
   }
   const normalized = value.trim();
   return normalized || null;
+};
+
+const DEFAULT_SIGNAL_RULE_FEATURES = [
+  'symbol',
+  'timestamp',
+  'timeframe',
+  'open',
+  'high',
+  'low',
+  'close',
+  'volume',
+  'hma',
+  'rsi',
+  'atr',
+  'adx',
+  'plusDi',
+  'minusDi'
+];
+
+const deriveSignalRuleAvailableFeatures = (
+  workflow: StudioWorkflowDefinition | null,
+  nodeId: string | null
+): string[] => {
+  const features = new Set(DEFAULT_SIGNAL_RULE_FEATURES);
+  if (!workflow || !nodeId) {
+    return Array.from(features).sort();
+  }
+  const upstreamFeatureNodeIds = new Set(
+    workflow.edges
+      .filter((edge) => edge.toNodeId === nodeId && edge.toInputKey === 'features')
+      .map((edge) => edge.fromNodeId)
+  );
+  const candidateNodes = workflow.nodes.filter((node) =>
+    node.type === 'feature.indicator_pack' && (!upstreamFeatureNodeIds.size || upstreamFeatureNodeIds.has(node.nodeId))
+  );
+  candidateNodes.forEach((node) => {
+    const config = asRecord(node.config);
+    ['features', 'indicators'].forEach((key) => {
+      asArray(config[key]).forEach((item) => {
+        ['key', 'name', 'id'].forEach((field) => {
+          const value = asString(item[field]);
+          if (value) {
+            features.add(value);
+          }
+        });
+      });
+    });
+    Object.keys(asRecord(config.derivedFeatures)).forEach((key) => {
+      if (key.trim()) {
+        features.add(key.trim());
+      }
+    });
+  });
+  return Array.from(features).sort();
 };
 
 const humanizeTemplateKey = (value: string): string =>
@@ -3818,6 +3879,11 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   useEffect(() => clearWorkflowRunPolling, [clearWorkflowRunPolling]);
 
   const [validationResult, setValidationResult] = useState<StudioWorkflowValidateResponse | null>(null);
+  const [signalRuleEngineSchema, setSignalRuleEngineSchema] = useState<StudioSignalRuleEngineSchemaResponse | null>(null);
+  const [signalRuleEngineOperators, setSignalRuleEngineOperators] = useState<StudioSignalRuleEngineOperatorListResponse | null>(null);
+  const [signalRuleEngineValidation, setSignalRuleEngineValidation] = useState<StudioSignalRuleEngineValidateResponse | null>(null);
+  const [signalRuleEngineValidationError, setSignalRuleEngineValidationError] = useState<string | null>(null);
+  const [validatingSignalRuleEngine, setValidatingSignalRuleEngine] = useState(false);
   const [bindingResolution, setBindingResolution] = useState<StudioWorkflowBindingResolutionResponse | null>(null);
   const [nodeDebugResult, setNodeDebugResult] = useState<StudioWorkflowNodeRun | null>(null);
   const [stageJobs, setStageJobs] = useState<Record<string, StudioStageJobStatusResponse>>({});
@@ -4138,6 +4204,36 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     () => nodeRegistry.find((item) => item.nodeType === selectedEditorNode?.type) ?? null,
     [nodeRegistry, selectedEditorNode]
   );
+  const signalRuleAvailableFeatures = useMemo(
+    () => deriveSignalRuleAvailableFeatures(workflowDraft, selectedEditorNode?.nodeId ?? null),
+    [selectedEditorNode?.nodeId, workflowDraft]
+  );
+
+  useEffect(() => {
+    setSignalRuleEngineValidation(null);
+    setSignalRuleEngineValidationError(null);
+    if (selectedEditorNode?.type !== 'decision.signal_rule_engine') {
+      return undefined;
+    }
+    let active = true;
+    Promise.all([fetchSignalRuleEngineSchema(), fetchSignalRuleEngineOperators()])
+      .then(([schema, operators]) => {
+        if (!active) {
+          return;
+        }
+        setSignalRuleEngineSchema(schema);
+        setSignalRuleEngineOperators(operators);
+      })
+      .catch((loadError) => {
+        if (!active) {
+          return;
+        }
+        setSignalRuleEngineValidationError(loadError instanceof Error ? loadError.message : 'Failed to load signal rule DSL contract.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedEditorNode?.nodeId, selectedEditorNode?.type]);
   const selectedStageState = stageJobs[selectedStageId];
   const groupedNodeRegistry = useMemo(() => {
     const groups = new Map<string, StudioNodeRegistryResponse['items']>();
@@ -5668,6 +5764,33 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     [applySelectedNodeConfigPatch, selectedEditorNode]
   );
 
+  const handleValidateSignalRuleEngineConfig = useCallback(async () => {
+    if (!selectedEditorNode || selectedEditorNode.type !== 'decision.signal_rule_engine') {
+      return;
+    }
+    setValidatingSignalRuleEngine(true);
+    setSignalRuleEngineValidationError(null);
+    try {
+      const response = await validateSignalRuleEngineConfig({
+        nodeId: selectedEditorNode.nodeId,
+        config: asRecord(selectedEditorNode.config),
+        availableFeatures: signalRuleAvailableFeatures
+      });
+      setSignalRuleEngineValidation(response);
+      dispatch(addToast({
+        message: response.ok ? 'Signal rule DSL validation passed.' : 'Signal rule DSL validation failed.',
+        variant: response.ok ? 'success' : 'error',
+        duration: 3000
+      }));
+    } catch (validationError) {
+      const message = validationError instanceof Error ? validationError.message : 'Failed to validate signal rule DSL.';
+      setSignalRuleEngineValidationError(message);
+      dispatch(addToast({ message, variant: 'error', duration: 3000 }));
+    } finally {
+      setValidatingSignalRuleEngine(false);
+    }
+  }, [dispatch, selectedEditorNode, signalRuleAvailableFeatures]);
+
   const selectAndApplySpecEditorDraft = (draft: Record<string, unknown>) => {
     if (!specEditorKind) {
       return;
@@ -6971,7 +7094,15 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   };
 
   const renderConfigValueControl = (path: ConfigPathSegment[], value: unknown, editing: boolean): ReactNode => {
-    const options = getConfigValueOptions(selectedEditorNodeDefinition, path, value);
+    const baseOptions = getConfigValueOptions(selectedEditorNodeDefinition, path, value);
+    const leafKey = String(path[path.length - 1] ?? '');
+    const dslOptions =
+      selectedEditorNode?.type === 'decision.signal_rule_engine' && leafKey === 'operator'
+        ? signalRuleEngineOperators?.items.map((item) => item.operator) ?? signalRuleEngineSchema?.operators ?? []
+        : selectedEditorNode?.type === 'decision.signal_rule_engine' && leafKey === 'ref'
+          ? signalRuleAvailableFeatures
+          : [];
+    const options = uniqueOptionValues(normalizeOptionValues([...baseOptions, ...dslOptions]));
     const hasOptions = options.length > 0;
     const editValue = configEditorDraft?.value ?? '';
     const datalistId = `config-value-options-${path.join('-')}`;
@@ -7162,6 +7293,58 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       );
     }
     return rows;
+  };
+
+  const renderSignalRuleEngineValidationPanel = (): ReactNode => {
+    if (!selectedEditorNode || selectedEditorNode.type !== 'decision.signal_rule_engine') {
+      return null;
+    }
+    const operators = signalRuleEngineOperators?.items.map((item) => item.operator) ?? signalRuleEngineSchema?.operators ?? [];
+    const issues = signalRuleEngineValidation?.issues ?? [];
+    return (
+      <div className={styles.edgeEditor}>
+        <div className={styles.edgeHeader}>
+          <div>
+            <div className={styles.sectionEyebrow}>Signal Rule DSL</div>
+            <strong>{signalRuleEngineSchema?.version ?? 'signal_rule_engine.dsl.v1'}</strong>
+          </div>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={() => void handleValidateSignalRuleEngineConfig()}
+            disabled={validatingSignalRuleEngine}
+          >
+            {validatingSignalRuleEngine ? 'Validating...' : 'Validate'}
+          </button>
+        </div>
+        <div className={styles.configBlockList}>
+          <span>Operators: {operators.length ? operators.join(', ') : 'loading'}</span>
+          <span>Available features: {signalRuleAvailableFeatures.slice(0, 18).join(', ')}</span>
+          {signalRuleAvailableFeatures.length > 18 ? <span>+{signalRuleAvailableFeatures.length - 18} more features</span> : null}
+          {signalRuleEngineValidation ? (
+            <span>
+              {signalRuleEngineValidation.ok
+                ? `Valid DSL: ${signalRuleEngineValidation.entryRuleCount} entry rule(s), ${signalRuleEngineValidation.exitRuleCount} exit rule(s).`
+                : `Invalid DSL: ${issues.length} issue(s).`}
+            </span>
+          ) : null}
+          {signalRuleEngineValidationError ? <span>{signalRuleEngineValidationError}</span> : null}
+        </div>
+        {issues.length ? (
+          <div className={styles.edgeList}>
+            {issues.map((issue, index) => (
+              <div key={`${issue.path}-${issue.code ?? index}`} className={styles.edgeItem}>
+                <div>
+                  <strong>{issue.code ?? issue.severity}</strong>
+                  <span>{issue.path}</span>
+                  <span>{issue.message}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
   };
 
   const renderFlowLabel = (node: ReactFlowNode<FlowNodeData>) => (
@@ -9521,6 +9704,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                   <div className={styles.configList} aria-label="Node config properties">
                     {renderConfigRows(selectedEditorNode.config ?? {})}
                   </div>
+                  {renderSignalRuleEngineValidationPanel()}
                 </>
               ) : (
                 <div className={styles.empty}>Select a node from the canvas.</div>

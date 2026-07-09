@@ -55,6 +55,12 @@ from src.common.workflow_timeframes import (
     normalize_workflow_timeframe_token,
     select_smallest_workflow_timeframe,
 )
+from src.common.strategy_semantics import (
+    DSL_VERSION,
+    SIGNAL_RULE_ENGINE_DSL_OPERATORS,
+    SignalRuleEngineDslError,
+    compile_signal_rule_engine_config,
+)
 from src.common.service_channels import SPEC_CHANNEL_DEFAULTS
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.common.node_semantics_registry import (
@@ -104,6 +110,11 @@ from .schemas import (
     StrategyStudioMountedRiskSummary,
     StrategyStudioNodeDefinition,
     StrategyStudioNodeRegistryItem,
+    StrategyStudioSignalRuleEngineOperator,
+    StrategyStudioSignalRuleEngineOperatorListResponse,
+    StrategyStudioSignalRuleEngineSchemaResponse,
+    StrategyStudioSignalRuleEngineValidateRequest,
+    StrategyStudioSignalRuleEngineValidateResponse,
     StrategyStudioSubscriptionTarget,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowEdge,
@@ -2306,6 +2317,158 @@ class StrategyStudioService:
             ]
         )
 
+    def get_signal_rule_engine_operators(self) -> StrategyStudioSignalRuleEngineOperatorListResponse:
+        unary = {"rising", "falling", "is_true", "is_false"}
+        categories = {
+            "gt": "comparison",
+            "gte": "comparison",
+            "lt": "comparison",
+            "lte": "comparison",
+            "eq": "comparison",
+            "neq": "comparison",
+            "crosses_above": "cross",
+            "crosses_below": "cross",
+            "rising": "series",
+            "falling": "series",
+            "is_true": "boolean",
+            "is_false": "boolean",
+        }
+        descriptions = {
+            "gt": "left > right",
+            "gte": "left >= right",
+            "lt": "left < right",
+            "lte": "left <= right",
+            "eq": "left == right",
+            "neq": "left != right",
+            "crosses_above": "left crosses above right using lookback",
+            "crosses_below": "left crosses below right using lookback",
+            "rising": "left rises versus lookback",
+            "falling": "left falls versus lookback",
+            "is_true": "left is truthy",
+            "is_false": "left is falsey",
+        }
+        return StrategyStudioSignalRuleEngineOperatorListResponse(
+            version=DSL_VERSION,
+            items=[
+                StrategyStudioSignalRuleEngineOperator(
+                    operator=operator,
+                    arity="unary" if operator in unary else "binary",
+                    category=categories[operator],
+                    description=descriptions[operator],
+                )
+                for operator in sorted(SIGNAL_RULE_ENGINE_DSL_OPERATORS)
+            ],
+        )
+
+    def get_signal_rule_engine_schema(self) -> StrategyStudioSignalRuleEngineSchemaResponse:
+        operator_values = sorted(SIGNAL_RULE_ENGINE_DSL_OPERATORS)
+        operand_schema = {
+            "oneOf": [
+                {
+                    "type": "object",
+                    "required": ["type", "ref"],
+                    "properties": {"type": {"const": "feature"}, "ref": {"type": "string", "minLength": 1}},
+                },
+                {
+                    "type": "object",
+                    "required": ["type", "field"],
+                    "properties": {"type": {"const": "bar"}, "field": {"type": "string", "minLength": 1}},
+                },
+                {
+                    "type": "object",
+                    "required": ["type", "value"],
+                    "properties": {"type": {"const": "constant"}, "value": {}},
+                },
+                {
+                    "type": "object",
+                    "required": ["type", "ref"],
+                    "properties": {"type": {"const": "parameter"}, "ref": {"type": "string", "minLength": 1}},
+                },
+            ]
+        }
+        rule_schema = {
+            "type": "object",
+            "required": ["id", "left", "operator"],
+            "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "enabled": {"type": "boolean", "default": True},
+                "required": {"type": "boolean", "default": True},
+                "side": {"type": "string", "enum": ["long", "short", "both"]},
+                "left": operand_schema,
+                "operator": {"type": "string", "enum": operator_values},
+                "right": operand_schema,
+                "lookback": {"type": "integer", "minimum": 1, "default": 1},
+                "window": {"type": "integer", "minimum": 1},
+                "weight": {"type": "number", "default": 1},
+                "reason": {"type": "string"},
+            },
+        }
+        config_schema = {
+            "type": "object",
+            "required": ["version", "entryRules"],
+            "properties": {
+                "version": {"type": "string", "const": DSL_VERSION},
+                "strategyType": {"type": "string", "description": "Metadata only; ignored by execution."},
+                "direction": {"type": "string", "enum": ["long_only", "short_only", "long_short"], "default": "long_short"},
+                "combine": {"type": "string", "enum": ["all", "any"], "default": "all"},
+                "entryRules": {"type": "array", "items": rule_schema, "minItems": 1},
+                "exitRules": {"type": "array", "items": rule_schema},
+                "cooldown": {"type": ["object", "null"]},
+                "metadata": {"type": "object"},
+            },
+        }
+        return StrategyStudioSignalRuleEngineSchemaResponse(
+            version=DSL_VERSION,
+            configSchema=config_schema,
+            ruleSchema=rule_schema,
+            operandSchema=operand_schema,
+            operators=operator_values,
+        )
+
+    def validate_signal_rule_engine_config(
+        self,
+        request: StrategyStudioSignalRuleEngineValidateRequest,
+    ) -> StrategyStudioSignalRuleEngineValidateResponse:
+        available_bar_fields = request.available_bar_fields or [
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "timestamp",
+            "time",
+            "end",
+            "start",
+        ]
+        try:
+            compiled = compile_signal_rule_engine_config(
+                request.config,
+                available_features=set(request.available_features),
+                available_bar_fields=set(available_bar_fields),
+                node_id=request.node_id,
+            )
+        except SignalRuleEngineDslError as exc:
+            return StrategyStudioSignalRuleEngineValidateResponse(
+                ok=False,
+                version=str(request.config.get("version") or "") or None,
+                issues=[
+                    StrategyStudioWorkflowValidationIssue(
+                        severity="error",
+                        path=exc.path,
+                        message=str(exc),
+                        code=exc.code,
+                        nodeId=exc.node_id,
+                        ruleId=exc.rule_id,
+                    )
+                ],
+            )
+        return StrategyStudioSignalRuleEngineValidateResponse(
+            ok=True,
+            version=DSL_VERSION,
+            entryRuleCount=len(compiled.entry_rules),
+            exitRuleCount=len(compiled.exit_rules),
+        )
+
     @staticmethod
     def _to_node_registry_item(definition: StrategyStudioNodeDefinition) -> StrategyStudioNodeRegistryItem:
         config_schema = StrategyStudioService._slim_node_config_schema(definition.config_schema)
@@ -2322,9 +2485,12 @@ class StrategyStudioService:
                 input_contracts[key] = slim_contract
         primary_from_path = definition.output_contract.get("primaryFromPath")
         output_contract = (
-            {"primaryFromPath": primary_from_path}
+            {
+                "objectType": definition.output_contract.get("objectType"),
+                "primaryFromPath": primary_from_path,
+            }
             if isinstance(primary_from_path, str) and primary_from_path.strip()
-            else {}
+            else {"objectType": definition.output_contract.get("objectType")}
         )
         return StrategyStudioNodeRegistryItem(
             nodeType=definition.node_type,

@@ -22,6 +22,10 @@ from .schemas import (
     StrategyStudioBlueprintResponse,
     StrategyStudioNodeRegistryResponse,
     StrategyStudioNodeDebugRunRequest,
+    StrategyStudioSignalRuleEngineOperatorListResponse,
+    StrategyStudioSignalRuleEngineSchemaResponse,
+    StrategyStudioSignalRuleEngineValidateRequest,
+    StrategyStudioSignalRuleEngineValidateResponse,
     StrategyStudioStageJobRequest,
     StrategyStudioStageJobStatusResponse,
     StrategyStudioWorkflowCreateRequest,
@@ -1488,6 +1492,33 @@ async def get_default_blueprint(request: Request) -> StrategyStudioBlueprintResp
 )
 async def get_node_registry(request: Request) -> StrategyStudioNodeRegistryResponse:
     return _get_service(request).get_node_registry()
+
+
+@router.get(
+    "/strategy-studio/signal-rule-engine/schema",
+    response_model=StrategyStudioSignalRuleEngineSchemaResponse,
+)
+async def get_signal_rule_engine_schema(request: Request) -> StrategyStudioSignalRuleEngineSchemaResponse:
+    return _get_service(request).get_signal_rule_engine_schema()
+
+
+@router.get(
+    "/strategy-studio/signal-rule-engine/operators",
+    response_model=StrategyStudioSignalRuleEngineOperatorListResponse,
+)
+async def get_signal_rule_engine_operators(request: Request) -> StrategyStudioSignalRuleEngineOperatorListResponse:
+    return _get_service(request).get_signal_rule_engine_operators()
+
+
+@router.post(
+    "/strategy-studio/signal-rule-engine/validate",
+    response_model=StrategyStudioSignalRuleEngineValidateResponse,
+)
+async def validate_signal_rule_engine_config(
+    request: Request,
+    payload: StrategyStudioSignalRuleEngineValidateRequest,
+) -> StrategyStudioSignalRuleEngineValidateResponse:
+    return _get_service(request).validate_signal_rule_engine_config(payload)
 
 
 @router.get(

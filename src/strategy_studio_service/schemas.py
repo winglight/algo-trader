@@ -833,6 +833,9 @@ class StrategyStudioWorkflowValidationIssue(BaseModel):
     severity: Literal["error", "warning"] = "error"
     path: str
     message: str
+    code: str | None = None
+    node_id: str | None = Field(default=None, alias="nodeId")
+    rule_id: str | None = Field(default=None, alias="ruleId")
 
 
 class StrategyStudioWorkflowNodeRun(BaseModel):
@@ -1210,6 +1213,51 @@ class StrategyStudioNodeRegistryResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     items: list[StrategyStudioNodeRegistryItem]
+
+
+class StrategyStudioSignalRuleEngineOperator(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    operator: str
+    arity: Literal["unary", "binary"]
+    category: str
+    description: str
+
+
+class StrategyStudioSignalRuleEngineOperatorListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    version: str
+    items: list[StrategyStudioSignalRuleEngineOperator]
+
+
+class StrategyStudioSignalRuleEngineSchemaResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    version: str
+    config_schema: dict[str, Any] = Field(alias="configSchema")
+    rule_schema: dict[str, Any] = Field(alias="ruleSchema")
+    operand_schema: dict[str, Any] = Field(alias="operandSchema")
+    operators: list[str]
+
+
+class StrategyStudioSignalRuleEngineValidateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    config: dict[str, Any]
+    available_features: list[str] = Field(default_factory=list, alias="availableFeatures")
+    available_bar_fields: list[str] = Field(default_factory=list, alias="availableBarFields")
+    node_id: str | None = Field(default=None, alias="nodeId")
+
+
+class StrategyStudioSignalRuleEngineValidateResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    ok: bool
+    issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
+    version: str | None = None
+    entry_rule_count: int = Field(default=0, alias="entryRuleCount")
+    exit_rule_count: int = Field(default=0, alias="exitRuleCount")
 
 
 class StrategyStudioScreenerProfile(BaseModel):

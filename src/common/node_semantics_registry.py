@@ -26,15 +26,6 @@ class WorkflowNodeSemanticCoverage:
 
 
 @dataclass(frozen=True)
-class SignalStrategySemanticCoverage:
-    strategy_type: str
-    node_type: str
-    shared_semantics: str
-    backtest_fast_path: bool
-    simulation_replay_path: bool
-
-
-@dataclass(frozen=True)
 class LegacyRuntimeRuleGap:
     rule_id: str
     source: str
@@ -119,7 +110,7 @@ BUSINESS_NODE_SEMANTICS: dict[str, WorkflowNodeSemanticCoverage] = {
     "decision.signal_rule_engine": WorkflowNodeSemanticCoverage(
         "decision.signal_rule_engine",
         "signal",
-        "src/common/strategy_semantics/",
+        "src/common/strategy_semantics/signal_rule_engine_dsl.py",
     ),
     "decision.coded_signal": WorkflowNodeSemanticCoverage(
         "decision.coded_signal",
@@ -290,53 +281,20 @@ LEGACY_RUNTIME_RULE_GAPS: dict[str, LegacyRuntimeRuleGap] = {
 }
 
 
-BASIC_SIGNAL_RULE_STRATEGY_KEY = "*"
-COMBINED_RSI_PIVOT_STRATEGY_TYPE = "combined_rsi_pivot_reversal"
-TRENDTRACKER_SIGNAL_STRATEGY_TYPES: frozenset[str] = frozenset(
-    {
-        "trendtracker_2_pro",
-        "mnq_trend_tracker_pro",
-    }
-)
-
-SIGNAL_RULE_ENGINE_STRATEGY_SEMANTICS: dict[str, SignalStrategySemanticCoverage] = {
-    BASIC_SIGNAL_RULE_STRATEGY_KEY: SignalStrategySemanticCoverage(
-        BASIC_SIGNAL_RULE_STRATEGY_KEY,
-        "decision.signal_rule_engine",
-        "src/common/strategy_semantics/basic_signal_rules.py",
-        True,
-        False,
-    ),
-    COMBINED_RSI_PIVOT_STRATEGY_TYPE: SignalStrategySemanticCoverage(
-        COMBINED_RSI_PIVOT_STRATEGY_TYPE,
-        "decision.signal_rule_engine",
-        "src/common/strategy_semantics/combined_rsi_pivot.py",
-        True,
-        False,
-    ),
-    "trendtracker_2_pro": SignalStrategySemanticCoverage(
-        "trendtracker_2_pro",
-        "decision.signal_rule_engine",
-        "src/common/strategy_semantics/trendtracker.py",
-        True,
-        True,
-    ),
-    "mnq_trend_tracker_pro": SignalStrategySemanticCoverage(
-        "mnq_trend_tracker_pro",
-        "decision.signal_rule_engine",
-        "src/common/strategy_semantics/trendtracker.py",
-        True,
-        True,
-    ),
+SIGNAL_RULE_ENGINE_DSL_OPERATORS: dict[str, str] = {
+    "gt": "left > right",
+    "gte": "left >= right",
+    "lt": "left < right",
+    "lte": "left <= right",
+    "eq": "left == right",
+    "neq": "left != right",
+    "crosses_above": "left crosses from <= right to > right",
+    "crosses_below": "left crosses from >= right to < right",
+    "rising": "left is greater than its lookback value",
+    "falling": "left is less than its lookback value",
+    "is_true": "left is truthy",
+    "is_false": "left is falsey",
 }
-
-
-def signal_rule_engine_strategy_semantics(strategy_type: str) -> SignalStrategySemanticCoverage:
-    normalized = str(strategy_type or "").strip().lower()
-    return SIGNAL_RULE_ENGINE_STRATEGY_SEMANTICS.get(
-        normalized,
-        SIGNAL_RULE_ENGINE_STRATEGY_SEMANTICS[BASIC_SIGNAL_RULE_STRATEGY_KEY],
-    )
 
 
 RISK_RULE_SEMANTICS: dict[str, RuleSemanticCoverage] = {

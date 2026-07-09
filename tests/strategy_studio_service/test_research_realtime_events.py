@@ -103,6 +103,79 @@ class _WorkflowResearchLlm(_ResearchLlm):
         )()
 
 
+def test_research_vectorization_guard_rejects_signal_rule_engine_without_dsl() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-research-old-signal",
+            "name": "Old Signal",
+            "outputNodeId": "signals",
+            "outputContract": {"type": "trade_signal_batch", "publishable": True},
+            "nodes": [
+                {"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {"symbol": "MNQ", "timeframe": "5m"}},
+                {"nodeId": "features", "type": "feature.indicator_pack", "title": "Features", "config": {}},
+                {
+                    "nodeId": "decision",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Decision",
+                    "config": {"strategyType": "legacy_only", "logic": "close crosses above hma"},
+                },
+                {"nodeId": "signals", "type": "execution.trade_signal_batch", "title": "Signals", "config": {}},
+            ],
+            "edges": [
+                {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data.bars"},
+                {"fromNodeId": "features", "toNodeId": "decision", "toInputKey": "features", "fromPath": "$"},
+                {"fromNodeId": "decision", "toNodeId": "signals", "toInputKey": "decision", "fromPath": "$"},
+            ],
+        }
+    )
+
+    errors = StudioResearchService._workflow_vectorization_errors(workflow)
+
+    assert any("decision.signal_rule_engine DSL invalid" in item and "config.version" in item for item in errors)
+
+
+def test_research_vectorization_guard_accepts_machine_executable_dsl() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-research-dsl-signal",
+            "name": "DSL Signal",
+            "outputNodeId": "signals",
+            "outputContract": {"type": "trade_signal_batch", "publishable": True},
+            "nodes": [
+                {"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {"symbol": "MNQ", "timeframe": "5m"}},
+                {"nodeId": "features", "type": "feature.indicator_pack", "title": "Features", "config": {}},
+                {
+                    "nodeId": "decision",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Decision",
+                    "config": {
+                        "version": "signal_rule_engine.dsl.v1",
+                        "direction": "long_only",
+                        "combine": "all",
+                        "entryRules": [
+                            {
+                                "id": "close_above_hma",
+                                "left": {"type": "bar", "field": "close"},
+                                "operator": "gt",
+                                "right": {"type": "feature", "ref": "hma"},
+                            }
+                        ],
+                        "exitRules": [],
+                    },
+                },
+                {"nodeId": "signals", "type": "execution.trade_signal_batch", "title": "Signals", "config": {}},
+            ],
+            "edges": [
+                {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data.bars"},
+                {"fromNodeId": "features", "toNodeId": "decision", "toInputKey": "features", "fromPath": "$"},
+                {"fromNodeId": "decision", "toNodeId": "signals", "toInputKey": "decision", "fromPath": "$"},
+            ],
+        }
+    )
+
+    assert StudioResearchService._workflow_vectorization_errors(workflow) == []
+
+
 def test_collect_run_response_payload_strips_legacy_scope_fields() -> None:
     payload = _collect_run_response_payload({
         "runId": "collect_test",
@@ -155,7 +228,25 @@ def _vector_workflow_payload(workflow_id: str) -> dict[str, Any]:
         "nodes": [
             {"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {"symbol": "SPY", "timeframe": "1d", "lookbackBars": 180}},
             {"nodeId": "features", "type": "feature.indicator_pack", "title": "Features", "config": {"rsiLen": 14}},
-            {"nodeId": "decision", "type": "decision.signal_rule_engine", "title": "Decision", "config": {"strategyType": "stock_swing_trend_breakout_research"}},
+            {
+                "nodeId": "decision",
+                "type": "decision.signal_rule_engine",
+                "title": "Decision",
+                "config": {
+                    "version": "signal_rule_engine.dsl.v1",
+                    "direction": "long_only",
+                    "combine": "all",
+                    "entryRules": [
+                        {
+                            "id": "close_above_hma",
+                            "left": {"type": "bar", "field": "close"},
+                            "operator": "gt",
+                            "right": {"type": "feature", "ref": "hma"},
+                        }
+                    ],
+                    "exitRules": [],
+                },
+            },
             {"nodeId": "signals", "type": "execution.trade_signal_batch", "title": "Signals", "config": {}},
         ],
         "edges": [

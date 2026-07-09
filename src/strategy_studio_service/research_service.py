@@ -36,6 +36,7 @@ from src.common.risk_ee_spec import (
     build_minimal_risk_management_spec,
     build_percent_exit_engine_spec,
 )
+from src.common.strategy_semantics import SignalRuleEngineDslError, compile_signal_rule_engine_config
 from src.llm import LlmService
 
 from .cloud_credits import report_credit_terminal_failure, report_llm_token_usage
@@ -78,7 +79,14 @@ LOGGER = logging.getLogger(__name__)
 def _collect_run_response_payload(payload: dict[str, Any]) -> dict[str, Any]:
     response = dict(payload)
     response.pop("tenantId", None)
+    response.pop("contextId", None)
     response.pop("userId", None)
+    return response
+
+
+def _batch_run_summary_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    response = dict(payload)
+    response.pop("contextId", None)
     return response
 
 
@@ -1134,7 +1142,7 @@ class StudioResearchService:
         )
         if row is not None:
             row = await self._enrich_batch_run_source_titles(row)
-        return StudioResearchBatchRunSummary.model_validate(row) if row is not None else None
+        return StudioResearchBatchRunSummary.model_validate(_batch_run_summary_payload(row)) if row is not None else None
 
     async def list_batch_runs(
         self,
@@ -1150,7 +1158,7 @@ class StudioResearchService:
             page_size=page_size,
         )
         enriched_rows = [await self._enrich_batch_run_source_titles(row) for row in rows]
-        return [StudioResearchBatchRunSummary.model_validate(row) for row in enriched_rows], total
+        return [StudioResearchBatchRunSummary.model_validate(_batch_run_summary_payload(row)) for row in enriched_rows], total
 
     async def _enrich_batch_run_source_titles(self, run: dict[str, Any]) -> dict[str, Any]:
         source_ids: set[str] = set()
@@ -1242,7 +1250,7 @@ class StudioResearchService:
             raise KeyError(run_id)
         self._ensure_batch_run_owner(run, owner_user_id)
         if str(run.get("status") or "") not in {"queued", "running"}:
-            return StudioResearchBatchRunSummary.model_validate(run)
+            return StudioResearchBatchRunSummary.model_validate(_batch_run_summary_payload(run))
         task = self._batch_tasks.get(run_id)
         run["status"] = "paused"
         run["llmPausedUntil"] = None
@@ -1250,7 +1258,7 @@ class StudioResearchService:
         await self._publish_batch_update(run, event_type="research.batch.paused")
         if task is not None and not task.done():
             task.cancel()
-        return StudioResearchBatchRunSummary.model_validate(run)
+        return StudioResearchBatchRunSummary.model_validate(_batch_run_summary_payload(run))
 
     async def resume_batch_run(self, run_id: str, *, owner_user_id: str | None = None) -> StudioResearchBatchRunSummary:
         run = await self._repository.get_batch_run(run_id)
@@ -1258,7 +1266,7 @@ class StudioResearchService:
             raise KeyError(run_id)
         self._ensure_batch_run_owner(run, owner_user_id)
         if str(run.get("status") or "") != "paused":
-            return StudioResearchBatchRunSummary.model_validate(run)
+            return StudioResearchBatchRunSummary.model_validate(_batch_run_summary_payload(run))
         current_source_id = str(run.get("currentSourceId") or "").strip()
         if current_source_id:
             current_source = await self._repository.get_source(current_source_id)
@@ -1271,7 +1279,7 @@ class StudioResearchService:
         run = await self._append_batch_log(run, "batch run resumed by user")
         await self._publish_batch_update(run, event_type="research.batch.resumed")
         self._schedule_batch_run(run_id)
-        return StudioResearchBatchRunSummary.model_validate(run)
+        return StudioResearchBatchRunSummary.model_validate(_batch_run_summary_payload(run))
 
     async def cancel_batch_run(self, run_id: str, *, owner_user_id: str | None = None) -> StudioResearchBatchRunSummary:
         run = await self._repository.get_batch_run(run_id)
@@ -1279,7 +1287,7 @@ class StudioResearchService:
             raise KeyError(run_id)
         self._ensure_batch_run_owner(run, owner_user_id)
         if str(run.get("status") or "") in {"completed", "completed_with_errors", "failed", "canceled"}:
-            return StudioResearchBatchRunSummary.model_validate(run)
+            return StudioResearchBatchRunSummary.model_validate(_batch_run_summary_payload(run))
         task = self._batch_tasks.get(run_id)
         if task is not None and not task.done():
             task.cancel()
@@ -1296,7 +1304,7 @@ class StudioResearchService:
             run_id=run_id,
             error=None,
         )
-        return StudioResearchBatchRunSummary.model_validate(run)
+        return StudioResearchBatchRunSummary.model_validate(_batch_run_summary_payload(run))
 
     async def start_batch_run(
         self,
@@ -1314,7 +1322,7 @@ class StudioResearchService:
             active_run_id = str(active.get("runId") or "").strip()
             if active_run_id:
                 self._schedule_batch_run(active_run_id)
-            return StudioResearchBatchRunSummary.model_validate(active)
+            return StudioResearchBatchRunSummary.model_validate(_batch_run_summary_payload(active))
         sources = await self._repository.list_sources_for_batch(
             tenant_id=self._tenant_id,
             user_id=self._user_id,
@@ -1349,7 +1357,7 @@ class StudioResearchService:
         stored = await self._save_batch_run(run)
         await self._publish_batch_update(stored, event_type="research.batch.queued")
         self._schedule_batch_run(str(stored["runId"]))
-        return StudioResearchBatchRunSummary.model_validate(stored)
+        return StudioResearchBatchRunSummary.model_validate(_batch_run_summary_payload(stored))
 
     def _schedule_batch_run(self, run_id: str) -> None:
         existing = self._batch_tasks.get(run_id)
@@ -3348,7 +3356,67 @@ class StudioResearchService:
         output_node = next((node for node in workflow.nodes if node.node_id == workflow.output_node_id), None)
         if output_node is None or output_node.type != "execution.trade_signal_batch":
             errors.append("outputNodeId must point to execution.trade_signal_batch")
+        available_features = StudioResearchService._workflow_available_signal_features(workflow)
+        for node in workflow.nodes:
+            if not node.enabled or node.type != "decision.signal_rule_engine":
+                continue
+            try:
+                compile_signal_rule_engine_config(
+                    node.config,
+                    available_features=available_features,
+                    node_id=node.node_id,
+                )
+            except SignalRuleEngineDslError as exc:
+                errors.append(
+                    "decision.signal_rule_engine DSL invalid "
+                    f"at node {node.node_id}, rule {exc.rule_id or '-'}, path {exc.path}: {exc}"
+                )
         return errors
+
+    @staticmethod
+    def _workflow_available_signal_features(workflow: StrategyStudioWorkflowDefinition) -> set[str]:
+        features = {
+            "symbol",
+            "timestamp",
+            "timeframe",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "hma",
+            "rsi",
+            "atr",
+            "adx",
+            "plusDi",
+            "minusDi",
+        }
+        for node in workflow.nodes:
+            if not node.enabled or node.type != "feature.indicator_pack":
+                continue
+            config = node.config if isinstance(node.config, dict) else {}
+            declared = config.get("features")
+            if isinstance(declared, list):
+                for item in declared:
+                    if not isinstance(item, dict):
+                        continue
+                    for key in ("key", "name", "id"):
+                        value = item.get(key)
+                        if isinstance(value, str) and value.strip():
+                            features.add(value.strip())
+            indicators = config.get("indicators")
+            if isinstance(indicators, list):
+                for item in indicators:
+                    if not isinstance(item, dict):
+                        continue
+                    for key in ("key", "name", "id"):
+                        value = item.get(key)
+                        if isinstance(value, str) and value.strip():
+                            features.add(value.strip())
+            derived = config.get("derivedFeatures")
+            if isinstance(derived, dict):
+                features.update(str(key).strip() for key in derived if str(key).strip())
+        return features
 
     @staticmethod
     def _linked_id(source: StudioResearchSourceSummary, key: str) -> str | None:

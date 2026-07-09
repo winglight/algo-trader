@@ -27,7 +27,7 @@ from src.common.ee_engine import (
     evaluate_ee,
     extract_ee_atr_period,
 )
-from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS, COMBINED_RSI_PIVOT_STRATEGY_TYPE, TRENDTRACKER_SIGNAL_STRATEGY_TYPES
+from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS
 from src.common.pricing_defaults import extract_index_future_root, resolve_index_future_point_value
 from src.common.risk_runtime import order_quantity
 from src.common.runtime_baseline import build_backtest_runtime_baseline_artifact
@@ -35,17 +35,9 @@ from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.order_runner import ExecutionQuote, ExitExecutionIntent, build_exit_execution_plan
 from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
-    emit_combined_rsi_pivot_reversal_signals,
-    emit_trendtracker_state_machine_signals,
-    evaluate_ae_smf_liquidity_sweep,
-    evaluate_basic_signal_rule,
-    evaluate_quadratic_projection_signals,
-    evaluate_tension_flow_bos_signals,
     latest_trend_at_or_before as _shared_latest_trend_at_or_before,
-    supports_ae_smf_semantics,
-    supports_quadratic_projection_semantics,
-    supports_tension_flow_bos_semantics,
 )
+from src.common.strategy_semantics.signal_rule_engine_dsl import SignalRuleEngineDslError
 from src.common.strategy_semantics.indicators import atr_series as _shared_atr_series
 from src.market_data.storage import HistoricalDataProvider
 from src.risk.pre_entry import evaluate_pre_entry_trend_risk
@@ -281,6 +273,8 @@ class StudioBacktestRunner:
             workflow_id=workflow_id,
             status=status,
             symbol=symbol,
+            tenant_id=tenant_id,
+            user_id=user_id,
             page=page,
             page_size=page_size,
         )
@@ -292,6 +286,8 @@ class StudioBacktestRunner:
         *,
         status: str | None = None,
         symbol: str | None = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
         page: int | None = None,
         page_size: int | None = None,
     ) -> tuple[list[StudioBacktestRunSummary], int]:
@@ -2662,14 +2658,6 @@ class StudioBacktestRunner:
         if self._workflow_has_unsupported_fast_signal_business_nodes(workflow):
             self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
             return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
-        strategy_config = dict(getattr(strategy_node, "config", {}) or {})
-        strategy_type = str(strategy_config.get("strategyType") or strategy_config.get("strategy") or "").strip().lower()
-        if strategy_type == COMBINED_RSI_PIVOT_STRATEGY_TYPE:
-            return self._compute_combined_rsi_pivot_reversal_signals(
-                bars,
-                request,
-                strategy_config,
-            )
         if self._find_node(workflow, "risk.signal_guardrails") is not None:
             signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
             if signals is not None:
@@ -2683,61 +2671,7 @@ class StudioBacktestRunner:
         ):
             self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
             return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
-        indicator_config = self._resolve_indicator_pack_config(workflow)
-        if not indicator_config:
-            return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
-        if supports_ae_smf_semantics(indicator_config, strategy_config):
-            ae_smf = evaluate_ae_smf_liquidity_sweep(
-                bars,
-                indicator_config,
-                strategy_config,
-                symbol=request.symbols[0] if request.symbols else None,
-                replay_source="backtest_runner_ae_smf",
-            )
-            signals_by_index: list[Mapping[str, Any] | None] = [None] * len(bars)
-            for signal in ae_smf.signals:
-                index = self._coerce_positive_int(signal.get("barIndex"), 0)
-                if index is not None and 0 <= index < len(signals_by_index):
-                    signals_by_index[index] = signal
-            return signals_by_index
-        if supports_quadratic_projection_semantics(indicator_config, strategy_config):
-            projection = evaluate_quadratic_projection_signals(
-                bars,
-                indicator_config,
-                strategy_config,
-                symbol=request.symbols[0] if request.symbols else None,
-                replay_source="backtest_runner_quadratic_projection",
-            )
-            signals_by_index = [None] * len(bars)
-            for signal in projection.signals:
-                index = self._coerce_positive_int(signal.get("barIndex"), 0)
-                if 0 <= index < len(signals_by_index):
-                    signals_by_index[index] = signal
-            return signals_by_index
-        if supports_tension_flow_bos_semantics(indicator_config, strategy_config):
-            tension = evaluate_tension_flow_bos_signals(
-                bars,
-                indicator_config,
-                strategy_config,
-                symbol=request.symbols[0] if request.symbols else None,
-                replay_source="backtest_runner_tension_flow_bos",
-            )
-            signals_by_index = [None] * len(bars)
-            for signal in tension.signals:
-                index = self._coerce_positive_int(signal.get("barIndex"), 0)
-                if 0 <= index < len(signals_by_index):
-                    signals_by_index[index] = signal
-            return signals_by_index
-        if strategy_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES or strategy_type in _BASIC_SIGNAL_RULE_FAST_STRATEGY_TYPES:
-            return self._compute_signal_rule_engine_signals(
-                bars,
-                request,
-                strategy_config,
-                indicator_config,
-                workflow=workflow,
-                market_data=market_data,
-            )
-        return self._try_compute_exact_signal_rule_engine_signals(workflow, bars, request, market_data, strategy_type)
+        return self._try_compute_exact_signal_rule_engine_signals(workflow, bars, request, market_data)
 
     @staticmethod
     def _workflow_has_unsupported_fast_signal_business_nodes(workflow: Any) -> bool:
@@ -2825,26 +2759,17 @@ class StudioBacktestRunner:
         bars: list[dict[str, Any]],
         request: StudioBacktestRunCreateRequest,
         market_data: _BacktestMarketData | None,
-        strategy_type: str,
     ) -> list[Mapping[str, Any] | None] | None:
         signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
         if signals is not None:
             return signals
-        if not strategy_type:
-            raise ValueError(
-                "Backtest signal computation cannot identify decision.signal_rule_engine semantics because "
-                "config.strategyType is missing. Fix the workflow node by setting config.strategyType to the "
-                "shared strategy semantics key that matches its rules before running backtest."
-            )
         limit = self._configured_full_workflow_signal_max_bars()
         if limit > 0 and len(bars) > limit:
             raise ValueError(
-                "Backtest signal computation cannot use optimized generic signal_rule_engine semantics for "
-                f"strategyType={strategy_type or '-'} because that would ignore workflow-specific longSignal/shortSignal rules. "
-                "The workflow did not produce vectorized signal rows through the exact workflow engine path, and "
+                "Backtest signal computation cannot compile decision.signal_rule_engine DSL or the workflow did not "
+                "produce vectorized signal rows through execution.trade_signal_batch, and "
                 f"per-bar exact replay for {len(bars)} bars exceeds {BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS_ENV}={limit}. "
-                "Fix the workflow so execution.trade_signal_batch emits historical signal rows, or add an explicit shared "
-                "strategy semantics implementation before enabling optimization."
+                "Fix the workflow so decision.signal_rule_engine has a valid DSL and execution.trade_signal_batch emits historical signal rows."
             )
         return self._try_compute_per_bar_workflow_signal_rows(workflow, bars, request, market_data)
 
@@ -2870,11 +2795,27 @@ class StudioBacktestRunner:
                     },
                 )
             )
-        except Exception:
+        except SignalRuleEngineDslError as exc:
+            raise ValueError(
+                "Backtest signal computation cannot compile decision.signal_rule_engine DSL "
+                f"at node {exc.node_id or '-'}, rule {exc.rule_id or '-'}, path {exc.path}: {exc}"
+            ) from exc
+        except Exception as exc:
+            if exc.__class__.__name__ == "SignalRuleEngineDslError":
+                raise ValueError(
+                    "Backtest signal computation cannot compile decision.signal_rule_engine DSL "
+                    f"at node {getattr(exc, 'node_id', '-') or '-'}, rule {getattr(exc, 'rule_id', '-') or '-'}, "
+                    f"path {getattr(exc, 'path', '-') or '-'}: {exc}"
+                ) from exc
             return None
         if run.status != "completed":
+            dsl_error = self._workflow_run_signal_dsl_error(run)
+            if dsl_error:
+                raise ValueError(dsl_error)
             return None
         rows = _engine_extract_signal_rows(run.output)
+        if not rows and self._has_signal_rows_contract(run.output):
+            return [None] * len(bars)
         if not rows:
             return None
         by_timestamp: dict[str, Mapping[str, Any]] = {}
@@ -2894,6 +2835,29 @@ class StudioBacktestRunner:
                 signal = self._signal_with_bar_timestamp(signal, bar)
             signals.append(signal)
         return signals if matched > 0 else None
+
+    @staticmethod
+    def _has_signal_rows_contract(payload: Any) -> bool:
+        if not isinstance(payload, Mapping):
+            return False
+        if "signals" in payload:
+            return True
+        data = payload.get("data")
+        return isinstance(data, Mapping) and "signals" in data
+
+    @staticmethod
+    def _workflow_run_signal_dsl_error(run: Any) -> str | None:
+        for node_run in getattr(run, "node_runs", []) or []:
+            if str(getattr(node_run, "nodeType", "") or "") != "decision.signal_rule_engine":
+                continue
+            error = str(getattr(node_run, "error", "") or "").strip()
+            if not error:
+                continue
+            return (
+                "Backtest signal computation cannot compile decision.signal_rule_engine DSL "
+                f"at node {getattr(node_run, 'nodeId', '-') or '-'}: {error}"
+            )
+        return None
 
     def _try_compute_per_bar_workflow_signal_rows(
         self,
@@ -3069,90 +3033,18 @@ class StudioBacktestRunner:
         workflow: Any | None = None,
         market_data: _BacktestMarketData | None = None,
     ) -> list[Mapping[str, Any] | None]:
-        direction = str(strategy_config.get("direction") or "long_short").strip().lower()
-        strategy_type = str(strategy_config.get("strategyType") or strategy_config.get("strategy") or "").strip().lower()
-        if strategy_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
-            signals = self._compute_trendtracker_2_pro_signals(bars, request, strategy_config, direction)
-        else:
-            signals = [None] * len(bars)
-        closes = [float(bar.get("close") or 0.0) for bar in bars]
-        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
-        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
-        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
-        hma_len = self._coerce_positive_int(indicator_config.get("hmaLen"), 30) or 30
-        rsi_len = self._coerce_positive_int(indicator_config.get("rsiLen"), 14) or 14
-        adx_len = self._coerce_positive_int(indicator_config.get("adxLen"), 14) or 14
-        adx_smooth = self._coerce_positive_int(indicator_config.get("adxSmooth"), 14) or 14
-        hma_values = _engine_hma_series(closes, hma_len)
-        rsi_values = _engine_rsi_series(closes, rsi_len)
-        # Match the workflow indicator pack, which currently computes ATR with a fixed 14-bar period.
-        atr_values = _engine_atr_series(highs, lows, closes, 14, timestamps=timestamps)
-        _, _, adx_values = _engine_adx_series(highs, lows, closes, adx_len, adx_smooth)
-
-        if strategy_type not in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
-            for index, bar in enumerate(bars):
-                close = closes[index]
-                hma = hma_values[index]
-                rsi = rsi_values[index]
-                if hma is None or rsi is None:
-                    continue
-                atr = atr_values[index] or 0.0
-                adx = adx_values[index]
-                decision = evaluate_basic_signal_rule(
-                    strategy_type=strategy_type,
-                    close=close,
-                    hma=float(hma),
-                    rsi=float(rsi),
-                    adx=None if adx is None else float(adx),
-                    atr=float(atr),
-                    direction=direction,
-                )
-                action = str(decision.get("action") or "HOLD").upper()
-                if action == "HOLD":
-                    continue
-                timestamp = bar["timestamp"]
-                signals[index] = {
-                    "symbol": request.symbols[0],
-                    "action": action,
-                    "side": action,
-                    "timestamp": timestamp.isoformat() if isinstance(timestamp, datetime) else str(timestamp),
-                    "price": close,
-                    "entryPrice": close,
-                    "reason": decision.get("reason"),
-                    "confidence": decision.get("confidence"),
-                    "hma": float(hma),
-                    "rsi": float(rsi),
-                    "adx": None if adx is None else float(adx),
-                    "atr": float(atr),
-                    "trace": decision.get("trace"),
-                }
+        del strategy_config, indicator_config
+        if workflow is None:
+            raise ValueError(
+                "Backtest signal computation requires a workflow-backed decision.signal_rule_engine DSL path."
+            )
+        signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
+        if signals is None:
+            raise ValueError(
+                "Backtest signal computation cannot compile decision.signal_rule_engine DSL or no vectorized signal rows were emitted."
+            )
         signals = self._apply_trend_guardrails_to_signals(signals, workflow=workflow, market_data=market_data)
         return self._apply_volatility_range_gate_to_signals(signals, bars=bars, workflow=workflow)
-
-    def _compute_trendtracker_2_pro_signals(
-        self,
-        bars: list[dict[str, Any]],
-        request: StudioBacktestRunCreateRequest,
-        strategy_config: Mapping[str, Any],
-        direction: str,
-    ) -> list[Mapping[str, Any] | None]:
-        signals: list[Mapping[str, Any] | None] = [None] * len(bars)
-        emitted = emit_trendtracker_state_machine_signals(
-            bars,
-            strategy_config,
-            symbol=request.symbols[0] if request.symbols else None,
-            replay_source="backtest_runner_trendtracker_2_pro",
-        )
-        for signal in emitted:
-            action = str(signal.get("action") or "").upper()
-            if direction == "long_only" and action == "SELL":
-                continue
-            if direction == "short_only" and action == "BUY":
-                continue
-            index = int(signal.get("barIndex") or -1)
-            if 0 <= index < len(signals):
-                signals[index] = dict(signal)
-        return signals
 
     def _apply_trend_guardrails_to_signals(
         self,
@@ -3487,27 +3379,6 @@ class StudioBacktestRunner:
             if str(getattr(node, "node_id", "") or getattr(node, "nodeId", "") or "") == node_id:
                 return node
         return None
-
-    def _compute_combined_rsi_pivot_reversal_signals(
-        self,
-        bars: list[dict[str, Any]],
-        request: StudioBacktestRunCreateRequest,
-        config: Mapping[str, Any],
-    ) -> list[Mapping[str, Any] | None]:
-        direction = str(config.get("direction") or "long_short").strip().lower()
-        signals: list[Mapping[str, Any] | None] = [None] * len(bars)
-        emitted = emit_combined_rsi_pivot_reversal_signals(
-            bars,
-            config,
-            symbol=request.symbols[0] if request.symbols else None,
-            direction=direction,
-            replay_source="backtest_runner_combined_rsi_pivot_reversal",
-        )
-        for signal in emitted:
-            index = int(signal.get("barIndex") or -1)
-            if 0 <= index < len(signals):
-                signals[index] = dict(signal)
-        return signals
 
     @staticmethod
     def _rsi_series(values: list[float], period: int) -> list[float | None]:
