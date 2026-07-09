@@ -13,6 +13,14 @@ class _FakeRunStore:
         self.runs: dict[str, AgentActionRun] = {}
         self.events: dict[str, list[AgentRunEvent]] = {}
 
+    def list_runs(self) -> list[AgentActionRun]:
+        return [item.model_copy(deep=True) for item in self.runs.values()]
+
+    def get_run(self, run_id: str) -> AgentActionRun:
+        if run_id not in self.runs:
+            raise KeyError(run_id)
+        return self.runs[run_id].model_copy(deep=True)
+
     async def save_run(self, run: AgentActionRun, events: list[AgentRunEvent]) -> AgentActionRun:
         self.runs[run.run_id] = run.model_copy(deep=True)
         self.events[run.run_id] = [event.model_copy(deep=True) for event in events]
@@ -25,6 +33,16 @@ class _FakeRunStore:
     async def append_event(self, run_id: str, event: AgentRunEvent) -> AgentRunEvent:
         self.events.setdefault(run_id, []).append(event.model_copy(deep=True))
         return self.events[run_id][-1]
+
+
+class _FakeSessionStore:
+    def __init__(self, session: AgentChatSession) -> None:
+        self.session = session
+
+    def get_session(self, session_id: str) -> AgentChatSession:
+        if session_id != self.session.session_id:
+            raise KeyError(session_id)
+        return self.session.model_copy(deep=True)
 
 
 def _build_session() -> AgentChatSession:
@@ -119,3 +137,45 @@ async def test_update_run_state_reports_terminal_credit_once_on_failed_transitio
 
     assert published == [("failed", "run.failed"), ("failed", "run.failed")]
     assert terminal_reports == [("failed", "boom")]
+
+
+@pytest.mark.asyncio
+async def test_retry_run_queues_same_action_from_failed_run() -> None:
+    service = AgentsService.__new__(AgentsService)
+    run_store = _FakeRunStore()
+    session = _build_session()
+    service._run_store = run_store  # noqa: SLF001
+    service._session_store = _FakeSessionStore(session)  # noqa: SLF001
+    service.settings = SimpleNamespace(strategy_studio_url="http://studio.test")  # noqa: SLF001
+
+    started: list[str] = []
+    published: list[tuple[str, str]] = []
+
+    async def fake_publish_run_update(run: AgentActionRun, event: AgentRunEvent) -> None:
+        published.append((run.run_id, event.kind))
+
+    service._publish_run_update = fake_publish_run_update  # noqa: SLF001
+    service._start_action_run = lambda run_id: started.append(run_id)  # noqa: SLF001
+
+    failed = AgentActionRun(
+        runId="agent-run-failed",
+        sessionId=session.session_id,
+        agentId=session.agent_id,
+        actionId="modify_workflow",
+        status="failed",
+        progress=100,
+        steps=[],
+        createdAt="2026-07-04T00:00:00Z",
+        updatedAt="2026-07-04T00:00:00Z",
+        error="boom",
+    )
+    run_store.runs[failed.run_id] = failed
+
+    retry = await service.retry_run(failed.run_id)
+
+    assert retry.run_id != failed.run_id
+    assert retry.session_id == failed.session_id
+    assert retry.action_id == failed.action_id
+    assert retry.status == "queued"
+    assert started == [retry.run_id]
+    assert published == [(retry.run_id, "run.created")]
