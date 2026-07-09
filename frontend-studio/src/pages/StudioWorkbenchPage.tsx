@@ -191,11 +191,6 @@ type WorkflowEvaluationReport = {
   diff: Record<string, unknown> | null;
   revision: Record<string, unknown> | null;
 };
-type WorkflowAgentCommandPreset = {
-  label: string;
-  command: string;
-  placeholder: string;
-};
 type TemplateHoverDetail = {
   summary: string;
   goal: string;
@@ -261,36 +256,6 @@ const buildResearchWorkflowPrompt = (source: StudioResearchSource, linkedWorkflo
   ].filter((line) => line !== '');
   return lines.join('\n');
 };
-
-const WORKFLOW_AGENT_COMMAND_PRESETS: WorkflowAgentCommandPreset[] = [
-  {
-    label: 'Optimize EE Spec',
-    command: '/optimize_ee_spec',
-    placeholder: '目标：根据当前 workflow 的入场/信号逻辑，优化 Exit Engine Spec 的 hard stop、take profit、break-even、trailing 或 time stop。'
-  },
-  {
-    label: 'Recommend Risk',
-    command: '/recommend_risk_spec',
-    placeholder: '目标：根据当前 workflow 的标的、timeframe 和交易逻辑，推荐合理的 Risk Policy 风控类型与规则。'
-  },
-  {
-    label: 'Review Nodes',
-    command: '/review_workflow_nodes',
-    placeholder: '目标：评估当前 workflow 节点交易逻辑是否具有可行性、合理性和可回测性，并指出需要修改的节点。'
-  },
-  {
-    label: 'Modify Nodes',
-    command: '/modify_workflow_nodes',
-    placeholder: '目标：只修改 workflow 节点、连线或节点配置，使交易逻辑更清晰且可回测。'
-  },
-  {
-    label: 'General Modify',
-    command: '/modify_workflow',
-    placeholder: '目标：说明要修改的 workflow 内容；只会把命令后的目标作为本次修改边界。'
-  }
-];
-
-const buildWorkflowAgentPrompt = (preset: WorkflowAgentCommandPreset): string => `${preset.command}\n\n${preset.placeholder}`;
 
 const buildAgentAttachment = (name: string, content: string, mimeType = 'text/plain'): AgentAttachment => ({
   id: `attachment-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -986,6 +951,17 @@ const getConfigValueOptions = (
   const commonOptions = getCommonConfigValueOptions(path, value);
   return uniqueOptionValues(normalizeOptionValues([...uiOptions, ...schemaOptions, ...commonOptions]));
 };
+
+const defaultConfigAddValueForKey = (
+  definition: RegistryNodeDefinition | null | undefined,
+  parentPath: ConfigPathSegment[],
+  key: string,
+  parentValue: unknown
+): string => {
+  const valuePath = Array.isArray(parentValue) ? [...parentPath, 0] : [...parentPath, key.trim()];
+  const options = getConfigValueOptions(definition, valuePath, '');
+  return options.length === 1 ? optionToInputValue(options[0]) : '';
+};
 const readSearchHistory = (storageKey: string): string[] => {
   if (typeof window === 'undefined') {
     return [];
@@ -1189,6 +1165,8 @@ const signalRuleIssueFixHint = (issue: StudioWorkflowValidationIssue): string =>
       return 'Add config.version = "signal_rule_engine.dsl.v1".';
     case 'signal_rule_dsl_missing_entry_rules':
       return 'Add at least one enabled config.entryRules[] rule.';
+    case 'signal_rule_dsl_missing_operator':
+      return 'Add an operator to this rule, for example gt, lt, crosses_above, crosses_below, rising, or falling. The top-level config.version field does not need an operator.';
     case 'signal_rule_dsl_invalid_operator':
       return 'Replace the operator with a supported DSL operator such as gt, lt, crosses_above, crosses_below, rising, or falling.';
     case 'signal_rule_dsl_unknown_feature':
@@ -4187,11 +4165,8 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     }
     if (agentDialogMode === 'modify-workflow' && workflowDraft) {
       context.workflowId = workflowDraft.workflowId;
-      context.runtimeSpecs = {
-        riskSpec: workflowDraft.runtimeSpecs?.riskSpec ?? null,
-        eeSpec: workflowDraft.runtimeSpecs?.eeSpec ?? null,
-        orderSpec: workflowDraft.runtimeSpecs?.orderSpec ?? null,
-        simulationSpec: workflowDraft.simulationSpec ?? null
+      context.workflow = {
+        workflowId: workflowDraft.workflowId
       };
     }
     if (agentDialogMode === 'research-workflow' && agentResearchSource) {
@@ -4406,12 +4381,12 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const handleApplySimulationRecommendationPatch = useCallback(
     async (patch: StudioSimulationRecommendationPatch) => {
       if (!patch.applicable) {
-        dispatch(addToast({ message: patch.reason || 'Simulation recommendation is not applicable.', variant: 'warning', duration: 3000 }));
+        dispatch(addToast({ message: patch.reason || 'Simulation recommendation is not applicable.', variant: 'warning', duration: 5000 }));
         return;
       }
       const workflowId = patch.workflowId;
       if (!workflowId) {
-        dispatch(addToast({ message: 'Simulation recommendation patch is missing workflowId.', variant: 'warning', duration: 3000 }));
+        dispatch(addToast({ message: 'Simulation recommendation patch is missing workflowId.', variant: 'warning', duration: 5000 }));
         return;
       }
       if (workflowId !== selectedWorkflowId && isWorkflowDesignerDirty) {
@@ -5121,7 +5096,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       ? `Workflow validation failed: ${firstIssue.message}${blockingIssues.length > 1 ? ` (+${blockingIssues.length - 1} more)` : ''}`
       : run.error || 'Workflow run failed.';
     notifiedWorkflowRunFailureIdsRef.current.add(run.runId);
-    dispatch(addToast({ title: 'Workflow validation', message, variant: 'warning', duration: 3000 }));
+    dispatch(addToast({ title: 'Workflow validation', message, variant: 'warning', duration: 5000 }));
   }, [dispatch]);
 
   const refreshWorkflowRunFromEvent = useCallback(async (runId: string, includeNodes: boolean) => {
@@ -5797,7 +5772,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     const parentValue = getConfigValueAtPath(selectedEditorNode.config ?? {}, configAddDraft.parentPath);
     const normalizedKey = configAddDraft.key.trim();
     if (!Array.isArray(parentValue) && !normalizedKey) {
-      dispatch(addToast({ message: 'Config property key is required.', variant: 'warning', duration: 3000 }));
+      dispatch(addToast({ message: 'Config property key is required.', variant: 'warning', duration: 5000 }));
       return;
     }
     void applySelectedNodeConfigPatch({
@@ -5991,7 +5966,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     }
     const normalizedChangeNote = changeNote.trim();
     if (!normalizedChangeNote) {
-      dispatch(addToast({ message: 'Please enter release notes before saving the workflow.', variant: 'warning', duration: 3000 }));
+      dispatch(addToast({ message: 'Please enter release notes before saving the workflow.', variant: 'warning', duration: 5000 }));
       return false;
     }
     setSavingWorkflow(true);
@@ -6014,7 +5989,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
             validation: defaults?.validation ?? runtimeValidation
           });
         }
-        dispatch(addToast({ message: 'Risk / EE validation failed. Choose explicit Runtime Rules before saving the workflow.', variant: 'warning', duration: 3000 }));
+        dispatch(addToast({ message: 'Risk / EE validation failed. Choose explicit Runtime Rules before saving the workflow.', variant: 'warning', duration: 5000 }));
         return false;
       }
       const response = await saveWorkflow(selectedWorkflowId, {
@@ -6097,7 +6072,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const handleConfirmWorkflowSave = async () => {
     const normalizedChangeNote = workflowSaveChangeNote.trim();
     if (!normalizedChangeNote) {
-      dispatch(addToast({ message: 'Please enter release notes before saving the workflow.', variant: 'warning', duration: 3000 }));
+      dispatch(addToast({ message: 'Please enter release notes before saving the workflow.', variant: 'warning', duration: 5000 }));
       return;
     }
     setPendingWorkflowSaveChangeNote(normalizedChangeNote);
@@ -6121,7 +6096,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     }
     const normalizedChangeNote = pendingWorkflowSaveChangeNote?.trim() ?? '';
     if (!normalizedChangeNote) {
-      dispatch(addToast({ message: 'Please enter release notes before saving the workflow.', variant: 'warning', duration: 3000 }));
+      dispatch(addToast({ message: 'Please enter release notes before saving the workflow.', variant: 'warning', duration: 5000 }));
       setRuntimeRulesFixModal(null);
       setIsWorkflowSaveNotesModalOpen(true);
       return;
@@ -6140,7 +6115,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           workflow: defaults?.workflow ?? runtimeRulesFixModal.workflow,
           validation: defaults?.validation ?? runtimeRulesFixModal.validation
         });
-        dispatch(addToast({ message: 'Selected Runtime Rules are still invalid. Review the Risk / EE issues before saving.', variant: 'warning', duration: 3000 }));
+        dispatch(addToast({ message: 'Selected Runtime Rules are still invalid. Review the Risk / EE issues before saving.', variant: 'warning', duration: 5000 }));
         return;
       }
       const response = await saveWorkflow(selectedWorkflowId, {
@@ -6517,7 +6492,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const openAgentDialog = (mode: AgentDialogMode) => {
     setAgentDialogMode(mode);
     setAgentResearchSource(null);
-    setAgentPrompt(mode === 'modify-workflow' ? buildWorkflowAgentPrompt(WORKFLOW_AGENT_COMMAND_PRESETS[0]) : '');
+    setAgentPrompt('');
     setAgentAttachments([]);
     setAgentSession(null);
     setAgentDialogError(null);
@@ -6542,7 +6517,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
   const openWorkflowDebugAgent = useCallback(async () => {
     if (!workflowDraft) {
-      dispatch(addToast({ message: 'No workflow is selected for AI debug.', variant: 'warning', duration: 3000 }));
+      dispatch(addToast({ message: 'No workflow is selected for AI debug.', variant: 'warning', duration: 5000 }));
       return;
     }
     noteCreditConsumption();
@@ -6705,7 +6680,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   };
 
   const handleRunAgent = async (mode: AgentDialogMode) => {
-    const prompt = agentPrompt.trim() || (mode === 'modify-workflow' ? buildWorkflowAgentPrompt(WORKFLOW_AGENT_COMMAND_PRESETS[0]) : '');
+    const prompt = agentPrompt.trim();
     if (!prompt) {
       setAgentDialogError('Agent prompt is empty');
       return;
@@ -7788,21 +7763,6 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                           ))}
                         </div>
                       ) : null}
-                      {agentDialogMode === 'modify-workflow' && !agentSession ? (
-                        <div className={styles.workflowAgentPresetBar} aria-label="Workflow agent command presets">
-                          {WORKFLOW_AGENT_COMMAND_PRESETS.map((preset) => (
-                            <button
-                              key={preset.command}
-                              type="button"
-                              className={styles.workflowAgentPresetButton}
-                              onClick={() => setAgentPrompt(buildWorkflowAgentPrompt(preset))}
-                              disabled={agentBusy}
-                            >
-                              {preset.label}
-                            </button>
-                          ))}
-                        </div>
-                      ) : null}
                       <div className={styles.agentPromptInputRow}>
                         <button
                           type="button"
@@ -7821,7 +7781,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                           onChange={(event) => setAgentPrompt(event.target.value)}
                           placeholder={
                             agentDialogMode === 'modify-workflow'
-                              ? 'Use a command preset, then edit the target after 目标：.'
+                              ? 'Describe how the current workflow should be changed.'
                               : agentDialogMode === 'research-workflow'
                                 ? 'Generate or update the one-to-one workflow for this research idea.'
                                 : 'Describe a new SPEC V2 workflow to generate.'
@@ -9851,7 +9811,11 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                       <select
                         className={styles.formInput}
                         value={configAddDraft.key}
-                        onChange={(event) => setConfigAddDraft((current) => current ? { ...current, key: event.target.value } : current)}
+                        onChange={(event) => {
+                          const nextKey = event.target.value;
+                          const nextValue = defaultConfigAddValueForKey(selectedEditorNodeDefinition, configAddDraft.parentPath, nextKey, parentValue);
+                          setConfigAddDraft((current) => current ? { ...current, key: nextKey, value: nextValue } : current);
+                        }}
                         autoFocus
                       >
                         <option value="">Property key</option>
@@ -9869,7 +9833,11 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                         className={styles.formInput}
                         value={configAddDraft.key}
                         list={keyOptions.length > 8 ? keyDatalistId : undefined}
-                        onChange={(event) => setConfigAddDraft((current) => current ? { ...current, key: event.target.value } : current)}
+                        onChange={(event) => {
+                          const nextKey = event.target.value;
+                          const nextValue = defaultConfigAddValueForKey(selectedEditorNodeDefinition, configAddDraft.parentPath, nextKey, parentValue);
+                          setConfigAddDraft((current) => current ? { ...current, key: nextKey, value: nextValue } : current);
+                        }}
                         placeholder="Property key"
                         autoFocus
                       />
@@ -10395,10 +10363,13 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           <button
             type="button"
             className={styles.secondaryButton}
-            onClick={() => openAgentDialog('modify-workflow')}
+            onClick={() => {
+              noteCreditConsumption();
+              openAgentDialog('modify-workflow');
+            }}
             disabled={!workflowDraft || agentBusy}
           >
-            Modify In Agent
+            Modify In Agent <CreditCostMark estimateKey="workflow_ai_modify" estimates={studioCloudConfig?.creditEstimates} />
           </button>
           <button
             type="button"

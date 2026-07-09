@@ -2870,35 +2870,6 @@
   opacity: 0.55;
 }
 
-.workflowAgentPresetBar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.workflowAgentPresetButton {
-  min-height: 32px;
-  padding: 6px 10px;
-  border: 1px solid rgba(203, 216, 230, 0.96);
-  border-radius: 8px;
-  background: #f8fafc;
-  color: #0f172a;
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.workflowAgentPresetButton:hover:not(:disabled) {
-  border-color: rgba(59, 130, 246, 0.6);
-  background: #eff6ff;
-}
-
-.workflowAgentPresetButton:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
 .agentPromptInputRow {
   display: grid;
   grid-template-columns: 34px minmax(0, 1fr);

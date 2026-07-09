@@ -1378,13 +1378,26 @@ class StrategyStudioWorkflowEngine:
                             )
                         seen_rule_ids.add(rule_id)
                         operator = str(rule.get("operator") or "").strip().lower()
+                        if not operator:
+                            signal_rule_engine_errors += 1
+                            issues.append(
+                                StrategyStudioWorkflowValidationIssue(
+                                    severity="error",
+                                    path=f"nodes[{index}].config.entryRules[{rule_index}].operator",
+                                    message="decision.signal_rule_engine config.entryRules[].operator is required.",
+                                    code="signal_rule_dsl_missing_operator",
+                                    nodeId=node.node_id,
+                                    ruleId=rule_id or None,
+                                )
+                            )
+                            continue
                         if operator not in SIGNAL_RULE_ENGINE_DSL_OPERATORS:
                             signal_rule_engine_errors += 1
                             issues.append(
                                 StrategyStudioWorkflowValidationIssue(
                                     severity="error",
                                     path=f"nodes[{index}].config.entryRules[{rule_index}].operator",
-                                    message=f"Unsupported signal rule DSL operator `{operator or '-'}`.",
+                                    message=f"Unsupported signal rule DSL operator `{operator}`.",
                                     code="signal_rule_dsl_invalid_operator",
                                     nodeId=node.node_id,
                                     ruleId=rule_id or None,

@@ -19,7 +19,6 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
     monkeypatch.setenv("ATI_CLOUD_GATEWAY_URL", "http://cloud-gateway.test")
     monkeypatch.setenv("ATI_CLOUD_SESSION_TOKEN", "session-token")
@@ -54,6 +53,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
                 }
             }
         if path == "/cloud/license/runtime-lease":
+            now = datetime.now(timezone.utc)
             return {
                 "lease": {
                     "id": "lease_cloud",
@@ -104,11 +104,10 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     assert persisted["binding_grace_expires_at"] is None if "binding_grace_expires_at" in persisted else True
 
 
-def test_cloud_sync_persists_cloud_authorization_when_local_controls_are_disabled(
+def test_cloud_sync_enforces_local_license_without_enable_env_flag(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.delenv("ATI_ENABLE_LOCAL_LICENSE", raising=False)
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
     monkeypatch.setenv("ATI_CLOUD_GATEWAY_URL", "http://cloud-gateway.test")
     monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
@@ -138,6 +137,7 @@ def test_cloud_sync_persists_cloud_authorization_when_local_controls_are_disable
                 }
             }
         if path == "/cloud/license/runtime-lease":
+            now = datetime.now(timezone.utc)
             return {
                 "lease": {
                     "id": "lease_cloud",
@@ -147,16 +147,26 @@ def test_cloud_sync_persists_cloud_authorization_when_local_controls_are_disable
                     "status": "active",
                     "allowedServices": ["core", "market_data"],
                     "entitlements": {"local_trading.enabled": True},
-                    "createdAt": "2026-06-01T00:00:00+00:00",
-                    "expiresAt": "2026-06-01T06:00:00+00:00",
-                    "offlineHardDeadlineAt": "2026-06-08T00:00:00+00:00",
+                    "createdAt": now.isoformat(),
+                    "expiresAt": (now + timedelta(hours=6)).isoformat(),
+                    "offlineHardDeadlineAt": (now + timedelta(days=7)).isoformat(),
                 }
             }
         if path == "/cloud/license/runtime-lease/lease_cloud/access-token":
             return {
                 "runtimeToken": "runtime-token",
-                "runtimeTokenExpiresAt": "2026-06-08T00:00:00+00:00",
+                "runtimeTokenExpiresAt": (datetime.now(timezone.utc) + timedelta(days=7)).isoformat(),
             }
+        if path == "/cloud/auth/me":
+            return {
+                "user": {
+                    "id": "user_cloud",
+                    "email": "cloud@example.com",
+                    "displayName": "Cloud User",
+                }
+            }
+        if path == "/cloud/me/credits":
+            return {"balance": 1000, "purchased": 0, "spent": 0}
         raise AssertionError(path)
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
@@ -173,7 +183,7 @@ def test_cloud_sync_persists_cloud_authorization_when_local_controls_are_disable
         "/cloud/license/runtime-lease",
         "/cloud/license/runtime-lease/lease_cloud/access-token",
     ]
-    assert snapshot["license_state"] == "disabled_local_bypass"
+    assert snapshot["license_state"] == "active"
     assert snapshot["cloud_authorization"]["enabled"] is True
     assert snapshot["cloud_authorization"]["environment_id"] == "env_cloud"
     assert snapshot["cloud_authorization"]["session_token"] is None
@@ -182,7 +192,12 @@ def test_cloud_sync_persists_cloud_authorization_when_local_controls_are_disable
     assert snapshot["cloud_authorization"]["runtime_access_token_present"] is True
 
     raw_state = manager.load_state()
+    assert raw_state["license_state"] == "active"
     assert raw_state["cloud_authorization"]["enabled"] is True
+    summary = manager.fetch_cloud_account_summary()
+    assert summary["license_snapshot"]["license_state"] == "active"
+    assert summary["local_environment_binding"]["environment_id"] == "env_cloud"
+    assert summary["local_environment_binding"]["active"] is True
     persisted = json.loads(manager.path.read_text(encoding="utf-8"))
     assert persisted["cloud_authorization"]["session_token"] == "session-token"
     assert persisted["cloud_authorization"]["runtime_access_token"] == "runtime-token"
@@ -192,7 +207,6 @@ def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
     monkeypatch.setenv("ATI_CLOUD_GATEWAY_URL", "http://cloud-gateway.test")
     monkeypatch.delenv("ATI_CLOUD_SESSION_TOKEN", raising=False)
@@ -287,7 +301,6 @@ def test_local_install_anchor_comes_from_cloud_and_is_not_persisted_to_file(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
     monkeypatch.setenv("ATI_CLOUD_GATEWAY_URL", "http://cloud-gateway.test")
     monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
@@ -339,7 +352,6 @@ def test_local_install_anchor_cache_uses_boot_scoped_redis_ttl(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
     monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
@@ -392,7 +404,6 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
     monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
@@ -589,7 +600,6 @@ def test_local_license_fetches_bound_cloud_account_summary(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
     monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
@@ -658,7 +668,6 @@ def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
 
     calls: list[str] = []
@@ -723,7 +732,6 @@ def test_service_registration_requires_active_runtime_lease_for_non_bootstrap_se
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
     manager = LocalLicenseManager(tmp_path / "license_state.json")
@@ -760,7 +768,6 @@ def test_broker_runner_is_allowed_for_legacy_market_data_license(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
     manager = LocalLicenseManager(tmp_path / "license_state.json")
@@ -783,7 +790,6 @@ def test_legacy_license_state_without_install_timestamps_expires_from_persisted_
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
     monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
     manager = LocalLicenseManager(tmp_path / "license_state.json")

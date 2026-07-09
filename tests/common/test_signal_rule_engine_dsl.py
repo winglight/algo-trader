@@ -286,6 +286,7 @@ def test_expression_operand_is_rejected_until_explicitly_supported() -> None:
     [
         ({}, {"signal"}, "signal_rule_dsl_missing_version", "config.version"),
         (_config(), {"signal"}, "signal_rule_dsl_missing_entry_rules", "config.entryRules"),
+        (_config({"id": "missing_operator", "left": {"type": "feature", "ref": "signal"}, "right": {"type": "constant", "value": 0}}), {"signal"}, "signal_rule_dsl_missing_operator", "config.entryRules[0].operator"),
         (_config(_rule("bad_operator", "between", {"type": "constant", "value": 0})), {"signal"}, "signal_rule_dsl_invalid_operator", "config.entryRules[0].operator"),
         (_config(_rule("unknown_feature", "gt", {"type": "constant", "value": 0}, left={"type": "feature", "ref": "missing"})), {"signal"}, "signal_rule_dsl_unknown_feature", "config.entryRules[0].left.ref"),
     ],
