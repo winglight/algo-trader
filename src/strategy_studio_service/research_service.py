@@ -3184,9 +3184,10 @@ class StudioResearchService:
             "workflowName": name or source.title,
             "ideaDescription": self._evaluation_target_summary(self._evaluation_idea_payload(source.model_dump(by_alias=True))),
             "requiredContract": (
-                "Return one JSON object with key workflow. The workflow must be SPEC V2, publishable, "
+                "Return one JSON object with key workflow. The workflow uses the current Strategy Studio workflow schema, is publishable, "
                 "vectorized, and use source.market_bars or input.market_bars -> indicator/feature nodes -> "
-                "decision.signal_rule_engine -> execution.trade_signal_batch. Do not use decision.coded_signal. "
+                "decision.signal_rule_engine -> execution.trade_signal_batch. "
+                "Use workflow.metadata keys researchSourceId, researchEvaluationId, and generatedFromResearch for research lineage. "
                 "Set outputNodeId to the execution.trade_signal_batch node and outputContract.type to trade_signal_batch. "
                 "Keep executionProfile.symbol/timeframe, universeSpec.primaryTimeframe, dataSubscriptionSpec subscriptions, "
                 "and market bar node config symbol/timeframe identical."
@@ -3271,6 +3272,8 @@ class StudioResearchService:
                 "generatedFromResearch": True,
             }
         )
+        for key in ("sourceWorkspaceId", "sourceWorkspace", "source_workspace_id", "source_workspace"):
+            metadata.pop(key, None)
         normalized["metadata"] = metadata
         normalized["outputContract"] = {"type": "trade_signal_batch", "publishable": True}
         return normalized
@@ -3335,7 +3338,7 @@ class StudioResearchService:
         node_types = {node.type for node in workflow.nodes if node.enabled}
         errors: list[str] = []
         if "decision.coded_signal" in node_types:
-            errors.append("generated research workflows must not use decision.coded_signal")
+            errors.append("generated research workflows use decision.signal_rule_engine for vectorized signal computation")
         if not ({"source.market_bars", "input.market_bars"} & node_types):
             errors.append("workflow must include source.market_bars or input.market_bars")
         if "decision.signal_rule_engine" not in node_types:

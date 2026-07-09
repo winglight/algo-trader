@@ -1963,6 +1963,8 @@ async def _run_once(
 
 
 async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:
+    if targets and all(target.name.strip().lower().startswith("cloud-") for target in targets):
+        return
     manager = LocalLicenseManager.default()
     snapshot = manager.snapshot()
     force_shutdown = manager.should_force_shutdown()

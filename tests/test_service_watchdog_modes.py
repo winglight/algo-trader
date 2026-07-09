@@ -278,6 +278,33 @@ def test_unlicensed_broker_runner_stop_publishes_binding_notification(monkeypatc
     assert metadata["activation_required"] is True
 
 
+def test_cloud_watchdog_targets_skip_local_license_enforcement(monkeypatch) -> None:
+    class _UnexpectedManager:
+        def snapshot(self):
+            raise AssertionError("cloud watchdog profile must not read local license state")
+
+    monkeypatch.setattr(service_watchdog.LocalLicenseManager, "default", lambda: _UnexpectedManager())
+
+    asyncio.run(
+        service_watchdog._enforce_license_targets(
+            [
+                service_watchdog.ServiceTarget(
+                    name="cloud-platform",
+                    health_url="http://cloud-platform:8201/healthz",
+                    docker_container="cloud-platform",
+                    docker_host="unix:///var/run/docker.sock",
+                ),
+                service_watchdog.ServiceTarget(
+                    name="cloud-strategy-studio",
+                    health_url="http://cloud-strategy-studio-service:8112/healthz",
+                    docker_container="cloud-strategy-studio-service",
+                    docker_host="unix:///var/run/docker.sock",
+                ),
+            ]
+        )
+    )
+
+
 def test_ib_gateway_restart_notification_preserves_reason(monkeypatch) -> None:
     notifications: list[dict[str, object]] = []
 

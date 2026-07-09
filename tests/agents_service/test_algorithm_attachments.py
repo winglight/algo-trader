@@ -11,6 +11,7 @@ from src.agents_service.config import AgentsServiceSettings
 from src.agents_service.service import AgentsService
 from src.common.discovery import ServiceDiscovery, ServiceInstance
 from src.common.ee_engine import SUPPORTED_EE_RULE_IDS
+from src.common.node_semantics_registry import UNIMPLEMENTED_RISK_SPEC_SETTINGS
 from src.common.risk_runtime import SUPPORTED_RUNTIME_RISK_RULE_SCOPES, SUPPORTED_RUNTIME_RISK_RULE_TYPES
 
 
@@ -181,6 +182,34 @@ def test_agent_workflow_draft_normalization_rewrites_invalid_strategy_intent_ori
     assert workflow["origin"]["sourceType"] == "agent_generated"
     assert workflow["metadata"]["existing"] is True
     assert workflow["metadata"]["generatedFrom"] == "strategy_intent"
+
+
+def test_agent_workflow_draft_normalization_strips_removed_metadata_keys() -> None:
+    service = AgentsService.__new__(AgentsService)
+
+    workflow = service._normalize_workflow_draft_payload(  # noqa: SLF001
+        {
+            "workflowId": "wrong",
+            "name": "Draft",
+            "metadata": {
+                "sourceWorkspaceId": None,
+                "sourceWorkspace": "legacy",
+                "source_workspace_id": "legacy",
+                "source_workspace": "legacy",
+                "generatedFrom": "legacy_import",
+            },
+            "nodes": [],
+            "edges": [],
+        },
+        workflow_id="agent-draft-fixed",
+        origin_source_type="agent_generated",
+        metadata={"generatedFromAgent": True},
+    )
+
+    assert workflow["metadata"] == {
+        "generatedFrom": "legacy_import",
+        "generatedFromAgent": True,
+    }
 
 
 def test_agent_workflow_draft_normalization_rewrites_signal_rule_engine_bars_edge() -> None:
@@ -437,15 +466,23 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert "strategy_intent.json 为权威需求来源" in variables["workflow_generation_hint"]
     assert "workflow_schema.json、node_registry.json、workflow_spec_summary.json" in variables["workflow_generation_hint"]
     assert "timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步" in variables["workflow_generation_hint"]
-    assert len(variables["workflow_generation_hint"]) < 360
+    assert "workflow.metadata 只使用 workflow_spec_summary.json 的 metadataAllowedKeys" in variables["workflow_generation_hint"]
+    assert len(variables["workflow_generation_hint"]) < 430
     assert "runtimeSpecs.riskSpec 必须严格遵循" not in variables["workflow_generation_hint"]
     assert "workflow.origin.sourceType" not in variables["workflow_generation_hint"]
-    assert "禁止生成 decision.coded_signal" not in variables["workflow_generation_hint"]
+    assert "禁止" not in variables["workflow_generation_hint"]
+    assert "不要" not in variables["workflow_generation_hint"]
+    assert "不得" not in variables["workflow_generation_hint"]
+    assert "SPEC V2" not in variables["workflow_generation_hint"]
     assert "related_workflow.json" not in variables["workflow_generation_attachment_purpose"]
     schema_file = next(item for item in variables["files"] if item["name"] == "workflow_schema.json")
     schema = json.loads(schema_file["content"])
     origin_schema = schema["properties"]["workflow"]["properties"]["origin"]
     assert origin_schema["properties"]["sourceType"]["enum"] == ["manual", "agent_generated", "imported"]
+    metadata_schema = schema["properties"]["workflow"]["properties"]["metadata"]
+    assert metadata_schema["additionalProperties"] is False
+    assert "sourceWorkspaceId" not in metadata_schema["properties"]
+    assert "sourceWorkspace" not in metadata_schema["properties"]
     assert "pinescript.pine" not in variables["attachment_context_hint"]
     assert "risk_ee_v2_operation_guide.md" not in variables["attachment_context_hint"]
     assert "strategy_studio_upgrade3.md" not in variables["attachment_context_hint"]
@@ -476,11 +513,12 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert {"required": ["strategyRisk"]} in risk_schema["not"]["anyOf"]
     assert {"required": ["guards"]} in risk_schema["not"]["anyOf"]
     runtime_rule_schema = risk_schema["properties"]["rules"]["properties"]["preEntry"]["items"]
-    assert runtime_rule_schema["properties"]["type"]["enum"] == sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES)
+    implemented_risk_rule_types = SUPPORTED_RUNTIME_RISK_RULE_TYPES - UNIMPLEMENTED_RISK_SPEC_SETTINGS
+    assert runtime_rule_schema["properties"]["type"]["enum"] == sorted(implemented_risk_rule_types)
     assert runtime_rule_schema["required"] == ["type", "enabled", "params"]
     assert {"required": ["ruleId"]} in runtime_rule_schema["not"]["anyOf"]
     assert {"required": ["ruleType"]} in runtime_rule_schema["not"]["anyOf"]
-    assert ee_schema["properties"]["mode"]["enum"] == ["strategy_first", "legacy_asset_only"]
+    assert ee_schema["properties"]["mode"]["enum"] == ["strategy_first"]
     assert ee_schema["additionalProperties"] is False
     assert "fallbackPolicy" in ee_schema["required"]
     assert ee_schema["properties"]["fallbackPolicy"]["required"] == ["whenRuleUnsupported"]
@@ -517,18 +555,23 @@ def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
     assert graph_contract["nodeConfigRequirements"]["decision.signal_rule_engine"]["required"] == [
         "config.strategyType"
     ]
-    assert graph_contract["disallowedNodeTypesForGeneratedWorkflows"] == ["decision.coded_signal"]
+    assert graph_contract["generatedWorkflowNodeTypes"].startswith("Use node types from node_registry.json")
+    assert "decision.signal_rule_engine" in graph_contract["codedSignalMigration"]
+    assert "sourceWorkspaceId" not in summary["metadataAllowedKeys"]
     risk_rules = summary["runtimeSpecs"]["riskSpec"]["runtimeRules"]
     ee_rules = summary["runtimeSpecs"]["eeSpec"]["strategyEERules"]
     order_spec = summary["runtimeSpecs"]["orderSpec"]
     simulation_spec = summary["simulationSpec"]
-    assert risk_rules["requiredRuleKey"] == "type"
-    assert risk_rules["supportedRuleTypes"] == sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES)
+    implemented_risk_rule_types = SUPPORTED_RUNTIME_RISK_RULE_TYPES - UNIMPLEMENTED_RISK_SPEC_SETTINGS
+    assert risk_rules["runtimeRuleKey"] == "type"
+    assert risk_rules["supportedRuleTypes"] == sorted(implemented_risk_rule_types)
     assert risk_rules["supportedRuleScopes"] == {
-        rule_type: sorted(scopes) for rule_type, scopes in sorted(SUPPORTED_RUNTIME_RISK_RULE_SCOPES.items())
+        rule_type: sorted(scopes)
+        for rule_type, scopes in sorted(SUPPORTED_RUNTIME_RISK_RULE_SCOPES.items())
+        if rule_type not in UNIMPLEMENTED_RISK_SPEC_SETTINGS
     }
     assert "environment_gate" in risk_rules["unsupportedExamples"]
-    assert ee_rules["requiredRuleKey"] == "ruleId"
+    assert ee_rules["runtimeRuleKey"] == "ruleId"
     assert ee_rules["supportedRuleIds"] == sorted(SUPPORTED_EE_RULE_IDS)
     assert "fixed_atr_hard_stop" in ee_rules["unsupportedExamples"]
     assert order_spec["schemaVersion"] == "order.v2"
@@ -574,7 +617,13 @@ def test_workflow_revision_includes_schema_context_attachments() -> None:
         "workflow_spec_summary.json",
     ]
     assert "workflow_schema.json" in variables["revision_generation_hint"]
-    assert "不得生成 mode=research" in variables["revision_generation_hint"]
+    assert "riskSpec 字段集合使用" in variables["revision_generation_hint"]
+    assert "eeSpec 显式声明 strategyEESpec" in variables["revision_generation_hint"]
+    assert "workflow.metadata 只使用 workflow_spec_summary.json 的 metadataAllowedKeys" in variables["revision_generation_hint"]
+    assert "禁止" not in variables["revision_generation_hint"]
+    assert "不要" not in variables["revision_generation_hint"]
+    assert "不得" not in variables["revision_generation_hint"]
+    assert "SPEC V2" not in variables["revision_generation_hint"]
 
 
 def test_workflow_revision_command_body_becomes_latest_user_request() -> None:
@@ -730,6 +779,11 @@ class _MemoryRunStoreForCancel:
     async def append_event(self, run_id: str, event: AgentRunEvent) -> AgentRunEvent:
         self.events.append(event.model_copy(deep=True))
         return event.model_copy(deep=True)
+
+    def list_events(self, run_id: str) -> list[AgentRunEvent]:
+        if run_id != self.run.run_id:
+            raise KeyError(run_id)
+        return [event.model_copy(deep=True) for event in self.events]
 
 
 class _MemorySessionStoreForCancel:

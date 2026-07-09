@@ -229,17 +229,17 @@ def _build_attachment_context_hint(files: list[dict[str, Any]]) -> str:
     formatted_names = "、".join(f"`{name}`" for name in names)
     return (
         f"本次请求包含 {len(names)} 个附件：{formatted_names}。"
-        " 附件是本次任务的权威上下文；不得声称没有附件，也不要引用未在清单中的附件。"
+        " 附件是本次任务的权威上下文；回答和输出仅引用清单中的附件。"
     )
 
 
 def _build_workflow_generation_attachment_purpose(files: list[dict[str, Any]]) -> str:
     purposes = {
         "strategy_intent.json": "本次 workflow draft 的权威策略需求来源。",
-        "related_workflow.json": "相关 workflow 上下文参考，不是必须保留 workflowId 的修订目标。",
+        "related_workflow.json": "相关 workflow 上下文参考；新草稿使用 target_workflow_id。",
         "node_registry.json": "可用节点、inputContracts、outputContract、fromPath/toInputKey 约束。",
-        "workflow_schema.json": "必须严格遵守的最新 SPEC V2 workflow JSON Schema；输出字段名以它为准。",
-        "workflow_spec_summary.json": "SPEC V2 workflow 图结构、运行规格、安全与版本语义约束。",
+        "workflow_schema.json": "必须严格遵守的当前版 workflow JSON Schema；输出字段名以它为准。",
+        "workflow_spec_summary.json": "当前版 workflow 图结构、运行规格、安全与版本语义约束。",
     }
     lines = [
         f"- `{name}`: {purposes[name]}"
@@ -254,14 +254,15 @@ def _build_workflow_generation_attachment_purpose(files: list[dict[str, Any]]) -
 
 def _build_workflow_generation_hint(*, has_related_workflow: bool) -> str:
     related_workflow_hint = (
-        " related_workflow.json 仅可作为相似历史参考，不是保留 workflowId 的修订目标。"
+        " related_workflow.json 作为相似历史参考；新草稿使用 target_workflow_id。"
         if has_related_workflow
         else ""
     )
     return (
-        "按附件生成新的完整 SPEC V2 workflow JSON，不要生成 patch。"
-        " 以 strategy_intent.json 为权威需求来源；workflow_schema.json、node_registry.json、workflow_spec_summary.json 是字段、节点和运行规格约束来源。"
-        " timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步；symbol 同步到 executionProfile、universeSpec、subscriptions 和 market_bars。"
+        "按附件生成完整当前版 Strategy Studio workflow JSON。"
+        " strategy_intent.json 为权威需求来源；workflow_schema.json、node_registry.json、workflow_spec_summary.json 约束字段/节点/运行规格。"
+        " workflow.metadata 只使用 workflow_spec_summary.json 的 metadataAllowedKeys。"
+        " timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步；symbol 同步到 executionProfile/universeSpec/subscriptions/market_bars。"
         " decision.signal_rule_engine 必须设置非空 config.strategyType。"
         f"{related_workflow_hint}"
     )
@@ -282,6 +283,14 @@ _STRATEGY_STUDIO_V2_INTENT_WITH_ALGORITHM_MODULE = "agents_strategy_studio_v2_in
 _STRATEGY_STUDIO_V2_WORKFLOW_GENERATION_MODULE = "agents_strategy_studio_v2_workflow_generation"
 _STRATEGY_STUDIO_V2_WORKFLOW_REVISION_MODULE = "agents_strategy_studio_v2_workflow_revision"
 _STRATEGY_STUDIO_V2_WORKFLOW_EVALUATION_MODULE = "agents_strategy_studio_v2_workflow_evaluation"
+_WORKFLOW_METADATA_REMOVED_KEYS = frozenset(
+    {
+        "sourceWorkspaceId",
+        "sourceWorkspace",
+        "source_workspace_id",
+        "source_workspace",
+    }
+)
 
 _WORKFLOW_REVISION_COMMAND_GOALS = {
     "/modify_workflow": "general",
@@ -1039,6 +1048,7 @@ class AgentsService:
             revised_workflow,
             self._build_workflow_revision_description_note(session),
         )
+        revised_workflow = self._strip_removed_workflow_metadata(revised_workflow)
         validation = await self._validate_workflow_content(workflow_id, revised_workflow)
         if not bool(validation.get("ok")):
             raise RuntimeError(f"workflow revision validation failed: {validation.get('issues')}")
@@ -1151,6 +1161,7 @@ class AgentsService:
             current_workflow,
             str(evaluation.get("descriptionNote") or ""),
         )
+        revised_workflow = self._strip_removed_workflow_metadata(revised_workflow)
         validation = await self._validate_workflow_content(workflow_id, revised_workflow)
         if not bool(validation.get("ok")):
             raise RuntimeError(f"workflow evaluation description validation failed: {validation.get('issues')}")
@@ -1555,21 +1566,21 @@ class AgentsService:
         hints = {
             "ee_spec": (
                 "本次只优化 runtimeSpecs.eeSpec，判断当前 Exit Engine 是否符合 workflow 的交易逻辑。"
-                " 除非用户明确要求，不要改节点、边、riskSpec、orderSpec 或 simulationSpec。"
+                " 用户明确要求时可同步调整节点、边、riskSpec、orderSpec 或 simulationSpec。"
             ),
             "risk_spec": (
                 "本次只优化 runtimeSpecs.riskSpec，推荐适合该交易逻辑和标的/timeframe 的风控类型与规则。"
-                " 除非用户明确要求，不要改节点、边、eeSpec、orderSpec 或 simulationSpec。"
+                " 用户明确要求时可同步调整节点、边、eeSpec、orderSpec 或 simulationSpec。"
             ),
             "workflow_nodes": (
                 "本次聚焦 workflow 节点与边，检查交易逻辑是否可行、合理、可回测，并只修改必要的节点/连线/节点配置。"
-                " 除非节点逻辑需要同步 runtimeSpecs，否则不要改 Risk/EE/Order/Simulation 配置。"
+                " 节点逻辑需要同步 runtimeSpecs 时，同时更新 Risk/EE/Order/Simulation 配置。"
             ),
             "workflow_logic_review": (
-                "本次只评估 workflow 节点交易逻辑是否具有可行性、合理性和可回测性，并给出修改建议。不要应用配置修改。"
+                "本次只评估 workflow 节点交易逻辑是否具有可行性、合理性和可回测性，并给出修改建议。输出保持评估结论。"
             ),
             "runtime_review": (
-                "本次只评估 Risk Policy、Exit Engine、Order Spec、Simulation 四类运行配置是否匹配当前 workflow。不要应用配置修改。"
+                "本次只评估 Risk Policy、Exit Engine、Order Spec、Simulation 四类运行配置是否匹配当前 workflow。输出保持评估结论。"
             ),
         }
         return hints.get(
@@ -1719,14 +1730,15 @@ class AgentsService:
             "request_context_hint": attachment_context_hint,
             "attachment_context_hint": attachment_context_hint,
             "revision_generation_hint": (
-                "这是对现有 SPEC V2 workflow 的定向修改，不是重建整个 workflow。"
+                "这是对现有当前版 Strategy Studio workflow 的定向修改，输出修改后的完整 workflow 对象。"
                 " 当前 workflow JSON 是事实来源，workflow_schema.json 是字段和 required 约束，workflow_spec_summary.json 是 Risk/EE/Order/Simulation 支持项摘要。"
-                " 命令后的用户目标是本次任务边界；只实现该目标，保留未被明确要求修改的字段、节点、边、runtime specs、simulation specs 和 metadata。"
+                " 命令后的用户目标是本次任务边界；只实现该目标，保留本次目标之外的字段、节点、边、runtime specs、simulation specs 和 metadata。"
+                " workflow.metadata 只使用 workflow_spec_summary.json 的 metadataAllowedKeys。"
                 " Risk Policy、Exit Engine、Order Spec、Simulation 对应字段分别是 runtimeSpecs.riskSpec、runtimeSpecs.eeSpec、runtimeSpecs.orderSpec、simulationSpec。"
                 " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
-                " riskSpec.mode 只能是 strategy_first、legacy_first 或 global_only；不得生成 mode=research、strategyRisk、guards、riskGuards 或 policy 字段。"
-                " eeSpec.mode 只能是 strategy_first；必须显式声明 strategyEESpec；不得生成 legacyAssetEESpec、templates、exits、guards、strategyExit 或 exitRules 字段。"
-                " 如果本次目标涉及节点或连线，必须严格遵循 node_registry.json 中 outputContract/inputContracts；未附带 node_registry.json 时不得改节点和边。"
+                " riskSpec.mode 只能是 strategy_first、legacy_first 或 global_only；riskSpec 字段集合使用 schemaVersion/riskSpecId/enabled/mode/scope/target/fallbackPolicy/rules/arbitration/telemetry/strategyRules/assetRules/globalRules。"
+                " eeSpec.mode 只能是 strategy_first；eeSpec 显式声明 strategyEESpec，字段集合使用 schemaVersion/eeSpecId/enabled/mode/strategyEESpec/fallbackPolicy。"
+                " 如果本次目标涉及节点或连线，必须严格遵循 node_registry.json 中 outputContract/inputContracts；节点和边只在 node_registry.json 附带时按目标修改。"
                 " 如变更 symbol/timeframe 或 Risk/EE/Order/Simulation template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
         }
@@ -2008,6 +2020,26 @@ class AgentsService:
                 "agentId": {"type": ["string", "null"]},
             },
         }
+        workflow_metadata_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "generatedFromAgent": {"type": "boolean"},
+                "generatedFrom": {"type": "string"},
+                "strategyIntentSource": {"type": "string"},
+                "strategyIntentSummary": {"type": "string"},
+                "researchSourceId": {"type": "string"},
+                "researchSourceType": {"type": "string"},
+                "researchSourceTitle": {"type": "string"},
+                "researchSourceUrl": {"type": "string"},
+                "researchEvaluationId": {"type": ["string", "null"]},
+                "generatedFromResearch": {"type": "boolean"},
+                "linkedWorkflowId": {"type": "string"},
+                "sourceDraftWorkflowId": {"type": "string"},
+                "provisionedDefault": {"type": "string"},
+                "sourceWorkflowId": {"type": "string"},
+            },
+        }
         node_schema = {
             "type": "object",
             "additionalProperties": False,
@@ -2080,8 +2112,8 @@ class AgentsService:
         }
         return {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://strategy-studio.local/schemas/spec-v2-workflow.schema.json",
-            "title": "Strategy Studio SPEC V2 Workflow",
+            "$id": "https://strategy-studio.local/schemas/current-workflow.schema.json",
+            "title": "Strategy Studio Current Workflow",
             "type": "object",
             "additionalProperties": True,
             "required": ["workflow"],
@@ -2167,7 +2199,7 @@ class AgentsService:
                         "layout": {"type": "object"},
                         "uiLayout": {"type": "object"},
                         "settings": {"type": "object"},
-                        "metadata": {"type": "object"},
+                        "metadata": workflow_metadata_schema,
                         "origin": origin_schema,
                         "packageBinding": {"type": "object"},
                     },
@@ -2186,7 +2218,24 @@ class AgentsService:
             if rule_type not in UNIMPLEMENTED_RISK_SPEC_SETTINGS
         }
         return {
-            "schema": "Strategy Studio SPEC V2 workflow draft",
+            "schema": "Strategy Studio current workflow draft",
+            "workflowSchemaFamily": "current_strategy_studio_workflow",
+            "metadataAllowedKeys": [
+                "generatedFromAgent",
+                "generatedFrom",
+                "strategyIntentSource",
+                "strategyIntentSummary",
+                "researchSourceId",
+                "researchSourceType",
+                "researchSourceTitle",
+                "researchSourceUrl",
+                "researchEvaluationId",
+                "generatedFromResearch",
+                "linkedWorkflowId",
+                "sourceDraftWorkflowId",
+                "provisionedDefault",
+                "sourceWorkflowId",
+            ],
             "requiredTopLevelFields": [
                 "workflowId",
                 "name",
@@ -2222,8 +2271,8 @@ class AgentsService:
                 "decisionNodesAreNotFinalOutputs": [
                     "decision.signal_rule_engine",
                 ],
-                "disallowedNodeTypesForGeneratedWorkflows": ["decision.coded_signal"],
-                "codedSignalPolicy": "Do not generate or retain decision.coded_signal in agent-created research/backtest workflows. Migrate existing coded nodes to feature.indicator_pack plus decision.signal_rule_engine, and place unsupported residual logic in notes/migrationDiff.requiresReview.",
+                "generatedWorkflowNodeTypes": "Use node types from node_registry.json; agent-created research/backtest workflows use feature.indicator_pack plus decision.signal_rule_engine for vectorized signal computation.",
+                "codedSignalMigration": "Existing coded signal logic maps to feature.indicator_pack plus decision.signal_rule_engine, with unsupported residual logic recorded in notes/migrationDiff.requiresReview.",
                 "nodeConfigRequirements": {
                     "decision.signal_rule_engine": {
                         "required": ["config.strategyType"],
@@ -2253,7 +2302,7 @@ class AgentsService:
                         "runtimeSpecs.eeSpec.strategyEESpec.layers.*[].params.monitorTimeframe",
                         "simulationSpec.*.timeframe",
                     ],
-                    "conflictPolicy": "Do not infer a primary timeframe by choosing the smallest value. If market bars nodes disagree, or a non-market-data node config.timeframe disagrees with the market data timeframe, report the exact field paths as validation/migrationDiff errors.",
+                    "conflictPolicy": "Primary timeframe comes from matching market bars nodes and dataSubscriptionSpec. When field values disagree, report exact field paths as validation/migrationDiff errors.",
                     "defaultWhenUnknown": DEFAULT_WORKFLOW_TIMEFRAME,
                 },
             },
@@ -2277,12 +2326,11 @@ class AgentsService:
                         "assetRules",
                         "globalRules",
                     ],
-                    "forbiddenFields": ["strategyRisk", "guards", "riskGuards", "policy"],
+                    "fieldSet": "schemaVersion, riskSpecId, enabled, mode, scope, target, fallbackPolicy, rules, arbitration, telemetry, strategyRules, assetRules, globalRules",
                     "mustDeclare": ["fallbackPolicy.whenStrategyRiskMissing"],
                     "runtimeRules": {
                         "field": "rules",
-                        "requiredRuleKey": "type",
-                        "forbiddenRuleKeys": ["ruleType", "ruleId"],
+                        "runtimeRuleKey": "type",
                         "supportedRuleTypes": supported_risk_rule_types,
                         "supportedRuleScopes": supported_risk_rule_scopes,
                         "unsupportedExamples": [
@@ -2304,11 +2352,11 @@ class AgentsService:
                     "mustDeclare": ["fallbackPolicy.whenRuleUnsupported"],
                     "strategyEERules": {
                         "field": "strategyEESpec.layers",
-                        "requiredRuleKey": "ruleId",
+                        "runtimeRuleKey": "ruleId",
                         "supportedRuleIds": sorted(SUPPORTED_EE_RULE_IDS),
                         "unsupportedExamples": ["fixed_atr_hard_stop", "fixed_one_r_take_profit"],
                     },
-                    "forbiddenFields": ["templates", "exits", "guards", "strategyExit", "exitRules"],
+                    "fieldSet": "schemaVersion, eeSpecId, enabled, mode, strategyEESpec, fallbackPolicy",
                 },
                 "orderSpec": {
                     "required": True,
@@ -2330,12 +2378,12 @@ class AgentsService:
                 "purpose": "research/backtest initial screening",
             },
             "safety": [
-                "Do not enable live trading in generated drafts.",
-                "Do not generate broker bracket, stop, or take-profit real orders.",
-                "Use research-safe defaults unless Strategy Intent explicitly provides reviewed production constraints.",
+                "Generated drafts use research-safe runtime settings.",
+                "Generated drafts express stop and take-profit behavior through Risk/EE/Simulation specs.",
+                "Reviewed production constraints come from explicit Strategy Intent inputs.",
             ],
             "versioning": [
-                "Do not encode V1/V2/V3/coded v1 in workflow name.",
+                "Workflow names describe the strategy idea and market context.",
                 "workflow.workflowId must equal target_workflow_id.",
             ],
         }
@@ -2407,14 +2455,14 @@ class AgentsService:
             "request_context_hint": attachment_context_hint,
             "attachment_context_hint": attachment_context_hint,
             "evaluation_generation_hint": (
-                "只评估当前 SPEC V2 workflow，不要修改节点、边、runtimeSpecs、simulationSpec 或其他业务配置。"
+                "只评估当前版 Strategy Studio workflow，输出结构化评估结论。"
                 " 命令后的用户目标是本次评估边界；必须基于附件 current_workflow.json 输出结构化评估结论。"
-                " 如果目标没有限定方向，覆盖 Risk Policy、Exit Engine、Order Spec、Simulation 四类配置。"
+                " 目标为全量评估时，覆盖 Risk Policy、Exit Engine、Order Spec、Simulation 四类配置。"
                 " 输出 JSON 必须额外包含 recommendedOrderRules 与 recommendedSimulationRules 两个字符串数组；"
                 " recommendedOrderRules 至少 1 条，必须评估 orderSpec 的订单类型、TIF、滑点、报价新鲜度、无报价拒单、限价/市价保护、人工复核或 live 权限；"
                 " recommendedSimulationRules 至少 1 条，必须评估 simulationSpec 的 enabled/profile/dataSource/executionModel/slippage/commission/useRiskSpec/useEESpec/useOrderSpec 与仿真验收缺口。"
                 " descriptionNote 必须是一段可追加到 workflow.description 的中文结论，包含策略劣势、Risk 建议、EE 建议、Order 建议、Simulation 建议、人工复核风险点。"
-                " 不得声称已应用配置修改；只有后续 apply_workflow_revision 才能写回。"
+                " 结论必须声明本次输出为评估建议，后续 apply_workflow_revision 负责写回。"
             ),
         }
 
@@ -2768,7 +2816,7 @@ class AgentsService:
     ) -> dict[str, Any]:
         updated = copy.deepcopy(dict(workflow))
         updated["description"] = self._append_description_note(updated.get("description"), note)
-        return updated
+        return self._strip_removed_workflow_metadata(updated)
 
     @staticmethod
     def _should_attach_request(content: str) -> bool:
@@ -2968,6 +3016,7 @@ class AgentsService:
                 actions=self._build_contextual_actions(session),
                 state="awaiting_manual_workflow_revision",
             )
+        workflow_content = self._strip_removed_workflow_metadata(workflow_content)
         validation = await self._validate_workflow_content(workflow_id, workflow_content)
         if not bool(validation.get("ok")):
             return await self._append_assistant_message(
@@ -3324,11 +3373,24 @@ class AgentsService:
         metadata_payload = dict(existing_metadata) if isinstance(existing_metadata, Mapping) else {}
         if metadata:
             metadata_payload.update(dict(metadata))
+        for key in _WORKFLOW_METADATA_REMOVED_KEYS:
+            metadata_payload.pop(key, None)
         workflow["metadata"] = metadata_payload
         normalize_workflow_payload_timeframes(workflow)
         self._normalize_workflow_payload_symbols(workflow)
         self._normalize_signal_rule_engine_feature_edges(workflow)
-        return workflow
+        return self._strip_removed_workflow_metadata(workflow)
+
+    @staticmethod
+    def _strip_removed_workflow_metadata(workflow: Mapping[str, Any]) -> dict[str, Any]:
+        sanitized = copy.deepcopy(dict(workflow))
+        metadata = sanitized.get("metadata")
+        if isinstance(metadata, Mapping):
+            metadata_payload = dict(metadata)
+            for key in _WORKFLOW_METADATA_REMOVED_KEYS:
+                metadata_payload.pop(key, None)
+            sanitized["metadata"] = metadata_payload
+        return sanitized
 
     @staticmethod
     def _workflow_draft_session_metadata(session: AgentChatSession) -> dict[str, Any]:
@@ -3614,7 +3676,7 @@ class AgentsService:
         workflow_id: str,
         workflow: Mapping[str, Any],
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"workflow": workflow}
+        payload: dict[str, Any] = {"workflow": self._strip_removed_workflow_metadata(workflow)}
         return await self._strategy_studio_request(
             "PUT",
             f"/strategy-studio/workflows/{workflow_id}",
@@ -3698,14 +3760,14 @@ class AgentsService:
         if action_id == "generate_workflow":
             return (
                 f"`{action_id}` 执行失败：{normalized_error}\n"
-                "你可以点击 `Regenerate Workflow` 重新生成；也可以直接发送完整 SPEC V2 Workflow JSON，"
+                "你可以点击 `Regenerate Workflow` 重新生成；也可以直接发送完整当前版 Workflow JSON，"
                 "系统会把它作为 Workflow draft，等待你点击 `Save Workflow` 后再写入数据库。"
             )
         if action_id == "modify_workflow":
             return (
                 f"`{action_id}` 执行失败：{normalized_error}\n"
                 "你可以继续描述修改需求，系统会重新生成 `Workflow` 修订稿；"
-                "也可以直接发送完整 SPEC V2 Workflow JSON，系统会识别、校验并作为修订稿处理。"
+                "也可以直接发送完整当前版 Workflow JSON，系统会识别、校验并作为修订稿处理。"
             )
         if action_id == "evaluate_workflow":
             return (

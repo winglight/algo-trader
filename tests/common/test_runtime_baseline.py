@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from src.common.runtime_baseline import (
     build_backtest_runtime_baseline_artifact,
@@ -117,6 +118,32 @@ def test_bundle_hydrates_runtime_baseline_from_manifest_metrics_spec() -> None:
     assert bundle.runtime_baseline is not None
     assert bundle.runtime_baseline.source_type == "backtest"
     assert bundle.runtime_baseline.baseline["tradeCount"] == 3
+
+
+def test_strategy_package_bundle_rejects_source_workspace_id_metadata() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        StrategyPackageBundle.model_validate(
+            {
+                "manifest": {"metadata": {"workflowId": "wf-1"}},
+                "normalizedSpec": {
+                    "metadata": {
+                        "workflowId": "wf-1",
+                        "sourceWorkspaceId": None,
+                        "name": "Workflow 1",
+                    },
+                },
+                "releaseMetadata": {
+                    "packageKey": "pkg",
+                    "versionLabel": "v1",
+                    "specHash": "hash",
+                    "compilerVersion": "test",
+                    "exportedAt": "2026-06-10T01:00:00Z",
+                    "exportedBy": "test",
+                },
+            }
+        )
+
+    assert "normalizedSpec.metadata.sourceWorkspaceId" in str(exc_info.value)
 
 
 @pytest.mark.asyncio

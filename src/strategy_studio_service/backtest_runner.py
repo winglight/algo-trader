@@ -748,7 +748,7 @@ class StudioBacktestRunner:
         state = _RunState(request=request, summary=summary)
         self._runs[run_id] = state
         await self._persist_run_now(run_id)
-        state.task = asyncio.create_task(self._run_via_user_worker_queue(run_id))
+        state.task = self._create_run_task(run_id)
         return summary
 
     async def _resolve_backtest_workflow(self, request: StudioBacktestRunCreateRequest) -> Any:
@@ -768,7 +768,7 @@ class StudioBacktestRunner:
 
     async def _run_via_user_worker_queue(self, run_id: str) -> None:
         state = self._state(run_id)
-        user_key = self._studio_service.resolve_worker_user_key(context=state.request.worker_context)
+        user_key = self._studio_service.resolve_worker_user_key(worker_context=state.request.worker_context)
 
         async def _run() -> None:
             if self._studio_service.is_worker_pool_enabled():
@@ -784,6 +784,39 @@ class StudioBacktestRunner:
             run=_run,
             context=state.request.worker_context,
         )
+
+    def _create_run_task(self, run_id: str) -> asyncio.Task[None]:
+        task = asyncio.create_task(
+            self._run_via_user_worker_queue(run_id),
+            name=f"studio-backtest-run:{run_id}",
+        )
+
+        def _log_task_result(done: asyncio.Task[None]) -> None:
+            try:
+                done.result()
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                state = self._runs.get(run_id)
+                if state is not None and state.summary.status in {"queued", "running"}:
+                    now = datetime.now(UTC)
+                    state.summary.status = "failed"
+                    state.summary.status_message = f"Backtest scheduler failed: {exc}"
+                    state.summary.error = str(exc)
+                    state.summary.finished_at = now
+                    state.summary.updated_at = now
+                    state.logs.append(
+                        StudioBacktestLogEntry(
+                            timestamp=now,
+                            level="error",
+                            message=f"Backtest scheduler failed: {exc}",
+                            context={},
+                        )
+                    )
+                    self._persist_state(run_id)
+
+        task.add_done_callback(_log_task_result)
+        return task
 
     async def _refresh_persisted_run_summary(self, run_id: str) -> None:
         if self._repository is None:
@@ -3879,25 +3912,27 @@ class StudioBacktestRunner:
     async def _load_persisted_runs(self) -> None:
         if self._repository is None:
             return
+        pending_run_ids: list[str] = []
         for request, summary in await self._repository.load_states():
             try:
                 logs: list[StudioBacktestLogEntry] = []
-                interrupted = summary.status in {"queued", "running"}
+                should_requeue = summary.status in {"queued", "running"}
                 if summary.status in {"queued", "running"}:
-                    summary.status = "cancelled"
+                    summary.status = "queued"
                     summary.progress = (
                         min(0.99, summary.processed_bars / summary.total_bars)
                         if summary.total_bars > 0
                         else summary.progress
                     )
-                    summary.status_message = "Backtest interrupted by service restart."
-                    summary.finished_at = summary.finished_at or datetime.now(UTC)
+                    summary.status_message = "Backtest requeued after Strategy Studio service restart."
+                    summary.started_at = None
+                    summary.finished_at = None
                     summary.updated_at = datetime.now(UTC)
                     logs.append(
                         StudioBacktestLogEntry(
                             timestamp=datetime.now(UTC),
                             level="warn",
-                            message="Backtest interrupted by service restart.",
+                            message="Backtest requeued after Strategy Studio service restart.",
                             context={},
                         )
                     )
@@ -3914,10 +3949,15 @@ class StudioBacktestRunner:
                     next_log_index=len(logs),
                     persisted_trade_count=0,
                 )
-                if interrupted:
+                if should_requeue:
                     await self._persist_run_now(summary.run_id)
+                    pending_run_ids.append(summary.run_id)
             except Exception:
                 continue
+        for run_id in pending_run_ids:
+            state = self._runs.get(run_id)
+            if state is not None and (state.task is None or state.task.done()):
+                state.task = self._create_run_task(run_id)
 
     def _persist_state(self, run_id: str, *, include_request: bool = False, include_report: bool = False) -> None:
         state = self._runs.get(run_id)
