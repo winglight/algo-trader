@@ -2467,14 +2467,9 @@ class AgentsService:
             "request_context_hint": attachment_context_hint,
             "attachment_context_hint": attachment_context_hint,
             "evaluation_generation_hint": (
-                "只评估当前版 Strategy Studio workflow，输出结构化评估结论。"
-                " 命令后的用户目标是本次评估边界；必须基于附件 current_workflow.json 输出结构化评估结论。"
-                " 目标为全量评估时，覆盖 Risk Policy、Exit Engine、Order Spec、Simulation 四类配置。"
-                " 输出 JSON 必须额外包含 recommendedOrderRules 与 recommendedSimulationRules 两个字符串数组；"
-                " recommendedOrderRules 至少 1 条，必须评估 orderSpec 的订单类型、TIF、滑点、报价新鲜度、无报价拒单、限价/市价保护、人工复核或 live 权限；"
-                " recommendedSimulationRules 至少 1 条，必须评估 simulationSpec 的 enabled/profile/dataSource/executionModel/slippage/commission/useRiskSpec/useEESpec/useOrderSpec 与仿真验收缺口。"
-                " descriptionNote 必须是一段可追加到 workflow.description 的中文结论，包含策略劣势、Risk 建议、EE 建议、Order 建议、Simulation 建议、人工复核风险点。"
-                " 结论必须声明本次输出为评估建议，后续 apply_workflow_revision 负责写回。"
+                "基于 current_workflow.json 做结构化评估。"
+                " 全量评估覆盖 Risk、EE、Order、Simulation；按输出 schema 填写建议数组和 descriptionNote。"
+                " 结论保持评估建议语义，后续 apply_workflow_revision 负责写回。"
             ),
         }
 

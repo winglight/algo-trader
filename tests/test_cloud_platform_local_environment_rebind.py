@@ -49,6 +49,17 @@ def _principal_with_strategy_spec() -> Principal:
     return principal
 
 
+def _platform_admin_principal() -> Principal:
+    principal = _principal()
+    principal.roles = ["platform_admin"]
+    principal.entitlements = {
+        **principal.entitlements,
+        "local_environment.max_count": 0,
+    }
+    principal.isAdmin = True
+    return principal
+
+
 def test_rebinding_local_environment_revokes_old_runtime_credentials() -> None:
     store = MemoryPlatformStateStore()
     principal = _principal()
@@ -158,3 +169,25 @@ def test_runtime_lease_renew_and_heartbeat_refresh_current_entitlements() -> Non
     )
     assert "strategy_spec" in renewed["allowedServices"]
     assert renewed["entitlements"]["local_trading.services"] == ["strategy_spec"]
+
+
+def test_platform_admin_role_has_unlimited_local_environment_bindings() -> None:
+    store = MemoryPlatformStateStore()
+    principal = _platform_admin_principal()
+
+    first = store.bind_local_environment(
+        principal=principal,
+        fingerprint="sha256:fingerprint-1",
+        name="Local install 1",
+        metadata={"installId": "inst_1"},
+    )
+    second = store.bind_local_environment(
+        principal=principal,
+        fingerprint="sha256:fingerprint-2",
+        name="Local install 2",
+        metadata={"installId": "inst_2"},
+    )
+
+    assert first["status"] == "active"
+    assert second["status"] == "active"
+    assert len(store.local_environments_for_principal(principal)) == 2
