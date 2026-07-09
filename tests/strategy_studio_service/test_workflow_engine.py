@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.common.market_data.api import MarketDataServiceClient
 from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS, WORKFLOW_NODE_TYPES
 from src.common.schemas import StrategySpecDocument
 from src.common.strategy_semantics import emit_trendtracker_state_machine_signals
@@ -1603,6 +1604,39 @@ async def test_market_bars_node_reads_market_data_history_cache() -> None:
     assert market_data_client.calls
     assert market_data_client.calls[0]["source"] == "cache"
     assert market_data_client.calls[0]["schedule_backfill"] is False
+
+
+@pytest.mark.asyncio
+async def test_market_bars_node_reads_local_cache_when_market_data_endpoint_missing() -> None:
+    class _LocalProvider:
+        async def fetch_bars(self, symbol, timeframe, *, start=None, end=None):
+            return _build_bars(80)
+
+    market_data_client = MarketDataServiceClient("")
+    engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
+    engine._get_local_bar_provider = lambda: _LocalProvider()  # type: ignore[method-assign]
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-local-cache-no-market-data-url",
+        name="Local Cache No Market Data URL",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 50},
+            ),
+        ],
+        edges=[],
+        outputNodeId="bars",
+    )
+
+    run = await engine.run(workflow)
+
+    bars_run = next(item for item in run.node_runs if item.node_id == "bars")
+    assert run.status == "completed"
+    assert market_data_client.base_url == ""
+    assert bars_run.output["source"] == "local_parquet"
+    assert bars_run.output["stats"]["rows"] == 50
 
 
 @pytest.mark.asyncio

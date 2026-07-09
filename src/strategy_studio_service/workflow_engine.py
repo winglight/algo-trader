@@ -2003,8 +2003,9 @@ class StrategyStudioWorkflowEngine:
         )
         start = datetime.fromtimestamp(end.timestamp() - requested_window_seconds, UTC)
 
-        # Small windows go through the market-data API; larger windows read local Parquet first.
-        if lookback_bars < prefer_local_threshold:
+        # Small windows use the market-data API only when a service endpoint is available.
+        # Cloud Studio can run from mounted local cache data without depending on that service.
+        if lookback_bars < prefer_local_threshold and self._market_data_api_available():
             api_result = await self._load_bars_from_api(
                 symbol=symbol,
                 timeframe=timeframe,
@@ -2055,8 +2056,8 @@ class StrategyStudioWorkflowEngine:
                 "minimumRequiredBars": required_lookback,
             }
 
-        if self._market_data_client is None:
-            raise RuntimeError("Market data client is not configured and local parquet data was insufficient.")
+        if not self._market_data_api_available():
+            raise RuntimeError("Local market data cache was insufficient and market data service is not configured.")
         api_result = await self._load_required_bars_from_api(
             symbol=symbol,
             timeframe=timeframe,
@@ -3726,7 +3727,7 @@ class StrategyStudioWorkflowEngine:
         end: datetime,
         source: str | None = "cache",
     ) -> list[dict[str, Any]]:
-        if self._market_data_client is None:
+        if not self._market_data_api_available():
             return []
         response = await self._market_data_client.fetch_historical(
             symbol=symbol or "",
@@ -3737,6 +3738,15 @@ class StrategyStudioWorkflowEngine:
             schedule_backfill=False,
         )
         return _bars_to_dicts(response.items)
+
+    def _market_data_api_available(self) -> bool:
+        client = self._market_data_client
+        if client is None:
+            return False
+        base_url = getattr(client, "base_url", None)
+        if isinstance(base_url, str):
+            return bool(base_url.strip())
+        return True
 
     async def _load_required_bars_from_api(
         self,

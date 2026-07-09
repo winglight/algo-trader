@@ -3788,6 +3788,9 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const [workflowRun, setWorkflowRun] = useState<StudioWorkflowRunState | null>(null);
   const [workflowRuns, setWorkflowRuns] = useState<StudioWorkflowRunState[]>([]);
   const workflowRunIdRef = useRef<string | null>(null);
+  const workflowRunPollTimerRef = useRef<number | null>(null);
+  const runMenuRef = useRef<HTMLDetailsElement | null>(null);
+  const [isRunMenuOpen, setIsRunMenuOpen] = useState(false);
   const [runNodes, setRunNodes] = useState<StudioWorkflowNodeRun[]>([]);
   const [selectedRunNodeId, setSelectedRunNodeId] = useState<string | null>(null);
   const [selectedRunNodeDetail, setSelectedRunNodeDetail] = useState<StudioWorkflowNodeRun | null>(null);
@@ -3803,6 +3806,16 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   useEffect(() => {
     workflowRunIdRef.current = workflowRun?.runId ?? null;
   }, [workflowRun?.runId]);
+
+  const clearWorkflowRunPolling = useCallback(() => {
+    if (typeof window === 'undefined' || workflowRunPollTimerRef.current === null) {
+      return;
+    }
+    window.clearTimeout(workflowRunPollTimerRef.current);
+    workflowRunPollTimerRef.current = null;
+  }, []);
+
+  useEffect(() => clearWorkflowRunPolling, [clearWorkflowRunPolling]);
 
   const [validationResult, setValidationResult] = useState<StudioWorkflowValidateResponse | null>(null);
   const [bindingResolution, setBindingResolution] = useState<StudioWorkflowBindingResolutionResponse | null>(null);
@@ -3918,6 +3931,31 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     window.localStorage.setItem(key, 'done');
     setCreditIntroOpen(true);
   }, []);
+
+  useEffect(() => {
+    if (!isRunMenuOpen || typeof document === 'undefined') {
+      return undefined;
+    }
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && runMenuRef.current?.contains(target)) {
+        return;
+      }
+      setIsRunMenuOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsRunMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [isRunMenuOpen]);
+
   const flowWrapperRef = useRef<HTMLDivElement | null>(null);
   const agentMessagesRef = useRef<HTMLDivElement | null>(null);
   const agentComposerRef = useRef<HTMLDivElement | null>(null);
@@ -4942,10 +4980,30 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         });
         setSelectedRunNodeDetail(null);
       }
+      return refreshed;
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : 'Failed to refresh workflow run');
+      return null;
     }
   }, [selectedEditorNodeId]);
+
+  const pollWorkflowRunUntilSettled = useCallback((runId: string) => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    clearWorkflowRunPolling();
+    let attempts = 0;
+    const poll = async () => {
+      attempts += 1;
+      const refreshed = await refreshWorkflowRunFromEvent(runId, true);
+      if (!refreshed || refreshed.status === 'completed' || refreshed.status === 'failed' || attempts >= 90) {
+        workflowRunPollTimerRef.current = null;
+        return;
+      }
+      workflowRunPollTimerRef.current = window.setTimeout(poll, attempts < 6 ? 500 : 1000);
+    };
+    workflowRunPollTimerRef.current = window.setTimeout(poll, 500);
+  }, [clearWorkflowRunPolling, refreshWorkflowRunFromEvent]);
 
   useEffect(() => {
     if (activeView !== 'workflows') {
@@ -6151,7 +6209,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     if (!selectedWorkflowId) {
       return;
     }
-    noteCreditConsumption();
+    setIsRunMenuOpen(false);
     setRunningWorkflow(true);
     setError(null);
     try {
@@ -6166,6 +6224,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setSelectedRunNodeId((previous) => previous ?? selectedEditorNodeId ?? workflowDraft?.nodes[0]?.nodeId ?? null);
       setSelectedRunNodeDetail(null);
       setStatus('Workflow run started. Inspect node debug output below the canvas.');
+      pollWorkflowRunUntilSettled(response.run.runId);
     } catch (runError) {
       setError(runError instanceof Error ? runError.message : 'Failed to queue workflow run');
     } finally {
@@ -6177,6 +6236,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     if (!selectedWorkflowId) {
       return;
     }
+    setIsRunMenuOpen(false);
     noteCreditConsumption();
     setBacktestWorkflowId(selectedWorkflowId);
     setBacktestRunId(null);
@@ -6192,6 +6252,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     if (!selectedWorkflowId) {
       return;
     }
+    setIsRunMenuOpen(false);
     noteCreditConsumption();
     setSimulationWorkflowId(selectedWorkflowId);
     setSimulationRunId(null);
@@ -6263,6 +6324,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setError('No workflow is selected for AI debug.');
       return;
     }
+    noteCreditConsumption();
     setAgentBusy(true);
     setAgentDialogError(null);
     try {
@@ -6319,6 +6381,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     selectedRunNodeId,
     selectedRunNodeDetail,
     setError,
+    noteCreditConsumption,
     workflowDraft,
     workflowRun
   ]);
@@ -9163,7 +9226,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                     onClick={() => void openWorkflowDebugAgent()}
                     disabled={!workflowDraft || agentBusy}
                   >
-                    AI Debug
+                    AI Debug <CreditCostMark estimateKey="workflow_ai_debug" estimates={studioCloudConfig?.creditEstimates} />
                   </button>
                 </div>
                 <div
@@ -9221,11 +9284,19 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           >
             Auto Layout
           </button>
-          <details className={styles.runMenu}>
-            <summary className={styles.secondaryButton}>{runningWorkflow ? 'Queueing...' : 'RUN'}</summary>
+          <details ref={runMenuRef} className={styles.runMenu} open={isRunMenuOpen}>
+            <summary
+              className={styles.secondaryButton}
+              onClick={(event) => {
+                event.preventDefault();
+                setIsRunMenuOpen((current) => !current);
+              }}
+            >
+              {runningWorkflow ? 'Queueing...' : 'RUN'}
+            </summary>
             <div className={styles.runMenuItems}>
               <button type="button" onClick={handleRunWorkflow} disabled={runningWorkflow || !selectedWorkflowId}>
-                Run Workflow <CreditCostMark estimateKey="workflow_run" estimates={studioCloudConfig?.creditEstimates} />
+                Run Workflow
               </button>
               <button type="button" onClick={openBacktestModalForWorkflow} disabled={!selectedWorkflowId}>
                 Run Backtest <CreditCostMark estimateKey="backtest_run" estimates={studioCloudConfig?.creditEstimates} />
@@ -10335,7 +10406,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                 onClick={() => void openWorkflowDebugAgent()}
                 disabled={!workflowDraft || agentBusy}
               >
-                AI Debug
+                AI Debug <CreditCostMark estimateKey="workflow_ai_debug" estimates={studioCloudConfig?.creditEstimates} />
               </button>
             </div>
             {nodeDebugResult ? (
