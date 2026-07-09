@@ -564,6 +564,15 @@ class AgentsService:
         )
         return cancelled
 
+    async def retry_run(self, run_id: str) -> AgentActionRun:
+        run = self._run_store.get_run(run_id)
+        if run.status != "failed":
+            return run
+        session = self._session_store.get_session(run.session_id)
+        retry = await self._queue_action_run(session, run.action_id)
+        self._start_action_run(retry.run_id)
+        return retry
+
     def _build_steps(self, action_id: str) -> list[AgentRunStep]:
         templates: dict[str, list[tuple[str, str]]] = {
             "generate_strategy_intent": [

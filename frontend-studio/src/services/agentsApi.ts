@@ -219,6 +219,13 @@ export function cancelAgentRun(runId: string) {
   );
 }
 
+export function retryAgentRun(runId: string) {
+  return requestJson<StudioAgentRun>(
+    `/agents/runs/${encodeURIComponent(runId)}/retry`,
+    { method: 'POST' }
+  );
+}
+
 interface AgentSessionUpdateEvent {
   sessionId: string;
   session: StudioAgentSession;

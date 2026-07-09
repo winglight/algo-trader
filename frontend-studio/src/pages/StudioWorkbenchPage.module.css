@@ -2508,6 +2508,7 @@
 }
 
 .agentMessageBubble {
+  position: relative;
   display: grid;
   gap: 6px;
   max-width: min(78%, 920px);
@@ -2517,6 +2518,10 @@
   border-radius: 14px;
   background: #ffffff;
   color: var(--text-primary);
+}
+
+.agentMessageBubbleCollapsible {
+  padding-bottom: 34px;
 }
 
 .agentRunBubble {
@@ -2566,7 +2571,6 @@
   font-size: 13px;
   line-height: 1.55;
   min-width: 0;
-  cursor: pointer;
 }
 
 .agentMessageContentCollapsed {
@@ -2587,6 +2591,36 @@
   outline: 2px solid rgba(37, 99, 235, 0.45);
   outline-offset: 3px;
   border-radius: 6px;
+}
+
+.agentMessageToggleButton {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  width: 28px;
+  min-width: 28px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.agentMessageToggleButton:hover {
+  border-color: rgba(37, 99, 235, 0.38);
+  background: #eff6ff;
+}
+
+.agentMessageToggleButton:focus-visible {
+  outline: 2px solid rgba(37, 99, 235, 0.45);
+  outline-offset: 2px;
 }
 
 .timelineItem .agentMessageContent {

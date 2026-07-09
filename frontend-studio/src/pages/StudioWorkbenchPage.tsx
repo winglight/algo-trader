@@ -24,6 +24,7 @@ import {
   fetchAgentRuns,
   fetchAgentSessions,
   fetchAgentSession,
+  retryAgentRun,
   subscribeAgentRunEvents,
   subscribeAgentSessionEvents,
   triggerAgentSessionAction,
@@ -284,6 +285,10 @@ const getAgentSessionArtifacts = (session: StudioAgentSession | null): StudioAge
   Array.isArray(session?.artifacts) ? session.artifacts : []
 );
 
+const isAgentMessageCollapsible = (content: string): boolean => (
+  content.length > 180 || content.split(/\r?\n/).length > 3
+);
+
 const getWorkflowIdFromAgentSession = (session: StudioAgentSession | null): string | null => {
   const artifacts = [...getAgentSessionArtifacts(session)].reverse();
   for (const type of ['workflow_apply_result', 'workflow_revision', 'workflow_draft']) {
@@ -351,20 +356,10 @@ const getAgentActionLabel = (session: StudioAgentSession | null, action: Pick<St
 };
 
 const getAgentMessageActions = (message: StudioAgentMessage): StudioAgentAction[] => {
-  if (!message.content.includes('`generate_workflow` 执行失败')) {
+  if (!message.content.includes('执行失败')) {
     return message.actions;
   }
-  return message.actions.map((action) => {
-    if (action.actionId !== 'generate_strategy_intent' && action.command.trim() !== '/generate_strategy_intent') {
-      return action;
-    }
-    return {
-      ...action,
-      actionId: 'generate_workflow',
-      label: '重新生成 Workflow',
-      command: '/generate_workflow'
-    };
-  });
+  return message.actions.filter((action) => action.actionId === 'artifacts' || action.command.trim() === '/artifacts');
 };
 
 const getVisibleAgentRunsForSession = (runs: StudioAgentRun[], session: StudioAgentSession | null): StudioAgentRun[] => {
@@ -447,16 +442,7 @@ const buildAgentRunMessageGroups = (
   }
   const assignedRunIds = new Set<string>();
   const messages = session.messages.filter((message) => !isDefaultAgentWelcomeMessage(message));
-  const failureMessageActionIds = new Set(
-    messages
-      .filter((message) => message.role === 'assistant')
-      .map((message) => {
-        const match = message.content.match(/`([^`]+)` 执行失败/);
-        return typeof match?.[1] === 'string' ? match[1] : null;
-      })
-      .filter((actionId): actionId is string => Boolean(actionId))
-  );
-  const displayRuns = visibleRuns.filter((run) => !(run.status === 'failed' && failureMessageActionIds.has(run.actionId)));
+  const displayRuns = visibleRuns;
   for (const message of messages) {
     const actionId = agentRunAnchorActionId(message);
     if (!actionId) {
@@ -6938,6 +6924,42 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     }
   };
 
+  const handleRetryAgentRun = async (run: StudioAgentRun, scope: 'dialog' | 'history') => {
+    if (scope === 'dialog') {
+      setAgentBusy(true);
+      setAgentDialogError(null);
+    } else {
+      setAgentHistoryBusy(true);
+      setAgentHistoryError(null);
+    }
+    try {
+      const retry = await retryAgentRun(run.runId);
+      setAgentRuns((current) => {
+        const index = current.findIndex((item) => item.runId === retry.runId);
+        if (index < 0) {
+          return [retry, ...current];
+        }
+        const next = current.slice();
+        next[index] = retry;
+        return next;
+      });
+      void refreshAgentRunsForSession(retry.sessionId);
+    } catch (retryError) {
+      const message = retryError instanceof Error ? retryError.message : 'Failed to retry agent run';
+      if (scope === 'dialog') {
+        setAgentDialogError(message);
+      } else {
+        setAgentHistoryError(message);
+      }
+    } finally {
+      if (scope === 'dialog') {
+        setAgentBusy(false);
+      } else {
+        setAgentHistoryBusy(false);
+      }
+    }
+  };
+
   const handleSendAgentHistoryMessage = async () => {
     if (!selectedAgentHistorySession || !agentHistoryPrompt.trim()) {
       return;
@@ -7020,9 +7042,6 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     if (!shouldShowAgentRunProgress(run)) {
       return null;
     }
-    const retryWorkflow = scope === 'dialog'
-      ? () => void handleRunAgentAction({ actionId: 'generate_workflow', command: '/generate_workflow' })
-      : () => void handleRunAgentHistoryAction({ actionId: 'generate_workflow', command: '/generate_workflow' });
     return (
       <div className={styles.agentRunBubble}>
         <div className={styles.agentRunHeader}>
@@ -7053,15 +7072,15 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
             </button>
           </div>
         ) : null}
-        {run.status === 'failed' && run.actionId === 'generate_workflow' ? (
+        {run.status === 'failed' ? (
           <div className={styles.agentRunActions}>
             <button
               type="button"
               className={styles.secondaryButton}
-              onClick={retryWorkflow}
+              onClick={() => void handleRetryAgentRun(run, scope)}
               disabled={scope === 'dialog' ? agentBusy : agentHistoryBusy}
             >
-              Regenerate Workflow
+              Retry
             </button>
           </div>
         ) : null}
@@ -7651,7 +7670,10 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                 <div ref={agentMessagesRef} className={styles.agentMessageList}>
                   {agentSession ? (
                     <>
-                      {agentSession.messages.filter((message) => !isDefaultAgentWelcomeMessage(message)).map((message) => (
+                      {agentSession.messages.filter((message) => !isDefaultAgentWelcomeMessage(message)).map((message) => {
+                        const isExpanded = expandedAgentMessageIds.has(message.messageId);
+                        const isCollapsible = isAgentMessageCollapsible(message.content);
+                        return (
                         <Fragment key={message.messageId}>
                           <div
                             className={clsx(
@@ -7659,7 +7681,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                               message.role === 'user' ? styles.agentMessageRowUser : styles.agentMessageRowAssistant
                             )}
                           >
-                            <div className={styles.agentMessageBubble}>
+                            <div className={clsx(styles.agentMessageBubble, isCollapsible && styles.agentMessageBubbleCollapsible)}>
                               <div className={styles.agentMessageMeta}>
                                 <strong>{message.role === 'user' ? 'user' : 'agent'}</strong>
                                 <span>{formatTime(message.createdAt)}</span>
@@ -7667,23 +7689,25 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                               <div
                                 className={clsx(
                                   styles.agentMessageContent,
-                                  expandedAgentMessageIds.has(message.messageId)
+                                  isExpanded || !isCollapsible
                                     ? styles.agentMessageContentExpanded
                                     : styles.agentMessageContentCollapsed
                                 )}
-                                role="button"
-                                tabIndex={0}
-                                title={expandedAgentMessageIds.has(message.messageId) ? 'Collapse message' : 'Expand message'}
-                                onClick={() => toggleAgentMessageExpanded(message.messageId)}
-                                onKeyDown={(event) => {
-                                  if (event.key === 'Enter' || event.key === ' ') {
-                                    event.preventDefault();
-                                    toggleAgentMessageExpanded(message.messageId);
-                                  }
-                                }}
                               >
                                 {message.content}
                               </div>
+                              {isCollapsible ? (
+                                <button
+                                  type="button"
+                                  className={styles.agentMessageToggleButton}
+                                  onClick={() => toggleAgentMessageExpanded(message.messageId)}
+                                  aria-expanded={isExpanded}
+                                  aria-label={isExpanded ? 'Collapse message' : 'Expand message'}
+                                  title={isExpanded ? 'Collapse message' : 'Expand message'}
+                                >
+                                  ^
+                                </button>
+                              ) : null}
                               {message.attachments?.length ? (
                                 <div className={styles.agentMessageAttachmentList}>
                                   {message.attachments.map((attachment) => (
@@ -7718,7 +7742,8 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                             </div>
                           ))}
                         </Fragment>
-                      ))}
+                        );
+                      })}
                       {agentRunMessageGroups.unanchored.map((run) => (
                         <div key={run.runId} className={clsx(styles.agentMessageRow, styles.agentMessageRowAssistant)}>
                           <div className={styles.agentMessageBubble}>
