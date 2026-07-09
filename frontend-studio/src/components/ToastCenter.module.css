@@ -45,6 +45,7 @@
   gap: 0.4rem;
   align-items: baseline;
   overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
 .statusCode {

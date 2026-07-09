@@ -19,6 +19,7 @@ import {
   fetchWorkflowVersions,
   generateSimulationAiEvaluation,
   saveManualSimulationAiEvaluation,
+  StudioApiError,
   type StudioWorkflowDefinition,
   type StudioWorkflowVersionSummary,
   type StudioMonteCarloAnalysisSummary,
@@ -1072,7 +1073,7 @@ export default function StudioSimulationsPage({
       const response = await fetchSimulationRun(selectedRunId);
       const request = asRecord(response.request);
       if (!Object.keys(request).length) {
-        setError('Current simulation request is not available for prefill.');
+        dispatch(addToast({ message: 'Current simulation request is not available for prefill.', variant: 'warning', duration: 3000 }));
         return;
       }
       setError(null);
@@ -1101,8 +1102,11 @@ export default function StudioSimulationsPage({
       dispatch(addToast({ message: `Started suggested sweep ${response.run.runId}.`, variant: 'success', duration: 3000 }));
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to start suggested sweep';
-      setError(message);
-      dispatch(addToast({ message, variant: 'error', duration: 3000 }));
+      if (err instanceof StudioApiError && err.status && err.status >= 400 && err.status < 500) {
+        dispatch(addToast({ message, variant: 'warning', duration: 3000 }));
+      } else {
+        setError(message);
+      }
     } finally {
       setSuggestedSweepSubmitting(false);
     }

@@ -111,6 +111,7 @@ import {
   type StudioSignalRuleEngineOperatorListResponse,
   type StudioSignalRuleEngineSchemaResponse,
   type StudioSignalRuleEngineValidateResponse,
+  type StudioWorkflowValidationIssue,
   type StudioSimulationRecommendationPatch,
   type StudioSimulationRunSummary,
   type StudioSimulationTemplate,
@@ -129,7 +130,6 @@ import {
   type StudioWorkflowSummary,
   type StudioWorkflowVersionListResponse,
   type StudioWorkflowVersionSummary,
-  type StudioWorkflowValidationIssue,
   type StudioWorkflowValidateResponse,
   type StudioRiskSpecSummaryResponse
 } from '@services/studioApi';
@@ -1181,6 +1181,51 @@ const deriveSignalRuleAvailableFeatures = (
     });
   });
   return Array.from(features).sort();
+};
+
+const signalRuleIssueFixHint = (issue: StudioWorkflowValidationIssue): string => {
+  switch (issue.code) {
+    case 'signal_rule_dsl_missing_version':
+      return 'Add config.version = "signal_rule_engine.dsl.v1".';
+    case 'signal_rule_dsl_missing_entry_rules':
+      return 'Add at least one enabled config.entryRules[] rule.';
+    case 'signal_rule_dsl_invalid_operator':
+      return 'Replace the operator with a supported DSL operator such as gt, lt, crosses_above, crosses_below, rising, or falling.';
+    case 'signal_rule_dsl_unknown_feature':
+      return 'Use a feature emitted by the upstream indicator_pack, or add that feature to the indicator pack config.';
+    case 'signal_rule_dsl_unknown_parameter':
+      return 'Add the parameter under config.parameters, or update the parameter ref.';
+    case 'signal_rule_dsl_invalid_operand':
+      return 'Use a supported operand: feature, bar, constant, or parameter.';
+    default:
+      if (issue.path.includes('.version')) {
+        return 'Set config.version to "signal_rule_engine.dsl.v1".';
+      }
+      if (issue.path.includes('.entryRules')) {
+        return 'Review config.entryRules and make every enabled rule machine-readable.';
+      }
+      return 'Fix the field shown in path in the current workflow draft or create a new revision from this workflow.';
+  }
+};
+
+const buildSignalRuleValidationToastMessage = (validation: StudioSignalRuleEngineValidateResponse): string => {
+  if (validation.ok) {
+    return `Signal rule DSL validation passed: ${validation.entryRuleCount} entry rule(s), ${validation.exitRuleCount} exit rule(s).`;
+  }
+  const issues = validation.issues.filter((issue) => issue.severity === 'error');
+  const visibleIssues = issues.slice(0, 3);
+  const details = visibleIssues.map((issue, index) => {
+    const context = [issue.ruleId ? `rule=${issue.ruleId}` : null, issue.code ? `code=${issue.code}` : null]
+      .filter(Boolean)
+      .join(', ');
+    return `${index + 1}. ${issue.path}${context ? ` (${context})` : ''}: ${issue.message} Fix: ${signalRuleIssueFixHint(issue)}`;
+  });
+  const remaining = issues.length > visibleIssues.length ? ` ${issues.length - visibleIssues.length} more issue(s) are listed in the node panel.` : '';
+  return [
+    `Signal rule DSL validation failed with ${issues.length} issue(s).${remaining}`,
+    'Fix the current workflow draft/revision; rebuilding the whole workflow is only needed if this historical version is immutable.',
+    ...details
+  ].join('\n');
 };
 
 const humanizeTemplateKey = (value: string): string =>
@@ -3850,6 +3895,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const [workflowRuns, setWorkflowRuns] = useState<StudioWorkflowRunState[]>([]);
   const workflowRunIdRef = useRef<string | null>(null);
   const workflowRunPollTimerRef = useRef<number | null>(null);
+  const notifiedWorkflowRunFailureIdsRef = useRef<Set<string>>(new Set());
   const runMenuRef = useRef<HTMLDetailsElement | null>(null);
   const [isRunMenuOpen, setIsRunMenuOpen] = useState(false);
   const [runNodes, setRunNodes] = useState<StudioWorkflowNodeRun[]>([]);
@@ -4360,12 +4406,12 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const handleApplySimulationRecommendationPatch = useCallback(
     async (patch: StudioSimulationRecommendationPatch) => {
       if (!patch.applicable) {
-        setError(patch.reason || 'Simulation recommendation is not applicable.');
+        dispatch(addToast({ message: patch.reason || 'Simulation recommendation is not applicable.', variant: 'warning', duration: 3000 }));
         return;
       }
       const workflowId = patch.workflowId;
       if (!workflowId) {
-        setError('Simulation recommendation patch is missing workflowId.');
+        dispatch(addToast({ message: 'Simulation recommendation patch is missing workflowId.', variant: 'warning', duration: 3000 }));
         return;
       }
       if (workflowId !== selectedWorkflowId && isWorkflowDesignerDirty) {
@@ -5062,6 +5108,22 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     };
   }, [activeView, detailTab, selectedWorkflowId]);
 
+  const notifyWorkflowRunBusinessFailure = useCallback((run: StudioWorkflowRunState) => {
+    if (run.status !== 'failed') {
+      return;
+    }
+    if (notifiedWorkflowRunFailureIdsRef.current.has(run.runId)) {
+      return;
+    }
+    const blockingIssues = (run.validationIssues ?? []).filter((issue) => issue.severity === 'error');
+    const firstIssue = blockingIssues[0];
+    const message = firstIssue
+      ? `Workflow validation failed: ${firstIssue.message}${blockingIssues.length > 1 ? ` (+${blockingIssues.length - 1} more)` : ''}`
+      : run.error || 'Workflow run failed.';
+    notifiedWorkflowRunFailureIdsRef.current.add(run.runId);
+    dispatch(addToast({ title: 'Workflow validation', message, variant: 'warning', duration: 3000 }));
+  }, [dispatch]);
+
   const refreshWorkflowRunFromEvent = useCallback(async (runId: string, includeNodes: boolean) => {
     try {
       const [refreshed, nodesResponse] = await Promise.all([
@@ -5092,12 +5154,13 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         });
         setSelectedRunNodeDetail(null);
       }
+      notifyWorkflowRunBusinessFailure(refreshed);
       return refreshed;
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : 'Failed to refresh workflow run');
       return null;
     }
-  }, [selectedEditorNodeId]);
+  }, [notifyWorkflowRunBusinessFailure, selectedEditorNodeId]);
 
   const pollWorkflowRunUntilSettled = useCallback((runId: string) => {
     if (typeof window === 'undefined') {
@@ -5734,7 +5797,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     const parentValue = getConfigValueAtPath(selectedEditorNode.config ?? {}, configAddDraft.parentPath);
     const normalizedKey = configAddDraft.key.trim();
     if (!Array.isArray(parentValue) && !normalizedKey) {
-      setError('Config property key is required.');
+      dispatch(addToast({ message: 'Config property key is required.', variant: 'warning', duration: 3000 }));
       return;
     }
     void applySelectedNodeConfigPatch({
@@ -5747,7 +5810,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setConfigAddDraft(null);
       }
     });
-  }, [applySelectedNodeConfigPatch, configAddDraft, selectedEditorNode]);
+  }, [applySelectedNodeConfigPatch, configAddDraft, dispatch, selectedEditorNode]);
 
   const deleteSelectedNodeConfigAtPath = useCallback(
     (path: ConfigPathSegment[]) => {
@@ -5777,10 +5840,12 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         availableFeatures: signalRuleAvailableFeatures
       });
       setSignalRuleEngineValidation(response);
+      const message = buildSignalRuleValidationToastMessage(response);
       dispatch(addToast({
-        message: response.ok ? 'Signal rule DSL validation passed.' : 'Signal rule DSL validation failed.',
-        variant: response.ok ? 'success' : 'error',
-        duration: 3000
+        title: response.ok ? 'Signal rule DSL' : 'Signal rule DSL validation',
+        message,
+        variant: response.ok ? 'success' : 'warning',
+        duration: response.ok ? 3000 : 8000
       }));
     } catch (validationError) {
       const message = validationError instanceof Error ? validationError.message : 'Failed to validate signal rule DSL.';
@@ -5926,7 +5991,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     }
     const normalizedChangeNote = changeNote.trim();
     if (!normalizedChangeNote) {
-      setError('Please enter release notes before saving the workflow.');
+      dispatch(addToast({ message: 'Please enter release notes before saving the workflow.', variant: 'warning', duration: 3000 }));
       return false;
     }
     setSavingWorkflow(true);
@@ -5949,7 +6014,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
             validation: defaults?.validation ?? runtimeValidation
           });
         }
-        setError('Risk / EE validation failed. Choose explicit Runtime Rules before saving the workflow.');
+        dispatch(addToast({ message: 'Risk / EE validation failed. Choose explicit Runtime Rules before saving the workflow.', variant: 'warning', duration: 3000 }));
         return false;
       }
       const response = await saveWorkflow(selectedWorkflowId, {
@@ -6032,7 +6097,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const handleConfirmWorkflowSave = async () => {
     const normalizedChangeNote = workflowSaveChangeNote.trim();
     if (!normalizedChangeNote) {
-      setError('Please enter release notes before saving the workflow.');
+      dispatch(addToast({ message: 'Please enter release notes before saving the workflow.', variant: 'warning', duration: 3000 }));
       return;
     }
     setPendingWorkflowSaveChangeNote(normalizedChangeNote);
@@ -6056,7 +6121,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     }
     const normalizedChangeNote = pendingWorkflowSaveChangeNote?.trim() ?? '';
     if (!normalizedChangeNote) {
-      setError('Please enter release notes before saving the workflow.');
+      dispatch(addToast({ message: 'Please enter release notes before saving the workflow.', variant: 'warning', duration: 3000 }));
       setRuntimeRulesFixModal(null);
       setIsWorkflowSaveNotesModalOpen(true);
       return;
@@ -6075,7 +6140,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           workflow: defaults?.workflow ?? runtimeRulesFixModal.workflow,
           validation: defaults?.validation ?? runtimeRulesFixModal.validation
         });
-        setError('Selected Runtime Rules are still invalid. Review the Risk / EE issues before saving.');
+        dispatch(addToast({ message: 'Selected Runtime Rules are still invalid. Review the Risk / EE issues before saving.', variant: 'warning', duration: 3000 }));
         return;
       }
       const response = await saveWorkflow(selectedWorkflowId, {
@@ -6363,6 +6428,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     setIsRunMenuOpen(false);
     setRunningWorkflow(true);
     setError(null);
+    setStatus(null);
     try {
       const response = await runWorkflowAsync({
         workflowId: selectedWorkflowId,
@@ -6374,8 +6440,12 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setRunNodes(response.run.nodeRuns ?? []);
       setSelectedRunNodeId((previous) => previous ?? selectedEditorNodeId ?? workflowDraft?.nodes[0]?.nodeId ?? null);
       setSelectedRunNodeDetail(null);
-      setStatus('Workflow run started. Inspect node debug output below the canvas.');
-      pollWorkflowRunUntilSettled(response.run.runId);
+      if (response.run.status === 'failed') {
+        notifyWorkflowRunBusinessFailure(response.run);
+      } else {
+        setStatus('Workflow run started. Inspect node debug output below the canvas.');
+        pollWorkflowRunUntilSettled(response.run.runId);
+      }
     } catch (runError) {
       setError(runError instanceof Error ? runError.message : 'Failed to queue workflow run');
     } finally {
@@ -6472,7 +6542,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
   const openWorkflowDebugAgent = useCallback(async () => {
     if (!workflowDraft) {
-      setError('No workflow is selected for AI debug.');
+      dispatch(addToast({ message: 'No workflow is selected for AI debug.', variant: 'warning', duration: 3000 }));
       return;
     }
     noteCreditConsumption();
@@ -6526,12 +6596,12 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setAgentBusy(false);
     }
   }, [
+    dispatch,
     nodeDebugResult,
     refreshAgentRunsForSession,
     runNodes,
     selectedRunNodeId,
     selectedRunNodeDetail,
-    setError,
     noteCreditConsumption,
     workflowDraft,
     workflowRun
@@ -7337,7 +7407,9 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                 <div>
                   <strong>{issue.code ?? issue.severity}</strong>
                   <span>{issue.path}</span>
+                  {issue.ruleId ? <span>Rule: {issue.ruleId}</span> : null}
                   <span>{issue.message}</span>
+                  <span>Fix: {signalRuleIssueFixHint(issue)}</span>
                 </div>
               </div>
             ))}
@@ -11028,7 +11100,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const handleSubmitFeedback = useCallback(async () => {
     const message = feedbackMessage.trim();
     if (!message) {
-      dispatch(addToast({ message: '请填写反馈内容', variant: 'error' }));
+      dispatch(addToast({ message: '请填写反馈内容', variant: 'warning' }));
       return;
     }
     setFeedbackSubmitting(true);

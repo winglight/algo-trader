@@ -501,7 +501,7 @@ export interface StudioWorkflowRunState {
   outputNodeId?: string | null;
   output?: unknown;
   nodeRuns: StudioWorkflowNodeRun[];
-  validationIssues: Array<{ severity: string; path: string; message: string }>;
+  validationIssues: Array<{ severity: string; path: string; message: string; code?: string | null; nodeId?: string | null; ruleId?: string | null }>;
   error?: string | null;
 }
 

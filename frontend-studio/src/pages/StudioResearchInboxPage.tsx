@@ -1103,7 +1103,7 @@ function StudioResearchInboxPage({
             const message = typeof payload.error === 'string' && payload.error.trim()
               ? payload.error.trim()
               : 'Crawl failed.';
-            setError(message);
+            dispatch(addToast({ message, variant: 'warning', duration: 3000 }));
           }
           if (eventType === 'research.evaluation.queued' || eventType === 'research.evaluation.started') {
             if (eventSourceId) {
@@ -1151,10 +1151,9 @@ function StudioResearchInboxPage({
             }
             dispatch(addToast({
               message,
-              variant: 'error',
+              variant: 'warning',
               duration: 3000
             }));
-            setError(message);
           }
           if (eventType === 'research.subtitles.queued' || eventType === 'research.subtitles.started') {
             if (eventSourceId) {
@@ -1226,7 +1225,7 @@ function StudioResearchInboxPage({
                 }
               }));
             }
-            dispatch(addToast({ message, variant: 'error', duration: 3000 }));
+            dispatch(addToast({ message, variant: 'warning', duration: 3000 }));
           }
         } else if (envelope.type === 'error') {
           const message = typeof envelope.message === 'string' ? envelope.message : '';
@@ -1299,12 +1298,12 @@ function StudioResearchInboxPage({
 
   const submitManualIdea = async () => {
     if (!manualInput.trim()) {
-      setError('Idea content or URLs are required.');
+      dispatch(addToast({ message: 'Idea content or URLs are required.', variant: 'warning', duration: 3000 }));
       return;
     }
     const lines = manualInput.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     if (!researchBatchEnabled && lines.length > 1 && lines.every(isHttpUrl)) {
-      setError('Batch URL crawl requires Studio Pro.');
+      dispatch(addToast({ message: 'Batch URL crawl requires Studio Pro.', variant: 'warning', duration: 3000 }));
       return;
     }
     setError(null);
@@ -1335,7 +1334,7 @@ function StudioResearchInboxPage({
 
   const runCollect = async () => {
     if (!researchBatchEnabled) {
-      setError('Batch idea collection requires Studio Pro.');
+      dispatch(addToast({ message: 'Batch idea collection requires Studio Pro.', variant: 'warning', duration: 3000 }));
       return;
     }
     onCreditAction?.();
@@ -1377,7 +1376,7 @@ function StudioResearchInboxPage({
 
   const runBatchProcessing = async () => {
     if (!researchBatchEnabled) {
-      setError('Batch processing requires Studio Pro.');
+      dispatch(addToast({ message: 'Batch processing requires Studio Pro.', variant: 'warning', duration: 3000 }));
       return;
     }
     setError(null);
@@ -1475,8 +1474,7 @@ function StudioResearchInboxPage({
         setEvaluatingSourceId((current) => current === sourceId ? null : current);
         const message = result.error || 'Evaluation failed.';
         updateEvaluationRun(sourceId, 'failed', message, { source: result.source ?? null });
-        dispatch(addToast({ message, variant: 'error', duration: 3000 }));
-        setError(message);
+        dispatch(addToast({ message, variant: 'warning', duration: 3000 }));
         return;
       }
       if (result.source) {
@@ -1714,7 +1712,7 @@ function StudioResearchInboxPage({
             updatedAt: new Date().toISOString()
           }
         }));
-        setError(message);
+        dispatch(addToast({ message, variant: 'warning', duration: 3000 }));
         return;
       }
       setSources((current) => current.map((item) => item.sourceId === result.source.sourceId ? result.source : item));
