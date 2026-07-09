@@ -7060,29 +7060,30 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         </div>
         {run.error ? <div className={styles.agentRunError}>{run.error}</div> : null}
         {run.status === 'queued' || run.status === 'running' ? (
-          <div className={styles.agentRunActions}>
-            <button
-              type="button"
-              className={clsx(styles.secondaryButton, styles.agentRunCancelButton)}
-              onClick={() => void handleCancelAgentRun(run)}
-              aria-label="Cancel run"
-              title="Cancel run"
-            >
-              ×
-            </button>
-          </div>
+          <button
+            type="button"
+            className={clsx(styles.secondaryButton, styles.agentRunCornerButton)}
+            onClick={() => void handleCancelAgentRun(run)}
+            aria-label="Cancel run"
+            title="Cancel run"
+          >
+            ×
+          </button>
         ) : null}
         {run.status === 'failed' ? (
-          <div className={styles.agentRunActions}>
-            <button
-              type="button"
-              className={styles.secondaryButton}
-              onClick={() => void handleRetryAgentRun(run, scope)}
-              disabled={scope === 'dialog' ? agentBusy : agentHistoryBusy}
-            >
-              Retry
-            </button>
-          </div>
+          <button
+            type="button"
+            className={clsx(styles.secondaryButton, styles.agentRunCornerButton)}
+            onClick={() => void handleRetryAgentRun(run, scope)}
+            disabled={scope === 'dialog' ? agentBusy : agentHistoryBusy}
+            aria-label="Retry run"
+            title="Retry run"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M20 11a8 8 0 1 0-2.3 5.6" />
+              <path d="M20 4v7h-7" />
+            </svg>
+          </button>
         ) : null}
       </div>
     );

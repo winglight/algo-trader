@@ -2525,10 +2525,8 @@
 }
 
 .agentRunBubble {
-  position: relative;
   width: min(100%, 960px);
   max-width: min(100%, 960px);
-  padding-bottom: 52px;
 }
 
 .agentMessageRowAssistant .agentMessageBubble {
@@ -2739,24 +2737,44 @@
   word-break: break-word;
 }
 
-.agentRunActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.agentRunCornerButton {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  transform: translate(50%, -50%);
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 6px 14px rgba(15, 23, 42, 0.08);
+  justify-content: center;
+  color: #334155;
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1;
 }
 
-.agentRunCancelButton {
-  position: absolute;
-  right: 12px;
-  bottom: 10px;
-  width: 38px;
-  min-width: 38px;
-  height: 38px;
-  min-height: 38px;
-  padding: 0;
-  justify-content: center;
-  font-size: 22px;
-  line-height: 1;
+.agentRunCornerButton svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.agentRunCornerButton:hover:not(:disabled) {
+  border-color: rgba(37, 99, 235, 0.38);
+  background: #eff6ff;
+}
+
+.agentRunCornerButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .agentComposer {

@@ -8,7 +8,6 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 
 from src.server.notification_settings import NotificationSettings
-from src.server.notifications import NotificationManager
 
 from .notification_channels import (
     STUDIO_NOTIFICATIONS_REDIS_CHANNEL,
@@ -49,9 +48,9 @@ class NotificationSettingsPayload(BaseModel):
     modules: dict[str, ChannelPreferencesPayload] = Field(default_factory=dict)
 
 
-def _manager(request: Request) -> NotificationManager:
+def _manager(request: Request) -> Any:
     manager = getattr(request.app.state, "notifications", None)
-    if not isinstance(manager, NotificationManager):
+    if manager is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Notification manager is not configured",
@@ -83,6 +82,12 @@ def _is_visible(item: Any, tenant_id: str, user_id: str) -> bool:
     return True
 
 
+def _item_to_dict(item: Any) -> dict[str, Any]:
+    if hasattr(item, "to_dict"):
+        return item.to_dict()
+    return dict(item) if isinstance(item, dict) else {}
+
+
 async def _broadcast(request: Request, payload: dict[str, Any]) -> None:
     hub = getattr(request.app.state, "websocket_hub", None)
     if hub is not None:
@@ -100,15 +105,25 @@ async def list_notifications(
     unread_only: bool = Query(default=False),
 ) -> dict[str, Any]:
     tenant_id, user_id = _scope(request)
-    items, _total, _unread = await _manager(request).list_with_stats(limit=None, unread_only=unread_only)
+    manager = _manager(request)
+    if hasattr(manager, "list_for_scope"):
+        items, total, unread = await manager.list_for_scope(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            limit=limit,
+            offset=offset,
+            unread_only=unread_only,
+        )
+        return {"items": [_item_to_dict(item) for item in items], "total": total, "unread": unread}
+    items, _total, _unread = await manager.list_with_stats(limit=None, unread_only=unread_only)
     visible = [item for item in items if _is_visible(item, tenant_id, user_id)]
     total = len(visible)
-    unread = sum(1 for item in visible if not item.read)
+    unread = sum(1 for item in visible if not getattr(item, "read", False))
     if offset:
         visible = visible[offset:]
     if limit is not None:
         visible = visible[:limit]
-    return {"items": [item.to_dict() for item in visible], "total": total, "unread": unread}
+    return {"items": [_item_to_dict(item) for item in visible], "total": total, "unread": unread}
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -122,7 +137,7 @@ async def create_notification(request: Request, payload: NotificationCreate) -> 
         title=payload.title,
         metadata=metadata,
     )
-    item = notification.to_dict()
+    item = _item_to_dict(notification)
     await _broadcast(request, item)
     return item
 
@@ -130,35 +145,53 @@ async def create_notification(request: Request, payload: NotificationCreate) -> 
 @router.post("/{notification_id}/ack")
 async def acknowledge_notification(request: Request, notification_id: str) -> dict[str, Any]:
     tenant_id, user_id = _scope(request)
-    existing = next((item for item in await _manager(request).list(limit=None) if item.id == notification_id), None)
+    manager = _manager(request)
+    if hasattr(manager, "acknowledge_for_scope"):
+        notification = await manager.acknowledge_for_scope(notification_id, tenant_id=tenant_id, user_id=user_id)
+        if notification is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+        return _item_to_dict(notification)
+    existing = next((item for item in await manager.list(limit=None) if item.id == notification_id), None)
     if existing is None or not _is_visible(existing, tenant_id, user_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
-    notification = await _manager(request).acknowledge(notification_id)
+    notification = await manager.acknowledge(notification_id)
     if notification is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
-    return notification.to_dict()
+    return _item_to_dict(notification)
 
 
 @router.post("/ack-all")
 async def acknowledge_all(request: Request) -> dict[str, int]:
     tenant_id, user_id = _scope(request)
-    items = [item for item in await _manager(request).list(limit=None, unread_only=True) if _is_visible(item, tenant_id, user_id)]
-    return {"updated": await _manager(request).acknowledge_many([str(item.id) for item in items if item.id])}
+    manager = _manager(request)
+    if hasattr(manager, "acknowledge_all_for_scope"):
+        return {"updated": await manager.acknowledge_all_for_scope(tenant_id=tenant_id, user_id=user_id)}
+    items = [item for item in await manager.list(limit=None, unread_only=True) if _is_visible(item, tenant_id, user_id)]
+    return {"updated": await manager.acknowledge_many([str(item.id) for item in items if item.id])}
 
 
 @router.delete("/{notification_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_notification(request: Request, notification_id: str) -> Response:
     tenant_id, user_id = _scope(request)
-    existing = next((item for item in await _manager(request).list(limit=None) if item.id == notification_id), None)
+    manager = _manager(request)
+    if hasattr(manager, "remove_for_scope"):
+        if not await manager.remove_for_scope(notification_id, tenant_id=tenant_id, user_id=user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    existing = next((item for item in await manager.list(limit=None) if item.id == notification_id), None)
     if existing is None or not _is_visible(existing, tenant_id, user_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
-    if not await _manager(request).remove(notification_id):
+    if not await manager.remove(notification_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/settings")
 async def get_notification_settings(request: Request) -> dict[str, Any]:
+    tenant_id, user_id = _scope(request)
+    notification_manager = _manager(request)
+    if hasattr(notification_manager, "get_settings_for_scope"):
+        return await notification_manager.get_settings_for_scope(tenant_id=tenant_id, user_id=user_id)
     manager = getattr(request.app.state, "notification_settings", None)
     if manager is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Notification settings manager is not configured")
@@ -170,12 +203,21 @@ async def get_notification_settings(request: Request) -> dict[str, Any]:
 
 @router.put("/settings")
 async def update_notification_settings(request: Request, payload: NotificationSettingsPayload) -> dict[str, Any]:
+    tenant_id, user_id = _scope(request)
+    notification_manager = _manager(request)
+    raw_payload = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
+    if hasattr(notification_manager, "update_settings_for_scope"):
+        return await notification_manager.update_settings_for_scope(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            settings=raw_payload,
+        )
     manager = getattr(request.app.state, "notification_settings", None)
     if manager is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Notification settings manager is not configured")
     updated = await manager.update_settings(
         NotificationSettings.from_mapping(
-            payload.model_dump() if hasattr(payload, "model_dump") else payload.dict(),
+            raw_payload,
             module_definitions=manager.definitions,
             defaults=await manager.get_settings(),
         )

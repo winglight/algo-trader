@@ -38,7 +38,10 @@ SERVICE_NAME_ALIASES = {
     "agents-service": "agents",
     "audit-service": "audit",
     "simulation-service": "simulation",
+    "simulation": "simulation",
     "sim": "simulation",
+    "sim-service": "simulation",
+    "sim_service": "simulation",
     "market-data": "market_data",
     "market-data-service": "market_data",
     "broker-runner": "broker_runner",
@@ -55,16 +58,16 @@ BASE_ALLOWED_SERVICES = [
     "market_data",
     "risk",
     "strategy",
+    "audit",
+    "simulation",
+    "strategy_spec",
     "frontend",
     "service-watchdog",
 ]
 
 PRO_ALLOWED_SERVICES = BASE_ALLOWED_SERVICES + [
-    "audit",
     "agents",
-    "simulation",
     "strategy_studio",
-    "strategy_spec",
 ]
 
 BOOTSTRAP_ALLOWED_SERVICES = [
@@ -81,7 +84,9 @@ CLOUD_TO_LOCAL_SERVICE_MAP = {
     "strategy": ["strategy"],
     "agents": ["agents"],
     "audit": ["audit"],
+    "sim": ["simulation"],
     "simulation": ["simulation"],
+    "strategy_spec": ["strategy_spec"],
 }
 
 BROKER_RUNNER_DEPENDENT_SERVICES = frozenset({"account", "orders", "market_data"})

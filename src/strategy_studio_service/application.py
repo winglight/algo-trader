@@ -67,6 +67,7 @@ from .backtest_evaluation_service import StudioBacktestAiEvaluationService
 from .backtest_repository import StudioBacktestRepository
 from .backtest_runner import StudioBacktestRunner
 from .cloud_credits import report_credit_terminal_failure
+from .cloud_notifications import StudioCloudNotificationManager
 from .config import (
     StrategyStudioServiceSettings,
     load_strategy_studio_service_settings,
@@ -371,7 +372,7 @@ def create_app(
                 database_engine.session_factory()
             )
             research_repository = StudioResearchRepository(database_engine.session_factory())
-            notification_repository = NotificationRepository(database_engine.session_factory())
+            notification_repository: NotificationRepository | None = None
             notification_settings = NotificationSettingsManager(
                 module_definitions={
                     "strategy_studio.research": "Studio Research",
@@ -390,11 +391,20 @@ def create_app(
                 },
                 settings_path=None,
             )
-            notification_dispatcher = NotificationDispatcher(notification_settings)
-            notification_manager = NotificationManager(
-                repository=notification_repository,
-                dispatcher=notification_dispatcher,
-            )
+            if settings.cloud_platform_url and settings.cloud_service_shared_secret:
+                notification_manager: Any = StudioCloudNotificationManager(
+                    platform_url=settings.cloud_platform_url,
+                    service_secret=settings.cloud_service_shared_secret,
+                    default_tenant_id=settings.default_tenant_id,
+                    default_user_id=settings.default_owner_user_id,
+                )
+            else:
+                notification_repository = NotificationRepository(database_engine.session_factory())
+                notification_dispatcher = NotificationDispatcher(notification_settings)
+                notification_manager = NotificationManager(
+                    repository=notification_repository,
+                    dispatcher=notification_dispatcher,
+                )
             backtest_repository = StudioBacktestRepository(database_engine.session_factory())
             backtest_ai_evaluation_repository = StudioBacktestAiEvaluationRepository(database_engine.session_factory())
             simulation_repository = StudioSimulationRepository(database_engine.session_factory())
@@ -402,7 +412,8 @@ def create_app(
             monte_carlo_repository = StudioMonteCarloRepository(database_engine.session_factory())
             asset_sim_repository = SimulationRepository(database_engine.session_factory())
             await research_repository.ensure_schema()
-            await notification_repository.execute(NOTIFICATIONS_SCHEMA)
+            if notification_repository is not None:
+                await notification_repository.execute(NOTIFICATIONS_SCHEMA)
             await backtest_repository.ensure_schema()
             await backtest_ai_evaluation_repository.ensure_schema()
             await simulation_repository.ensure_schema()

@@ -203,6 +203,42 @@ def test_cloud_sync_enforces_local_license_without_enable_env_flag(
     assert persisted["cloud_authorization"]["runtime_access_token"] == "runtime-token"
 
 
+def test_valid_local_license_allows_full_local_trading_service_suite(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager.save_state(
+        {
+            **license_state._default_state(),
+            "license_state": "active",
+            "runtime_lease": {
+                "expires_at": (datetime.now(timezone.utc) + timedelta(hours=6)).isoformat(),
+                "offline_hard_deadline_at": (
+                    datetime.now(timezone.utc) + timedelta(days=7)
+                ).isoformat(),
+            },
+            "allowed_services": list(license_state.PRO_ALLOWED_SERVICES),
+        }
+    )
+
+    for service in [
+        "api",
+        "broker-runner",
+        "account",
+        "orders",
+        "market-data",
+        "risk",
+        "strategy",
+        "audit-service",
+        "simulation-service",
+        "strategy-spec-service",
+    ]:
+        assert manager.is_service_allowed(service), service
+
+
 def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
     tmp_path: Path,
     monkeypatch,
