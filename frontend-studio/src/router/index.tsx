@@ -4,10 +4,10 @@ import StudioWorkbenchPage from '@pages/StudioWorkbenchPage';
 const routes: RouteObject[] = [
   {
     path: '/',
-    element: <Navigate to="/workspace" replace />
+    element: <Navigate to="/workflows" replace />
   },
   {
-    path: '/workspace',
+    path: '/workflows',
     element: <StudioWorkbenchPage />
   },
   {
@@ -16,11 +16,11 @@ const routes: RouteObject[] = [
   },
   {
     path: '/backtests',
-    element: <Navigate to="/workspace" replace />
+    element: <Navigate to="/workflows" replace />
   },
   {
     path: '/simulations',
-    element: <Navigate to="/workspace" replace />
+    element: <Navigate to="/workflows" replace />
   }
 ];
 

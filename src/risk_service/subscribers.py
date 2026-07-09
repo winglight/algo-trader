@@ -183,8 +183,11 @@ class RiskDataMonitor:
                 if not isinstance(payload, Mapping):
                     LOGGER.debug("Ignoring non-mapping bar payload on %s: %s", channel, payload)
                     continue
+                symbol, interval, bars = self._extract_bar_payload(payload)
+                if not symbol or interval is None or not bars:
+                    continue
                 try:
-                    symbol = await self._update_daily_atr(payload)
+                    await self._update_daily_atr(payload)
                 except Exception:  # pragma: no cover - defensive logging
                     LOGGER.exception(
                         "Failed to update ATR cache from %s for payload: %s",
@@ -192,9 +195,13 @@ class RiskDataMonitor:
                         payload,
                     )
                     continue
-                if not symbol:
-                    continue
-                price = await self._state.get_price(symbol)
+                price = None
+                for bar in bars:
+                    price = await self._state.update_price_from_bar(
+                        symbol,
+                        bar,
+                        timeframe=interval,
+                    )
                 if price is not None:
                     await self._evaluate_price(price)
                 else:
@@ -503,6 +510,8 @@ class RiskDataMonitor:
             local_symbol=position.local_symbol,
             contract_id=position.contract_id,
             market_price=market_price,
+            market_high=price.high if price is not None else None,
+            market_low=price.low if price is not None else None,
             unrealized_pnl=unrealized,
             atr_value=atr_value,
             adx=position.adx,
@@ -511,6 +520,13 @@ class RiskDataMonitor:
             bearish_fractal_count=position.bearish_fractal_count,
             daily_atr=daily_atr,
             session_progress=session_progress,
+            market_timeframe=price.timeframe if price is not None else None,
+            is_bar_close=price.is_bar_close if price is not None else False,
+            confirmed_timeframes=(
+                (price.timeframe,)
+                if price is not None and price.is_bar_close and price.timeframe
+                else ()
+            ),
         )
         if market_price is not None:
             spread_value = None
@@ -690,6 +706,28 @@ class RiskDataMonitor:
         if not updated:
             return None
         return symbol
+
+    def _extract_bar_payload(
+        self,
+        payload: Mapping[str, object],
+    ) -> tuple[str | None, str | None, list[Mapping[str, object]]]:
+        interval = _normalize_interval_token(
+            payload.get("timeframe")
+            or payload.get("interval")
+            or payload.get("bar_timeframe")
+            or payload.get("bar_interval")
+        )
+        symbol = str(payload.get("symbol") or "").strip().upper()
+        bars: list[Mapping[str, object]] = []
+        single_bar = payload.get("bar")
+        if isinstance(single_bar, Mapping):
+            bars.append(single_bar)
+        bar_items = payload.get("bars")
+        if isinstance(bar_items, Iterable) and not isinstance(bar_items, (str, bytes)):
+            for item in bar_items:
+                if isinstance(item, Mapping):
+                    bars.append(item)
+        return symbol or None, interval, bars
 
 
 def _full_channel(prefix: str, name: str) -> str:

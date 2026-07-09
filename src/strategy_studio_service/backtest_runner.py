@@ -761,7 +761,7 @@ class StudioBacktestRunner:
                     return workflow.model_copy(deep=True)
                 return copy.deepcopy(workflow)
         return self._studio_service._resolve_workflow_definition(
-            workspace=None,
+            context=None,
             workflow_id=request.workflow_id,
             inline_workflow=request.workflow_snapshot,
         )

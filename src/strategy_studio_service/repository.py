@@ -30,8 +30,8 @@ from .workflow_encryption import (
 
 LOGGER = logging.getLogger(__name__)
 
-_DB_CONFIG_KEY = "strategy_studio.workspace"
-_DB_DESCRIPTION = "Strategy Studio workspace configuration"
+_DB_CONFIG_KEY = "strategy_studio.workflow_context"
+_DB_DESCRIPTION = "Strategy Studio workflow context configuration"
 _DB_WORKFLOW_CONFIG_KEY = "strategy_studio.workflow_definitions"
 _DB_WORKFLOW_DESCRIPTION = "Strategy Studio workflow definitions"
 _DB_BINDING_CONFIG_KEY = "strategy_studio.publish_bindings"
@@ -1470,7 +1470,7 @@ class StrategyStudioWorkflowRunStore:
 
 
 def resolve_strategy_studio_workflow_path(path_value: str | None = None) -> Path:
-    candidate = path_value or "data/strategy_studio/workspace.json"
+    candidate = path_value or "data/strategy_studio/workflows.json"
     path = Path(candidate)
     if not path.is_absolute():
         path = Path(__file__).resolve().parents[2] / path

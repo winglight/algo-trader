@@ -111,7 +111,6 @@ class StrategyStudioSignalStrategy(StrategyTemplate):
         signal_workflow_id = str(
             payload.get("workflow_id")
             or payload.get("workflowId")
-            or payload_metadata.get("workspace_id")
             or ""
         ).strip()
         configured_workflow_id = str(getattr(self, "workflow_id", "") or "").strip()

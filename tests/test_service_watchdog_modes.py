@@ -4,6 +4,7 @@ import asyncio
 import json
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import ModuleType
 
 import tools.service_watchdog as service_watchdog
@@ -74,6 +75,100 @@ def test_restart_service_docker_requires_container() -> None:
 
     assert ok is False
     assert reason == "missing docker container"
+
+
+def test_studio_worker_pool_reconcile_runs_configured_script(tmp_path: Path) -> None:
+    marker = tmp_path / "marker.json"
+    script = tmp_path / "run_studio_worker_pool.sh"
+    marker_path = str(marker).replace("'", "'\\''")
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '{\"args\":[\"%s\",\"%s\"],\"count\":\"%s\",\"concurrency\":\"%s\"}' "
+        "\"$1\" \"${2:-}\" \"$STRATEGY_STUDIO_WORKER_POOL_CONTAINER_COUNT\" "
+        f"\"$STRATEGY_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY\" > '{marker_path}'\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    collector = service_watchdog.EventCollector(
+        service_watchdog.CollectorConfig(
+            enabled=True,
+            host="127.0.0.1",
+            port=0,
+            max_buffer=100,
+            flush_batch_size=10,
+            forward_timeout=1.0,
+            audit_service_url="",
+            queue_path=str(tmp_path / "queue.jsonl"),
+        ),
+        studio_worker_pool=service_watchdog.StudioWorkerPoolConfig(
+            enabled=True,
+            script_path=str(script),
+            cwd=str(tmp_path),
+            timeout=5.0,
+            max_count=10,
+        ),
+    )
+
+    result = collector._reconcile_studio_worker_pool(
+        collector._studio_worker_pool,
+        {
+            "enabled": True,
+            "poolEnabled": True,
+            "containerCount": 3,
+            "containerConcurrency": 7,
+            "reason": "test",
+            "source": "unit",
+        },
+    )
+
+    assert result["succeeded"] is True
+    assert result["desired_count"] == 3
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    assert payload == {
+        "args": ["reconcile", "3"],
+        "count": "3",
+        "concurrency": "7",
+    }
+
+
+def test_studio_worker_pool_reconcile_stops_when_pool_disabled(tmp_path: Path) -> None:
+    marker = tmp_path / "marker.txt"
+    script = tmp_path / "run_studio_worker_pool.sh"
+    marker_path = str(marker).replace("'", "'\\''")
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s %s' \"$1\" \"${{2:-}}\" > '{marker_path}'\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    collector = service_watchdog.EventCollector(
+        service_watchdog.CollectorConfig(
+            enabled=True,
+            host="127.0.0.1",
+            port=0,
+            max_buffer=100,
+            flush_batch_size=10,
+            forward_timeout=1.0,
+            audit_service_url="",
+            queue_path=str(tmp_path / "queue.jsonl"),
+        ),
+        studio_worker_pool=service_watchdog.StudioWorkerPoolConfig(
+            enabled=True,
+            script_path=str(script),
+            cwd=str(tmp_path),
+            timeout=5.0,
+            max_count=10,
+        ),
+    )
+
+    result = collector._reconcile_studio_worker_pool(
+        collector._studio_worker_pool,
+        {"enabled": True, "poolEnabled": False, "containerCount": 5},
+    )
+
+    assert result["succeeded"] is True
+    assert result["desired_count"] == 0
+    assert marker.read_text(encoding="utf-8") == "reconcile 0"
 
 
 def test_notification_endpoint_uses_api_service_url() -> None:

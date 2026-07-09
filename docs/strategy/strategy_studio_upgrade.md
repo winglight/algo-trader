@@ -11,7 +11,7 @@
 
 这意味着：
 
-- Studio 中的主对象从 `workspace/strategy` 切换为 `workflow`
+- Studio 中的主对象从 `workflow context/strategy` 切换为 `workflow`
 - 旧的 `workflowNodes/stageRuns/binding` 线性模型整体废弃
 - 工作流允许输出交易信号，也允许只输出中间分析结果
 - 工作流之间允许复用、嵌套、被其他工作流调用
@@ -170,11 +170,11 @@ Studio 改为 5 个核心对象：
 
 以下对象不再作为未来主模型保留：
 
-- `StrategyStudioWorkspace`
+- `StrategyStudioWorkflowContext`
 - `workflowNodes`
 - `stageRuns`
 - `screener / technical / options / signal` 线性阶段对象
-- `binding` 直接挂在 workspace 上的做法
+- `binding` 直接挂在 workflow context 上的做法
 
 兼容策略：
 
@@ -748,13 +748,13 @@ artifact 存储支持：
 
 要求：每个阶段都必须带前端可见成果。
 
-## Phase 1：Workflow Definition 替换旧 Workspace
+## Phase 1：Workflow Definition 替换旧 Workflows
 
 ### 后端
 
 - 新建 `workflow_definition` 模型与表
 - 新建 CRUD API
-- 旧 workspace 只做只读转换
+- 旧 workflow context 只做只读转换
 - node registry 从 workflow-first 模型返回
 
 ### 前端
@@ -888,7 +888,7 @@ artifact 存储支持：
 
 ## 10. 建议的实施顺序
 
-严格按下面顺序做，不要再在旧 workspace 模型上继续加字段：
+严格按下面顺序做，不要再在旧 workflow context 模型上继续加字段：
 
 1. 先上 `workflow_definition` 与新列表页
 2. 再上 `workflow_run` 与 `Run Inspector`

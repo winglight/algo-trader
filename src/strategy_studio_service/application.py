@@ -574,6 +574,8 @@ def create_app(
                 worker_pool_container_count=settings.worker_pool_container_count,
                 worker_pool_container_concurrency=settings.worker_pool_container_concurrency,
                 worker_pool_base_url_template=settings.worker_pool_base_url_template,
+                worker_pool_watchdog_url=settings.worker_pool_watchdog_url,
+                worker_pool_watchdog_timeout=settings.worker_pool_watchdog_timeout,
                 user_worker_concurrency=settings.user_worker_concurrency,
                 admin_user_worker_concurrency=settings.admin_user_worker_concurrency,
                 workflow_storage_codec=workflow_storage_codec,
@@ -711,7 +713,6 @@ def create_app(
                 notification_manager=notification_manager,
                 tenant_id=settings.default_tenant_id,
                 user_id=settings.default_owner_user_id,
-                workspace_id=settings.default_workspace_id,
                 cloud_platform_url=settings.cloud_platform_url,
                 cloud_service_shared_secret=settings.cloud_service_shared_secret,
             )

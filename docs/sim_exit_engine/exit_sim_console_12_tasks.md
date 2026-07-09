@@ -1,4 +1,4 @@
-# Exit & Simulation Workspace 12项任务清单
+# Exit & Simulation Workflows 12项任务清单
 
 更新时间：2026-03-05
 
@@ -7,7 +7,7 @@
 - `[ ]` 未完成
 
 ## 清单
-1. `[x]` 统一入口页面：在 `/exit-engine` 内集成 Workspace 多标签页，并保留 legacy 标签。
+1. `[x]` 统一入口页面：在 `/exit-engine` 内集成 Workflows 多标签页，并保留 legacy 标签。
 2. `[x]` 前 5 个标签页左右布局改为 `1/4 : 3/4`。
 3. `[x]` 节点级流程图支持点击交互，联动展示节点输入/输出/状态。
 4. `[x]` Order Flow 配置支持保存、校验、dry-run 试跑，并持久化快照。

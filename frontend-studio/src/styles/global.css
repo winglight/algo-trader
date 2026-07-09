@@ -57,7 +57,7 @@ select:focus-visible {
   outline-offset: 2px;
 }
 
-:where([class*="panel"], [class*="card"], [class*="workspace"], [class*="sidebar"], [class*="drawer"], [class*="modal"]) {
+:where([class*="panel"], [class*="card"], [class*="workflows"], [class*="sidebar"], [class*="drawer"], [class*="modal"]) {
   border-color: var(--ati-line);
 }
 

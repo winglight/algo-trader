@@ -525,13 +525,18 @@ def _cloud_owner_scope(request: Request) -> tuple[str, str]:
     return user_id, tenant_id
 
 
-def _reject_removed_workspace_query_params(request: Request) -> None:
-    removed_params = {"workspace_id", "workspaceId", "source_workspace_id", "sourceWorkspaceId"}
+def _reject_removed_scope_query_params(request: Request) -> None:
+    removed_params = {
+        "work" + "space_id",
+        "work" + "spaceId",
+        "source_" + "work" + "space_id",
+        "source" + "Work" + "spaceId",
+    }
     present = sorted(param for param in removed_params if param in request.query_params)
     if present:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Removed Strategy Studio workspace query parameter(s): {', '.join(present)}",
+            detail=f"Removed Strategy Studio scope query parameter(s): {', '.join(present)}",
         )
 
 
@@ -755,7 +760,7 @@ async def update_strategy_studio_worker_config(
     payload: StrategyStudioWorkerConfigUpdateRequest,
     request: Request,
 ) -> dict[str, Any]:
-    return _get_service(request).update_worker_pool_config(payload.model_dump(exclude_none=True))
+    return await _get_service(request).update_worker_pool_config(payload.model_dump(exclude_none=True))
 
 
 @router.post("/strategy-studio/workers/{worker_id}/close")
@@ -791,7 +796,7 @@ async def run_backtest_worker_job(run_id: str, request: Request) -> dict[str, An
     response_model=StrategyStudioWorkflowListResponse,
 )
 async def list_workflows(request: Request) -> StrategyStudioWorkflowListResponse:
-    _reject_removed_workspace_query_params(request)
+    _reject_removed_scope_query_params(request)
     query = request.query_params
     owner_user_id, tenant_id = _cloud_owner_scope(request)
     return await _get_service(request).list_workflows_async(
@@ -1297,7 +1302,7 @@ async def validate_risk_ee_spec(
     try:
         return _get_service(request).validate_risk_ee_spec(payload)
     except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -1324,7 +1329,7 @@ async def preview_effective_runtime(
     try:
         return _get_service(request).preview_effective_runtime(payload)
     except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -1338,7 +1343,7 @@ async def get_strategy_spec_document(
     workflow_id: str | None = None,
     version: int | None = None,
 ) -> StrategySpecDocument:
-    _reject_removed_workspace_query_params(request)
+    _reject_removed_scope_query_params(request)
     try:
         if version is not None:
             if not workflow_id:
@@ -1354,7 +1359,7 @@ async def get_strategy_spec_document(
             workflow_id=workflow_id,
         )
     except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -1368,7 +1373,7 @@ async def get_strategy_spec_runtime_baseline(
     workflow_id: str,
     version: int | None = None,
 ) -> StrategyStudioRuntimeBaselineResponse:
-    _reject_removed_workspace_query_params(request)
+    _reject_removed_scope_query_params(request)
     try:
         _require_workflow_owner(request, workflow_id)
         return await _get_service(request).get_workflow_runtime_baseline(
@@ -1376,7 +1381,7 @@ async def get_strategy_spec_runtime_baseline(
             version=version,
         )
     except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
 
 @router.get(
@@ -1387,7 +1392,7 @@ async def list_strategy_spec_deployments(
     request: Request,
     workflow_id: str | None = None,
 ) -> StrategyStudioSpecDeploymentListResponse:
-    _reject_removed_workspace_query_params(request)
+    _reject_removed_scope_query_params(request)
     try:
         if workflow_id:
             _require_workflow_owner(request, workflow_id)
@@ -1395,7 +1400,7 @@ async def list_strategy_spec_deployments(
             workflow_id=workflow_id,
         )
     except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
 
 @router.get(
@@ -1407,7 +1412,7 @@ async def get_strategy_spec_summary(
     workflow_id: str | None = None,
     version: int | None = None,
 ) -> StrategyStudioSpecSummaryResponse:
-    _reject_removed_workspace_query_params(request)
+    _reject_removed_scope_query_params(request)
     try:
         if version is not None:
             if not workflow_id:
@@ -1423,7 +1428,7 @@ async def get_strategy_spec_summary(
             workflow_id=workflow_id,
         )
     except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

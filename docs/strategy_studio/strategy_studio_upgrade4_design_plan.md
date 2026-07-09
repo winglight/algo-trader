@@ -39,7 +39,7 @@ src/strategy_studio_service/
 
 已有能力：
 
-1. Workspace / Workflow / Preset 管理。
+1. Workflows / Workflow / Preset 管理。
 2. Workflow 校验、运行和节点调试。
 3. SPEC V2 运行契约生成与发布包管理。
 4. Studio Backtest Runner：
@@ -292,7 +292,7 @@ CREATE TABLE IF NOT EXISTS studio_strategy_sources (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     source_id VARCHAR(191) NOT NULL,
     tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
-    workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+    context_id VARCHAR(191) NOT NULL DEFAULT 'workflow-context',
     source_type VARCHAR(64) NOT NULL,
     title VARCHAR(512) NOT NULL,
     url TEXT NULL,
@@ -312,7 +312,7 @@ CREATE TABLE IF NOT EXISTS studio_strategy_sources (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT uq_studio_strategy_sources_source_id UNIQUE KEY (source_id),
-    KEY idx_studio_strategy_sources_workspace_status (workspace_id, processing_status),
+    KEY idx_studio_strategy_sources_workflow context_status (context_id, processing_status),
     KEY idx_studio_strategy_sources_collected_at (collected_at),
     KEY idx_studio_strategy_sources_hash (raw_content_hash)
 );
@@ -374,13 +374,13 @@ CREATE TABLE IF NOT EXISTS studio_backtest_ai_evaluations (
 CREATE TABLE IF NOT EXISTS studio_research_settings (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
-    workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+    context_id VARCHAR(191) NOT NULL DEFAULT 'workflow-context',
     settings_key VARCHAR(191) NOT NULL DEFAULT 'default',
     settings_json LONGTEXT NOT NULL,
     updated_by VARCHAR(191) NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_studio_research_settings_scope UNIQUE KEY (tenant_id, workspace_id, settings_key)
+    CONSTRAINT uq_studio_research_settings_scope UNIQUE KEY (tenant_id, context_id, settings_key)
 );
 ```
 

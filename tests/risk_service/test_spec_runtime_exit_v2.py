@@ -446,6 +446,85 @@ def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
     assert take_profit_move["action"]["targetPrice"] == 57.5
 
 
+def test_exit_v2_trailing_atr_uses_bar_low_for_short_watermark() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.trail.bar-extreme",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {"value": 3.0},
+                        }
+                    ],
+                    "profit": [
+                        {
+                            "ruleId": "trailing_stop.atr",
+                            "layer": "profit",
+                            "type": "trailingStop",
+                            "enabled": True,
+                            "params": {"activateAtRR": 0.0, "atrMultiplier": 2.0},
+                        }
+                    ],
+                },
+            },
+            "fallbackPolicy": {},
+        }
+    )
+    state_store = SpecEEStateStore()
+
+    evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=29220.0,
+        market_price=29220.0,
+        atr=30.0,
+        side="short",
+        state_store=state_store,
+    )
+    stop_exit = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=29220.0,
+        market_price=29183.0,
+        market_high=29226.0,
+        market_low=29036.0,
+        atr=30.0,
+        side="short",
+        state_store=state_store,
+        market_timeframe="5m",
+        is_bar_close=True,
+        confirmed_timeframes=("5m",),
+    )
+    repeated_exit = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=29220.0,
+        market_price=29100.0,
+        atr=30.0,
+        side="short",
+        state_store=state_store,
+    )
+
+    assert stop_exit["action"]["type"] == "EXIT_POSITION"
+    assert stop_exit["source"]["ruleId"] == "trailing_stop.atr"
+    assert stop_exit["action"]["reason"] == "stop_crossed"
+    assert stop_exit["action"]["targetPrice"] == 29096.0
+    assert repeated_exit["action"]["type"] == "EXIT_POSITION"
+    assert repeated_exit["action"]["reason"] == "stop_crossed"
+    assert repeated_exit["action"]["targetPrice"] == 29096.0
+
+
 def test_exit_v2_state_store_is_scoped_by_contract_identity() -> None:
     record = _record(
         {

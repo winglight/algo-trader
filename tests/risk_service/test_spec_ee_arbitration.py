@@ -67,7 +67,7 @@ def _registry() -> SpecRiskRuntimeRegistry:
         build_spec_runtime_record(
             {
                 "workflowId": "wf-179d25a865",
-                "strategyId": "guest-default-workspace__wf-179d25a865",
+                "strategyId": "guest-default-context__wf-179d25a865",
                 "specHash": "hash-ee",
                 "exitEngineSpec": {
                     "schemaVersion": "ee.v2",
@@ -200,7 +200,7 @@ def _profit_giveback_registry() -> SpecRiskRuntimeRegistry:
         build_spec_runtime_record(
             {
                 "workflowId": "wf-179d25a865",
-                "strategyId": "guest-default-workspace__wf-179d25a865",
+                "strategyId": "guest-default-context__wf-179d25a865",
                 "specHash": "hash-giveback",
                 "exitEngineSpec": {
                     "schemaVersion": "ee.v2",
@@ -1196,7 +1196,7 @@ async def test_spec_exit_does_not_use_mismatched_single_runtime_for_spec_positio
                 "quantity": 3,
                 "filled_quantity": 3,
                 "metrics_owner_id": "spec-deployment:8",
-                "strategy": "guest-default-workspace__wf-179d25a865",
+                "strategy": "guest-default-context__wf-179d25a865",
                 "strategy_name": "TrendTracker 2.1 Pro v2",
                 "workflow_id": "wf-179d25a865",
                 "deployment_id": 8,
@@ -1249,7 +1249,7 @@ async def test_spec_managed_position_shadows_strategy_specific_local_exit_after_
                 "quantity": 1,
                 "filled_quantity": 1,
                 "metrics_owner_id": "spec-deployment:8",
-                "strategy": "guest-default-workspace__wf-179d25a865",
+                "strategy": "guest-default-context__wf-179d25a865",
                 "deployment_id": 8,
             }
         ]
@@ -1319,7 +1319,7 @@ async def test_spec_position_attribution_is_loaded_before_legacy_exit_evaluation
         build_spec_runtime_record(
             {
                 "workflowId": "wf-other",
-                "strategyId": "guest-default-workspace__wf-other",
+                "strategyId": "guest-default-context__wf-other",
                 "specHash": "hash-other",
                 "exitEngineSpec": {
                     "schemaVersion": "ee.v2",
@@ -1357,7 +1357,7 @@ async def test_spec_position_attribution_is_loaded_before_legacy_exit_evaluation
                 "quantity": 1,
                 "filled_quantity": 1,
                 "metrics_owner_id": "spec-deployment:8",
-                "strategy": "guest-default-workspace__wf-179d25a865",
+                "strategy": "guest-default-context__wf-179d25a865",
                 "deployment_id": 8,
             }
         ]
@@ -1422,7 +1422,7 @@ async def test_spec_position_attribution_cache_prevents_repeated_order_polling(m
                 "quantity": 1,
                 "filled_quantity": 1,
                 "metrics_owner_id": "spec-deployment:8",
-                "strategy": "guest-default-workspace__wf-179d25a865",
+                "strategy": "guest-default-context__wf-179d25a865",
                 "deployment_id": 8,
             }
         ]
@@ -1458,7 +1458,7 @@ async def test_spec_deployment_position_shadows_legacy_exit_when_runtime_registr
                 "quantity": 4,
                 "filled_quantity": 4,
                 "metrics_owner_id": "spec-deployment:8",
-                "strategy": "guest-default-workspace__wf-179d25a865",
+                "strategy": "guest-default-context__wf-179d25a865",
                 "deployment_id": 8,
             }
         ]
@@ -1524,7 +1524,7 @@ async def test_spec_strategy_key_position_shadows_legacy_exit_when_runtime_regis
                 "side": "SELL",
                 "quantity": 4,
                 "filled_quantity": 4,
-                "strategy": "guest-default-workspace__wf-179d25a865",
+                "strategy": "guest-default-context__wf-179d25a865",
                 "strategy_name": "TrendTracker 2.1 Pro v2",
             }
         ]
@@ -1591,12 +1591,12 @@ async def test_spec_position_attribution_uses_accountless_entry_order_metadata(m
                 "quantity": 1,
                 "filled_quantity": 1,
                 "account": None,
-                "strategy": "guest-default-workspace__wf-179d25a865",
+                "strategy": "guest-default-context__wf-179d25a865",
                 "raw_payload": {
                     "metadata": {
                         "metricsOwnerId": "spec-deployment:8",
                         "deploymentId": 8,
-                        "strategyId": "guest-default-workspace__wf-179d25a865",
+                        "strategyId": "guest-default-context__wf-179d25a865",
                     }
                 },
             },
@@ -1606,12 +1606,12 @@ async def test_spec_position_attribution_uses_accountless_entry_order_metadata(m
                 "quantity": 1,
                 "filled_quantity": 1,
                 "account": None,
-                "strategy": "guest-default-workspace__wf-179d25a865",
+                "strategy": "guest-default-context__wf-179d25a865",
                 "raw_payload": {
                     "metadata": {
                         "metricsOwnerId": "spec-deployment:8",
                         "deploymentId": 8,
-                        "strategyId": "guest-default-workspace__wf-179d25a865",
+                        "strategyId": "guest-default-context__wf-179d25a865",
                     }
                 },
             },

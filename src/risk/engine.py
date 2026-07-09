@@ -59,6 +59,8 @@ class PositionRiskContext:
     quantity: float
     avg_cost: float
     market_price: float | None = None
+    market_high: float | None = None
+    market_low: float | None = None
     unrealized_pnl: float | None = None
     realized_pnl: float | None = None
     account_equity: float | None = None

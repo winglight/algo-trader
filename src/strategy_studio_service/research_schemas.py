@@ -136,7 +136,6 @@ class StudioResearchBatchRunSummary(BaseModel):
 
     run_id: str = Field(alias="runId")
     tenant_id: str | None = Field(default=None, alias="tenantId")
-    workspace_id: str | None = Field(default=None, alias="workspaceId")
     user_id: str | None = Field(default=None, alias="userId")
     status: str
     started_at: str | None = Field(default=None, alias="startedAt")

@@ -383,7 +383,7 @@ Create run response should return a queued run immediately. Progress must be pus
 Runtime API boundary:
 
 - `/strategy-studio/simulations/*` is the cloud Studio historical StrategySpec Simulation Runner.
-- `/sim/*` without `/strategy-runtime` remains the local asset-level simulation workspace backed by `sim_service`.
+- `/sim/*` without `/strategy-runtime` remains the local asset-level simulation workflow context backed by `sim_service`.
 - `/sim/strategy-runtime/runs` is local strategy-level runtime simulation records. It reads `strategy_runtime_simulation_runs` through Strategy service and does not silently substitute Orders traces.
 
 ## Studio UI
@@ -608,7 +608,7 @@ Current remaining gaps:
 - Parameter sweep execution supports explicit candidates, system-generated TrendTracker node candidates, system-generated runtimeSpec candidates for Risk, EE, and Order, custom JSON candidates, and a guided no-code candidate builder in the create dialog. Remaining UX enhancement is richer grouped result visualization, not candidate generation.
 - AI evaluation can be manually triggered from the simulation report and is persisted in MariaDB, but a final `evaluated` state depends on a reachable/configured LLM provider. Provider failures are recorded as failed evaluations with `llmLogId` and error text.
 - Recommendation-to-workflow application exists for verified parameter candidates and can now return both `nodeOverrides` and `runtimeSpecOverrides`. If no candidate improves the baseline, the patch API returns `applicable=false` and the UI disables Apply.
-- Runtime strategy-level simulation is wired into the local strategy order executor and persisted in `strategy_runtime_simulation_runs`. The local Simulation workspace Feature Flags tab now exposes symbol/strategy/template allowlists, rollout percentage, runtime enforcement mode, thresholds, degrade action settings, and shadow-to-advisory-to-degrade/block promotion guidance.
+- Runtime strategy-level simulation is wired into the local strategy order executor and persisted in `strategy_runtime_simulation_runs`. The local Simulation workflow context Feature Flags tab now exposes symbol/strategy/template allowlists, rollout percentage, runtime enforcement mode, thresholds, degrade action settings, and shadow-to-advisory-to-degrade/block promotion guidance.
 
 Remaining work modules, grouped for implementation:
 
@@ -625,7 +625,7 @@ Remaining work modules, grouped for implementation:
    Shared model supports empirical calibration profiles generated from real order/fill samples, refuses insufficient sample profiles, and `sim_service` automatically attempts MariaDB `orders`/`order_fills` extraction scoped by symbol, strategy, and order type. Remaining enhancements are richer regime/session/order-book calibration dimensions.
 
 5. Runtime gray rollout UI module: completed.
-   The local Simulation workspace Feature Flags tab exposes allowlists, rollout percentage, runtime simulation enforcement mode, thresholds, degrade settings, and promotion path controls.
+   The local Simulation workflow context Feature Flags tab exposes allowlists, rollout percentage, runtime simulation enforcement mode, thresholds, degrade settings, and promotion path controls.
 - When `parameterSweep.enabled` is true and no explicit candidates are supplied, TrendTracker-style workflows now receive system-generated conservative candidates:
   - stricter TrendTracker signal score;
   - stricter trend guardrail ADX;
@@ -738,7 +738,7 @@ Remaining work modules, grouped for implementation:
   - after restarting `algo-trader-strategy-studio`, `/healthz` returned `{"status":"ok"}`;
   - `GET /strategy-studio/simulations/runs/ssim_ac4add6bc40b/recommendation-patch` returned `applicable=false` because the run had no verified parameter comparisons;
   - `GET /strategy-studio/simulations/runs/ssim_a7110c647a91/recommendation-patch` returned `applicable=false` because the best verified candidate did not improve the baseline signal-frequency target;
-  - Browser QA on `http://127.0.0.1:5174/workspace` -> `Simulations` confirmed the `Workflow Draft Patch` section renders, the Apply button is disabled for non-applicable recommendations, and only existing unrelated React Flow container-size warnings are present.
+  - Browser QA on `http://127.0.0.1:5174/workflow context` -> `Simulations` confirmed the `Workflow Draft Patch` section renders, the Apply button is disabled for non-applicable recommendations, and only existing unrelated React Flow container-size warnings are present.
 - Extracted shared asset-level simulation model:
   - moved deterministic EV/P(loss)/slippage/fill-probability/exec-plan calculation into `src/common/simulation_model.py`;
   - `src/sim_service/service.py` now delegates calculation to `estimate_asset_execution` and keeps only id generation plus MariaDB persistence orchestration;

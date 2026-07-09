@@ -571,10 +571,10 @@ async def test_create_pending_record_uses_metrics_owner_as_strategy_identity() -
         quantity=1.0,
         order_type=OrderType.MARKET,
         order_source=OrderSource.STRATEGY,
-        strategy="guest-default-workspace__wf-179d25a865",
+        strategy="guest-default-context__wf-179d25a865",
         strategy_name="TrendTracker 2.1 Pro v2",
         metrics_owner_id="spec-deployment:8",
-        workflow_id="guest-default-workspace__wf-179d25a865",
+        workflow_id="guest-default-context__wf-179d25a865",
         deployment_id=8,
     )
 
@@ -590,7 +590,7 @@ async def test_create_pending_record_uses_metrics_owner_as_strategy_identity() -
     assert repository.created is record
     assert record.strategy == "spec-deployment:8"
     assert record.metrics_owner_id == "spec-deployment:8"
-    assert record.workflow_id == "guest-default-workspace__wf-179d25a865"
+    assert record.workflow_id == "guest-default-context__wf-179d25a865"
     assert submission.metrics_owner_id == "spec-deployment:8"
 
 

@@ -300,11 +300,11 @@ POST   /strategy-studio/workflows/from-preset
     "symbol": "SPY",
     "timeframe": "2m"
   },
-  "workspaceId": "strategy-studio-default"
+  "contextId": "strategy-studio-default"
 }
 ```
 
-返回新建 workflow，并可选更新 workspace selected workflow。
+返回新建 workflow，并可选更新 workflow context selected workflow。
 
 ### 4.5 前端改造
 

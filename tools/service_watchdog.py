@@ -365,6 +365,16 @@ class IBGatewayWatchdogConfig:
     skip_us_equity_market_hours: bool = True
 
 
+@dataclass(frozen=True)
+class StudioWorkerPoolConfig:
+    enabled: bool
+    script_path: str
+    cwd: str
+    timeout: float
+    min_count: int = 0
+    max_count: int = 64
+
+
 class EventCollector:
     """HTTP collector embedded in service watchdog."""
 
@@ -375,11 +385,13 @@ class EventCollector:
         service_targets: Sequence[ServiceTarget] | None = None,
         restart_timeout: float = 90.0,
         ib_gateway_watchdog: IBGatewayWatchdogConfig | None = None,
+        studio_worker_pool: StudioWorkerPoolConfig | None = None,
     ) -> None:
         self._config = config
         self._service_targets = {target.name: target for target in service_targets or []}
         self._restart_timeout = max(1.0, float(restart_timeout))
         self._ib_gateway_watchdog = ib_gateway_watchdog
+        self._studio_worker_pool = studio_worker_pool
         self._lock = threading.Lock()
         self._queue: deque[dict[str, Any]] = deque()
         self._queue_path = Path(config.queue_path).expanduser()
@@ -510,6 +522,19 @@ class EventCollector:
                             )
                         )
                     status_code = 200 if result.get("succeeded") else 409 if result.get("blocked") else 503
+                    self._send_json(status_code, result)
+                    return
+                if self.path == "/watchdog/actions/studio-worker-pool/reconcile":
+                    watchdog_config = collector._studio_worker_pool
+                    if watchdog_config is None or not watchdog_config.enabled:
+                        self._send_json(
+                            503,
+                            {"detail": "studio worker pool watchdog disabled"},
+                        )
+                        return
+                    payload = self._read_json_body()
+                    result = collector._reconcile_studio_worker_pool(watchdog_config, payload)
+                    status_code = 200 if result.get("succeeded") else 400 if result.get("blocked") else 503
                     self._send_json(status_code, result)
                     return
                 if self.path == "/watchdog/actions/services/restart-all":
@@ -690,6 +715,89 @@ class EventCollector:
             "stderr": "" if ok else detail,
             "duration_ms": duration_ms,
             "status_code": status_code,
+            "reason": reason,
+            "source": source,
+        }
+
+    def _reconcile_studio_worker_pool(
+        self,
+        config: StudioWorkerPoolConfig,
+        payload: Any,
+    ) -> dict[str, Any]:
+        request_payload = payload if isinstance(payload, Mapping) else {}
+        enabled = bool(request_payload.get("enabled", True))
+        pool_enabled = bool(request_payload.get("poolEnabled", True))
+        raw_count = request_payload.get("containerCount")
+        try:
+            desired_count = int(raw_count)
+        except (TypeError, ValueError):
+            desired_count = config.min_count
+        if not enabled or not pool_enabled:
+            desired_count = 0
+        desired_count = max(config.min_count, min(config.max_count, desired_count))
+        raw_concurrency = request_payload.get("containerConcurrency")
+        try:
+            container_concurrency = max(1, int(raw_concurrency))
+        except (TypeError, ValueError):
+            container_concurrency = 1
+        reason = str(request_payload.get("reason") or "studio_worker_pool_reconcile").strip()
+        source = str(request_payload.get("source") or "watchdog_api").strip()
+
+        script = Path(config.script_path).expanduser()
+        if not script.exists():
+            return {
+                "succeeded": False,
+                "blocked": True,
+                "detail": f"studio worker pool script not found: {script}",
+                "reason": reason,
+                "source": source,
+            }
+        command = [str(script), "reconcile", str(desired_count)]
+        env = os.environ.copy()
+        env["STRATEGY_STUDIO_WORKER_POOL_CONTAINER_COUNT"] = str(desired_count)
+        env["STRATEGY_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY"] = str(container_concurrency)
+        started = time.monotonic()
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=config.cwd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=config.timeout,
+                close_fds=True,
+            )
+        except subprocess.TimeoutExpired as exc:
+            duration_ms = (time.monotonic() - started) * 1000
+            return {
+                "succeeded": False,
+                "blocked": False,
+                "detail": f"studio worker pool reconcile timeout>{config.timeout:.1f}s",
+                "command": command,
+                "return_code": None,
+                "stdout": exc.stdout or "",
+                "stderr": exc.stderr or "",
+                "duration_ms": duration_ms,
+                "desired_count": desired_count,
+                "container_concurrency": container_concurrency,
+                "reason": reason,
+                "source": source,
+            }
+        duration_ms = (time.monotonic() - started) * 1000
+        ok = completed.returncode == 0
+        detail = "studio worker pool reconcile completed" if ok else "studio worker pool reconcile failed"
+        return {
+            "succeeded": ok,
+            "blocked": False,
+            "detail": detail,
+            "command": command,
+            "return_code": completed.returncode,
+            "stdout": completed.stdout,
+            "stderr": completed.stderr,
+            "duration_ms": duration_ms,
+            "desired_count": desired_count,
+            "container_concurrency": container_concurrency,
             "reason": reason,
             "source": source,
         }
@@ -978,6 +1086,26 @@ def _build_ib_gateway_watchdog_config_from_env(
         skip_us_equity_market_hours=_env_truthy(
             env.get("SERVICE_WATCHDOG_IB_GATEWAY_SKIP_US_EQUITY_MARKET_HOURS") or "1"
         ),
+    )
+
+
+def _build_studio_worker_pool_config_from_env(env: Mapping[str, str]) -> StudioWorkerPoolConfig:
+    root = Path(__file__).resolve().parents[1]
+    script_path = (
+        env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_SCRIPT")
+        or str(root / "cloud/scripts/run_studio_worker_pool.sh")
+    )
+    cwd = env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_CWD") or str(root)
+    return StudioWorkerPoolConfig(
+        enabled=_env_truthy(env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_ENABLED")),
+        script_path=script_path,
+        cwd=cwd,
+        timeout=max(
+            1.0,
+            float(env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_TIMEOUT_SECONDS", "120")),
+        ),
+        min_count=max(0, int(env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_MIN_COUNT", "0"))),
+        max_count=max(1, int(env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_MAX_COUNT", "64"))),
     )
 
 
@@ -2213,12 +2341,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         os.environ,
         default_restart_timeout=restart_timeout,
     )
+    studio_worker_pool_config = _build_studio_worker_pool_config_from_env(os.environ)
     collector: EventCollector | None = (
         EventCollector(
             collector_config,
             service_targets=targets,
             restart_timeout=restart_timeout,
             ib_gateway_watchdog=ib_gateway_watchdog,
+            studio_worker_pool=studio_worker_pool_config,
         )
         if collector_config.enabled
         else None
@@ -2258,6 +2388,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"max_uptime={ib_gateway_watchdog.max_uptime_seconds:.1f}s, "
             f"cooldown={ib_gateway_watchdog.restart_cooldown_seconds:.1f}s, "
             f"skip_us_equity_hours={ib_gateway_watchdog.skip_us_equity_market_hours})"
+        )
+    if studio_worker_pool_config.enabled:
+        _log(
+            "studio worker pool watchdog action enabled "
+            f"(script={studio_worker_pool_config.script_path}, "
+            f"cwd={studio_worker_pool_config.cwd}, "
+            f"timeout={studio_worker_pool_config.timeout:.1f}s, "
+            f"max_count={studio_worker_pool_config.max_count})"
         )
     if collector is not None:
         collector.start()

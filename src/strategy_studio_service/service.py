@@ -784,6 +784,8 @@ class StrategyStudioService:
         worker_pool_container_count: int = 4,
         worker_pool_container_concurrency: int = 8,
         worker_pool_base_url_template: str = "http://cloud-strategy-studio-worker-{index}:8112",
+        worker_pool_watchdog_url: str | None = None,
+        worker_pool_watchdog_timeout: float = 120.0,
         user_worker_concurrency: int = 1,
         admin_user_worker_concurrency: int = 0,
         workflow_storage_codec: WorkflowStorageCodec | None = None,
@@ -817,6 +819,12 @@ class StrategyStudioService:
             str(worker_pool_base_url_template or "").strip()
             or "http://cloud-strategy-studio-worker-{index}:8112"
         )
+        self._worker_pool_watchdog_url = (
+            str(worker_pool_watchdog_url or "").strip().rstrip("/")
+            if worker_pool_watchdog_url
+            else None
+        )
+        self._worker_pool_watchdog_timeout = max(1.0, float(worker_pool_watchdog_timeout or 120.0))
         self._user_worker_concurrency = max(1, int(user_worker_concurrency or 1))
         self._admin_user_worker_concurrency = max(0, int(admin_user_worker_concurrency or 0))
         self._workflow_storage_codec = workflow_storage_codec or UnconfiguredWorkflowStorageCodec()
@@ -4599,7 +4607,7 @@ class StrategyStudioService:
             "adminUserConcurrency": self._admin_user_worker_concurrency,
         }
 
-    def update_worker_pool_config(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+    async def update_worker_pool_config(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         if "enabled" in payload:
             self._user_workers_enabled = bool(payload.get("enabled"))
         if "poolEnabled" in payload:
@@ -4616,7 +4624,9 @@ class StrategyStudioService:
             self._user_worker_concurrency = max(1, int(payload.get("userConcurrency") or 1))
         if "adminUserConcurrency" in payload:
             self._admin_user_worker_concurrency = max(0, int(payload.get("adminUserConcurrency") or 0))
-        return self.worker_pool_config()
+        config = self.worker_pool_config()
+        await self._reconcile_worker_pool_runtime(reason="worker_config_updated")
+        return config
 
     async def user_worker_snapshot(self) -> dict[str, Any]:
         return {
@@ -4661,6 +4671,7 @@ class StrategyStudioService:
         return self._worker_pool_enabled
 
     async def dispatch_backtest_to_worker_pool(self, run_id: str) -> None:
+        await self._reconcile_worker_pool_runtime(reason="backtest_dispatch")
         worker_index = await self._acquire_worker_pool_slot()
         base_url = self._worker_pool_base_url(worker_index)
         try:
@@ -4704,6 +4715,34 @@ class StrategyStudioService:
         if "{index}" in template:
             return template.format(index=index).rstrip("/")
         return template.rstrip("/")
+
+    async def _reconcile_worker_pool_runtime(self, *, reason: str) -> dict[str, Any] | None:
+        if not self._worker_pool_enabled:
+            await self._call_worker_pool_watchdog(reason=reason)
+            return None
+        if not self._worker_pool_watchdog_url:
+            raise RuntimeError("Strategy Studio worker pool watchdog URL is not configured")
+        return await self._call_worker_pool_watchdog(reason=reason)
+
+    async def _call_worker_pool_watchdog(self, *, reason: str) -> dict[str, Any] | None:
+        if not self._worker_pool_watchdog_url:
+            return None
+        payload = {
+            "enabled": self._user_workers_enabled,
+            "poolEnabled": self._worker_pool_enabled,
+            "containerCount": self._worker_pool_container_count,
+            "containerConcurrency": self._worker_pool_container_concurrency,
+            "reason": reason,
+            "source": "strategy-studio-service",
+        }
+        async with httpx.AsyncClient(timeout=self._worker_pool_watchdog_timeout) as client:
+            response = await client.post(self._worker_pool_watchdog_url, json=payload)
+            response.raise_for_status()
+            result = response.json()
+        if not bool(result.get("succeeded")):
+            detail = str(result.get("detail") or "worker pool reconcile failed")
+            raise RuntimeError(detail)
+        return result
 
     def _resolve_user_worker_concurrency(self, context: Mapping[str, Any] | None) -> int:
         if self._is_admin_worker_context(context):

@@ -29,7 +29,7 @@
   - `strategy_studio.workflow_definitions`
   - `strategy_studio.publish_bindings`
   - `strategy_studio.workflow_runs`
-- `workflow CRUD`、`binding`、`run` 的主持久化路径已经不再依赖 `workspace.workflowDefinitions / binding / workflowRuns`
+- `workflow CRUD`、`binding`、`run` 的主持久化路径已经不再依赖 `workflow context.workflowDefinitions / binding / workflowRuns`
 
 ### 前端
 
@@ -70,20 +70,20 @@
 
 结论：
 
-- Phase 1 后端主存储路径已经从 workspace 中拆开
+- Phase 1 后端主存储路径已经从 workflow context 中拆开
 - 但还没到文档定义的正式表结构层级
 
-### 2. 旧 workspace 还不是只读转换器
+### 2. 旧 workflow context 还不是只读转换器
 
 文档目标：
 
-- 旧 workspace 只做只读兼容转换
+- 旧 workflow context 只做只读兼容转换
 
 当前实现：
 
 - workflow 主对象已经从独立 store 读取
-- 但页面兼容字段、stage 调试链路、策略草稿生成仍依赖 workspace
-- workspace 仍然是可写的兼容容器，不是只读转换器
+- 但页面兼容字段、stage 调试链路、策略草稿生成仍依赖 workflow context
+- workflow context 仍然是可写的兼容容器，不是只读转换器
 
 结论：
 
@@ -132,4 +132,4 @@
 
 1. 把独立 store 继续升级成独立 repository / 独立表，而不是 `config` key。
 2. 把 `validate/run/publish` 改成文档中的 workflow scoped 路由。
-3. 让 workspace 退化成只读兼容转换器，再进入 Phase 2 的 run-node 细化与 Phase 3 的 artifact 体系。
+3. 让 workflow context 退化成只读兼容转换器，再进入 Phase 2 的 run-node 细化与 Phase 3 的 artifact 体系。

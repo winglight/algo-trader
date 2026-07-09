@@ -39,9 +39,9 @@
 - `strategy_studio_service` 已存在真实 API，不是纯 mock。
 - 单用户默认上下文已固定：
   - `user = guest`
-  - `workspace = guest-default-workspace`
+  - `workflow context = workflow-context`
 - 前端已形成基础逐级视图：
-  - `Workspace`
+  - `Workflows`
   - `Presets`
   - `Releases`
   - `Runtime`
@@ -78,7 +78,7 @@
 - preset import
 - preset update
 - preset delete
-- preset install 到默认 workspace
+- preset install 到默认 workflow context
 - `from preset -> create workflow` 基础闭环
 
 ### 2.4 Release / Runtime 基础能力
@@ -135,7 +135,7 @@
 注意：
 
 - 这只是前端交互结构补正，不代表 Upgrade3 的完整 P3/P4 已完成。
-- simulation 仍不是完整对接到 simulation workspace 全部模板体系，只是提供了 V2 workflow 内的模板化编辑入口。
+- simulation 仍不是完整对接到 simulation workflow context 全部模板体系，只是提供了 V2 workflow 内的模板化编辑入口。
 
 ---
 

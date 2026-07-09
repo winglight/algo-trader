@@ -1464,7 +1464,7 @@ strategy_studio_spec_migration: risk_ee_v2
 迁移对象：
 
 - `data/strategy_studio/presets.json`
-- `data/strategy_studio/workspace.json`
+- `data/strategy_studio/workflow context.json`
 - 数据库中的 `studio_preset`
 - 数据库中的 workflow definitions / workflow versions
 

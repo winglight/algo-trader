@@ -8,12 +8,12 @@ const ORIGINAL_TEXT = new WeakMap<Text, string>();
 const ATTRIBUTES = ['placeholder', 'title', 'aria-label', 'alt'] as const;
 
 const entries: TranslationEntry[] = [
-  { en: 'Workspace', zh: '工作台' },
+  { en: 'Workflows', zh: '工作台' },
   { en: 'Research', zh: '研究' },
   { en: 'Agents', zh: 'Agents' },
   { en: 'Backtests', zh: '回测' },
   { en: 'Simulations', zh: '仿真' },
-  { en: 'Open workspace', zh: '打开工作台' },
+  { en: 'Open workflows', zh: '打开工作台' },
   { en: 'Studio navigation', zh: 'Studio 导航' },
   { en: 'User', zh: '用户' },
   { en: 'Version', zh: '版本' },
@@ -24,7 +24,7 @@ const entries: TranslationEntry[] = [
   { en: 'Last credit change', zh: '最近 credits 变更' },
   { en: 'Feedback', zh: '反馈' },
   { en: 'Logout', zh: '退出登录' },
-  { en: 'Loading studio workspace...', zh: '正在加载 Studio 工作台...' },
+  { en: 'Loading studio workflows...', zh: '正在加载 Studio 工作台...' },
   { en: 'First-time guide', zh: '首次使用指引' },
   { en: 'Close guide', zh: '关闭指引' },
   { en: 'Credit-consuming actions', zh: '消耗 credits 的操作' },

@@ -1,13 +1,13 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 
-type StudioView = 'workspace' | 'spec-market' | 'research' | 'agents' | 'backtests' | 'simulations';
+type StudioView = 'workflows' | 'spec-market' | 'research' | 'agents' | 'backtests' | 'simulations';
 
 interface StudioShellState {
   activeView: StudioView;
 }
 
 const initialState: StudioShellState = {
-  activeView: 'workspace'
+  activeView: 'workflows'
 };
 
 const studioShellSlice = createSlice({

@@ -83,7 +83,7 @@ const buildIssuePayload = (
     source: 'studio',
     origin: 'user_submitted',
     categorySystem: 'studio',
-    categoryModule: segments[0] ?? 'workspace',
+    categoryModule: segments[0] ?? 'workflows',
     categoryPage: path,
     priority: priorityFromStatus(statusCode),
     page: debug?.page || window.location.href,

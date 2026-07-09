@@ -150,7 +150,7 @@ readiness 检查的本质不是业务接口，而是开发 gate：
 
 当前页面能力：
 
-- 左侧策略列表，支持多 workspace 创建、切换、删除
+- 左侧策略列表，支持多 workflow context 创建、切换、删除
 - 右侧详情标签页，按 `策略配置 / 工作流 / 绑定上线 / 运行状态 / Prompt` 分组
 - CRUD workflow nodes
 - 为每个节点选择 prompt 模板并点击生成
@@ -206,7 +206,7 @@ readiness 检查的本质不是业务接口，而是开发 gate：
 
 当前事件粒度：
 
-- `strategy_studio.workspace.saved`
+- `strategy_studio.workflow context.saved`
 - `strategy_studio.stage.ran`
 - `strategy_studio.signal.published`
 
@@ -219,11 +219,11 @@ readiness 检查的本质不是业务接口，而是开发 gate：
 
 ## 6. 数据契约
 
-### 6.1 Workspace 配置
+### 6.1 Workflows 配置
 
 工作台配置至少包含：
 
-- `workspace_id`
+- `context_id`
 - `strategy_name`
 - `watchlist_symbols[]`
 - `screener.*`
@@ -351,7 +351,7 @@ Strategy Studio 的第一个策略不是“直接交易股票”，而是“根�
 graph LR
   UI["Frontend /strategy-studio"] --> API["API Gateway /strategy-studio/*"]
   API --> Studio["strategy_studio_service"]
-  Studio --> Workspace["workspace store (DB config / file fallback)"]
+  Studio --> Workflows["workflow context store (DB config / file fallback)"]
   Studio --> MD["market_data"]
   MD --> IB["IB API"]
   Studio --> LLM["src.llm unified templates"]

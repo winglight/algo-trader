@@ -144,7 +144,7 @@ runner 会返回 `review_required` 并停止提交最终 MKT；这只适合 shad
 http://127.0.0.1:5174
 ```
 
-在 `Workspace` 中打开目标 workflow 后：
+在 `Workflows` 中打开目标 workflow 后：
 
 1. 打开 `Order Spec` 编辑器。
 2. 在 `Exit Protection Runner` 区域配置 `Exit protection`、`Allowed order types`、`Pre-exit ticks`、`Initial slippage ticks`、retry 参数与 `Market fallback`。

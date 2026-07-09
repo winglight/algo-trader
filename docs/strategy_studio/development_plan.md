@@ -700,7 +700,7 @@
 
 | Phase | 名称 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| 0 | 统一 Spec 与公共契约 | completed | 已完成统一 Schema、StrategySpec 校验入口、workspace spec 持久化字段与 topic/key 模板约定 |
+| 0 | 统一 Spec 与公共契约 | completed | 已完成统一 Schema、StrategySpec 校验入口、workflow context spec 持久化字段与 topic/key 模板约定 |
 | 1 | Market Data 契约改造 | completed | 已完成独立订阅项视图、精确 timeframe 历史查询主路径、实时 payload 通用 timeframe 元数据、前端订阅/快照适配与 Phase 1 验证 |
 | 2 | Strategy Service 运行时改造 | completed | 已完成策略侧精确 timeframe 订阅主路径、StageGraph/插件运行时骨架、Strategy Studio 多订阅配置与 Spec 展示 |
 | 3 | Risk Service 改造 | completed | 已完成统一风险 Spec 摘要、`RiskScore`/`ExitSignal` 输出、Strategy Studio 风险挂载编辑，以及 Risk/Exit 页面 Spec 展示 |
@@ -726,8 +726,8 @@
 
 - `2026-04-04`: 重写统一 Spec 改造总计划，确认当前边界、阶段顺序、验收清单和进度更新规则。
 - `2026-04-04`: 补充前端联动修改清单，纳入市场订阅列表、Strategy Studio、Strategy detail、Exit Engine、Risk/Guardrail、Orders/Audit 页面影响。
-- `2026-04-04`: 完成 Phase 0 代码落地，新增统一 runtime DTO 与 `StrategySpec v0` 模型、Strategy Studio spec 校验接口、workspace spec 持久化字段，以及统一 topic/key 模板。
-- `2026-04-04`: 使用 `conda run -n py311` 完成最小运行态验证，默认 workspace 可成功派生并校验 `StrategySpec v0`。
+- `2026-04-04`: 完成 Phase 0 代码落地，新增统一 runtime DTO 与 `StrategySpec v0` 模型、Strategy Studio spec 校验接口、workflow context spec 持久化字段，以及统一 topic/key 模板。
+- `2026-04-04`: 使用 `conda run -n py311` 完成最小运行态验证，默认 workflow context 可成功派生并校验 `StrategySpec v0`。
 - `2026-04-04`: 开始 Phase 1，已将 `/market/subscription/active` 改为独立订阅项视图，并让前端 bars 订阅启动参数支持显式 `timeframe`。
 - `2026-04-04`: 验证通过：`conda run -n py311 python -m py_compile src/server/routes/market.py` 与 `npm --prefix frontend run build`。
 - `2026-04-04`: 完成 Phase 1 后续改造，移除 `market_data` 内部对 bars timeframe 的 `1m/1h/...` 强制折叠，改为保留精确 timeframe；同时修复 `1M -> bar_1mo` 的规范化。
@@ -751,15 +751,15 @@
 - `2026-04-04`: 完成 Orders 查询链路补齐，网关与前端 `listOrders` 支持 `decision_trace_id / sim_run_id / exec_plan_id / rule_id` 过滤，为 Audit/Exit 页面串联 `TradeSignal`、`RiskScore`、`ExitSignal` 与订单结果提供统一查询入口。
 - `2026-04-04`: Phase 4 验证完成：`conda run -n py311 python -m py_compile src/orders/service.py src/orders/routes/orders.py src/server/orders.py src/server/routes/orders.py`、`npm --prefix frontend run build`、`./scripts/run/frontend.sh check` 通过；最小运行态验证确认 `OrderIntent` 会生成 `strategy` 来源的标准提交，`ExitSignal` 会生成 `risk` 来源的 reduce-only 平仓单，重复退出请求会返回 `exit_order_already_pending:MNQ:9`。
 - `2026-04-04`: 开始并完成 Phase 5，Strategy Studio 后端新增 `GET /strategy-studio/spec`、`GET /strategy-studio/spec/summary`、`POST /strategy-studio/spec/deploy`、`GET /strategy-studio/spec/deployments`、`GET /strategy-studio/runtime/summary`，将 raw spec、workflow->spec 映射、运行对象摘要和 deploy history 固定为稳定接口。
-- `2026-04-04`: 完成 Strategy Studio workspace 持久化结构扩展，workspace 新增 `specDeployments`，保存 `deployVersion / specHash / schemaVersion / workflowId / deployedAt / specDeployTopic / changeNote`，作为 Studio 侧唯一 deployment history 记录。
+- `2026-04-04`: 完成 Strategy Studio workflow context 持久化结构扩展，workflow context 新增 `specDeployments`，保存 `deployVersion / specHash / schemaVersion / workflowId / deployedAt / specDeployTopic / changeNote`，作为 Studio 侧唯一 deployment history 记录。
 - `2026-04-04`: 完成运行对象摘要聚合，runtime summary 会返回最新 workflow run 的标准对象摘要，包含 `objectType / preview / decisionTraceId / simRunId / execPlanId / intentId / exitId / executionKind`；没有运行记录时也会返回按节点配置生成的对象类型摘要。
 - `2026-04-04`: 完成 workflow 与 Spec 映射摘要，spec summary 现在明确暴露 `workflowNodeId -> outputObjectType`、订阅清单、mounted risk 规则摘要和 execution wiring，避免前端继续自己推导这些关系。
-- `2026-04-04`: Phase 5 验证完成：`conda run -n py311 python -m py_compile src/strategy_studio_service/schemas.py src/strategy_studio_service/service.py src/strategy_studio_service/api.py` 通过；对象级运行态验证确认默认 workspace 可直接读取 spec、生成 spec summary、生成 runtime summary、执行 spec deploy，并在 workspace 中持久化第一条 deployment history。
+- `2026-04-04`: Phase 5 验证完成：`conda run -n py311 python -m py_compile src/strategy_studio_service/schemas.py src/strategy_studio_service/service.py src/strategy_studio_service/api.py` 通过；对象级运行态验证确认默认 workflow context 可直接读取 spec、生成 spec summary、生成 runtime summary、执行 spec deploy，并在 workflow context 中持久化第一条 deployment history。
 - `2026-04-04`: 开始并完成 Phase 6，`frontend/src/services/strategyStudioApi.ts` 新增 `/strategy-studio/spec`、`/strategy-studio/spec/summary`、`/strategy-studio/spec/deployments`、`/strategy-studio/spec/deploy`、`/strategy-studio/runtime/summary` 的类型与请求函数，`StrategyStudioPage` 新增 StageGraph Spec、Deployment History、Runtime Summary、规范化 Spec JSON 和 Spec deploy 操作面板。
 - `2026-04-04`: 完成 Phase 6 的页面联动，Strategy Studio 现在会直接展示统一 Spec 的订阅摘要、节点输入输出对象类型、mounted risk 计数、runtime 对象摘要、deployment version 与 data status；Publish tab 可直接部署当前 Strategy Spec 并查看历史版本。
 - `2026-04-04`: 更新前端测试样例，新增 `frontend/src/services/strategyStudioApi.test.ts` 覆盖 Spec 相关新接口的 query/body 拼装和 deploy 响应解析。
 - `2026-04-04`: Phase 6 验证结果：`npm --prefix frontend run build`、`npm --prefix frontend run lint`、`node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/services/strategyStudioApi.test.js` 通过；全量 `npm --prefix frontend run test` 未通过，阻塞点是前端既有脚本引用缺失的 `.tests-dist/services/optimizerApi.plan.test.js`，不是本轮改动引入的新失败。
-- `2026-04-04`: 开始 live 联调，先后修复 Strategy Studio 的两个真实后端问题：`run_workflow_by_id_async` 在 workspace 已携带 workflow 定义时仍错误回落到 workflow store，导致 `KeyError('trend-tracker-v1')`；`GET /strategy-studio/workflows/{id}` 在 workflow store 未命中时缺少 workspace store 回退，导致 404。修复后，Spec summary / runtime summary / spec deploy / workflow by id / run detail / node detail 已可在 docker live 环境中访问。
+- `2026-04-04`: 开始 live 联调，先后修复 Strategy Studio 的两个真实后端问题：`run_workflow_by_id_async` 在 workflow context 已携带 workflow 定义时仍错误回落到 workflow store，导致 `KeyError('trend-tracker-v1')`；`GET /strategy-studio/workflows/{id}` 在 workflow store 未命中时缺少 workflow context store 回退，导致 404。修复后，Spec summary / runtime summary / spec deploy / workflow by id / run detail / node detail 已可在 docker live 环境中访问。
 - `2026-04-04`: live 联调期间发现 `algo-trader-market-data` 因 `src/market_data/routes/market.py` 新增导入 `resolve_interval_spec`，但 `src/common/market_data/__init__.py` 未导出该符号而启动即崩；已补齐导出并恢复容器启动。
 - `2026-04-04`: 联调复测结果：`market-data /healthz` 已恢复为 `upstream.ib_connected=true`，`/market/historical?symbol=MNQ&timeframe=5m` 可返回有效 bars，Risk `/risk/spec-summary` 可用，Orders `/orders/intent` 与 `/orders/exit` 路由已注册且可通过 OpenAPI/405 读验证。
 - `2026-04-04`: 继续深挖 workflow 阻塞根因，确认不是共享长生命周期 client 本身的问题，而是 `strategy_studio` 进程缺少 market-data 的 Redis 服务发现解析，实际请求被错误打到容器内的 `http://127.0.0.1:8102`；已在 `src/strategy_studio_service/application.py` 接入 `RedisServiceDiscovery + build_service_url`，并将 `MarketDataServiceClient` 改为通过 resolver 动态解析 `market-data`。

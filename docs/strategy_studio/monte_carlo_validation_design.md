@@ -786,7 +786,7 @@ AI evaluation 可以消费 MC summary，但不能替代 MC 计算。建议把 MC
 1. 新增 `src/sim_service/monte_carlo_repository.py`、`monte_carlo_api.py`、`monte_carlo_inputs.py`。
 2. 增加 `/sim/monte-carlo/analyses*` API。
 3. 从 `sim_run_id`、recent sim runs、counterfactual/dry-run filtered rows 构造本地 MC input。
-4. 前端 `ExitSimulationWorkspacePage` 增加 `Monte Carlo` tab 或在 `概率仿真` / `Sim Runs` 中增加 MC 子区块。
+4. 前端 `ExitSimulationWorkflowsPage` 增加 `Monte Carlo` tab 或在 `概率仿真` / `Sim Runs` 中增加 MC 子区块。
 5. 展示 P(loss)、EV、VaR/ES、fill probability、expected slippage、exec plan stability 的分布与压力矩阵。
 
 验收：

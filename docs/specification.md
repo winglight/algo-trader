@@ -137,7 +137,7 @@
   - `risk.trend_guardrails` 等 workflow 风控节点按节点类型、输入边和节点 `config` 独立执行，不依赖 Risk Guardrails 页面或 runner 的隐藏开关才能生效；如需要全局/资产级风控参与，必须通过显式节点输入或 node-backed spec 配置接入。
   - 期权相关能力必须优先由 `market_data` 提供，当前 readiness 接口为 `GET /market/options/capabilities`。
   - 每个 workflow 节点都必须遵循统一模式：先准备结构化 `dataContext`，再交给 `src/llm` 做分析；不得把“无数据的纯 LLM 生成”当成正式节点执行模式。
-  - 当前服务最小接口集合包括：`GET /strategy-studio/workspace`、`PUT /strategy-studio/workspace`、`GET /strategy-studio/blueprints/default`、`GET /strategy-studio/options/capability`、`POST /strategy-studio/strategies/draft`、`POST /strategy-studio/signals/publish`、`POST /strategy-studio/stages/run`。
+  - 当前服务最小接口集合包括：`GET /strategy-studio/workflow context`、`PUT /strategy-studio/workflow context`、`GET /strategy-studio/blueprints/default`、`GET /strategy-studio/options/capability`、`POST /strategy-studio/strategies/draft`、`POST /strategy-studio/signals/publish`、`POST /strategy-studio/stages/run`。
 - **Risk 服务**：执行仓位限制与止损/止盈策略（包含固定阈值与动态追踪），并将风险事件通知主程序。
   - Risk/EE 处理 Spec deployment 时，必须从 runtime record 的 `deploymentId` 派生 canonical owner：`spec-deployment:<deploymentId>`。缺少 `deploymentId` 属于运行时规格错误，Risk/EE 不得生成占位 owner、不得回退到 `workflowId`、不得回退到旧 `strategyId` 继续下单。
   - Spec EE 产生的 `origin_strategy_id` 与 `origin_metrics_owner_id` 必须同时使用 canonical owner；`workflow_id` 只能写入链路追踪字段。
@@ -204,7 +204,7 @@
 - 需要支持通知弹窗、日志查看弹窗等交互，保证风险事件、策略消息可及时提醒。
 - 所有页面级“状态刷新 / 作业进度 / 运行结果更新”一律经由 WebSocket 或流式推送完成，前端需处理断线重连与节流；不得通过 HTTP 轮询方式持续查询后端状态。
 - 行情、风险、仿真、Strategy Studio 等实时页面在需要刷新数据时，必须优先复用主程序 `/ws/events` 网关与 Redis 推送频道；如需回放或补历史数据，应通过显式接口拉取快照，而不是前端定时轮询。
-- 前端新增 `Strategy Studio` 一级入口页 `/strategy-studio`，页面结构为“左侧策略列表 + 右侧详情标签页”，用于 workspace 配置、workflow node CRUD、每步 Prompt 模板选择与结果生成、节点输入输出查看、options readiness 检查、策略草稿生成、绑定上线与测试信号发布；真实执行页面仍保留在现有策略中心。
+- 前端新增 `Strategy Studio` 一级入口页 `/strategy-studio`，页面结构为“左侧策略列表 + 右侧详情标签页”，用于 workflow context 配置、workflow node CRUD、每步 Prompt 模板选择与结果生成、节点输入输出查看、options readiness 检查、策略草稿生成、绑定上线与测试信号发布；真实执行页面仍保留在现有策略中心。
 
 ## 8. 认证与安全
 - 使用 JWT 机制完成认证，主程序提供登录接口并签发 Token。
@@ -241,7 +241,7 @@
 - 完成任一开发里程碑后必须更新《开发计划》首部的进度表，记录状态变更与关键备注。
 - 相关模块的详细说明（如日志模块）需在 `docs/` 下维护专题文档，并在本规范中保留引用。
 - 如规范有新增或调整，需同步更新本文件并在提交说明中强调。
-- Exit & Simulation Workspace 的阶段任务跟踪见 `docs/exit_sim_workspace_12_tasks.md`。
+- Exit & Simulation Workflows 的阶段任务跟踪见 `docs/exit_sim_workflow context_12_tasks.md`。
 
 ## 9.1 Simulation Service（Phase 0 / 1）补充约定
 - 新增 `Simulation Service` 作为独立后端服务，默认端口 `8111`，应用工厂入口为 `src.sim_service.application:create_app`。
@@ -346,10 +346,10 @@
   - 审计：`src/common/audit.py`、`src/common/audit_middleware.py`
   - 数据库：`src/database`
   - Redis：`src/redis_client`
-- Workflow 运行时数据必须写入 `studio_workflow_definitions`、`studio_workflow_versions`、`studio_workflow_runs` 等 workflow 专用表；`studio_workspace` 已废弃，运行时不得创建、读取或写入该表。
+- Workflow 运行时数据必须写入 `studio_workflow_definitions`、`studio_workflow_versions`、`studio_workflow_runs` 等 workflow 专用表；`studio_workflow_definitions` 已废弃，运行时不得创建、读取或写入该表。
 - Strategy Studio 不再提供 preset 数据模型、preset API 或 preset -> workflow 生成链路；复用与变体维护统一通过 workflow version 管理。
-- 当前未实现多用户和授权时，Strategy Studio 运行在单用户模式：系统固定使用 `guest` 用户与 `guest-default-workspace`，该 workspace 是用户级容器，内部可包含多个 `workflow` 和多个已发布 `package/version` 产物。
-- 为未来 SaaS 化预留的数据模型必须保留 `ownerUserId / tenantId` 维度；后续扩展为多用户时，应切换为“一用户一个 workspace”，而不是重新引入“一个 workflow 一个 workspace”的模型。
+- 当前未实现多用户和授权时，Strategy Studio 运行在单用户模式：系统固定使用 `guest` 用户与 `workflow-context`，该 workflow context 是用户级容器，内部可包含多个 `workflow` 和多个已发布 `package/version` 产物。
+- 为未来 SaaS 化预留的数据模型必须保留 `ownerUserId / tenantId` 维度；后续扩展为多用户时，应切换为“一用户一个 workflow context”，而不是重新引入“一个 workflow 一个 workflow context”的模型。
 - Strategy Studio 的异步阶段任务必须通过 Redis -> 主程序 WebSocket 网关 -> 前端订阅链路推送状态，禁止前端对 `stages/jobs/{job_id}` 做轮询刷新；当前推送主题为 `strategy_studio.job`。
 - 当前首个 workflow 的阶段拆分为：
   - `screener`：异常期权活跃度 + 近 1 月价格变化
@@ -369,13 +369,13 @@
   - `enabled`
   - `promptTemplateId`
   - `config`
-- 每个 workspace 还需持久化：
+- 每个 workflow context 还需持久化：
   - `binding`
   - `stageRuns`
 - `binding` 用于记录绑定到 `strategy_service` 的执行策略与是否已上线。
 - `stageRuns` 用于记录每一步最近一次 `dataContext`、输出、`logId`、`auditEventId`、错误信息和耗时。
 - 前端允许通过 CRUD 与排序组合这些节点，以支持不同策略 setup workflow 的复用。
-- 前端信息架构必须遵循逐级导航原则：`workspace -> workflow list -> workflow detail -> node detail / package detail`；不同层级对象不得长期以同层平铺面板方式展示。
+- 前端信息架构必须遵循逐级导航原则：`workflow context -> workflow list -> workflow detail -> node detail / package detail`；不同层级对象不得长期以同层平铺面板方式展示。
 - 当前默认周期约束为：
   - `primary_interval=1d`
   - `execution_interval=1h`

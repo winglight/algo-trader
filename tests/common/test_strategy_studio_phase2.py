@@ -61,7 +61,7 @@ def _legacy_workflow() -> StrategyStudioWorkflowDefinition:
 
 
 @pytest.mark.asyncio
-async def test_guest_workspace_migration_is_removed(tmp_path) -> None:
+async def test_guest_context_migration_is_removed(tmp_path) -> None:
     service = _service(tmp_path)
 
     with pytest.raises(RuntimeError, match="guest resource migration has been removed"):

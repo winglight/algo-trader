@@ -78,7 +78,6 @@ LOGGER = logging.getLogger(__name__)
 def _collect_run_response_payload(payload: dict[str, Any]) -> dict[str, Any]:
     response = dict(payload)
     response.pop("tenantId", None)
-    response.pop("workspaceId", None)
     response.pop("userId", None)
     return response
 
@@ -124,7 +123,6 @@ class StudioResearchService:
         research_event_channel: str = _RESEARCH_EVENT_CHANNEL,
         tenant_id: str = "public-cloud",
         user_id: str | None = "guest",
-        workspace_id: str = "guest-default-workspace",
         cloud_platform_url: str | None = None,
         cloud_service_shared_secret: str | None = None,
     ) -> None:
@@ -136,7 +134,6 @@ class StudioResearchService:
         self._research_event_channel = research_event_channel
         self._tenant_id = tenant_id
         self._user_id = user_id
-        self._workspace_id = workspace_id
         self._cloud_platform_url = cloud_platform_url
         self._cloud_service_shared_secret = cloud_service_shared_secret
         self._crawl_tasks: set[asyncio.Task[None]] = set()
@@ -199,7 +196,7 @@ class StudioResearchService:
     async def get_settings(self) -> tuple[StudioResearchSettings, str | None]:
         return await self._repository.load_settings(
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
         )
 
     async def save_settings(
@@ -211,7 +208,7 @@ class StudioResearchService:
         return await self._repository.save_settings(
             settings,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             updated_by=updated_by,
         )
 
@@ -228,7 +225,6 @@ class StudioResearchService:
         return await self._repository.migrate_guest_resources_to_admin(
             target_user_id=normalized_user_id,
             target_tenant_id=normalized_tenant_id,
-            workspace_id=self._workspace_id,
         )
 
     async def create_manual_source(self, payload: StudioResearchManualSourceRequest) -> StudioResearchSourceSummary:
@@ -245,7 +241,7 @@ class StudioResearchService:
         duplicate = await self._repository.find_source_by_hash(
             content_hash,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
         )
         source_id = f"src_{uuid4().hex[:16]}"
@@ -255,7 +251,7 @@ class StudioResearchService:
         source_payload = {
             "source_id": source_id,
             "tenant_id": self._tenant_id,
-            "workspace_id": self._workspace_id,
+
             "owner_user_id": owner_user_id,
             "source_type": "manual",
             "title": title,
@@ -340,7 +336,6 @@ class StudioResearchService:
                 ],
                 logs=[f"queued {len(sources)} URL crawl jobs"],
                 tenant_id=self._tenant_id,
-                workspace_id=self._workspace_id,
                 user_id=owner_user_id,
             )
             run = await self._repository.get_collect_run(run_id)
@@ -380,7 +375,7 @@ class StudioResearchService:
         existing = await self._repository.find_source_by_url(
             url,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner,
         )
         requested_at = datetime.now(UTC).isoformat()
@@ -407,7 +402,7 @@ class StudioResearchService:
             {
                 "source_id": source_id,
                 "tenant_id": self._tenant_id,
-                "workspace_id": self._workspace_id,
+
                 "owner_user_id": owner,
                 "source_type": source_type,
                 "title": self._placeholder_title_from_url(source_type, url),
@@ -451,7 +446,7 @@ class StudioResearchService:
         source = await self._repository.get_source(
             source_id,
             tenant_id=tenant_id or self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
         )
         if source is None:
@@ -487,7 +482,6 @@ class StudioResearchService:
             ],
             logs=[f"queued manual crawl for {source_id}"],
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
             user_id=user_id or self._user_id or "guest",
         )
         queued_source_row = await self._repository.get_source(source_id)
@@ -771,14 +765,12 @@ class StudioResearchService:
         items: list[dict[str, Any]],
         logs: list[str],
         tenant_id: str | None = None,
-        workspace_id: str | None = None,
         user_id: str | None = None,
     ) -> dict[str, Any]:
         now = datetime.now(UTC).replace(tzinfo=None)
         run = {
             "runId": run_id,
             "tenantId": tenant_id or self._tenant_id,
-            "workspaceId": workspace_id or self._workspace_id,
             "userId": user_id or self._user_id or "guest",
             "status": "running",
             "startedAt": now,
@@ -909,7 +901,7 @@ class StudioResearchService:
         event_payload = {
             "eventType": event_type,
             "tenantId": self._tenant_id,
-            "workspaceId": self._workspace_id,
+
             "timestamp": datetime.now(UTC).isoformat(),
             **payload,
         }
@@ -950,7 +942,7 @@ class StudioResearchService:
                 "sourceId": source_id,
                 "tenantId": target_tenant_id,
                 "userId": target_user_id,
-                "workspaceId": self._workspace_id,
+
                 **dict(metadata or {}),
             },
         )
@@ -975,7 +967,7 @@ class StudioResearchService:
             source_type=source_type,
             query=query,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
             page=page,
             page_size=page_size,
@@ -1129,7 +1121,6 @@ class StudioResearchService:
     ) -> tuple[list[StudioResearchCollectRunSummary], int]:
         rows, total = await self._repository.list_collect_runs(
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
             user_id=user_id,
             page=page,
             page_size=page_size,
@@ -1139,7 +1130,6 @@ class StudioResearchService:
     async def latest_batch_run(self, *, user_id: str | None = None) -> StudioResearchBatchRunSummary | None:
         row = await self._repository.latest_batch_run(
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
             user_id=user_id,
         )
         if row is not None:
@@ -1155,7 +1145,6 @@ class StudioResearchService:
     ) -> tuple[list[StudioResearchBatchRunSummary], int]:
         rows, total = await self._repository.list_batch_runs(
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
             user_id=user_id,
             page=page,
             page_size=page_size,
@@ -1204,7 +1193,6 @@ class StudioResearchService:
     async def batch_snapshot(self, *, owner_user_id: str | None = None) -> dict[str, Any]:
         active = await self._repository.latest_batch_run(
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
             user_id=owner_user_id or self._user_id or "guest",
         )
         if active is not None and str(active.get("status") or "") in {"queued", "running", "paused"}:
@@ -1215,7 +1203,7 @@ class StudioResearchService:
             }
         sources = await self._repository.list_sources_for_batch(
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
         )
         return {
@@ -1230,7 +1218,6 @@ class StudioResearchService:
         target_user_id = self._user_id or "guest"
         active = await self._repository.latest_batch_run(
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
             user_id=target_user_id,
         )
         if active is None:
@@ -1321,7 +1308,6 @@ class StudioResearchService:
         target_user_id = user_id or self._user_id or "guest"
         active = await self._repository.latest_batch_run(
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
             user_id=target_user_id,
         )
         if active and str(active.get("status") or "") in {"queued", "running", "paused"}:
@@ -1331,14 +1317,14 @@ class StudioResearchService:
             return StudioResearchBatchRunSummary.model_validate(active)
         sources = await self._repository.list_sources_for_batch(
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=target_user_id,
         )
         now = datetime.now(UTC).replace(tzinfo=None)
         run = {
             "runId": f"idea_batch_{uuid4().hex[:16]}",
             "tenantId": tenant_id or self._tenant_id,
-            "workspaceId": self._workspace_id,
+
             "userId": target_user_id,
             "status": "queued",
             "startedAt": now,
@@ -1391,7 +1377,7 @@ class StudioResearchService:
             run = await self._append_batch_log(run, "batch run started")
             sources = await self._repository.list_sources_for_batch(
                 tenant_id=self._tenant_id,
-                workspace_id=self._workspace_id,
+                user_id=self._user_id,
                 owner_user_id=str(run.get("userId") or "").strip() or None,
             )
             for source in sources:
@@ -1426,7 +1412,7 @@ class StudioResearchService:
                     run = await self._record_batch_error(run, source_id, "process_source", exc)
             latest_sources = await self._repository.list_sources_for_batch(
                 tenant_id=self._tenant_id,
-                workspace_id=self._workspace_id,
+                user_id=self._user_id,
                 owner_user_id=str(run.get("userId") or "").strip() or None,
             )
             run["status"] = "completed" if not run.get("errors") else "completed_with_errors"
@@ -1507,7 +1493,7 @@ class StudioResearchService:
         source = await self._repository.get_source(
             source_id,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
         )
         if source is None:
@@ -1913,7 +1899,7 @@ class StudioResearchService:
         deleted = await self._repository.delete_source(
             source_id,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
         )
         if not deleted:
@@ -1932,7 +1918,7 @@ class StudioResearchService:
             existing_by_url = await self._repository.find_source_by_url(
                 candidate_url,
                 tenant_id=self._tenant_id,
-                workspace_id=self._workspace_id,
+                user_id=self._user_id,
                 owner_user_id=owner_user_id,
             )
             if existing_by_url is not None:
@@ -1950,7 +1936,7 @@ class StudioResearchService:
         duplicate = await self._repository.find_source_by_hash(
             content_hash,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
         )
         source_id = f"src_{uuid4().hex[:16]}"
@@ -1971,7 +1957,7 @@ class StudioResearchService:
             {
                 "source_id": source_id,
                 "tenant_id": self._tenant_id,
-                "workspace_id": self._workspace_id,
+
                 "owner_user_id": owner_user_id,
                 "source_type": source_type,
                 "title": str(candidate.get("title") or "Collected Strategy Idea")[:512],
@@ -2038,7 +2024,7 @@ class StudioResearchService:
         source = await self._repository.get_source(
             source_id,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
         )
         if source is None:
@@ -2092,7 +2078,7 @@ class StudioResearchService:
         source = await self._repository.get_source(
             source_id,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
         )
         if source is None:
@@ -2205,7 +2191,7 @@ class StudioResearchService:
         source = await self._repository.get_source(
             source_id,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
         )
         if source is None:
@@ -2397,7 +2383,7 @@ class StudioResearchService:
         source = await self._repository.get_source(
             source_id,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
         )
         if source is None:
@@ -2838,7 +2824,7 @@ class StudioResearchService:
         source = await self._repository.get_source(
             source_id,
             tenant_id=self._tenant_id,
-            workspace_id=self._workspace_id,
+            user_id=self._user_id,
             owner_user_id=owner_user_id,
         )
         if source is None:

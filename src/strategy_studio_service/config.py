@@ -17,12 +17,8 @@ class StrategyStudioServiceSettings:
     redoc_url: str | None = "/docs"
     openapi_url: str | None = "/openapi.json"
     api_prefix: str = ""
-    multi_workspace_enabled: bool = False
     default_owner_user_id: str = "guest"
     default_tenant_id: str = "public-cloud"
-    default_workspace_id: str = "guest-default-workspace"
-    default_workspace_name: str = "Guest Strategy Studio"
-    default_workspace_strategy_name: str = "Guest Strategy Studio Workspace"
     # Runtime service endpoints must come from Redis service discovery.
     # This field is kept only for explicit in-process wiring in tests.
     market_data_service_url: str | None = None
@@ -66,6 +62,8 @@ class StrategyStudioServiceSettings:
     worker_pool_container_count: int = 4
     worker_pool_container_concurrency: int = 8
     worker_pool_base_url_template: str = "http://cloud-strategy-studio-worker-{index}:8112"
+    worker_pool_watchdog_url: str | None = None
+    worker_pool_watchdog_timeout: float = 120.0
     user_worker_concurrency: int = 2
     admin_user_worker_concurrency: int = 0
     cloud_platform_url: str | None = None
@@ -135,11 +133,6 @@ def load_strategy_studio_service_settings(
         redoc_url=env_map.get("STRATEGY_STUDIO_REDOC_URL", defaults.redoc_url),
         openapi_url=env_map.get("STRATEGY_STUDIO_OPENAPI_URL", defaults.openapi_url),
         api_prefix=env_map.get("STRATEGY_STUDIO_API_PREFIX", defaults.api_prefix),
-        multi_workspace_enabled=bool(
-            _parse_bool(env_map.get("STRATEGY_STUDIO_MULTI_WORKSPACE_ENABLED"))
-            if env_map.get("STRATEGY_STUDIO_MULTI_WORKSPACE_ENABLED") is not None
-            else defaults.multi_workspace_enabled
-        ),
         default_owner_user_id=(
             env_map.get("STRATEGY_STUDIO_DEFAULT_OWNER_USER_ID", defaults.default_owner_user_id)
             or defaults.default_owner_user_id
@@ -147,21 +140,6 @@ def load_strategy_studio_service_settings(
         default_tenant_id=(
             env_map.get("STRATEGY_STUDIO_DEFAULT_TENANT_ID", defaults.default_tenant_id)
             or defaults.default_tenant_id
-        ),
-        default_workspace_id=(
-            env_map.get("STRATEGY_STUDIO_DEFAULT_WORKSPACE_ID", defaults.default_workspace_id)
-            or defaults.default_workspace_id
-        ),
-        default_workspace_name=(
-            env_map.get("STRATEGY_STUDIO_DEFAULT_WORKSPACE_NAME", defaults.default_workspace_name)
-            or defaults.default_workspace_name
-        ),
-        default_workspace_strategy_name=(
-            env_map.get(
-                "STRATEGY_STUDIO_DEFAULT_WORKSPACE_STRATEGY_NAME",
-                defaults.default_workspace_strategy_name,
-            )
-            or defaults.default_workspace_strategy_name
         ),
         market_data_service_url=defaults.market_data_service_url,
         market_data_request_timeout=_coerce_float(
@@ -323,6 +301,14 @@ def load_strategy_studio_service_settings(
         worker_pool_base_url_template=(
             (env_map.get("STRATEGY_STUDIO_WORKER_POOL_BASE_URL_TEMPLATE") or "").strip()
             or defaults.worker_pool_base_url_template
+        ),
+        worker_pool_watchdog_url=(
+            (env_map.get("STRATEGY_STUDIO_WORKER_POOL_WATCHDOG_URL") or "").strip()
+            or defaults.worker_pool_watchdog_url
+        ),
+        worker_pool_watchdog_timeout=_coerce_float(
+            env_map.get("STRATEGY_STUDIO_WORKER_POOL_WATCHDOG_TIMEOUT_SECONDS"),
+            defaults.worker_pool_watchdog_timeout,
         ),
         user_worker_concurrency=_coerce_int(
             env_map.get("STRATEGY_STUDIO_USER_WORKER_CONCURRENCY"),

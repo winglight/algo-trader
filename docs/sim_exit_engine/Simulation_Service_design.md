@@ -690,7 +690,7 @@ Audit 的 ingest/查询/AI 分析入口在 `src/audit_service/api.py`，可扩�
 
 仓库存在独立前端工程 `frontend`（package.json 明确存在），并且有运行脚本 `scripts/run/frontend.sh`。
 
-前端应统一收敛为一个单页控制台：**Exit & Simulation Workspace**。该页面使用左侧边栏承载一级导航，主内容区承载各功能标签；现有 `/exit-engine` 页面不再独立割裂，而是作为此工作台中的 **Exit Engine** 标签直接复用。
+前端应统一收敛为一个单页控制台：**Exit & Simulation Workflows**。该页面使用左侧边栏承载一级导航，主内容区承载各功能标签；现有 `/exit-engine` 页面不再独立割裂，而是作为此工作台中的 **Exit Engine** 标签直接复用。
 
 推荐信息架构：
 

@@ -625,26 +625,26 @@
   min-width: 0;
 }
 
-.workspaceSummary {
+.workflowsSummary {
   padding: 18px;
   border-radius: 20px;
   background: linear-gradient(180deg, rgba(246, 251, 255, 0.96), rgba(239, 247, 253, 0.9));
   border: 1px solid rgba(211, 225, 239, 0.9);
 }
 
-.workspaceSummary h2 {
+.workflowsSummary h2 {
   margin: 8px 0 10px;
   color: #0f172a;
 }
 
-.workspaceSummary p,
+.workflowsSummary p,
 .cardText {
   margin: 0;
   color: var(--text-secondary);
   line-height: 1.6;
 }
 
-.workspaceFilters {
+.workflowsFilters {
   display: grid;
   gap: 10px;
 }
@@ -729,7 +729,7 @@
   color: #ffffff;
 }
 
-.workspaceSearchRow,
+.workflowsSearchRow,
 .workflowSearchRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) repeat(3, 40px);
@@ -737,7 +737,7 @@
   flex: 0 0 auto;
 }
 
-.workspaceSearchRow input {
+.workflowsSearchRow input {
   min-width: 0;
   width: 100%;
   box-sizing: border-box;
@@ -751,11 +751,11 @@
   outline: none;
 }
 
-.workspaceSearchRow input::placeholder {
+.workflowsSearchRow input::placeholder {
   color: #64748b;
 }
 
-.workspaceSearchRow input:focus {
+.workflowsSearchRow input:focus {
   border-color: rgba(96, 165, 250, 0.9);
   box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.16);
 }
@@ -879,7 +879,7 @@
   color: #2563eb !important;
 }
 
-.workspaceListMeta {
+.workflowsListMeta {
   flex: 0 0 auto;
   margin-top: 2px;
   color: var(--text-secondary);
@@ -889,7 +889,7 @@
   text-align: right;
 }
 
-.workspaceBadge,
+.workflowsBadge,
 .sectionEyebrow {
   display: inline-flex;
   align-items: center;
@@ -947,7 +947,7 @@
   margin-top: 16px;
 }
 
-.workspaceWorkflowList {
+.workflowsWorkflowList {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -1200,7 +1200,7 @@
   background: linear-gradient(180deg, rgba(239, 246, 255, 0.98), rgba(248, 250, 252, 0.96));
 }
 
-.workspaceWorkflowList .workflowItemActive,
+.workflowsWorkflowList .workflowItemActive,
 .agentHistoryList .workflowItemActive {
   border-color: rgba(16, 185, 129, 0.72);
   box-shadow: inset 4px 0 0 #10b981;
@@ -1208,12 +1208,12 @@
   color: #111827;
 }
 
-.workspaceWorkflowList .workflowItemActive :where(strong),
+.workflowsWorkflowList .workflowItemActive :where(strong),
 .agentHistoryList .workflowItemActive :where(strong) {
   color: #111827;
 }
 
-.workspaceWorkflowList .workflowItemActive :where(span, small),
+.workflowsWorkflowList .workflowItemActive :where(span, small),
 .agentHistoryList .workflowItemActive :where(span, small) {
   color: #64748b;
 }
@@ -3458,7 +3458,7 @@
   }
 }
 
-/* ATI clean workspace skin. Keep these route-level overrides after the base module rules. */
+/* ATI clean workflows skin. Keep these route-level overrides after the base module rules. */
 .page :where(button, input, textarea, select) {
   color: inherit;
 }
@@ -3585,7 +3585,7 @@
 
 .workflowAvailabilityTabs,
 .workflowSearchRow input,
-.workspaceSearchRow input,
+.workflowsSearchRow input,
 .workflowRailToggleButton,
 .squareIconButton,
 .workflowSearchButton,
@@ -3593,7 +3593,7 @@
 .registryItem,
 .timelineItem,
 .edgeItem,
-.workspaceSummary,
+.workflowsSummary,
 .card,
 .canvasCard,
 .nodeDetailPanel,
@@ -3627,7 +3627,7 @@
   color: #ffffff;
 }
 
-.workspaceWorkflowList .workflowItemActive,
+.workflowsWorkflowList .workflowItemActive,
 .agentHistoryList .workflowItemActive {
   background: #effaf5;
   border-color: rgba(16, 185, 129, 0.72);
@@ -3646,9 +3646,9 @@
 .edgeItem span,
 .timelineItem span,
 .cardText,
-.workspaceSummary p,
+.workflowsSummary p,
 .headerText,
-.workspaceListMeta,
+.workflowsListMeta,
 .listStatus {
   color: var(--text-secondary);
 }
@@ -3659,9 +3659,9 @@
   color: rgba(255, 255, 255, 0.76);
 }
 
-.workspaceWorkflowList .workflowItemActive .workflowDescriptionClamp,
-.workspaceWorkflowList .workflowItemActive span,
-.workspaceWorkflowList .workflowItemActive small,
+.workflowsWorkflowList .workflowItemActive .workflowDescriptionClamp,
+.workflowsWorkflowList .workflowItemActive span,
+.workflowsWorkflowList .workflowItemActive small,
 .agentHistoryList .workflowItemActive .workflowDescriptionClamp,
 .agentHistoryList .workflowItemActive span,
 .agentHistoryList .workflowItemActive small {
@@ -3669,7 +3669,7 @@
 }
 
 .headerTitle,
-.workspaceSummary h2,
+.workflowsSummary h2,
 .agentHistoryTitle,
 .sectionTitle,
 .detailPane h1,
@@ -3683,7 +3683,7 @@
 }
 
 .sectionEyebrow,
-.workspaceBadge {
+.workflowsBadge {
   background: #eaf2ff;
   color: #2563eb;
 }

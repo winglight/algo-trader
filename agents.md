@@ -230,7 +230,7 @@
   - `GET http://127.0.0.1:8000/sim/templates`
   - `GET http://127.0.0.1:8000/sim/runs`
   - `GET http://127.0.0.1:8000/sim/runs/detailed`
-  - `GET http://127.0.0.1:8000/sim/runs?status=completed&symbol=MNQ&strategy_id=workspace&created_from=2026-03-05%2000:00:00`
+  - `GET http://127.0.0.1:8000/sim/runs?status=completed&symbol=MNQ&strategy_id=order-flow&created_from=2026-03-05%2000:00:00`
   - `GET http://127.0.0.1:8000/sim/analytics/counterfactual`
   - `GET http://127.0.0.1:8000/sim/analytics/dry-run`
   - `GET http://127.0.0.1:8000/sim/analytics/audit`

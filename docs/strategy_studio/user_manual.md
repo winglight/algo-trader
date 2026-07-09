@@ -88,7 +88,7 @@ curl -sS http://127.0.0.1:8112/healthz
 通过主程序代理访问：
 
 ```bash
-curl -sS http://127.0.0.1:8000/strategy-studio/workspace
+curl -sS http://127.0.0.1:8000/strategy-studio/workflow context
 ```
 
 检查期权 readiness：
@@ -308,8 +308,8 @@ curl -sS http://127.0.0.1:8112/strategy-studio/options/capability
 ### 7.1 Strategy Studio Service
 
 - `GET /healthz`
-- `GET /strategy-studio/workspace`
-- `PUT /strategy-studio/workspace`
+- `GET /strategy-studio/workflow context`
+- `PUT /strategy-studio/workflow context`
 - `GET /strategy-studio/blueprints/default`
 - `GET /strategy-studio/options/capability`
 - `POST /strategy-studio/strategies/draft`
@@ -345,7 +345,7 @@ curl -sS http://127.0.0.1:8112/strategy-studio/options/capability
 
 当前会产生的关键事件包括：
 
-- workspace 保存
+- workflow context 保存
 - stage 运行
 - signal 发布
 - binding 更新
@@ -375,7 +375,7 @@ curl -sS http://127.0.0.1:8112/strategy-studio/options/capability
 
 - 是否已创建 `strategy_studio_signal` 类型策略实例
 - `STRATEGY_STRATEGY_STUDIO_SIGNAL_CHANNEL`
-- workspace `workflow_id`
+- workflow context `workflow_id`
 - 策略实例的 `symbol_whitelist`
 
 ### 9.4 Docker Compose 启动失败

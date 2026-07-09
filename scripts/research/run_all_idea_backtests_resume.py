@@ -22,7 +22,6 @@ from run_intraday_candidate_studio_protocol import (
     StudioClient,
     backtest_request,
     import_workflows,
-    selected_workspace_id,
     write_json,
 )
 
@@ -355,22 +354,6 @@ def main() -> int:
     import_mode = "never" if args.no_import_workflows else args.import_workflows
     should_import_workflows = import_mode == "always" or (import_mode == "auto" and not has_resume_records)
     if should_import_workflows:
-        try:
-            workspace_id = retry_call(
-                "selected_workspace_id",
-                args.api_retries,
-                args.retry_sleep,
-                lambda: selected_workspace_id(client),
-            )
-        except RuntimeError:
-            if has_resume_records:
-                workspace_id = ""
-                should_import_workflows = False
-            else:
-                raise RuntimeError(
-                    "Could not fetch Strategy Studio workspace before workflow import. "
-                    "If workflows are already imported, rerun with --no-import-workflows."
-                )
         if should_import_workflows:
             for artifact_dir in artifact_dirs:
                 retry_call(
@@ -380,7 +363,6 @@ def main() -> int:
                     lambda artifact_dir=artifact_dir: import_workflows(
                         client,
                         artifact_dir,
-                        workspace_id,
                         candidate_ids,
                     ),
                 )

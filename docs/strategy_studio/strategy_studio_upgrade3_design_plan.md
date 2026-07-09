@@ -9,7 +9,7 @@
 3. 当本地交易系统独立运行时，不依赖本地部署 `Studio`，只需要支持导入 `Studio` 导出的 `SPEC V2` 即可运行。
 4. `Studio` 前端目录固定为 `frontend-studio`，并采用与主程序前端一致的技术架构。
 5. 本轮不兼容旧数据、不导入旧工作台数据、不做灰度或滚动发布，允许全新安装、全新上线。
-6. 当前未实现多用户时，系统固定使用默认用户 `guest` 与默认 workspace `guest-default-workspace`。
+6. 当前未实现多用户时，系统固定使用默认用户 `guest` 与默认 workflow context `workflow-context`。
 
 本文不再沿用“Studio 本地工作台必须和主程序同机部署”的旧思路，而是将体系明确拆成两个自治域：
 
@@ -133,17 +133,17 @@
 
 需要明确修正当前实现和旧文档中的错误建模：
 
-1. `workspace` 不是 `workflow` 的一对一容器。
-2. 正确关系是：`User -> Workspace -> Workflows / Presets -> Package / PackageVersion`。
-3. 每个用户只有自己的一个 `workspace`。
-4. 用户在该 workspace 中可以创建、修改、导入多个 `workflow` 和多个 `preset`。
-5. 最终稳定输出物是 `Strategy SPEC package`，而不是 `workspace` 本身。
+1. `workflow context` 不是 `workflow` 的一对一容器。
+2. 正确关系是：`User -> Workflows -> Workflows / Presets -> Package / PackageVersion`。
+3. 每个用户只有自己的一个 `workflow context`。
+4. 用户在该 workflow context 中可以创建、修改、导入多个 `workflow` 和多个 `preset`。
+5. 最终稳定输出物是 `Strategy SPEC package`，而不是 `workflow context` 本身。
 
 当前单用户阶段的实际运行模型：
 
 - `tenant_id = public-cloud`
 - `user_id = guest`
-- `workspace_id = guest-default-workspace`
+- `context_id = workflow-context`
 
 未来 SaaS 化时，只是将这个默认上下文替换为真实用户上下文，不改变对象层级。
 
@@ -209,14 +209,14 @@
 
 云端 `Studio` 前端不得长期把不同层级对象平铺为同层面板。推荐逐级导航：
 
-1. `Workspace Home`
+1. `Workflows Home`
 2. `Workflow List`
 3. `Workflow Detail`
 4. `Node Detail / Preset Detail / Package Detail / Run Detail`
 
 也就是说：
 
-- `workspace` 是顶层容器
+- `workflow context` 是顶层容器
 - `workflow / preset / package` 是二级资源
 - `node / artifact / run event` 是三级详情
 
@@ -382,7 +382,7 @@ src/strategy_studio_service/
 ### 6.1.1 模块职责
 
 - `package/`
-  - workspace、package、version、draft 管理
+  - workflow context、package、version、draft 管理
 - `compiler/`
   - validate、canonicalize、graph compile、diagnostics
 - `preview/`
@@ -451,7 +451,7 @@ src/strategy_spec_service/
 新增建议字段：
 
 - `tenant_id`
-- `workspace_id`
+- `context_id`
 - `visibility`
 - `default_runtime_profile_id`
 
@@ -916,7 +916,7 @@ Studio 在发布导出前必须执行：
 
 本轮明确采用“新装上线”策略：
 
-1. 不兼容旧 `Strategy Studio` workspace 数据。
+1. 不兼容旧 `Strategy Studio` workflow context 数据。
 2. 不导入旧 workflow 记录。
 3. 不兼容旧 V1 页面状态。
 4. 不做旧表结构向新表结构的自动迁移适配层。

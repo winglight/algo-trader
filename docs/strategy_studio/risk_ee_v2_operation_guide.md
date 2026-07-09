@@ -74,7 +74,7 @@ conda run -n py311 python scripts/maintenance/migrate_strategy_studio_risk_ee_v2
 迁移输出：
 
 - 报告：`data/strategy_studio/risk_ee_v2_migration_report.json`
-- 文件备份：`data/strategy_studio/presets.json.bak`、`data/strategy_studio/workspace.json.bak`
+- 文件备份：`data/strategy_studio/presets.json.bak`、`data/strategy_studio/workflow context.json.bak`
 - 每条记录包含 `migrationId / sourceVersion / targetVersion / changedPaths / warnings / requiresReview / beforeSpecHash / afterSpecHash`
 
 迁移审查规则：
@@ -203,7 +203,7 @@ curl -sS 'http://127.0.0.1:8101/orders?decision_trace_id=<decisionTraceId>'
 
 ```bash
 cp data/strategy_studio/presets.json.bak data/strategy_studio/presets.json
-cp data/strategy_studio/workspace.json.bak data/strategy_studio/workspace.json
+cp data/strategy_studio/workflow context.json.bak data/strategy_studio/workflow context.json
 ```
 
 Preset 回滚：

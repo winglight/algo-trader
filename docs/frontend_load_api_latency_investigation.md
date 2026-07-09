@@ -11,12 +11,12 @@
 | 已验证 | `/risk/exit/summary` 不再同步补 ATR | 删除 `src/risk_service/service.py::exit_engine_summary` 中 ATR 缺失时同步 `seed_atr()` 的分支；新增 `tests/risk_service/test_atr_runtime_chain.py::test_exit_engine_summary_does_not_seed_missing_atr` 防止读接口触发历史行情 I/O。 | `conda activate py311 && pytest tests/risk_service/test_atr_runtime_chain.py tests/risk_service/test_exit_intent_flow.py -q`，28 passed。 |
 | 已验证 | 首屏 GET in-flight 去重 | 在 `frontend/src/services/config.ts` 新增进行中 GET JSON 请求合并工具；`riskApi`、`specApi`、`simulationApi` 的 GET helper 接入同 token/同 URL 并发去重。只合并进行中的 GET，不缓存完成结果，POST/PUT/DELETE 不受影响。 | `./scripts/run/frontend.sh check` 通过。 |
 | 已验证 | 降低 Exit Engine 历史订单首屏大包 | `frontend/src/pages/ExitEnginePage.tsx` 将历史 exit order 补充请求从 `page_size=300` 调整为命名常量 `HISTORICAL_EXIT_ORDER_PAGE_SIZE = 120`，保留原有前端筛选逻辑，降低 `/orders` 首屏响应体积。 | `./scripts/run/frontend.sh check` 通过；运行时复测 `page_size=120` 约 363,752B，`page_size=300` 约 913,018B。 |
-| 已验证 | `/exit-engine` 渲染冒烟 | 重启 `algo-trader-frontend` 后使用 Browser 打开 `http://127.0.0.1:5173/exit-engine`，登录 `admin/admin` 后页面正常渲染到 Exit & Simulation Workspace。 | 无 error 级前端日志；存在既有 react-redux selector warning。 |
+| 已验证 | `/exit-engine` 渲染冒烟 | 重启 `algo-trader-frontend` 后使用 Browser 打开 `http://127.0.0.1:5173/exit-engine`，登录 `admin/admin` 后页面正常渲染到 Exit & Simulation Workflows。 | 无 error 级前端日志；存在既有 react-redux selector warning。 |
 | 已验证 | Risk overview 聚合接口 | 新增网关接口 `GET /risk/overview?limit=30`，并发聚合 rules、metrics、events；`initializeDashboard` 和 `loadRiskOverview` 改为一次请求，替代首屏三次 `/risk/rules`、`/risk/metrics`、`/risk/events` 往返。 | 后端相关测试通过；`./scripts/run/frontend.sh check` 通过；运行时复测 `/risk/overview?limit=30` 约 1.15s/8.9KB，替代原三请求；重启 backend/frontend 后 `/exit-engine` Browser 冒烟通过。 |
 | 已验证 | Market latest GET 去重 | `frontend/src/services/marketApi.ts` 接入同一套 in-flight GET JSON 去重，覆盖 `/market/ticker/latest?symbol=...`、latest bar、行情 range 等 GET 请求；用于减少仿真工作台同 symbol 首屏重复探测。 | `./scripts/run/frontend.sh check` 通过；重启前端后 `/exit-engine` Browser 冒烟通过。 |
 | 已验证 | Orders/Account/OrderFlow/Watchlist GET 去重 | `ordersApi`、`accountApi`、`orderFlowConfigApi`、`watchlistApi` 接入同一套 in-flight GET JSON 去重，覆盖截图中的重复 `/orders?...`、`/account/*`、`/config/order-flow*`、`/strategies/watchlist` 同时请求；不缓存已完成结果，不合并 POST/PUT/PATCH/DELETE。 | `./scripts/run/frontend.sh check` 通过；重启 `algo-trader-frontend` 后 HTTP 冒烟 `/exit-engine` 返回 Vite 入口 HTML，容器日志无新增启动错误；Browser 插件被本地实例锁阻塞，未完成交互冒烟。 |
 | 已验证 | Auth current user GET 去重 | `frontend/src/services/authApi.ts` 将同 token 的并发 `GET /api/auth/me` 合并为一次请求；登录 POST 不变。截图中 `me` 自身实测不慢，但重复并发会被首屏队列放大。 | `./scripts/run/frontend.sh check` 通过。 |
-| 已验证 | Overview 首屏移出 Audit Analytics | `ExitSimulationWorkspacePage` 的 `overview` 初始加载不再等待 `/sim/analytics/audit?limit=20`；页面主数据渲染完成后再异步补齐 Audit 摘要。该接口单次实测约 0.49s，属于附属概览数字，不应阻塞首屏。 | `./scripts/run/frontend.sh check` 通过。 |
+| 已验证 | Overview 首屏移出 Audit Analytics | `ExitSimulationWorkflowsPage` 的 `overview` 初始加载不再等待 `/sim/analytics/audit?limit=20`；页面主数据渲染完成后再异步补齐 Audit 摘要。该接口单次实测约 0.49s，属于附属概览数字，不应阻塞首屏。 | `./scripts/run/frontend.sh check` 通过。 |
 | 已验证 | `/orders` 列表响应体字段瘦身 | 当前实现确认不是“仅返回展示字段”：orders 微服务列表查询 `SELECT * FROM orders`，列表响应直接 `_record_payload(record)`，会带出完整 `raw_payload`/metadata 等大字段。已将列表响应改为 `_record_list_payload()`，只保留前端列表、Exit Engine 筛选、SPEC 关联需要的字段，默认不再返回 `raw_payload`；复测后发现 `notes` 中嵌入完整 `exit_config` 仍偏大，已移除列表 notes 中的 `exit_config` 段并截断到 240 字符；网关 `/orders` 增加 `response_model_exclude_none=True`，避免 Pydantic 把缺失字段重新扩成大量 `null`；orders repository 新增 `list_for_api()`，列表查询只 select 列表字段，不再从数据库读取/解析 `raw_payload`。 | `pytest tests/orders/test_list_orders_command_id_filter.py tests/orders/test_repository_resilience.py tests/test_account_service_refresh_budget.py tests/test_server_orders_snapshot_bootstrap.py -q` 通过；重启 orders/backend 后顺序复测：`page_size=120` 111,247B/0.952s，`page_size=300` 279,367B/0.892s；响应中无 `raw_payload`/`exit_config`。 |
 | 已验证 | `/account/subscribe` 去同步刷新 | 根因确认：`AccountDataService.subscribe()` 返回前同步执行 `_refresh_with_timeout()`，随后还同步 `_publish(account, positions)`，把 IB 快照刷新/发布耗时压到首屏 POST 上。已改为订阅快速登记并返回，账户刷新和首包发布通过后台任务执行。 | `pytest tests/orders/test_list_orders_command_id_filter.py tests/orders/test_repository_resilience.py tests/test_account_service_refresh_budget.py tests/test_server_orders_snapshot_bootstrap.py -q` 通过；重启 account/backend 后复测 0.28s、0.36s，响应 `subscribed`。 |
 
@@ -26,10 +26,10 @@
 | --- | --- | --- | --- |
 | 已确认 | `/risk/exit/summary?limit=80`、`/risk/exit/summary?limit=120` | 这是目前最严重的后端慢接口。带 token 通过 `8000` 网关首次顺序实测分别约 61.97s、56.06s，响应体只有约 10.7KB，慢点不是传输体积，而是服务端处理路径。按 symbol 拆分后：M2K 约 6.49s、MES 约 1.10s、MNQ 约 1.79s、SPY 约 1.86s；随后再次全量请求降到约 0.325s。结论：GET summary 首次会同步补 ATR/历史行情或相关缓存，缓存命中后才快。 | 优先改为 summary 只读已有缓存；ATR/history seed 放到后台任务或启动/订阅流程，不在首屏 GET 中同步执行。 |
 | 已确认 | 多个 `/orders?page_size=300` 重复请求 | 单次带 token 通过 `8000` 网关实测约 0.41s，响应体约 886KB；截图中 9-17s 更像被页面并发、慢接口和浏览器/网关队列拖慢。前端至少在 `ExitEnginePage` 加载历史平仓订单时请求 300 条。 | 继续定位其它重复触发点，确认是否同一页面多个组件各自请求 300 条订单；评估后端增加轻量字段投影/专用 exit-orders 接口。 |
-| 已确认 | `/risk/exit/templates` | 单次约 0.26s，响应体约 2KB；接口本身不慢，但截图中多次重复。 | 查清由 `ExitEnginePage`、`ExitEngineCompactPanel`、`ExitSimulationWorkspacePage` 等组件重复加载造成的数量问题。 |
+| 已确认 | `/risk/exit/templates` | 单次约 0.26s，响应体约 2KB；接口本身不慢，但截图中多次重复。 | 查清由 `ExitEnginePage`、`ExitEngineCompactPanel`、`ExitSimulationWorkflowsPage` 等组件重复加载造成的数量问题。 |
 | 已移除 | `/risk/exit/migration` | 该 Exit Engine 迁移接口已废弃，前端初始化不再请求。 | 无。 |
 | 已确认 | `/risk/sim-settings` | 单次约 0.11s，响应体很小；接口本身不慢。 | 检查是否被不同 Tab 初始化重复加载；优先做请求去重/按 Tab 懒加载。 |
-| 已确认 | `/sim/templates` | 单次约 0.62s；可接受但有重复加载现象。 | 检查 `ExitSimulationWorkspacePage` 的 Tab 初始化逻辑，避免非当前 Tab 预加载。 |
+| 已确认 | `/sim/templates` | 单次约 0.62s；可接受但有重复加载现象。 | 检查 `ExitSimulationWorkflowsPage` 的 Tab 初始化逻辑，避免非当前 Tab 预加载。 |
 | 已确认 | `/sim/analytics/audit?limit=20` | 单次约 0.49s；接口本身不属于最高慢点。截图里的 `audit?limit=20` 高概率就是该路径在 Network 名称列里的尾部显示。 | 与其它 simulation analytics 接口合并或按 Tab 懒加载。 |
 | 已确认 | `/specs/deployments` | 单次约 0.31s，响应体约 37.8KB；接口本身不慢，但截图中重复且响应体偏大。 | 检查 Dashboard 的 `SpecStrategiesPanel` 与 Spec Runtime/Studio 页面是否重复拉取；评估摘要字段裁剪。 |
 | 已确认 | `/specs/packages` | 单次约 0.17s，响应体约 3.4KB；接口本身不慢。 | 和 deployments 一起做面板级共享缓存或聚合接口。 |
@@ -51,7 +51,7 @@
 - `frontend/src/features/dashboard/components/ExitEngineCompactPanel.tsx` 初始化会并行请求：
   - `/risk/exit/summary?limit=80`
   - `/risk/exit/templates`
-- `frontend/src/pages/ExitSimulationWorkspacePage.tsx` 的不同 Tab 初始化会请求 Exit Summary、Exit Templates、Simulation Templates、Risk Sim Settings、Audit Analytics 等。
+- `frontend/src/pages/ExitSimulationWorkflowsPage.tsx` 的不同 Tab 初始化会请求 Exit Summary、Exit Templates、Simulation Templates、Risk Sim Settings、Audit Analytics 等。
 - `frontend/src/services/simulationApi.ts` 中 `fetchSimulationAuditAnalytics(token, 20)` 请求 `/sim/analytics/audit?limit=20`，对应截图中尾部显示的 `audit?limit=20`。
 - `frontend/src/features/dashboard/components/SpecStrategiesPanel.tsx` 初始化会并行请求 `/specs/packages` 与 `/specs/deployments`。
 - `frontend/src/services/authApi.ts::fetchCurrentUser()` 请求 `/api/auth/me`；截图中的 `me` 已单测为约 0.21s，不是自身慢点。
@@ -68,10 +68,10 @@
 
 2. 首屏请求去重与共享缓存
    - 对 Exit Engine summary/templates/migration/sim-settings 等稳定数据做前端 request coalescing，同一 URL 同一 token 同一时间只发一个请求。
-   - 页面级组件共用 Redux/query cache，不让 Dashboard 卡片、Exit Engine 页面、Simulation Workspace 各自独立拉同一批数据。
+   - 页面级组件共用 Redux/query cache，不让 Dashboard 卡片、Exit Engine 页面、Simulation Workflows 各自独立拉同一批数据。
 
 3. 减少首屏非必要请求
-   - `ExitSimulationWorkspacePage` 按当前 Tab 懒加载，非当前 Tab 的 analytics/templates/runs 不在首屏请求。
+   - `ExitSimulationWorkflowsPage` 按当前 Tab 懒加载，非当前 Tab 的 analytics/templates/runs 不在首屏请求。
    - Dashboard 页面仅加载可见卡片所需摘要，详情数据进入页面或展开后再加载。
 
 4. 替换大体积订单请求

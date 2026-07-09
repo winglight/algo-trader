@@ -183,7 +183,7 @@ async def upsert_spec(session_factory, spec: dict[str, Any], *, dry_run: bool, p
     params = {
         "source_id": source_id,
         "tenant_id": str(existing.get("tenant_id") if existing else "public-cloud"),
-        "workspace_id": str(existing.get("workspace_id") if existing else "guest-default-workspace"),
+        "owner_user_id": str(existing.get("owner_user_id") if existing else "guest"),
         "source_type": "manual",
         "title": title,
         "url": source.get("url"),
@@ -234,11 +234,11 @@ async def upsert_spec(session_factory, spec: dict[str, Any], *, dry_run: bool, p
             await session.execute(
                 f"""
                     INSERT INTO {SOURCE_TABLE}
-                    (source_id, tenant_id, workspace_id, source_type, title, url, author, published_at,
+                    (source_id, tenant_id, owner_user_id, source_type, title, url, author, published_at,
                      collected_at, raw_content_ref, raw_content_hash, symbols_json, timeframes_json,
                      has_code, public_code, rights_status, processing_status, duplicate_of_source_id, source_json)
                     VALUES
-                    (:source_id, :tenant_id, :workspace_id, :source_type, :title, :url, :author, :published_at,
+                    (:source_id, :tenant_id, :owner_user_id, :source_type, :title, :url, :author, :published_at,
                      :collected_at, NULL, :raw_content_hash, :symbols_json, :timeframes_json,
                      0, 0, :rights_status, :processing_status, NULL, :source_json)
                 """,

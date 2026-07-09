@@ -330,6 +330,7 @@ class StudioResearchRepository(BaseRepository):
         source_id: str,
         *,
         tenant_id: str | None = None,
+        user_id: str | None = None,
         owner_user_id: str | None = None,
     ) -> dict[str, Any] | None:
         filters = ["source_id = ?"]
@@ -337,9 +338,10 @@ class StudioResearchRepository(BaseRepository):
         if tenant_id:
             filters.append("tenant_id = ?")
             params.append(tenant_id)
-        if owner_user_id:
+        effective_owner_user_id = owner_user_id or user_id
+        if effective_owner_user_id:
             filters.append("owner_user_id = ?")
-            params.append(owner_user_id)
+            params.append(effective_owner_user_id)
         row = await self.fetch_one(
             f"SELECT * FROM {_SOURCE_TABLE} WHERE {' AND '.join(filters)}",
             params,
@@ -351,6 +353,7 @@ class StudioResearchRepository(BaseRepository):
         content_hash: str,
         *,
         tenant_id: str | None = None,
+        user_id: str | None = None,
         owner_user_id: str | None = None,
     ) -> dict[str, Any] | None:
         filters = ["raw_content_hash = ?"]
@@ -358,9 +361,10 @@ class StudioResearchRepository(BaseRepository):
         if tenant_id:
             filters.append("tenant_id = ?")
             params.append(tenant_id)
-        if owner_user_id:
+        effective_owner_user_id = owner_user_id or user_id
+        if effective_owner_user_id:
             filters.append("owner_user_id = ?")
-            params.append(owner_user_id)
+            params.append(effective_owner_user_id)
         row = await self.fetch_one(
             f"""
             SELECT * FROM {_SOURCE_TABLE}
@@ -376,6 +380,7 @@ class StudioResearchRepository(BaseRepository):
         url: str,
         *,
         tenant_id: str | None = None,
+        user_id: str | None = None,
         owner_user_id: str | None = None,
     ) -> dict[str, Any] | None:
         filters = ["url = ?"]
@@ -383,9 +388,10 @@ class StudioResearchRepository(BaseRepository):
         if tenant_id:
             filters.append("tenant_id = ?")
             params.append(tenant_id)
-        if owner_user_id:
+        effective_owner_user_id = owner_user_id or user_id
+        if effective_owner_user_id:
             filters.append("owner_user_id = ?")
-            params.append(owner_user_id)
+            params.append(effective_owner_user_id)
         row = await self.fetch_one(
             f"""
             SELECT * FROM {_SOURCE_TABLE}
@@ -401,11 +407,13 @@ class StudioResearchRepository(BaseRepository):
         source_id: str,
         *,
         tenant_id: str | None = None,
+        user_id: str | None = None,
         owner_user_id: str | None = None,
     ) -> bool:
         existing = await self.get_source(
             source_id,
             tenant_id=tenant_id,
+            user_id=user_id,
             owner_user_id=owner_user_id,
         )
         if existing is None:
@@ -422,6 +430,7 @@ class StudioResearchRepository(BaseRepository):
         source_type: str | None = None,
         query: str | None = None,
         tenant_id: str | None = None,
+        user_id: str | None = None,
         owner_user_id: str | None = None,
         page: int = 1,
         page_size: int = 50,
@@ -431,9 +440,10 @@ class StudioResearchRepository(BaseRepository):
         if tenant_id:
             filters.append("tenant_id = ?")
             params.append(tenant_id)
-        if owner_user_id:
+        effective_owner_user_id = owner_user_id or user_id
+        if effective_owner_user_id:
             filters.append("owner_user_id = ?")
-            params.append(owner_user_id)
+            params.append(effective_owner_user_id)
         if status:
             filters.append("processing_status = ?")
             params.append(status)
@@ -465,13 +475,15 @@ class StudioResearchRepository(BaseRepository):
         self,
         *,
         tenant_id: str,
+        user_id: str | None = None,
         owner_user_id: str | None = None,
     ) -> list[dict[str, Any]]:
         filters = ["tenant_id = ?"]
         params: list[Any] = [tenant_id]
-        if owner_user_id:
+        effective_owner_user_id = owner_user_id or user_id
+        if effective_owner_user_id:
             filters.append("owner_user_id = ?")
-            params.append(owner_user_id)
+            params.append(effective_owner_user_id)
         rows = await self.fetch_all(
             f"""
             SELECT * FROM {_SOURCE_TABLE}
