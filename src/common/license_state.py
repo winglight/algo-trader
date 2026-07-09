@@ -98,10 +98,14 @@ def cloud_license_sync_enabled() -> bool:
 
 
 def default_cloud_gateway_url() -> str:
+    explicit = os.getenv("ATI_CLOUD_GATEWAY_URL") or os.getenv("CLOUD_GATEWAY_URL")
+    if explicit:
+        return explicit.rstrip("/")
+    app_env = str(os.getenv("APP_ENV") or "").strip().lower()
+    if app_env in {"development", "dev", "local"}:
+        return "http://localhost:8200"
     return (
-        os.getenv("ATI_CLOUD_GATEWAY_URL")
-        or os.getenv("CLOUD_GATEWAY_URL")
-        or "https://ati-gateway.broyustudio.com"
+        "https://ati-gateway.broyustudio.com"
     ).rstrip("/")
 
 
