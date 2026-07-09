@@ -525,7 +525,7 @@ async def dry_run_analytics(
 
 @router.get(
     "/analytics/audit",
-    summary="Return audit-like aggregated insights for the simulation workspace",
+    summary="Return audit-like aggregated insights for simulation runs",
 )
 async def audit_analytics(
     request: Request,

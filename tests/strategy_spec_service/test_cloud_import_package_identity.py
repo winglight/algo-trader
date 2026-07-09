@@ -78,7 +78,7 @@ class _InstallUpdateRepository:
             "package_id": 7,
             "version_label": "v15",
             "remote_workflow_id": "workflow-a",
-            "remote_workspace_id": "workspace-a",
+            "remote_context_id": "context-a",
             "remote_package_key": "cloud-workflow-a",
         }
 
@@ -181,15 +181,15 @@ async def test_cloud_workflow_list_rewrites_platform_url_to_gateway() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cloud_workflow_list_keeps_items_without_workspace_identity() -> None:
+async def test_cloud_workflow_list_keeps_items_without_context_identity() -> None:
     service = StrategySpecService()
 
     async def _fetch_json(client, url, *, error_prefix):  # type: ignore[no-untyped-def]
         return {
             "items": [
                 {
-                    "workflowId": "workflow-without-source-workspace",
-                    "name": "Workflow Without Source Workspace",
+                    "workflowId": "workflow-without-source-context",
+                    "name": "Workflow Without Source Context",
                     "status": "draft",
                 }
             ]
@@ -202,7 +202,7 @@ async def test_cloud_workflow_list_keeps_items_without_workspace_identity() -> N
     )
 
     assert len(response.items) == 1
-    assert response.items[0].workflow_id == "workflow-without-source-workspace"
+    assert response.items[0].workflow_id == "workflow-without-source-context"
 
 
 def test_cloud_workflow_list_route_uses_gateway_header() -> None:
@@ -236,17 +236,17 @@ async def test_cloud_import_allocates_new_local_package_key_for_existing_workflo
     service = StrategySpecService(
         repository=_PackageKeyRepository(
             {
-                "cloud-workspace-workflow-a-v2",
-                "cloud-workspace-workflow-a-v2-2",
+                "cloud-context-workflow-a-v2",
+                "cloud-context-workflow-a-v2-2",
             }
         )  # type: ignore[arg-type]
     )
 
     package_key = await service._allocate_unique_import_package_key(
-        "cloud-workspace-workflow-a-v2"
+        "cloud-context-workflow-a-v2"
     )
 
-    assert package_key == "cloud-workspace-workflow-a-v2-3"
+    assert package_key == "cloud-context-workflow-a-v2-3"
 
 
 @pytest.mark.asyncio
@@ -495,7 +495,7 @@ async def test_remote_active_version_merges_release_notes_from_version_list() ->
 
 
 @pytest.mark.asyncio
-async def test_remote_workflow_spec_requests_do_not_include_workspace_id() -> None:
+async def test_remote_workflow_spec_requests_do_not_include_context_id() -> None:
     service = StrategySpecService(repository=SimpleNamespace(), cloud_base_url="http://cloud.test")
     captured_urls: list[str] = []
 

@@ -81,7 +81,7 @@ def _manager_without_services(tmp_path) -> LocalLicenseManager:
         (audit_routes._proxy_request, "events", "audit feature_not_licensed"),
         (llm_routes._proxy_request, "", "agents feature_not_licensed"),
         (strategy_spec_routes._proxy_request, "spec/packages", "strategy spec feature_not_licensed"),
-        (strategy_studio_routes._proxy_request, "strategy-studio/workspace", "studio feature_not_licensed"),
+        (strategy_studio_routes._proxy_request, "strategy-studio/context", "studio feature_not_licensed"),
     ],
 )
 async def test_proxy_routes_require_local_license(

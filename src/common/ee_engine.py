@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timezone
+import math
 from typing import Any, Literal, Mapping, Sequence
 from uuid import uuid4
 
@@ -30,6 +31,14 @@ SUPPORTED_EE_RULE_IDS: frozenset[str] = frozenset(
         "emergency_exit.engine_or_order_error",
     }
 )
+
+
+def _finite_float(value: Any, *, default: float) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    return parsed if math.isfinite(parsed) else float(default)
 
 
 class EEPosition(BaseModel):
@@ -82,6 +91,8 @@ class EEMarketSnapshot(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     price: float
+    high: float | None = None
+    low: float | None = None
     timestamp: str | None = None
     timeframe: str | None = None
     atr: float | None = None
@@ -360,15 +371,28 @@ def evaluate_ee(spec: ExitEngineSpec, context: EEContext, market: EEMarketSnapsh
 def _update_context_metrics(context: EEContext, market: EEMarketSnapshot) -> None:
     position = context.position
     position.current_price = market.price
-    high = market.price if context.state_metrics.high_watermark is None else max(context.state_metrics.high_watermark, market.price)
-    low = market.price if context.state_metrics.low_watermark is None else min(context.state_metrics.low_watermark, market.price)
+    market_high = _finite_float(market.high, default=market.price)
+    market_low = _finite_float(market.low, default=market.price)
+    if market_low > market_high:
+        market_low, market_high = market_high, market_low
+    high = market_high if context.state_metrics.high_watermark is None else max(context.state_metrics.high_watermark, market_high)
+    low = market_low if context.state_metrics.low_watermark is None else min(context.state_metrics.low_watermark, market_low)
     context.state_metrics.high_watermark = high
     context.state_metrics.low_watermark = low
     favorable = market.price - position.entry_price if position.side == "long" else position.entry_price - market.price
-    adverse = -favorable
+    favorable_extreme = (
+        market_high - position.entry_price
+        if position.side == "long"
+        else position.entry_price - market_low
+    )
+    adverse_extreme = (
+        position.entry_price - market_low
+        if position.side == "long"
+        else market_high - position.entry_price
+    )
     context.risk.unrealized_pnl_points = favorable
-    context.state_metrics.mfe_points = max(context.state_metrics.mfe_points, favorable)
-    context.state_metrics.mae_points = max(context.state_metrics.mae_points, adverse)
+    context.state_metrics.mfe_points = max(context.state_metrics.mfe_points, favorable_extreme)
+    context.state_metrics.mae_points = max(context.state_metrics.mae_points, adverse_extreme)
     if context.risk.initial_risk_points:
         context.risk.current_rr = favorable / context.risk.initial_risk_points
 

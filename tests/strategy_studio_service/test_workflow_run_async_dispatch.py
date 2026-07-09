@@ -61,7 +61,7 @@ async def test_async_workflow_run_dispatches_without_user_worker_queue(tmp_path)
 
     response = await service.run_workflow(
         StrategyStudioWorkflowRunRequest(
-            workspace=store.get_workspace(),
+            context=store.get_context(),
             workflow=workflow,
             inputs={"bars": _bars()},
             variables={"symbol": "MNQ", "timeframe": "5m"},

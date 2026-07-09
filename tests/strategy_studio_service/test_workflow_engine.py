@@ -36,7 +36,7 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowRunState,
     StrategyStudioSpecDeploymentRecord,
     StrategyStudioWorkflowValidateRequest,
-    StrategyStudioWorkspace,
+    StrategyStudioWorkflowContext,
 )
 from src.strategy_studio_service.service import StrategyStudioService
 from src.strategy_studio_service.workflow_engine import (
@@ -544,8 +544,8 @@ def test_apply_spec_templates_uses_backend_builders_and_validates(tmp_path) -> N
         market_data_request_timeout=5.0,
     )
     old_workflow = StrategyStudioWorkflowDefinition(
-        workflowId="wf-old-workspace-spec",
-        name="Old Workspace Spec",
+        workflowId="wf-old-context-spec",
+        name="Old Context Spec",
         executionProfile={"mode": "research", "symbol": "MNQ", "timeframe": "5m", "timezone": "America/New_York"},
         universeSpec={"symbols": ["MNQ"], "instrumentType": "futures", "primaryTimeframe": "5m"},
     )
@@ -682,7 +682,7 @@ async def test_workflow_versions_mark_active_version_as_latest_for_cloud_consume
 
     service = StrategyStudioService.__new__(StrategyStudioService)
     service._workflow_store = _WorkflowStore()
-    service._find_workflow = lambda workflow_id: (SimpleNamespace(workspace_id="guest"), workflow)
+    service._find_workflow = lambda workflow_id: (SimpleNamespace(context_id="guest"), workflow)
 
     response = await service.list_workflow_versions("wf-trendtracker")
 
@@ -1806,11 +1806,11 @@ async def test_validate_default_trend_tracker_workflow(tmp_path) -> None:
         market_data_service_url=None,
         market_data_request_timeout=5.0,
     )
-    workspace = store.get_workspace()
+    context = store.get_context()
 
     response = service.validate_workflow(
         StrategyStudioWorkflowValidateRequest(
-            workspace=workspace,
+            context=context,
             workflowId="trend-tracker-v1",
         )
     )
@@ -2057,10 +2057,10 @@ async def test_strategy_spec_draft_and_summary_preserve_business_node_graph(tmp_
             "outputNodeId": "exit_rule",
         }
     )
-    workspace = store.get_workspace()
-    workspace.workflow_definitions = [workflow]
-    workspace.selected_workflow_id = workflow.workflow_id
-    store._workspaces[workspace.workspace_id] = workspace  # noqa: SLF001
+    context = store.get_context()
+    context.workflow_definitions = [workflow]
+    context.selected_workflow_id = workflow.workflow_id
+    store._contexts[context.context_id] = context  # noqa: SLF001
 
     draft = service.build_strategy_draft()
     strategy_spec = next(
@@ -2188,14 +2188,14 @@ async def test_spec_deployments_are_versioned_per_workflow(tmp_path) -> None:
         market_data_service_url=None,
         market_data_request_timeout=5.0,
     )
-    workspace = store.get_workspace().model_copy(deep=True)
-    primary_workflow = workspace.workflow_definitions[0].model_copy(deep=True)
+    context = store.get_context().model_copy(deep=True)
+    primary_workflow = context.workflow_definitions[0].model_copy(deep=True)
     secondary_workflow = primary_workflow.model_copy(deep=True)
     secondary_workflow.workflow_id = "wf-secondary"
     secondary_workflow.name = "Secondary Workflow"
-    workspace.workflow_definitions = [primary_workflow, secondary_workflow]
-    workspace.selected_workflow_id = primary_workflow.workflow_id
-    await store.save_workspace(workspace)
+    context.workflow_definitions = [primary_workflow, secondary_workflow]
+    context.selected_workflow_id = primary_workflow.workflow_id
+    await store.save_context(context)
 
     first_primary = await service.deploy_strategy_spec(
         StrategyStudioStrategySpecDeployRequest(workflowId=primary_workflow.workflow_id)
@@ -2234,21 +2234,21 @@ async def test_spec_deployments_are_versioned_per_workflow(tmp_path) -> None:
     assert runtime_secondary.latest_deployment.deploy_version == 1
 
 
-def test_list_spec_deployments_filters_by_workspace_and_workflow(tmp_path) -> None:
+def test_list_spec_deployments_filters_by_context_and_workflow(tmp_path) -> None:
     service = StrategyStudioService(
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
         market_data_request_timeout=5.0,
     )
-    workspace = store.get_workspace().model_copy(deep=True)
-    workspace.spec_deployments = [
+    context = store.get_context().model_copy(deep=True)
+    context.spec_deployments = [
         StrategyStudioSpecDeploymentRecord(
             deploymentId="dep-old",
             deployVersion=12,
-            packageKey="guest-default-workspace__wf-trend-v12",
+            packageKey="guest-default-context__wf-trend-v12",
             versionLabel="v12",
-            workspaceId=workspace.workspace_id,
+            contextId=context.context_id,
             workflowId="wf-trend",
             workflowName="TrendTracker 2.1 Pro",
             schemaVersion="strategy-spec/v1",
@@ -2259,9 +2259,9 @@ def test_list_spec_deployments_filters_by_workspace_and_workflow(tmp_path) -> No
         StrategyStudioSpecDeploymentRecord(
             deploymentId="dep-new",
             deployVersion=13,
-            packageKey="guest-default-workspace__wf-trend-v13",
+            packageKey="guest-default-context__wf-trend-v13",
             versionLabel="v13",
-            workspaceId=workspace.workspace_id,
+            contextId=context.context_id,
             workflowId="wf-trend",
             workflowName="TrendTracker 2.1 Pro",
             schemaVersion="strategy-spec/v1",
@@ -2272,9 +2272,9 @@ def test_list_spec_deployments_filters_by_workspace_and_workflow(tmp_path) -> No
         StrategyStudioSpecDeploymentRecord(
             deploymentId="dep-other",
             deployVersion=1,
-            packageKey="guest-default-workspace__wf-other",
+            packageKey="guest-default-context__wf-other",
             versionLabel="v1",
-            workspaceId=workspace.workspace_id,
+            contextId=context.context_id,
             workflowId="wf-other",
             workflowName="Other Workflow",
             schemaVersion="strategy-spec/v1",
@@ -2283,10 +2283,10 @@ def test_list_spec_deployments_filters_by_workspace_and_workflow(tmp_path) -> No
             specDeployTopic="strategy.spec.deploy",
         ),
     ]
-    store._workspaces[workspace.workspace_id] = workspace
+    store._contexts[context.context_id] = context
 
     response = service.list_spec_deployments(
-        workspace_id=workspace.workspace_id,
+        context_id=context.context_id,
         workflow_id="wf-trend",
     )
 
@@ -2302,7 +2302,7 @@ async def test_spec_deploy_keeps_only_explicit_workflow_bar_subscriptions(tmp_pa
         market_data_service_url=None,
         market_data_request_timeout=5.0,
     )
-    workspace = store.get_workspace().model_copy(deep=True)
+    context = store.get_context().model_copy(deep=True)
     workflow = StrategyStudioWorkflowDefinition.model_validate(
         {
             "workflowId": "wf-explicit-5m-only",
@@ -2324,11 +2324,11 @@ async def test_spec_deploy_keeps_only_explicit_workflow_bar_subscriptions(tmp_pa
             "outputNodeId": "bars-source",
         }
     )
-    workspace.workflow_definitions = [workflow]
-    workspace.selected_workflow_id = workflow.workflow_id
+    context.workflow_definitions = [workflow]
+    context.selected_workflow_id = workflow.workflow_id
 
     response = await service.deploy_strategy_spec(
-        StrategyStudioStrategySpecDeployRequest(workspace=workspace, workflowId=workflow.workflow_id)
+        StrategyStudioStrategySpecDeployRequest(context=context, workflowId=workflow.workflow_id)
     )
 
     subscriptions = response.normalized_spec.data_subscription_spec.subscriptions
@@ -2351,7 +2351,7 @@ async def test_spec_deploy_ignores_legacy_subscription_targets_when_explicit_nod
         market_data_service_url=None,
         market_data_request_timeout=5.0,
     )
-    workspace = store.get_workspace().model_copy(deep=True)
+    context = store.get_context().model_copy(deep=True)
     workflow = StrategyStudioWorkflowDefinition.model_validate(
         {
             "workflowId": "wf-explicit-nodes-only",
@@ -2389,11 +2389,11 @@ async def test_spec_deploy_ignores_legacy_subscription_targets_when_explicit_nod
             "outputNodeId": "bars-source",
         }
     )
-    workspace.workflow_definitions = [workflow]
-    workspace.selected_workflow_id = workflow.workflow_id
+    context.workflow_definitions = [workflow]
+    context.selected_workflow_id = workflow.workflow_id
 
     response = await service.deploy_strategy_spec(
-        StrategyStudioStrategySpecDeployRequest(workspace=workspace, workflowId=workflow.workflow_id)
+        StrategyStudioStrategySpecDeployRequest(context=context, workflowId=workflow.workflow_id)
     )
 
     subscriptions = response.normalized_spec.data_subscription_spec.subscriptions
@@ -2403,14 +2403,14 @@ async def test_spec_deploy_ignores_legacy_subscription_targets_when_explicit_nod
 
 
 @pytest.mark.asyncio
-async def test_prepare_workspace_refreshes_stale_subscription_spec_from_explicit_nodes(tmp_path) -> None:
+async def test_prepare_context_refreshes_stale_subscription_spec_from_explicit_nodes(tmp_path) -> None:
     service = StrategyStudioService(
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
         market_data_request_timeout=5.0,
     )
-    workspace = store.get_workspace().model_copy(deep=True)
+    context = store.get_context().model_copy(deep=True)
     workflow = StrategyStudioWorkflowDefinition.model_validate(
         {
             "workflowId": "wf-refresh-subscriptions",
@@ -2442,9 +2442,9 @@ async def test_prepare_workspace_refreshes_stale_subscription_spec_from_explicit
             "outputNodeId": "bars-source",
         }
     )
-    workspace.workflow_definitions = [workflow]
-    workspace.selected_workflow_id = workflow.workflow_id
-    workspace.strategy_spec = StrategySpecDocument.model_validate(
+    context.workflow_definitions = [workflow]
+    context.selected_workflow_id = workflow.workflow_id
+    context.strategy_spec = StrategySpecDocument.model_validate(
         {
             "metadata": {
                 "workflowId": workflow.workflow_id,
@@ -2478,7 +2478,7 @@ async def test_prepare_workspace_refreshes_stale_subscription_spec_from_explicit
         }
     )
 
-    prepared = service._prepare_workspace_for_strategy_spec(workspace=workspace, workflow_id=workflow.workflow_id)
+    prepared = service._prepare_context_for_strategy_spec(context=context, workflow_id=workflow.workflow_id)
 
     subscriptions = prepared.strategy_spec.data_subscription_spec.subscriptions
     assert len(subscriptions) == 1
@@ -2498,7 +2498,7 @@ async def test_default_runtime_profile_accepts_legacy_trend_tracker_node(tmp_pat
 
     response = service.check_runtime_compatibility(
         StrategyStudioCompatibilityCheckRequest(
-            workspace=store.get_workspace(),
+            context=store.get_context(),
             workflowId="trend-tracker-v1",
         )
     )
@@ -2519,7 +2519,7 @@ async def test_default_runtime_profile_accepts_trend_guardrails_workflow(tmp_pat
 
     response = service.check_runtime_compatibility(
         StrategyStudioCompatibilityCheckRequest(
-            workspace=store.get_workspace(),
+            context=store.get_context(),
             workflowId="wf-bdfcce0fb3",
         )
     )
@@ -2531,20 +2531,20 @@ async def test_default_runtime_profile_accepts_trend_guardrails_workflow(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_delete_last_workflow_removes_it_from_workspace(tmp_path) -> None:
+async def test_delete_last_workflow_removes_it_from_context(tmp_path) -> None:
     service = StrategyStudioService(
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
         market_data_request_timeout=5.0,
     )
-    workspace = store.get_workspace()
-    workflow_id = workspace.workflow_definitions[0].workflow_id
+    context = store.get_context()
+    workflow_id = context.workflow_definitions[0].workflow_id
 
     deleted = await service.delete_workflow(workflow_id)
 
     assert deleted is True
-    refreshed = store.get_workspace()
+    refreshed = store.get_context()
     assert refreshed.workflow_definitions == []
     assert refreshed.selected_workflow_id is None
 
@@ -2631,8 +2631,8 @@ async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
         market_data_service_url=None,
         market_data_request_timeout=5.0,
     )
-    workspace = store.get_workspace()
-    workflow = workspace.workflow_definitions[0].model_copy(deep=True)
+    context = store.get_context()
+    workflow = context.workflow_definitions[0].model_copy(deep=True)
     for node in workflow.nodes:
         if node.node_id == "trend-tracker":
             node.config.update(
@@ -2645,7 +2645,7 @@ async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
 
     response = await service.run_workflow(
         StrategyStudioWorkflowRunRequest(
-            workspace=workspace,
+            context=context,
             workflow=workflow,
             inputs={"bars": _build_bars()},
             variables={"symbol": "MNQ", "timeframe": "5m"},
@@ -2684,7 +2684,7 @@ async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
 
     second_response = await service.run_workflow(
         StrategyStudioWorkflowRunRequest(
-            workspace=workspace,
+            context=context,
             workflow=workflow,
             inputs={"bars": _build_bars()},
             variables={"symbol": "MNQ", "timeframe": "5m"},
@@ -2712,7 +2712,7 @@ async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
 
     async_response = await service.run_workflow(
         StrategyStudioWorkflowRunRequest(
-            workspace=workspace,
+            context=context,
             workflow=workflow,
             inputs={"bars": _build_bars()},
             variables={"symbol": "MNQ", "timeframe": "5m"},
@@ -3189,7 +3189,7 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_versioned_strategy_spec_export_uses_workflow_id_without_workspace(tmp_path) -> None:
+async def test_versioned_strategy_spec_export_uses_workflow_id_without_context(tmp_path) -> None:
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
     )
@@ -3290,13 +3290,13 @@ async def test_build_strategy_draft_prefers_selected_workflow_symbol(tmp_path) -
         market_data_request_timeout=5.0,
     )
 
-    workspace = store.get_workspace()
-    workspace.watchlist_symbols = ["NQ", "ES"]
-    workflow = workspace.workflow_definitions[0].model_copy(deep=True)
+    context = store.get_context()
+    context.watchlist_symbols = ["NQ", "ES"]
+    workflow = context.workflow_definitions[0].model_copy(deep=True)
     workflow.execution_profile.symbol = "MES"
-    workspace.workflow_definitions = [workflow]
-    workspace.selected_workflow_id = workflow.workflow_id
-    await store.save_workspace(workspace)
+    context.workflow_definitions = [workflow]
+    context.selected_workflow_id = workflow.workflow_id
+    await store.save_context(context)
 
     draft = service.build_strategy_draft()
 
@@ -3321,13 +3321,13 @@ async def test_update_workflow_binding_requires_workflow_symbol(tmp_path) -> Non
         market_data_request_timeout=5.0,
     )
 
-    workspace = store.get_workspace()
-    workflow = workspace.workflow_definitions[0].model_copy(deep=True)
+    context = store.get_context()
+    workflow = context.workflow_definitions[0].model_copy(deep=True)
     workflow.execution_profile.symbol = None
     workflow.execution_profile.subscription_targets = []
-    workspace.workflow_definitions = [workflow]
-    workspace.selected_workflow_id = workflow.workflow_id
-    await store.save_workspace(workspace)
+    context.workflow_definitions = [workflow]
+    context.selected_workflow_id = workflow.workflow_id
+    await store.save_context(context)
 
     with pytest.raises(ValueError, match="workflow symbol is not configured"):
         await service.update_workflow_binding(
@@ -3355,7 +3355,7 @@ async def test_update_workflow_binding_migrates_legacy_strategy_template(tmp_pat
         market_data_request_timeout=5.0,
     )
 
-    workflow = store.get_workspace().workflow_definitions[0]
+    workflow = store.get_context().workflow_definitions[0]
 
     response = await service.update_workflow_binding(
         workflow.workflow_id,

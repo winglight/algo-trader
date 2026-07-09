@@ -508,6 +508,8 @@ def evaluate_exit_v2(
     quantity: float,
     avg_cost: float,
     market_price: float,
+    market_high: float | None = None,
+    market_low: float | None = None,
     atr: float | None = None,
     side: str | None = None,
     decision_trace_id: str | None = None,
@@ -558,6 +560,8 @@ def evaluate_exit_v2(
             context,
             EEMarketSnapshot(
                 price=float(market_price),
+                high=market_high,
+                low=market_low,
                 timeframe=market_timeframe,
                 atr=atr,
                 isBarClose=is_bar_close,
@@ -637,6 +641,8 @@ def evaluate_exit_v2(
         context,
         EEMarketSnapshot(
             price=float(market_price),
+            high=market_high,
+            low=market_low,
             timeframe=market_timeframe,
             atr=atr,
             isBarClose=is_bar_close,

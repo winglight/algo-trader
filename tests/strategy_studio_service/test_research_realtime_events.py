@@ -107,7 +107,7 @@ def test_collect_run_response_payload_strips_legacy_scope_fields() -> None:
     payload = _collect_run_response_payload({
         "runId": "collect_test",
         "tenantId": "tenant_admin",
-        "workspaceId": "guest-default-workspace",
+        "contextId": "guest-default-context",
         "userId": "user_admin",
         "status": "completed",
         "sourcesRequested": ["github"],
@@ -324,7 +324,7 @@ class _BatchResearchRepository:
         self.run: dict[str, Any] = {
             "runId": "idea_batch_resume",
             "tenantId": "default",
-            "workspaceId": "workspace-test",
+            "contextId": "context-test",
             "userId": "guest",
             "status": "paused",
             "startedAt": "2026-07-02T01:00:00",

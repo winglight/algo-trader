@@ -805,9 +805,9 @@ def test_strategy_studio_export_maps_runtime_ee_spec_to_strategy_spec(tmp_path) 
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
     )
-    workspace = service._context_workspace().model_copy(deep=True)
-    workspace.workflow_definitions = [workflow]
-    workspace.selected_workflow_id = workflow.workflow_id
+    context = service._context_context().model_copy(deep=True)
+    context.workflow_definitions = [workflow]
+    context.selected_workflow_id = workflow.workflow_id
 
     spec = service._build_strategy_spec(workflow)
     issues = service._validate_strategy_spec_document(spec)

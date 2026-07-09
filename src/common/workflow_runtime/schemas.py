@@ -1007,7 +1007,7 @@ class StrategyStudioRiskEEValidateRequest(BaseModel):
 
     spec: StrategySpecDocument | None = None
     workflow: StrategyStudioWorkflowDefinition | None = None
-    workspace: "StrategyStudioWorkspace | None" = None
+    context: "StrategyStudioWorkflowContext | None" = None
     workflow_id: str | None = Field(default=None, alias="workflowId")
 
 
@@ -1061,7 +1061,7 @@ class StrategyStudioEffectiveRuntimePreviewRequest(BaseModel):
 
     spec: StrategySpecDocument | None = None
     workflow: StrategyStudioWorkflowDefinition | None = None
-    workspace: "StrategyStudioWorkspace | None" = None
+    context: "StrategyStudioWorkflowContext | None" = None
     workflow_id: str | None = Field(default=None, alias="workflowId")
 
 
@@ -1498,14 +1498,14 @@ def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
     ]
 
 
-class StrategyStudioWorkspace(BaseModel):
+class StrategyStudioWorkflowContext(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workspace_id: str = Field(default="guest-default-workspace", alias="workspaceId")
+    context_id: str = Field(default="guest-default-context", alias="contextId")
     owner_user_id: str = Field(default="guest", alias="ownerUserId")
     tenant_id: str = Field(default="public-cloud", alias="tenantId")
     name: str = "Guest Strategy Studio"
-    strategy_name: str = Field(default="Guest Strategy Studio Workspace", alias="strategyName")
+    strategy_name: str = Field(default="Guest Strategy Studio Context", alias="strategyName")
     notes: str | None = None
     watchlist_symbols: list[str] = Field(default_factory=list, alias="watchlistSymbols")
     screener: StrategyStudioScreenerProfile = Field(default_factory=StrategyStudioScreenerProfile)
@@ -1533,17 +1533,17 @@ class StrategyStudioWorkspace(BaseModel):
     )
 
 
-class StrategyStudioWorkspaceResponse(BaseModel):
+class StrategyStudioWorkflowContextResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workspace: StrategyStudioWorkspace
+    context: StrategyStudioWorkflowContext
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
-class StrategyStudioWorkspaceSummary(BaseModel):
+class StrategyStudioWorkflowContextSummary(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workspace_id: str = Field(alias="workspaceId")
+    context_id: str = Field(alias="contextId")
     owner_user_id: str = Field(default="guest", alias="ownerUserId")
     tenant_id: str = Field(default="public-cloud", alias="tenantId")
     name: str
@@ -1554,20 +1554,20 @@ class StrategyStudioWorkspaceSummary(BaseModel):
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
-class StrategyStudioWorkspaceListResponse(BaseModel):
+class StrategyStudioWorkflowContextListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    items: list[StrategyStudioWorkspaceSummary]
-    selected_workspace_id: str | None = Field(default=None, alias="selectedWorkspaceId")
+    items: list[StrategyStudioWorkflowContextSummary]
+    selected_context_id: str | None = Field(default=None, alias="selectedContextId")
 
 
-class StrategyStudioWorkspaceUpdateRequest(BaseModel):
+class StrategyStudioWorkflowContextUpdateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workspace: StrategyStudioWorkspace
+    context: StrategyStudioWorkflowContext
 
 
-class StrategyStudioWorkspaceCreateRequest(BaseModel):
+class StrategyStudioWorkflowContextCreateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     name: str | None = None
@@ -1623,7 +1623,7 @@ class StrategyStudioWorkflowValidateRequest(BaseModel):
 
     workflow_id: str | None = Field(default=None, alias="workflowId")
     workflow: StrategyStudioWorkflowDefinition | None = None
-    workspace: StrategyStudioWorkspace | None = None
+    context: StrategyStudioWorkflowContext | None = None
 
 
 class StrategyStudioWorkflowValidateResponse(BaseModel):
@@ -1640,14 +1640,14 @@ class StrategyStudioStrategySpecValidateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     spec: StrategySpecDocument | None = None
-    workspace: StrategyStudioWorkspace | None = None
+    context: StrategyStudioWorkflowContext | None = None
 
 
 class StrategyStudioStrategySpecValidateResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     ok: bool
-    source: Literal["inline", "workspace", "derived"]
+    source: Literal["inline", "context", "derived"]
     spec_hash: str = Field(alias="specHash")
     schema_version: str = Field(alias="schemaVersion")
     issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
@@ -1691,7 +1691,7 @@ class StrategyStudioMountedRiskSummary(BaseModel):
 class StrategyStudioSpecSummaryResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workspace_id: str = Field(alias="workspaceId")
+    context_id: str = Field(alias="contextId")
     workflow_id: str = Field(alias="workflowId")
     workflow_name: str = Field(alias="workflowName")
     schema_version: str = Field(alias="schemaVersion")
@@ -1722,7 +1722,7 @@ class StrategyStudioSpecDeploymentRecord(BaseModel):
     deploy_version: int = Field(alias="deployVersion")
     package_key: str = Field(default="", alias="packageKey")
     version_label: str = Field(default="", alias="versionLabel")
-    workspace_id: str = Field(alias="workspaceId")
+    context_id: str = Field(alias="contextId")
     workflow_id: str = Field(alias="workflowId")
     workflow_name: str = Field(alias="workflowName")
     schema_version: str = Field(alias="schemaVersion")
@@ -1736,7 +1736,7 @@ class StrategyStudioSpecDeploymentRecord(BaseModel):
     @model_validator(mode="after")
     def _hydrate_release_identity(self) -> "StrategyStudioSpecDeploymentRecord":
         if not self.package_key:
-            self.package_key = f"{self.workspace_id}__{self.workflow_id}"
+            self.package_key = f"{self.context_id}__{self.workflow_id}"
         if not self.version_label:
             self.version_label = f"v{max(1, int(self.deploy_version))}"
         return self
@@ -1745,7 +1745,7 @@ class StrategyStudioSpecDeploymentRecord(BaseModel):
 class StrategyStudioStrategySpecDeployRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workspace: StrategyStudioWorkspace | None = None
+    context: StrategyStudioWorkflowContext | None = None
     workflow_id: str | None = Field(default=None, alias="workflowId")
     change_note: str | None = Field(default=None, alias="changeNote")
     runtime_profile_key: str | None = Field(default=None, alias="runtimeProfileKey")
@@ -1775,7 +1775,7 @@ class StrategyStudioRuntimeProfileListResponse(BaseModel):
 class StrategyStudioCompatibilityCheckRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workspace: StrategyStudioWorkspace | None = None
+    context: StrategyStudioWorkflowContext | None = None
     workflow_id: str | None = Field(default=None, alias="workflowId")
     runtime_profile_key: str | None = Field(default=None, alias="runtimeProfileKey")
 
@@ -1783,7 +1783,7 @@ class StrategyStudioCompatibilityCheckRequest(BaseModel):
 class StrategyStudioCompatibilityCheckResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workspace_id: str = Field(alias="workspaceId")
+    context_id: str = Field(alias="contextId")
     workflow_id: str = Field(alias="workflowId")
     runtime_profile: StrategySpecRuntimeProfile = Field(alias="runtimeProfile")
     compatible: bool
@@ -1797,8 +1797,8 @@ class StrategyStudioReleasePackageSummary(BaseModel):
 
     package_key: str = Field(alias="packageKey")
     package_name: str = Field(alias="packageName")
-    workspace_id: str = Field(alias="workspaceId")
-    workspace_name: str = Field(alias="workspaceName")
+    context_id: str = Field(alias="contextId")
+    context_name: str = Field(alias="contextName")
     workflow_id: str = Field(alias="workflowId")
     workflow_name: str = Field(alias="workflowName")
     latest_version_label: str = Field(alias="latestVersionLabel")
@@ -1826,8 +1826,8 @@ class StrategyStudioReleaseVersionSummary(BaseModel):
 
     package_key: str = Field(alias="packageKey")
     package_name: str = Field(alias="packageName")
-    workspace_id: str = Field(alias="workspaceId")
-    workspace_name: str = Field(alias="workspaceName")
+    context_id: str = Field(alias="contextId")
+    context_name: str = Field(alias="contextName")
     workflow_id: str = Field(alias="workflowId")
     workflow_name: str = Field(alias="workflowName")
     version_label: str = Field(alias="versionLabel")
@@ -1864,7 +1864,7 @@ class StrategyStudioRuntimeObjectSummary(BaseModel):
 class StrategyStudioRuntimeSummaryResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workspace_id: str = Field(alias="workspaceId")
+    context_id: str = Field(alias="contextId")
     workflow_id: str = Field(alias="workflowId")
     run_id: str | None = Field(default=None, alias="runId")
     status: str
@@ -1884,7 +1884,7 @@ class StrategyStudioWorkflowRunRequest(BaseModel):
 
     workflow_id: str | None = Field(default=None, alias="workflowId")
     workflow: StrategyStudioWorkflowDefinition | None = None
-    workspace: StrategyStudioWorkspace | None = None
+    context: StrategyStudioWorkflowContext | None = None
     inputs: dict[str, Any] = Field(default_factory=dict)
     variables: dict[str, Any] = Field(default_factory=dict)
     async_mode: bool = Field(default=False, alias="asyncMode")
@@ -1952,7 +1952,7 @@ class StrategyStudioStageRunRequest(BaseModel):
     stage_id: Literal["screener", "technical", "options", "signal"] = Field(alias="stageId")
     symbol: str | None = None
     template_id: str | None = Field(default=None, alias="templateId")
-    workspace: StrategyStudioWorkspace | None = None
+    context: StrategyStudioWorkflowContext | None = None
     variables: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -1980,7 +1980,7 @@ class StrategyStudioStageJobRequest(BaseModel):
     stage_id: Literal["screener", "technical", "options", "signal"] = Field(alias="stageId")
     symbol: str | None = None
     template_id: str | None = Field(default=None, alias="templateId")
-    workspace: StrategyStudioWorkspace | None = None
+    context: StrategyStudioWorkflowContext | None = None
     variables: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -2000,6 +2000,6 @@ class StrategyStudioStageJobStatusResponse(BaseModel):
     result: StrategyStudioStageRunResponse | None = None
 
 
-StrategyStudioWorkspace.model_rebuild()
+StrategyStudioWorkflowContext.model_rebuild()
 StrategyStudioNodeRunState.model_rebuild()
 StrategyStudioWorkflowDetailResponse.model_rebuild()

@@ -242,7 +242,7 @@ def _bundle_with_exit_engine() -> StrategyPackageBundle:
         compiledSpec={"workflowId": spec.metadata.workflow_id, "specHash": spec.spec_hash},
         uiLayout={},
         releaseMetadata=StrategySpecReleaseMetadata(
-            packageKey="guest-default-workspace__wf-179d25a865",
+            packageKey="guest-default-context__wf-179d25a865",
             versionLabel="v1",
             specHash=spec.spec_hash,
             compilerVersion="test",
@@ -272,7 +272,7 @@ def _bundle_with_simulation_spec() -> StrategyPackageBundle:
         compiledSpec={"workflowId": spec.metadata.workflow_id, "specHash": spec.spec_hash},
         uiLayout={},
         releaseMetadata=StrategySpecReleaseMetadata(
-            packageKey="guest-default-workspace__wf-179d25a865",
+            packageKey="guest-default-context__wf-179d25a865",
             versionLabel="v1",
             specHash=spec.spec_hash,
             compilerVersion="test",
@@ -288,7 +288,7 @@ def test_effective_risk_ee_summary_uses_effective_spec_hash() -> None:
     bundle = _bundle_with_exit_engine()
     base_hash = bundle.normalized_spec.spec_hash
     deployment = _deployment_row(
-        package_key="guest-default-workspace__wf-179d25a865",
+        package_key="guest-default-context__wf-179d25a865",
         runtime_override={
             "riskEeOverlay": {
                 "exitEngineSpec": {
@@ -336,7 +336,7 @@ async def test_risk_runtime_registration_uses_effective_spec_hash() -> None:
     service = StrategySpecService(repository=repository, risk_client=risk_client)
     bundle = _bundle_with_exit_engine()
     deployment = _deployment_row(
-        package_key="guest-default-workspace__wf-179d25a865",
+        package_key="guest-default-context__wf-179d25a865",
         runtime_override={
             "riskEeOverlay": {
                 "exitEngineSpec": {
@@ -3422,7 +3422,7 @@ async def test_synchronize_running_risk_spec_runtime_replays_running_deployments
         deployment_id=41,
         package_id=4,
         version_id=7,
-        package_key="guest-default-workspace__wf-179d25a865",
+        package_key="guest-default-context__wf-179d25a865",
         symbol_override="MNQ",
     )
     repository = _ResumeRepository([deployment])

@@ -684,6 +684,8 @@ class PositionEvaluationPayload(BaseModel):
     avg_cost: float
     account: str | None = None
     market_price: float | None = None
+    market_high: float | None = None
+    market_low: float | None = None
     unrealized_pnl: float | None = None
     realized_pnl: float | None = None
     account_equity: float | None = None
@@ -714,6 +716,8 @@ class PositionEvaluationPayload(BaseModel):
             quantity=self.quantity,
             avg_cost=self.avg_cost,
             market_price=market_price,
+            market_high=self.market_high,
+            market_low=self.market_low,
             unrealized_pnl=unrealized,
             realized_pnl=self.realized_pnl,
             account_equity=self.account_equity,

@@ -59,6 +59,8 @@ class PriceState:
     ask: float | None = None
     last: float | None = None
     close: float | None = None
+    high: float | None = None
+    low: float | None = None
     mid_price: float | None = None
     spread: float | None = None
     volume: float | None = None
@@ -73,6 +75,8 @@ class PriceState:
     price_scale_source: str | None = None
     daily_atr: float | None = None
     session_progress: float | None = None
+    timeframe: str | None = None
+    is_bar_close: bool = False
 
     def best_price(self) -> float | None:
         """Return the most suitable price for risk calculations."""
@@ -317,6 +321,8 @@ class RiskStateStore:
             ask=_normalize_price(payload.get("ask"), normalization),
             last=_normalize_price(payload.get("last"), normalization),
             close=_normalize_price(payload.get("close"), normalization),
+            high=_normalize_price(payload.get("high"), normalization),
+            low=_normalize_price(payload.get("low"), normalization),
             mid_price=_normalize_price(payload.get("mid_price"), normalization),
             spread=_normalize_price(payload.get("spread"), normalization),
             volume=_coerce_float(payload.get("volume")),
@@ -343,6 +349,13 @@ class RiskStateStore:
             session_progress=_coerce_float(
                 payload.get("session_progress") or payload.get("sessionProgress")
             ),
+            timeframe=_normalize_interval_token(
+                payload.get("timeframe") or payload.get("interval")
+            ),
+            is_bar_close=_coerce_bool(
+                payload.get("is_bar_close") or payload.get("isBarClose")
+            )
+            is True,
         )
         async with self._lock:
             existing = self._find_price_locked(
@@ -356,6 +369,58 @@ class RiskStateStore:
                 price.account_price = existing.account_price
                 price.account_timestamp = existing.account_timestamp
             if price.daily_atr is None and existing is not None:
+                price.daily_atr = existing.daily_atr
+            if price.high is None and existing is not None and price.timestamp == existing.timestamp:
+                price.high = existing.high
+            if price.low is None and existing is not None and price.timestamp == existing.timestamp:
+                price.low = existing.low
+            self._upsert_price_locked(price)
+        return price
+
+    async def update_price_from_bar(
+        self,
+        symbol: str,
+        bar: Mapping[str, object],
+        *,
+        timeframe: str,
+    ) -> PriceState | None:
+        """Update the cached price snapshot from a completed bar."""
+
+        normalized_symbol = _coerce_str(symbol)
+        interval = _normalize_interval_token(timeframe)
+        if normalized_symbol is None or interval is None:
+            return None
+        normalization = self._resolve_normalization_context(normalized_symbol, None, bar)
+        close = _normalize_price(bar.get("close"), normalization)
+        high = _normalize_price(bar.get("high"), normalization)
+        low = _normalize_price(bar.get("low"), normalization)
+        if close is None:
+            return None
+        timestamp = _parse_datetime(
+            bar.get("timestamp")
+            or bar.get("end")
+            or bar.get("datetime")
+            or bar.get("time")
+        )
+        price = PriceState(
+            symbol=normalized_symbol,
+            close=close,
+            high=high,
+            low=low,
+            volume=_coerce_float(bar.get("volume")),
+            timestamp=timestamp or datetime.now(timezone.utc),
+            latest_price=close,
+            latest_price_source="bar_close",
+            timeframe=interval,
+            is_bar_close=True,
+        )
+        async with self._lock:
+            existing = self._find_price_locked(normalized_symbol)
+            if existing is not None:
+                price.local_symbol = existing.local_symbol
+                price.contract_id = existing.contract_id
+                price.account_price = existing.account_price
+                price.account_timestamp = existing.account_timestamp
                 price.daily_atr = existing.daily_atr
             self._upsert_price_locked(price)
         return price

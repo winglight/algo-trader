@@ -450,7 +450,6 @@ def test_research_batch_run_summary_accepts_scope_fields() -> None:
     summary = StudioResearchBatchRunSummary.model_validate({
         "runId": "idea_batch_test",
         "tenantId": "tenant_admin",
-        "workspaceId": "guest-default-workspace",
         "userId": "user_admin",
         "status": "queued",
         "initial": {},
@@ -461,5 +460,4 @@ def test_research_batch_run_summary_accepts_scope_fields() -> None:
     })
 
     assert summary.tenant_id == "tenant_admin"
-    assert summary.workspace_id == "guest-default-workspace"
     assert summary.user_id == "user_admin"

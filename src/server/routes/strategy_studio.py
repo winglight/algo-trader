@@ -121,7 +121,7 @@ async def _proxy_request(request: Request, path: str) -> Response:
     elif normalized:
         upstream_path = f"/strategy-studio/{normalized}"
     else:
-        upstream_path = "/strategy-studio/workspace"
+        upstream_path = "/strategy-studio/workflows"
     payload = await request.body()
     headers = _filter_headers(request.headers)
     cache_key = (upstream_path, str(request.query_params))
@@ -192,7 +192,7 @@ async def proxy_strategy_studio_root(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, "strategy-studio/workspace")
+    return await _proxy_request(request, "strategy-studio/workflows")
 
 
 @compat_router.api_route(
@@ -217,4 +217,4 @@ async def proxy_strategy_studio_root_compat(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    return await _proxy_request(request, "strategy-studio/workspace")
+    return await _proxy_request(request, "strategy-studio/workflows")

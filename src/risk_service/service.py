@@ -5766,6 +5766,10 @@ class RiskService:
             metrics["ee_monitor_timeframe"] = monitor_timeframe
         if getattr(context, "market_timeframe", None):
             metrics["market_timeframe"] = str(context.market_timeframe)
+        if getattr(context, "market_high", None) is not None:
+            metrics["market_high"] = float(context.market_high)
+        if getattr(context, "market_low", None) is not None:
+            metrics["market_low"] = float(context.market_low)
         if getattr(context, "is_bar_close", False):
             metrics["is_bar_close"] = 1
         confirmed = getattr(context, "confirmed_timeframes", ())
@@ -5852,6 +5856,8 @@ class RiskService:
                 quantity=context.quantity,
                 avg_cost=context.avg_cost,
                 market_price=context.market_price,
+                market_high=context.market_high,
+                market_low=context.market_low,
                 atr=context.atr_value,
                 side=side,
                 decision_trace_id=decision_trace_id,
@@ -6182,6 +6188,75 @@ class RiskService:
                 "stop_price": target_price,
                 "order_id": order_id,
                 "status": status,
+            },
+        )
+
+    async def _sync_tracked_virtual_stop_from_ee_state(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+    ) -> None:
+        if self._spec_ee_state_store is None or self._state_store is None:
+            return
+        if self._spec_runtime_owner_id(record) is None:
+            return
+        position_state = await self._state_store.get_position(context.symbol)
+        if not self._is_futures_position(position_state):
+            return
+        side = "long" if context.quantity > 0 else "short"
+        ee_context = self._spec_ee_state_store.get_or_create(
+            record=record,
+            symbol=context.symbol,
+            quantity=context.quantity,
+            avg_cost=context.avg_cost,
+            side=side,
+            local_symbol=context.local_symbol,
+            contract_id=context.contract_id,
+        )
+        stop_price = self._to_float(ee_context.risk.current_stop_price)
+        if stop_price is None or not math.isfinite(stop_price):
+            return
+        key = self._protective_stop_key(record=record, context=context)
+        existing = self._protective_stops.get(key)
+        min_delta = 0.25
+        min_interval_seconds = 15.0
+        now = datetime.now(timezone.utc)
+        if existing is not None:
+            delta = abs(float(stop_price) - existing.stop_price)
+            if delta < min_delta:
+                return
+            tighter = (
+                float(stop_price) > existing.stop_price
+                if context.quantity > 0
+                else float(stop_price) < existing.stop_price
+            )
+            if not tighter:
+                return
+            if (now - existing.updated_at).total_seconds() < min_interval_seconds:
+                return
+            submitted_at = existing.submitted_at
+        else:
+            submitted_at = now
+        order_side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
+        self._protective_stops[key] = _ProtectiveStopState(
+            symbol=context.symbol,
+            account=context.account,
+            side=order_side,
+            quantity=abs(float(context.quantity)),
+            stop_price=float(stop_price),
+            client_order_id=None,
+            order_id=None,
+            submitted_at=submitted_at,
+            updated_at=now,
+        )
+        self._append_exit_log(
+            symbol=context.symbol,
+            event="exit.stop.tracked.sync",
+            details={
+                "source": "spec_ee_state",
+                "stop_price": stop_price,
+                "rule_id": f"spec-ee:{getattr(record, 'strategy_id', None)}:strategy_ee",
             },
         )
 
@@ -6827,6 +6902,10 @@ class RiskService:
                 context=context,
                 decision=spec_decision,
                 decision_trace_id=spec_decision_trace_id or "",
+            )
+            await self._sync_tracked_virtual_stop_from_ee_state(
+                record=spec_record,
+                context=context,
             )
 
         return events

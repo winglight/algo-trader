@@ -147,3 +147,41 @@ async def test_update_price_uses_observed_at_for_latest_price_freshness():
     assert matched.latest_price == 29812.0
     assert matched.timestamp is not None
     assert matched.timestamp.isoformat() == "2026-03-18T10:05:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_update_price_from_bar_preserves_bar_extremes_and_contract_identity():
+    store = RiskStateStore()
+    await store.update_price(
+        {
+            "symbol": "MNQ",
+            "sec_type": "FUT",
+            "local_symbol": "MNQM6",
+            "contract_id": 3003,
+            "last": 29220.5,
+            "timestamp": "2026-07-08T15:00:00+00:00",
+        }
+    )
+
+    price = await store.update_price_from_bar(
+        "MNQ",
+        {
+            "timestamp": "2026-07-08T15:05:00+00:00",
+            "high": 29226.0,
+            "low": 29036.0,
+            "close": 29183.0,
+            "volume": 34860,
+        },
+        timeframe="5m",
+    )
+    matched = await store.get_price("MNQ", local_symbol="MNQM6", contract_id=3003)
+
+    assert price is not None
+    assert matched is price
+    assert matched.latest_price == 29183.0
+    assert matched.high == 29226.0
+    assert matched.low == 29036.0
+    assert matched.timeframe == "5m"
+    assert matched.is_bar_close is True
+    assert matched.local_symbol == "MNQM6"
+    assert matched.contract_id == 3003

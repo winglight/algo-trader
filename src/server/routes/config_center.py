@@ -58,8 +58,8 @@ class OrderFlowDryRunRequest(BaseModel):
     symbol: str = "MNQ"
     side: str = "SELL"
     quantity: float = Field(default=1.0, gt=0)
-    strategy_id: str = "workspace"
-    reason: str = "workspace-dry-run"
+    strategy_id: str = "order-flow"
+    reason: str = "order-flow-dry-run"
     scenario_preset: str | None = None
     mark_price: float | None = None
     entry_price: float | None = None
@@ -189,7 +189,7 @@ def _default_order_flow_config() -> OrderFlowConfigPayload:
             "strategy_overrides": OrderFlowNodeConfig(
                 params={
                     "rules": {
-                        "workspace": {
+                        "order-flow": {
                             "reduce_only": True,
                             "max_slippage": 2.0,
                         }
