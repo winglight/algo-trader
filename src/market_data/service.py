@@ -3812,7 +3812,20 @@ class MarketDataService:
             _latest_price_bar_config(snapshot_config),
             keep_up_to_date=False,
         )
-        contract = await self._resolve_contract(bar_snapshot_config)
+        try:
+            contract = await self._resolve_contract(bar_snapshot_config)
+        except ContractQualificationServiceUnavailableError as exc:
+            raise RealTimeDataUnavailableError(
+                f"IB client unavailable for latest price snapshot {snapshot_config.symbol}",
+                reason="ib_unavailable",
+            ) from exc
+        except MarketDataServiceError as exc:
+            if "Failed to start IB supervisor" not in str(exc):
+                raise
+            raise RealTimeDataUnavailableError(
+                f"IB client unavailable for latest price snapshot {snapshot_config.symbol}",
+                reason="ib_unavailable",
+            ) from exc
         client = await self._ensure_ib_client()
         if client is None:
             if self.settings.allow_degraded_mode:
