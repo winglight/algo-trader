@@ -1300,7 +1300,7 @@ class LocalLicenseManager:
             raise
 
     def fetch_cloud_account_summary(self) -> dict[str, Any]:
-        state = self.revalidate_cloud_binding()
+        state = self.load_state()
         cloud_authorization = dict(state.get("cloud_authorization") or {})
         resolved_base_url = str(
             cloud_authorization.get("gateway_url") or default_cloud_gateway_url()
@@ -1325,17 +1325,8 @@ class LocalLicenseManager:
             and str(state.get("license_state") or "")
             not in {"revoked", "expired_hard", "disabled_local_bypass"}
             and state.get("environment_id")
+            and isinstance(state.get("runtime_lease"), Mapping)
         )
-        if (
-            cloud_license_sync_enabled()
-            and binding_relevant
-            and not binding_active
-            and not state.get("activation_required")
-        ):
-            state = self._mark_cloud_binding_inactive(
-                state,
-                reason="cloud_environment_not_active",
-            )
         me_response: dict[str, Any] = {}
         credits_response: dict[str, Any] = {}
         if cloud_authorization.get("enabled") and (resolved_token or runtime_access_token):
@@ -1355,20 +1346,11 @@ class LocalLicenseManager:
                     **auth_kwargs,
                 )
             except PermissionError:
-                if binding_active:
-                    state = self._mark_cloud_binding_inactive(
-                        state,
-                        reason="cloud_account_authorization_failed",
-                    )
-                    binding_active = False
+                cloud_authorization["last_error"] = "cloud_account_authorization_failed"
                 me_response = {}
                 credits_response = {}
-        elif binding_active:
-            state = self._mark_cloud_binding_inactive(
-                state,
-                reason="cloud_session_token_required",
-            )
-            binding_active = False
+        elif binding_relevant:
+            cloud_authorization["last_error"] = "cloud_session_token_required"
         user = me_response.get("user") if isinstance(me_response.get("user"), Mapping) else {}
         credits = credits_response if isinstance(credits_response, Mapping) else {}
         return {

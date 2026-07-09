@@ -8,6 +8,8 @@ import pytest
 
 import src.strategy_studio_service.simulation_runner as simulation_runner_module
 from src.sim_service.schemas import SimEstimateRequest, SimEstimateResponse
+from src.strategy_studio_service.backtest_runner import StudioBacktestRunner
+from src.strategy_studio_service.backtest_schemas import StudioBacktestRunCreateRequest
 from src.strategy_studio_service.monte_carlo_inputs import build_studio_simulation_monte_carlo_input
 from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition
 from src.strategy_studio_service.simulation_runner import _BarSubscription, _ExperimentResult, _ReplayData, StudioSimulationRunner
@@ -17,6 +19,7 @@ from src.strategy_studio_service.simulation_schemas import (
     StudioSimulationRunSummary,
     StudioSimulationStageResult,
 )
+from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
 
 
 class _CapturingAssetSimulationService:
@@ -327,7 +330,13 @@ class _DeleteRepository:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
 
-    async def delete_runs(self, run_ids: list[str]) -> list[str]:
+    async def delete_runs(
+        self,
+        run_ids: list[str],
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> list[str]:
         self.calls.append(run_ids)
         return run_ids
 
@@ -378,6 +387,57 @@ def _bars(count: int, *, start: datetime | None = None, step: timedelta = timede
     ]
 
 
+def _dsl_signal_workflow() -> StrategyStudioWorkflowDefinition:
+    return StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-dsl-parity",
+            "name": "DSL Parity",
+            "executionProfile": {"mode": "backtest", "symbol": "MNQ", "timeframe": "5m"},
+            "universeSpec": {"symbols": ["MNQ"], "instrumentType": "futures", "primaryTimeframe": "5m"},
+            "nodes": [
+                {
+                    "nodeId": "bars",
+                    "type": "source.market_bars",
+                    "title": "Bars",
+                    "config": {"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 20},
+                },
+                {
+                    "nodeId": "features",
+                    "type": "feature.indicator_pack",
+                    "title": "Features",
+                    "config": {"hmaLen": 4, "rsiLen": 3, "adxLen": 3, "adxSmooth": 3},
+                },
+                {
+                    "nodeId": "signal",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Signal",
+                    "config": {
+                        "version": "signal_rule_engine.dsl.v1",
+                        "direction": "long_only",
+                        "combine": "all",
+                        "entryRules": [
+                            {
+                                "id": "close_above_open",
+                                "left": {"type": "bar", "field": "close"},
+                                "operator": "gt",
+                                "right": {"type": "bar", "field": "open"},
+                            }
+                        ],
+                        "exitRules": [],
+                    },
+                },
+                {"nodeId": "signals", "type": "execution.trade_signal_batch", "title": "Signals", "config": {}},
+            ],
+            "edges": [
+                {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data.bars"},
+                {"fromNodeId": "features", "toNodeId": "signal", "toInputKey": "features", "fromPath": "$"},
+                {"fromNodeId": "signal", "toNodeId": "signals", "toInputKey": "decision", "fromPath": "$"},
+            ],
+            "outputNodeId": "signals",
+        }
+    )
+
+
 def test_simulation_bar_subscriptions_project_request_symbol_and_keep_secondary_timeframes() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     request = _request()
@@ -406,6 +466,49 @@ def test_simulation_bar_subscriptions_project_request_symbol_and_keep_secondary_
         ("MES", "1h"),
         ("MES", "1d"),
     }
+
+
+def test_signal_rule_engine_dsl_backtest_and_simulation_replay_emit_same_timestamps() -> None:
+    bars = _bars(8)
+    workflow = _dsl_signal_workflow()
+    request = _request()
+    request.timeframe = "5m"
+    request.timeframes = ["5m"]
+    backtest_request = StudioBacktestRunCreateRequest(
+        workflowId="wf-dsl-parity",
+        symbols=["MNQ"],
+        timeframe="5m",
+        startTime=request.start_time,
+        endTime=request.end_time,
+    )
+    backtest_runner = object.__new__(StudioBacktestRunner)
+    backtest_runner._studio_service = SimpleNamespace(_workflow_engine=StrategyStudioWorkflowEngine())
+    simulation_runner = _runner(_CapturingAssetSimulationService())
+    replay_data = _ReplayData(
+        primary_symbol="MNQ",
+        primary_timeframe="5m",
+        primary_bars=bars,
+        subscriptions=[_BarSubscription(node_id=None, symbol="MNQ", timeframe="5m")],
+        bars_by_key={("MNQ", "5m"): bars},
+        bars_by_node={},
+    )
+
+    backtest_signals = backtest_runner._try_compute_full_workflow_signal_rows(
+        workflow,
+        bars,  # type: ignore[arg-type]
+        backtest_request,
+    )
+    simulation_signals = simulation_runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
+
+    assert backtest_signals is not None
+    def _iso(value: object) -> str:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed.isoformat()
+
+    backtest_timestamps = [_iso(item.get("timestamp")) for item in backtest_signals if item is not None]
+    simulation_timestamps = [_iso(item.get("timestamp")) for item in simulation_signals]
+    assert backtest_timestamps
+    assert backtest_timestamps == simulation_timestamps
 
 
 def test_simulation_secondary_timeframe_loads_warmup_history() -> None:
@@ -1583,8 +1686,8 @@ def test_auto_candidates_follow_signal_target_when_increasing_trade_count() -> N
 
     candidate_ids = {str(candidate.get("id")) for candidate in runner._parameter_candidates(request, workflow, baseline=baseline)}
 
-    assert "system_looser_signal_score" in candidate_ids
-    assert "system_trend_guardrail_adx_minus_2" in candidate_ids
+    assert "system_looser_signal_score" not in candidate_ids
+    assert "system_trend_guardrail_adx_minus_2" not in candidate_ids
     assert "system_stricter_signal_score" not in candidate_ids
     assert "system_trend_guardrail_adx_plus_2" not in candidate_ids
 
@@ -1634,8 +1737,8 @@ def test_auto_candidates_do_not_increase_when_signal_activity_exceeds_target() -
 
     candidate_ids = {str(candidate.get("id")) for candidate in runner._parameter_candidates(request, workflow, baseline=baseline)}
 
-    assert "system_stricter_signal_score" in candidate_ids
-    assert "system_trend_guardrail_adx_plus_2" in candidate_ids
+    assert "system_stricter_signal_score" not in candidate_ids
+    assert "system_trend_guardrail_adx_plus_2" not in candidate_ids
     assert "system_looser_signal_score" not in candidate_ids
     assert "system_trend_guardrail_adx_minus_2" not in candidate_ids
 
@@ -1678,10 +1781,9 @@ def test_suggested_next_sweep_skips_mechanical_hma_adx_and_adds_structural_candi
     assert "suggested_signal_score_plus_1" not in candidate_ids
     assert not any(candidate_id.startswith("suggested_guardrail_adx_plus_") for candidate_id in candidate_ids)
     assert not any(candidate_id.startswith("suggested_primary_hma_len_") for candidate_id in candidate_ids)
-    assert {"suggested_trend_persistence_confirmation", "suggested_stronger_slope_state"}.issubset(candidate_ids)
-    persistence = next(candidate for candidate in candidates if candidate.get("id") == "suggested_trend_persistence_confirmation")
-    assert persistence["nodeOverrides"]["star_filtered_signal"]["minBarsConfirm"] == 2
-    assert persistence["nodeOverrides"]["star_filtered_signal"]["slopeLookback"] == 6
+    assert "suggested_block_missing_htf_context" in candidate_ids
+    assert "suggested_trend_persistence_confirmation" not in candidate_ids
+    assert "suggested_stronger_slope_state" not in candidate_ids
 
 
 def test_suggested_next_sweep_excludes_already_tested_structural_candidates() -> None:
@@ -1727,7 +1829,8 @@ def test_suggested_next_sweep_excludes_already_tested_structural_candidates() ->
 
     candidate_ids = {str(candidate.get("id")) for candidate in candidates}
     assert "suggested_trend_persistence_confirmation" not in candidate_ids
-    assert "suggested_stronger_slope_state" in candidate_ids
+    assert "suggested_stronger_slope_state" not in candidate_ids
+    assert "suggested_block_missing_htf_context" in candidate_ids
     assert not any(candidate_id.startswith("suggested_guardrail_adx_plus_") for candidate_id in candidate_ids)
     assert not any(candidate_id.startswith("suggested_primary_hma_len_") for candidate_id in candidate_ids)
 
@@ -2195,7 +2298,7 @@ def test_runtime_risk_spec_max_risk_per_trade_uses_signal_rule_engine_atr_multip
     assert result["metrics"]["estimatedRisk"] == 10
 
 
-def test_mnq_signal_rule_engine_replay_uses_shared_trendtracker_state_machine() -> None:
+def test_mnq_signal_rule_engine_replay_requires_dsl_not_trendtracker_strategy_type() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     request = _request()
     bars = _bars(220)
@@ -2214,14 +2317,11 @@ def test_mnq_signal_rule_engine_replay_uses_shared_trendtracker_state_machine() 
         bars_by_node={},
     )
 
-    signals = runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
-
-    assert signals
-    assert all(signal.get("replaySource") == "simulation_runner_trendtracker_2_pro" for signal in signals)
-    assert any(signal.get("atr") is not None for signal in signals)
+    with pytest.raises(Exception, match="universe_spec|config.version|entryRules"):
+        runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
 
 
-def test_quadratic_projection_replay_uses_shared_semantics() -> None:
+def test_quadratic_projection_replay_requires_dsl_not_rule_engine_id() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     request = _request()
     bars = _bars(120)
@@ -2261,14 +2361,11 @@ def test_quadratic_projection_replay_uses_shared_semantics() -> None:
         bars_by_node={},
     )
 
-    signals = runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
-
-    assert signals
-    assert all(signal.get("experimentId") == "baseline" for signal in signals)
-    assert {signal.get("replaySource") for signal in signals} == {"simulation_runner_quadratic_projection"}
+    with pytest.raises(Exception, match="universe_spec|config.version|entryRules"):
+        runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
 
 
-def test_tension_flow_bos_replay_uses_shared_semantics() -> None:
+def test_tension_flow_bos_replay_requires_signal_rule_dsl() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     request = _request()
     start = datetime(2026, 1, 5, 14, 29, tzinfo=timezone.utc)
@@ -2336,11 +2433,8 @@ def test_tension_flow_bos_replay_uses_shared_semantics() -> None:
         bars_by_node={},
     )
 
-    signals = runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
-
-    assert signals
-    assert any(signal.get("action") == "BUY" and signal.get("reason") == "tension_flow_bos_long" for signal in signals)
-    assert {signal.get("replaySource") for signal in signals} == {"simulation_runner_tension_flow_bos"}
+    with pytest.raises(Exception, match="universe_spec|config.version|entryRules"):
+        runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
 
 
 def test_mnq_signal_rule_engine_replay_does_not_emit_per_bar_same_direction_candidates() -> None:
@@ -2366,14 +2460,8 @@ def test_mnq_signal_rule_engine_replay_does_not_emit_per_bar_same_direction_cand
         bars_by_node={},
     )
 
-    signals = runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
-    buy_timestamps = [signal["timestamp"] for signal in signals if signal.get("action") == "BUY"]
-    metrics = runner._signal_metrics(signals, request, workflow)
-
-    assert 0 < len(buy_timestamps) <= 1
-    assert all(signal.get("replaySource") == "simulation_runner_trendtracker_2_pro" for signal in signals)
-    assert metrics["directionRepeatRate"] == 0
-    assert metrics["directionSequencePolicy"] == "emits_on_direction_change_only"
+    with pytest.raises(Exception, match="universe_spec|config.version|entryRules"):
+        runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
 
 
 def test_simulation_normalizes_workflow_signal_bar_time_before_generated_timestamp() -> None:
@@ -2609,9 +2697,9 @@ def test_signal_rule_engine_replay_precomputes_mtf_trend_context(monkeypatch: py
         ]
 
     monkeypatch.setattr(simulation_runner_module, "_shared_compute_trend_bias_series", fake_compute_trend_bias_series)
-    signals = runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
-
-    assert calls == [len(bars_1h), len(bars_1d)]
+    with pytest.raises(Exception, match="universe_spec|config.version|entryRules"):
+        runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
+    assert calls == []
 
 
 def test_runtime_risk_spec_daily_trade_limit_blocks_after_configured_count() -> None:

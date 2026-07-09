@@ -18,6 +18,8 @@ from src.common.strategy_semantics import (
     latest_trend_at_or_before,
     trend_bias_context_at,
 )
+from src.common.strategy_semantics.signal_rule_engine_dsl import SignalRuleEngineDslError
+from src.common.strategy_semantics.signal_rule_engine_dsl import evaluate_signal_rule_engine_vectorized
 from src.strategy_studio_service.backtest_runner import StudioBacktestRunner
 from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition, StrategyStudioWorkflowNode
 from src.strategy_studio_service.simulation_runner import StudioSimulationRunner
@@ -270,7 +272,7 @@ def test_shared_mtf_alignment_blocks_missing_htf_only_when_configured() -> None:
     assert blocked.hard_failures == ("MTF higher-timeframe trend input missing.",)
 
 
-def test_trendtracker_signal_emission_matches_simulation_and_backtest_adapters() -> None:
+def test_trendtracker_signal_emission_stays_in_shared_semantics_not_runner_adapters() -> None:
     bars = _trend_reversal_bars(
         220,
         start=datetime(2026, 4, 13, tzinfo=timezone.utc),
@@ -287,36 +289,20 @@ def test_trendtracker_signal_emission_matches_simulation_and_backtest_adapters()
         "minBarsConfirm": 1,
         "slopeLookback": 2,
     }
-    request = SimpleNamespace(symbols=["MNQ"])
     common = emit_trendtracker_state_machine_signals(
         bars,
         config,
         symbol="MNQ",
         replay_source="test",
     )
-    simulation = object.__new__(StudioSimulationRunner)._compute_trendtracker_2_pro_signals(
-        bars,
-        request,
-        config,
-        "baseline",
-    )
-    backtest = object.__new__(StudioBacktestRunner)._compute_trendtracker_2_pro_signals(
-        bars,
-        request,
-        config,
-        "long_short",
-    )
-    backtest_compact = [dict(item) for item in backtest if item is not None]
 
     assert [item["action"] for item in common] == ["SELL"]
     assert all(int(item["barIndex"]) >= 79 for item in common)
-    assert [item["action"] for item in simulation] == [item["action"] for item in common]
-    assert [item["barIndex"] for item in simulation] == [item["barIndex"] for item in common]
-    assert [item["action"] for item in backtest_compact] == [item["action"] for item in common]
-    assert [item["barIndex"] for item in backtest_compact] == [item["barIndex"] for item in common]
+    assert not hasattr(StudioSimulationRunner, "_compute_trendtracker_2_pro_signals")
+    assert not hasattr(StudioBacktestRunner, "_compute_trendtracker_2_pro_signals")
 
 
-def test_mnq_trendtracker_alias_matches_backtest_adapter() -> None:
+def test_signal_rule_engine_backtest_requires_workflow_dsl_path() -> None:
     bars = _trend_reversal_bars(
         220,
         start=datetime(2026, 4, 13, tzinfo=timezone.utc),
@@ -336,33 +322,22 @@ def test_mnq_trendtracker_alias_matches_backtest_adapter() -> None:
     }
     request = SimpleNamespace(symbols=["MNQ"])
 
-    common = emit_trendtracker_state_machine_signals(
-        bars,
-        config,
-        symbol="MNQ",
-        replay_source="test",
-    )
-    backtest = object.__new__(StudioBacktestRunner)._compute_signal_rule_engine_signals(
-        bars,
-        request,
-        config,
-        config,
-    )
-    backtest_compact = [dict(item) for item in backtest if item is not None]
-
-    assert [item["action"] for item in backtest_compact] == [item["action"] for item in common]
-    assert [item["barIndex"] for item in backtest_compact] == [item["barIndex"] for item in common]
+    with pytest.raises(ValueError, match="workflow-backed decision.signal_rule_engine DSL path"):
+        object.__new__(StudioBacktestRunner)._compute_signal_rule_engine_signals(
+            bars,
+            request,
+            config,
+            config,
+        )
 
 
-def test_combined_rsi_pivot_signal_emission_matches_backtest_adapter() -> None:
+def test_combined_rsi_pivot_signal_emission_stays_in_shared_semantics_not_backtest_adapter() -> None:
     bars = _trend_reversal_bars(
         120,
         start=datetime(2026, 4, 13, tzinfo=timezone.utc),
         step=timedelta(minutes=5),
     )
     config = {"strategyType": "combined_rsi_pivot_reversal", "direction": "long_short", "rsiLen": 6}
-    request = SimpleNamespace(symbols=["MNQ"])
-
     common = emit_combined_rsi_pivot_reversal_signals(
         bars,
         config,
@@ -370,16 +345,9 @@ def test_combined_rsi_pivot_signal_emission_matches_backtest_adapter() -> None:
         direction="long_short",
         replay_source="test",
     )
-    backtest = object.__new__(StudioBacktestRunner)._compute_combined_rsi_pivot_reversal_signals(
-        bars,
-        request,
-        config,
-    )
-    backtest_compact = [dict(item) for item in backtest if item is not None]
 
-    assert [item["action"] for item in backtest_compact] == [item["action"] for item in common]
-    assert [item["barIndex"] for item in backtest_compact] == [item["barIndex"] for item in common]
-    assert [item["reason"] for item in backtest_compact] == [item["reason"] for item in common]
+    assert isinstance(common, list)
+    assert not hasattr(StudioBacktestRunner, "_compute_combined_rsi_pivot_reversal_signals")
 
 
 def test_ae_smf_shared_semantics_supports_configurable_pbuy_thresholds() -> None:
@@ -403,43 +371,58 @@ def test_ae_smf_shared_semantics_supports_configurable_pbuy_thresholds() -> None
     assert all(item["trace"]["thresholds"]["pBuyLong"] == 0.9 for item in strict.signals if item["action"] == "BUY")
 
 
-def test_ae_smf_backtest_and_simulation_adapters_match_shared_semantics() -> None:
+@pytest.mark.asyncio
+async def test_signal_rule_engine_rejects_legacy_strategy_type_config() -> None:
     bars = _ae_smf_bars()
-    indicator_config = _ae_smf_indicator_config()
     signal_config = _ae_smf_signal_config(pBuyLong=0.55)
-    request = SimpleNamespace(symbols=["MNQ"])
-    workflow = SimpleNamespace(
-        nodes=[
-            SimpleNamespace(node_id="features", type="feature.indicator_pack", config=indicator_config),
-            SimpleNamespace(node_id="signals", type="decision.signal_rule_engine", config=signal_config),
-        ]
-    )
-    replay_data = SimpleNamespace(primary_bars=bars, primary_symbol="MNQ", primary_timeframe="5m")
-
-    shared = evaluate_ae_smf_liquidity_sweep(bars, indicator_config, signal_config, symbol="MNQ")
-    backtest = object.__new__(StudioBacktestRunner)._try_compute_fast_signals(workflow, bars, request)
-    simulation = object.__new__(StudioSimulationRunner)._compute_strategy_replay_signals(
-        workflow,
-        replay_data,
-        request,
-        "baseline",
-    )
-    backtest_compact = [dict(item) for item in backtest if item is not None]
-
-    assert [(item["barIndex"], item["action"]) for item in backtest_compact] == [
-        (item["barIndex"], item["action"]) for item in shared.signals
+    feature_rows = [
+        {"timestamp": bar["timestamp"], "symbol": "MNQ", "timeframe": "5m", "close": bar["close"]}
+        for bar in bars
     ]
-    assert [(item["barIndex"], item["action"]) for item in simulation] == [
-        (item["barIndex"], item["action"]) for item in shared.signals
-    ]
+
+    with pytest.raises(SignalRuleEngineDslError) as exc:
+        await object.__new__(StrategyStudioWorkflowEngine)._execute_signal_rule_engine(
+            StrategyStudioWorkflowNode(
+                nodeId="signals",
+                type="decision.signal_rule_engine",
+                title="Signals",
+                config=signal_config,
+            ),
+            {"features": {"data": {"latest": feature_rows[-1], "featureRows": feature_rows}, "artifacts": {"bars": bars}}},
+            WorkflowExecutionContext(
+                workflow=StrategyStudioWorkflowDefinition(workflowId="wf-legacy", name="Legacy"),
+                inputs={},
+                variables={"runtimeMode": "backtest", "symbol": "MNQ"},
+            ),
+        )
+    assert exc.value.code == "signal_rule_dsl_missing_version"
 
 
 @pytest.mark.asyncio
-async def test_ae_smf_workflow_signal_rule_engine_uses_shared_semantics() -> None:
-    bars = _ae_smf_bars()
-    indicator_config = _ae_smf_indicator_config()
-    signal_config = _ae_smf_signal_config(pBuyLong=0.55)
-    shared = evaluate_ae_smf_liquidity_sweep(bars, indicator_config, signal_config, symbol="MNQ")
+async def test_workflow_signal_rule_engine_uses_vectorized_dsl() -> None:
+    bars = [
+        {"timestamp": "2026-03-11T14:35:00+00:00", "symbol": "MNQ", "timeframe": "5m", "close": 99.0},
+        {"timestamp": "2026-03-11T14:40:00+00:00", "symbol": "MNQ", "timeframe": "5m", "close": 101.0},
+    ]
+    feature_rows = [
+        {"timestamp": bars[0]["timestamp"], "symbol": "MNQ", "timeframe": "5m", "rmo": -1.0, "close": 99.0},
+        {"timestamp": bars[1]["timestamp"], "symbol": "MNQ", "timeframe": "5m", "rmo": 1.0, "close": 101.0},
+    ]
+    signal_config = {
+        "version": "signal_rule_engine.dsl.v1",
+        "direction": "long_only",
+        "combine": "all",
+        "entryRules": [
+            {
+                "id": "rmo_cross_above_zero",
+                "left": {"type": "feature", "ref": "rmo"},
+                "operator": "crosses_above",
+                "right": {"type": "constant", "value": 0},
+                "lookback": 1,
+            }
+        ],
+        "exitRules": [],
+    }
     engine = object.__new__(StrategyStudioWorkflowEngine)
 
     output = await engine._execute_signal_rule_engine(
@@ -451,8 +434,7 @@ async def test_ae_smf_workflow_signal_rule_engine_uses_shared_semantics() -> Non
         ),
         {
             "features": {
-                "data": {"latest": shared.feature_rows[-1]},
-                "meta": {"indicatorConfig": indicator_config},
+                "data": {"latest": feature_rows[-1], "featureRows": feature_rows},
                 "artifacts": {"bars": bars},
             }
         },
@@ -463,12 +445,214 @@ async def test_ae_smf_workflow_signal_rule_engine_uses_shared_semantics() -> Non
         ),
     )
 
-    assert [(item["barIndex"], item["action"]) for item in output["signals"]] == [
-        (item["barIndex"], item["action"]) for item in shared.signals
+    assert [(item["barIndex"], item["action"], item["matchedRuleIds"]) for item in output["signals"]] == [
+        (1, "BUY", ["rmo_cross_above_zero"])
+    ]
+    assert output["meta"]["engine"] == "signal_rule_engine_dsl_v1"
+
+
+def test_signal_rule_engine_dsl_emits_exit_rows_and_precise_parameter_errors() -> None:
+    bars = [
+        {"timestamp": "2026-03-11T14:35:00+00:00", "symbol": "MNQ", "timeframe": "5m", "close": 100.0},
+        {"timestamp": "2026-03-11T14:40:00+00:00", "symbol": "MNQ", "timeframe": "5m", "close": 96.0},
+    ]
+    feature_rows = [
+        {"timestamp": bars[0]["timestamp"], "momentum": 2.0},
+        {"timestamp": bars[1]["timestamp"], "momentum": -2.0},
+    ]
+    config = {
+        "version": "signal_rule_engine.dsl.v1",
+        "direction": "long_only",
+        "combine": "all",
+        "entryRules": [
+            {
+                "id": "momentum_positive",
+                "left": {"type": "feature", "ref": "momentum"},
+                "operator": "gt",
+                "right": {"type": "constant", "value": 0},
+            }
+        ],
+        "exitRules": [
+            {
+                "id": "close_below_stop",
+                "side": "long",
+                "left": {"type": "bar", "field": "close"},
+                "operator": "lt",
+                "right": {"type": "parameter", "ref": "risk.stop"},
+            }
+        ],
+    }
+
+    evaluation = evaluate_signal_rule_engine_vectorized(
+        bars,
+        feature_rows,
+        config,
+        symbol="MNQ",
+        timeframe="5m",
+        parameters={"risk": {"stop": 98.0}},
+    )
+
+    assert [(row["barIndex"], row["action"], row["matchedRuleIds"]) for row in evaluation.signals] == [
+        (0, "BUY", ["momentum_positive"]),
+        (1, "EXIT_LONG", ["close_below_stop"]),
+    ]
+
+    with pytest.raises(SignalRuleEngineDslError) as exc:
+        evaluate_signal_rule_engine_vectorized(
+            bars,
+            feature_rows,
+            config,
+            symbol="MNQ",
+            timeframe="5m",
+            parameters={"risk": {}},
+            node_id="signals",
+        )
+    assert exc.value.code == "signal_rule_dsl_unknown_parameter"
+    assert exc.value.node_id == "signals"
+    assert exc.value.rule_id == "close_below_stop"
+    assert exc.value.path == "config.exitRules[0].right.ref"
+
+
+def test_signal_rule_engine_dsl_combine_any_and_optional_rules() -> None:
+    bars = [
+        {"timestamp": "2026-03-11T14:35:00+00:00", "open": 100.0, "close": 99.0},
+        {"timestamp": "2026-03-11T14:40:00+00:00", "open": 100.0, "close": 101.0},
+    ]
+    rows = [
+        {"hma": 100.0, "adx": 12.0},
+        {"hma": 100.0, "adx": 18.0},
+    ]
+
+    evaluation = evaluate_signal_rule_engine_vectorized(
+        bars,
+        rows,
+        {
+            "version": "signal_rule_engine.dsl.v1",
+            "direction": "long_only",
+            "combine": "any",
+            "entryRules": [
+                {
+                    "id": "close_below_hma",
+                    "left": {"type": "bar", "field": "close"},
+                    "operator": "lt",
+                    "right": {"type": "feature", "ref": "hma"},
+                },
+                {
+                    "id": "adx_over_threshold",
+                    "left": {"type": "feature", "ref": "adx"},
+                    "operator": "gte",
+                    "right": {"type": "parameter", "ref": "thresholds.adx"},
+                },
+                {
+                    "id": "close_above_optional",
+                    "required": False,
+                    "left": {"type": "bar", "field": "close"},
+                    "operator": "gt",
+                    "right": {"type": "feature", "ref": "hma"},
+                },
+            ],
+            "exitRules": [],
+        },
+        symbol="MNQ",
+        timeframe="5m",
+        parameters={"thresholds": {"adx": 15.0}},
+    )
+
+    assert [signal["barIndex"] for signal in evaluation.signals] == [0, 1]
+    assert evaluation.signals[0]["matchedRuleIds"] == ["close_below_hma"]
+    assert evaluation.signals[0]["failedOptionalRuleIds"] == ["close_above_optional"]
+    assert evaluation.signals[1]["matchedRuleIds"] == ["adx_over_threshold", "close_above_optional"]
+
+
+def test_signal_rule_engine_dsl_short_cross_rising_falling_and_boolean_operators() -> None:
+    bars = [
+        {"timestamp": "2026-03-11T14:35:00+00:00", "open": 101.0, "close": 101.0},
+        {"timestamp": "2026-03-11T14:40:00+00:00", "open": 100.0, "close": 99.0},
+        {"timestamp": "2026-03-11T14:45:00+00:00", "open": 99.0, "close": 98.0},
+    ]
+    rows = [
+        {"signal": 1.0, "zero": 0.0, "fallingLine": 3.0, "flag": False},
+        {"signal": -1.0, "zero": 0.0, "fallingLine": 2.0, "flag": False},
+        {"signal": -2.0, "zero": 0.0, "fallingLine": 1.0, "flag": False},
+    ]
+
+    falling = evaluate_signal_rule_engine_vectorized(
+        bars,
+        rows,
+        {
+            "version": "signal_rule_engine.dsl.v1",
+            "direction": "short_only",
+            "combine": "all",
+            "entryRules": [
+                {
+                    "id": "cross_below_zero",
+                    "side": "short",
+                    "left": {"type": "feature", "ref": "signal"},
+                    "operator": "crosses_below",
+                    "right": {"type": "feature", "ref": "zero"},
+                },
+                {
+                    "id": "line_falling",
+                    "side": "short",
+                    "left": {"type": "feature", "ref": "fallingLine"},
+                    "operator": "falling",
+                },
+                {
+                    "id": "flag_false",
+                    "side": "short",
+                    "left": {"type": "feature", "ref": "flag"},
+                    "operator": "is_false",
+                },
+            ],
+            "exitRules": [
+                {
+                    "id": "exit_when_close_eq",
+                    "side": "short",
+                    "left": {"type": "bar", "field": "close"},
+                    "operator": "eq",
+                    "right": {"type": "constant", "value": 98.0},
+                },
+                {
+                    "id": "not_open_100",
+                    "side": "short",
+                    "left": {"type": "bar", "field": "open"},
+                    "operator": "neq",
+                    "right": {"type": "constant", "value": 100.0},
+                },
+            ],
+        },
+        symbol="MNQ",
+        timeframe="5m",
+    )
+
+    assert [(signal["barIndex"], signal["action"], signal["side"]) for signal in falling.signals] == [
+        (1, "SELL", "short"),
+        (2, "EXIT_SHORT", "short"),
     ]
 
 
-def test_combined_rsi_pivot_decision_matches_workflow_adapter() -> None:
+def test_signal_rule_engine_dsl_rejects_non_object_rules() -> None:
+    with pytest.raises(SignalRuleEngineDslError) as exc:
+        evaluate_signal_rule_engine_vectorized(
+            [{"timestamp": "2026-03-11T14:35:00+00:00", "close": 100.0}],
+            [{"timestamp": "2026-03-11T14:35:00+00:00", "close": 100.0}],
+            {
+                "version": "signal_rule_engine.dsl.v1",
+                "direction": "long_only",
+                "combine": "all",
+                "entryRules": ["close > open"],
+                "exitRules": [],
+            },
+            symbol="MNQ",
+            timeframe="5m",
+            node_id="signals",
+        )
+    assert exc.value.code == "signal_rule_dsl_invalid_rule"
+    assert exc.value.node_id == "signals"
+    assert exc.value.path == "config.entryRules[0]"
+
+
+def test_combined_rsi_pivot_decision_stays_out_of_signal_rule_engine_workflow_adapter() -> None:
     bars = _trend_reversal_bars(
         120,
         start=datetime(2026, 4, 13, tzinfo=timezone.utc),
@@ -478,19 +662,13 @@ def test_combined_rsi_pivot_decision_matches_workflow_adapter() -> None:
     latest = {"symbol": "MNQ"}
 
     shared = evaluate_combined_rsi_pivot_reversal(bars, config, latest=latest)
-    workflow = object.__new__(StrategyStudioWorkflowEngine)._evaluate_combined_rsi_pivot_reversal_rule(
-        node=SimpleNamespace(config=config),
-        bars=bars,
-        latest=latest,
-    )
 
-    assert workflow["action"] == shared["action"]
-    assert workflow["reason"] == shared["reason"]
-    assert workflow["trace"] == shared["trace"]
+    assert "action" in shared
+    assert not hasattr(StrategyStudioWorkflowEngine, "_evaluate_combined_rsi_pivot_reversal_rule")
 
 
 @pytest.mark.asyncio
-async def test_basic_signal_rule_decision_matches_workflow_adapter() -> None:
+async def test_basic_signal_rule_legacy_config_fails_without_dsl() -> None:
     latest = {
         "symbol": "SPY",
         "close": 105.0,
@@ -501,31 +679,19 @@ async def test_basic_signal_rule_decision_matches_workflow_adapter() -> None:
         "timestamp": "2026-03-11T14:40:00+00:00",
     }
     config = {"strategyType": "stock_swing_trend_breakout_research", "direction": "long_only"}
-    shared = evaluate_basic_signal_rule(
-        strategy_type="stock_swing_trend_breakout_research",
-        close=105.0,
-        hma=100.0,
-        rsi=60.0,
-        adx=20.0,
-        atr=1.5,
-        direction="long_only",
-    )
-    workflow = await object.__new__(StrategyStudioWorkflowEngine)._execute_signal_rule_engine(
-        StrategyStudioWorkflowNode(
-            nodeId="decision",
-            type="decision.signal_rule_engine",
-            title="Decision",
-            config=config,
-        ),
-        {"features": {"data": {"latest": latest}}},
-        WorkflowExecutionContext(
-            workflow=StrategyStudioWorkflowDefinition(workflowId="wf-basic-signal", name="Basic Signal"),
-            inputs={},
-            variables={},
-        ),
-    )
-
-    assert workflow["data"]["action"] == shared["action"]
-    assert workflow["data"]["reason"] == shared["reason"]
-    assert workflow["data"]["confidence"] == shared["confidence"]
-    assert workflow["trace"] == shared["trace"]
+    with pytest.raises(SignalRuleEngineDslError) as exc:
+        await object.__new__(StrategyStudioWorkflowEngine)._execute_signal_rule_engine(
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.signal_rule_engine",
+                title="Decision",
+                config=config,
+            ),
+            {"features": {"data": {"latest": latest, "featureRows": [latest]}, "artifacts": {"bars": [latest]}}},
+            WorkflowExecutionContext(
+                workflow=StrategyStudioWorkflowDefinition(workflowId="wf-basic-signal", name="Basic Signal"),
+                inputs={},
+                variables={},
+            ),
+        )
+    assert exc.value.code == "signal_rule_dsl_missing_version"

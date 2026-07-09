@@ -506,8 +506,9 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
         if item["if"]["properties"]["type"]["const"] == "decision.signal_rule_engine"
     )
     signal_rule_config_schema = signal_rule_condition["then"]["properties"]["config"]
-    assert signal_rule_config_schema["required"] == ["strategyType"]
-    assert signal_rule_config_schema["properties"]["strategyType"]["minLength"] == 1
+    assert signal_rule_config_schema["required"] == ["version", "entryRules"]
+    assert signal_rule_config_schema["properties"]["version"]["const"] == "signal_rule_engine.dsl.v1"
+    assert signal_rule_config_schema["properties"]["entryRules"]["minItems"] == 1
     assert risk_schema["properties"]["mode"]["enum"] == ["strategy_first", "legacy_first", "global_only"]
     assert risk_schema["additionalProperties"] is False
     assert {"required": ["strategyRisk"]} in risk_schema["not"]["anyOf"]
@@ -553,7 +554,8 @@ def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
         "preferredFromPath": "$",
     }
     assert graph_contract["nodeConfigRequirements"]["decision.signal_rule_engine"]["required"] == [
-        "config.strategyType"
+        "config.version",
+        "config.entryRules",
     ]
     assert graph_contract["generatedWorkflowNodeTypes"].startswith("Use node types from node_registry.json")
     assert "decision.signal_rule_engine" in graph_contract["codedSignalMigration"]
@@ -579,13 +581,14 @@ def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
     assert simulation_spec["schemaVersion"] == "simulation.v2"
 
 
-def test_prompt_node_registry_requires_signal_rule_engine_strategy_type() -> None:
+def test_prompt_node_registry_requires_signal_rule_engine_dsl() -> None:
     registry = AgentsService._build_prompt_node_registry()  # noqa: SLF001
 
     signal_rule_node = next(item for item in registry if item["nodeType"] == "decision.signal_rule_engine")
 
-    assert signal_rule_node["configSchema"]["required"] == ["strategyType"]
-    assert signal_rule_node["configSchema"]["properties"]["strategyType"]["minLength"] == 1
+    assert signal_rule_node["configSchema"]["required"] == ["version", "entryRules"]
+    assert signal_rule_node["configSchema"]["properties"]["version"]["const"] == "signal_rule_engine.dsl.v1"
+    assert signal_rule_node["configSchema"]["properties"]["entryRules"]["minItems"] == 1
 
 
 def test_missing_workflow_context_is_optional_for_workflow_generation() -> None:
