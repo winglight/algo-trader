@@ -4,6 +4,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -3761,6 +3762,61 @@ async def test_ensure_market_data_subscriptions_normalizes_latest_price_bar_id()
 
 
 @pytest.mark.asyncio
+async def test_synchronize_running_market_data_subscriptions_rebuilds_empty_bindings() -> None:
+    deployment = {
+        "deployment_id": 41,
+        "package_id": 4,
+        "version_id": 4,
+        "runtime_state": {
+            "subscriptionsEnsuredAt": datetime.now(timezone.utc).isoformat(),
+        },
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-empty-bindings",
+        "subscription_bindings": [],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+
+    async def _list_deployments():
+        return [repository.deployment]
+
+    repository.list_deployments = _list_deployments  # type: ignore[method-assign]
+    market_data_client = _RecoveringSubscriptionClient()
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+
+    async def _get_bundle(*_args, **_kwargs):
+        return _bundle_stub()
+
+    async def _sync_history_cache_targets(*_args, **_kwargs):
+        return None
+
+    binding = {
+        "subscriptionId": "MNQ|bar_5m",
+        "symbol": "MNQ",
+        "stream": "bars",
+        "timeframe": "5m",
+        "historyLookback": "300 bars",
+        "realtimeRequired": True,
+        "metadata": {},
+    }
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service._build_subscription_bindings = lambda *_args, **_kwargs: [dict(binding)]  # type: ignore[method-assign]
+    service._sync_history_cache_targets = _sync_history_cache_targets  # type: ignore[method-assign]
+    service._ensure_runtime_projection = AsyncMock(side_effect=lambda current, **_kwargs: current)
+
+    synced = await service.synchronize_running_market_data_subscriptions()
+
+    assert synced is True
+    assert len(market_data_client.started) == 1
+    assert market_data_client.started[0].subscription_id == "MNQ|bar_5m"
+    assert repository.deployment["subscription_bindings"][0]["subscriptionId"] == "MNQ|bar_5m"
+    assert repository.deployment["runtime_state"]["subscriptionBindingCount"] == 1
+
+
+@pytest.mark.asyncio
 async def test_runtime_log_groups_skips_history_probe_when_live_push_is_present() -> None:
     now = datetime.now(timezone.utc)
     subscribed_at = (now - timedelta(minutes=1)).isoformat()
@@ -4393,6 +4449,64 @@ async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription
     assert refreshed_response.subscription[0].payload["status"] == "active"
     assert refreshed_response.subscription[0].payload["recoveryStatus"] == "recovered"
     assert refreshed_response.subscription[0].payload["reason"] != response.subscription[0].payload["reason"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_log_groups_recovers_empty_subscription_bindings() -> None:
+    deployment = {
+        "deployment_id": 41,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Empty Bindings",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {
+            "subscriptionsEnsuredAt": datetime.now(timezone.utc).isoformat(),
+        },
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-empty-bindings",
+        "subscription_bindings": [],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _RecoveringSubscriptionClient()
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+
+    async def _get_bundle(*_args, **_kwargs):
+        return _bundle_stub()
+
+    async def _sync_history_cache_targets(*_args, **_kwargs):
+        return None
+
+    binding = {
+        "subscriptionId": "MNQ|bar_5m",
+        "symbol": "MNQ",
+        "stream": "bars",
+        "timeframe": "5m",
+        "historyLookback": "300 bars",
+        "realtimeRequired": True,
+        "metadata": {},
+    }
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service._build_subscription_bindings = lambda *_args, **_kwargs: [dict(binding)]  # type: ignore[method-assign]
+    service._sync_history_cache_targets = _sync_history_cache_targets  # type: ignore[method-assign]
+
+    response = await service.get_runtime_log_groups(
+        41,
+        limit=4,
+        recover_market_data=True,
+        load_history_snapshots=False,
+    )
+
+    assert len(market_data_client.started) == 1
+    assert repository.deployment["subscription_bindings"][0]["subscriptionId"] == "MNQ|bar_5m"
+    assert response.subscription[0].event_name == "subscription.active"
+    assert response.subscription[0].payload["status"] == "active"
+    assert response.subscription[0].payload["lastPushedAt"] is not None
 
 
 @pytest.mark.asyncio

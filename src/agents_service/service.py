@@ -1740,16 +1740,12 @@ class AgentsService:
             "request_context_hint": attachment_context_hint,
             "attachment_context_hint": attachment_context_hint,
             "revision_generation_hint": (
-                "这是对现有当前版 Strategy Studio workflow 的定向修改，输出修改后的完整 workflow 对象。"
-                " 当前 workflow JSON 是事实来源，workflow_schema.json 是字段和 required 约束，workflow_spec_summary.json 是 Risk/EE/Order/Simulation 支持项摘要。"
-                " 命令后的用户目标是本次任务边界；只实现该目标，保留本次目标之外的字段、节点、边、runtime specs、simulation specs 和 metadata。"
-                " workflow.metadata 只使用 workflow_spec_summary.json 的 metadataAllowedKeys。"
-                " Risk Policy、Exit Engine、Order Spec、Simulation 对应字段分别是 runtimeSpecs.riskSpec、runtimeSpecs.eeSpec、runtimeSpecs.orderSpec、simulationSpec。"
-                " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
-                " riskSpec.mode 只能是 strategy_first、legacy_first 或 global_only；riskSpec 字段集合使用 schemaVersion/riskSpecId/enabled/mode/scope/target/fallbackPolicy/rules/arbitration/telemetry/strategyRules/assetRules/globalRules。"
-                " eeSpec.mode 只能是 strategy_first；eeSpec 显式声明 strategyEESpec，字段集合使用 schemaVersion/eeSpecId/enabled/mode/strategyEESpec/fallbackPolicy。"
-                " 如果本次目标涉及节点或连线，必须严格遵循 node_registry.json 中 outputContract/inputContracts；节点和边只在 node_registry.json 附带时按目标修改。"
-                " 如变更 symbol/timeframe 或 Risk/EE/Order/Simulation template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
+                "对 current_workflow.json 做定向修改，返回修改后的完整 workflow 对象，不返回 patch。"
+                " 附件是字段、节点、运行规格和安全语义的权威来源；无需在正文中复述附件内容。"
+                " 只实现用户本次目标，保留目标之外的字段、节点、边、runtime specs、simulation specs 和 metadata。"
+                " 涉及节点/连线时遵循 node_registry.json；涉及字段、required、enum 或 forbidden 字段时遵循 workflow_schema.json；"
+                " 涉及 Risk/EE/Order/Simulation 支持项时遵循 workflow_spec_summary.json。"
+                " 如变更 symbol/timeframe 或运行模板，补充 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
         }
 

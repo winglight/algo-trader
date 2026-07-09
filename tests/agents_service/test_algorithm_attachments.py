@@ -647,10 +647,13 @@ def test_workflow_revision_includes_schema_context_attachments() -> None:
         "workflow_schema.json",
         "workflow_spec_summary.json",
     ]
+    assert "current_workflow.json 做定向修改" in variables["revision_generation_hint"]
     assert "workflow_schema.json" in variables["revision_generation_hint"]
-    assert "riskSpec 字段集合使用" in variables["revision_generation_hint"]
-    assert "eeSpec 显式声明 strategyEESpec" in variables["revision_generation_hint"]
-    assert "workflow.metadata 只使用 workflow_spec_summary.json 的 metadataAllowedKeys" in variables["revision_generation_hint"]
+    assert "node_registry.json" in variables["revision_generation_hint"]
+    assert "workflow_spec_summary.json" in variables["revision_generation_hint"]
+    assert "riskSpec 字段集合使用" not in variables["revision_generation_hint"]
+    assert "eeSpec 显式声明 strategyEESpec" not in variables["revision_generation_hint"]
+    assert "workflow.metadata 只使用 workflow_spec_summary.json 的 metadataAllowedKeys" not in variables["revision_generation_hint"]
     assert "禁止" not in variables["revision_generation_hint"]
     assert "不要" not in variables["revision_generation_hint"]
     assert "不得" not in variables["revision_generation_hint"]
