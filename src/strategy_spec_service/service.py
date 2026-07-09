@@ -728,19 +728,12 @@ class StrategySpecService:
                 if history_snapshots is not None
                 else None
             )
-            if self._history_snapshot_update_due(
-                binding,
-                history_snapshot if isinstance(history_snapshot, Mapping) else None,
-                now=now,
-            ):
-                recoverable.append(dict(binding))
-                continue
             pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
-            processed_at = self._processed_bar_timestamp_for_binding(deployment, binding)
             subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
+            source_reference_at = pushed_at or subscribed_at
             if self._bar_binding_update_due(
                 binding,
-                reference_at=processed_at if processed_at is not None else pushed_at or subscribed_at,
+                reference_at=source_reference_at,
                 now=now,
             ) and pushed_at is not None:
                 recoverable.append(dict(binding))
@@ -3154,11 +3147,13 @@ class StrategySpecService:
             end_at = self._parse_utc_datetime(bar.get("end"))
             if timestamp_at is None:
                 continue
+            inferred_end_at = False
             if end_at is None:
-                end_at = timestamp_at + interval
+                end_at = timestamp_at
+                inferred_end_at = True
             if end_at > now:
                 continue
-            if timestamp_at + interval != end_at:
+            if not inferred_end_at and timestamp_at + interval != end_at:
                 continue
             if latest_end_at is None or end_at > latest_end_at:
                 latest_end_at = end_at
@@ -3308,6 +3303,8 @@ class StrategySpecService:
         )
         if interval is None:
             return True
+        if interval >= timedelta(days=1) and reference_at + interval > now:
+            return False
         if interval >= timedelta(days=1) and cls._is_cme_index_future_binding(binding):
             return reference_at < cls._latest_cme_daily_close_before(now)
         return now - reference_at >= interval

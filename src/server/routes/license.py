@@ -105,53 +105,119 @@ async def publish_license_snapshot(request: Request) -> dict[str, Any]:
     return payload
 
 
-async def _recover_broker_runner_after_cloud_sync(snapshot: dict[str, Any]) -> dict[str, Any] | None:
+LOCAL_RUNTIME_SERVICE_RECOVERY_ORDER: tuple[tuple[str, str], ...] = (
+    ("broker_runner", "broker-runner"),
+    ("account", "account"),
+    ("orders", "orders"),
+    ("market_data", "market-data"),
+    ("risk", "risk"),
+    ("strategy", "strategy"),
+    ("audit", "audit"),
+    ("simulation", "simulation"),
+    ("strategy_spec", "strategy-spec"),
+)
+
+
+def _watchdog_response_detail(body: Any, fallback_text: str = "") -> str | None:
+    if not isinstance(body, dict):
+        return fallback_text or None
+    detail = body.get("detail")
+    if detail:
+        return str(detail)
+    for key in ("stderr", "status", "error"):
+        value = body.get(key)
+        if value:
+            return str(value)
+    return fallback_text or None
+
+
+async def _recover_local_runtime_services_after_cloud_sync(snapshot: dict[str, Any]) -> dict[str, Any] | None:
     allowed_services = {str(item).strip() for item in snapshot.get("allowed_services") or []}
-    if "broker_runner" not in allowed_services:
+    recovery_targets = [
+        service_name
+        for allowed_name, service_name in LOCAL_RUNTIME_SERVICE_RECOVERY_ORDER
+        if allowed_name in allowed_services
+    ]
+    if not recovery_targets:
         return {
-            "service": "broker-runner",
+            "service": "local-runtime",
             "attempted": False,
-            "reason": "broker_runner_not_allowed",
+            "reason": "no_allowed_runtime_services",
+            "services": [],
         }
     watchdog_url = (os.environ.get("SERVICE_WATCHDOG_URL") or "").strip()
     if not watchdog_url:
         return {
-            "service": "broker-runner",
+            "service": "local-runtime",
             "attempted": False,
             "reason": "service_watchdog_url_missing",
+            "services": [
+                {"service": service_name, "attempted": False, "reason": "service_watchdog_url_missing"}
+                for service_name in recovery_targets
+            ],
         }
-    endpoint = f"{watchdog_url.rstrip('/')}/watchdog/actions/services/{quote('broker-runner', safe='')}/restart"
     payload = {
         "reason": "license_cloud_sync_completed",
         "source": "license.cloud.sync",
     }
-    try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            response = await client.post(endpoint, json=payload)
-    except httpx.HTTPError as exc:
-        return {
-            "service": "broker-runner",
-            "attempted": True,
-            "succeeded": False,
-            "reason": "watchdog_request_failed",
-            "detail": str(exc),
-        }
-    try:
-        body = response.json()
-    except ValueError:
-        body = {"detail": response.text}
-    detail = body.get("detail") if isinstance(body, dict) else None
-    if not detail and isinstance(body, dict):
-        detail = body.get("stderr") or body.get("status") or body.get("error")
+    results: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        for service_name in recovery_targets:
+            endpoint = f"{watchdog_url.rstrip('/')}/watchdog/actions/services/{quote(service_name, safe='')}/restart"
+            try:
+                response = await client.post(endpoint, json=payload)
+            except httpx.HTTPError as exc:
+                results.append(
+                    {
+                        "service": service_name,
+                        "attempted": True,
+                        "succeeded": False,
+                        "reason": "watchdog_request_failed",
+                        "detail": str(exc),
+                    }
+                )
+                continue
+            try:
+                body = response.json()
+            except ValueError:
+                body = {"detail": response.text}
+            succeeded = 200 <= response.status_code < 300
+            results.append(
+                {
+                    "service": service_name,
+                    "attempted": True,
+                    "succeeded": succeeded,
+                    "reason": None if succeeded else "watchdog_restart_failed",
+                    "detail": _watchdog_response_detail(body, response.text),
+                    "status_code": response.status_code,
+                    "watchdog": body,
+                }
+            )
+    failed = [item for item in results if item.get("succeeded") is False]
     return {
-        "service": "broker-runner",
+        "service": "local-runtime",
         "attempted": True,
-        "succeeded": 200 <= response.status_code < 300,
-        "reason": None if 200 <= response.status_code < 300 else "watchdog_restart_failed",
-        "detail": str(detail) if detail else None,
-        "status_code": response.status_code,
-        "watchdog": body,
+        "succeeded": not failed,
+        "reason": None if not failed else "watchdog_restart_failed",
+        "detail": "; ".join(
+            f"{item.get('service')}: {item.get('detail') or item.get('reason') or 'restart failed'}"
+            for item in failed
+        )
+        or None,
+        "services": results,
     }
+
+
+async def _recover_broker_runner_after_cloud_sync(snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    recovery = await _recover_local_runtime_services_after_cloud_sync(
+        {**snapshot, "allowed_services": ["broker_runner"]}
+    )
+    if not recovery:
+        return recovery
+    services = recovery.get("services")
+    if isinstance(services, list) and services:
+        return services[0]
+    return recovery
 
 
 @router.get("/license/environment/current", summary="Return current local license state")
@@ -314,7 +380,7 @@ async def sync_cloud_license(
         runtime_access_token_expires_at=payload.cloud_runtime_token_expires_at,
     )
     snapshot = await publish_license_snapshot(request)
-    snapshot["runtime_recovery"] = await _recover_broker_runner_after_cloud_sync(snapshot)
+    snapshot["runtime_recovery"] = await _recover_local_runtime_services_after_cloud_sync(snapshot)
     return snapshot
 
 

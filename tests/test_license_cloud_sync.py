@@ -499,14 +499,21 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     async def fake_recover(snapshot: dict[str, Any]) -> dict[str, Any]:
         recovery_calls.append(snapshot)
         return {
-            "service": "broker-runner",
+            "service": "local-runtime",
             "attempted": True,
             "succeeded": True,
+            "services": [
+                {
+                    "service": "market-data",
+                    "attempted": True,
+                    "succeeded": True,
+                }
+            ],
         }
 
     monkeypatch.setattr(
         license_routes,
-        "_recover_broker_runner_after_cloud_sync",
+        "_recover_local_runtime_services_after_cloud_sync",
         fake_recover,
     )
 
@@ -540,13 +547,14 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     assert "market_data" in payload["allowed_services"]
     assert payload["cloud_authorization"]["session_token"] is None
     assert payload["cloud_authorization"]["session_token_present"] is True
-    assert payload["runtime_recovery"]["service"] == "broker-runner"
+    assert payload["runtime_recovery"]["service"] == "local-runtime"
     assert payload["runtime_recovery"]["succeeded"] is True
+    assert payload["runtime_recovery"]["services"][0]["service"] == "market-data"
     assert recovery_calls
     assert recovery_calls[0]["environment_id"] == "env_route"
 
 
-def test_cloud_sync_recovery_delegates_broker_runner_restart_to_watchdog(monkeypatch) -> None:
+def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeypatch) -> None:
     requests: list[tuple[str, Mapping[str, Any]]] = []
 
     class FakeResponse:
@@ -576,12 +584,22 @@ def test_cloud_sync_recovery_delegates_broker_runner_restart_to_watchdog(monkeyp
     import asyncio
 
     result = asyncio.run(
-        license_routes._recover_broker_runner_after_cloud_sync(
-            {"allowed_services": ["api", "broker_runner"]}
+        license_routes._recover_local_runtime_services_after_cloud_sync(
+            {
+                "allowed_services": [
+                    "api",
+                    "broker_runner",
+                    "account",
+                    "simulation",
+                    "audit",
+                    "strategy_spec",
+                ]
+            }
         )
     )
 
     assert result is not None
+    assert result["service"] == "local-runtime"
     assert result["attempted"] is True
     assert result["succeeded"] is True
     assert requests == [
@@ -591,19 +609,59 @@ def test_cloud_sync_recovery_delegates_broker_runner_restart_to_watchdog(monkeyp
                 "reason": "license_cloud_sync_completed",
                 "source": "license.cloud.sync",
             },
+        ),
+        (
+            "http://service-watchdog:8110/watchdog/actions/services/account/restart",
+            {
+                "reason": "license_cloud_sync_completed",
+                "source": "license.cloud.sync",
+            },
+        ),
+        (
+            "http://service-watchdog:8110/watchdog/actions/services/audit/restart",
+            {
+                "reason": "license_cloud_sync_completed",
+                "source": "license.cloud.sync",
+            },
+        ),
+        (
+            "http://service-watchdog:8110/watchdog/actions/services/simulation/restart",
+            {
+                "reason": "license_cloud_sync_completed",
+                "source": "license.cloud.sync",
+            },
+        ),
+        (
+            "http://service-watchdog:8110/watchdog/actions/services/strategy-spec/restart",
+            {
+                "reason": "license_cloud_sync_completed",
+                "source": "license.cloud.sync",
+            },
         )
+    ]
+    assert [item["service"] for item in result["services"]] == [
+        "broker-runner",
+        "account",
+        "audit",
+        "simulation",
+        "strategy-spec",
     ]
 
 
 def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> None:
     class FakeResponse:
-        status_code = 503
         text = ""
 
+        def __init__(self, service: str, status_code: int) -> None:
+            self.service = service
+            self.status_code = status_code
+
         def json(self) -> dict[str, Any]:
+            if self.status_code == 200:
+                return {"succeeded": True, "service": self.service}
             return {
                 "succeeded": False,
-                "service": "broker-runner",
+                "service": self.service,
                 "detail": "docker request failed: permission denied",
             }
 
@@ -618,7 +676,9 @@ def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> No
             return False
 
         async def post(self, url: str, *, json: Mapping[str, Any]):
-            return FakeResponse()
+            if url.endswith("/account/restart"):
+                return FakeResponse("account", 503)
+            return FakeResponse("broker-runner", 200)
 
     monkeypatch.setenv("SERVICE_WATCHDOG_URL", "http://service-watchdog:8110")
     monkeypatch.setattr(license_routes.httpx, "AsyncClient", FakeAsyncClient)
@@ -626,8 +686,8 @@ def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> No
     import asyncio
 
     result = asyncio.run(
-        license_routes._recover_broker_runner_after_cloud_sync(
-            {"allowed_services": ["api", "broker_runner"]}
+        license_routes._recover_local_runtime_services_after_cloud_sync(
+            {"allowed_services": ["api", "broker_runner", "account"]}
         )
     )
 
@@ -635,8 +695,11 @@ def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> No
     assert result["attempted"] is True
     assert result["succeeded"] is False
     assert result["reason"] == "watchdog_restart_failed"
-    assert result["detail"] == "docker request failed: permission denied"
-    assert result["status_code"] == 503
+    assert result["detail"] == "account: docker request failed: permission denied"
+    assert result["services"][0]["service"] == "broker-runner"
+    assert result["services"][0]["succeeded"] is True
+    assert result["services"][1]["service"] == "account"
+    assert result["services"][1]["status_code"] == 503
 
 
 def test_local_license_fetches_bound_cloud_account_summary(

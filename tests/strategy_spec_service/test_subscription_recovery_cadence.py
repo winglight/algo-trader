@@ -214,6 +214,20 @@ def test_cme_daily_update_is_due_after_next_session_close() -> None:
     )
 
 
+def test_cme_daily_calendar_timestamp_is_not_due_within_same_daily_bar() -> None:
+    daily_timestamp = datetime(2026, 7, 9, 4, 0, tzinfo=timezone.utc)
+    same_day = datetime(2026, 7, 9, 13, 40, tzinfo=timezone.utc)
+
+    assert (
+        StrategySpecService._bar_binding_update_due(
+            {"stream": "bars", "symbol": "MNQ", "timeframe": "1d"},
+            reference_at=daily_timestamp,
+            now=same_day,
+        )
+        is False
+    )
+
+
 def test_cme_daily_active_summary_zeroes_weekend_processing_lag(monkeypatch: pytest.MonkeyPatch) -> None:
     service = StrategySpecService(market_data_client=object())
     friday_close = datetime(2026, 6, 26, 21, 0, tzinfo=timezone.utc)
@@ -516,7 +530,7 @@ def test_current_subscription_requires_fresh_history_snapshot() -> None:
     )
 
 
-def test_recoverable_subscription_includes_stale_history_snapshot_with_recent_push() -> None:
+def test_recoverable_subscription_ignores_stale_history_when_subscriber_is_current() -> None:
     service = StrategySpecService(market_data_client=object())
     now = datetime.now(timezone.utc).replace(microsecond=0)
     deployment = {
@@ -554,7 +568,7 @@ def test_recoverable_subscription_includes_stale_history_snapshot_with_recent_pu
         },
     )
 
-    assert recoverable == deployment["subscription_bindings"]
+    assert recoverable == []
 
 
 def test_open_newer_hour_bar_does_not_make_processed_subscription_stale() -> None:
