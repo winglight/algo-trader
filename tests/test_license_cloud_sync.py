@@ -234,8 +234,11 @@ def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
                     "tenantId": "tenant_cloud",
                     "userId": "user_cloud",
                     "status": "active",
-                    "allowedServices": ["core", "studio"],
-                    "entitlements": {"local_trading.enabled": True, "studio.enabled": True},
+                    "allowedServices": ["core", "strategy_spec"],
+                    "entitlements": {
+                        "local_trading.enabled": True,
+                        "local_trading.services": ["strategy_spec"],
+                    },
                     "createdAt": "2026-06-01T00:00:00+00:00",
                     "expiresAt": "2026-06-01T07:00:00+00:00",
                     "offlineHardDeadlineAt": "2026-06-08T00:00:00+00:00",
@@ -250,8 +253,11 @@ def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
                     "tenantId": "tenant_cloud",
                     "userId": "user_cloud",
                     "status": "active",
-                    "allowedServices": ["core", "studio"],
-                    "entitlements": {"local_trading.enabled": True, "studio.enabled": True},
+                    "allowedServices": ["core", "strategy_spec"],
+                    "entitlements": {
+                        "local_trading.enabled": True,
+                        "local_trading.services": ["strategy_spec"],
+                    },
                     "createdAt": "2026-06-01T00:00:00+00:00",
                     "expiresAt": "2026-06-01T07:00:00+00:00",
                     "offlineHardDeadlineAt": "2026-06-08T00:00:00+00:00",
@@ -287,10 +293,11 @@ def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
 
     renewed = manager.renew_runtime_lease()
     assert renewed["runtime_lease"]["renewed_at"] == "2026-06-01T01:00:00+00:00"
-    assert "strategy_studio" in renewed["allowed_services"]
+    assert "strategy_spec" in renewed["allowed_services"]
 
     heartbeat = manager.heartbeat_runtime_lease()
     assert heartbeat["runtime_lease"]["last_heartbeat_at"] == "2026-06-01T01:30:00+00:00"
+    assert "strategy_spec" in heartbeat["allowed_services"]
     assert paths == [
         "/cloud/license/runtime-lease/lease_cloud/renew",
         "/cloud/license/runtime-lease/lease_cloud/heartbeat",

@@ -106,6 +106,22 @@ def _apply_language_context(context: dict[str, object], language: str | None) ->
     return next_context
 
 
+def _apply_cloud_session_context(context: dict[str, object], request: Request) -> dict[str, object]:
+    next_context = dict(context)
+    cloud_headers = {
+        "__cloudUserId__": str(request.headers.get("x-cloud-user-id") or "").strip(),
+        "__cloudTenantId__": str(request.headers.get("x-cloud-tenant-id") or "").strip(),
+        "__cloudSessionId__": str(request.headers.get("x-cloud-session-id") or "").strip(),
+        "__cloudRoles__": str(request.headers.get("x-cloud-roles") or "").strip(),
+        "__cloudIsAdmin__": str(request.headers.get("x-cloud-is-admin") or "").strip(),
+        "__cloudUserLanguage__": str(request.headers.get("x-cloud-user-language") or "").strip(),
+    }
+    for key, value in cloud_headers.items():
+        if value:
+            next_context[key] = value
+    return next_context
+
+
 def _llm_config_store(request: Request):
     store = getattr(request.app.state, "llm_config_store", None)
     if store is None:
@@ -343,7 +359,10 @@ async def create_session(
 ) -> AgentChatSession:
     service = _service(request)
     try:
-        payload.context = _apply_language_context(payload.context, _language_from_headers(request))
+        payload.context = _apply_language_context(
+            _apply_cloud_session_context(payload.context, request),
+            _language_from_headers(request),
+        )
         return await service.create_session(payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found") from exc

@@ -33,6 +33,20 @@ class _HealthResponse:
         self.text = '{"status":"ok"}'
 
 
+class _TextHealthResponse:
+    def __init__(self) -> None:
+        self.is_success = True
+        self.status_code = 200
+        self.text = "Health: ok | Connected: ['chatgpt']"
+
+
+class _DisconnectedTextHealthResponse:
+    def __init__(self) -> None:
+        self.is_success = True
+        self.status_code = 200
+        self.text = "Health: ok | Connected: []"
+
+
 class _ErrorHealthResponse:
     def __init__(self) -> None:
         self.is_success = True
@@ -53,6 +67,36 @@ class _HealthClient:
     async def get(self, url: str, headers: dict[str, str] | None = None) -> _HealthResponse:
         assert url == "http://example.test/healthz"
         return _HealthResponse()
+
+
+class _TextHealthClient:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _TextHealthClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    async def get(self, url: str, headers: dict[str, str] | None = None) -> _TextHealthResponse:
+        assert url == "http://example.test/healthz"
+        return _TextHealthResponse()
+
+
+class _DisconnectedTextHealthClient:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _DisconnectedTextHealthClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    async def get(self, url: str, headers: dict[str, str] | None = None) -> _DisconnectedTextHealthResponse:
+        assert url == "http://example.test/healthz"
+        return _DisconnectedTextHealthResponse()
 
 
 class _ErrorHealthClient:
@@ -90,6 +134,43 @@ async def test_llm_service_health_check_calls_healthz(monkeypatch: pytest.Monkey
     assert result["status_code"] == 200
     assert result["url"] == "http://example.test/healthz"
     assert result["message"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_llm_service_health_check_accepts_connected_text_health(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(httpx, "AsyncClient", _TextHealthClient)
+    service = LlmService(
+        config_store=_DummyConfigStore(),
+        template_store=_DummyTemplateStore(),
+        log_store=_DummyLogStore(),
+    )
+
+    result = await service.check_health()
+
+    assert result["ok"] is True
+    assert result["status_code"] == 200
+    assert result["url"] == "http://example.test/healthz"
+    assert result["message"] == "Health: ok | Connected: ['chatgpt']"
+
+
+@pytest.mark.asyncio
+async def test_llm_service_health_check_rejects_text_health_without_connected_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(httpx, "AsyncClient", _DisconnectedTextHealthClient)
+    service = LlmService(
+        config_store=_DummyConfigStore(),
+        template_store=_DummyTemplateStore(),
+        log_store=_DummyLogStore(),
+    )
+
+    result = await service.check_health()
+
+    assert result["ok"] is False
+    assert result["status_code"] == 200
+    assert result["message"] == "Health: ok | Connected: []"
 
 
 @pytest.mark.asyncio

@@ -1058,10 +1058,10 @@ class AgentsService:
             self._build_workflow_revision_description_note(session),
         )
         revised_workflow = self._strip_removed_workflow_metadata(revised_workflow)
-        validation = await self._validate_workflow_content(workflow_id, revised_workflow)
+        validation = await self._validate_workflow_content(session, workflow_id, revised_workflow)
         if not bool(validation.get("ok")):
             raise RuntimeError(f"workflow revision validation failed: {validation.get('issues')}")
-        runtime_validation = await self._validate_workflow_risk_ee(workflow_id, revised_workflow)
+        runtime_validation = await self._validate_workflow_risk_ee(session, workflow_id, revised_workflow)
         if not bool(runtime_validation.get("ok")):
             raise RuntimeError(f"workflow revision Risk/EE validation failed: {runtime_validation.get('issues')}")
         validation = {
@@ -1171,10 +1171,10 @@ class AgentsService:
             str(evaluation.get("descriptionNote") or ""),
         )
         revised_workflow = self._strip_removed_workflow_metadata(revised_workflow)
-        validation = await self._validate_workflow_content(workflow_id, revised_workflow)
+        validation = await self._validate_workflow_content(session, workflow_id, revised_workflow)
         if not bool(validation.get("ok")):
             raise RuntimeError(f"workflow evaluation description validation failed: {validation.get('issues')}")
-        runtime_validation = await self._validate_workflow_risk_ee(workflow_id, revised_workflow)
+        runtime_validation = await self._validate_workflow_risk_ee(session, workflow_id, revised_workflow)
         if not bool(runtime_validation.get("ok")):
             raise RuntimeError(f"workflow evaluation Risk/EE validation failed: {runtime_validation.get('issues')}")
         validation = {
@@ -1270,6 +1270,7 @@ class AgentsService:
             event_message="Applying workflow revision to Strategy Studio",
         )
         updated = await self._save_workflow_content(
+            session,
             workflow_id,
             revision_artifact.content,
         )
@@ -3032,7 +3033,7 @@ class AgentsService:
                 state="awaiting_manual_workflow_revision",
             )
         workflow_content = self._strip_removed_workflow_metadata(workflow_content)
-        validation = await self._validate_workflow_content(workflow_id, workflow_content)
+        validation = await self._validate_workflow_content(session, workflow_id, workflow_content)
         if not bool(validation.get("ok")):
             return await self._append_assistant_message(
                 session,
@@ -3040,7 +3041,7 @@ class AgentsService:
                 actions=self._build_contextual_actions(session),
                 state="awaiting_manual_workflow_revision",
             )
-        runtime_validation = await self._validate_workflow_risk_ee(workflow_id, workflow_content)
+        runtime_validation = await self._validate_workflow_risk_ee(session, workflow_id, workflow_content)
         if not bool(runtime_validation.get("ok")):
             return await self._append_assistant_message(
                 session,
@@ -3145,7 +3146,7 @@ class AgentsService:
             current_workflow,
             str(evaluation.get("descriptionNote") or ""),
         )
-        validation = await self._validate_workflow_content(workflow_id, revised_workflow)
+        validation = await self._validate_workflow_content(session, workflow_id, revised_workflow)
         if not bool(validation.get("ok")):
             return await self._append_assistant_message(
                 session,
@@ -3153,7 +3154,7 @@ class AgentsService:
                 actions=self._build_contextual_actions(session),
                 state="awaiting_manual_workflow_evaluation",
             )
-        runtime_validation = await self._validate_workflow_risk_ee(workflow_id, revised_workflow)
+        runtime_validation = await self._validate_workflow_risk_ee(session, workflow_id, revised_workflow)
         if not bool(runtime_validation.get("ok")):
             return await self._append_assistant_message(
                 session,
@@ -3637,7 +3638,7 @@ class AgentsService:
         context_detail = self._workflow_detail_from_session_context(session, workflow_id)
         if context_detail is not None:
             return context_detail
-        return await self._fetch_workflow_detail(workflow_id)
+        return await self._fetch_workflow_detail(session, workflow_id)
 
     @staticmethod
     def _extract_yaml_text(text: str | None, payload: Any) -> str:
@@ -3654,22 +3655,24 @@ class AgentsService:
             return fence_match.group(1).strip()
         return raw
 
-    async def _fetch_strategy_studio_node_registry(self) -> list[dict[str, Any]]:
-        response = await self._strategy_studio_request("GET", "/strategy-studio/node-registry")
+    async def _fetch_strategy_studio_node_registry(self, session: AgentChatSession) -> list[dict[str, Any]]:
+        response = await self._strategy_studio_request(session, "GET", "/strategy-studio/node-registry")
         items = response.get("items")
         if isinstance(items, list):
             return [item for item in items if isinstance(item, Mapping)]
         return []
 
-    async def _fetch_workflow_detail(self, workflow_id: str) -> dict[str, Any]:
-        return await self._strategy_studio_request("GET", f"/strategy-studio/workflows/{workflow_id}")
+    async def _fetch_workflow_detail(self, session: AgentChatSession, workflow_id: str) -> dict[str, Any]:
+        return await self._strategy_studio_request(session, "GET", f"/strategy-studio/workflows/{workflow_id}")
 
     async def _validate_workflow_content(
         self,
+        session: AgentChatSession,
         workflow_id: str,
         workflow: Mapping[str, Any],
     ) -> dict[str, Any]:
         return await self._strategy_studio_request(
+            session,
             "POST",
             f"/strategy-studio/workflows/{workflow_id}/validate",
             json_payload={"workflow": workflow},
@@ -3677,10 +3680,12 @@ class AgentsService:
 
     async def _validate_workflow_risk_ee(
         self,
+        session: AgentChatSession,
         workflow_id: str,
         workflow: Mapping[str, Any],
     ) -> dict[str, Any]:
         return await self._strategy_studio_request(
+            session,
             "POST",
             "/strategy-studio/specs/validate-risk-ee",
             json_payload={"workflowId": workflow_id, "workflow": workflow},
@@ -3688,11 +3693,13 @@ class AgentsService:
 
     async def _save_workflow_content(
         self,
+        session: AgentChatSession,
         workflow_id: str,
         workflow: Mapping[str, Any],
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"workflow": self._strip_removed_workflow_metadata(workflow)}
         return await self._strategy_studio_request(
+            session,
             "PUT",
             f"/strategy-studio/workflows/{workflow_id}",
             json_payload=payload,
@@ -3700,11 +3707,13 @@ class AgentsService:
 
     async def _strategy_studio_request(
         self,
+        session: AgentChatSession,
         method: str,
         path: str,
         *,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        headers = self._strategy_studio_request_headers(session)
         last_connection_error: Exception | None = None
         for base_url in await self._strategy_studio_base_urls():
             try:
@@ -3716,7 +3725,7 @@ class AgentsService:
                         method,
                         path,
                         json=json_payload,
-                        headers={"Accept": "application/json"},
+                        headers=headers,
                     )
             except httpx.RequestError as exc:
                 last_connection_error = exc
@@ -3732,6 +3741,24 @@ class AgentsService:
             return response.json()
         except json.JSONDecodeError as exc:
             raise RuntimeError(f"Strategy Studio returned invalid JSON for {path}") from exc
+
+    @staticmethod
+    def _strategy_studio_request_headers(session: AgentChatSession) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        context = session.context if isinstance(session.context, Mapping) else {}
+        mapping = {
+            "X-Cloud-User-Id": "__cloudUserId__",
+            "X-Cloud-Tenant-Id": "__cloudTenantId__",
+            "X-Cloud-Session-Id": "__cloudSessionId__",
+            "X-Cloud-Roles": "__cloudRoles__",
+            "X-Cloud-Is-Admin": "__cloudIsAdmin__",
+            "X-Cloud-User-Language": "__cloudUserLanguage__",
+        }
+        for header, key in mapping.items():
+            value = str(context.get(key) or "").strip()
+            if value:
+                headers[header] = value
+        return headers
 
     async def _strategy_studio_base_urls(self) -> list[str]:
         urls: list[str] = []

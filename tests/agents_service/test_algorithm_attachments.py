@@ -389,7 +389,7 @@ async def test_workflow_detail_prefers_session_context(monkeypatch) -> None:
         updatedAt="2026-06-22T00:00:00Z",
     )
 
-    async def fail_fetch(_workflow_id: str) -> dict[str, object]:
+    async def fail_fetch(_session, _workflow_id: str) -> dict[str, object]:
         raise AssertionError("Studio service should not be called when session context contains workflow")
 
     monkeypatch.setattr(service, "_fetch_workflow_detail", fail_fetch)
@@ -416,7 +416,7 @@ async def test_workflow_detail_falls_back_to_studio_when_context_is_summary(monk
     )
     expected = {"workflow": {"workflowId": "wf-summary", "nodes": [], "edges": []}}
 
-    async def fetch_workflow(workflow_id: str) -> dict[str, object]:
+    async def fetch_workflow(_session, workflow_id: str) -> dict[str, object]:
         assert workflow_id == "wf-summary"
         return expected
 
@@ -425,6 +425,34 @@ async def test_workflow_detail_falls_back_to_studio_when_context_is_summary(monk
     detail = await service._resolve_current_workflow_detail(session, "wf-summary")  # noqa: SLF001
 
     assert detail == expected
+
+
+def test_strategy_studio_request_headers_use_cloud_session_context() -> None:
+    session = AgentChatSession(
+        sessionId="agent-session-cloud",
+        agentId="strategy_studio_agent",
+        title="Cloud Context",
+        messages=[],
+        state="awaiting_user_input",
+        artifacts=[],
+        context={
+            "__cloudUserId__": "user_1",
+            "__cloudTenantId__": "tenant_1",
+            "__cloudSessionId__": "session_1",
+            "__cloudRoles__": "tenant_member",
+            "__cloudIsAdmin__": "false",
+            "__cloudUserLanguage__": "zh",
+        },
+        createdAt="2026-06-22T00:00:00Z",
+        updatedAt="2026-06-22T00:00:00Z",
+    )
+
+    headers = AgentsService._strategy_studio_request_headers(session)  # noqa: SLF001
+
+    assert headers["X-Cloud-User-Id"] == "user_1"
+    assert headers["X-Cloud-Tenant-Id"] == "tenant_1"
+    assert headers["X-Cloud-Session-Id"] == "session_1"
+    assert headers["X-Cloud-User-Language"] == "zh"
 
 
 def test_workflow_generation_uses_clean_context_attachments() -> None:
