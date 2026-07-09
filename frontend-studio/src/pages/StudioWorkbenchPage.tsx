@@ -4195,6 +4195,16 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       currentWorkflowDesignerSignature !== null &&
       currentWorkflowDesignerSignature !== workflowDesignerBaseline
     );
+  const acceptCurrentWorkflowDesignerDraftAsClean = useCallback(() => {
+    setWorkflowDesignerDirtyFromBackend(false);
+    if (currentWorkflowDesignerSignature !== null) {
+      setWorkflowDesignerBaseline(currentWorkflowDesignerSignature);
+      return;
+    }
+    if (workflowDraft) {
+      setWorkflowDesignerBaseline(workflowDesignerSignature(workflowDraft, deriveWorkflowSubscriptions(workflowDraft)));
+    }
+  }, [currentWorkflowDesignerSignature, workflowDraft]);
   const currentRuntimeSpecs = runtimeSpecsForWorkflow(workflowDraft);
   const currentRiskSpec = Object.keys(asRecord(currentRuntimeSpecs.riskSpec)).length
     ? asRecord(currentRuntimeSpecs.riskSpec)
@@ -4240,12 +4250,15 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
   const handleSelectWorkflow = useCallback(
     (workflowId: string) => {
-      if (workflowId !== selectedWorkflowId && isWorkflowDesignerDirty && !window.confirm('Workflow Designer has unsaved changes. Leave without saving the workflow?')) {
-        return;
+      if (workflowId !== selectedWorkflowId && isWorkflowDesignerDirty) {
+        if (!window.confirm('Workflow Designer has unsaved changes. Leave without saving the workflow?')) {
+          return;
+        }
+        acceptCurrentWorkflowDesignerDraftAsClean();
       }
       setSelectedWorkflowId((current) => (current === workflowId ? current : workflowId));
     },
-    [isWorkflowDesignerDirty, selectedWorkflowId]
+    [acceptCurrentWorkflowDesignerDraftAsClean, isWorkflowDesignerDirty, selectedWorkflowId]
   );
 
   const handleApplySimulationRecommendationPatch = useCallback(
@@ -4259,8 +4272,11 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         setError('Simulation recommendation patch is missing workflowId.');
         return;
       }
-      if (workflowId !== selectedWorkflowId && isWorkflowDesignerDirty && !window.confirm('Workflow Designer has unsaved changes. Leave without saving the workflow?')) {
-        return;
+      if (workflowId !== selectedWorkflowId && isWorkflowDesignerDirty) {
+        if (!window.confirm('Workflow Designer has unsaved changes. Leave without saving the workflow?')) {
+          return;
+        }
+        acceptCurrentWorkflowDesignerDraftAsClean();
       }
       try {
         setError(null);
@@ -4306,7 +4322,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         setError(applyError instanceof Error ? applyError.message : 'Failed to apply simulation recommendation to workflow draft');
       }
     },
-    [dispatch, isWorkflowDesignerDirty, selectedWorkflowId]
+    [acceptCurrentWorkflowDesignerDraftAsClean, dispatch, isWorkflowDesignerDirty, selectedWorkflowId]
   );
 
   const loadWorkflowsWorkflowPage = useCallback(async (page = 1, append = false) => {
@@ -5225,8 +5241,12 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     if (!isWorkflowDesignerDirty) {
       return true;
     }
-    return window.confirm('Workflow Designer has unsaved changes. Leave without saving the workflow?');
-  }, [isWorkflowDesignerDirty]);
+    const confirmed = window.confirm('Workflow Designer has unsaved changes. Leave without saving the workflow?');
+    if (confirmed) {
+      acceptCurrentWorkflowDesignerDraftAsClean();
+    }
+    return confirmed;
+  }, [acceptCurrentWorkflowDesignerDraftAsClean, isWorkflowDesignerDirty]);
 
   const switchDetailTab = useCallback(
     (nextTab: WorkflowDetailTab) => {
@@ -5370,12 +5390,20 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           ): change is NodeChange<ReactFlowNode<FlowNodeData>> & {
             type: 'position';
             position: { x: number; y: number };
-          } => change.type === 'position' && !!change.position
+            dragging?: boolean;
+          } => change.type === 'position' && !!change.position && change.dragging === false
         )
+        .filter((change) => {
+          const currentPosition = nodePositions[change.id];
+          if (!currentPosition) {
+            return true;
+          }
+          return Math.abs(currentPosition.x - change.position.x) > 0.5 || Math.abs(currentPosition.y - change.position.y) > 0.5;
+        })
         .map((change) => ({ nodeId: change.id, position: change.position }));
       persistNodePositions(updates);
     },
-    [persistNodePositions]
+    [nodePositions, persistNodePositions]
   );
 
   const deleteWorkflowNode = useCallback(

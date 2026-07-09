@@ -478,6 +478,15 @@ async def create_backtest_batch(
 ) -> StudioBacktestBatchResponse:
     try:
         _require_batch_backtest_entitlement(request)
+        context = _cloud_worker_context(request)
+        if context:
+            for item in payload.items:
+                worker_context = item.get("workerContext")
+                if not isinstance(worker_context, dict):
+                    worker_context = {}
+                merged_context = dict(worker_context)
+                merged_context.update(context)
+                item["workerContext"] = merged_context
         return await _runner(request).create_batch(payload)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

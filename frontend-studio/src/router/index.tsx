@@ -11,6 +11,10 @@ const routes: RouteObject[] = [
     element: <StudioWorkbenchPage />
   },
   {
+    path: '/workspace',
+    element: <Navigate to="/workflows" replace />
+  },
+  {
     path: '/research',
     element: <StudioWorkbenchPage initialView="research" />
   },
