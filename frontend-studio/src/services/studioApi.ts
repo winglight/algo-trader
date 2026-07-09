@@ -1,22 +1,6 @@
 import { resolveApiUrl } from './config';
 import { isAuthSessionFailure, redirectToCloudLogin } from './authRedirect';
 
-export interface StudioWorkspaceSummary {
-  workspaceId: string;
-  name: string;
-  strategyName: string;
-  boundStrategyId?: string | null;
-  boundStrategyName?: string | null;
-  online: boolean;
-  origin?: StudioWorkflowOriginDefinition;
-  updatedAt?: string | null;
-}
-
-export interface StudioWorkspaceListResponse {
-  items: StudioWorkspaceSummary[];
-  selectedWorkspaceId?: string | null;
-}
-
 export interface StudioSystemInfo {
   name: string;
   version: string;
@@ -386,27 +370,6 @@ export interface StudioConfigSchemaNode {
   anyOf?: StudioConfigSchemaNode[];
 }
 
-export interface StudioWorkspaceDetail {
-  workspaceId: string;
-  ownerUserId?: string | null;
-  tenantId?: string | null;
-  name: string;
-  strategyName: string;
-  notes?: string | null;
-  strategySpecHash?: string | null;
-  strategySpecUpdatedAt?: string | null;
-  binding?: {
-    strategyId?: string | null;
-    strategyName?: string | null;
-    online: boolean;
-  };
-}
-
-export interface StudioWorkspaceResponse {
-  workspace: StudioWorkspaceDetail;
-  updatedAt?: string | null;
-}
-
 export interface StudioSpecSubscriptionSummary {
   subscriptionId: string;
   symbol: string;
@@ -433,7 +396,6 @@ export interface StudioMountedRiskSummary {
 }
 
 export interface StudioSpecSummaryResponse {
-  workspaceId: string;
   workflowId: string;
   workflowName: string;
   schemaVersion: string;
@@ -1458,10 +1420,9 @@ export function fetchNodeRegistry() {
   return requestJson<StudioNodeRegistryResponse>('/strategy-studio/node-registry', { cacheTtlMs: 60_000 });
 }
 
-export function fetchSpecSummary(params: { workspaceId?: string | null; workflowId?: string | null }) {
+export function fetchSpecSummary(params: { workflowId?: string | null }) {
   return requestJson<StudioSpecSummaryResponse>(
     `/strategy-studio/spec/summary${buildQuery({
-      workspace_id: params.workspaceId,
       workflow_id: params.workflowId
     })}`
   );

@@ -88,7 +88,6 @@ class StudioResearchRepository(BaseRepository):
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 source_id VARCHAR(191) NOT NULL,
                 tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
-                workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
                 owner_user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
                 source_type VARCHAR(64) NOT NULL,
                 title VARCHAR(512) NOT NULL,
@@ -109,8 +108,8 @@ class StudioResearchRepository(BaseRepository):
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 CONSTRAINT uq_studio_strategy_sources_source_id UNIQUE KEY (source_id),
-                KEY idx_studio_strategy_sources_workspace_status (workspace_id, processing_status),
-                KEY idx_studio_strategy_sources_scope_owner (tenant_id, workspace_id, owner_user_id, processing_status),
+                KEY idx_studio_strategy_sources_status (processing_status),
+                KEY idx_studio_strategy_sources_scope_owner (tenant_id, owner_user_id, processing_status),
                 KEY idx_studio_strategy_sources_collected_at (collected_at),
                 KEY idx_studio_strategy_sources_hash (raw_content_hash)
             )
@@ -118,11 +117,10 @@ class StudioResearchRepository(BaseRepository):
         )
         for statement in (
             f"ALTER TABLE {_SOURCE_TABLE} ADD COLUMN IF NOT EXISTS owner_user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
-            f"CREATE INDEX IF NOT EXISTS idx_studio_strategy_sources_scope_owner ON {_SOURCE_TABLE} (tenant_id, workspace_id, owner_user_id, processing_status)",
+            f"CREATE INDEX IF NOT EXISTS idx_studio_strategy_sources_scope_owner ON {_SOURCE_TABLE} (tenant_id, owner_user_id, processing_status)",
             f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud'",
-            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace'",
             f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
-            f"CREATE INDEX IF NOT EXISTS idx_studio_research_collect_runs_scope ON {_COLLECT_RUN_TABLE} (tenant_id, workspace_id, user_id)",
+            f"CREATE INDEX IF NOT EXISTS idx_studio_research_collect_runs_scope ON {_COLLECT_RUN_TABLE} (tenant_id, user_id)",
         ):
             try:
                 await self.execute(statement)
@@ -178,13 +176,13 @@ class StudioResearchRepository(BaseRepository):
             CREATE TABLE IF NOT EXISTS {_SETTINGS_TABLE} (
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
-                workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+                user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
                 settings_key VARCHAR(191) NOT NULL DEFAULT 'default',
                 settings_json LONGTEXT NOT NULL,
                 updated_by VARCHAR(191) NULL,
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                CONSTRAINT uq_studio_research_settings_scope UNIQUE KEY (tenant_id, workspace_id, settings_key)
+                CONSTRAINT uq_studio_research_settings_scope UNIQUE KEY (tenant_id, user_id, settings_key)
             )
             """
         )
@@ -194,7 +192,6 @@ class StudioResearchRepository(BaseRepository):
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 run_id VARCHAR(191) NOT NULL,
                 tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
-                workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
                 user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
                 status VARCHAR(64) NOT NULL,
                 started_at DATETIME NOT NULL,
@@ -208,7 +205,7 @@ class StudioResearchRepository(BaseRepository):
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 CONSTRAINT uq_studio_research_collect_runs_run_id UNIQUE KEY (run_id),
-                KEY idx_studio_research_collect_runs_scope (tenant_id, workspace_id, user_id),
+                KEY idx_studio_research_collect_runs_scope (tenant_id, user_id),
                 KEY idx_studio_research_collect_runs_started_at (started_at),
                 KEY idx_studio_research_collect_runs_status (status)
             )
@@ -216,9 +213,8 @@ class StudioResearchRepository(BaseRepository):
         )
         for statement in (
             f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud'",
-            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace'",
             f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
-            f"CREATE INDEX IF NOT EXISTS idx_studio_research_collect_runs_scope ON {_COLLECT_RUN_TABLE} (tenant_id, workspace_id, user_id)",
+            f"CREATE INDEX IF NOT EXISTS idx_studio_research_collect_runs_scope ON {_COLLECT_RUN_TABLE} (tenant_id, user_id)",
         ):
             try:
                 await self.execute(statement)
@@ -230,7 +226,6 @@ class StudioResearchRepository(BaseRepository):
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 run_id VARCHAR(191) NOT NULL,
                 tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
-                workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
                 user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
                 status VARCHAR(64) NOT NULL,
                 started_at DATETIME NOT NULL,
@@ -250,18 +245,18 @@ class StudioResearchRepository(BaseRepository):
                 CONSTRAINT uq_studio_research_batch_runs_run_id UNIQUE KEY (run_id),
                 KEY idx_studio_research_batch_runs_started_at (started_at),
                 KEY idx_studio_research_batch_runs_status (status),
-                KEY idx_studio_research_batch_runs_scope (tenant_id, workspace_id, user_id)
+                KEY idx_studio_research_batch_runs_scope (tenant_id, user_id)
             )
             """
         )
 
-    async def load_settings(self, *, tenant_id: str, workspace_id: str, settings_key: str = "default") -> tuple[StudioResearchSettings, str | None]:
+    async def load_settings(self, *, tenant_id: str, user_id: str, settings_key: str = "default") -> tuple[StudioResearchSettings, str | None]:
         row = await self.fetch_one(
             f"""
             SELECT settings_json, updated_at FROM {_SETTINGS_TABLE}
-            WHERE tenant_id = ? AND workspace_id = ? AND settings_key = ?
+            WHERE tenant_id = ? AND user_id = ? AND settings_key = ?
             """,
-            (tenant_id, workspace_id, settings_key),
+            (tenant_id, user_id, settings_key),
         )
         if row is None:
             return StudioResearchSettings(), None
@@ -273,14 +268,14 @@ class StudioResearchRepository(BaseRepository):
         settings: StudioResearchSettings,
         *,
         tenant_id: str,
-        workspace_id: str,
+        user_id: str,
         settings_key: str = "default",
         updated_by: str | None = None,
     ) -> tuple[StudioResearchSettings, str | None]:
         await self.execute(
             f"""
             INSERT INTO {_SETTINGS_TABLE}
-            (tenant_id, workspace_id, settings_key, settings_json, updated_by)
+            (tenant_id, user_id, settings_key, settings_json, updated_by)
             VALUES (?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE
                 settings_json = VALUES(settings_json),
@@ -289,27 +284,26 @@ class StudioResearchRepository(BaseRepository):
             """,
             (
                 tenant_id,
-                workspace_id,
+                user_id,
                 settings_key,
                 settings.model_dump_json(by_alias=True),
                 updated_by,
             ),
         )
-        return await self.load_settings(tenant_id=tenant_id, workspace_id=workspace_id, settings_key=settings_key)
+        return await self.load_settings(tenant_id=tenant_id, user_id=user_id, settings_key=settings_key)
 
     async def create_source(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         await self.execute(
             f"""
             INSERT INTO {_SOURCE_TABLE}
-            (source_id, tenant_id, workspace_id, owner_user_id, source_type, title, url, author, published_at,
+            (source_id, tenant_id, owner_user_id, source_type, title, url, author, published_at,
              collected_at, raw_content_ref, raw_content_hash, symbols_json, timeframes_json,
              has_code, public_code, rights_status, processing_status, duplicate_of_source_id, source_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload["source_id"],
                 payload.get("tenant_id") or "public-cloud",
-                payload.get("workspace_id") or "guest-default-workspace",
                 payload.get("owner_user_id") or payload.get("user_id") or "guest",
                 payload["source_type"],
                 payload["title"],
@@ -336,7 +330,6 @@ class StudioResearchRepository(BaseRepository):
         source_id: str,
         *,
         tenant_id: str | None = None,
-        workspace_id: str | None = None,
         owner_user_id: str | None = None,
     ) -> dict[str, Any] | None:
         filters = ["source_id = ?"]
@@ -344,9 +337,6 @@ class StudioResearchRepository(BaseRepository):
         if tenant_id:
             filters.append("tenant_id = ?")
             params.append(tenant_id)
-        if workspace_id:
-            filters.append("workspace_id = ?")
-            params.append(workspace_id)
         if owner_user_id:
             filters.append("owner_user_id = ?")
             params.append(owner_user_id)
@@ -361,7 +351,6 @@ class StudioResearchRepository(BaseRepository):
         content_hash: str,
         *,
         tenant_id: str | None = None,
-        workspace_id: str | None = None,
         owner_user_id: str | None = None,
     ) -> dict[str, Any] | None:
         filters = ["raw_content_hash = ?"]
@@ -369,9 +358,6 @@ class StudioResearchRepository(BaseRepository):
         if tenant_id:
             filters.append("tenant_id = ?")
             params.append(tenant_id)
-        if workspace_id:
-            filters.append("workspace_id = ?")
-            params.append(workspace_id)
         if owner_user_id:
             filters.append("owner_user_id = ?")
             params.append(owner_user_id)
@@ -390,7 +376,6 @@ class StudioResearchRepository(BaseRepository):
         url: str,
         *,
         tenant_id: str | None = None,
-        workspace_id: str | None = None,
         owner_user_id: str | None = None,
     ) -> dict[str, Any] | None:
         filters = ["url = ?"]
@@ -398,9 +383,6 @@ class StudioResearchRepository(BaseRepository):
         if tenant_id:
             filters.append("tenant_id = ?")
             params.append(tenant_id)
-        if workspace_id:
-            filters.append("workspace_id = ?")
-            params.append(workspace_id)
         if owner_user_id:
             filters.append("owner_user_id = ?")
             params.append(owner_user_id)
@@ -419,13 +401,11 @@ class StudioResearchRepository(BaseRepository):
         source_id: str,
         *,
         tenant_id: str | None = None,
-        workspace_id: str | None = None,
         owner_user_id: str | None = None,
     ) -> bool:
         existing = await self.get_source(
             source_id,
             tenant_id=tenant_id,
-            workspace_id=workspace_id,
             owner_user_id=owner_user_id,
         )
         if existing is None:
@@ -442,7 +422,6 @@ class StudioResearchRepository(BaseRepository):
         source_type: str | None = None,
         query: str | None = None,
         tenant_id: str | None = None,
-        workspace_id: str | None = None,
         owner_user_id: str | None = None,
         page: int = 1,
         page_size: int = 50,
@@ -452,9 +431,6 @@ class StudioResearchRepository(BaseRepository):
         if tenant_id:
             filters.append("tenant_id = ?")
             params.append(tenant_id)
-        if workspace_id:
-            filters.append("workspace_id = ?")
-            params.append(workspace_id)
         if owner_user_id:
             filters.append("owner_user_id = ?")
             params.append(owner_user_id)
@@ -489,11 +465,10 @@ class StudioResearchRepository(BaseRepository):
         self,
         *,
         tenant_id: str,
-        workspace_id: str,
         owner_user_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        filters = ["tenant_id = ?", "workspace_id = ?"]
-        params: list[Any] = [tenant_id, workspace_id]
+        filters = ["tenant_id = ?"]
+        params: list[Any] = [tenant_id]
         if owner_user_id:
             filters.append("owner_user_id = ?")
             params.append(owner_user_id)
@@ -519,68 +494,8 @@ class StudioResearchRepository(BaseRepository):
         *,
         target_user_id: str,
         target_tenant_id: str,
-        workspace_id: str,
     ) -> dict[str, int]:
-        source_count = int(
-            (
-                await self.fetch_one(
-                    f"""
-                    SELECT COUNT(*) AS total FROM {_SOURCE_TABLE}
-                    WHERE tenant_id = 'public-cloud' AND workspace_id = ?
-                    """,
-                    (workspace_id,),
-                )
-                or {}
-            ).get("total")
-            or 0
-        )
-        await self.execute(
-            f"""
-            UPDATE {_SOURCE_TABLE}
-            SET tenant_id = ?
-            WHERE tenant_id = 'public-cloud' AND workspace_id = ?
-            """,
-            (target_tenant_id, workspace_id),
-        )
-        action_count = int(
-            (
-                await self.fetch_one(
-                    f"SELECT COUNT(*) AS total FROM {_ACTION_TABLE} WHERE user_id = 'guest'"
-                )
-                or {}
-            ).get("total")
-            or 0
-        )
-        await self.execute(
-            f"UPDATE {_ACTION_TABLE} SET user_id = ? WHERE user_id = 'guest'",
-            (target_user_id,),
-        )
-        batch_count = int(
-            (
-                await self.fetch_one(
-                    f"""
-                    SELECT COUNT(*) AS total FROM {_BATCH_RUN_TABLE}
-                    WHERE tenant_id = 'public-cloud' AND workspace_id = ?
-                    """,
-                    (workspace_id,),
-                )
-                or {}
-            ).get("total")
-            or 0
-        )
-        await self.execute(
-            f"""
-            UPDATE {_BATCH_RUN_TABLE}
-            SET tenant_id = ?, user_id = ?
-            WHERE tenant_id = 'public-cloud' AND workspace_id = ?
-            """,
-            (target_tenant_id, target_user_id, workspace_id),
-        )
-        return {
-            "researchSources": source_count,
-            "researchActions": action_count,
-            "researchBatchRuns": batch_count,
-        }
+        raise RuntimeError("guest research migration has been removed")
 
     async def save_evaluation(
         self,
@@ -750,9 +665,9 @@ class StudioResearchRepository(BaseRepository):
         await self.execute(
             f"""
             INSERT INTO {_COLLECT_RUN_TABLE}
-            (run_id, tenant_id, workspace_id, user_id, status, started_at, finished_at, sources_requested_json,
+            (run_id, tenant_id, user_id, status, started_at, finished_at, sources_requested_json,
              total_found, total_created, total_duplicates, total_failed, run_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE
                 status = VALUES(status),
                 finished_at = VALUES(finished_at),
@@ -766,7 +681,6 @@ class StudioResearchRepository(BaseRepository):
             (
                 payload["runId"],
                 payload.get("tenantId") or "public-cloud",
-                payload.get("workspaceId") or "guest-default-workspace",
                 payload.get("userId") or "guest",
                 payload["status"],
                 _db_ts(payload["startedAt"]),
@@ -786,7 +700,6 @@ class StudioResearchRepository(BaseRepository):
         run_id: str,
         *,
         tenant_id: str | None = None,
-        workspace_id: str | None = None,
         user_id: str | None = None,
     ) -> dict[str, Any] | None:
         filters = ["run_id = ?"]
@@ -794,9 +707,6 @@ class StudioResearchRepository(BaseRepository):
         if tenant_id:
             filters.append("tenant_id = ?")
             params.append(tenant_id)
-        if workspace_id:
-            filters.append("workspace_id = ?")
-            params.append(workspace_id)
         if user_id:
             filters.append("user_id = ?")
             params.append(user_id)
@@ -810,7 +720,6 @@ class StudioResearchRepository(BaseRepository):
         self,
         *,
         tenant_id: str | None = None,
-        workspace_id: str | None = None,
         user_id: str | None = None,
         page: int = 1,
         page_size: int = 20,
@@ -820,9 +729,6 @@ class StudioResearchRepository(BaseRepository):
         if tenant_id:
             filters.append("tenant_id = ?")
             params.append(tenant_id)
-        if workspace_id:
-            filters.append("workspace_id = ?")
-            params.append(workspace_id)
         if user_id:
             filters.append("user_id = ?")
             params.append(user_id)
@@ -846,10 +752,10 @@ class StudioResearchRepository(BaseRepository):
         await self.execute(
             f"""
             INSERT INTO {_BATCH_RUN_TABLE}
-            (run_id, tenant_id, workspace_id, user_id, status, started_at, finished_at,
+            (run_id, tenant_id, user_id, status, started_at, finished_at,
              current_source_id, llm_paused_until, total_ideas, need_crawl, need_evaluate,
              need_workflow, workflow_rate_over4, success_count, failed_count, run_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE
                 status = VALUES(status),
                 finished_at = VALUES(finished_at),
@@ -867,7 +773,6 @@ class StudioResearchRepository(BaseRepository):
             (
                 payload["runId"],
                 payload.get("tenantId") or "public-cloud",
-                payload.get("workspaceId") or "guest-default-workspace",
                 payload.get("userId") or "guest",
                 payload["status"],
                 _db_ts(payload["startedAt"]),
@@ -897,11 +802,10 @@ class StudioResearchRepository(BaseRepository):
         self,
         *,
         tenant_id: str,
-        workspace_id: str,
         user_id: str | None = None,
     ) -> dict[str, Any] | None:
-        filters = ["tenant_id = ?", "workspace_id = ?"]
-        params: list[Any] = [tenant_id, workspace_id]
+        filters = ["tenant_id = ?"]
+        params: list[Any] = [tenant_id]
         if user_id:
             filters.append("user_id = ?")
             params.append(user_id)
@@ -920,13 +824,12 @@ class StudioResearchRepository(BaseRepository):
         self,
         *,
         tenant_id: str,
-        workspace_id: str,
         user_id: str | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[dict[str, Any]], int]:
-        filters = ["tenant_id = ?", "workspace_id = ?"]
-        params: list[Any] = [tenant_id, workspace_id]
+        filters = ["tenant_id = ?"]
+        params: list[Any] = [tenant_id]
         if user_id:
             filters.append("user_id = ?")
             params.append(user_id)
@@ -953,7 +856,6 @@ class StudioResearchRepository(BaseRepository):
             payload = {}
         payload.setdefault("runId", row.get("run_id"))
         payload.setdefault("tenantId", row.get("tenant_id"))
-        payload.setdefault("workspaceId", row.get("workspace_id"))
         payload.setdefault("userId", row.get("user_id"))
         payload.setdefault("status", row.get("status"))
         payload["startedAt"] = _format_ts(payload.get("startedAt") or row.get("started_at"))
@@ -990,7 +892,6 @@ class StudioResearchRepository(BaseRepository):
             payload = {}
         payload.setdefault("runId", row.get("run_id"))
         payload.setdefault("tenantId", row.get("tenant_id"))
-        payload.setdefault("workspaceId", row.get("workspace_id"))
         payload.setdefault("userId", row.get("user_id"))
         payload.setdefault("status", row.get("status"))
         payload["startedAt"] = _format_ts(payload.get("startedAt") or row.get("started_at"))
@@ -1008,7 +909,6 @@ class StudioResearchRepository(BaseRepository):
         return {
             "sourceId": row.get("source_id"),
             "tenantId": row.get("tenant_id"),
-            "workspaceId": row.get("workspace_id"),
             "ownerUserId": row.get("owner_user_id") or "guest",
             "sourceType": row.get("source_type"),
             "title": row.get("title"),

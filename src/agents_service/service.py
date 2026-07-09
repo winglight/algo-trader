@@ -2921,15 +2921,7 @@ class AgentsService:
                 **self._workflow_draft_session_metadata(session),
             },
         )
-        target_context = session.context.get("workflow")
-        source_workspace_id = (
-            str(target_context.get("sourceWorkspaceId") or target_context.get("source_workspace_id") or "").strip()
-            if isinstance(target_context, Mapping)
-            else ""
-        )
         metadata = {"workflowId": workflow_id, "source": "manual_user_input"}
-        if source_workspace_id:
-            metadata["sourceWorkspaceId"] = source_workspace_id
         updated_session = await self._save_artifact(
             session,
             AgentArtifact(

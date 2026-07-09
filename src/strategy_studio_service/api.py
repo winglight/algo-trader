@@ -34,8 +34,6 @@ from .schemas import (
     StrategyStudioWorkflowNodeConfigProjectionResponse,
     StrategyStudioWorkflowVersionListResponse,
     StrategyStudioWorkflowBindingResolutionResponse,
-    StrategyStudioWorkspaceCreateRequest,
-    StrategyStudioWorkspaceListResponse,
     StrategyStudioOptionsCapabilityResponse,
     StrategyStudioSignalPublishRequest,
     StrategyStudioSignalPublishResponse,
@@ -77,8 +75,6 @@ from .schemas import (
     StrategyStudioSpecTemplateApplyRequest,
     StrategyStudioSpecTemplateApplyResponse,
     StrategyStudioSpecTemplateListResponse,
-    StrategyStudioWorkspaceResponse,
-    StrategyStudioWorkspaceUpdateRequest,
 )
 from .research_schemas import StudioResearchActionRequest
 from .research_service import StudioResearchService
@@ -529,6 +525,16 @@ def _cloud_owner_scope(request: Request) -> tuple[str, str]:
     return user_id, tenant_id
 
 
+def _reject_removed_workspace_query_params(request: Request) -> None:
+    removed_params = {"workspace_id", "workspaceId", "source_workspace_id", "sourceWorkspaceId"}
+    present = sorted(param for param in removed_params if param in request.query_params)
+    if present:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Removed Strategy Studio workspace query parameter(s): {', '.join(present)}",
+        )
+
+
 def _parse_cloud_entitlements(request: Request) -> dict[str, str]:
     raw = str(request.headers.get("x-cloud-entitlements") or "").strip()
     if not raw:
@@ -785,6 +791,7 @@ async def run_backtest_worker_job(run_id: str, request: Request) -> dict[str, An
     response_model=StrategyStudioWorkflowListResponse,
 )
 async def list_workflows(request: Request) -> StrategyStudioWorkflowListResponse:
+    _reject_removed_workspace_query_params(request)
     query = request.query_params
     owner_user_id, tenant_id = _cloud_owner_scope(request)
     return await _get_service(request).list_workflows_async(
@@ -1328,24 +1335,22 @@ async def preview_effective_runtime(
 )
 async def get_strategy_spec_document(
     request: Request,
-    workspace_id: str | None = None,
     workflow_id: str | None = None,
     version: int | None = None,
 ) -> StrategySpecDocument:
+    _reject_removed_workspace_query_params(request)
     try:
         if version is not None:
             if not workflow_id:
                 raise ValueError("workflow_id is required when version is provided")
             _require_workflow_owner(request, workflow_id)
             return await _get_service(request).get_strategy_spec_document_for_version(
-                workspace_id=workspace_id,
                 workflow_id=workflow_id,
                 version=version,
             )
         if workflow_id:
             _require_workflow_owner(request, workflow_id)
         return _get_service(request).get_strategy_spec_document(
-            workspace_id=workspace_id,
             workflow_id=workflow_id,
         )
     except KeyError as exc:
@@ -1361,14 +1366,13 @@ async def get_strategy_spec_document(
 async def get_strategy_spec_runtime_baseline(
     request: Request,
     workflow_id: str,
-    workspace_id: str | None = None,
     version: int | None = None,
 ) -> StrategyStudioRuntimeBaselineResponse:
+    _reject_removed_workspace_query_params(request)
     try:
         _require_workflow_owner(request, workflow_id)
         return await _get_service(request).get_workflow_runtime_baseline(
             workflow_id=workflow_id,
-            workspace_id=workspace_id,
             version=version,
         )
     except KeyError as exc:
@@ -1381,14 +1385,13 @@ async def get_strategy_spec_runtime_baseline(
 )
 async def list_strategy_spec_deployments(
     request: Request,
-    workspace_id: str | None = None,
     workflow_id: str | None = None,
 ) -> StrategyStudioSpecDeploymentListResponse:
+    _reject_removed_workspace_query_params(request)
     try:
         if workflow_id:
             _require_workflow_owner(request, workflow_id)
         return _get_service(request).list_spec_deployments(
-            workspace_id=workspace_id,
             workflow_id=workflow_id,
         )
     except KeyError as exc:
@@ -1401,24 +1404,22 @@ async def list_strategy_spec_deployments(
 )
 async def get_strategy_spec_summary(
     request: Request,
-    workspace_id: str | None = None,
     workflow_id: str | None = None,
     version: int | None = None,
 ) -> StrategyStudioSpecSummaryResponse:
+    _reject_removed_workspace_query_params(request)
     try:
         if version is not None:
             if not workflow_id:
                 raise ValueError("workflow_id is required when version is provided")
             _require_workflow_owner(request, workflow_id)
             return await _get_service(request).get_strategy_spec_summary_for_version(
-                workspace_id=workspace_id,
                 workflow_id=workflow_id,
                 version=version,
             )
         if workflow_id:
             _require_workflow_owner(request, workflow_id)
         return _get_service(request).get_strategy_spec_summary(
-            workspace_id=workspace_id,
             workflow_id=workflow_id,
         )
     except KeyError as exc:

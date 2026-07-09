@@ -10,7 +10,6 @@ import pytest
 from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS, WORKFLOW_NODE_TYPES
 from src.common.schemas import StrategySpecDocument
 from src.common.strategy_semantics import emit_trendtracker_state_machine_signals
-from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
 from src.strategy_studio_service.repository import (
     StrategyStudioBindingStore,
     StrategyStudioWorkflowDefinitionRepository,
@@ -263,7 +262,6 @@ def test_workflow_list_response_paginates_with_total_metadata() -> None:
             workflowId=f"wf-{index}",
             name=f"Workflow {index}",
             tags=[],
-            sourceWorkspaceId="guest",
         )
         for index in range(5)
     ]
@@ -277,13 +275,10 @@ def test_workflow_list_response_paginates_with_total_metadata() -> None:
 
 
 def test_workflow_list_defaults_to_updated_at_descending(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=store,
     )
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=workflow_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -303,27 +298,24 @@ def test_workflow_list_defaults_to_updated_at_descending(tmp_path) -> None:
         edges=[],
     )
     workflow_store._items = {
-        older.workflow_id: (older, "guest"),
-        newer.workflow_id: (newer, "guest"),
+        older.workflow_id: older,
+        newer.workflow_id: newer,
     }
     workflow_store._item_updated_at = {
         older.workflow_id: "2026-06-20T12:00:00+00:00",
         newer.workflow_id: "2026-06-21T12:00:00+00:00",
     }
 
-    response = service.list_workflows(source_workspace_id="guest")
+    response = service.list_workflows()
 
     assert [item.workflow_id for item in response.items] == ["wf-z-newer", "wf-a-older"]
 
 
 def test_apply_runtime_defaults_replaces_invalid_risk_ee_specs(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=store,
     )
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=workflow_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -397,13 +389,10 @@ def test_apply_runtime_defaults_replaces_invalid_risk_ee_specs(tmp_path) -> None
 
 
 def test_apply_runtime_defaults_syncs_runtime_timeframes_from_market_bars(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=store,
     )
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=workflow_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -508,9 +497,7 @@ def test_apply_runtime_defaults_syncs_runtime_timeframes_from_market_bars(tmp_pa
 
 
 def test_validate_workflow_reports_inconsistent_node_timeframes(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -546,13 +533,10 @@ def test_validate_workflow_reports_inconsistent_node_timeframes(tmp_path) -> Non
 
 
 def test_apply_spec_templates_uses_backend_builders_and_validates(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=store,
     )
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=workflow_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -565,13 +549,7 @@ def test_apply_spec_templates_uses_backend_builders_and_validates(tmp_path) -> N
         executionProfile={"mode": "research", "symbol": "MNQ", "timeframe": "5m", "timezone": "America/New_York"},
         universeSpec={"symbols": ["MNQ"], "instrumentType": "futures", "primaryTimeframe": "5m"},
     )
-    workspace = store.get_workspace()
-    workspace.workflow_definitions = [old_workflow]
-    workspace.selected_workflow_id = old_workflow.workflow_id
-    workspace.strategy_spec = service._build_strategy_spec(old_workflow)
-    workspace.strategy_spec_hash = workspace.strategy_spec.spec_hash
-    store._workspaces[workspace.workspace_id] = workspace
-    asyncio.run(workflow_store.save_workflow(old_workflow, source_workspace_id=workspace.workspace_id))
+    asyncio.run(workflow_store.save_workflow(old_workflow))
 
     workflow = StrategyStudioWorkflowDefinition(
         workflowId="wf-template-apply",
@@ -647,21 +625,18 @@ def test_workflow_summary_filters_availability_and_name_query() -> None:
             workflowId="wf-active-bollinger",
             name="Bollinger squeeze breakout",
             tags=[],
-            sourceWorkspaceId="guest",
             status="active",
         ),
         StrategyStudioWorkflowSummary(
             workflowId="wf-archived-bollinger",
             name="Archived Bollinger idea",
             tags=[],
-            sourceWorkspaceId="guest",
             status="archived",
         ),
         StrategyStudioWorkflowSummary(
             workflowId="wf-active-trend",
             name="Trend Tracker",
             tags=[],
-            sourceWorkspaceId="guest",
             status="active",
         ),
     ]
@@ -813,7 +788,6 @@ async def test_non_versioned_workflow_save_preserves_existing_change_note() -> N
 
     await repository.save_workflow(
         updated,
-        source_workspace_id="guest",
         record_version=False,
     )
 
@@ -932,7 +906,6 @@ async def test_versioned_workflow_save_records_parent_version_from_active_versio
 
     await repository.save_workflow(
         updated,
-        source_workspace_id="guest",
         record_version=True,
         change_note="branch from v2",
     )
@@ -1827,9 +1800,7 @@ async def test_market_bars_node_refills_insufficient_inline_bars_for_trendtracke
 
 @pytest.mark.asyncio
 async def test_validate_default_trend_tracker_workflow(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -1992,7 +1963,6 @@ def test_workflow_node_semantics_registry_matches_backend_node_registry() -> Non
 
 def test_service_node_registry_exposes_all_business_nodes_for_studio_palette(tmp_path) -> None:
     service = StrategyStudioService(
-        workspace_store=StrategyStudioWorkspaceStore(tmp_path / "workspace.json"),
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2013,9 +1983,7 @@ def test_service_node_registry_exposes_all_business_nodes_for_studio_palette(tmp
 
 @pytest.mark.asyncio
 async def test_strategy_spec_draft_and_summary_preserve_business_node_graph(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2214,9 +2182,7 @@ def test_workflow_edge_paths_preserve_compatible_node_contract_paths() -> None:
 
 @pytest.mark.asyncio
 async def test_spec_deployments_are_versioned_per_workflow(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2269,9 +2235,7 @@ async def test_spec_deployments_are_versioned_per_workflow(tmp_path) -> None:
 
 
 def test_list_spec_deployments_filters_by_workspace_and_workflow(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2332,9 +2296,7 @@ def test_list_spec_deployments_filters_by_workspace_and_workflow(tmp_path) -> No
 
 @pytest.mark.asyncio
 async def test_spec_deploy_keeps_only_explicit_workflow_bar_subscriptions(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2383,9 +2345,7 @@ async def test_spec_deploy_keeps_only_explicit_workflow_bar_subscriptions(tmp_pa
 
 @pytest.mark.asyncio
 async def test_spec_deploy_ignores_legacy_subscription_targets_when_explicit_nodes_exist(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2444,9 +2404,7 @@ async def test_spec_deploy_ignores_legacy_subscription_targets_when_explicit_nod
 
 @pytest.mark.asyncio
 async def test_prepare_workspace_refreshes_stale_subscription_spec_from_explicit_nodes(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2491,7 +2449,6 @@ async def test_prepare_workspace_refreshes_stale_subscription_spec_from_explicit
             "metadata": {
                 "workflowId": workflow.workflow_id,
                 "name": workflow.name,
-                "sourceWorkspaceId": workspace.workspace_id,
             },
             "dataSubscriptionSpec": {
                 "subscriptions": [
@@ -2532,9 +2489,7 @@ async def test_prepare_workspace_refreshes_stale_subscription_spec_from_explicit
 
 @pytest.mark.asyncio
 async def test_default_runtime_profile_accepts_legacy_trend_tracker_node(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2555,9 +2510,7 @@ async def test_default_runtime_profile_accepts_legacy_trend_tracker_node(tmp_pat
 
 @pytest.mark.asyncio
 async def test_default_runtime_profile_accepts_trend_guardrails_workflow(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2579,9 +2532,7 @@ async def test_default_runtime_profile_accepts_trend_guardrails_workflow(tmp_pat
 
 @pytest.mark.asyncio
 async def test_delete_last_workflow_removes_it_from_workspace(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2648,7 +2599,6 @@ async def test_delete_missing_workflow_does_not_touch_run_store(tmp_path) -> Non
 
     run_store = RecordingRunStore()
     service = StrategyStudioService(
-        workspace_store=StrategyStudioWorkspaceStore(tmp_path / "workspace.json"),
         run_store=run_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -2663,11 +2613,9 @@ async def test_delete_missing_workflow_does_not_touch_run_store(tmp_path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_workflow_store_avoids_duplicate_workflows_file_when_workspace_store_exists(tmp_path) -> None:
-    workspace_store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+async def test_workflow_store_does_not_create_file_before_first_write(tmp_path) -> None:
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=workspace_store,
     )
 
     await workflow_store.initialize()
@@ -2677,9 +2625,7 @@ async def test_workflow_store_avoids_duplicate_workflows_file_when_workspace_sto
 
 @pytest.mark.asyncio
 async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2786,9 +2732,7 @@ async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_debug_run_trend_guardrails_returns_degraded_decision(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -2961,7 +2905,6 @@ async def test_trend_guardrails_evaluates_all_duplicate_trend_feature_edges(tmp_
     )
 
     service = StrategyStudioService(
-        workspace_store=StrategyStudioWorkspaceStore(tmp_path / "workspace.json"),
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -3023,9 +2966,7 @@ async def test_mnq_trend_tracker_uses_trendtracker_state_machine_not_generic_rul
 
 @pytest.mark.asyncio
 async def test_signal_rule_engine_uses_bar_timestamp_in_decision_output(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -3059,9 +3000,7 @@ async def test_signal_rule_engine_uses_bar_timestamp_in_decision_output(tmp_path
 
 @pytest.mark.asyncio
 async def test_signal_rule_engine_hold_exposes_rule_trace(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -3100,9 +3039,7 @@ async def test_signal_rule_engine_hold_exposes_rule_trace(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_trade_signal_batch_carries_hold_rule_trace_in_summary(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -3146,9 +3083,7 @@ async def test_trade_signal_batch_carries_hold_rule_trace_in_summary(tmp_path) -
 
 @pytest.mark.asyncio
 async def test_trade_signal_batch_preserves_decision_signal_rows(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -3197,24 +3132,19 @@ async def test_trade_signal_batch_preserves_decision_signal_rows(tmp_path) -> No
 
 @pytest.mark.asyncio
 async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=store,
     )
     binding_store = StrategyStudioBindingStore(
         tmp_path / "bindings.json",
-        workspace_store=store,
     )
     run_store = StrategyStudioWorkflowRunStore(
         tmp_path / "runs.json",
-        workspace_store=store,
     )
     await workflow_store.initialize()
     await binding_store.initialize(workflow_store)
     await run_store.initialize()
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=workflow_store,
         binding_store=binding_store,
         run_store=run_store,
@@ -3260,14 +3190,11 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_versioned_strategy_spec_export_uses_workflow_id_without_workspace(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=store,
     )
     await workflow_store.initialize()
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=workflow_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -3291,10 +3218,8 @@ async def test_versioned_strategy_spec_export_uses_workflow_id_without_workspace
 
 @pytest.mark.asyncio
 async def test_create_workflow_does_not_inherit_invalid_runtime_specs_from_template(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=store,
     )
     await workflow_store.initialize()
     invalid_template = StrategyStudioWorkflowDefinition(
@@ -3310,14 +3235,8 @@ async def test_create_workflow_does_not_inherit_invalid_runtime_specs_from_templ
             }
         ),
     )
-    workspace = StrategyStudioWorkspace(
-        workflowDefinitions=[invalid_template],
-        selectedWorkflowId=invalid_template.workflow_id,
-    )
-    await store.save_workspace(workspace)
-    await workflow_store.save_workflow(invalid_template, source_workspace_id=workspace.workspace_id)
+    await workflow_store.save_workflow(invalid_template)
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=workflow_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -3336,14 +3255,11 @@ async def test_create_workflow_does_not_inherit_invalid_runtime_specs_from_templ
 
 @pytest.mark.asyncio
 async def test_create_workflow_from_empty_source_creates_blank_workflow(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=store,
     )
     await workflow_store.initialize()
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=workflow_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -3367,9 +3283,7 @@ async def test_create_workflow_from_empty_source_creates_blank_workflow(tmp_path
 
 @pytest.mark.asyncio
 async def test_build_strategy_draft_prefers_selected_workflow_symbol(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -3400,9 +3314,7 @@ async def test_build_strategy_draft_prefers_selected_workflow_symbol(tmp_path) -
 
 @pytest.mark.asyncio
 async def test_update_workflow_binding_requires_workflow_symbol(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -3426,19 +3338,15 @@ async def test_update_workflow_binding_requires_workflow_symbol(tmp_path) -> Non
 
 @pytest.mark.asyncio
 async def test_update_workflow_binding_migrates_legacy_strategy_template(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     binding_store = StrategyStudioBindingStore(
         tmp_path / "bindings.json",
-        workspace_store=store,
     )
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=store,
     )
     await workflow_store.initialize()
     await binding_store.initialize(workflow_store)
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=workflow_store,
         binding_store=binding_store,
         signal_channel="strategy_studio.trade_signals",
@@ -3465,24 +3373,19 @@ async def test_update_workflow_binding_migrates_legacy_strategy_template(tmp_pat
 
 @pytest.mark.asyncio
 async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=store,
     )
     binding_store = StrategyStudioBindingStore(
         tmp_path / "bindings.json",
-        workspace_store=store,
     )
     run_store = StrategyStudioWorkflowRunStore(
         tmp_path / "runs.json",
-        workspace_store=store,
     )
     await workflow_store.initialize()
     await binding_store.initialize(workflow_store)
     await run_store.initialize()
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=workflow_store,
         binding_store=binding_store,
         run_store=run_store,
@@ -3502,7 +3405,7 @@ async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_p
                     "capFloor": 1.0,
                 }
             )
-    await service.save_workflow(child, source_workspace_id=service.get_workflow("trend-tracker-v1").source_workspace_id)
+    await service.save_workflow(child)
 
     created = await service.create_workflow(name="Parent Subflow Flow")
     parent = StrategyStudioWorkflowDefinition(
@@ -3546,7 +3449,7 @@ async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_p
         ],
         outputNodeId="trend-subflow",
     )
-    await service.save_workflow(parent, source_workspace_id=created.source_workspace_id)
+    await service.save_workflow(parent)
 
     response = await service.run_workflow(
         StrategyStudioWorkflowRunRequest(
@@ -3568,24 +3471,19 @@ async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_p
 
 @pytest.mark.asyncio
 async def test_second_phase_nodes_can_run_signal_pipeline(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(
         tmp_path / "workflows.json",
-        workspace_store=store,
     )
     binding_store = StrategyStudioBindingStore(
         tmp_path / "bindings.json",
-        workspace_store=store,
     )
     run_store = StrategyStudioWorkflowRunStore(
         tmp_path / "runs.json",
-        workspace_store=store,
     )
     await workflow_store.initialize()
     await binding_store.initialize(workflow_store)
     await run_store.initialize()
     service = StrategyStudioService(
-        workspace_store=store,
         workflow_store=workflow_store,
         binding_store=binding_store,
         run_store=run_store,
@@ -3632,7 +3530,7 @@ async def test_second_phase_nodes_can_run_signal_pipeline(tmp_path) -> None:
         ],
         outputNodeId="signals",
     )
-    await service.save_workflow(workflow, source_workspace_id=created.source_workspace_id)
+    await service.save_workflow(workflow)
 
     response = await service.run_workflow(
         StrategyStudioWorkflowRunRequest(
@@ -3812,9 +3710,7 @@ def test_coded_signal_import_supports_import_statement_in_exec_scope() -> None:
 
 @pytest.mark.asyncio
 async def test_trade_signal_batch_preserves_option_contract(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -3878,9 +3774,7 @@ def generate_signal(inputs, config, helpers):
 
 @pytest.mark.asyncio
 async def test_coded_signal_allows_time_module_imports(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -4185,9 +4079,7 @@ def generate_signal(inputs, config, helpers):
 
 @pytest.mark.asyncio
 async def test_trade_plan_accepts_unwrapped_trade_signal_batch_data(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -4498,9 +4390,7 @@ def test_trendtracker_backtest_ignores_workflow_risk_spacing() -> None:
 
 @pytest.mark.asyncio
 async def test_second_phase_nodes_can_run_news_sentiment_workflow(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -4539,9 +4429,7 @@ async def test_second_phase_nodes_can_run_news_sentiment_workflow(tmp_path) -> N
 
 @pytest.mark.asyncio
 async def test_second_phase_nodes_can_run_symbol_screener_workflow(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -4612,9 +4500,7 @@ async def test_market_bars_edges_are_normalized_to_data_bars_on_load(tmp_path) -
 
 @pytest.mark.asyncio
 async def test_validate_workflow_rejects_non_data_root_from_source_nodes(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -4669,9 +4555,7 @@ async def test_workflow_definition_infers_trade_signal_output_defaults() -> None
 
 @pytest.mark.asyncio
 async def test_signal_rule_engine_supports_unwrapped_feature_payloads_and_strategy_specific_rules(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,

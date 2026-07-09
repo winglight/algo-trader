@@ -23,7 +23,6 @@ from src.common.schemas import (
     build_subscription_item_id,
 )
 from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition
-from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
 from src.strategy_studio_service.service import StrategyStudioService
 
 
@@ -802,12 +801,11 @@ def test_strategy_studio_export_maps_runtime_ee_spec_to_strategy_spec(tmp_path) 
         }
     )
     service = StrategyStudioService(
-        workspace_store=StrategyStudioWorkspaceStore(tmp_path / "workspace.json"),
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
     )
-    workspace = service._workspace_store.get_workspace().model_copy(deep=True)
+    workspace = service._context_workspace().model_copy(deep=True)
     workspace.workflow_definitions = [workflow]
     workspace.selected_workflow_id = workflow.workflow_id
 

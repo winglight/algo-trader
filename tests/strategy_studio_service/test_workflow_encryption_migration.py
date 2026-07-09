@@ -137,7 +137,6 @@ class _CapturingWorkflowRepository(StrategyStudioWorkflowDefinitionRepository):
         self,
         workflow,
         *,
-        source_workspace_id,
         owner_user_id="user_admin",
         tenant_id="tenant_admin",
         record_version=True,
@@ -171,7 +170,7 @@ async def test_store_save_workflow_encrypts_when_setting_enabled() -> None:
         nodes=[StrategyStudioWorkflowNode(nodeId="node_1", type="decision.test", title="Node", config={"secret": "do-not-return"})],
     )
 
-    await store.save_workflow(workflow, source_workspace_id="workspace_1")
+    await store.save_workflow(workflow)
 
     payload = repository.payloads[0]
     assert payload["storageMode"] == "encrypted"
@@ -195,7 +194,7 @@ async def test_store_save_workflow_writes_plaintext_when_setting_disabled() -> N
         nodes=[StrategyStudioWorkflowNode(nodeId="node_1", type="decision.test", title="Node", config={"visible": "plain"})],
     )
 
-    await store.save_workflow(workflow, source_workspace_id="workspace_1")
+    await store.save_workflow(workflow)
 
     payload = repository.payloads[0]
     assert payload["storageMode"] == "plaintext"
@@ -221,7 +220,7 @@ def test_safe_workflow_detail_strips_plaintext_config_from_public_response() -> 
         },
         simulationSpec={"schemaVersion": "simulation.v2", "enabled": True},
     )
-    detail = StrategyStudioWorkflowDetailResponse(workflow=workflow, sourceWorkspaceId="workspace_1")
+    detail = StrategyStudioWorkflowDetailResponse(workflow=workflow)
 
     safe = _safe_workflow_detail(detail)
 

@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
 from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition, StrategyStudioWorkflowRunRequest
 from src.strategy_studio_service.service import StrategyStudioService
 
@@ -27,9 +26,7 @@ def _bars(count: int = 40) -> list[dict[str, object]]:
 
 @pytest.mark.asyncio
 async def test_async_workflow_run_dispatches_without_user_worker_queue(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
-        workspace_store=store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,

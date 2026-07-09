@@ -170,8 +170,8 @@ readiness 检查的本质不是业务接口，而是开发 gate：
 
 `src/strategy_studio_service/repository.py`
 
-- `StrategyStudioWorkspaceStore`
-- 使用 MariaDB 持久化工作区、workflow、binding、run 与 preset 数据
+- `StrategyStudioWorkflowDefinitionStore`
+- 使用 MariaDB 持久化 workflow、binding、run 与 preset 数据
 
 `src/strategy_studio_service/service.py`
 

@@ -17,7 +17,7 @@ from src.strategy_studio_service.config import (
     StrategyStudioServiceSettings,
     load_strategy_studio_service_settings,
 )
-from src.strategy_studio_service.repository import StrategyStudioWorkflowDefinitionStore, StrategyStudioWorkspaceStore
+from src.strategy_studio_service.repository import StrategyStudioWorkflowDefinitionStore
 from src.strategy_studio_service.research_schemas import StudioResearchBatchRunSummary
 from src.strategy_studio_service.schemas import (
     StrategyStudioSpecMigrationResponse,
@@ -243,12 +243,10 @@ def test_save_workflow_route_creates_from_agent_draft_and_links_research_source(
             self.calls.append({"source_id": source_id, "request": request})
 
     monkeypatch.setattr(strategy_studio_api, "StudioResearchService", FakeResearchService)
-    workspace_store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
-    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json", workspace_store=workspace_store)
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json")
     app = FastAPI()
     app.include_router(strategy_studio_api.router)
     app.state.strategy_studio_service = StrategyStudioService(
-        workspace_store=workspace_store,
         workflow_store=workflow_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -330,10 +328,8 @@ def test_save_workflow_route_creates_from_agent_draft_and_links_research_source(
 
 
 def test_default_trendtracker_workflow_provisioning_is_user_scoped_and_idempotent(tmp_path) -> None:
-    workspace_store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
-    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json", workspace_store=workspace_store)
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json")
     service = StrategyStudioService(
-        workspace_store=workspace_store,
         workflow_store=workflow_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -370,10 +366,8 @@ def test_default_trendtracker_workflow_provisioning_is_user_scoped_and_idempoten
 
 
 def test_workflow_node_config_projection_returns_real_config_while_detail_is_safe(tmp_path) -> None:
-    workspace_store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
-    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json", workspace_store=workspace_store)
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json")
     service = StrategyStudioService(
-        workspace_store=workspace_store,
         workflow_store=workflow_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
@@ -394,7 +388,6 @@ def test_workflow_node_config_projection_returns_real_config_while_detail_is_saf
     asyncio.run(
         workflow_store.save_workflow(
             workflow,
-            source_workspace_id="workspace_1",
             owner_user_id="user_cloud",
             tenant_id="tenant_cloud",
         )
@@ -417,13 +410,11 @@ def test_workflow_node_config_projection_returns_real_config_while_detail_is_saf
 
 
 def test_internal_default_workflow_route_requires_service_secret(tmp_path) -> None:
-    workspace_store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
-    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json", workspace_store=workspace_store)
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json")
     app = FastAPI()
     app.include_router(strategy_studio_api.router)
     app.state.settings = StrategyStudioServiceSettings(cloud_service_shared_secret="shared-secret")
     app.state.strategy_studio_service = StrategyStudioService(
-        workspace_store=workspace_store,
         workflow_store=workflow_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",

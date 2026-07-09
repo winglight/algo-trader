@@ -3129,7 +3129,6 @@ class StudioResearchService:
         created = linked_workflow_id is None
         saved = await service.save_workflow(
             workflow,
-            source_workspace_id=getattr(service._workspace_store.get_workspace(), "workspace_id", None),  # noqa: SLF001
             change_note=f"Generated from research source {source_id}",
         )
         action, updated_source = await self.apply_action(

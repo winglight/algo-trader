@@ -90,10 +90,8 @@ from .repository import (
     StrategyStudioWorkflowDefinitionRepository,
     StrategyStudioWorkflowRunStore,
     StrategyStudioWorkflowRunRepository,
-    StrategyStudioWorkspaceStore,
 )
 from .service import StrategyStudioService
-from .schemas import StrategyStudioWorkspace
 from .workflow_encryption import (
     CloudPlatformWorkflowEncryptionProvider,
     CloudPlatformWorkflowStorageCodec,
@@ -341,7 +339,6 @@ def create_app(
         binding_repository: StrategyStudioBindingRepository | None = None
         run_repository: StrategyStudioWorkflowRunRepository | None = None
         research_repository: StudioResearchRepository | None = None
-        workspace_store: StrategyStudioWorkspaceStore | None = None
         workflow_store: StrategyStudioWorkflowDefinitionStore | None = None
         binding_store: StrategyStudioBindingStore | None = None
         run_store: StrategyStudioWorkflowRunStore | None = None
@@ -412,17 +409,6 @@ def create_app(
             await simulation_ai_evaluation_repository.ensure_schema()
             await monte_carlo_repository.ensure_schema()
             await asset_sim_repository.ensure_compat_schema()
-            workspace_store = StrategyStudioWorkspaceStore(
-                defaults=StrategyStudioWorkspace(
-                    workspaceId=settings.default_workspace_id,
-                    ownerUserId=settings.default_owner_user_id,
-                    tenantId=settings.default_tenant_id,
-                    name=settings.default_workspace_name,
-                    strategyName=settings.default_workspace_strategy_name,
-                ),
-                multi_workspace_enabled=settings.multi_workspace_enabled,
-            )
-            await workspace_store.initialize()
             workflow_encryption_provider: CloudPlatformWorkflowEncryptionProvider | None = None
             workflow_storage_codec = None
             if settings.cloud_platform_url and settings.cloud_service_shared_secret:
@@ -433,19 +419,16 @@ def create_app(
                 workflow_storage_codec = CloudPlatformWorkflowStorageCodec(workflow_encryption_provider)
             workflow_store = StrategyStudioWorkflowDefinitionStore(
                 repository=workflow_repository,
-                workspace_store=workspace_store,
                 workflow_encryption_settings_provider=workflow_encryption_provider,
                 workflow_storage_codec=workflow_storage_codec,
             )
             await workflow_store.initialize()
             binding_store = StrategyStudioBindingStore(
                 repository=binding_repository,
-                workspace_store=workspace_store,
             )
             await binding_store.initialize(workflow_store)
             run_store = StrategyStudioWorkflowRunStore(
                 repository=run_repository,
-                workspace_store=workspace_store,
             )
             await run_store.initialize()
             try:
@@ -572,7 +555,6 @@ def create_app(
                 )
 
             service = StrategyStudioService(
-                workspace_store=workspace_store,
                 workflow_store=workflow_store,
                 binding_store=binding_store,
                 run_store=run_store,

@@ -4,7 +4,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.strategy_studio_service.api import router
-from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
 from src.strategy_studio_service.service import StrategyStudioService
 
 
@@ -12,7 +11,6 @@ def _app(tmp_path) -> FastAPI:
     app = FastAPI()
     app.include_router(router)
     app.state.strategy_studio_service = StrategyStudioService(
-        workspace_store=StrategyStudioWorkspaceStore(tmp_path / "workspace.json"),
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,

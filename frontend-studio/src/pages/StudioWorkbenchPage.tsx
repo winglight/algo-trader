@@ -125,7 +125,6 @@ import {
   type StudioWorkflowVersionSummary,
   type StudioWorkflowValidationIssue,
   type StudioWorkflowValidateResponse,
-  type StudioWorkspaceDetail,
   type StudioRiskSpecSummaryResponse
 } from '@services/studioApi';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -535,7 +534,6 @@ const STAGE_ITEMS: Array<{ id: StageId; label: string; hint: string }> = [
 const CANVAS_NODE_WIDTH = 240;
 const CANVAS_NODE_HEIGHT = 110;
 const DEFAULT_EDGE_PATH = '$';
-const DEFAULT_WORKSPACE_ID = 'guest-default-workspace';
 const WORKFLOW_VERSION_TREE_PAGE_SIZE = 10000;
 
 const formatTime = (value?: string | null): string => {
@@ -3719,9 +3717,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const dispatch = useAppDispatch();
   const { language, setLanguage } = useI18n();
   const activeView = useAppSelector((state) => state.studioShell.activeView);
-  const initialWorkspaceIdRef = useRef<string | null>(
-    typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('workspaceId')
-  );
 
   useEffect(() => {
     dispatch(setActiveView(initialView));
@@ -3731,8 +3726,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [error, setError] = useState<string | null>(null);
   const [agentDialogError, setAgentDialogError] = useState<string | null>(null);
 
-  const [workspace, setWorkspace] = useState<StudioWorkspaceDetail | null>(null);
-  const workspaceOwnerLabel = workspace?.ownerUserId || workspace?.tenantId || 'unknown';
   const [systemInfo, setSystemInfo] = useState<StudioSystemInfo | null>(null);
   const [cloudOverview, setCloudOverview] = useState<CloudPrincipalOverview | null>(null);
   const [cloudSubscription, setCloudSubscription] = useState<CloudSubscriptionSummary | null>(null);
@@ -4278,7 +4271,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     [dispatch, isWorkflowDesignerDirty, selectedWorkflowId]
   );
 
-  const loadWorkspaceWorkflowPage = useCallback(async (_workspaceId: string, page = 1, append = false) => {
+  const loadWorkspaceWorkflowPage = useCallback(async (page = 1, append = false) => {
     if (append) {
       setLoadingMoreWorkspaceWorkflows(true);
     } else {
@@ -4308,7 +4301,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   }, [workspaceWorkflowAvailability, workspaceWorkflowQuery]);
 
   const refreshBase = useCallback(async (preferredWorkflowId?: string | null) => {
-    initialWorkspaceIdRef.current = null;
     const workflowListResponse = await fetchWorkflows({
       availability: workspaceWorkflowAvailability,
       query: workspaceWorkflowQuery || undefined,
@@ -4320,14 +4312,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     const preferredExistingWorkflowId =
       preferredWorkflowId && scopedWorkflowIds.has(preferredWorkflowId) ? preferredWorkflowId : null;
 
-    setWorkspace({
-      workspaceId: DEFAULT_WORKSPACE_ID,
-      ownerUserId: 'user_admin',
-      tenantId: 'tenant_admin',
-      name: 'Workspace',
-      strategyName: 'Workspace',
-      notes: null
-    });
     setWorkflows(workflowListResponse.items);
     setWorkspaceWorkflowItems(workflowListResponse.items);
     setWorkspaceWorkflowPage(workflowListResponse.page ?? 1);
@@ -4378,16 +4362,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             })
             .catch(() => undefined);
         }
-        setWorkspace((current) => ({
-          ...(current ?? {
-            workspaceId: DEFAULT_WORKSPACE_ID,
-            name: 'Workspace',
-            strategyName: 'Workspace',
-            notes: null
-          }),
-          ownerUserId: cloudOverviewResponse.user.id,
-          tenantId: cloudOverviewResponse.tenant.id
-        }));
       }
 
       const cloudSubscriptionResponse = await fetchCloudSubscriptionSummary().catch(() => null);
@@ -4402,7 +4376,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   }, [setLanguage, workspaceWorkflowAvailability, workspaceWorkflowQuery]);
 
   const handleWorkspaceWorkflowScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
-    const workspaceId = workspace?.workspaceId || DEFAULT_WORKSPACE_ID;
     const element = event.currentTarget;
     if (
       loadingWorkspaceWorkflows ||
@@ -4413,13 +4386,12 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     }
     const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
     if (remaining < 80) {
-      void loadWorkspaceWorkflowPage(workspaceId, workspaceWorkflowPage + 1, true).catch(() => undefined);
+      void loadWorkspaceWorkflowPage(workspaceWorkflowPage + 1, true).catch(() => undefined);
     }
   }, [
     loadWorkspaceWorkflowPage,
     loadingMoreWorkspaceWorkflows,
     loadingWorkspaceWorkflows,
-    workspace?.workspaceId,
     workspaceWorkflowItems.length,
     workspaceWorkflowPage,
     workspaceWorkflowTotal
@@ -4635,10 +4607,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setBindingResolution(null);
       setNodeDebugResult(null);
       try {
-        const workspaceId = workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID;
         const [response, specResponse] = await Promise.all([
           fetchWorkflowDetailWithNodeConfigs(selectedWorkflowId),
-          fetchSpecSummary({ workspaceId, workflowId: selectedWorkflowId })
+          fetchSpecSummary({ workflowId: selectedWorkflowId })
         ]);
         if (cancelled) {
           return;
@@ -4666,7 +4637,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     return () => {
       cancelled = true;
     };
-  }, [selectedWorkflowId, workspace?.workspaceId]);
+  }, [selectedWorkflowId]);
 
   useEffect(() => {
     if (!selectedWorkflowId) {
@@ -6349,8 +6320,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     selectedRunNodeDetail,
     setError,
     workflowDraft,
-    workflowRun,
-    workspace?.workspaceId
+    workflowRun
   ]);
 
   const closeAgentDialog = useCallback(() => {
@@ -10737,7 +10707,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
 
   const versionLabel = systemInfo?.displayVersion || (systemInfo?.version ? `v${systemInfo.version}` : 'unknown');
   const systemUpdatedAt = systemInfo?.sourceUpdatedAt || systemInfo?.gitUpdatedAt || systemInfo?.timestamp || '';
-  const workspaceIdLabel = workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID;
   const cloudAccountDisplayName = (
     cloudOverview?.user.displayName ||
     cloudOverview?.user.username ||
@@ -10794,7 +10763,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         action: 'Submit feedback',
         message,
         context: {
-          workspaceId: workspaceIdLabel,
           user: accountUserName,
           version: versionLabel,
         }
@@ -10808,7 +10776,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     } finally {
       setFeedbackSubmitting(false);
     }
-  }, [accountUserName, dispatch, feedbackMessage, feedbackTopic, versionLabel, workspaceIdLabel]);
+  }, [accountUserName, dispatch, feedbackMessage, feedbackTopic, versionLabel]);
 
   const handleLogout = useCallback(async () => {
     setAccountMenuOpen(false);

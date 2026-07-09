@@ -114,16 +114,6 @@ def restore_research_settings(client: StudioClient, original: dict[str, Any] | N
     log["researchSettingsRestored"] = True
 
 
-def selected_workspace_id(client: StudioClient) -> str:
-    response = client.get("/strategy-studio/workspaces")
-    workspace_id = response.get("selectedWorkspaceId")
-    if not workspace_id and response.get("items"):
-        workspace_id = response["items"][0].get("workspaceId")
-    if not workspace_id:
-        raise RuntimeError("Strategy Studio has no workspace to receive generated workflows")
-    return str(workspace_id)
-
-
 def import_research_sources(
     client: StudioClient,
     artifact_dir: Path,
@@ -153,7 +143,6 @@ def import_research_sources(
 def import_workflows(
     client: StudioClient,
     artifact_dir: Path,
-    workspace_id: str,
     candidate_ids: set[str] | None,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
@@ -168,7 +157,6 @@ def import_workflows(
                 f"/strategy-studio/workflows/{urllib.parse.quote(workflow_id)}",
                 {
                     "workflow": workflow,
-                    "sourceWorkspaceId": workspace_id,
                     "changeNote": "Import intraday public-source research candidate workflow for fixed backtest protocol.",
                 },
             )
@@ -442,8 +430,6 @@ def main() -> int:
 
     try:
         log["healthz"] = client.get("/healthz")
-        workspace_id = selected_workspace_id(client)
-        log["workspaceId"] = workspace_id
 
         original_settings = None
         try:
@@ -478,7 +464,7 @@ def main() -> int:
             print(json.dumps({"runDir": str(run_dir), **log}, indent=2, sort_keys=True))
             return 0
 
-        workflow_results = import_workflows(client, artifact_dir, workspace_id, candidate_ids)
+        workflow_results = import_workflows(client, artifact_dir, candidate_ids)
         write_json(run_dir / "workflow_import_results.json", workflow_results)
         log["workflowImport"] = {
             "total": len(workflow_results),

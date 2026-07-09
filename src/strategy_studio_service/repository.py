@@ -1,4 +1,4 @@
-"""Persistence helpers for Strategy Studio workspaces."""
+"""Persistence helpers for Strategy Studio workflows."""
 
 from __future__ import annotations
 
@@ -18,10 +18,6 @@ from .schemas import (
     StrategyStudioWorkflowRunState,
     StrategyStudioWorkflowNodeRun,
     StrategyStudioWorkflowValidationIssue,
-    StrategyStudioWorkspace,
-    StrategyStudioWorkspaceListResponse,
-    StrategyStudioWorkspaceResponse,
-    StrategyStudioWorkspaceSummary,
 )
 from .workflow_encryption import WorkflowStorageState
 from .workflow_encryption import (
@@ -349,11 +345,11 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         self,
         *,
         codec: WorkflowStorageCodec | None = None,
-    ) -> tuple[list[tuple[StrategyStudioWorkflowDefinition, str, str, str, str | None]], str | None, str | None] | None:
+    ) -> tuple[list[tuple[StrategyStudioWorkflowDefinition, str, str, str | None]], str | None, str | None] | None:
         await self._ensure_workflow_version_schema()
         rows = await self.fetch_all(
             """
-            SELECT workflow_id, workflow_json, source_workspace_id, owner_user_id, tenant_id,
+            SELECT workflow_id, workflow_json, owner_user_id, tenant_id,
                    updated_at, storage_mode, encryption_policy_id
             FROM studio_workflow_definitions
             ORDER BY updated_at DESC, workflow_id ASC
@@ -361,11 +357,10 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         )
         if not rows:
             return None
-        items: list[tuple[StrategyStudioWorkflowDefinition, str, str, str, str | None]] = []
+        items: list[tuple[StrategyStudioWorkflowDefinition, str, str, str | None]] = []
         updated_at: str | None = None
         for row in rows:
             raw_json = row.get("workflow_json")
-            source_workspace_id = str(row.get("source_workspace_id") or "").strip()
             owner_user_id = str(row.get("owner_user_id") or "user_admin").strip() or "user_admin"
             tenant_id = str(row.get("tenant_id") or "tenant_admin").strip() or "tenant_admin"
             if owner_user_id == "guest":
@@ -383,7 +378,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             except Exception:
                 continue
             row_updated_at = _normalize_timestamp(row.get("updated_at"))
-            items.append((workflow, source_workspace_id, owner_user_id, tenant_id, row_updated_at))
+            items.append((workflow, owner_user_id, tenant_id, row_updated_at))
             if updated_at is None:
                 updated_at = row_updated_at
         if not items:
@@ -394,7 +389,6 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         self,
         workflow: StrategyStudioWorkflowDefinition,
         *,
-        source_workspace_id: str,
         owner_user_id: str = "user_admin",
         tenant_id: str = "tenant_admin",
         record_version: bool = True,
@@ -442,7 +436,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 """
                 UPDATE studio_workflow_definitions
                 SET name = ?, category = ?, description = ?, status = ?, entry_workflow = ?, current_version = ?,
-                    workflow_json = ?, layout_json = ?, settings_json = ?, source_workspace_id = ?, updated_by = NULL,
+                    workflow_json = ?, layout_json = ?, settings_json = ?, updated_by = NULL,
                     owner_user_id = ?, tenant_id = ?,
                     storage_mode = ?, encryption_policy_id = ?, encrypted_workflow_ref = ?,
                     workflow_ciphertext_hash = ?, plaintext_workflow_hash = ?,
@@ -459,7 +453,6 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                     workflow_json,
                     layout_json,
                     settings_json,
-                    source_workspace_id,
                     owner_user_id,
                     tenant_id,
                     storage_mode,
@@ -475,11 +468,11 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 """
                 INSERT INTO studio_workflow_definitions
                 (workflow_id, name, category, description, status, entry_workflow, current_version,
-                 workflow_json, layout_json, settings_json, source_workspace_id, owner_user_id, tenant_id,
+                 workflow_json, layout_json, settings_json, owner_user_id, tenant_id,
                  storage_mode, encryption_policy_id,
                  encrypted_workflow_ref, workflow_ciphertext_hash, plaintext_workflow_hash,
                  created_by, updated_by, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, UTC_TIMESTAMP(), UTC_TIMESTAMP())
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, UTC_TIMESTAMP(), UTC_TIMESTAMP())
                 """,
                 (
                     workflow.workflow_id,
@@ -492,7 +485,6 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                     workflow_json,
                     layout_json,
                     settings_json,
-                    source_workspace_id,
                     owner_user_id,
                     tenant_id,
                     storage_mode,
@@ -1021,215 +1013,18 @@ class StrategyStudioWorkflowRunRepository(BaseRepository):
         return int(result.rowcount or len(run_ids))
 
 
-class StrategyStudioWorkspaceStore:
-    def __init__(
-        self,
-        path: Path | None = None,
-        *,
-        defaults: StrategyStudioWorkspace | None = None,
-        multi_workspace_enabled: bool = False,
-    ) -> None:
-        self._path = path
-        self._multi_workspace_enabled = multi_workspace_enabled
-        default_workspace = defaults or StrategyStudioWorkspace()
-        self._workspaces: dict[str, StrategyStudioWorkspace] = {
-            default_workspace.workspace_id: default_workspace
-        }
-        self._selected_workspace_id = default_workspace.workspace_id
-        self._updated_at: str | None = None
-
-    @property
-    def updated_at(self) -> str | None:
-        return self._updated_at
-
-    @property
-    def selected_workspace_id(self) -> str | None:
-        return self._selected_workspace_id
-
-    async def initialize(self) -> None:
-        if self._path is None or not self._path.exists():
-            self._updated_at = datetime.now(UTC).isoformat()
-            return
-        try:
-            payload = _parse_config_value(self._path.read_text(encoding="utf-8"))
-        except OSError:
-            payload = {}
-        workspaces, selected_workspace_id = _decode_workspace_payload(payload)
-        if workspaces:
-            self._workspaces = workspaces
-            self._selected_workspace_id = selected_workspace_id
-            self._ensure_selected_workspace()
-        self._updated_at = datetime.now(UTC).isoformat()
-
-    def list_workspaces(self) -> StrategyStudioWorkspaceListResponse:
-        items = [
-            StrategyStudioWorkspaceSummary(
-                workspaceId=workspace.workspace_id,
-                ownerUserId=workspace.owner_user_id,
-                tenantId=workspace.tenant_id,
-                name=workspace.name,
-                strategyName=workspace.strategy_name,
-                boundStrategyId=workspace.binding.strategy_id,
-                boundStrategyName=workspace.binding.strategy_name,
-                online=bool(workspace.binding.online),
-                updatedAt=self._updated_at,
-            )
-            for workspace in self._workspaces.values()
-        ]
-        items.sort(key=lambda item: item.strategy_name.lower())
-        return StrategyStudioWorkspaceListResponse(
-            items=items,
-            selectedWorkspaceId=self._selected_workspace_id,
-        )
-
-    def list_workspace_models(self) -> list[StrategyStudioWorkspace]:
-        return [workspace.model_copy(deep=True) for workspace in self._workspaces.values()]
-
-    def get_workspace(self, workspace_id: str | None = None) -> StrategyStudioWorkspace:
-        resolved_id = self._resolve_workspace_id(workspace_id)
-        workspace = self._workspaces.get(resolved_id)
-        if workspace is None:
-            raise KeyError(resolved_id)
-        return workspace.model_copy(deep=True)
-
-    async def create_workspace(
-        self,
-        *,
-        name: str | None = None,
-        strategy_name: str | None = None,
-    ) -> StrategyStudioWorkspaceResponse:
-        if not self._multi_workspace_enabled and self._workspaces:
-            workspace = self.get_workspace()
-            if isinstance(name, str) and name.strip():
-                workspace.name = name.strip()
-            if isinstance(strategy_name, str) and strategy_name.strip():
-                workspace.strategy_name = strategy_name.strip()
-            return await self.save_workspace(workspace)
-        workspace = StrategyStudioWorkspace()
-        suffix = f"{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}-{uuid4().hex[:6]}"
-        workspace.workspace_id = f"strategy-studio-{suffix}"
-        workspace.name = name.strip() if isinstance(name, str) and name.strip() else workspace.name
-        if isinstance(strategy_name, str) and strategy_name.strip():
-            workspace.strategy_name = strategy_name.strip()
-        else:
-            workspace.strategy_name = f"Strategy Studio {suffix}"
-        self._workspaces[workspace.workspace_id] = workspace
-        self._selected_workspace_id = workspace.workspace_id
-        self._updated_at = await self._persist()
-        return StrategyStudioWorkspaceResponse(workspace=workspace, updatedAt=self._updated_at)
-
-    async def save_workspace(
-        self,
-        workspace: StrategyStudioWorkspace,
-    ) -> StrategyStudioWorkspaceResponse:
-        self._workspaces[workspace.workspace_id] = workspace
-        self._selected_workspace_id = workspace.workspace_id
-        self._updated_at = await self._persist()
-        return StrategyStudioWorkspaceResponse(workspace=workspace, updatedAt=self._updated_at)
-
-    async def delete_workspace(self, workspace_id: str) -> bool:
-        if not self._multi_workspace_enabled:
-            return False
-        if workspace_id not in self._workspaces:
-            return False
-        del self._workspaces[workspace_id]
-        if not self._workspaces:
-            default_workspace = StrategyStudioWorkspace()
-            self._workspaces[default_workspace.workspace_id] = default_workspace
-        self._ensure_selected_workspace(preferred=None)
-        self._updated_at = await self._persist()
-        return True
-
-    async def select_workspace(self, workspace_id: str) -> StrategyStudioWorkspaceResponse:
-        self._selected_workspace_id = self._resolve_workspace_id(workspace_id)
-        self._updated_at = await self._persist()
-        return StrategyStudioWorkspaceResponse(
-            workspace=self.get_workspace(self._selected_workspace_id),
-            updatedAt=self._updated_at,
-        )
-
-    async def delete_workflow(self, workspace_id: str, workflow_id: str) -> bool:
-        workspace = self.get_workspace(workspace_id)
-        remaining = [item for item in workspace.workflow_definitions if item.workflow_id != workflow_id]
-        if len(remaining) == len(workspace.workflow_definitions):
-            return False
-        workflow_runs = {
-            run_id: run
-            for run_id, run in workspace.workflow_runs.items()
-            if run.workflow_id != workflow_id
-        }
-        workspace.workflow_definitions = remaining
-        workspace.workflow_runs = workflow_runs
-        if workspace.selected_workflow_id == workflow_id:
-            workspace.selected_workflow_id = remaining[0].workflow_id if remaining else None
-        await self.save_workspace(workspace)
-        return True
-
-    async def update_stage_run(
-        self,
-        workspace_id: str,
-        *,
-        node_id: str,
-        state: Mapping[str, Any],
-    ) -> StrategyStudioWorkspaceResponse:
-        workspace = self.get_workspace(workspace_id)
-        stage_runs = dict(workspace.stage_runs)
-        stage_runs[node_id] = state  # type: ignore[assignment]
-        workspace.stage_runs = stage_runs
-        return await self.save_workspace(workspace)
-
-    def _resolve_workspace_id(self, workspace_id: str | None) -> str:
-        candidate = workspace_id or self._selected_workspace_id
-        if candidate and candidate in self._workspaces:
-            return candidate
-        self._ensure_selected_workspace(preferred=candidate)
-        if self._selected_workspace_id is None:
-            raise KeyError("No Strategy Studio workspace available")
-        return self._selected_workspace_id
-
-    def _ensure_selected_workspace(self, *, preferred: str | None = None) -> None:
-        if preferred and preferred in self._workspaces:
-            self._selected_workspace_id = preferred
-            return
-        if self._selected_workspace_id in self._workspaces:
-            return
-        self._selected_workspace_id = next(iter(self._workspaces), None)
-
-    async def _persist(self) -> str:
-        self._ensure_selected_workspace()
-        self._updated_at = datetime.now(UTC).isoformat()
-        if self._path is None:
-            return self._updated_at
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "items": [
-                workspace.model_dump(by_alias=True)
-                for workspace in self._workspaces.values()
-            ],
-            "selectedWorkspaceId": self._selected_workspace_id,
-            "updatedAt": self._updated_at,
-        }
-        self._path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        return self._updated_at
-
-
 class StrategyStudioWorkflowDefinitionStore:
     def __init__(
         self,
         path: Path | None = None,
         *,
         repository: _StrategyStudioJsonConfigRepository | None = None,
-        workspace_store: StrategyStudioWorkspaceStore | None = None,
         workflow_encryption_settings_provider: WorkflowEncryptionSettingsProvider | None = None,
         workflow_storage_codec: WorkflowStorageCodec | None = None,
     ) -> None:
         self._path = path
         self._repository = repository
-        self._workspace_store = workspace_store
-        self._items: dict[str, tuple[StrategyStudioWorkflowDefinition, str]] = {}
+        self._items: dict[str, StrategyStudioWorkflowDefinition] = {}
         self._item_owner_scope: dict[str, tuple[str, str]] = {}
         self._item_updated_at: dict[str, str | None] = {}
         self._selected_workflow_id: str | None = None
@@ -1258,40 +1053,31 @@ class StrategyStudioWorkflowDefinitionStore:
                 if loaded is not None:
                     items, selected_workflow_id, updated_at = loaded
                     self._items = {
-                        workflow.workflow_id: (workflow, source_workspace_id)
-                        for workflow, source_workspace_id, _owner_user_id, _tenant_id, _ in items
+                        workflow.workflow_id: workflow
+                        for workflow, _owner_user_id, _tenant_id, _ in items
                     }
                     self._item_owner_scope = {
                         workflow.workflow_id: (owner_user_id, tenant_id)
-                        for workflow, _source_workspace_id, owner_user_id, tenant_id, _ in items
+                        for workflow, owner_user_id, tenant_id, _ in items
                     }
                     self._item_updated_at = {
                         workflow.workflow_id: updated_at
-                        for workflow, _source_workspace_id, _owner_user_id, _tenant_id, updated_at in items
+                        for workflow, _owner_user_id, _tenant_id, updated_at in items
                     }
                     self._selected_workflow_id = selected_workflow_id
                     self._updated_at = updated_at
-                    if self._selected_workflow_id is None and self._workspace_store is not None:
-                        selected_workspace_id = self._workspace_store.selected_workspace_id
-                        if selected_workspace_id is not None:
-                            try:
-                                workspace = self._workspace_store.get_workspace(selected_workspace_id)
-                            except KeyError:
-                                workspace = None
-                            if workspace is not None and workspace.selected_workflow_id:
-                                self._selected_workflow_id = workspace.selected_workflow_id
                     if self._items:
                         return
         self._ensure_selected_workflow()
         await self._persist()
 
-    def list_items(self) -> list[tuple[StrategyStudioWorkflowDefinition, str]]:
-        return [(workflow.model_copy(deep=True), source_workspace_id) for workflow, source_workspace_id in self._items.values()]
+    def list_items(self) -> list[StrategyStudioWorkflowDefinition]:
+        return [workflow.model_copy(deep=True) for workflow in self._items.values()]
 
-    def list_item_records(self) -> list[tuple[StrategyStudioWorkflowDefinition, str, str | None]]:
+    def list_item_records(self) -> list[tuple[StrategyStudioWorkflowDefinition, str | None]]:
         return [
-            (workflow.model_copy(deep=True), source_workspace_id, self._item_updated_at.get(workflow.workflow_id))
-            for workflow, source_workspace_id in self._items.values()
+            (workflow.model_copy(deep=True), self._item_updated_at.get(workflow.workflow_id))
+            for workflow in self._items.values()
         ]
 
     def list_owner_records(self) -> list[tuple[StrategyStudioWorkflowDefinition, str, str, str | None]]:
@@ -1302,13 +1088,13 @@ class StrategyStudioWorkflowDefinitionStore:
                 self._item_owner_scope.get(workflow.workflow_id, ("user_admin", "tenant_admin"))[1],
                 self._item_updated_at.get(workflow.workflow_id),
             )
-            for workflow, _source_workspace_id in self._items.values()
+            for workflow in self._items.values()
         ]
 
     def workflow_owner_scope(self, workflow_id: str) -> tuple[str, str]:
         return self._item_owner_scope.get(workflow_id, ("user_admin", "tenant_admin"))
 
-    def get_workflow(self, workflow_id: str | None = None) -> tuple[StrategyStudioWorkflowDefinition, str]:
+    def get_workflow(self, workflow_id: str | None = None) -> StrategyStudioWorkflowDefinition:
         if workflow_id is not None:
             if workflow_id not in self._items:
                 raise KeyError(workflow_id)
@@ -1320,20 +1106,19 @@ class StrategyStudioWorkflowDefinitionStore:
             resolved_id = self._selected_workflow_id
         if not resolved_id or resolved_id not in self._items:
             raise KeyError(workflow_id or "workflow")
-        workflow, source_workspace_id = self._items[resolved_id]
-        return workflow.model_copy(deep=True), source_workspace_id
+        workflow = self._items[resolved_id]
+        return workflow.model_copy(deep=True)
 
     async def save_workflow(
         self,
         workflow: StrategyStudioWorkflowDefinition,
         *,
-        source_workspace_id: str,
         owner_user_id: str = "user_admin",
         tenant_id: str = "tenant_admin",
         record_version: bool = True,
         change_note: str | None = None,
     ) -> str:
-        self._items[workflow.workflow_id] = (workflow.model_copy(deep=True), source_workspace_id)
+        self._items[workflow.workflow_id] = workflow.model_copy(deep=True)
         if owner_user_id == "guest":
             owner_user_id = "user_admin"
         if tenant_id == "public-cloud":
@@ -1346,7 +1131,6 @@ class StrategyStudioWorkflowDefinitionStore:
             storage_payload = await self._workflow_storage_codec.encode_for_storage(workflow, settings=settings)
             self._updated_at = await self._repository.save_workflow(
                 workflow,
-                source_workspace_id=source_workspace_id,
                 owner_user_id=owner_user_id,
                 tenant_id=tenant_id,
                 record_version=record_version,
@@ -1403,7 +1187,7 @@ class StrategyStudioWorkflowDefinitionStore:
                 version,
                 codec=self._workflow_storage_codec,
             )
-        workflow, _ = self.get_workflow(workflow_id)
+        workflow = self.get_workflow(workflow_id)
         if version != 1:
             raise KeyError(workflow_id)
         return workflow, self._updated_at
@@ -1419,13 +1203,12 @@ class StrategyStudioWorkflowDefinitionStore:
                 version,
                 codec=self._workflow_storage_codec,
             )
-            _, source_workspace_id = self.get_workflow(workflow_id)
-            self._items[workflow_id] = (workflow.model_copy(deep=True), source_workspace_id)
+            self._items[workflow_id] = workflow.model_copy(deep=True)
             self._updated_at = updated_at or datetime.now(UTC).isoformat()
             self._item_updated_at[workflow_id] = self._updated_at
             return workflow, self._updated_at
         workflow, updated_at = await self.get_workflow_version(workflow_id, version)
-        self._items[workflow_id] = (workflow.model_copy(deep=True), self._items[workflow_id][1])
+        self._items[workflow_id] = workflow.model_copy(deep=True)
         self._updated_at = updated_at or self._updated_at
         self._item_updated_at[workflow_id] = self._updated_at
         return workflow, self._updated_at
@@ -1467,7 +1250,7 @@ class StrategyStudioWorkflowDefinitionStore:
                 workflow = StrategyStudioWorkflowDefinition.model_validate(raw_workflow)
             except Exception:
                 continue
-            self._items[workflow.workflow_id] = (workflow, "")
+            self._items[workflow.workflow_id] = workflow
             self._item_owner_scope[workflow.workflow_id] = ("user_admin", "tenant_admin")
 
     async def _persist(self) -> str:
@@ -1480,18 +1263,17 @@ class StrategyStudioWorkflowDefinitionStore:
                     "ownerUserId": self.workflow_owner_scope(workflow.workflow_id)[0],
                     "tenantId": self.workflow_owner_scope(workflow.workflow_id)[1],
                 }
-                for workflow, _source_workspace_id in self._items.values()
+                for workflow in self._items.values()
             ],
             "updatedAt": self._updated_at,
         }
         if self._repository is not None:
             if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
                 latest_updated_at: str | None = None
-                for workflow, source_workspace_id in self._items.values():
+                for workflow in self._items.values():
                     owner_user_id, tenant_id = self.workflow_owner_scope(workflow.workflow_id)
                     latest_updated_at = await self._repository.save_workflow(
                         workflow,
-                        source_workspace_id=source_workspace_id,
                         owner_user_id=owner_user_id,
                         tenant_id=tenant_id,
                     )
@@ -1508,11 +1290,9 @@ class StrategyStudioBindingStore:
         path: Path | None = None,
         *,
         repository: _StrategyStudioJsonConfigRepository | None = None,
-        workspace_store: StrategyStudioWorkspaceStore | None = None,
     ) -> None:
         self._path = path
         self._repository = repository
-        self._workspace_store = workspace_store
         self._bindings: dict[str, StrategyStudioBinding] = {}
         self._updated_at: str | None = None
 
@@ -1529,10 +1309,6 @@ class StrategyStudioBindingStore:
                     items, updated_at = loaded
                     self._bindings = items
                     self._updated_at = updated_at
-        if not self._bindings and self._workspace_store is not None:
-            for workflow, source_workspace_id in workflow_store.list_items():
-                workspace = self._workspace_store.get_workspace(source_workspace_id)
-                self._bindings[workflow.workflow_id] = workspace.binding
         if loaded is None and self._bindings:
             await self._persist()
 
@@ -1597,11 +1373,9 @@ class StrategyStudioWorkflowRunStore:
         path: Path | None = None,
         *,
         repository: _StrategyStudioJsonConfigRepository | None = None,
-        workspace_store: StrategyStudioWorkspaceStore | None = None,
     ) -> None:
         self._path = path
         self._repository = repository
-        self._workspace_store = workspace_store
         self._runs: dict[str, StrategyStudioWorkflowRunState] = {}
         self._updated_at: str | None = None
 
@@ -1620,10 +1394,6 @@ class StrategyStudioWorkflowRunStore:
                     self._updated_at = updated_at
                     if self._runs:
                         return
-        if not self._runs and self._workspace_store is not None:
-            for workspace in self._workspace_store.list_workspace_models():
-                for run_id, run in workspace.workflow_runs.items():
-                    self._runs[run_id] = run
         if loaded is None and self._runs:
             await self._persist()
 
@@ -1795,37 +1565,6 @@ def _parse_utc_datetime(value: Any) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
-
-
-def _decode_workspace_payload(
-    payload: Mapping[str, Any],
-) -> tuple[dict[str, StrategyStudioWorkspace], str | None]:
-    items_payload = payload.get("items")
-    workspaces: dict[str, StrategyStudioWorkspace] = {}
-    selected_workspace_id = (
-        str(payload.get("selectedWorkspaceId")).strip()
-        if payload.get("selectedWorkspaceId") is not None
-        else None
-    )
-    if isinstance(items_payload, list):
-        for item in items_payload:
-            if not isinstance(item, Mapping):
-                continue
-            try:
-                workspace = StrategyStudioWorkspace.model_validate(item)
-            except Exception:
-                continue
-            workspaces[workspace.workspace_id] = workspace
-    else:
-        workspace_payload = payload.get("workspace", payload)
-        if isinstance(workspace_payload, Mapping):
-            try:
-                workspace = StrategyStudioWorkspace.model_validate(workspace_payload)
-                workspaces[workspace.workspace_id] = workspace
-                selected_workspace_id = workspace.workspace_id
-            except Exception:
-                pass
-    return workspaces, selected_workspace_id
 
 
 def _normalize_timestamp(value: Any) -> str | None:

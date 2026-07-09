@@ -37,7 +37,6 @@ class StrategySpecMetadata(BaseModel):
     workflow_id: str = Field(alias="workflowId")
     name: str
     schema_version: str = Field(default="2020-12", alias="schemaVersion")
-    source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
     owner: str | None = None
     tags: list[str] = Field(default_factory=list)
     generated_at: str | None = Field(default=None, alias="generatedAt")

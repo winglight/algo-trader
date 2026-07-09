@@ -170,7 +170,6 @@ def _vector_workflow_payload(workflow_id: str) -> dict[str, Any]:
 class _StudioService:
     def __init__(self) -> None:
         self._workflow_engine = StrategyStudioWorkflowEngine()
-        self._workspace_store = SimpleNamespace(get_workspace=lambda: SimpleNamespace(workspace_id="workspace-test"))
         self.saved_workflow: StrategyStudioWorkflowDefinition | None = None
 
     async def save_workflow(self, workflow: StrategyStudioWorkflowDefinition, **_kwargs: Any) -> Any:
