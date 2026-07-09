@@ -79,7 +79,6 @@ CLOUD_TO_LOCAL_SERVICE_MAP = {
     "orders": ["orders", "broker_runner"],
     "risk": ["risk"],
     "strategy": ["strategy"],
-    "studio": ["strategy_studio", "strategy_spec"],
     "agents": ["agents"],
     "audit": ["audit"],
     "simulation": ["simulation"],
@@ -279,8 +278,13 @@ def _service_policies(allowed_services: list[str]) -> dict[str, dict[str, Any]]:
 def _local_services_from_cloud(cloud_services: list[Any]) -> list[str]:
     result: list[str] = []
     for item in cloud_services:
-        token = normalize_service_name(str(item))
-        mapped = CLOUD_TO_LOCAL_SERVICE_MAP.get(token, [token])
+        raw_token = str(item).strip()
+        cloud_token = raw_token.lower().replace("-", "_")
+        normalized_token = normalize_service_name(raw_token)
+        mapped = CLOUD_TO_LOCAL_SERVICE_MAP.get(
+            cloud_token,
+            CLOUD_TO_LOCAL_SERVICE_MAP.get(normalized_token, [normalized_token]),
+        )
         for service in mapped:
             normalized = normalize_service_name(service)
             if normalized and normalized not in result:

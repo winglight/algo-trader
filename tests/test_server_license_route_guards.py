@@ -19,6 +19,7 @@ from src.server.routes import simulation as simulation_routes
 from src.server.routes import strategy as strategy_routes
 from src.server.routes import strategy_spec as strategy_spec_routes
 from src.server.routes import strategy_studio as strategy_studio_routes
+from src.server.license import is_service_licensed
 from src.server.security import AuthenticatedUser
 
 
@@ -74,6 +75,29 @@ def _manager_without_services(tmp_path) -> LocalLicenseManager:
     }
     manager.save_state(state)
     return manager
+
+
+def test_license_gate_refreshes_cloud_runtime_lease_before_denying(tmp_path, monkeypatch) -> None:
+    manager = _manager_without_services(tmp_path)
+    state = manager.load_state()
+    state["cloud_authorization"] = {
+        "enabled": True,
+        "gateway_url": "https://ati-gateway.broyustudio.com",
+        "environment_id": "env_cloud",
+        "runtime_lease_id": "lease_cloud",
+        "runtime_access_token": "runtime-token",
+    }
+    manager.save_state(state)
+    request = _request_with_license_manager(manager)
+
+    def _heartbeat_runtime_lease(self: LocalLicenseManager) -> dict[str, object]:
+        refreshed = self.load_state()
+        refreshed["allowed_services"] = ["strategy_spec"]
+        return self.save_state(refreshed)
+
+    monkeypatch.setattr(LocalLicenseManager, "heartbeat_runtime_lease", _heartbeat_runtime_lease)
+
+    assert is_service_licensed(request, "strategy_spec") is True
 
 
 def _test_user() -> AuthenticatedUser:

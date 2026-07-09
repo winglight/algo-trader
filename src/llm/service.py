@@ -935,11 +935,18 @@ class LlmService:
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.get(target_url, headers=headers)
-            payload = _safe_parse_json(response.text)
-            message = _extract_health_message(payload)
-            status_value = _extract_health_status(payload)
-            payload_reports_error = status_value in {"error", "failed", "unhealthy", "disconnected"}
-            ok = bool(response.is_success) and not payload_reports_error
+            raw_text = response.text.strip()
+            payload = _safe_parse_json(raw_text)
+            if payload is None:
+                status_value = _extract_text_health_status(raw_text)
+                connected = _extract_text_health_connected(raw_text)
+                ok = bool(response.is_success) and status_value == "ok" and bool(connected)
+                message = raw_text or None
+            else:
+                message = _extract_health_message(payload)
+                status_value = _extract_health_status(payload)
+                payload_reports_error = status_value in {"error", "failed", "unhealthy", "disconnected"}
+                ok = bool(response.is_success) and not payload_reports_error
             if not ok and not message:
                 message = f"Health check failed with status {response.status_code}"
             return {
@@ -947,15 +954,19 @@ class LlmService:
                 "status_code": response.status_code,
                 "url": target_url,
                 "message": message or ("ok" if ok else "Health check failed"),
-                "payload": payload if payload is not None else response.text.strip() or None,
+                "payload": payload if payload is not None else raw_text or None,
             }
         except Exception as exc:  # noqa: BLE001
+            error_message = str(exc).strip() or exc.__class__.__name__
             return {
                 "ok": False,
                 "status_code": None,
                 "url": target_url,
-                "message": str(exc) or "Health check failed",
-                "payload": None,
+                "message": error_message,
+                "payload": {
+                    "error_type": exc.__class__.__name__,
+                    "error": error_message,
+                },
             }
 
 
@@ -1560,6 +1571,25 @@ def _extract_health_status(payload: Any) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip().lower()
     return None
+
+
+def _extract_text_health_status(text: str) -> str | None:
+    match = re.search(r"\bHealth\s*:\s*([^|\n\r]+)", str(text or ""), flags=re.IGNORECASE)
+    if not match:
+        return None
+    return match.group(1).strip().lower()
+
+
+def _extract_text_health_connected(text: str) -> list[str] | None:
+    match = re.search(r"\bConnected\s*:\s*\[([^\]]*)\]", str(text or ""), flags=re.IGNORECASE)
+    if not match:
+        return None
+    items: list[str] = []
+    for raw_item in match.group(1).split(","):
+        item = raw_item.strip().strip("\"'")
+        if item:
+            items.append(item)
+    return items
 
 
 def _extract_attachments_from_variables(

@@ -30,7 +30,18 @@ def get_license_snapshot(request: Request) -> dict[str, Any]:
 
 
 def is_service_licensed(request: Request, service_name: str) -> bool:
-    return get_license_manager(request).is_service_allowed(service_name)
+    manager = get_license_manager(request)
+    if manager.is_service_allowed(service_name):
+        return True
+    snapshot = manager.snapshot()
+    cloud_authorization = snapshot.get("cloud_authorization")
+    if not isinstance(cloud_authorization, dict) or not cloud_authorization.get("enabled"):
+        return False
+    try:
+        manager.heartbeat_runtime_lease()
+    except Exception:
+        return False
+    return manager.is_service_allowed(service_name)
 
 
 def require_service_license(request: Request, service_name: str, *, label: str | None = None) -> None:

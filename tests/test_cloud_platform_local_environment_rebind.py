@@ -40,6 +40,15 @@ def _principal() -> Principal:
     )
 
 
+def _principal_with_strategy_spec() -> Principal:
+    principal = _principal()
+    principal.entitlements = {
+        **principal.entitlements,
+        "local_trading.services": ["strategy_spec"],
+    }
+    return principal
+
+
 def test_rebinding_local_environment_revokes_old_runtime_credentials() -> None:
     store = MemoryPlatformStateStore()
     principal = _principal()
@@ -110,3 +119,42 @@ def test_rebinding_local_environment_revokes_old_runtime_credentials() -> None:
         principal=principal,
         lease_id=second_lease["id"],
     )["id"] == second_lease["id"]
+
+
+def test_runtime_lease_renew_and_heartbeat_refresh_current_entitlements() -> None:
+    store = MemoryPlatformStateStore()
+    principal = _principal()
+    environment = store.bind_local_environment(
+        principal=principal,
+        fingerprint="sha256:fingerprint",
+        name="Local install",
+        metadata={"installId": "inst_1"},
+    )
+    lease = store.issue_runtime_lease(
+        principal=principal,
+        environment_id=environment["id"],
+    )
+
+    assert "strategy_spec" not in lease["allowedServices"]
+
+    upgraded_principal = _principal_with_strategy_spec()
+    heartbeat = store.heartbeat_runtime_lease(
+        principal=upgraded_principal,
+        lease_id=lease["id"],
+    )
+    assert "strategy_spec" in heartbeat["allowedServices"]
+    assert heartbeat["entitlements"]["local_trading.services"] == ["strategy_spec"]
+
+    state = store.read()
+    for item in state["localRuntimeLeases"]:
+        if item["id"] == lease["id"]:
+            item["allowedServices"] = ["core"]
+            item["entitlements"] = {"local_trading.enabled": True}
+    store.write(state)
+
+    renewed = store.renew_runtime_lease(
+        principal=upgraded_principal,
+        lease_id=lease["id"],
+    )
+    assert "strategy_spec" in renewed["allowedServices"]
+    assert renewed["entitlements"]["local_trading.services"] == ["strategy_spec"]
