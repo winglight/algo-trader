@@ -13,6 +13,14 @@ from src.common.risk_runtime import (
 _RUNTIME_RISK_SMOKE_PARAMS = {
     "daily_trade_limit": {"maxTradesPerDay": 10},
     "time_window_gate": {"allowedWindows": [{"start": "00:00", "end": "23:59"}]},
+    "market_close_protection": {
+        "timezone": "America/New_York",
+        "marketCloseTime": "17:00",
+        "marketReopenTime": "18:00",
+        "noEntryBeforeCloseMinutes": 60,
+        "forceCloseBeforeCloseMinutes": 30,
+        "forceClosePosition": True,
+    },
     "loss_streak_gate": {"maxLossStreak": 3},
     "event_blackout_gate": {"windows": []},
     "cooldown_after_order": {"cooldownSeconds": 60},
@@ -99,6 +107,91 @@ def test_runtime_risk_rule_daily_trade_limit_blocks_after_count() -> None:
     assert result is not None
     assert result["decision"] == "block"
     assert result["metrics"]["currentTradesForDay"] == 1
+
+
+def test_market_close_protection_blocks_entries_and_flattens_before_mnq_break() -> None:
+    rule = {
+        "ruleId": "market_close_protection.default",
+        "type": "market_close_protection",
+        "params": {
+            "timezone": "America/New_York",
+            "marketCloseTime": "17:00",
+            "marketReopenTime": "18:00",
+            "noEntryBeforeCloseMinutes": 60,
+            "forceCloseBeforeCloseMinutes": 30,
+            "forceClosePosition": True,
+        },
+    }
+
+    before_cutoff = evaluate_runtime_risk_rule(
+        rule,
+        scope="preEntry",
+        signal={"timestamp": "2026-07-08T19:59:00+00:00"},
+    )
+    no_entry = evaluate_runtime_risk_rule(
+        rule,
+        scope="preEntry",
+        signal={"timestamp": "2026-07-08T20:00:00+00:00"},
+    )
+    flatten = evaluate_runtime_risk_rule(
+        rule,
+        scope="position",
+        signal={"timestamp": "2026-07-08T20:30:00+00:00"},
+    )
+    reopened = evaluate_runtime_risk_rule(
+        rule,
+        scope="preEntry",
+        signal={"timestamp": "2026-07-08T22:00:00+00:00"},
+    )
+
+    assert before_cutoff is not None and before_cutoff["decision"] == "allow"
+    assert no_entry is not None and no_entry["decision"] == "block"
+    assert no_entry["metrics"]["localTimestamp"].startswith("2026-07-08T16:00:00")
+    assert flatten is not None and flatten["decision"] == "block"
+    assert flatten["action"] == "flatten"
+    assert reopened is not None and reopened["decision"] == "allow"
+
+
+def test_market_close_protection_uses_symbol_specific_sessions() -> None:
+    rule = {
+        "ruleId": "market_close_protection.default",
+        "type": "market_close_protection",
+        "params": {
+            "sessions": [
+                {
+                    "symbols": ["MNQ", "MES"],
+                    "timezone": "America/New_York",
+                    "marketCloseTime": "17:00",
+                    "marketReopenTime": "18:00",
+                },
+                {
+                    "symbols": ["SPY", "QQQ"],
+                    "timezone": "America/New_York",
+                    "marketCloseTime": "16:00",
+                    "marketReopenTime": "09:30",
+                },
+            ],
+            "noEntryBeforeCloseMinutes": 60,
+            "forceCloseBeforeCloseMinutes": 30,
+            "forceClosePosition": True,
+        },
+    }
+
+    spy_blocked = evaluate_runtime_risk_rule(
+        rule,
+        scope="preEntry",
+        signal={"symbol": "SPY", "timestamp": "2026-07-08T19:00:00+00:00"},
+    )
+    mnq_allowed = evaluate_runtime_risk_rule(
+        rule,
+        scope="preEntry",
+        signal={"symbol": "MNQ", "timestamp": "2026-07-08T19:00:00+00:00"},
+    )
+
+    assert spy_blocked is not None and spy_blocked["decision"] == "block"
+    assert spy_blocked["metrics"]["marketCloseTime"] == "16:00"
+    assert mnq_allowed is not None and mnq_allowed["decision"] == "allow"
+    assert mnq_allowed["metrics"]["marketCloseTime"] == "17:00"
 
 
 def test_runtime_risk_rule_cooldown_after_order_is_side_aware() -> None:

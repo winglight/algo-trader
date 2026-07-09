@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.common.market_data.api import MarketDataServiceResponseError
+from src.common.market_data.api import MarketDataServiceResponseError, MarketDataServiceUnavailable
 from src.common.schemas import (
     StrategyPackageBundle,
     StrategyPackageManifest,
@@ -2194,6 +2194,41 @@ async def test_runtime_update_payload_recovers_market_data_subscription_state() 
 
 
 @pytest.mark.asyncio
+async def test_runtime_update_payload_uses_reloaded_deployment_after_subscription_recovery() -> None:
+    initial_deployment = _deployment_row(deployment_id=8)
+    repository = _RuntimeLogPublishRepository(initial_deployment)
+    publisher = _FakeEventPublisher()
+    service = StrategySpecService(repository=repository, event_publisher=publisher)
+    binding = {
+        "subscriptionId": "MNQ|bar_5m",
+        "symbol": "MNQ",
+        "stream": "bars",
+        "timeframe": "5m",
+        "historyLookback": "300 bars",
+        "realtimeRequired": True,
+        "metadata": {},
+    }
+
+    async def _get_runtime_log_groups(_deployment_id: int, **_kwargs):
+        repository.deployment = {
+            **repository.deployment,
+            "subscription_bindings": [dict(binding)],
+            "runtime_state": {
+                **dict(repository.deployment.get("runtime_state") or {}),
+                "subscriptionBindingCount": 1,
+            },
+        }
+        return StrategySpecRuntimeLogGroupsResponse()
+
+    service.get_runtime_log_groups = _get_runtime_log_groups  # type: ignore[method-assign]
+
+    await service._publish_runtime_update(initial_deployment, reason="test")
+
+    payload = publisher.messages[0][1]
+    assert payload["deployment"]["subscriptionBindings"] == [binding]
+
+
+@pytest.mark.asyncio
 async def test_signal_rule_engine_emits_runtime_contract_identity() -> None:
     engine = StrategyStudioWorkflowEngine()
     workflow = StrategyStudioWorkflowDefinition(
@@ -2435,7 +2470,7 @@ async def test_runtime_strategy_signal_uses_prepared_future_contract_identity() 
 
 
 @pytest.mark.asyncio
-async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
+async def test_runtime_loop_executes_only_when_new_bar_arrives(monkeypatch) -> None:
     deployment = {
         "deployment_id": 3,
         "package_id": 3,
@@ -2464,8 +2499,10 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
         {
             history_cache_bar_key("MNQ", "bar_5m"): [
                 {
-                    "timestamp": "2026-05-19T01:05:00+00:00",
-                    "time": "2026-05-19T01:05:00+00:00",
+                    "timestamp": "2026-05-19T01:00:00+00:00",
+                    "time": "2026-05-19T01:00:00+00:00",
+                    "end": "2026-05-19T01:05:00+00:00",
+                    "is_closed": True,
                     "open": 1,
                     "high": 1,
                     "low": 1,
@@ -2498,7 +2535,11 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
 
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
-    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        strategy_spec_service_module.StrategyStudioWorkflowEngine,
+        "run",
+        _workflow_run,
+    )
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
         execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
@@ -2513,8 +2554,10 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
 
     redis_manager.client.lists[history_cache_bar_key("MNQ", "bar_5m")].append(
         {
-            "timestamp": "2026-05-19T01:10:00+00:00",
-            "time": "2026-05-19T01:10:00+00:00",
+            "timestamp": "2026-05-19T01:05:00+00:00",
+            "time": "2026-05-19T01:05:00+00:00",
+            "end": "2026-05-19T01:10:00+00:00",
+            "is_closed": True,
             "open": 1,
             "high": 1,
             "low": 1,
@@ -2529,6 +2572,185 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
     assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
         "MNQ|bar_5m": "2026-05-19T01:10:00+00:00"
     }
+
+
+@pytest.mark.asyncio
+async def test_runtime_loop_processes_cached_bar_when_subscription_control_plane_unavailable(
+    monkeypatch,
+) -> None:
+    deployment = {
+        "deployment_id": 46,
+        "package_id": 3,
+        "version_id": 3,
+        "package_key": "pkg-key",
+        "package_name": "TrendTracker 2.0 Pro MNQ 5m Research Workflow",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "30d",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    redis_manager = _FakeRedisManager(
+        {
+            history_cache_bar_key("MNQ", "bar_5m"): [
+                {
+                    "timestamp": "2026-05-19T01:10:00+00:00",
+                    "time": "2026-05-19T01:10:00+00:00",
+                    "end": "2026-05-19T01:15:00+00:00",
+                    "is_closed": True,
+                    "open": 1,
+                    "high": 1,
+                    "low": 1,
+                    "close": 1,
+                    "volume": 1,
+                }
+            ]
+        }
+    )
+    service = StrategySpecService(
+        repository=repository,
+        redis_manager=redis_manager,  # type: ignore[arg-type]
+    )
+
+    async def _ensure_runtime_projection(current: dict):
+        return current
+
+    async def _ensure_market_data_subscriptions(*_args, **_kwargs):
+        raise MarketDataServiceUnavailable("Market data client base URL is not configured")
+
+    workflow_runs: list[dict] = []
+
+    async def _workflow_run(*_args, **kwargs):
+        workflow_runs.append(dict(kwargs.get("variables") or {}))
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={"signals": []},
+        )
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        strategy_spec_service_module.StrategyStudioWorkflowEngine,
+        "run",
+        _workflow_run,
+    )
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+
+    await service._run_deployment_once(46)
+
+    assert len(workflow_runs) == 1
+    assert workflow_runs[0]["timeframe"] == "5m"
+    assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
+        "MNQ|bar_5m": "2026-05-19T01:15:00+00:00"
+    }
+    assert any(
+        event.get("event_name") == "strategy_spec.runtime.recoverable_error"
+        for event in repository.events
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_projection_preserves_existing_subscription_bindings() -> None:
+    existing_binding = {
+        "subscriptionId": "MNQ|bar_5m",
+        "symbol": "MNQ",
+        "stream": "bars",
+        "timeframe": "5m",
+        "historyLookback": "300 bars",
+        "realtimeRequired": True,
+        "metadata": {},
+    }
+    deployment = {
+        "deployment_id": 48,
+        "package_id": 3,
+        "version_id": 3,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Projection",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-48",
+        "started_at": "2026-05-19T01:00:00+00:00",
+        "last_heartbeat_at": "2026-05-19T01:00:00+00:00",
+        "subscription_bindings": [dict(existing_binding)],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    service = StrategySpecService(repository=repository)
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    async def _ensure_events(**_kwargs):
+        return None
+
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service._build_subscription_bindings = lambda *_args, **_kwargs: []  # type: ignore[method-assign]
+    service._build_runtime_state = lambda _bundle, **kwargs: {  # type: ignore[method-assign]
+        "subscriptionBindingCount": len(kwargs["subscription_bindings"]),
+        "subscriptionIds": [
+            item["subscriptionId"] for item in kwargs["subscription_bindings"]
+        ],
+    }
+    service._ensure_runtime_events_for_deployment = _ensure_events  # type: ignore[method-assign]
+
+    updated = await service._ensure_runtime_projection(deployment, force=True)
+
+    assert repository.deployment["subscription_bindings"] == [existing_binding]
+    assert updated["subscription_bindings"] == [existing_binding]
+    assert repository.deployment["runtime_state"]["subscriptionBindingCount"] == 1
+
+
+@pytest.mark.asyncio
+async def test_mark_market_data_subscriptions_ensured_does_not_overwrite_existing_bindings() -> None:
+    existing_binding = {
+        "subscriptionId": "MNQ|bar_5m",
+        "symbol": "MNQ",
+        "stream": "bars",
+        "timeframe": "5m",
+        "historyLookback": "300 bars",
+        "realtimeRequired": True,
+        "metadata": {},
+    }
+    deployment = {
+        "deployment_id": 49,
+        "package_id": 3,
+        "version_id": 3,
+        "runtime_state": {},
+        "subscription_bindings": [dict(existing_binding)],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    service = StrategySpecService(repository=repository)
+
+    updated = await service._mark_market_data_subscriptions_ensured(
+        deployment,
+        subscription_bindings=[],
+    )
+
+    assert repository.deployment["subscription_bindings"] == [existing_binding]
+    assert updated["subscription_bindings"] == [existing_binding]
+    assert repository.deployment["runtime_state"]["subscriptionOwnerId"] == "spec-deployment:49"
 
 
 @pytest.mark.asyncio
@@ -4348,6 +4570,76 @@ async def test_runtime_log_groups_clears_stale_recovery_state_when_subscription_
 
 
 @pytest.mark.asyncio
+async def test_runtime_log_groups_wakes_unprocessed_live_push() -> None:
+    now = datetime.now(timezone.utc)
+    deployment = {
+        "deployment_id": 47,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Stale Processing",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_5m": (now - timedelta(minutes=30)).isoformat(),
+            }
+        },
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-stale-processing",
+        "last_heartbeat_at": (now - timedelta(minutes=20)).isoformat(),
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _SubscriptionSnapshotClient(
+        [
+            {
+                "subscription_id": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:47",
+                        "source": "strategy_spec_runtime",
+                        "timeframe": "5m",
+                        "subscribed_at": (now - timedelta(hours=1)).isoformat(),
+                        "pushed_at": now.isoformat(),
+                    }
+                ],
+            }
+        ]
+    )
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+    calls: list[int] = []
+
+    async def _wake_unprocessed(current: dict, rows: list[dict]) -> bool:
+        calls.append(int(current["deployment_id"]))
+        assert rows[0]["payload"]["status"] == "stale"
+        assert rows[0]["payload"]["processedUpdateDue"] is True
+        return True
+
+    service._wake_runtime_for_unprocessed_live_pushes = _wake_unprocessed  # type: ignore[method-assign]
+
+    response = await service.get_runtime_log_groups(47, limit=4)
+
+    assert calls == [47]
+    assert response.subscription[0].event_name == "subscription.stale"
+
+
+@pytest.mark.asyncio
 async def test_deployment_detail_runtime_logs_enable_market_data_recovery() -> None:
     deployment = _deployment_row(deployment_id=45, version_id=7)
     repository = _RuntimeTriggerRepository(deployment)
@@ -4377,6 +4669,53 @@ async def test_deployment_detail_runtime_logs_enable_market_data_recovery() -> N
     assert response.deployment.deployment_id == 45
     assert captured_runtime_log_kwargs["recover_market_data"] is True
     assert captured_runtime_log_kwargs["load_history_snapshots"] is True
+
+
+@pytest.mark.asyncio
+async def test_deployment_detail_returns_rebuilt_subscription_bindings() -> None:
+    deployment = _deployment_row(deployment_id=41, version_id=7)
+    deployment["status"] = "running"
+    deployment["symbol_override"] = "MNQ"
+    deployment["run_id"] = "spec-deployment-empty-bindings"
+    deployment["subscription_bindings"] = []
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _RecoveringSubscriptionClient()
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+
+    async def _get_bundle(*_args, **_kwargs):
+        return _bundle_with_exit_engine()
+
+    async def _build_performance_detail(**kwargs):
+        return StrategySpecPerformanceDetailResponse(
+            scope=str(kwargs.get("scope") or "deployment"),
+            deploymentId=41,
+        )
+
+    async def _sync_history_cache_targets(*_args, **_kwargs):
+        return None
+
+    binding = {
+        "subscriptionId": "MNQ|bar_5m",
+        "symbol": "MNQ",
+        "stream": "bars",
+        "timeframe": "5m",
+        "historyLookback": "300 bars",
+        "realtimeRequired": True,
+        "metadata": {},
+    }
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service._build_performance_detail = _build_performance_detail  # type: ignore[method-assign]
+    service._build_subscription_bindings = lambda *_args, **_kwargs: [dict(binding)]  # type: ignore[method-assign]
+    service._sync_history_cache_targets = _sync_history_cache_targets  # type: ignore[method-assign]
+
+    response = await service.get_deployment_detail(41)
+
+    assert len(market_data_client.started) == 1
+    assert response.deployment.subscription_bindings[0]["subscriptionId"] == "MNQ|bar_5m"
+    assert response.runtime_log_groups.subscription[0].payload["status"] == "active"
 
 
 @pytest.mark.asyncio

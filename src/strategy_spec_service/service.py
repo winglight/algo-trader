@@ -759,16 +759,23 @@ class StrategySpecService:
         runtime_state["subscriptionsEnsuredAt"] = datetime.now(timezone.utc).isoformat()
         runtime_state["subscriptionOwnerId"] = self._deployment_owner_id(deployment_id)
         runtime_state["subscriptionSource"] = _MARKET_DATA_SUBSCRIPTION_SOURCE
+        existing_bindings = [
+            dict(item)
+            for item in list(deployment.get("subscription_bindings") or [])
+            if isinstance(item, Mapping)
+        ]
+        should_persist_bindings = not existing_bindings
+        effective_bindings = existing_bindings or subscription_bindings
         updated_deployment = {
             **deployment,
             "runtime_state": runtime_state,
-            "subscription_bindings": subscription_bindings,
+            "subscription_bindings": effective_bindings,
         }
         return (
             await self.repository.update_deployment_runtime(
                 deployment_id,
                 runtime_state=runtime_state,
-                subscription_bindings=subscription_bindings,
+                subscription_bindings=effective_bindings if should_persist_bindings else None,
             )
         ) or updated_deployment
 
@@ -881,6 +888,16 @@ class StrategySpecService:
                     history_snapshots = await self._load_cached_history_snapshots(
                         projected,
                         snapshots=snapshots,
+                    )
+                    live_subscription_rows = self._build_live_subscription_summaries(
+                        projected,
+                        snapshots=snapshots,
+                        snapshots_available=True,
+                        history_snapshots=history_snapshots,
+                    )
+                    await self._wake_runtime_for_unprocessed_live_pushes(
+                        projected,
+                        live_subscription_rows,
                     )
                     if self._deployment_market_data_subscriptions_current(
                         projected,
@@ -1400,21 +1417,10 @@ class StrategySpecService:
         deployment_id = int(deployment.get("deployment_id") or 0)
         if deployment_id <= 0:
             return
-        payload = {
-            "deploymentId": deployment_id,
-            "packageId": int(deployment.get("package_id") or 0),
-            "versionId": int(deployment.get("version_id") or 0),
-            "runId": deployment.get("run_id"),
-            "status": deployment.get("status"),
-            "reason": reason,
-            "publishedAt": datetime.now(timezone.utc).isoformat(),
-            "deployment": StrategySpecDeploymentSummary.model_validate(dict(deployment)).model_dump(
-                mode="json",
-                by_alias=True,
-            ),
-        }
+        deployment_payload = dict(deployment)
+        runtime_log_groups_payload: dict[str, Any] | None = None
         try:
-            payload["runtimeLogGroups"] = (
+            runtime_log_groups_payload = (
                 await self.get_runtime_log_groups(
                     deployment_id,
                     limit=1,
@@ -1423,11 +1429,29 @@ class StrategySpecService:
                     compact_payload=True,
                 )
             ).model_dump(mode="json", by_alias=True)
+            latest_deployment = await self.repository.get_deployment(deployment_id)
+            if latest_deployment is not None:
+                deployment_payload = latest_deployment
         except Exception:
             LOGGER.exception(
                 "Failed to attach runtime log groups to strategy spec runtime update for deployment %s",
                 deployment_id,
             )
+        payload = {
+            "deploymentId": deployment_id,
+            "packageId": int(deployment_payload.get("package_id") or 0),
+            "versionId": int(deployment_payload.get("version_id") or 0),
+            "runId": deployment_payload.get("run_id"),
+            "status": deployment_payload.get("status"),
+            "reason": reason,
+            "publishedAt": datetime.now(timezone.utc).isoformat(),
+            "deployment": StrategySpecDeploymentSummary.model_validate(deployment_payload).model_dump(
+                mode="json",
+                by_alias=True,
+            ),
+        }
+        if runtime_log_groups_payload is not None:
+            payload["runtimeLogGroups"] = runtime_log_groups_payload
         signature = self._publish_signature(self._strip_runtime_publish_volatility(payload))
         if self._runtime_update_publish_signatures.get(deployment_id) == signature:
             return
@@ -2038,10 +2062,24 @@ class StrategySpecService:
             return
         deployment = await self._ensure_runtime_projection(deployment)
         mark_stage("ensure_projection")
-        deployment = await self._ensure_market_data_subscriptions(
-            deployment,
-            collect_history_snapshot=False,
-        )
+        has_subscription_bindings = bool(list(deployment.get("subscription_bindings") or []))
+        try:
+            deployment = await self._ensure_market_data_subscriptions(
+                deployment,
+                collect_history_snapshot=False,
+            )
+        except (MarketDataServiceResponseError, MarketDataServiceUnavailable) as exc:
+            if not self._is_recoverable_runtime_error(exc) or not has_subscription_bindings:
+                raise
+            await self._record_recoverable_runtime_error(deployment, exc)
+            LOGGER.warning(
+                "Continuing Strategy Spec runtime with Redis cached market data because "
+                "market-data subscription control plane is unavailable",
+                extra={
+                    "deployment_id": deployment_id,
+                    "error": str(exc),
+                },
+            )
         mark_stage("ensure_subscriptions")
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
         mark_stage("load_bundle")
@@ -3537,6 +3575,7 @@ class StrategySpecService:
         subscription_bindings: list[dict[str, Any]],
         *,
         id_aliases: Mapping[str, str] | None = None,
+        persist_subscription_bindings: bool | None = None,
     ) -> dict[str, Any]:
         runtime_state = dict(deployment.get("runtime_state") or {})
         runtime_state["subscriptionBindingCount"] = len(subscription_bindings)
@@ -3559,15 +3598,26 @@ class StrategySpecService:
                     continue
                 remapped_timestamps[normalized_aliases.get(source_key, source_key)] = value
             runtime_state["lastProcessedBarTimestamps"] = remapped_timestamps
+        existing_bindings = [
+            dict(item)
+            for item in list(deployment.get("subscription_bindings") or [])
+            if isinstance(item, Mapping)
+        ]
+        should_persist_bindings = (
+            not existing_bindings
+            if persist_subscription_bindings is None
+            else bool(persist_subscription_bindings)
+        )
+        effective_bindings = existing_bindings or subscription_bindings
         updated = await self.repository.update_deployment_runtime(
             int(deployment["deployment_id"]),
             runtime_state=runtime_state,
-            subscription_bindings=subscription_bindings,
+            subscription_bindings=effective_bindings if should_persist_bindings else None,
         )
         return updated or {
             **deployment,
             "runtime_state": runtime_state,
-            "subscription_bindings": subscription_bindings,
+            "subscription_bindings": effective_bindings,
         }
 
     async def _start_market_data_subscriptions(
@@ -3772,6 +3822,7 @@ class StrategySpecService:
                 )
         updated_deployment = deployment
         if started_any or updated_ids:
+            should_persist_bindings = not list(deployment.get("subscription_bindings") or [])
             runtime_state = dict(deployment.get("runtime_state") or {})
             ensured_at = datetime.now(timezone.utc).isoformat()
             runtime_state["subscriptionsStartedAt"] = ensured_at
@@ -3787,6 +3838,7 @@ class StrategySpecService:
                 updated_deployment,
                 normalized_bindings,
                 id_aliases=updated_ids,
+                persist_subscription_bindings=should_persist_bindings,
             )
         if failures and raise_on_failure:
             raise MarketDataServiceUnavailable(
@@ -5964,7 +6016,12 @@ class StrategySpecService:
         run_id = str(deployment.get("run_id") or f"spec-deployment-{deployment['deployment_id']}")
         heartbeat_at = datetime.now(timezone.utc)
         heartbeat_iso = heartbeat_at.isoformat()
-        bindings = self._build_subscription_bindings(bundle, deployment)
+        existing_bindings = [
+            dict(item)
+            for item in list(deployment.get("subscription_bindings") or [])
+            if isinstance(item, Mapping)
+        ]
+        bindings = existing_bindings or self._build_subscription_bindings(bundle, deployment)
         runtime_state = self._build_runtime_state(
             bundle,
             deployment_id=int(deployment["deployment_id"]),
@@ -5982,11 +6039,13 @@ class StrategySpecService:
                 int(deployment["deployment_id"]),
                 run_id=run_id,
                 runtime_state=runtime_state,
-                subscription_bindings=bindings,
+                subscription_bindings=bindings if not existing_bindings else None,
                 heartbeat_at=heartbeat_at if str(deployment["status"]) == "running" else None,
             )
             or deployment
         )
+        if existing_bindings:
+            deployment = {**deployment, "subscription_bindings": existing_bindings}
         if project_events:
             await self._ensure_runtime_events_for_deployment(
                 deployment=deployment,
@@ -8326,6 +8385,9 @@ class StrategySpecService:
         self._queue_market_data_subscription_recovery(deployment)
         self._deployment_unprocessed_live_push_recovery_at[deployment_id] = now
         run_lock = self._deployment_run_locks.setdefault(deployment_id, asyncio.Lock())
+        if run_lock.locked():
+            self._wake_deployment_runtime(deployment_id)
+            return True
         try:
             async with run_lock:
                 await self._run_deployment_once(deployment_id)
@@ -8924,6 +8986,11 @@ class StrategySpecService:
             else []
         )
         if live_subscription_rows:
+            await self._wake_runtime_for_unprocessed_live_pushes(
+                deployment,
+                live_subscription_rows,
+            )
+        if live_subscription_rows:
             subscription_rows = self._filter_subscription_rows_shadowed_by_live_state(
                 subscription_rows,
                 live_rows=live_subscription_rows,
@@ -9344,15 +9411,21 @@ class StrategySpecService:
         if deployment is None:
             raise KeyError("deployment not found")
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
-        detail, runtime_log_groups, performance, by_day_performance, risk_ee_summary = await asyncio.gather(
-            asyncio.sleep(0, result=StrategySpecDeploymentSummary.model_validate(deployment)),
-            self.get_runtime_log_groups(
+        runtime_log_groups: StrategySpecRuntimeLogGroupsResponse | None = None
+        if (
+            str(deployment.get("status") or "").strip().lower() == "running"
+            and not list(deployment.get("subscription_bindings") or [])
+        ):
+            runtime_log_groups = await self.get_runtime_log_groups(
                 deployment_id,
                 limit=runtime_log_limit,
                 recover_market_data=True,
                 load_history_snapshots=True,
                 compact_payload=False,
-            ),
+            )
+            deployment = await self.repository.get_deployment(deployment_id) or deployment
+        detail, performance, by_day_performance, risk_ee_summary = await asyncio.gather(
+            asyncio.sleep(0, result=StrategySpecDeploymentSummary.model_validate(deployment)),
             self._build_performance_detail(
                 scope="deployment",
                 deployment=deployment,
@@ -9373,6 +9446,14 @@ class StrategySpecService:
             ),
             asyncio.sleep(0, result=self._build_effective_risk_ee_summary(deployment, bundle)),
         )
+        if runtime_log_groups is None:
+            runtime_log_groups = await self.get_runtime_log_groups(
+                deployment_id,
+                limit=runtime_log_limit,
+                recover_market_data=True,
+                load_history_snapshots=True,
+                compact_payload=False,
+            )
         return StrategySpecDeploymentDetailResponse(
             deployment=detail,
             runtimeLogGroups=runtime_log_groups,

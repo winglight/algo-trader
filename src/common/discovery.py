@@ -377,16 +377,10 @@ class ServiceEndpointResolver:
                 metadata_keys=self._metadata_keys,
                 default=self._default_url,
             )
-            # Keep the last known good endpoint when discovery briefly misses.
-            # This prevents transient registry errors from flipping the resolver
-            # back to an unsuitable default URL (e.g. localhost in containers).
-            if (
-                instance is None
-                and self._current_url
-                and self._default_url
-                and self._current_url != self._default_url
-                and resolved_url == self._default_url
-            ):
+            # Keep the last known good endpoint when discovery briefly misses or
+            # returns an incomplete payload. Status may be transient; a usable
+            # URL should only change when discovery provides another usable URL.
+            if self._current_url and resolved_url is None:
                 return self._current_url
             self._current_url = resolved_url
             return self._current_url

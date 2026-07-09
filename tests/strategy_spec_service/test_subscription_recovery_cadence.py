@@ -728,7 +728,52 @@ async def test_unprocessed_live_push_recovers_subscription_without_event_wakeup(
 
 
 @pytest.mark.asyncio
-async def test_background_subscription_sync_does_not_execute_unprocessed_live_push() -> None:
+async def test_unprocessed_live_push_defers_when_runtime_is_already_running() -> None:
+    service = StrategySpecService()
+    calls: list[tuple[str, int]] = []
+    lock = service._deployment_run_locks.setdefault(8, asyncio.Lock())  # noqa: SLF001
+    await lock.acquire()
+
+    async def _ensure_runtime_task(deployment_id: int) -> None:
+        calls.append(("ensure", deployment_id))
+
+    def _wake_runtime(deployment_id: int) -> None:
+        calls.append(("wake", deployment_id))
+
+    def _queue_recovery(deployment):
+        calls.append(("recover", int(deployment["deployment_id"])))
+        return "none"
+
+    async def _run_once(deployment_id: int) -> None:
+        calls.append(("run_once", deployment_id))
+
+    service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
+    service._wake_deployment_runtime = _wake_runtime  # type: ignore[method-assign]
+    service._queue_market_data_subscription_recovery = _queue_recovery  # type: ignore[method-assign]
+    service._run_deployment_once = _run_once  # type: ignore[method-assign]
+
+    try:
+        await service._wake_runtime_for_unprocessed_live_pushes(
+            {"deployment_id": 8, "status": "running"},
+            [
+                {
+                    "payload": {
+                        "stream": "bars",
+                        "status": "stale",
+                        "lastPushedAt": datetime.now(timezone.utc).isoformat(),
+                        "processedUpdateDue": True,
+                    }
+                }
+            ],
+        )
+    finally:
+        lock.release()
+
+    assert calls == [("ensure", 8), ("recover", 8), ("wake", 8)]
+
+
+@pytest.mark.asyncio
+async def test_background_subscription_sync_wakes_unprocessed_live_push() -> None:
     now = datetime.now(timezone.utc)
     deployment = {
         "deployment_id": 8,
@@ -798,7 +843,7 @@ async def test_background_subscription_sync_does_not_execute_unprocessed_live_pu
 
     assert await service.synchronize_running_market_data_subscriptions() is True
 
-    assert calls == [("queue_recovery", 8)]
+    assert calls == [("wake_unprocessed", 8), ("queue_recovery", 8)]
 
 
 @pytest.mark.asyncio

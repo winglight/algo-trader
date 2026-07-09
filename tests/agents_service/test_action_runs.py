@@ -59,6 +59,21 @@ def _build_session() -> AgentChatSession:
     )
 
 
+def test_humanize_error_text_maps_llm_upstream_server_errors() -> None:
+    assert (
+        AgentsService._humanize_error_text(  # noqa: SLF001
+            "Server error '500 Internal Server Error' for url 'http://192.168.50.70:8088/chat'"
+        )
+        == "LLM 上游服务返回 500，请检查模型服务日志、模型路由或请求处理进程"
+    )
+    assert (
+        AgentsService._humanize_error_text(  # noqa: SLF001
+            "Server error '522 <none>' for url 'https://ai.broyustudio.com/chat'"
+        )
+        == "LLM 上游网关连接超时 522，请检查模型服务是否可达、网关超时或服务负载"
+    )
+
+
 @pytest.mark.asyncio
 async def test_queue_action_run_returns_queued_run_without_terminal_credit_report() -> None:
     service = AgentsService.__new__(AgentsService)
