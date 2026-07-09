@@ -115,19 +115,15 @@ class StudioResearchRepository(BaseRepository):
             )
             """
         )
-        for statement in (
-            f"ALTER TABLE {_SOURCE_TABLE} ADD COLUMN IF NOT EXISTS owner_user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
-            f"CREATE INDEX IF NOT EXISTS idx_studio_strategy_sources_scope_owner ON {_SOURCE_TABLE} (tenant_id, owner_user_id, processing_status)",
-            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud'",
-            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
-            f"CREATE INDEX IF NOT EXISTS idx_studio_research_collect_runs_scope ON {_COLLECT_RUN_TABLE} (tenant_id, user_id)",
-        ):
-            try:
-                await self.execute(statement)
-            except Exception:
-                # Older local MariaDB variants may not support IF NOT EXISTS for
-                # indexes; the create-table path already covers new databases.
-                pass
+        await self._run_schema_statements(
+            (
+                f"ALTER TABLE {_SOURCE_TABLE} ADD COLUMN IF NOT EXISTS owner_user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
+                f"CREATE INDEX IF NOT EXISTS idx_studio_strategy_sources_scope_owner ON {_SOURCE_TABLE} (tenant_id, owner_user_id, processing_status)",
+                f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud'",
+                f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
+                f"CREATE INDEX IF NOT EXISTS idx_studio_research_collect_runs_scope ON {_COLLECT_RUN_TABLE} (tenant_id, user_id)",
+            )
+        )
         await self.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {_EVALUATION_TABLE} (
@@ -186,6 +182,13 @@ class StudioResearchRepository(BaseRepository):
             )
             """
         )
+        await self._run_schema_statements(
+            (
+                f"ALTER TABLE {_SETTINGS_TABLE} ADD COLUMN IF NOT EXISTS user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
+                f"DROP INDEX IF EXISTS uq_studio_research_settings_scope ON {_SETTINGS_TABLE}",
+                f"CREATE UNIQUE INDEX IF NOT EXISTS uq_studio_research_settings_scope ON {_SETTINGS_TABLE} (tenant_id, user_id, settings_key)",
+            )
+        )
         await self.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {_COLLECT_RUN_TABLE} (
@@ -211,15 +214,14 @@ class StudioResearchRepository(BaseRepository):
             )
             """
         )
-        for statement in (
-            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud'",
-            f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
-            f"CREATE INDEX IF NOT EXISTS idx_studio_research_collect_runs_scope ON {_COLLECT_RUN_TABLE} (tenant_id, user_id)",
-        ):
-            try:
-                await self.execute(statement)
-            except Exception:
-                pass
+        await self._run_schema_statements(
+            (
+                f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud'",
+                f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
+                f"CREATE INDEX IF NOT EXISTS idx_studio_research_collect_runs_scope ON {_COLLECT_RUN_TABLE} (tenant_id, user_id)",
+            )
+        )
+
         await self.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {_BATCH_RUN_TABLE} (
@@ -249,6 +251,15 @@ class StudioResearchRepository(BaseRepository):
             )
             """
         )
+
+    async def _run_schema_statements(self, statements: tuple[str, ...]) -> None:
+        for statement in statements:
+            try:
+                await self.execute(statement)
+            except Exception:
+                # Older local MariaDB variants may not support IF NOT EXISTS for
+                # indexes; the create-table path already covers new databases.
+                pass
 
     async def load_settings(self, *, tenant_id: str, user_id: str, settings_key: str = "default") -> tuple[StudioResearchSettings, str | None]:
         row = await self.fetch_one(

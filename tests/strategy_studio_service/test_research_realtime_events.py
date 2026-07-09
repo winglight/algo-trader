@@ -181,6 +181,8 @@ def test_collect_run_response_payload_strips_legacy_scope_fields() -> None:
         "runId": "collect_test",
         "tenantId": "tenant_admin",
         "contextId": "guest-default-context",
+        "workspaceId": "guest-default-workspace",
+        "workspace_id": "guest-default-workspace",
         "userId": "user_admin",
         "status": "completed",
         "sourcesRequested": ["github"],

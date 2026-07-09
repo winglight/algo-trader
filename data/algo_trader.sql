@@ -2,7 +2,7 @@
 --
 -- This script provisions the MariaDB tables required by the local main
 -- application and runtime services. Cloud Platform / cloud Studio /
--- cloud Agents tables belong in data/cloud_platform.sql.
+-- cloud Agents tables belong in cloud/data/cloud_platform.sql.
 
 CREATE TABLE IF NOT EXISTS config (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
