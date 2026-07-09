@@ -809,6 +809,7 @@ class AgentsService:
             failed_run = self._run_store.get_run(run_id)
             if failed_run.status == "cancelled":
                 return
+            humanized_error = self._humanize_error_text(str(exc))
             LOGGER.warning(
                 "Agents action failed: session_id=%s run_id=%s action_id=%s error=%s",
                 session.session_id,
@@ -824,8 +825,8 @@ class AgentsService:
                 step_index=None,
                 step_status=None,
                 event_kind="run.failed",
-                event_message=str(exc),
-                error_message=str(exc),
+                event_message=humanized_error,
+                error_message=humanized_error,
             )
             latest_session = self._session_store.get_session(session.session_id)
             latest_session.state = (
@@ -841,7 +842,7 @@ class AgentsService:
             )
             await self._append_assistant_message(
                 latest_session,
-                content=self._build_failure_guidance(run.action_id, str(exc)),
+                content=self._build_failure_guidance(run.action_id, humanized_error),
                 actions=self._build_contextual_actions(latest_session),
                 state=latest_session.state,
             )
@@ -3832,6 +3833,14 @@ class AgentsService:
             return "LLM 服务拒绝连接，请确认模型服务已经启动并监听正确端口"
         if "timed out" in lowered or "timeout" in lowered:
             return "LLM 服务请求超时，请稍后重试或检查模型服务负载"
+        if "server error '500" in lowered or "500 internal server error" in lowered:
+            return "LLM 上游服务返回 500，请检查模型服务日志、模型路由或请求处理进程"
+        if "server error '520" in lowered or "status/520" in lowered:
+            return "LLM 上游网关返回 520，请检查模型服务网关或后端进程是否异常"
+        if "server error '522" in lowered or "status/522" in lowered:
+            return "LLM 上游网关连接超时 522，请检查模型服务是否可达、网关超时或服务负载"
+        if "server error" in lowered and "/chat" in lowered:
+            return "LLM 上游服务返回错误，请检查模型服务地址、网关和服务日志"
         return normalized or "未知错误"
 
     async def _publish_session_update(self, session: AgentChatSession) -> None:

@@ -1219,6 +1219,13 @@ const buildRuleTemplateDetail = (ruleId: string): TemplateHoverDetail => {
         usage: 'Use when entries can fire frequently and you want a hard daily activity budget.',
         strategyTypes: 'Scalping, mean reversion, high-frequency signal workflows.'
       };
+    case 'market_close_protection':
+      return {
+        summary: 'Blocks new entries before the daily market break and flattens open positions closer to the break.',
+        goal: 'Prevent holding positions into scheduled exchange downtime or low-liquidity maintenance windows.',
+        usage: 'For MNQ-style futures, use New York 17:00 close, 60 minutes no-entry, and 30 minutes force-flatten.',
+        strategyTypes: 'Intraday futures and stock workflows that should not carry exposure through market closures.'
+      };
     case 'loss_streak_gate':
     case 'loss_streak_days':
       return {
@@ -2462,6 +2469,16 @@ const defaultRiskRuleParams = (ruleId: string): Record<string, unknown> => {
   switch (normalizeRiskRuleId(ruleId)) {
     case 'daily_trade_limit':
       return { maxTradesPerDay: 5 };
+    case 'market_close_protection':
+      return {
+        sessions: [],
+        timezone: '',
+        marketCloseTime: '',
+        marketReopenTime: '',
+        noEntryBeforeCloseMinutes: 60,
+        forceCloseBeforeCloseMinutes: 30,
+        forceClosePosition: true
+      };
     case 'max_order_quantity':
       return { maxQuantity: 1 };
     case 'max_symbol_position':
@@ -2594,6 +2611,8 @@ const formatHardStopSummary = (...candidates: Record<string, unknown>[]): { valu
 
 const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: number): string[] => {
   const dailyTradeParams = findRiskRuleParams(spec, 'preEntry', 'daily_trade_limit');
+  const marketCloseParams = findRiskRuleParams(spec, 'preEntry', 'market_close_protection');
+  const marketCloseRule = findRiskRule(spec, 'market_close_protection');
   const orderQuantityParams = findRiskRuleParams(spec, 'order', 'max_order_quantity');
   const symbolPositionParams = findRiskRuleParams(spec, 'position', 'max_symbol_position');
   const riskPerTradeParams = findRiskRuleParams(spec, 'order', 'max_risk_per_trade');
@@ -2604,6 +2623,7 @@ const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: numbe
     `Max order qty: ${formatRuleValue(orderQuantityParams.maxQuantity ?? orderQuantityParams.max_quantity)}`,
     `Max symbol position: ${formatRuleValue(symbolPositionParams.maxSymbolPosition ?? symbolPositionParams.max_symbol_position)}`,
     `Max trades/day: ${formatRuleValue(dailyTradeParams.maxTradesPerDay ?? dailyTradeParams.max_trades_per_day)}`,
+    `Close protection: ${marketCloseRule?.enabled === false ? 'disabled' : marketCloseRule ? `${formatRuleValue(marketCloseParams.noEntryBeforeCloseMinutes)}m no-entry / ${formatRuleValue(marketCloseParams.forceCloseBeforeCloseMinutes)}m flatten` : 'disabled'}`,
     `Max risk/trade: ${formatRuleValue(riskPerTradeParams.maxRiskPerTrade ?? riskPerTradeParams.max_risk_per_trade)}`,
     `Daily max loss: ${formatRuleValue(dailyLossParams.maxDailyLoss ?? dailyLossParams.dailyMaxLoss ?? dailyLossParams.max_daily_loss ?? dailyLossParams.daily_max_loss)}`,
     `Available templates: ${templateCount}`,
@@ -3270,7 +3290,23 @@ const buildDefaultRiskSpec = (workflow?: StudioWorkflowDefinition | null): Recor
     emitAuditEvent: true
   },
   rules: {
-    preEntry: [{ ruleId: 'daily_trade_limit.default', type: 'daily_trade_limit', enabled: true, params: { maxTradesPerDay: 5 } }],
+    preEntry: [
+      { ruleId: 'daily_trade_limit.default', type: 'daily_trade_limit', enabled: true, params: { maxTradesPerDay: 5 } },
+      {
+        ruleId: 'market_close_protection.default',
+        type: 'market_close_protection',
+        enabled: false,
+        params: {
+          sessions: [],
+          timezone: '',
+          marketCloseTime: '',
+          marketReopenTime: '',
+          noEntryBeforeCloseMinutes: 60,
+          forceCloseBeforeCloseMinutes: 30,
+          forceClosePosition: true
+        }
+      }
+    ],
     order: [
       { ruleId: 'max_order_quantity.default', type: 'max_order_quantity', enabled: true, params: { maxQuantity: 1 } },
       { ruleId: 'max_risk_per_trade.default', type: 'max_risk_per_trade', enabled: true, params: { maxRiskPerTrade: 100 } }
@@ -4929,9 +4965,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         });
         void refreshAgentRunsForSession(event.sessionId);
       },
-      onError: (subscriptionError) => {
-        setAgentDialogError(subscriptionError.message);
-      }
+      onError: () => undefined
     });
     return () => {
       subscription.dispose();
@@ -4971,9 +5005,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           return next;
         });
       },
-      onError: (subscriptionError) => {
-        setAgentDialogError(subscriptionError.message);
-      }
+      onError: () => undefined
     });
     return () => {
       cancelled = true;
@@ -7621,6 +7653,27 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
               </option>
             ))}
           </select>
+        </label>
+      );
+    }
+    if (Array.isArray(paramValue) || (paramValue !== null && typeof paramValue === 'object')) {
+      return (
+        <label key={paramKey} className={styles.ruleParamField}>
+          <TemplateInfoWrap label={label} detail={detail}>
+            <span>{label}</span>
+          </TemplateInfoWrap>
+          <textarea
+            className={styles.formInput}
+            rows={4}
+            value={JSON.stringify(paramValue, null, 2)}
+            onChange={(event) => {
+              try {
+                onChange(JSON.parse(event.target.value));
+              } catch {
+                // Keep the last valid structured value until the user finishes typing valid JSON.
+              }
+            }}
+          />
         </label>
       );
     }

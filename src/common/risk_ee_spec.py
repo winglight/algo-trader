@@ -179,6 +179,20 @@ def build_minimal_risk_management_spec(
                     "type": "daily_trade_limit",
                     "enabled": True,
                     "params": {"maxTradesPerDay": 5},
+                },
+                {
+                    "ruleId": "market_close_protection.default",
+                    "type": "market_close_protection",
+                    "enabled": False,
+                    "params": {
+                        "sessions": [],
+                        "timezone": "",
+                        "marketCloseTime": "",
+                        "marketReopenTime": "",
+                        "noEntryBeforeCloseMinutes": 60,
+                        "forceCloseBeforeCloseMinutes": 30,
+                        "forceClosePosition": True,
+                    },
                 }
             ],
             "order": [

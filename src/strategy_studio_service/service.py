@@ -1696,6 +1696,30 @@ class StrategyStudioService:
     ) -> dict[str, Any]:
         spec = dict(risk_spec)
         rules = dict(spec.get("rules") or {}) if isinstance(spec.get("rules"), Mapping) else {}
+        pre_entry_rules = list(rules.get("preEntry") or []) if isinstance(rules.get("preEntry"), list) else []
+        has_market_close_rule = any(
+            isinstance(rule, Mapping)
+            and str(rule.get("type") or rule.get("ruleType") or rule.get("ruleId") or "").strip() == "market_close_protection"
+            for rule in pre_entry_rules
+        )
+        if not has_market_close_rule:
+            pre_entry_rules.append(
+                {
+                    "ruleId": "market_close_protection.default",
+                    "type": "market_close_protection",
+                    "enabled": False,
+                    "params": {
+                        "sessions": [],
+                        "timezone": "",
+                        "marketCloseTime": "",
+                        "marketReopenTime": "",
+                        "noEntryBeforeCloseMinutes": 60,
+                        "forceCloseBeforeCloseMinutes": 30,
+                        "forceClosePosition": True,
+                    },
+                }
+            )
+        rules["preEntry"] = pre_entry_rules
         position_rules = list(rules.get("position") or []) if isinstance(rules.get("position"), list) else []
         normalized_position_rules: list[Any] = []
         symbol_limit_rule: dict[str, Any] | None = None

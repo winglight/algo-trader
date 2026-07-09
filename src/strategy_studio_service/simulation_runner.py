@@ -26,7 +26,7 @@ from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, ee_sig
 from src.common.monte_carlo import MonteCarloAnalysisConfig, MonteCarloInputSet, run_monte_carlo
 from src.common.order_runner import ExecutionQuote, ExitExecutionIntent, build_exit_execution_plan
 from src.common.runtime_baseline import build_simulation_runtime_baseline_artifact
-from src.common.risk_runtime import evaluate_runtime_risk_rule, order_quantity
+from src.common.risk_runtime import evaluate_runtime_risk_rule, market_close_protection_state, order_quantity
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
@@ -3430,6 +3430,8 @@ class StudioSimulationRunner:
         }
         orders_by_key = self._simulated_entry_orders_by_key(order_events)
         ee_atr_values = estimate_ee_atr_series(bars, ee_spec) if ee_spec is not None else None
+        risk_spec = self._resolve_risk_spec(request.workflow_snapshot) if request.workflow_snapshot is not None else {}
+        market_close_rule = self._market_close_protection_rule(risk_spec)
 
         def close_position(
             *,
@@ -3519,6 +3521,14 @@ class StudioSimulationRunner:
                 points = (close - position.entry_price) * (1.0 if position.side == "LONG" else -1.0)
                 position.mfe_points = max(position.mfe_points, points)
                 position.mae_points = min(position.mae_points, points)
+                if self._market_close_force_close_due(market_close_rule, bar_time, symbol=position.symbol):
+                    close_position(
+                        exit_time=bar_time,
+                        exit_price=close,
+                        exit_bar_index=index,
+                        reason="market_close_protection",
+                    )
+                    continue
                 target_exit = self._trade_target_exit(position, bar)
                 if target_exit is not None:
                     reason, fill_price = target_exit
@@ -5601,6 +5611,29 @@ class StudioSimulationRunner:
         runtime_specs = getattr(workflow, "runtime_specs", None)
         raw = getattr(runtime_specs, "risk_spec", None) if runtime_specs is not None else None
         return dict(raw) if isinstance(raw, Mapping) else {}
+
+    @staticmethod
+    def _market_close_protection_rule(risk_spec: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        rules = risk_spec.get("rules") if isinstance(risk_spec.get("rules"), Mapping) else {}
+        for scope in ("preEntry", "position"):
+            items = rules.get(scope)
+            if not isinstance(items, list):
+                continue
+            for rule in items:
+                if not isinstance(rule, Mapping) or rule.get("enabled") is False:
+                    continue
+                rule_type = str(rule.get("type") or rule.get("ruleType") or rule.get("ruleId") or "").strip()
+                if rule_type == "market_close_protection":
+                    return rule
+        return None
+
+    @staticmethod
+    def _market_close_force_close_due(rule: Mapping[str, Any] | None, timestamp: Any, *, symbol: str | None = None) -> bool:
+        if rule is None:
+            return False
+        params = rule.get("params") if isinstance(rule.get("params"), Mapping) else {}
+        state = market_close_protection_state(timestamp, params, symbol=symbol)
+        return bool(state.get("evaluated") and state.get("forceCloseDue"))
 
     @staticmethod
     def _resolve_ee_spec(workflow: Any) -> ExitEngineSpec | None:

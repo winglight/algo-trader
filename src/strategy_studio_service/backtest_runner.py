@@ -29,7 +29,7 @@ from src.common.ee_engine import (
 )
 from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS
 from src.common.pricing_defaults import extract_index_future_root, resolve_index_future_point_value
-from src.common.risk_runtime import order_quantity
+from src.common.risk_runtime import market_close_protection_state, order_quantity
 from src.common.runtime_baseline import build_backtest_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.order_runner import ExecutionQuote, ExitExecutionIntent, build_exit_execution_plan
@@ -1374,6 +1374,8 @@ class StudioBacktestRunner:
         pending_signal: Mapping[str, Any] | None = None
         ee_atr_values = self._estimate_atr_series(bars, ee_spec) if ee_spec is not None else None
         order_spec = self._resolve_order_spec(workflow)
+        risk_spec = self._resolve_risk_spec(workflow)
+        market_close_rule = self._market_close_protection_rule(risk_spec)
         notify_interval = max(100, len(bars) // 200)
         curve_interval = self._report_series_interval(len(bars))
         signal_key = self._signal_cache_key(workflow, request)
@@ -1452,29 +1454,49 @@ class StudioBacktestRunner:
             else:
                 raise ValueError("Workflow did not produce vectorized signal rows for the requested backtest.")
             if pending_signal is not None:
-                fill_price = self._fill_price(bar, request.execution)
-                position, cash = self._apply_signal(
-                    state=state,
-                    signal=pending_signal,
-                    bar=bar,
-                    bar_index=index,
-                    fill_price=fill_price,
-                    cash=cash,
-                    position=position,
-                    ee_spec=ee_spec,
-                    ee_atr=ee_atr_values[index] if ee_atr_values is not None else None,
-                    point_value=point_value,
-                )
-                pending_signal = None
+                if self._market_close_entry_blocked(
+                    market_close_rule,
+                    pending_signal.get("timestamp") or current_time,
+                    symbol=str(pending_signal.get("symbol") or request.symbols[0]).strip().upper(),
+                ):
+                    pending_signal = None
+                else:
+                    fill_price = self._fill_price(bar, request.execution)
+                    position, cash = self._apply_signal(
+                        state=state,
+                        signal=pending_signal,
+                        bar=bar,
+                        bar_index=index,
+                        fill_price=fill_price,
+                        cash=cash,
+                        position=position,
+                        ee_spec=ee_spec,
+                        ee_atr=ee_atr_values[index] if ee_atr_values is not None else None,
+                        point_value=point_value,
+                    )
+                    pending_signal = None
             if position is not None:
                 self._update_excursion(position, float(bar["close"]))
-                position, cash = self._close_if_stop_or_target_hit(
-                    state=state,
-                    position=position,
-                    bar=bar,
-                    cash=cash,
-                    point_value=point_value,
-                )
+                if self._market_close_force_close_due(market_close_rule, current_time, symbol=position.symbol):
+                    position, cash = self._close_position(
+                        state=state,
+                        position=position,
+                        bar=bar,
+                        price=float(bar["close"]),
+                        cash=cash,
+                        point_value=point_value,
+                        reason="market_close_protection",
+                        ee_rule_id="market_close_protection.default",
+                    )
+                    pending_signal = None
+                else:
+                    position, cash = self._close_if_stop_or_target_hit(
+                        state=state,
+                        position=position,
+                        bar=bar,
+                        cash=cash,
+                        point_value=point_value,
+                    )
             if position is not None:
                 if ee_spec is not None and position.ee_context is not None:
                     signal_action, signal_side = ee_signal_context_from_action(
@@ -1546,7 +1568,11 @@ class StudioBacktestRunner:
                                 position.stop_loss = float(decision.action.target_price)
                             elif action in {"PLACE_TAKE_PROFIT", "MOVE_TAKE_PROFIT"}:
                                 position.take_profit = float(decision.action.target_price)
-            if signal is not None:
+            if signal is not None and not self._market_close_entry_blocked(
+                market_close_rule,
+                signal.get("timestamp") or current_time,
+                symbol=str(signal.get("symbol") or request.symbols[0]).strip().upper(),
+            ):
                 pending_signal = signal
             open_value = 0.0
             if position is not None:
@@ -1590,6 +1616,43 @@ class StudioBacktestRunner:
 
     def _build_buy_and_hold_curve(self, state: _RunState) -> list[dict[str, Any]]:
         return self._build_buy_and_hold_curve_from_inputs(state.bars, state.trades, state.request)
+
+    @staticmethod
+    def _resolve_risk_spec(workflow: Any) -> dict[str, Any]:
+        runtime_specs = getattr(workflow, "runtime_specs", None)
+        raw = getattr(runtime_specs, "risk_spec", None) if runtime_specs is not None else None
+        return dict(raw) if isinstance(raw, Mapping) else {}
+
+    @staticmethod
+    def _market_close_protection_rule(risk_spec: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        rules = risk_spec.get("rules") if isinstance(risk_spec.get("rules"), Mapping) else {}
+        for scope in ("preEntry", "position"):
+            items = rules.get(scope)
+            if not isinstance(items, list):
+                continue
+            for rule in items:
+                if not isinstance(rule, Mapping) or rule.get("enabled") is False:
+                    continue
+                rule_type = str(rule.get("type") or rule.get("ruleType") or rule.get("ruleId") or "").strip()
+                if rule_type == "market_close_protection":
+                    return rule
+        return None
+
+    @staticmethod
+    def _market_close_force_close_due(rule: Mapping[str, Any] | None, timestamp: Any, *, symbol: str | None = None) -> bool:
+        if rule is None:
+            return False
+        params = rule.get("params") if isinstance(rule.get("params"), Mapping) else {}
+        state = market_close_protection_state(timestamp, params, symbol=symbol)
+        return bool(state.get("evaluated") and state.get("forceCloseDue"))
+
+    @staticmethod
+    def _market_close_entry_blocked(rule: Mapping[str, Any] | None, timestamp: Any, *, symbol: str | None = None) -> bool:
+        if rule is None:
+            return False
+        params = rule.get("params") if isinstance(rule.get("params"), Mapping) else {}
+        state = market_close_protection_state(timestamp, params, symbol=symbol)
+        return bool(state.get("evaluated") and state.get("entryBlocked"))
 
     def _build_buy_and_hold_curve_from_inputs(
         self,

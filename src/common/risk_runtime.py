@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from typing import Any, Callable, Mapping, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 SUPPORTED_RUNTIME_RISK_RULE_SCOPES: dict[str, frozenset[str]] = {
     "daily_trade_limit": frozenset({"preEntry"}),
     "time_window_gate": frozenset({"preEntry"}),
+    "market_close_protection": frozenset({"preEntry", "position"}),
     "loss_streak_gate": frozenset({"preEntry"}),
     "event_blackout_gate": frozenset({"preEntry"}),
     "cooldown_after_order": frozenset({"preEntry", "order", "position", "account", "global"}),
@@ -109,6 +111,135 @@ def timestamp_iso(value: Any) -> str | None:
     return text or None
 
 
+def parse_local_time(value: Any) -> time | None:
+    if isinstance(value, time):
+        return value
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for fmt in ("%H:%M", "%H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
+def market_close_protection_state(
+    timestamp: Any,
+    params: Mapping[str, Any],
+    *,
+    symbol: str | None = None,
+) -> dict[str, Any]:
+    effective_params = market_close_protection_params(params, symbol=symbol)
+    parsed = parse_dt(timestamp)
+    timezone_name = str(effective_params.get("timezone") or effective_params.get("timeZone") or "").strip()
+    close_time = parse_local_time(effective_params.get("marketCloseTime") or effective_params.get("closeTime"))
+    reopen_time = parse_local_time(effective_params.get("marketReopenTime") or effective_params.get("reopenTime"))
+    no_entry_minutes = coerce_float(
+        effective_params.get("noEntryBeforeCloseMinutes", effective_params.get("blockEntryBeforeCloseMinutes")),
+        60.0,
+    )
+    force_close_minutes = coerce_float(
+        effective_params.get("forceCloseBeforeCloseMinutes", effective_params.get("flattenBeforeCloseMinutes")),
+        30.0,
+    )
+    force_close_position = coerce_bool(effective_params.get("forceClosePosition"), True)
+    if parsed is None or close_time is None or not timezone_name:
+        return {
+            "evaluated": False,
+            "reason": "market close protection requires timestamp, timezone, and market close time",
+            "metrics": {
+                "timestamp": timestamp,
+                "timezone": timezone_name,
+                "symbol": symbol,
+                "marketCloseTime": str(effective_params.get("marketCloseTime") or effective_params.get("closeTime") or ""),
+                "marketReopenTime": str(effective_params.get("marketReopenTime") or effective_params.get("reopenTime") or ""),
+                "noEntryBeforeCloseMinutes": no_entry_minutes,
+                "forceCloseBeforeCloseMinutes": force_close_minutes,
+                "forceClosePosition": force_close_position,
+            },
+        }
+    try:
+        timezone = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        return {
+            "evaluated": False,
+            "reason": f"unknown market close protection timezone: {timezone_name}",
+            "metrics": {
+                "timestamp": parsed.astimezone(UTC).isoformat(),
+                "timezone": timezone_name,
+                "symbol": symbol,
+                "marketCloseTime": close_time.isoformat(timespec="minutes"),
+                "noEntryBeforeCloseMinutes": no_entry_minutes,
+                "forceCloseBeforeCloseMinutes": force_close_minutes,
+                "forceClosePosition": force_close_position,
+            },
+        }
+    local_dt = parsed.astimezone(timezone)
+    close_dt = datetime.combine(local_dt.date(), close_time, timezone)
+    reopen_dt = datetime.combine(local_dt.date(), reopen_time, timezone) if reopen_time is not None else None
+    if reopen_dt is not None and reopen_dt <= close_dt:
+        reopen_dt += timedelta(days=1)
+    if local_dt > close_dt and reopen_dt is not None and local_dt >= reopen_dt:
+        close_dt += timedelta(days=1)
+        reopen_dt += timedelta(days=1)
+    elif local_dt > close_dt and reopen_dt is None:
+        close_dt += timedelta(days=1)
+    no_entry_cutoff = close_dt - timedelta(minutes=max(no_entry_minutes or 0.0, 0.0))
+    force_close_cutoff = close_dt - timedelta(minutes=max(force_close_minutes or 0.0, 0.0))
+    in_closed_window = reopen_dt is not None and close_dt <= local_dt < reopen_dt
+    entry_blocked = local_dt >= no_entry_cutoff or in_closed_window
+    force_close_due = force_close_position and (local_dt >= force_close_cutoff or in_closed_window)
+    return {
+        "evaluated": True,
+        "entryBlocked": entry_blocked,
+        "forceCloseDue": force_close_due,
+        "reason": (
+            "inside force-close window"
+            if force_close_due
+            else "inside no-entry window"
+            if entry_blocked
+            else "outside market close protection window"
+        ),
+        "metrics": {
+            "timestamp": parsed.astimezone(UTC).isoformat(),
+            "localTimestamp": local_dt.isoformat(),
+            "timezone": timezone_name,
+            "symbol": symbol,
+            "marketCloseTime": close_time.isoformat(timespec="minutes"),
+            "marketReopenTime": reopen_time.isoformat(timespec="minutes") if reopen_time is not None else None,
+            "marketCloseAt": close_dt.isoformat(),
+            "marketReopenAt": reopen_dt.isoformat() if reopen_dt is not None else None,
+            "noEntryCutoff": no_entry_cutoff.isoformat(),
+            "forceCloseCutoff": force_close_cutoff.isoformat(),
+            "inClosedWindow": in_closed_window,
+            "noEntryBeforeCloseMinutes": no_entry_minutes,
+            "forceCloseBeforeCloseMinutes": force_close_minutes,
+            "forceClosePosition": force_close_position,
+        },
+    }
+
+
+def market_close_protection_params(params: Mapping[str, Any], *, symbol: str | None = None) -> dict[str, Any]:
+    normalized_symbol = str(symbol or "").strip().upper()
+    sessions = params.get("sessions")
+    if isinstance(sessions, Sequence) and not isinstance(sessions, (str, bytes, bytearray)):
+        wildcard: Mapping[str, Any] | None = None
+        for item in sessions:
+            if not isinstance(item, Mapping):
+                continue
+            session_symbols = string_set(item.get("symbols", item.get("symbol")))
+            if not session_symbols:
+                wildcard = item
+                continue
+            if normalized_symbol and normalized_symbol.lower() in session_symbols:
+                return {**dict(params), **dict(item)}
+        if wildcard is not None:
+            return {**dict(params), **dict(wildcard)}
+    return dict(params)
+
+
 def order_quantity(signal: Mapping[str, Any], *, default_quantity: float = 1.0) -> float:
     quantity = first_float_param(
         signal,
@@ -147,6 +278,14 @@ def evaluate_runtime_risk_rule(
         )
     if scope == "preEntry" and rule_type == "time_window_gate":
         return evaluate_time_window_gate_rule(
+            rule_id=rule_id,
+            rule_type=rule_type,
+            scope=scope,
+            signal=signal,
+            params=params,
+        )
+    if scope in {"preEntry", "position"} and rule_type == "market_close_protection":
+        return evaluate_market_close_protection_rule(
             rule_id=rule_id,
             rule_type=rule_type,
             scope=scope,
@@ -404,6 +543,51 @@ def evaluate_time_window_gate_rule(
         "scope": scope,
         "decision": "allow" if allowed else "block",
         "reason": "signal timestamp is inside an allowed trading window" if allowed else "signal timestamp is outside allowed trading windows",
+        "metrics": metrics,
+    }
+
+
+def evaluate_market_close_protection_rule(
+    *,
+    rule_id: str,
+    rule_type: str,
+    scope: str,
+    signal: Mapping[str, Any],
+    params: Mapping[str, Any],
+) -> dict[str, Any]:
+    state = market_close_protection_state(
+        signal.get("timestamp"),
+        params,
+        symbol=str(signal.get("symbol") or "").strip().upper() or None,
+    )
+    metrics = dict(state.get("metrics") or {})
+    if not state.get("evaluated"):
+        return {
+            "ruleId": rule_id,
+            "type": rule_type,
+            "scope": scope,
+            "decision": "block",
+            "reason": str(state.get("reason") or "market close protection could not be evaluated"),
+            "metrics": metrics,
+        }
+    if scope == "position":
+        blocked = bool(state.get("forceCloseDue"))
+        return {
+            "ruleId": rule_id,
+            "type": rule_type,
+            "scope": scope,
+            "decision": "block" if blocked else "allow",
+            "reason": "position must be flattened before market close" if blocked else "market close force-close window has not started",
+            "metrics": metrics,
+            "action": "flatten" if blocked else None,
+        }
+    blocked = bool(state.get("entryBlocked"))
+    return {
+        "ruleId": rule_id,
+        "type": rule_type,
+        "scope": scope,
+        "decision": "block" if blocked else "allow",
+        "reason": "new entries are blocked before market close" if blocked else "market close no-entry window has not started",
         "metrics": metrics,
     }
 
