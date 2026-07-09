@@ -2028,6 +2028,28 @@ async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:
             )
 
 
+def _license_suspends_service_watchdog() -> tuple[bool, dict[str, Any]]:
+    manager = LocalLicenseManager.default()
+    snapshot = manager.snapshot()
+    license_state = str(snapshot.get("license_state") or "").strip().lower()
+    suspended = bool(snapshot.get("activation_required")) or license_state in {
+        "grace_offline",
+        "expired_hard",
+        "revoked",
+    }
+    return suspended, snapshot
+
+
+def _reset_service_failure_state_for_license_suspend(states: dict[str, ServiceState]) -> None:
+    for state in states.values():
+        state.failures = 0
+        state.first_failure_at = None
+        state.last_error = None
+        state.last_status_code = None
+        state.prehealthy_failures = 0
+        state.prehealthy_next_check_at = None
+
+
 async def _await_startup_readiness(
     *,
     targets: Sequence[ServiceTarget],
@@ -2411,10 +2433,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         next_strategy_stream_probe_at: float = 0.0
         last_ib_gateway_restart_at: datetime | None = None
         next_ib_gateway_restart_attempt_at: datetime | None = None
+        license_watchdog_suspended_last = False
         if startup_delay > 0:
             _log(f"startup delay {startup_delay:.1f}s")
             await asyncio.sleep(startup_delay)
-        if startup_max_wait > 0:
+        license_suspended, license_snapshot = _license_suspends_service_watchdog()
+        if license_suspended:
+            license_watchdog_suspended_last = True
+            _reset_service_failure_state_for_license_suspend(states)
+            _log(
+                "service health watchdog suspended by local license state "
+                f"(license_state={license_snapshot.get('license_state')} "
+                f"activation_required={bool(license_snapshot.get('activation_required'))})"
+            )
+        if startup_max_wait > 0 and not license_suspended:
             _log(
                 "startup readiness wait enabled "
                 f"(max_wait={startup_max_wait:.1f}s)"
@@ -2430,6 +2462,54 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         while True:
             await _enforce_license_targets(targets)
+            license_suspended, license_snapshot = _license_suspends_service_watchdog()
+            if license_suspended:
+                _reset_service_failure_state_for_license_suspend(states)
+                if not license_watchdog_suspended_last:
+                    _log(
+                        "service health watchdog suspended by local license state "
+                        f"(license_state={license_snapshot.get('license_state')} "
+                        f"activation_required={bool(license_snapshot.get('activation_required'))})"
+                    )
+                license_watchdog_suspended_last = True
+                if collector is not None:
+                    await _flush_collector_events(collector)
+                if scheduled_jobs:
+                    await run_due_jobs(
+                        scheduled_jobs,
+                        scheduled_job_states,
+                        logger=_log,
+                    )
+                _save_state(
+                    {
+                        "updated_at": _utc_now().isoformat(),
+                        "services": {
+                            target.name: states.setdefault(target.name, ServiceState()).to_payload()
+                            for target in targets
+                        },
+                        "license_suspended": {
+                            "active": True,
+                            "license_state": license_snapshot.get("license_state"),
+                            "activation_required": bool(license_snapshot.get("activation_required")),
+                        },
+                        "collector": collector.stats() if collector is not None else None,
+                        "scheduled_jobs": {
+                            name: state.to_payload()
+                            for name, state in scheduled_job_states.items()
+                        },
+                    }
+                )
+                if interval <= 0:
+                    break
+                await asyncio.sleep(interval)
+                continue
+            if license_watchdog_suspended_last:
+                _log(
+                    "service health watchdog resumed after local license state cleared "
+                    f"(license_state={license_snapshot.get('license_state')} "
+                    f"activation_required={bool(license_snapshot.get('activation_required'))})"
+                )
+            license_watchdog_suspended_last = False
             await _run_once(
                 targets=targets,
                 states=states,
