@@ -140,10 +140,15 @@ async def _recover_broker_runner_after_cloud_sync(snapshot: dict[str, Any]) -> d
         body = response.json()
     except ValueError:
         body = {"detail": response.text}
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if not detail and isinstance(body, dict):
+        detail = body.get("stderr") or body.get("status") or body.get("error")
     return {
         "service": "broker-runner",
         "attempted": True,
         "succeeded": 200 <= response.status_code < 300,
+        "reason": None if 200 <= response.status_code < 300 else "watchdog_restart_failed",
+        "detail": str(detail) if detail else None,
         "status_code": response.status_code,
         "watchdog": body,
     }

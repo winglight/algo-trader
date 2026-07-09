@@ -541,6 +541,50 @@ def test_cloud_sync_recovery_delegates_broker_runner_restart_to_watchdog(monkeyp
     ]
 
 
+def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> None:
+    class FakeResponse:
+        status_code = 503
+        text = ""
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "succeeded": False,
+                "service": "broker-runner",
+                "detail": "docker request failed: permission denied",
+            }
+
+    class FakeAsyncClient:
+        def __init__(self, *, timeout: float) -> None:
+            assert timeout == 8.0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url: str, *, json: Mapping[str, Any]):
+            return FakeResponse()
+
+    monkeypatch.setenv("SERVICE_WATCHDOG_URL", "http://service-watchdog:8110")
+    monkeypatch.setattr(license_routes.httpx, "AsyncClient", FakeAsyncClient)
+
+    import asyncio
+
+    result = asyncio.run(
+        license_routes._recover_broker_runner_after_cloud_sync(
+            {"allowed_services": ["api", "broker_runner"]}
+        )
+    )
+
+    assert result is not None
+    assert result["attempted"] is True
+    assert result["succeeded"] is False
+    assert result["reason"] == "watchdog_restart_failed"
+    assert result["detail"] == "docker request failed: permission denied"
+    assert result["status_code"] == 503
+
+
 def test_local_license_fetches_bound_cloud_account_summary(
     tmp_path: Path,
     monkeypatch,
