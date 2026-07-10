@@ -4430,6 +4430,7 @@ class StrategySpecService:
         bundle: StrategyPackageBundle,
         deployment: dict[str, Any],
     ) -> StrategyStudioWorkflowDefinition:
+        normalized_spec = bundle.normalized_spec
         resolved_symbol = self._resolve_deployment_symbol(bundle, deployment.get("symbol_override"))
         targets = [
             StrategyStudioSubscriptionTarget(
@@ -4456,7 +4457,31 @@ class StrategySpecService:
             )
             if output_node is not None:
                 output_type = output_node.output_object_type or output_type
-        metadata = bundle.normalized_spec.metadata
+        metadata = normalized_spec.metadata
+        risk_spec = normalized_spec.risk_management_spec.model_dump(
+            by_alias=True,
+            exclude_none=True,
+            mode="json",
+        )
+        exit_engine_spec = (
+            normalized_spec.exit_engine_spec.model_dump(
+                by_alias=True,
+                exclude_none=True,
+                mode="json",
+            )
+            if normalized_spec.exit_engine_spec is not None
+            else {}
+        )
+        order_spec = normalized_spec.order_spec.model_dump(
+            by_alias=True,
+            exclude_none=True,
+            mode="json",
+        )
+        simulation_spec = normalized_spec.simulation_spec.model_dump(
+            by_alias=True,
+            exclude_none=True,
+            mode="json",
+        )
         return StrategyStudioWorkflowDefinition(
             workflowId=metadata.workflow_id,
             name=metadata.name,
@@ -4473,6 +4498,21 @@ class StrategySpecService:
                 type=output_type,
                 publishable=True,
             ),
+            universeSpec={
+                "symbols": [resolved_symbol] if resolved_symbol else [],
+                "primaryTimeframe": primary_bar.timeframe if primary_bar is not None else None,
+            },
+            runtimeSpecs={
+                "riskSpec": risk_spec,
+                "eeSpec": exit_engine_spec,
+                "orderSpec": order_spec,
+            },
+            simulationSpec=simulation_spec,
+            runtimeBindings=normalized_spec.execution_wiring_spec.model_dump(
+                by_alias=True,
+                exclude_none=True,
+                mode="json",
+            ),
             nodes=[
                 StrategyStudioWorkflowNode(
                     nodeId=node.node_id,
@@ -4488,7 +4528,7 @@ class StrategySpecService:
                         ),
                     },
                 )
-                for node in bundle.normalized_spec.stage_graph_spec.nodes
+                for node in normalized_spec.stage_graph_spec.nodes
             ],
             edges=[
                 StrategyStudioWorkflowEdge(
@@ -4497,10 +4537,10 @@ class StrategySpecService:
                     toInputKey=edge.to_input_key,
                     fromPath=edge.from_path,
                 )
-                for edge in bundle.normalized_spec.stage_graph_spec.edges
+                for edge in normalized_spec.stage_graph_spec.edges
             ],
-            outputNodeId=bundle.normalized_spec.stage_graph_spec.output_node_id,
-            metadata={"specHash": bundle.normalized_spec.spec_hash or bundle.release_metadata.spec_hash},
+            outputNodeId=normalized_spec.stage_graph_spec.output_node_id,
+            metadata={"specHash": normalized_spec.spec_hash or bundle.release_metadata.spec_hash},
         )
 
     @staticmethod
@@ -5277,7 +5317,7 @@ class StrategySpecService:
         if validation_issues is None:
             validation_issues = getattr(workflow_run, "validationIssues", None)
         if validation_issues:
-            evaluation_payload["validationIssues"] = [
+            normalized_validation_issues = [
                 (
                     item.model_dump(by_alias=True)
                     if hasattr(item, "model_dump")
@@ -5291,6 +5331,25 @@ class StrategySpecService:
                 )
                 for item in validation_issues
             ]
+            evaluation_payload["validationIssues"] = normalized_validation_issues
+            validation_details = "; ".join(
+                f"{str(item.get('path') or 'workflow')}: {str(item.get('message') or 'validation error')}"
+                for item in normalized_validation_issues
+                if isinstance(item, Mapping)
+            )
+            if validation_details:
+                evaluation_payload["validationSummary"] = validation_details
+                LOGGER.warning(
+                    "Strategy Spec workflow validation failed: %s",
+                    validation_details,
+                    extra={
+                        "event": "strategy_spec.runtime.workflow_validation_failed",
+                        "deployment_id": int(deployment["deployment_id"]),
+                        "workflow_id": workflow.workflow_id,
+                        "run_id": run_id,
+                        "validation_issues": normalized_validation_issues,
+                    },
+                )
         await self.repository.record_event(
             package_id=int(deployment["package_id"]),
             version_id=int(deployment["version_id"]),
@@ -10258,8 +10317,32 @@ class StrategySpecService:
                 workflowConfig={},
                 dataSubscriptionSpec=spec.data_subscription_spec.model_dump(by_alias=True, mode="json"),
                 signalGraph=spec.stage_graph_spec.model_dump(by_alias=True, mode="json"),
-                runtimeSpecs={},
-                simulationSpec=request.simulation_summary,
+                runtimeSpecs={
+                    "riskSpec": spec.risk_management_spec.model_dump(
+                        by_alias=True,
+                        exclude_none=True,
+                        mode="json",
+                    ),
+                    "eeSpec": (
+                        spec.exit_engine_spec.model_dump(
+                            by_alias=True,
+                            exclude_none=True,
+                            mode="json",
+                        )
+                        if spec.exit_engine_spec is not None
+                        else {}
+                    ),
+                    "orderSpec": spec.order_spec.model_dump(
+                        by_alias=True,
+                        exclude_none=True,
+                        mode="json",
+                    ),
+                },
+                simulationSpec=spec.simulation_spec.model_dump(
+                    by_alias=True,
+                    exclude_none=True,
+                    mode="json",
+                ),
                 metricsSpec=metrics_spec,
                 runtimeBindings=spec.execution_wiring_spec.model_dump(by_alias=True, mode="json"),
                 uiLayout=request.ui_layout,

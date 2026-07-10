@@ -1152,6 +1152,12 @@ def create_app(
             license_manager = getattr(app.state, "license_manager", None)
             if not isinstance(license_manager, LocalLicenseManager):
                 return
+            redis_client = getattr(app.state, "redis_client", None)
+            if redis_client is not None:
+                try:
+                    await license_manager.cache_runtime_state(redis_client)
+                except Exception:
+                    LOGGER.warning("Failed to refresh the Redis license lease cache", exc_info=True)
             payload = {
                 **license_manager.snapshot(),
                 "timestamp": datetime.now(timezone.utc).isoformat(),

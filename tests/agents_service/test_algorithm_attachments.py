@@ -498,21 +498,22 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
         "strategy_intent.json",
         "node_registry.json",
         "workflow_schema.llm.json",
-        "workflow_spec_summary.json",
     ]
     assert "strategy_intent_json" not in variables
     assert "workflow_generation_attachment_purpose" in variables
     assert "strategy_intent.json 为权威需求来源" in variables["workflow_generation_hint"]
-    assert "workflow_schema.llm.json、node_registry.json、workflow_spec_summary.json" in variables["workflow_generation_hint"]
+    assert "workflow_schema.llm.json 与 node_registry.json" in variables["workflow_generation_hint"]
     assert "timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步" in variables["workflow_generation_hint"]
     assert "runtime/order/simulation specs 可省略" in variables["workflow_generation_hint"]
-    assert len(variables["workflow_generation_hint"]) < 430
+    assert len(variables["workflow_generation_hint"]) < 520
+    assert "字符串 value 内容避免双引号" in variables["workflow_generation_hint"]
     assert "runtimeSpecs.riskSpec 必须严格遵循" not in variables["workflow_generation_hint"]
     assert "workflow.origin.sourceType" not in variables["workflow_generation_hint"]
     assert "禁止" not in variables["workflow_generation_hint"]
     assert "不要" not in variables["workflow_generation_hint"]
     assert "不得" not in variables["workflow_generation_hint"]
     assert "SPEC V2" not in variables["workflow_generation_hint"]
+    assert "decision.coded_signal" not in json.dumps(variables["files"], ensure_ascii=False)
     assert "related_workflow.json" not in variables["workflow_generation_attachment_purpose"]
     schema_file = next(item for item in variables["files"] if item["name"] == "workflow_schema.llm.json")
     schema = json.loads(schema_file["content"])
@@ -583,7 +584,8 @@ def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
         "config.entryRules",
     ]
     assert graph_contract["generatedWorkflowNodeTypes"].startswith("Use node types from node_registry.json")
-    assert "decision.signal_rule_engine" in graph_contract["codedSignalMigration"]
+    assert "codedSignalMigration" not in graph_contract
+    assert "decision.coded_signal" not in json.dumps(summary, ensure_ascii=False)
     assert "sourceWorkspaceId" not in summary["metadataAllowedKeys"]
     risk_rules = summary["runtimeSpecs"]["riskSpec"]["runtimeRules"]
     ee_rules = summary["runtimeSpecs"]["eeSpec"]["strategyEERules"]
@@ -604,6 +606,46 @@ def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
     assert order_spec["schemaVersion"] == "order.v2"
     assert "exitProtection.execution" in order_spec["mustDeclare"]
     assert simulation_spec["schemaVersion"] == "simulation.v2"
+
+
+def test_llm_workflow_spec_summary_keeps_only_cross_field_runtime_semantics() -> None:
+    full_summary = AgentsService._build_workflow_spec_summary()  # noqa: SLF001
+    llm_summary = AgentsService._build_workflow_spec_summary_llm(  # noqa: SLF001
+        full_summary,
+        goal="runtime_review",
+    )
+
+    assert set(llm_summary) == {"crossFieldSemantics", "runtimeSpecs", "simulationSpec"}
+    assert "metadataAllowedKeys" not in llm_summary
+    assert "requiredTopLevelFields" not in llm_summary
+    assert "graphContract" not in llm_summary
+    assert "allowedFields" not in json.dumps(llm_summary, ensure_ascii=False)
+    assert "supportedRuleScopes" not in json.dumps(llm_summary, ensure_ascii=False)
+    assert len(json.dumps(llm_summary, ensure_ascii=False)) < 1800
+
+
+def test_runtime_evaluation_is_the_only_workflow_flow_that_attaches_compact_spec_summary() -> None:
+    service = AgentsService.__new__(AgentsService)
+    service._workflow_spec_summary = AgentsService._build_workflow_spec_summary()  # noqa: SLF001
+    service._workflow_schema = AgentsService._build_workflow_schema()  # noqa: SLF001
+    variables = service._build_workflow_evaluation_llm_variables(  # noqa: SLF001
+        _session_with_workflow_command("/evaluate_workflow\n\n评估运行配置。"),
+        current_workflow={
+            "workflowId": "wf-test",
+            "nodes": [],
+            "edges": [],
+            "runtimeSpecs": {},
+            "simulationSpec": {},
+        },
+        workflow_id="wf-test",
+    )
+
+    assert [item["name"] for item in variables["files"]] == [
+        "current_workflow.json",
+        "workflow_spec_summary.json",
+    ]
+    summary_file = next(item for item in variables["files"] if item["name"] == "workflow_spec_summary.json")
+    assert len(summary_file["content"].encode("utf-8")) < 3000
 
 
 def test_prompt_node_registry_requires_signal_rule_engine_dsl() -> None:
@@ -665,12 +707,11 @@ def test_workflow_revision_includes_schema_context_attachments() -> None:
         "current_workflow.json",
         "node_registry.json",
         "workflow_schema.llm.json",
-        "workflow_spec_summary.json",
     ]
     assert "workflow patch" in variables["revision_generation_hint"]
     assert "workflow_schema.llm.json" in variables["revision_generation_hint"]
     assert "node_registry.json" in variables["revision_generation_hint"]
-    assert "workflow_spec_summary.json" in variables["revision_generation_hint"]
+    assert "workflow_spec_summary.json" not in variables["revision_generation_hint"]
     assert "riskSpec 字段集合使用" not in variables["revision_generation_hint"]
     assert "eeSpec 显式声明 strategyEESpec" not in variables["revision_generation_hint"]
     assert "workflow.metadata 只使用 workflow_spec_summary.json 的 metadataAllowedKeys" not in variables["revision_generation_hint"]
@@ -798,7 +839,6 @@ def test_risk_spec_revision_uses_minimal_workflow_attachments() -> None:
     assert [item["name"] for item in variables["files"]] == [
         "current_workflow.json",
         "workflow_schema.llm.json",
-        "workflow_spec_summary.json",
     ]
     current_file = next(item for item in variables["files"] if item["name"] == "current_workflow.json")
     current_payload = json.loads(current_file["content"])
@@ -1029,8 +1069,8 @@ async def test_invalid_workflow_json_in_draft_context_is_not_treated_as_strategy
     )
     invalid_workflow_json = (
         '{"workflow":{"workflowId":"agent-draft-test","name":"Draft",'
-        '"nodes":[{"nodeId":"decision","type":"decision.coded_signal","title":"Decision",'
-        '"enabled":true,"config":{"sourceCode":"PARAMS = {"symbols": ["MNQ"]}"}}],'
+        '"nodes":[{"nodeId":"decision","type":"decision.signal_rule_engine","title":"Decision",'
+        '"enabled":true,"config":{"notes":"Use "fast" confirmation"}}],'
         '"edges":[],"runtimeSpecs":{},"outputContract":{"type":"trade_signal_batch"}}}'
     )
 
@@ -1041,6 +1081,8 @@ async def test_invalid_workflow_json_in_draft_context_is_not_treated_as_strategy
     assert "Workflow" in updated.messages[-1].content
     assert "不是合法 JSON" in updated.messages[-1].content
     assert "Strategy Intent" not in updated.messages[-1].content
+    assert "decision.coded_signal" not in updated.messages[-1].content
+    assert "字符串 value 的内容避免双引号" in updated.messages[-1].content
 
 
 @pytest.mark.asyncio
