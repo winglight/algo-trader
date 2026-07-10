@@ -949,3 +949,120 @@ def test_legacy_license_state_without_install_timestamps_expires_from_persisted_
     assert state["activation_required"] is True
     assert manager.is_service_allowed("orders") is False
     assert manager.is_service_allowed("api") is True
+
+def test_default_license_artifacts_migrate_from_legacy_logs_directory(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Existing VPS bindings survive the move out of the log directory."""
+
+    monkeypatch.delenv("ATI_LICENSE_STATE_PATH", raising=False)
+    monkeypatch.delenv("ATI_LICENSE_INSTALL_SECRET_PATH", raising=False)
+    monkeypatch.setattr(license_state, "_project_root", lambda: tmp_path)
+    license_state._INSTALL_SECRET_CACHE.clear()
+    legacy_dir = tmp_path / "logs"
+    legacy_dir.mkdir()
+    legacy_secret = "persisted-install-secret"
+    (legacy_dir / "license_install_secret").write_text(legacy_secret, encoding="utf-8")
+    (legacy_dir / "license_state.json").write_text(
+        json.dumps(
+            {
+                "install_id": "inst_existing",
+                "license_state": "active",
+                "environment_id": "env_existing",
+                "runtime_lease": {"cloud_lease_id": "lease_existing"},
+                "cloud_authorization": {"enabled": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    manager = LocalLicenseManager.default()
+    state = manager.load_state()
+
+    assert manager.path == tmp_path / "data/license/license_state.json"
+    assert state["install_id"] == "inst_existing"
+    assert state["environment_id"] == "env_existing"
+    assert (tmp_path / "data/license/license_state.json").exists()
+    assert license_state.ensure_install_secret() == legacy_secret
+    assert (tmp_path / "data/license/install_secret").read_text(encoding="utf-8") == legacy_secret
+
+
+def test_runtime_lease_cache_refreshes_redis_ttl_after_cloud_update(tmp_path: Path) -> None:
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str, int]] = []
+
+        async def set(self, key: str, value: str, *, ex: int) -> None:
+            self.calls.append((key, value, ex))
+
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    now = datetime.now(timezone.utc)
+    manager.save_state(
+        {
+            **manager.load_state(),
+            "install_id": "inst_redis",
+            "license_state": "active",
+            "environment_id": "env_redis",
+            "allowed_services": ["risk"],
+            "runtime_lease": {
+                "cloud_lease_id": "lease_redis",
+                "expires_at": (now + timedelta(hours=1)).isoformat(),
+                "offline_hard_deadline_at": (now + timedelta(hours=24)).isoformat(),
+            },
+        }
+    )
+    redis = _FakeRedis()
+
+    import asyncio
+
+    assert asyncio.run(manager.cache_runtime_state(redis)) is True
+    assert len(redis.calls) == 1
+    key, raw_payload, ttl = redis.calls[0]
+    assert key == f"license:runtime-state:{manager.load_state()['machine_fingerprint_hash']}"
+    assert 0 < ttl <= 24 * 3600
+    payload = json.loads(raw_payload)
+    assert payload["environment_id"] == "env_redis"
+    assert payload["allowed_services"] == ["risk"]
+    assert "runtime_access_token" not in raw_payload
+
+
+def test_runtime_lease_cache_recovers_missing_local_state(tmp_path: Path, monkeypatch) -> None:
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.values: dict[str, str] = {}
+
+        async def set(self, key: str, value: str, *, ex: int) -> None:
+            self.values[key] = value
+
+        async def get(self, key: str) -> str | None:
+            return self.values.get(key)
+
+    now = datetime.now(timezone.utc)
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+    original = LocalLicenseManager(tmp_path / "license_state.json")
+    original.save_state(
+        {
+            **original.load_state(),
+            "license_state": "active",
+            "environment_id": "env_cached",
+            "allowed_services": ["risk"],
+            "runtime_lease": {
+                "cloud_lease_id": "lease_cached",
+                "expires_at": (now + timedelta(hours=1)).isoformat(),
+                "offline_hard_deadline_at": (now + timedelta(hours=24)).isoformat(),
+            },
+        }
+    )
+    redis = _FakeRedis()
+
+    import asyncio
+
+    assert asyncio.run(original.cache_runtime_state(redis)) is True
+    original.path.unlink()
+    recovered = LocalLicenseManager(original.path)
+
+    assert asyncio.run(recovered.restore_runtime_state_from_cache(redis)) is True
+    state = recovered.load_state()
+    assert state["environment_id"] == "env_cached"
+    assert state["allowed_services"] == ["risk"]

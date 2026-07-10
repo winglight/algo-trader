@@ -181,9 +181,12 @@ services:
       - path: ../config/service_watchdog_ghcr.env
         required: false
     command: ["python3", "tools/service_watchdog.py"]
+    environment:
+      REDIS_URL: ${REDIS_URL}
     ports:
       - "8110:8110"
     volumes:
+      - ../data:/app/data
       - ../logs:/app/logs
       - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped

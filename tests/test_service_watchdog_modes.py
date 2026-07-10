@@ -278,6 +278,46 @@ def test_unlicensed_broker_runner_stop_publishes_binding_notification(monkeypatc
     assert metadata["activation_required"] is True
 
 
+def test_watchdog_restart_action_is_blocked_when_binding_is_inactive(monkeypatch) -> None:
+    class _FakeManager:
+        def is_service_allowed(self, service_name: str, *, purpose: str) -> bool:
+            assert service_name == "risk"
+            assert purpose == "runtime"
+            return False
+
+    restart_calls = {"count": 0}
+
+    def _fake_restart(*args, **kwargs):  # type: ignore[no-untyped-def]
+        restart_calls["count"] += 1
+        return True, None
+
+    monkeypatch.setattr(service_watchdog.LocalLicenseManager, "default", lambda: _FakeManager())
+    monkeypatch.setattr(service_watchdog, "_restart_service", _fake_restart)
+    collector = service_watchdog.EventCollector(
+        service_watchdog.CollectorConfig(
+            enabled=True,
+            host="127.0.0.1",
+            port=0,
+            max_buffer=100,
+            flush_batch_size=10,
+            forward_timeout=1.0,
+            audit_service_url="",
+            queue_path="/tmp/watchdog-license-block.jsonl",
+        )
+    )
+
+    result = collector._restart_service_target(
+        service_watchdog.ServiceTarget(name="risk", health_url="http://risk/healthz"),
+        reason="test",
+        source="unit",
+    )
+
+    assert result["succeeded"] is False
+    assert result["blocked"] is True
+    assert "license binding" in result["detail"]
+    assert restart_calls["count"] == 0
+
+
 def test_cloud_watchdog_targets_skip_local_license_enforcement(monkeypatch) -> None:
     class _UnexpectedManager:
         def snapshot(self):

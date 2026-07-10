@@ -351,6 +351,51 @@ def test_update_retargets_downloaded_bundle_to_selected_local_package_key() -> N
     assert retargeted.release_metadata.signature is not None
 
 
+def test_runtime_workflow_reconstruction_preserves_spec_runtime_configuration() -> None:
+    service = StrategySpecService()
+    spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "workflow-runtime-specs", "name": "Workflow Runtime Specs"},
+            "riskManagementSpec": {
+                "schemaVersion": "risk.v2",
+                "riskSpecId": "risk.default.minimal_guardrails",
+                "mode": "strategy_first",
+            },
+            "exitEngineSpec": {
+                "schemaVersion": "ee.v2",
+                "mode": "strategy_first",
+                "strategyEESpec": {"runtime": {"timeframe": "5m"}},
+            },
+            "orderSpec": {
+                "schemaVersion": "order.v2",
+                "orderSpecId": "order_spec.marketable_limit_exit_protection",
+                "entryMode": "MARKETABLE_LIMIT",
+            },
+            "simulationSpec": {"schemaVersion": "simulation.v2", "enabled": True},
+        }
+    )
+    bundle = service._build_bundle_from_spec(
+        StrategySpecCreateFromSpecRequest(
+            packageKey="workflow-runtime-specs",
+            versionLabel="v1",
+            name="Workflow Runtime Specs",
+            normalizedSpec=spec,
+        )
+    )
+
+    workflow = service._build_workflow_definition(bundle, {"symbol_override": "MNQ"})
+
+    assert workflow.runtime_specs.risk_spec["riskSpecId"] == "risk.default.minimal_guardrails"
+    assert workflow.runtime_specs.ee_spec["schemaVersion"] == "ee.v2"
+    assert workflow.runtime_specs.order_spec["orderSpecId"] == "order_spec.marketable_limit_exit_protection"
+    assert workflow.simulation_spec["enabled"] is True
+    assert workflow.runtime_bindings["orderIntentRoute"] == "/orders/intent"
+    assert bundle.manifest.runtime_specs["riskSpec"]["riskSpecId"] == "risk.default.minimal_guardrails"
+    assert bundle.manifest.runtime_specs["eeSpec"]["schemaVersion"] == "ee.v2"
+    assert bundle.manifest.runtime_specs["orderSpec"]["orderSpecId"] == "order_spec.marketable_limit_exit_protection"
+    assert bundle.manifest.simulation_spec["enabled"] is True
+
+
 def test_strategy_spec_accepts_null_strategy_ee_template_id() -> None:
     spec = StrategySpecDocument.model_validate(
         {

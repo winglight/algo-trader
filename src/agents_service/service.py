@@ -351,7 +351,6 @@ def _build_workflow_generation_attachment_purpose(files: list[dict[str, Any]]) -
         "related_workflow.json": "相关 workflow 上下文参考；新草稿使用 target_workflow_id。",
         "node_registry.json": "可用节点、inputContracts、outputContract、fromPath/toInputKey 约束。",
         "workflow_schema.llm.json": "发给 LLM 的精简 workflow JSON Schema；输出字段名以它为准，本地保留完整 schema 校验。",
-        "workflow_spec_summary.json": "当前版 workflow 图结构、运行规格、安全与版本语义约束。",
     }
     lines = [
         f"- `{name}`: {purposes[name]}"
@@ -372,11 +371,12 @@ def _build_workflow_generation_hint(*, has_related_workflow: bool) -> str:
     )
     return (
         "按附件生成 Strategy Studio workflow 核心图。"
-        " strategy_intent.json 为权威需求来源；workflow_schema.llm.json、node_registry.json、workflow_spec_summary.json 约束字段/节点/规格。"
+        " strategy_intent.json 为权威需求来源；workflow_schema.llm.json 与 node_registry.json 约束字段、节点和连线。"
         " 返回 {\"workflow\":{\"nodes\":[...],\"edges\":[...],\"outputNodeId\":\"...\",\"outputContract\":{...}}}；"
         " runtime/order/simulation specs 可省略，由系统默认模板补齐。"
         " timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步。"
         " signal_rule_engine 必须使用 DSL v1 且 entryRules 可编译。"
+        " 输出必须是可直接解析的 JSON；除 JSON 结构定界符外，key 名称和字符串 value 内容避免双引号，改用单引号或改写文本，字符串保持单行。"
         f"{related_workflow_hint}"
     )
 
@@ -1862,17 +1862,6 @@ class AgentsService:
                 "mime_type": "application/schema+json",
             }
         )
-        files.append(
-            {
-                "name": "workflow_spec_summary.json",
-                "content": json.dumps(
-                    self._build_workflow_spec_summary_llm(self._workflow_spec_summary, goal=workflow_goal),
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                "mime_type": "application/json",
-            }
-        )
         attachment_context_hint = _build_attachment_context_hint(files)
         return {
             **variables,
@@ -1888,8 +1877,8 @@ class AgentsService:
                 " patch 只包含 changed paths；未涉及字段由系统从当前 workflow 保留。"
                 " nodes 按 nodeId、edges 按 fromNodeId/toNodeId/toInputKey 合并；只返回变更项，删除项设置 _delete=true。"
                 " 只有优化 Risk/EE 时才包含对应 runtimeSpecs.riskSpec 或 runtimeSpecs.eeSpec。"
-                " 涉及节点/连线时遵循 node_registry.json；涉及字段、required、enum 或 forbidden 字段时遵循 workflow_schema.llm.json；"
-                " 涉及 Risk/EE/Order/Simulation 支持项时遵循 workflow_spec_summary.json。"
+                " 节点类型只使用 node_registry.json 中出现的类型，附件未列出的节点不新增；连线遵循 registry contract；字段约束遵循 workflow_schema.llm.json；"
+                " 输出必须是可直接解析的 JSON；除 JSON 结构定界符外，key 名称和字符串 value 内容避免双引号，改用单引号或改写文本，字符串保持单行。"
                 " 如变更 symbol/timeframe 或运行模板，补充 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
         }
@@ -1923,15 +1912,6 @@ class AgentsService:
                     indent=2,
                 ),
                 "mime_type": "application/schema+json",
-            },
-            {
-                "name": "workflow_spec_summary.json",
-                "content": json.dumps(
-                    self._build_workflow_spec_summary_llm(self._workflow_spec_summary, goal="core_graph"),
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                "mime_type": "application/json",
             },
         ]
         if isinstance(related_workflow, Mapping) and related_workflow:
@@ -2648,26 +2628,54 @@ class AgentsService:
 
     @staticmethod
     def _build_workflow_spec_summary_llm(summary: Mapping[str, Any], *, goal: str) -> dict[str, Any]:
-        payload = copy.deepcopy(dict(summary))
-        required_fields = payload.get("requiredTopLevelFields")
-        if isinstance(required_fields, list):
-            payload["requiredTopLevelFields"] = [
-                key for key in required_fields if key not in {"runtimeSpecs", "simulationSpec"}
-            ]
+        graph = summary.get("graphContract")
+        graph_payload = graph if isinstance(graph, Mapping) else {}
+        timeframe_rules = graph_payload.get("timeframeRules")
+        timeframe_payload = timeframe_rules if isinstance(timeframe_rules, Mapping) else {}
+        payload: dict[str, Any] = {
+            "crossFieldSemantics": {
+                "publishableOutputNodeType": graph_payload.get("finalOutputNodeType"),
+                "timeframeSourceOfTruth": timeframe_payload.get("sourceOfTruth"),
+                "timeframeConflictPolicy": timeframe_payload.get("conflictPolicy"),
+            }
+        }
+        runtime_specs = summary.get("runtimeSpecs")
+        runtime_payload = runtime_specs if isinstance(runtime_specs, Mapping) else {}
+        selected_runtime: dict[str, Any] = {}
+        if goal in {"risk_spec", "runtime_review"}:
+            risk = runtime_payload.get("riskSpec")
+            if isinstance(risk, Mapping):
+                runtime_rules = risk.get("runtimeRules")
+                rules_payload = runtime_rules if isinstance(runtime_rules, Mapping) else {}
+                selected_runtime["riskSpec"] = {
+                    "schemaVersion": risk.get("schemaVersion"),
+                    "supportedRuleTypes": rules_payload.get("supportedRuleTypes"),
+                }
+        if goal in {"ee_spec", "runtime_review"}:
+            ee = runtime_payload.get("eeSpec")
+            if isinstance(ee, Mapping):
+                strategy_rules = ee.get("strategyEERules")
+                rules_payload = strategy_rules if isinstance(strategy_rules, Mapping) else {}
+                selected_runtime["eeSpec"] = {
+                    "schemaVersion": ee.get("schemaVersion"),
+                    "supportedRuleIds": rules_payload.get("supportedRuleIds"),
+                }
         if goal == "runtime_review":
-            return payload
-        runtime_specs = payload.get("runtimeSpecs")
-        if goal == "risk_spec" and isinstance(runtime_specs, Mapping):
-            payload["runtimeSpecs"] = {"riskSpec": copy.deepcopy(runtime_specs.get("riskSpec"))}
-        elif goal == "ee_spec" and isinstance(runtime_specs, Mapping):
-            payload["runtimeSpecs"] = {"eeSpec": copy.deepcopy(runtime_specs.get("eeSpec"))}
-        else:
-            payload.pop("runtimeSpecs", None)
-        payload.pop("simulationSpec", None)
-        payload["safety"] = [
-            "Generated graph drafts use server-owned default Risk, EE, Order, and Simulation templates unless the request targets those specs.",
-            "Node and edge contracts must remain structurally executable before backtest or simulation.",
-        ]
+            order = runtime_payload.get("orderSpec")
+            if isinstance(order, Mapping):
+                selected_runtime["orderSpec"] = {
+                    "schemaVersion": order.get("schemaVersion"),
+                    "allowedOrderTypes": order.get("allowedOrderTypes"),
+                    "brokerStopTakeProfitSupport": order.get("brokerStopTakeProfitSupport"),
+                }
+            simulation = summary.get("simulationSpec")
+            if isinstance(simulation, Mapping):
+                payload["simulationSpec"] = {
+                    "schemaVersion": simulation.get("schemaVersion"),
+                    "purpose": simulation.get("purpose"),
+                }
+        if selected_runtime:
+            payload["runtimeSpecs"] = selected_runtime
         return payload
 
     @staticmethod
@@ -2733,7 +2741,6 @@ class AgentsService:
                     "decision.signal_rule_engine",
                 ],
                 "generatedWorkflowNodeTypes": "Use node types from node_registry.json; agent-created research/backtest workflows use feature.indicator_pack plus decision.signal_rule_engine for vectorized signal computation.",
-                "codedSignalMigration": "Existing coded signal logic maps to feature.indicator_pack plus decision.signal_rule_engine, with unsupported residual logic recorded in notes/migrationDiff.requiresReview.",
                 "nodeConfigRequirements": {
                     "feature.indicator_pack": {
                         "featureRefs": (
@@ -3342,8 +3349,8 @@ class AgentsService:
                 content=(
                     "手工 `Workflow` JSON 解析失败：内容看起来是 Workflow，但不是合法 JSON。"
                     f" 错误：{self._manual_json_parse_error(normalized) or 'JSON parse failed'}。"
-                    " 请重新发送完整合法的 Workflow JSON；如果包含 decision.coded_signal.config.sourceCode，"
-                    " sourceCode 必须是合法 JSON 字符串，换行和双引号必须正确转义。"
+                    " 请重新发送合法的 Workflow JSON。JSON 字段名仍需使用结构性双引号；"
+                    " key 名称和字符串 value 的内容避免双引号，必要时改用单引号或改写文本；字符串保持单行。"
                 ),
                 actions=self._build_contextual_actions(session),
                 state=session.state,

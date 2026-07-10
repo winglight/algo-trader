@@ -37,6 +37,7 @@ from src.common.risk_ee_spec import (
     build_percent_exit_engine_spec,
 )
 from src.common.strategy_semantics import SignalRuleEngineDslError, compile_signal_rule_engine_config
+from src.common.workflow_runtime.signal_feature_contract import available_signal_rule_features
 from src.llm import LlmService
 
 from .cloud_credits import report_credit_terminal_failure, report_llm_token_usage
@@ -3484,14 +3485,13 @@ class StudioResearchService:
         output_node = next((node for node in workflow.nodes if node.node_id == workflow.output_node_id), None)
         if output_node is None or output_node.type != "execution.trade_signal_batch":
             errors.append("outputNodeId must point to execution.trade_signal_batch")
-        available_features = StudioResearchService._workflow_available_signal_features(workflow)
         for node in workflow.nodes:
             if not node.enabled or node.type != "decision.signal_rule_engine":
                 continue
             try:
                 compile_signal_rule_engine_config(
                     node.config,
-                    available_features=available_features,
+                    available_features=available_signal_rule_features(workflow, node.node_id),
                     node_id=node.node_id,
                 )
             except SignalRuleEngineDslError as exc:
@@ -3500,57 +3500,6 @@ class StudioResearchService:
                     f"at node {node.node_id}, rule {exc.rule_id or '-'}, path {exc.path}: {exc}"
                 )
         return errors
-
-    @staticmethod
-    def _workflow_available_signal_features(workflow: StrategyStudioWorkflowDefinition) -> set[str]:
-        features = {
-            "symbol",
-            "timestamp",
-            "timeframe",
-            "open",
-            "high",
-            "low",
-            "close",
-            "volume",
-            "hma",
-            "rsi",
-            "atr",
-            "adx",
-            "plusDi",
-            "minusDi",
-        }
-
-        def add_name(value: Any) -> None:
-            if isinstance(value, str) and value.strip():
-                features.add(value.strip())
-
-        def add_names(value: Any) -> None:
-            if isinstance(value, str):
-                add_name(value)
-                return
-            if not isinstance(value, list):
-                return
-            for item in value:
-                if isinstance(item, str):
-                    add_name(item)
-                elif isinstance(item, dict):
-                    for key in ("key", "name", "id", "ref"):
-                        add_name(item.get(key))
-                    for key in ("outputs", "featureOutputs", "outputFeatures"):
-                        add_names(item.get(key))
-
-        for node in workflow.nodes:
-            if not node.enabled or node.type != "feature.indicator_pack":
-                continue
-            config = node.config if isinstance(node.config, dict) else {}
-            for list_key in ("featureOutputs", "outputFeatures", "featureNames"):
-                add_names(config.get(list_key))
-            for list_key in ("features", "indicators", "customFeatures", "customIndicators", "featureSpecs", "indicatorSpecs"):
-                add_names(config.get(list_key))
-            derived = config.get("derivedFeatures")
-            if isinstance(derived, dict):
-                features.update(str(key).strip() for key in derived if str(key).strip())
-        return features
 
     @staticmethod
     def _linked_id(source: StudioResearchSourceSummary, key: str) -> str | None:

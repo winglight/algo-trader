@@ -2636,7 +2636,7 @@ class StudioBacktestRunner:
                 "bars": self._bars_cache_key(request),
                 "timeframes": request.timeframes,
                 "parameters": request.parameters.model_dump(mode="json", by_alias=True),
-                "signalCacheVersion": 8,
+                "signalCacheVersion": 9,
             }
         )
 

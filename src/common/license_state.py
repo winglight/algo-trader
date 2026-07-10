@@ -19,11 +19,17 @@ from uuid import uuid4
 UTC = timezone.utc
 
 DEFAULT_TRIAL_DAYS = 1
-DEFAULT_STATE_FILENAME = "logs/license_state.json"
-DEFAULT_INSTALL_SECRET_FILENAME = "logs/license_install_secret"
+# License artifacts are credentials and installation identity, not logs.  Keep them
+# below data/ so normal log rotation and release unpacking cannot silently turn a
+# bound runtime into a new installation.
+DEFAULT_STATE_FILENAME = "data/license/license_state.json"
+DEFAULT_INSTALL_SECRET_FILENAME = "data/license/install_secret"
+LEGACY_STATE_FILENAME = "logs/license_state.json"
+LEGACY_INSTALL_SECRET_FILENAME = "logs/license_install_secret"
 DEFAULT_OFFLINE_GRACE_HOURS = 24
 DEFAULT_EULA_VERSION = "draft-2026-05-08"
 DEFAULT_LOCAL_INSTALLATION_BOOTSTRAP_PATH = "/cloud/local-installations/bootstrap"
+RUNTIME_STATE_CACHE_PREFIX = "license:runtime-state"
 _INSTALL_SECRET_CACHE: dict[Path, str] = {}
 _INSTALL_SECRET_LOCK = RLock()
 
@@ -168,12 +174,46 @@ def default_install_secret_path() -> Path:
     return (_project_root() / DEFAULT_INSTALL_SECRET_FILENAME).resolve()
 
 
+def _legacy_license_state_path() -> Path:
+    return (_project_root() / LEGACY_STATE_FILENAME).resolve()
+
+
+def _legacy_install_secret_path() -> Path:
+    return (_project_root() / LEGACY_INSTALL_SECRET_FILENAME).resolve()
+
+
+def _uses_default_license_artifact_path(path: Path, *, secret: bool = False) -> bool:
+    """Only migrate the old in-repository location for the default paths.
+
+    Explicit paths are operator-owned and must never be populated implicitly.
+    """
+
+    if secret:
+        return not bool(str(os.getenv("ATI_LICENSE_INSTALL_SECRET_PATH") or "").strip()) and path == default_install_secret_path()
+    return not bool(str(os.getenv("ATI_LICENSE_STATE_PATH") or "").strip()) and path == default_license_state_path()
+
+
+def _migrate_legacy_license_artifact(path: Path, *, secret: bool = False) -> None:
+    if path.exists() or not _uses_default_license_artifact_path(path, secret=secret):
+        return
+    legacy_path = _legacy_install_secret_path() if secret else _legacy_license_state_path()
+    if not legacy_path.exists():
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(legacy_path.read_bytes())
+    except OSError:
+        # A missing migration must not prevent the normal first-install flow.
+        return
+
+
 def ensure_install_secret(path: Path | None = None) -> str:
     target = (path or default_install_secret_path()).resolve()
     with _INSTALL_SECRET_LOCK:
         cached = _INSTALL_SECRET_CACHE.get(target)
         if cached:
             return cached
+        _migrate_legacy_license_artifact(target, secret=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
             text = target.read_text(encoding="utf-8").strip()
@@ -542,6 +582,7 @@ class LocalLicenseManager:
 
     def load_state(self) -> dict[str, Any]:
         with self._lock:
+            _migrate_legacy_license_artifact(self.path)
             try:
                 current_mtime_ns = self.path.stat().st_mtime_ns
             except FileNotFoundError:
@@ -777,6 +818,94 @@ class LocalLicenseManager:
     def install_anchor_cache_key(self, *, boot_id: str, install_id: str | None = None) -> str:
         resolved_install_id = install_id or str(self.load_state().get("install_id") or "").strip() or "unknown"
         return f"license:boot-install-anchor:{boot_id}:{resolved_install_id}"
+
+    def runtime_state_cache_key(self, *, fingerprint: str | None = None) -> str:
+        resolved_fingerprint = fingerprint or str(
+            self.load_state().get("machine_fingerprint_hash") or ""
+        ).strip()
+        return f"{RUNTIME_STATE_CACHE_PREFIX}:{resolved_fingerprint or 'unknown'}"
+
+    async def cache_runtime_state(self, redis_client: Any) -> bool:
+        """Refresh the Redis lease cache after a successful cloud state update.
+
+        Redis is deliberately a cache, not the only copy of the binding.  Its TTL
+        never exceeds the cloud-issued offline hard deadline, and it contains only
+        the watchdog-relevant entitlement fields (never session/runtime tokens).
+        """
+
+        state = self.load_state()
+        runtime_lease = state.get("runtime_lease")
+        if not isinstance(runtime_lease, Mapping):
+            return False
+        offline_deadline = _parse_dt(runtime_lease.get("offline_hard_deadline_at"))
+        if offline_deadline is None:
+            return False
+        ttl_seconds = int((offline_deadline - _utc_now()).total_seconds())
+        if ttl_seconds <= 0:
+            return False
+        payload = {
+            "install_id": state.get("install_id"),
+            "machine_fingerprint_hash": state.get("machine_fingerprint_hash"),
+            "environment_id": state.get("environment_id"),
+            "license_state": state.get("license_state"),
+            "activation_required": bool(state.get("activation_required")),
+            "allowed_services": list(state.get("allowed_services") or []),
+            "runtime_lease_id": runtime_lease.get("cloud_lease_id"),
+            "expires_at": runtime_lease.get("expires_at"),
+            "offline_hard_deadline_at": runtime_lease.get("offline_hard_deadline_at"),
+            "cached_at": _utc_now().isoformat(),
+        }
+        await redis_client.set(
+            self.runtime_state_cache_key(
+                fingerprint=str(state.get("machine_fingerprint_hash") or "") or None
+            ),
+            json.dumps(payload, ensure_ascii=False),
+            ex=ttl_seconds,
+        )
+        return True
+
+    async def restore_runtime_state_from_cache(self, redis_client: Any) -> bool:
+        """Recover a missing local state file from a still-valid Redis lease cache."""
+
+        state = self.load_state()
+        if (
+            str(state.get("license_state") or "").strip().lower() not in {"trialing", "unbound"}
+            or state.get("activation_required")
+            or isinstance(state.get("runtime_lease"), Mapping)
+        ):
+            return False
+        fingerprint = str(state.get("machine_fingerprint_hash") or "").strip()
+        if not fingerprint:
+            return False
+        raw_payload = await redis_client.get(self.runtime_state_cache_key(fingerprint=fingerprint))
+        if isinstance(raw_payload, bytes):
+            raw_payload = raw_payload.decode("utf-8")
+        try:
+            payload = json.loads(str(raw_payload or ""))
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(payload, Mapping) or payload.get("machine_fingerprint_hash") != fingerprint:
+            return False
+        offline_deadline = _parse_dt(payload.get("offline_hard_deadline_at"))
+        if offline_deadline is None or offline_deadline <= _utc_now():
+            return False
+        recovered = dict(state)
+        recovered.update(
+            {
+                "install_id": str(payload.get("install_id") or state.get("install_id") or ""),
+                "environment_id": payload.get("environment_id"),
+                "license_state": str(payload.get("license_state") or "active"),
+                "activation_required": bool(payload.get("activation_required")),
+                "allowed_services": list(payload.get("allowed_services") or []),
+                "runtime_lease": {
+                    "cloud_lease_id": payload.get("runtime_lease_id"),
+                    "expires_at": payload.get("expires_at"),
+                    "offline_hard_deadline_at": payload.get("offline_hard_deadline_at"),
+                },
+            }
+        )
+        self.save_state(recovered)
+        return True
 
     async def cache_boot_install_anchor(
         self,

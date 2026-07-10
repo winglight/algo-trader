@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import logging
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
@@ -16,6 +17,7 @@ from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["license"])
 compat_router = APIRouter(prefix="/api", tags=["license"], include_in_schema=False)
+LOGGER = logging.getLogger(__name__)
 
 
 class OnboardingStartRequest(BaseModel):
@@ -99,6 +101,12 @@ def _snapshot_payload(request: Request) -> dict[str, Any]:
 
 async def publish_license_snapshot(request: Request) -> dict[str, Any]:
     payload = _snapshot_payload(request)
+    redis_client = getattr(request.app.state, "redis_client", None)
+    if redis_client is not None:
+        try:
+            await get_license_manager(request).cache_runtime_state(redis_client)
+        except Exception:
+            LOGGER.warning("Failed to refresh the Redis license lease cache", exc_info=True)
     hub = getattr(request.app.state, "websocket_hub", None)
     if hub is not None:
       await hub.broadcast("license.snapshot", payload)

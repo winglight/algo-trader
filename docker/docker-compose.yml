@@ -303,6 +303,8 @@ services:
       - path: ../config/service_watchdog.env
         required: false
     command: ["python3", "tools/service_watchdog.py"]
+    environment:
+      REDIS_URL: ${REDIS_URL}
     ports:
       - "8110:8110"
     volumes:

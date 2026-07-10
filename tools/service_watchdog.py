@@ -693,7 +693,12 @@ class EventCollector:
         source: str,
     ) -> dict[str, Any]:
         started = time.monotonic()
-        ok, error = _restart_service(target, timeout=self._restart_timeout)
+        if not _license_allows_target_restart(target):
+            ok, error = False, "restart blocked: license binding is inactive"
+            blocked = True
+        else:
+            ok, error = _restart_service(target, timeout=self._restart_timeout)
+            blocked = False
         duration_ms = (time.monotonic() - started) * 1000
         mode = _normalize_restart_mode(target.restart_mode) or "auto"
         status_code = 200 if ok else 503
@@ -707,6 +712,7 @@ class EventCollector:
             "service": target.name,
             "status": "completed" if ok else "failed",
             "succeeded": ok,
+            "blocked": blocked,
             "mode": mode,
             "detail": detail,
             "command": command,
@@ -1851,6 +1857,16 @@ async def _run_once(
                 )
                 continue
 
+        # The license can be revoked between loop-level checks.  Do the gate again
+        # immediately before the irreversible restart action so a deliberate stop
+        # is never followed by a spurious Docker restart/notification.
+        if not _license_allows_target_restart(target):
+            _log(f"{target.name} restart skipped because license binding is inactive")
+            state.failures = 0
+            state.first_failure_at = None
+            state.last_error = None
+            continue
+
         restart_desc = (
             f"docker://{target.docker_container}"
             if target.restart_mode == "docker" or (
@@ -2038,6 +2054,39 @@ def _license_suspends_service_watchdog() -> tuple[bool, dict[str, Any]]:
         "revoked",
     }
     return suspended, snapshot
+
+
+async def _restore_license_state_from_redis_cache() -> bool:
+    redis_url = str(os.getenv("REDIS_URL") or "").strip()
+    if not redis_url:
+        return False
+    try:
+        from redis import asyncio as redis_asyncio
+    except Exception:
+        return False
+    client = redis_asyncio.from_url(redis_url, decode_responses=True)
+    try:
+        return await LocalLicenseManager.default().restore_runtime_state_from_cache(client)
+    except Exception:
+        return False
+    finally:
+        await client.aclose()
+
+
+def _license_allows_target_restart(target: ServiceTarget) -> bool:
+    """Return whether watchdog may start/restart this local service.
+
+    Cloud Platform targets do not use the local-runtime license state.  For the
+    local stack, retain only the small bootstrap set while a binding is absent so
+    the user can bind again, but never revive a service that enforcement stopped.
+    """
+
+    if target.name.strip().lower().startswith("cloud-"):
+        return True
+    return LocalLicenseManager.default().is_service_allowed(
+        _normalize_license_service_name(target.name),
+        purpose="runtime",
+    )
 
 
 def _reset_service_failure_state_for_license_suspend(states: dict[str, ServiceState]) -> None:
@@ -2461,6 +2510,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 states.setdefault(target_name, ServiceState()).seen_healthy = True
 
         while True:
+            restored_from_cache = await _restore_license_state_from_redis_cache()
+            if restored_from_cache:
+                _log("restored local license state from the valid Redis lease cache")
             await _enforce_license_targets(targets)
             license_suspended, license_snapshot = _license_suspends_service_watchdog()
             if license_suspended:

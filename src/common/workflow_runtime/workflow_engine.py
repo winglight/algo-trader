@@ -68,6 +68,7 @@ from .builtin_nodes import (
     SourceOptionChainNode,
     SourceRealtimeSubscriptionNode,
 )
+from .signal_feature_contract import available_signal_rule_features
 from .node_framework import NodeContext as RuntimeNodeContext
 from .schemas import (
     StrategyStudioNodeDefinition,
@@ -1257,57 +1258,6 @@ class StrategyStudioWorkflowEngine:
             variables=runtime_variables,
         )
 
-    @staticmethod
-    def _available_signal_rule_features(workflow: StrategyStudioWorkflowDefinition) -> set[str]:
-        features = {
-            "symbol",
-            "timestamp",
-            "timeframe",
-            "open",
-            "high",
-            "low",
-            "close",
-            "volume",
-            "hma",
-            "rsi",
-            "atr",
-            "adx",
-            "plusDi",
-            "minusDi",
-        }
-
-        def add_name(value: Any) -> None:
-            if isinstance(value, str) and value.strip():
-                features.add(value.strip())
-
-        def add_names(value: Any) -> None:
-            if isinstance(value, str):
-                add_name(value)
-                return
-            if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
-                return
-            for item in value:
-                if isinstance(item, str):
-                    add_name(item)
-                elif isinstance(item, Mapping):
-                    for key in ("key", "name", "id", "ref"):
-                        add_name(item.get(key))
-                    for key in ("outputs", "featureOutputs", "outputFeatures"):
-                        add_names(item.get(key))
-
-        for node in workflow.nodes:
-            if not node.enabled or node.type != "feature.indicator_pack":
-                continue
-            config = node.config if isinstance(node.config, Mapping) else {}
-            for list_key in ("featureOutputs", "outputFeatures", "featureNames"):
-                add_names(config.get(list_key))
-            for list_key in ("features", "indicators", "customFeatures", "customIndicators", "featureSpecs", "indicatorSpecs"):
-                add_names(config.get(list_key))
-            derived = config.get("derivedFeatures")
-            if isinstance(derived, Mapping):
-                features.update(str(key).strip() for key in derived if str(key).strip())
-        return features
-
     def validate(self, workflow: StrategyStudioWorkflowDefinition) -> list[StrategyStudioWorkflowValidationIssue]:
         issues: list[StrategyStudioWorkflowValidationIssue] = []
         nodes_by_id: dict[str, StrategyStudioWorkflowNode] = {}
@@ -1515,7 +1465,7 @@ class StrategyStudioWorkflowEngine:
                     try:
                         compile_signal_rule_engine_config(
                             node.config,
-                            available_features=self._available_signal_rule_features(workflow),
+                            available_features=available_signal_rule_features(workflow, node.node_id),
                             node_id=node.node_id,
                         )
                     except SignalRuleEngineDslError as exc:
