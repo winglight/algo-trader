@@ -1001,6 +1001,25 @@ def _is_contract_qualification_service_unavailable(exc: BaseException) -> bool:
     return any(token in text for token in tokens)
 
 
+def _is_broker_runner_request_unavailable(exc: BaseException) -> bool:
+    if _is_contract_qualification_service_unavailable(exc):
+        return True
+    text = _normalise_error_text(exc)
+    if not text:
+        return False
+    tokens = (
+        "readtimeout",
+        "connecttimeout",
+        "pooltimeout",
+        "remoteprotocolerror",
+        "broker runner unavailable",
+        "broker-runner unavailable",
+        "server disconnected",
+        "connection reset",
+    )
+    return any(token in text for token in tokens)
+
+
 def _is_dom_reset_error(message: Any) -> bool:
     text = _normalise_error_text(message)
     if not text:
@@ -2085,8 +2104,18 @@ class _SubscriptionHandle:
                         break
                     await asyncio.sleep(default_delay)
                     continue
-                except Exception:
+                except Exception as exc:
                     LOGGER.exception("Bar stream failed for %s", self.config.subscription_id)
+                    if _is_broker_runner_request_unavailable(exc):
+                        await self.service._request_broker_runner_restart(
+                            reason="bar_stream_broker_runner_unavailable",
+                            details={
+                                "subscription_id": self.config.subscription_id,
+                                "symbol": self.config.symbol,
+                                "stream": "bars",
+                                "error": str(exc),
+                            },
+                        )
                     if not self.config.should_auto_restart(self.service.settings):
                         break
                     await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
@@ -5883,6 +5912,17 @@ class MarketDataService:
                     "Failed to fetch historical bars for symbol lookup: %s",
                     snapshot_config.subscription_id,
                 )
+                if _is_broker_runner_request_unavailable(exc):
+                    await self._request_broker_runner_restart(
+                        reason="historical_snapshot_broker_runner_unavailable",
+                        details={
+                            "subscription_id": snapshot_config.subscription_id,
+                            "symbol": snapshot_config.symbol,
+                            "stream": "bars",
+                            "timeframe": timeframe,
+                            "error": str(exc),
+                        },
+                    )
                 raise RealTimeDataUnavailableError(
                     (
                         "Failed to fetch real-time bars from IB for "

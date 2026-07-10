@@ -97,6 +97,25 @@ def test_algorithm_attachment_is_not_duplicated_as_strategy_request_file() -> No
     assert AgentsService._has_algorithm_attachment(variables) is True  # noqa: SLF001
 
 
+def test_long_strategy_idea_is_sent_as_an_attachment() -> None:
+    service = AgentsService.__new__(AgentsService)
+    long_idea = "Momentum breakout rules. " * 30
+    session = _session_with_workflow_command(
+        f"/generate_strategy_intent\n\n{long_idea}",
+        agent_mode="research-workflow",
+    )
+
+    variables = service._build_llm_variables(session)  # noqa: SLF001
+
+    assert variables["latest_user_request"] == (
+        "完整 research idea 描述见附件 `idea_description.txt`；该附件是本轮意图分析的权威正文。"
+    )
+    idea_attachment = next(item for item in variables["files"] if item["name"] == "idea_description.txt")
+    assert idea_attachment["content"] == long_idea.strip()
+    assert "idea_description.txt" in variables["attachment_context_hint"]
+    assert "完整内容见附件" in variables["conversation"]
+
+
 def test_strategy_intent_builds_workflow_draft_payload() -> None:
     service = AgentsService.__new__(AgentsService)
     intent = {
@@ -664,8 +683,9 @@ def test_prompt_node_registry_requires_signal_rule_engine_dsl() -> None:
     assert "risk.runtime_rule" not in node_types
     assert "strategy.trend_tracker" not in node_types
     feature_schema = feature_node["configSchema"]["properties"]
-    assert feature_schema["featureOutputs"]["items"]["type"] == "string"
+    assert "featureOutputs" not in feature_schema
     assert feature_schema["indicators"]["items"]["properties"]["outputs"]["items"]["type"] == "string"
+    assert "weighted_quadratic_regression" in feature_schema["indicators"]["items"]["properties"]["name"]["enum"]
     assert signal_rule_node["configSchema"]["required"] == ["version", "entryRules"]
     assert signal_rule_node["configSchema"]["properties"]["version"]["const"] == "signal_rule_engine.dsl.v1"
     assert signal_rule_node["configSchema"]["properties"]["entryRules"]["minItems"] == 1

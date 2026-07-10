@@ -80,10 +80,6 @@ class _AsyncIteratorWithReqId(Generic[T]):
 
 
 _EXECUTOR_THREAD_STATE = threading.local()
-_IB_HISTORICAL_TIMESTAMP_ZONE = ZoneInfo("America/New_York")
-_IB_HISTORICAL_TIMESTAMP_ZONE_LABEL = "US/Eastern"
-
-
 def _coerce_ib_datetime(value: datetime | str | None) -> str:
     if value is None:
         return ""
@@ -112,10 +108,10 @@ def _coerce_ib_datetime(value: datetime | str | None) -> str:
         value = value.replace(tzinfo=timezone.utc)
     else:
         value = value.astimezone(timezone.utc)
-    return (
-        value.astimezone(_IB_HISTORICAL_TIMESTAMP_ZONE).strftime("%Y%m%d %H:%M:%S")
-        + f" {_IB_HISTORICAL_TIMESTAMP_ZONE_LABEL}"
-    )
+    # IB documents both named-timezone and dashed UTC historical timestamps.
+    # Use dashed UTC consistently so broker-facing callers do not drift across
+    # local timezone conversions.
+    return value.strftime("%Y%m%d-%H:%M:%S")
 
 
 def _parse_ib_datetime_input(value: str) -> datetime | None:
@@ -172,6 +168,7 @@ _AUTO_CLIENT_ID_RANDOM_RETRY_LIMIT = 8
 _COMPETING_LIVE_SESSION_ERROR_CODE = 10197
 _DISCONNECTED_LIVE_UPDATES_ERROR_CODE = 10182
 _HISTORICAL_PACING_ERROR_CODE = 162
+_INVALID_HISTORICAL_DATETIME_ERROR_CODE = 10314
 
 
 def _is_historical_pacing_error(code: int | None, message: Any) -> bool:
@@ -179,6 +176,13 @@ def _is_historical_pacing_error(code: int | None, message: Any) -> bool:
         return False
     lowered = str(message or "").lower()
     return "historical data request pacing violation" in lowered
+
+
+def _is_invalid_historical_datetime_error(code: int | None, message: Any) -> bool:
+    if code != _INVALID_HISTORICAL_DATETIME_ERROR_CODE:
+        return False
+    lowered = str(message or "").lower()
+    return "date, time, or time-zone" in lowered or "end date/time" in lowered
 
 _MARKET_DEPTH_PERMISSION_ERROR_CODES = {10089, 10092, 309}
 _ORDER_REJECTION_ERROR_CODES = {201}
@@ -1584,6 +1588,7 @@ class IBAsyncClient:
             timeout = getattr(self._settings, "historical_timeout", 15.0)
             error_event = getattr(ib, "errorEvent", None)
             captured_pacing: list[tuple[int | None, str]] = []
+            captured_invalid_datetime: list[tuple[int | None, str]] = []
             error_handler: Callable[..., None] | None = None
 
             if error_event is not None:
@@ -1600,6 +1605,8 @@ class IBAsyncClient:
                         code_int = None
                     if _is_historical_pacing_error(code_int, message):
                         captured_pacing.append((code_int, str(message)))
+                    if _is_invalid_historical_datetime_error(code_int, message):
+                        captured_invalid_datetime.append((code_int, str(message)))
 
                 try:
                     error_event += _capture_error  # type: ignore[operator]
@@ -1637,6 +1644,12 @@ class IBAsyncClient:
                     raise IBMarketDataError(
                         f"Historical data request pacing violation: {message}"
                     ) from exc
+                if captured_invalid_datetime:
+                    _, message = captured_invalid_datetime[-1]
+                    raise IBMarketDataError(
+                        "Historical data request rejected invalid end_datetime "
+                        f"{end_value!r}: {message}"
+                    ) from exc
                 raise
             finally:
                 if error_handler is not None and error_event is not None:
@@ -1647,6 +1660,12 @@ class IBAsyncClient:
                 _, message = captured_pacing[-1]
                 raise IBMarketDataError(
                     f"Historical data request pacing violation: {message}"
+                )
+            if captured_invalid_datetime:
+                _, message = captured_invalid_datetime[-1]
+                raise IBMarketDataError(
+                    "Historical data request rejected invalid end_datetime "
+                    f"{end_value!r}: {message}"
                 )
 
             result: list[HistoricalBar] = []
@@ -1742,7 +1761,7 @@ class IBAsyncClient:
         await self.ensure_connected()
         loop = self._loop or asyncio.get_running_loop()
 
-        end_value = _coerce_ib_datetime(end_datetime)
+        end_value = "" if keep_up_to_date else _coerce_ib_datetime(end_datetime)
 
         async def subscribe(ib: IB) -> Any:
             timeout = max(

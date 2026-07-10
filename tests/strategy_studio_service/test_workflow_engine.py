@@ -11,6 +11,7 @@ from src.common.market_data.api import MarketDataServiceClient
 from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS, WORKFLOW_NODE_TYPES
 from src.common.schemas import StrategySpecDocument
 from src.common.strategy_semantics import emit_trendtracker_state_machine_signals
+from src.common.workflow_runtime.workflow_engine import _timestamp_to_iso
 from src.strategy_studio_service.repository import (
     StrategyStudioBindingStore,
     StrategyStudioWorkflowDefinitionRepository,
@@ -67,6 +68,12 @@ def _minimal_signal_rule_dsl_config(direction: str = "long_only", lookback: int 
         "entryRules": [entry_rule],
         "exitRules": [],
     }
+
+
+def test_timestamp_to_iso_preserves_historical_datetime() -> None:
+    value = datetime(2020, 7, 10, 4, 0, tzinfo=UTC)
+
+    assert _timestamp_to_iso(value) == "2020-07-10T04:00:00+00:00"
 
 
 def test_normalize_workflow_definition_rewrites_signal_rule_engine_bars_edge() -> None:
@@ -255,7 +262,7 @@ def test_validate_workflow_rejects_signal_rule_engine_unknown_feature_ref() -> N
     assert issue.path == "nodes[2].config.entryRules[0].left.ref"
 
 
-def test_validate_workflow_allows_signal_rule_engine_declared_indicator_outputs() -> None:
+def test_validate_workflow_allows_signal_rule_engine_supported_indicator_outputs() -> None:
     workflow = StrategyStudioWorkflowDefinition.model_validate(
         {
             "workflowId": "wf-declared-feature-ref",
@@ -267,8 +274,13 @@ def test_validate_workflow_allows_signal_rule_engine_declared_indicator_outputs(
                     "type": "feature.indicator_pack",
                     "title": "Features",
                     "config": {
-                        "featureOutputs": ["starRating"],
-                        "indicators": [{"id": "rmo", "name": "RMO", "outputs": ["rmo_histogram"]}],
+                        "indicators": [
+                            {
+                                "id": "projection",
+                                "name": "weighted_quadratic_regression",
+                                "outputs": ["projectedFinal", "projectionSlope", "regressionRSquared"],
+                            }
+                        ],
                     },
                 },
                 {
@@ -280,14 +292,8 @@ def test_validate_workflow_allows_signal_rule_engine_declared_indicator_outputs(
                         "direction": "long_only",
                         "entryRules": [
                             {
-                                "id": "minimum_four_star_signal",
-                                "left": {"type": "feature", "ref": "starRating"},
-                                "operator": "gte",
-                                "right": {"type": "constant", "value": 4},
-                            },
-                            {
-                                "id": "rmo_positive",
-                                "left": {"type": "feature", "ref": "rmo_histogram"},
+                                "id": "projection_positive",
+                                "left": {"type": "feature", "ref": "projectedFinal"},
                                 "operator": "gt",
                                 "right": {"type": "constant", "value": 0},
                             },
@@ -306,6 +312,140 @@ def test_validate_workflow_allows_signal_rule_engine_declared_indicator_outputs(
     issues = StrategyStudioWorkflowEngine().validate(workflow)
 
     assert not [item for item in issues if item.code == "signal_rule_dsl_unknown_feature"]
+
+
+def test_validate_workflow_rejects_unmaterialized_indicator_output_claims() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-unmaterialized-feature",
+            "name": "Unmaterialized Feature",
+            "nodes": [
+                {"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {}},
+                {
+                    "nodeId": "features",
+                    "type": "feature.indicator_pack",
+                    "title": "Features",
+                    "config": {
+                        "featureOutputs": ["inventedFeature"],
+                        "indicators": [{"name": "invented_indicator", "outputs": ["inventedFeature"]}],
+                    },
+                },
+                {
+                    "nodeId": "decision",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Decision",
+                    "config": {
+                        "version": "signal_rule_engine.dsl.v1",
+                        "entryRules": [{
+                            "id": "invented",
+                            "left": {"type": "feature", "ref": "inventedFeature"},
+                            "operator": "gt",
+                            "right": {"type": "constant", "value": 0},
+                        }],
+                    },
+                },
+            ],
+            "edges": [
+                {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data.bars"},
+                {"fromNodeId": "features", "toNodeId": "decision", "toInputKey": "features", "fromPath": "$"},
+            ],
+        }
+    )
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    assert any(item.code == "indicator_pack_unsupported_indicator" for item in issues)
+    assert any(item.code == "signal_rule_dsl_unknown_feature" for item in issues)
+
+
+@pytest.mark.asyncio
+async def test_indicator_pack_materializes_quadratic_projection_and_derived_features() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-quadratic-materialized",
+            "name": "Quadratic Materialized",
+            "nodes": [
+                {
+                    "nodeId": "bars",
+                    "type": "source.market_bars",
+                    "title": "Bars",
+                    "config": {"symbol": "MNQ", "timeframe": "5m", "bars": _build_bars(120)},
+                },
+                {
+                    "nodeId": "features",
+                    "type": "feature.indicator_pack",
+                    "title": "Features",
+                    "config": {
+                        "indicators": [
+                            {
+                                "name": "weighted_quadratic_regression",
+                                "lookback": 50,
+                                "forecastHorizon": 20,
+                                "weighting": "recent_linear",
+                                "outputs": ["projectedFinal", "projectionSlope", "regressionRSquared"],
+                            },
+                            {"name": "ema", "period": 50, "outputs": ["ema50"]},
+                            {"name": "bullish_bearish_candle_volume_ratio", "lookback": 10, "outputs": ["volumeRatio"]},
+                            {"name": "atr", "period": 14, "outputs": ["atr14"]},
+                            {"name": "atr", "period": 50, "outputs": ["atr50"]},
+                        ],
+                        "derivedFeatures": {
+                            "volatilityFactor": "clamp(atr14 / max(atr50, 0.000001), 0.5, 2.0)",
+                            "projectionBandDistance": "atr14 * 1.5 * volatilityFactor",
+                            "projectionUpperBand": "max(close + projectionBandDistance, projectedFinal + projectionBandDistance * 1.5)",
+                            "projectionLowerBand": "min(close - projectionBandDistance, projectedFinal - projectionBandDistance * 1.5)",
+                            "longExitSignal": "projectedFinal <= close or projectionSlope <= 0 or regressionRSquared < 0.50 or close < ema50 or close >= projectionUpperBand or close <= projectionLowerBand",
+                        },
+                    },
+                },
+                {
+                    "nodeId": "decision",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Decision",
+                    "config": {
+                        "version": "signal_rule_engine.dsl.v1",
+                        "direction": "long_only",
+                        "combine": "all",
+                        "entryRules": [{
+                            "id": "projected_price_above_close",
+                            "left": {"type": "feature", "ref": "projectedFinal"},
+                            "operator": "gt",
+                            "right": {"type": "bar", "field": "close"},
+                        }],
+                        "exitRules": [{
+                            "id": "projection_or_band_exit",
+                            "left": {"type": "feature", "ref": "longExitSignal"},
+                            "operator": "is_true",
+                        }],
+                    },
+                },
+            ],
+            "edges": [
+                {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data.bars"},
+                {"fromNodeId": "features", "toNodeId": "decision", "toInputKey": "features", "fromPath": "$"},
+            ],
+            "outputNodeId": "decision",
+        }
+    )
+
+    run = await StrategyStudioWorkflowEngine().run(workflow)
+
+    assert run.status == "completed"
+    feature_run = next(item for item in run.node_runs if item.node_id == "features")
+    latest = feature_run.output["data"]["latest"]
+    for feature_name in (
+        "projectedFinal",
+        "projectionSlope",
+        "regressionRSquared",
+        "ema50",
+        "volumeRatio",
+        "atr14",
+        "atr50",
+        "projectionUpperBand",
+        "projectionLowerBand",
+        "longExitSignal",
+    ):
+        assert feature_name in latest
 
 
 def test_validate_workflow_allows_multi_timeframe_bar_subscriptions_and_nodes() -> None:

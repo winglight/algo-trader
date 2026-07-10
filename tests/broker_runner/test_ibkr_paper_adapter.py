@@ -303,9 +303,62 @@ async def test_ibkr_paper_adapter_normalizes_iso_datetimes_for_ib_client() -> No
         duration="1 D",
     )
 
-    assert client.historical_kwargs[0]["end_datetime"] == "20260630 23:01:37 US/Eastern"
-    assert client.historical_kwargs[1]["end_datetime"] == "20260630 23:01:37 US/Eastern"
-    assert client.historical_kwargs[2]["end_datetime"] == "20260630 23:01:37 US/Eastern"
+    assert client.historical_kwargs[0]["end_datetime"] == "20260701-03:01:37"
+    assert client.historical_kwargs[1]["end_datetime"] == "20260701-03:01:37"
+    assert client.historical_kwargs[2]["end_datetime"] == "20260701-03:01:37"
+
+
+@pytest.mark.asyncio
+async def test_ibkr_paper_adapter_reconnects_once_for_transient_stream_disconnect() -> None:
+    class FlakyStreamClient(FakeIBClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.failures_left = 1
+
+        async def stream_historical_bars(self, contract, **kwargs):
+            self.calls.append(("stream_historical_bars", contract))
+            self.historical_kwargs.append(dict(kwargs))
+            if self.failures_left:
+                self.failures_left -= 1
+                raise TimeoutError("disconnected client timed out")
+            return _FakeStream()
+
+    client = FlakyStreamClient()
+    adapter = IBKRPaperAdapter({}, client=client, supervisor=FakeSupervisor())
+
+    stream = await adapter.stream_historical_bars(
+        {"symbol": "MNQ", "secType": "FUT", "exchange": "CME", "currency": "USD"},
+        end_datetime="2026-07-01T03:01:37Z",
+        duration="1 D",
+    )
+
+    assert isinstance(stream, _FakeStream)
+    assert ("reconnect", "stream_historical_bars_ib_disconnect") in client.calls
+    assert [call[0] for call in client.calls].count("stream_historical_bars") == 2
+    assert client.historical_kwargs[0]["end_datetime"] == "20260701-03:01:37"
+
+
+@pytest.mark.asyncio
+async def test_ibkr_paper_adapter_raises_connection_error_after_reconnect_retry_fails() -> None:
+    class DownClient(FakeIBClient):
+        async def get_historical_data(self, contract, **kwargs):
+            self.calls.append(("get_historical_data", contract))
+            self.historical_kwargs.append(dict(kwargs))
+            raise ConnectionError("not connected")
+
+    client = DownClient()
+    adapter = IBKRPaperAdapter({}, client=client, supervisor=FakeSupervisor())
+
+    with pytest.raises(BrokerConnectionError) as exc_info:
+        await adapter.get_historical_data(
+            {"symbol": "MNQ", "secType": "FUT", "exchange": "CME", "currency": "USD"},
+            end_datetime="2026-07-01T03:01:37Z",
+            duration="1 D",
+        )
+
+    assert exc_info.value.details["operation"] == "get_historical_data"
+    assert ("reconnect", "get_historical_data_ib_disconnect") in client.calls
+    assert [call[0] for call in client.calls].count("get_historical_data") == 2
 
 
 @pytest.mark.asyncio

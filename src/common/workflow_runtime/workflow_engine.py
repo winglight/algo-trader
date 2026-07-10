@@ -45,6 +45,7 @@ from src.common.strategy_semantics import (
     hma_series as _shared_hma_series,
     percentile_linear as _shared_percentile_linear,
     rsi_series as _shared_rsi_series,
+    weighted_quadratic_projection,
 )
 
 from .builtin_nodes import (
@@ -68,7 +69,7 @@ from .builtin_nodes import (
     SourceOptionChainNode,
     SourceRealtimeSubscriptionNode,
 )
-from .signal_feature_contract import available_signal_rule_features
+from .signal_feature_contract import SUPPORTED_DECLARATIVE_INDICATORS, available_signal_rule_features
 from .node_framework import NodeContext as RuntimeNodeContext
 from .schemas import (
     StrategyStudioNodeDefinition,
@@ -447,8 +448,17 @@ def _infer_interval_seconds_from_timestamps(timestamps: Sequence[Any]) -> int | 
 
 
 def _timestamp_to_iso(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        timestamp = value if value.tzinfo else value.replace(tzinfo=UTC)
+        return timestamp.astimezone(UTC).isoformat()
     if isinstance(value, str) and value.strip():
-        return value.strip()
+        text = value.strip()
+        try:
+            timestamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return text
+        timestamp = timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=UTC)
+        return timestamp.astimezone(UTC).isoformat()
     return None
 
 
@@ -703,6 +713,81 @@ def _wavetrend_series(source: Sequence[float | None], channel_length: int, avera
     deviation = _ema_series([None if value is None or baseline is None else abs(value - baseline) for value, baseline in zip(source, esa, strict=False)], channel_length)
     ci = [None if value is None or baseline is None or spread in (None, 0) else (value - baseline) / (0.015 * spread) for value, baseline, spread in zip(source, esa, deviation, strict=False)]
     return _ema_series(ci, average_length)
+
+
+def _evaluate_derived_feature_expression(expression: str, values: Mapping[str, Any]) -> Any:
+    tree = ast.parse(expression, mode="eval")
+
+    def evaluate(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return evaluate(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (bool, int, float)):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id not in values:
+                raise ValueError(f"Unknown feature `{node.id}` in derived expression.")
+            return values[node.id]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            left = evaluate(node.left)
+            right = evaluate(node.right)
+            if left is None or right is None:
+                return None
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            return left / right
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub, ast.Not)):
+            operand = evaluate(node.operand)
+            if isinstance(node.op, ast.Not):
+                return not bool(operand)
+            if operand is None:
+                return None
+            return operand if isinstance(node.op, ast.UAdd) else -operand
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
+            operands = [evaluate(item) for item in node.values]
+            return all(bool(item) for item in operands) if isinstance(node.op, ast.And) else any(bool(item) for item in operands)
+        if isinstance(node, ast.Compare):
+            left = evaluate(node.left)
+            for operator, comparator in zip(node.ops, node.comparators, strict=False):
+                right = evaluate(comparator)
+                if left is None or right is None:
+                    return False
+                if isinstance(operator, ast.Lt):
+                    matched = left < right
+                elif isinstance(operator, ast.LtE):
+                    matched = left <= right
+                elif isinstance(operator, ast.Gt):
+                    matched = left > right
+                elif isinstance(operator, ast.GtE):
+                    matched = left >= right
+                elif isinstance(operator, ast.Eq):
+                    matched = left == right
+                elif isinstance(operator, ast.NotEq):
+                    matched = left != right
+                else:
+                    raise ValueError("Unsupported comparison in derived expression.")
+                if not matched:
+                    return False
+                left = right
+            return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            arguments = [evaluate(item) for item in node.args]
+            if any(item is None for item in arguments):
+                return None
+            if node.func.id == "min":
+                return min(arguments)
+            if node.func.id == "max":
+                return max(arguments)
+            if node.func.id == "abs" and len(arguments) == 1:
+                return abs(arguments[0])
+            if node.func.id == "clamp" and len(arguments) == 3:
+                return min(max(arguments[0], arguments[1]), arguments[2])
+        raise ValueError("Unsupported syntax in derived feature expression.")
+
+    return evaluate(tree)
 
 
 def _lorentzian_classification_series(
@@ -1387,6 +1472,25 @@ class StrategyStudioWorkflowEngine:
                             ),
                         )
                     )
+            if node.type == "feature.indicator_pack":
+                indicators = node.config.get("indicators")
+                if isinstance(indicators, Sequence) and not isinstance(indicators, (str, bytes)):
+                    for indicator_index, indicator in enumerate(indicators):
+                        if not isinstance(indicator, Mapping):
+                            continue
+                        outputs = indicator.get("outputs")
+                        has_outputs = isinstance(outputs, Sequence) and not isinstance(outputs, (str, bytes)) and bool(outputs)
+                        indicator_name = str(indicator.get("name") or "").strip().lower()
+                        if has_outputs and indicator_name not in SUPPORTED_DECLARATIVE_INDICATORS:
+                            issues.append(
+                                StrategyStudioWorkflowValidationIssue(
+                                    severity="error",
+                                    path=f"nodes[{index}].config.indicators[{indicator_index}].name",
+                                    message=f"Unsupported indicator_pack indicator `{indicator_name or '-'}`.",
+                                    code="indicator_pack_unsupported_indicator",
+                                    nodeId=node.node_id,
+                                )
+                            )
             if node.type == "decision.signal_rule_engine":
                 signal_rule_engine_errors = 0
                 if _is_legacy_trendtracker_signal_rule_config(node.config):
@@ -2587,6 +2691,70 @@ class StrategyStudioWorkflowEngine:
                     "timeframe": bar.get("timeframe") or bar.get("interval") or context.variables.get("timeframe"),
                 }
             )
+        declarative_features: dict[str, list[Any]] = {}
+        indicators = node.config.get("indicators")
+        if isinstance(indicators, Sequence) and not isinstance(indicators, (str, bytes)):
+            volumes = [_coerce_float(bar.get("volume")) or 0.0 for bar in rows]
+            opens = [_coerce_float(bar.get("open")) for bar in rows]
+            for indicator in indicators:
+                if not isinstance(indicator, Mapping):
+                    continue
+                indicator_name = str(indicator.get("name") or "").strip().lower()
+                output_names = [
+                    str(output).strip()
+                    for output in indicator.get("outputs", [])
+                    if isinstance(output, str) and output.strip()
+                ] if isinstance(indicator.get("outputs"), Sequence) and not isinstance(indicator.get("outputs"), (str, bytes)) else []
+                if not output_names:
+                    continue
+                if indicator_name == "weighted_quadratic_regression":
+                    lookback = max(_coerce_int(indicator.get("lookback"), default=50), 3)
+                    horizon = max(_coerce_int(indicator.get("forecastHorizon"), default=20), 1)
+                    weighting = str(indicator.get("weighting") or "").strip().lower()
+                    weight_strength = _coerce_float(indicator.get("weightStrength"))
+                    if weight_strength is None:
+                        weight_strength = 1.0 if weighting == "recent_linear" else 0.0
+                    projection_rows = [
+                        weighted_quadratic_projection(closes, index, lookback, horizon, weight_strength)
+                        for index in range(len(rows))
+                    ]
+                    for output_index, output_name in enumerate(output_names[:3]):
+                        declarative_features[output_name] = [values[output_index] for values in projection_rows]
+                elif indicator_name == "ema":
+                    period = max(_coerce_int(indicator.get("period"), default=50), 1)
+                    declarative_features[output_names[0]] = _ema_series(closes, period)
+                elif indicator_name == "atr":
+                    period = max(_coerce_int(indicator.get("period"), default=14), 1)
+                    declarative_features[output_names[0]] = _atr_series(
+                        highs,
+                        lows,
+                        closes,
+                        period,
+                        timestamps=timestamps,
+                    )
+                elif indicator_name == "bullish_bearish_candle_volume_ratio":
+                    lookback = max(_coerce_int(indicator.get("lookback"), default=10), 1)
+                    zero_volume_fallback = _coerce_float(indicator.get("zeroVolumeFallback"))
+                    fallback = 0.5 if zero_volume_fallback is None else zero_volume_fallback
+                    ratios: list[float] = []
+                    for index in range(len(rows)):
+                        bullish_volume = 0.0
+                        bearish_volume = 0.0
+                        for cursor in range(max(0, index - lookback + 1), index + 1):
+                            if closes[cursor] is None or opens[cursor] is None:
+                                continue
+                            if closes[cursor] > opens[cursor]:
+                                bullish_volume += volumes[cursor]
+                            elif closes[cursor] < opens[cursor]:
+                                bearish_volume += volumes[cursor]
+                        denominator = bullish_volume + bearish_volume
+                        ratios.append(bullish_volume / denominator if denominator > 0 else fallback)
+                    declarative_features[output_names[0]] = ratios
+            for index, feature_row in enumerate(feature_rows):
+                for name, series in declarative_features.items():
+                    feature_row[name] = series[index]
+            if feature_rows:
+                latest = {**latest, **{name: series[-1] for name, series in declarative_features.items()}}
         # A feature declaration is not an output value.  Materialize every configured
         # Lorentzian input and classifier output so DSL validation and execution use
         # the same feature contract.
@@ -2674,6 +2842,22 @@ class StrategyStudioWorkflowEngine:
             if ae_smf_rows:
                 feature_rows = [{**base, **extra} for base, extra in zip(feature_rows, ae_smf_rows, strict=False)]
                 latest = {**latest, **ae_smf_rows[-1]}
+        derived_features = node.config.get("derivedFeatures")
+        if isinstance(derived_features, Mapping):
+            for name, expression in derived_features.items():
+                feature_name = str(name).strip()
+                expression_text = str(expression).strip()
+                if not feature_name or not expression_text:
+                    continue
+                for feature_row in feature_rows:
+                    try:
+                        feature_row[feature_name] = _evaluate_derived_feature_expression(expression_text, feature_row)
+                    except (SyntaxError, TypeError, ValueError, ZeroDivisionError) as exc:
+                        raise RuntimeError(
+                            f"Invalid derived feature `{feature_name}` expression: {exc}"
+                        ) from exc
+            if feature_rows:
+                latest = dict(feature_rows[-1])
         return {
             "type": "feature_set",
             "data": {

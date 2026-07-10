@@ -23,6 +23,7 @@ from .quadratic_projection import (
     QuadraticProjectionEvaluation,
     evaluate_quadratic_projection_signals,
     supports_quadratic_projection_semantics,
+    weighted_quadratic_projection,
 )
 from .tension_flow_bos import (
     TensionFlowBosEvaluation,
@@ -93,6 +94,7 @@ __all__ = [
     "rsi_series",
     "supports_ae_smf_semantics",
     "supports_quadratic_projection_semantics",
+    "weighted_quadratic_projection",
     "supports_tension_flow_bos_semantics",
     "trend_bias_context_at",
     "wma_series",

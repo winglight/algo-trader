@@ -205,7 +205,10 @@ class FeatureIndicatorPackNode(_RunnerBackedNode):
                         "type": "object",
                         "properties": {
                             "id": {"type": "string"},
-                            "name": {"type": "string"},
+                            "name": {
+                                "type": "string",
+                                "enum": ["atr", "bullish_bearish_candle_volume_ratio", "ema", "weighted_quadratic_regression"],
+                            },
                             "outputs": {
                                 "type": "array",
                                 "items": {"type": "string"},
@@ -215,11 +218,6 @@ class FeatureIndicatorPackNode(_RunnerBackedNode):
                     },
                 },
                 "features": {"type": "array"},
-                "featureOutputs": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Declared feature_set output keys valid for Signal Rule DSL feature refs.",
-                },
                 "derivedFeatures": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},

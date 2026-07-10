@@ -19,6 +19,7 @@ from src.market_data.service import (
     SubscriptionFeatureState,
     _SubscriptionHandle,
     _bars_require_backfill,
+    _is_broker_runner_request_unavailable,
     _live_bar_stream_duration,
 )
 
@@ -39,6 +40,12 @@ def test_live_bar_stream_duration_uses_small_runtime_window() -> None:
     assert _live_bar_stream_duration("bar_5m") == "86400 S"
     assert _live_bar_stream_duration("bar_1h") == "86400 S"
     assert _live_bar_stream_duration("bar_1d") == "2 W"
+
+
+def test_broker_runner_read_timeout_is_recoverable_unavailable() -> None:
+    assert _is_broker_runner_request_unavailable(httpx.ReadTimeout("timed out"))
+    assert _is_broker_runner_request_unavailable(httpx.ConnectTimeout("connect timed out"))
+    assert not _is_broker_runner_request_unavailable(RuntimeError("invalid symbol"))
 
 
 def test_hour_history_requires_backfill_after_single_interval_grace() -> None:
