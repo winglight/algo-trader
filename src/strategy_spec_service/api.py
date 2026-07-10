@@ -651,6 +651,7 @@ async def get_runtime_log_groups(
     request: Request,
     limit: int = 4,
     recover_market_data: bool = Query(False),
+    include_history: bool = Query(False),
     compact: bool = Query(True),
 ) -> StrategySpecRuntimeLogGroupsResponse:
     try:
@@ -658,6 +659,7 @@ async def get_runtime_log_groups(
             deployment_id,
             limit=limit,
             recover_market_data=recover_market_data,
+            load_history_snapshots=include_history,
             compact_payload=compact,
         )
     except KeyError as exc:

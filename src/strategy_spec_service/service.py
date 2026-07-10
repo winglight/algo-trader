@@ -1418,7 +1418,7 @@ class StrategySpecService:
                     deployment_id,
                     limit=1,
                     recover_market_data=True,
-                    load_history_snapshots=True,
+                    load_history_snapshots=False,
                     compact_payload=True,
                 )
             ).model_dump(mode="json", by_alias=True)
@@ -1814,6 +1814,45 @@ class StrategySpecService:
                 "Failed to run Strategy Spec deployment %s after bar wakeup",
                 deployment_id,
             )
+
+    async def _wake_deployment_runtime_for_pending_cached_bars(
+        self,
+        deployment: Mapping[str, Any],
+    ) -> None:
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        version_id = self._coerce_int(deployment.get("version_id"))
+        if deployment_id <= 0 or version_id is None:
+            return
+        if str(deployment.get("status") or "").strip().lower() != "running":
+            return
+        try:
+            bundle = await self._get_version_bundle_or_raise(version_id)
+            pending = await self._resolve_pending_bar_triggers(
+                deployment=dict(deployment),
+                bundle=bundle,
+            )
+        except Exception:
+            LOGGER.exception(
+                "Failed to inspect pending cached bars after subscription recovery for deployment %s",
+                deployment_id,
+            )
+            return
+        if not pending:
+            return
+        await self._ensure_runtime_task(deployment_id)
+        self._wake_deployment_runtime(deployment_id)
+        LOGGER.info(
+            "Woke Strategy Spec runtime for pending cached bars after subscription recovery",
+            extra={
+                "deployment_id": deployment_id,
+                "pending_trigger_count": len(pending),
+                "subscription_ids": [
+                    str(item.get("subscriptionId") or "").strip()
+                    for item in pending
+                    if str(item.get("subscriptionId") or "").strip()
+                ],
+            },
+        )
 
     def _bar_trigger_already_processed(
         self,
@@ -4273,6 +4312,100 @@ class StrategySpecService:
             workflow_inputs[node_id] = bars[-lookback_bars:]
         return workflow_inputs
 
+    def _workflow_market_input_issues(
+        self,
+        *,
+        workflow: StrategyStudioWorkflowDefinition,
+        workflow_inputs: Mapping[str, Any],
+        deployment: Mapping[str, Any],
+        evaluation_at: datetime | None,
+    ) -> list[dict[str, Any]]:
+        default_symbol = str(workflow.execution_profile.symbol or "").strip().upper()
+        default_timeframe = str(workflow.execution_profile.timeframe or "").strip()
+        deployment_symbol = str(
+            deployment.get("symbol_override") or deployment.get("symbol") or ""
+        ).strip().upper()
+        now = evaluation_at or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        else:
+            now = now.astimezone(timezone.utc)
+        issues: list[dict[str, Any]] = []
+        for node in list(getattr(workflow, "nodes", []) or []):
+            node_type = str(node.type or "").strip().lower()
+            if node_type not in {"input.market_bars", "source.market_bars"}:
+                continue
+            config = dict(node.config or {})
+            symbol = str(config.get("symbol") or default_symbol or deployment_symbol).strip().upper()
+            timeframe = _normalize_runtime_timeframe(config.get("timeframe") or default_timeframe)
+            if not symbol or timeframe is None:
+                continue
+            latest_end_at = self._latest_closed_workflow_bar_end(
+                workflow_inputs.get(node.node_id),
+                timeframe=timeframe,
+            )
+            subscription_id = self._subscription_id_for_symbol_timeframe(
+                deployment,
+                symbol=symbol,
+                timeframe=timeframe,
+            )
+            if latest_end_at is None:
+                issues.append(
+                    {
+                        "nodeId": node.node_id,
+                        "symbol": symbol,
+                        "timeframe": timeframe,
+                        "subscriptionId": subscription_id,
+                        "reason": "missing_required_market_bars",
+                    }
+                )
+                continue
+            binding = {
+                "symbol": symbol,
+                "timeframe": timeframe,
+            }
+            if subscription_id:
+                binding["subscriptionId"] = subscription_id
+            if self._bar_binding_update_due(binding, reference_at=latest_end_at, now=now):
+                issues.append(
+                    {
+                        "nodeId": node.node_id,
+                        "symbol": symbol,
+                        "timeframe": timeframe,
+                        "subscriptionId": subscription_id,
+                        "latestBarEndAt": latest_end_at.isoformat(),
+                        "evaluationAt": now.isoformat(),
+                        "reason": "stale_required_market_bars",
+                    }
+                )
+        return issues
+
+    @staticmethod
+    def _subscription_id_for_symbol_timeframe(
+        deployment: Mapping[str, Any],
+        *,
+        symbol: str,
+        timeframe: str,
+    ) -> str | None:
+        target_symbol = symbol.strip().upper()
+        target_timeframe = _normalize_runtime_timeframe(timeframe)
+        for binding in list(deployment.get("subscription_bindings") or []):
+            if not isinstance(binding, Mapping):
+                continue
+            if str(binding.get("stream") or "").strip().lower() != "bars":
+                continue
+            binding_symbol = str(binding.get("symbol") or "").strip().upper()
+            binding_timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))
+            if binding_symbol != target_symbol or binding_timeframe != target_timeframe:
+                continue
+            subscription_id = str(
+                binding.get("subscriptionId")
+                or binding.get("requestedSubscriptionId")
+                or ""
+            ).strip()
+            return subscription_id or None
+        return None
+
     @staticmethod
     def _history_window_delta_for_bars(
         *,
@@ -5083,6 +5216,40 @@ class StrategySpecService:
             end_at=self._parse_utc_datetime(trigger_timestamp) if trigger_timestamp else None,
         )
         mark_stage("build_inputs")
+        input_issues = self._workflow_market_input_issues(
+            workflow=workflow,
+            workflow_inputs=workflow_inputs,
+            deployment=deployment,
+            evaluation_at=(
+                self._parse_utc_datetime(trigger_timestamp)
+                if trigger_timestamp
+                else datetime.now(timezone.utc)
+            ),
+        )
+        if input_issues:
+            self._queue_market_data_subscription_recovery(deployment)
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=int(deployment["deployment_id"]),
+                run_id=run_id,
+                event_scope="runtime",
+                event_type="deployment",
+                event_name="workflow.input_blocked",
+                trace_type="workflow",
+                trace_id=f"workflow:{deployment['deployment_id']}:{uuid.uuid4().hex[:12]}:input_blocked",
+                severity="warning",
+                payload={
+                    "deploymentId": int(deployment["deployment_id"]),
+                    "workflowId": workflow.workflow_id,
+                    "trigger": self._runtime_trigger_payload(trigger),
+                    "issues": input_issues,
+                    "reason": "required_market_data_unavailable",
+                },
+            )
+            mark_stage("record_input_blocked")
+            log_flow("input_blocked", signal_count=0)
+            return deployment
         workflow_run = await workflow_engine.run(
             workflow,
             inputs=workflow_inputs,
@@ -8532,7 +8699,7 @@ class StrategySpecService:
             return _SUBSCRIPTION_RECOVERY_NONE
         return self._queue_market_data_subscription_recovery(
             deployment,
-            bypass_cooldown=True,
+            bypass_cooldown=False,
             force_existing=False,
         )
 
@@ -8766,6 +8933,7 @@ class StrategySpecService:
                         subscription_ids=subscription_ids,
                     ),
                 )
+                await self._wake_deployment_runtime_for_pending_cached_bars(latest)
                 return
             history_snapshots = await self._load_cached_history_snapshots(
                 deployment,
@@ -8790,6 +8958,7 @@ class StrategySpecService:
                         subscription_ids=subscription_ids,
                     ),
                 )
+                await self._wake_deployment_runtime_for_pending_cached_bars(deployment)
                 return
             deployment = await self._ensure_market_data_subscriptions(
                 deployment,
@@ -8809,6 +8978,7 @@ class StrategySpecService:
                     subscription_ids=subscription_ids,
                 ),
             )
+            await self._wake_deployment_runtime_for_pending_cached_bars(deployment)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -8872,6 +9042,40 @@ class StrategySpecService:
             str(deployment.get("status") or "") == "running"
             and (recover_market_data or load_history_snapshots)
         )
+        group_fetch_limit = max(normalized_limit, _RUNTIME_LOG_GROUP_FETCH_LIMIT)
+        runtime_event_tasks = (
+            self.repository.list_runtime_events(
+                deployment_id=deployment_id,
+                event_type="subscription",
+                limit=group_fetch_limit,
+            ),
+            self.repository.list_runtime_events(
+                deployment_id=deployment_id,
+                event_type="deployment",
+                limit=group_fetch_limit,
+            ),
+            self.repository.list_runtime_events(
+                deployment_id=deployment_id,
+                event_type="runtime",
+                limit=group_fetch_limit,
+            ),
+            self.repository.list_runtime_events(
+                deployment_id=deployment_id,
+                event_type="signal",
+                limit=group_fetch_limit,
+            ),
+            self.repository.list_runtime_events(
+                deployment_id=deployment_id,
+                event_type="risk",
+                limit=group_fetch_limit,
+            ),
+            self.repository.list_runtime_events(
+                deployment_id=deployment_id,
+                event_type="order",
+                limit=group_fetch_limit,
+            ),
+        )
+        runtime_events_future = asyncio.gather(*runtime_event_tasks)
         loaded_subscription_snapshots = (
             await self._load_market_data_subscription_snapshots_for_bindings(
                 list(deployment.get("subscription_bindings") or []),
@@ -8929,48 +9133,17 @@ class StrategySpecService:
                     deployment,
                     snapshots=subscription_snapshots,
                 )
-                self._trigger_missing_historical_bars_recovery(
-                    deployment,
-                    snapshots=subscription_snapshots,
-                    history_snapshots=history_snapshots,
-                )
+                if load_history_snapshots:
+                    self._trigger_missing_historical_bars_recovery(
+                        deployment,
+                        snapshots=subscription_snapshots,
+                        history_snapshots=history_snapshots,
+                    )
             else:
                 self._queue_market_data_subscription_recovery(deployment)
 
-        group_fetch_limit = max(normalized_limit, _RUNTIME_LOG_GROUP_FETCH_LIMIT)
         subscription_rows, deployment_rows, runtime_rows, signal_rows, risk_rows, order_rows = (
-            await asyncio.gather(
-                self.repository.list_runtime_events(
-                    deployment_id=deployment_id,
-                    event_type="subscription",
-                    limit=group_fetch_limit,
-                ),
-                self.repository.list_runtime_events(
-                    deployment_id=deployment_id,
-                    event_type="deployment",
-                    limit=group_fetch_limit,
-                ),
-                self.repository.list_runtime_events(
-                    deployment_id=deployment_id,
-                    event_type="runtime",
-                    limit=group_fetch_limit,
-                ),
-                self.repository.list_runtime_events(
-                    deployment_id=deployment_id,
-                    event_type="signal",
-                    limit=group_fetch_limit,
-                ),
-                self.repository.list_runtime_events(
-                    deployment_id=deployment_id,
-                    event_type="risk",
-                    limit=group_fetch_limit,
-                ),
-                self.repository.list_runtime_events(
-                    deployment_id=deployment_id,
-                    event_type="order",
-                    limit=group_fetch_limit,
-                ),
-            )
+            await runtime_events_future
         )
         live_subscription_rows = (
             self._build_live_subscription_summaries(
@@ -9417,7 +9590,7 @@ class StrategySpecService:
                 deployment_id,
                 limit=runtime_log_limit,
                 recover_market_data=True,
-                load_history_snapshots=True,
+                load_history_snapshots=False,
                 compact_payload=False,
             )
             deployment = await self.repository.get_deployment(deployment_id) or deployment
@@ -9448,7 +9621,7 @@ class StrategySpecService:
                 deployment_id,
                 limit=runtime_log_limit,
                 recover_market_data=True,
-                load_history_snapshots=True,
+                load_history_snapshots=False,
                 compact_payload=False,
             )
         return StrategySpecDeploymentDetailResponse(

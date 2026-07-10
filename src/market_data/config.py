@@ -123,6 +123,9 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "service_self_restart_enabled": False,
     "service_self_restart_cooldown_seconds": 21600.0,
     "service_self_restart_url": None,
+    "broker_runner_restart_enabled": True,
+    "broker_runner_restart_cooldown_seconds": 600.0,
+    "broker_runner_restart_url": None,
     "default_bar_size": "1 min",
     "default_bar_duration": "1 D",
     "default_bar_what_to_show": "TRADES",
@@ -748,6 +751,22 @@ def _resolve_market_data_service_settings(
         service_self_restart_url = service_self_restart_url.strip()
     else:
         service_self_restart_url = None
+    broker_runner_restart_enabled = _coerce_bool(
+        env.get("MARKET_DATA_BROKER_RUNNER_RESTART_ENABLED"),
+        default=bool(defaults.get("broker_runner_restart_enabled", True)),
+    )
+    broker_runner_restart_cooldown_seconds = _coerce_float(
+        env.get("MARKET_DATA_BROKER_RUNNER_RESTART_COOLDOWN_SECONDS"),
+        default=float(defaults.get("broker_runner_restart_cooldown_seconds", 600.0)),
+    )
+    broker_runner_restart_url = env.get(
+        "MARKET_DATA_BROKER_RUNNER_RESTART_URL",
+        defaults.get("broker_runner_restart_url"),
+    )
+    if broker_runner_restart_url:
+        broker_runner_restart_url = broker_runner_restart_url.strip()
+    else:
+        broker_runner_restart_url = None
 
     default_bar_size = env.get(
         "MARKET_DATA_DEFAULT_BAR_SIZE", defaults["default_bar_size"]
@@ -933,6 +952,9 @@ def _resolve_market_data_service_settings(
         "service_self_restart_enabled": service_self_restart_enabled,
         "service_self_restart_cooldown_seconds": service_self_restart_cooldown_seconds,
         "service_self_restart_url": service_self_restart_url,
+        "broker_runner_restart_enabled": broker_runner_restart_enabled,
+        "broker_runner_restart_cooldown_seconds": broker_runner_restart_cooldown_seconds,
+        "broker_runner_restart_url": broker_runner_restart_url,
         "default_bar_size": default_bar_size,
         "default_bar_duration": default_bar_duration,
         "default_bar_what_to_show": default_bar_what_to_show,
@@ -1412,6 +1434,23 @@ class MarketDataServiceSettings:
     service_self_restart_url: str | None = field(
         default_factory=lambda: _market_data_service_defaults().get(
             "service_self_restart_url"
+        )
+    )
+    broker_runner_restart_enabled: bool = field(
+        default_factory=lambda: bool(
+            _market_data_service_defaults().get("broker_runner_restart_enabled", True)
+        )
+    )
+    broker_runner_restart_cooldown_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults().get(
+                "broker_runner_restart_cooldown_seconds", 600.0
+            )
+        )
+    )
+    broker_runner_restart_url: str | None = field(
+        default_factory=lambda: _market_data_service_defaults().get(
+            "broker_runner_restart_url"
         )
     )
     default_bar_size: str = field(

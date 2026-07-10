@@ -3,7 +3,12 @@ from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
-from src.market_data.service import IBMarketDataError, MarketDataService, MarketDataServiceError
+from src.market_data.service import (
+    IBMarketDataError,
+    MarketDataService,
+    MarketDataServiceError,
+    _format_broker_timestamp,
+)
 
 
 class _RetryingHistoricalClient:
@@ -99,13 +104,22 @@ def _parse_end_datetime(value):
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     if isinstance(value, str):
-        token = value.split(" ")[0]
+        token = value.strip().replace("Z", "+00:00")
         try:
-            parsed = datetime.strptime(token, "%Y%m%d-%H:%M:%S")
+            parsed = datetime.fromisoformat(token)
         except ValueError:
             parsed = datetime.now(timezone.utc)
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(timezone.utc)
         return parsed.replace(tzinfo=timezone.utc)
     return datetime.now(timezone.utc)
+
+
+def test_broker_historical_timestamp_uses_iso_payload() -> None:
+    value = datetime(2026, 7, 1, 3, 1, 37, tzinfo=timezone.utc)
+
+    assert _format_broker_timestamp(value) == "2026-07-01T03:01:37+00:00"
+    assert _format_broker_timestamp(value, tz="UTC") == "2026-07-01T03:01:37+00:00"
 
 
 @pytest.mark.asyncio

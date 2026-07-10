@@ -25,7 +25,11 @@ from src.common.broker.dto import (
     dataclass_to_payload,
     trade_update_to_payload,
 )
-from src.common.broker.errors import BrokerCapabilityError, BrokerError
+from src.common.broker.errors import (
+    BrokerCapabilityError,
+    BrokerConnectionError,
+    BrokerError,
+)
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -157,7 +161,12 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.exception_handler(BrokerError)
     async def _broker_error_handler(_request: Request, exc: BrokerError):
-        status_code = 409 if isinstance(exc, BrokerCapabilityError) else 400
+        if isinstance(exc, BrokerConnectionError):
+            status_code = 503
+        elif isinstance(exc, BrokerCapabilityError):
+            status_code = 409
+        else:
+            status_code = 400
         return JSONResponse(status_code=status_code, content=exc.to_payload())
 
     @app.get("/healthz")

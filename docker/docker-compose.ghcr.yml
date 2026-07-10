@@ -18,7 +18,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.10
+        ipv4_address: 172.21.0.40
 
   account-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/account-service:latest
@@ -36,7 +36,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.11
+        ipv4_address: 172.21.0.41
 
   orders-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/orders-service:latest
@@ -54,7 +54,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.12
+        ipv4_address: 172.21.0.42
 
   market-data-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/market-data-service:latest
@@ -77,7 +77,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.13
+        ipv4_address: 172.21.0.43
 
   risk-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/risk-service:latest
@@ -95,7 +95,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.14
+        ipv4_address: 172.21.0.44
 
   strategy-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/strategy-service:latest
@@ -117,7 +117,7 @@ services:
         condition: service_started
     networks:
       default:
-        ipv4_address: 172.21.0.15
+        ipv4_address: 172.21.0.45
 
   audit-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/audit-service:latest
@@ -136,7 +136,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.16
+        ipv4_address: 172.21.0.46
 
   strategy-studio-service:
     profiles: ["studio"]
@@ -171,7 +171,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.20
+        ipv4_address: 172.21.0.50
 
   agents-service:
     profiles: ["agents"]
@@ -187,7 +187,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.18
+        ipv4_address: 172.21.0.48
 
   service-watchdog:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/backend:latest
@@ -222,7 +222,7 @@ services:
         condition: service_started
     networks:
       default:
-        ipv4_address: 172.21.0.24
+        ipv4_address: 172.21.0.54
 
   frontend:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/frontend:latest
@@ -238,7 +238,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.21
+        ipv4_address: 172.21.0.51
 
 networks:
   default:

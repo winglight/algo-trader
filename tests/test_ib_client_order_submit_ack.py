@@ -116,6 +116,23 @@ async def test_request_executions_formats_since_in_ib_timestamp_timezone(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_request_executions_formats_string_since_for_ib_timezone(monkeypatch) -> None:
+    client = IBAsyncClient(IBGatewaySettings())
+    ib = _ExecutionsIB()
+
+    async def fake_run(func):
+        return await func(ib)
+
+    monkeypatch.setattr(client, "_run_with_ib_async", fake_run)
+
+    await client.request_executions("2026-06-19T15:20:00+00:00")
+
+    execution_filter = ib.filters[0]
+    assert execution_filter is not None
+    assert execution_filter.time == "20260619 11:20:00"
+
+
+@pytest.mark.asyncio
 async def test_stale_connected_event_emits_restored_after_reconnect() -> None:
     stale_ib = _ConnectableIB(connected=False)
     fresh_ib = _ConnectableIB(connected=True)

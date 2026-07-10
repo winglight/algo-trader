@@ -6,10 +6,12 @@ wrapper only when the plugin entrypoint is selected.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from zoneinfo import ZoneInfo
 
 from src.common.broker.adapter import (
     BrokerAdapterManifest,
@@ -32,27 +34,62 @@ from src.common.broker.dto import (
     TickByTickLast,
     TickByTickMidPoint,
 )
-from src.common.broker.errors import dom_not_supported, options_trading_not_supported
+from src.common.broker.errors import (
+    BrokerConnectionError,
+    dom_not_supported,
+    options_trading_not_supported,
+)
 from src.common.trade_update import TradeUpdate
 
 
+_IB_HISTORICAL_TIMEZONE = ZoneInfo("America/New_York")
+_IB_HISTORICAL_TIMEZONE_LABEL = "US/Eastern"
+
+
 def _ib_datetime_payload(value: Any) -> Any:
-    if value is None or isinstance(value, datetime):
+    if value is None:
         return value
+    if isinstance(value, datetime):
+        parsed = value
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        else:
+            parsed = parsed.astimezone(UTC)
+        return (
+            parsed.astimezone(_IB_HISTORICAL_TIMEZONE).strftime("%Y%m%d %H:%M:%S")
+            + f" {_IB_HISTORICAL_TIMEZONE_LABEL}"
+        )
     if not isinstance(value, str):
         return value
     token = value.strip()
     if not token:
         return value
-    try:
-        parsed = datetime.fromisoformat(token.replace("Z", "+00:00"))
-    except ValueError:
+    parsed: datetime | None = None
+    for candidate, fmt in (
+        (token, None),
+        (token.replace("Z", "+00:00"), None),
+        (token, "%Y%m%d-%H:%M:%S"),
+        (token, "%Y%m%d %H:%M:%S"),
+    ):
+        try:
+            parsed = (
+                datetime.fromisoformat(candidate)
+                if fmt is None
+                else datetime.strptime(candidate, fmt)
+            )
+            break
+        except ValueError:
+            continue
+    if parsed is None:
         return value
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     else:
         parsed = parsed.astimezone(UTC)
-    return parsed.strftime("%Y%m%d-%H:%M:%S")
+    return (
+        parsed.astimezone(_IB_HISTORICAL_TIMEZONE).strftime("%Y%m%d %H:%M:%S")
+        + f" {_IB_HISTORICAL_TIMEZONE_LABEL}"
+    )
 
 
 def _ib_market_kwargs(kwargs: Mapping[str, Any]) -> dict[str, Any]:
@@ -77,6 +114,11 @@ class IBKRPaperAdapter:
             self._settings = settings
             self._client = client
             self._supervisor = supervisor or _NoopSupervisor()
+            self._qualification_timeout = _float(
+                settings.get("ib_qualification_timeout")
+                or settings.get("ib_contract_qualification_timeout"),
+                8.0,
+            )
             return
 
         from src.common.ib_gateway import IBGatewaySettings
@@ -98,6 +140,11 @@ class IBKRPaperAdapter:
         self._settings = ib_settings
         self._client = IBAsyncClient(ib_settings)
         self._supervisor = IBClientSupervisor(lambda: self._client, name="broker-runner-ibkr-paper")
+        self._qualification_timeout = _float(
+            settings.get("ib_qualification_timeout")
+            or settings.get("ib_contract_qualification_timeout"),
+            8.0,
+        )
 
     async def start(self) -> None:
         await self._supervisor.start()
@@ -256,7 +303,10 @@ class IBKRPaperAdapter:
 
     async def _qualify_contract_object(self, contract: Mapping[str, Any] | Any) -> Any:
         built = self._build_contract(contract)
-        qualified = await self._client.qualify_contract(built)
+        qualified = await asyncio.wait_for(
+            self._client.qualify_contract(built),
+            timeout=max(1.0, self._qualification_timeout),
+        )
         if qualified is not None:
             return qualified
         fallback = copy.copy(built)
@@ -264,12 +314,40 @@ class IBKRPaperAdapter:
             fallback.conId = 0
         return fallback
 
+    async def _raise_qualification_timeout(
+        self, *, reason: str, operation: str
+    ) -> None:
+        try:
+            await asyncio.wait_for(self.reconnect(reason=reason), timeout=5.0)
+        except (Exception, asyncio.CancelledError):
+            pass
+        raise BrokerConnectionError(
+            f"IB contract qualification timed out during {operation}",
+            details={
+                "operation": operation,
+                "timeout_seconds": max(1.0, self._qualification_timeout),
+                "reconnect_reason": reason,
+            },
+        )
+
     async def qualify_contract(self, contract: Mapping[str, Any]) -> dict[str, Any]:
-        qualified = await self._qualify_contract_object(contract)
+        try:
+            qualified = await self._qualify_contract_object(contract)
+        except asyncio.TimeoutError:
+            await self._raise_qualification_timeout(
+                reason="contract_qualification_timeout",
+                operation="qualify_contract",
+            )
         return _contract_to_payload(qualified)
 
     async def request_contract_details(self, contract: Mapping[str, Any]) -> list[dict[str, Any]]:
-        qualified = await self._qualify_contract_object(contract)
+        try:
+            qualified = await self._qualify_contract_object(contract)
+        except asyncio.TimeoutError:
+            await self._raise_qualification_timeout(
+                reason="contract_details_qualification_timeout",
+                operation="request_contract_details",
+            )
         return await self._client.request_contract_details(qualified)
 
     async def request_option_parameters(
@@ -298,7 +376,13 @@ class IBKRPaperAdapter:
         generic_tick_list: str = "",
         snapshot_timeout: float | None = None,
     ) -> dict[str, Any]:
-        qualified = await self._qualify_contract_object(contract)
+        try:
+            qualified = await self._qualify_contract_object(contract)
+        except asyncio.TimeoutError:
+            await self._raise_qualification_timeout(
+                reason="market_snapshot_qualification_timeout",
+                operation="request_market_snapshot",
+            )
         return await self._client.request_market_snapshot(
             qualified,
             generic_tick_list=generic_tick_list,
@@ -316,27 +400,57 @@ class IBKRPaperAdapter:
         raise options_trading_not_supported()
 
     async def get_historical_data(self, contract: Mapping[str, Any], **kwargs: Any) -> list[HistoricalBar]:
-        qualified = await self._qualify_contract_object(contract)
+        try:
+            qualified = await self._qualify_contract_object(contract)
+        except asyncio.TimeoutError:
+            await self._raise_qualification_timeout(
+                reason="historical_data_qualification_timeout",
+                operation="get_historical_data",
+            )
         return await self._client.get_historical_data(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
 
     async def get_historical_ticks(
         self, contract: Mapping[str, Any], **kwargs: Any
     ) -> list[HistoricalTickBidAsk | HistoricalTickLast]:
-        qualified = await self._qualify_contract_object(contract)
+        try:
+            qualified = await self._qualify_contract_object(contract)
+        except asyncio.TimeoutError:
+            await self._raise_qualification_timeout(
+                reason="historical_ticks_qualification_timeout",
+                operation="get_historical_ticks",
+            )
         return await self._client.get_historical_ticks(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
 
     async def stream_historical_bars(self, contract: Mapping[str, Any], **kwargs: Any) -> AsyncIterator[HistoricalBar]:
-        qualified = await self._qualify_contract_object(contract)
+        try:
+            qualified = await self._qualify_contract_object(contract)
+        except asyncio.TimeoutError:
+            await self._raise_qualification_timeout(
+                reason="historical_stream_qualification_timeout",
+                operation="stream_historical_bars",
+            )
         return await self._client.stream_historical_bars(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
 
     async def stream_real_time_price(
         self, contract: Mapping[str, Any], *, snapshot: bool = False
     ) -> AsyncIterator[RealTimePrice]:
-        qualified = await self._qualify_contract_object(contract)
+        try:
+            qualified = await self._qualify_contract_object(contract)
+        except asyncio.TimeoutError:
+            await self._raise_qualification_timeout(
+                reason="realtime_price_qualification_timeout",
+                operation="stream_real_time_price",
+            )
         return await self._client.stream_real_time_price(qualified, snapshot=snapshot)  # type: ignore[return-value]
 
     async def stream_tick_by_tick_data(self, contract: Mapping[str, Any], **kwargs: Any) -> AsyncIterator[TickByTickBidAsk | TickByTickLast | TickByTickMidPoint]:
-        qualified = await self._qualify_contract_object(contract)
+        try:
+            qualified = await self._qualify_contract_object(contract)
+        except asyncio.TimeoutError:
+            await self._raise_qualification_timeout(
+                reason="tick_by_tick_qualification_timeout",
+                operation="stream_tick_by_tick_data",
+            )
         return await self._client.stream_tick_by_tick_data(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
 
     async def stream_market_depth(

@@ -10,6 +10,16 @@ from src.common.ib_gateway import IBGatewaySettings
 from src.ib.exceptions import IBConnectionError, IBMarketDataError
 
 
+def test_ib_historical_datetime_uses_explicit_eastern_timezone() -> None:
+    value = datetime(2026, 7, 1, 3, 1, 37, tzinfo=timezone.utc)
+
+    assert ib_client_module._coerce_ib_datetime(value) == "20260630 23:01:37 US/Eastern"
+    assert (
+        ib_client_module._coerce_ib_datetime("20260701-03:01:37")
+        == "20260630 23:01:37 US/Eastern"
+    )
+
+
 class _Event:
     def __init__(self):
         self.handlers = []

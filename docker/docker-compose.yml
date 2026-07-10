@@ -32,11 +32,12 @@ services:
       - ../:/app
     environment:
       BROKER_RUNNER_SERVICE_REGISTRY_HOST: broker-runner-service
+      BROKER_RUNNER_IB_QUALIFICATION_TIMEOUT: "8"
     command: ["./scripts/run/backend.sh", "--no-reload", "broker_runner"]
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.25
+        ipv4_address: 172.21.0.55
 
   # Account service
   account-service:
@@ -97,6 +98,9 @@ services:
       MARKET_DATA_SERVICE_SELF_RESTART_ENABLED: "true"
       MARKET_DATA_SERVICE_SELF_RESTART_COOLDOWN_SECONDS: "21600"
       MARKET_DATA_SERVICE_SELF_RESTART_URL: http://service-watchdog:8110/watchdog/actions/services/market-data/restart
+      MARKET_DATA_BROKER_RUNNER_RESTART_ENABLED: "true"
+      MARKET_DATA_BROKER_RUNNER_RESTART_COOLDOWN_SECONDS: "600"
+      MARKET_DATA_BROKER_RUNNER_RESTART_URL: http://service-watchdog:8110/watchdog/actions/services/broker-runner/restart
       MARKET_DATA_IB_RESTART_URL: http://service-watchdog:8110/watchdog/actions/ib-gateway/restart
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
@@ -222,7 +226,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.20
+        ipv4_address: 172.21.0.50
 
   agents-service:
     profiles: ["agents"]
@@ -260,7 +264,7 @@ services:
         condition: service_started
     networks:
       default:
-        ipv4_address: 172.21.0.21
+        ipv4_address: 172.21.0.51
 
   frontend-studio:
     profiles: ["studio"]
@@ -286,7 +290,7 @@ services:
         condition: service_started
     networks:
       default:
-        ipv4_address: 172.21.0.23
+        ipv4_address: 172.21.0.53
 
   # Unified watchdog (service health + strategy stream probe)
   service-watchdog:
@@ -327,7 +331,7 @@ services:
         condition: service_started
     networks:
       default:
-        ipv4_address: 172.21.0.24
+        ipv4_address: 172.21.0.54
 
 networks:
   default:
