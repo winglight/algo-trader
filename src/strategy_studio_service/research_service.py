@@ -89,6 +89,8 @@ def _collect_run_response_payload(payload: dict[str, Any]) -> dict[str, Any]:
 def _batch_run_summary_payload(payload: dict[str, Any]) -> dict[str, Any]:
     response = dict(payload)
     response.pop("contextId", None)
+    response.pop("workspaceId", None)
+    response.pop("workspace_id", None)
     return response
 
 

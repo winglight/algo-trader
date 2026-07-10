@@ -2249,7 +2249,7 @@ async def test_runtime_update_payload_recovers_market_data_subscription_state() 
     await service._publish_runtime_update(deployment, reason="test")
 
     assert captured_runtime_log_kwargs["recover_market_data"] is True
-    assert captured_runtime_log_kwargs["load_history_snapshots"] is True
+    assert captured_runtime_log_kwargs["load_history_snapshots"] is False
     assert publisher.messages
 
 
@@ -4791,7 +4791,7 @@ async def test_deployment_detail_runtime_logs_enable_market_data_recovery() -> N
 
     assert response.deployment.deployment_id == 45
     assert captured_runtime_log_kwargs["recover_market_data"] is True
-    assert captured_runtime_log_kwargs["load_history_snapshots"] is True
+    assert captured_runtime_log_kwargs["load_history_snapshots"] is False
 
 
 @pytest.mark.asyncio

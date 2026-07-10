@@ -166,7 +166,11 @@ _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
             },
             "direction": {"type": "string", "enum": ["long_only", "short_only", "long_short"]},
             "combine": {"type": "string", "enum": ["all", "any"]},
-            "entryRules": {"type": "array", "minItems": 1},
+            "entryRules": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Must contain at least one DSL rule whose enabled field is not false. Each rule needs id, left, operator, and right unless the operator is unary.",
+            },
             "exitRules": {"type": "array"},
         },
     },
@@ -1062,6 +1066,7 @@ class AgentsService:
         validation = await self._validate_workflow_content(session, workflow_id, revised_workflow)
         if not bool(validation.get("ok")):
             raise RuntimeError(f"workflow revision validation failed: {validation.get('issues')}")
+        revised_workflow = self._validated_workflow_content(validation, revised_workflow)
         runtime_validation = await self._validate_workflow_risk_ee(session, workflow_id, revised_workflow)
         if not bool(runtime_validation.get("ok")):
             raise RuntimeError(f"workflow revision Risk/EE validation failed: {runtime_validation.get('issues')}")
@@ -1175,6 +1180,7 @@ class AgentsService:
         validation = await self._validate_workflow_content(session, workflow_id, revised_workflow)
         if not bool(validation.get("ok")):
             raise RuntimeError(f"workflow evaluation description validation failed: {validation.get('issues')}")
+        revised_workflow = self._validated_workflow_content(validation, revised_workflow)
         runtime_validation = await self._validate_workflow_risk_ee(session, workflow_id, revised_workflow)
         if not bool(runtime_validation.get("ok")):
             raise RuntimeError(f"workflow evaluation Risk/EE validation failed: {runtime_validation.get('issues')}")
@@ -2076,7 +2082,14 @@ class AgentsService:
                                 "required": ["version", "entryRules"],
                                 "properties": {
                                     "version": {"type": "string", "const": "signal_rule_engine.dsl.v1"},
-                                    "entryRules": {"type": "array", "minItems": 1},
+                                    "entryRules": {
+                                        "type": "array",
+                                        "minItems": 1,
+                                        "description": (
+                                            "Must contain at least one enabled DSL rule. enabled defaults to true; "
+                                            "a rule with enabled=false does not satisfy this requirement."
+                                        ),
+                                    },
                                     "exitRules": {"type": "array"},
                                     "direction": {"type": "string", "enum": ["long_only", "short_only", "long_short"]},
                                     "combine": {"type": "string", "enum": ["all", "any"]},
@@ -2289,7 +2302,8 @@ class AgentsService:
                         "required": ["config.version", "config.entryRules"],
                         "version": "Must be signal_rule_engine.dsl.v1.",
                         "entryRules": (
-                            "Required machine-executable DSL rules with id, left operand, operator, and right operand where needed. "
+                            "Required machine-executable DSL rules; at least one rule must be enabled or omit enabled. "
+                            "Each enabled rule needs id, left operand, operator, and right operand where needed. "
                             "Supported operands are feature, bar, constant, and parameter; supported operators are gt/gte/lt/lte/eq/neq/"
                             "crosses_above/crosses_below/rising/falling/is_true/is_false."
                         ),
@@ -2959,7 +2973,7 @@ class AgentsService:
     def _accepts_manual_workflow_draft(self, session: AgentChatSession) -> bool:
         if self._is_workflow_draft_input_context(session):
             return True
-        return self._session_agent_mode(session) in {"generate", "research-workflow", "modify-workflow"}
+        return self._session_agent_mode(session) in {"generate", "research-workflow"}
 
     async def _apply_manual_workflow_draft(
         self,
@@ -3033,6 +3047,7 @@ class AgentsService:
                 actions=self._build_contextual_actions(session),
                 state="awaiting_manual_workflow_revision",
             )
+        workflow_content = self._validated_workflow_content(validation, workflow_content)
         runtime_validation = await self._validate_workflow_risk_ee(session, workflow_id, workflow_content)
         if not bool(runtime_validation.get("ok")):
             return await self._append_assistant_message(
@@ -3146,6 +3161,7 @@ class AgentsService:
                 actions=self._build_contextual_actions(session),
                 state="awaiting_manual_workflow_evaluation",
             )
+        revised_workflow = self._validated_workflow_content(validation, revised_workflow)
         runtime_validation = await self._validate_workflow_risk_ee(session, workflow_id, revised_workflow)
         if not bool(runtime_validation.get("ok")):
             return await self._append_assistant_message(
@@ -3669,6 +3685,19 @@ class AgentsService:
             f"/strategy-studio/workflows/{workflow_id}/validate",
             json_payload={"workflow": workflow},
         )
+
+    @staticmethod
+    def _validated_workflow_content(
+        validation: Mapping[str, Any],
+        fallback: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        normalized = validation.get("normalizedWorkflow")
+        if isinstance(normalized, Mapping):
+            return normalized
+        normalized = validation.get("normalized_workflow")
+        if isinstance(normalized, Mapping):
+            return normalized
+        return fallback
 
     async def _validate_workflow_risk_ee(
         self,

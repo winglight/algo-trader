@@ -173,22 +173,6 @@ services:
       default:
         ipv4_address: 172.21.0.50
 
-  agents-service:
-    profiles: ["agents"]
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.agents-service
-    container_name: algo-trader-agents
-    ports:
-      - "8113:8113"
-    volumes:
-      - ../:/app
-    command: ["./docker/start_agents_service.sh"]
-    restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.48
-
   service-watchdog:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/backend:latest
     container_name: algo-trader-service-watchdog

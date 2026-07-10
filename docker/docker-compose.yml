@@ -18,7 +18,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.10
+        ipv4_address: 172.21.0.40
 
   # Broker Runner service
   broker-runner-service:
@@ -58,7 +58,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.11
+        ipv4_address: 172.21.0.41
 
   # Orders service
   orders-service:
@@ -79,7 +79,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.12
+        ipv4_address: 172.21.0.42
 
   # Market data service
   market-data-service:
@@ -110,7 +110,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.13
+        ipv4_address: 172.21.0.43
 
   # Risk service
   risk-service:
@@ -128,7 +128,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.14
+        ipv4_address: 172.21.0.44
 
   # Simulation service
   simulation-service:
@@ -146,7 +146,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.17
+        ipv4_address: 172.21.0.47
 
   # Strategy service
   strategy-service:
@@ -168,7 +168,7 @@ services:
         condition: service_started
     networks:
       default:
-        ipv4_address: 172.21.0.15
+        ipv4_address: 172.21.0.45
 
   # Audit service
   audit-service:
@@ -187,7 +187,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.16
+        ipv4_address: 172.21.0.46
 
   # Strategy Studio service
   strategy-studio-service:
@@ -208,7 +208,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.18
+        ipv4_address: 172.21.0.48
 
   # Strategy Spec service
   strategy-spec-service:
@@ -242,7 +242,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.19
+        ipv4_address: 172.21.0.49
 
   frontend:
     image: node:20
