@@ -1,0 +1,192 @@
+{
+  "license_state": "active",
+  "environment_id": "env_ba8c486b5dfb",
+  "install_id": "inst_ad159eca3ba9",
+  "machine_fingerprint_hash": "sha256:669e6761c4d445108e3b0e82f8b4f51de23b02d1cae379f7c977ea24b46dbd3f",
+  "activation_required": false,
+  "activation_session_id": null,
+  "last_online_at": "2026-07-09T11:14:38.499100+00:00",
+  "updated_at": "2026-07-09T11:14:38.499174+00:00",
+  "subscription": {
+    "status": "active",
+    "plan_code": "pro",
+    "billing_interval": "monthly",
+    "trial_days": 1,
+    "trial_ends_at": null,
+    "current_period_end": null,
+    "auto_convert_to_billing_interval": "monthly"
+  },
+  "runtime_lease": {
+    "iss": "ati-cloud-platform",
+    "aud": "ati-local-runtime",
+    "sub": "env_ba8c486b5dfb",
+    "tenant_id": "tenant_admin",
+    "user_id": "user_admin",
+    "cloud_lease_id": "lease_584534c074db",
+    "license_status": "active",
+    "allowed_services": [
+      "api",
+      "broker_runner",
+      "account",
+      "orders",
+      "market_data",
+      "risk",
+      "strategy",
+      "audit",
+      "simulation",
+      "strategy_spec",
+      "frontend",
+      "service-watchdog",
+      "agents",
+      "strategy_studio"
+    ],
+    "entitlements": {
+      "local_trading.enabled": true,
+      "studio.enabled": true,
+      "studio.workspace.max_count": "unlimited",
+      "studio.workflow.max_count": "unlimited",
+      "studio.package.publish.enabled": true,
+      "studio.runtime.debug.monthly_limit": "unlimited",
+      "studio.ai.generate.monthly_limit": "unlimited",
+      "agents.enabled": true,
+      "developer.revenue_share.enabled": true
+    },
+    "machine_fingerprint_hash": "sha256:669e6761c4d445108e3b0e82f8b4f51de23b02d1cae379f7c977ea24b46dbd3f",
+    "issued_at": "2026-07-09T11:14:38.499100+00:00",
+    "expires_at": "2026-07-10T11:14:38.499100+00:00",
+    "offline_hard_deadline_at": "2026-07-11T11:14:38.499100+00:00",
+    "last_heartbeat_at": null,
+    "renewed_at": null,
+    "token_version": 1,
+    "jti": "lease_3bb979640157461d",
+    "plan_code": "pro"
+  },
+  "allowed_services": [
+    "api",
+    "broker_runner",
+    "account",
+    "orders",
+    "market_data",
+    "risk",
+    "strategy",
+    "audit",
+    "simulation",
+    "strategy_spec",
+    "frontend",
+    "service-watchdog",
+    "agents",
+    "strategy_studio"
+  ],
+  "service_policies": {
+    "audit": {
+      "enabled": true,
+      "nav_visible": true
+    },
+    "agents": {
+      "enabled": true,
+      "nav_visible": true
+    },
+    "strategy_studio": {
+      "enabled": true,
+      "nav_visible": true
+    },
+    "strategy_spec": {
+      "enabled": true,
+      "nav_visible": false
+    },
+    "simulation": {
+      "enabled": true,
+      "nav_visible": false
+    }
+  },
+  "plan_overrides": {},
+  "available_plans": [
+    {
+      "code": "starter",
+      "name": "Starter",
+      "default_trial_days": 1,
+      "monthly_price": 29,
+      "yearly_price": 290,
+      "annual_discount_percent": 17,
+      "allowed_services": [
+        "api",
+        "broker_runner",
+        "account",
+        "orders",
+        "market_data",
+        "risk",
+        "strategy",
+        "audit",
+        "simulation",
+        "strategy_spec",
+        "frontend",
+        "service-watchdog"
+      ]
+    },
+    {
+      "code": "pro",
+      "name": "Pro",
+      "default_trial_days": 1,
+      "monthly_price": 79,
+      "yearly_price": 790,
+      "annual_discount_percent": 17,
+      "allowed_services": [
+        "api",
+        "broker_runner",
+        "account",
+        "orders",
+        "market_data",
+        "risk",
+        "strategy",
+        "audit",
+        "simulation",
+        "strategy_spec",
+        "frontend",
+        "service-watchdog",
+        "agents",
+        "strategy_studio"
+      ]
+    }
+  ],
+  "activation_sessions": {
+    "act_ad8e707914b6475c": {
+      "id": "act_ad8e707914b6475c",
+      "selected_plan_code": "pro",
+      "selected_billing_interval": "monthly",
+      "status": "completed",
+      "return_url": "/onboarding",
+      "created_at": "2026-05-08T03:25:59.434276+00:00",
+      "expires_at": "2026-05-08T04:25:59.434282+00:00",
+      "checkout_completed_at": "2026-05-08T03:25:59.436463+00:00",
+      "completed_at": "2026-05-08T03:25:59.448204+00:00"
+    }
+  },
+  "eula": {
+    "current_version": "draft-2026-05-08",
+    "document_path": "docs/cloud/eula.md",
+    "records": []
+  },
+  "stripe_settings": {
+    "mode": "test",
+    "test_publishable_key": "",
+    "test_secret_configured": false,
+    "live_publishable_key": "",
+    "live_secret_configured": false,
+    "webhook_configured": false
+  },
+  "cloud_authorization": {
+    "enabled": true,
+    "gateway_url": "http://cloud-platform:8201",
+    "environment_id": "env_ba8c486b5dfb",
+    "runtime_lease_id": "lease_584534c074db",
+    "session_token": "abSwn9EiGALgZW3KoyVrxaYzjvpJJ3sHBFiGPLTOOhQ",
+    "runtime_access_token": "lrt_ZciMkfV7COL4vK7mg9ydnYhVsOQq9_cIF_pYOIf0YjI",
+    "runtime_access_token_expires_at": "2026-08-06T13:04:09.107127+00:00",
+    "last_sync_at": "2026-07-07T13:04:09.207087+00:00",
+    "last_heartbeat_at": null,
+    "last_operation": "sync",
+    "last_error": null
+  },
+  "waiting_list": [],
+  "notification_events": []
+}

@@ -1450,7 +1450,7 @@ class StudioBacktestRunner:
         for index, bar in enumerate(bars):
             current_time = bar["timestamp"]
             if signals is not None:
-                signal = signals[index]
+                raw_signal = signals[index]
             else:
                 raise ValueError("Workflow did not produce vectorized signal rows for the requested backtest.")
             if pending_signal is not None:
@@ -1475,6 +1475,7 @@ class StudioBacktestRunner:
                         point_value=point_value,
                     )
                     pending_signal = None
+            signal = self._select_backtest_signal(raw_signal, position=position)
             if position is not None:
                 self._update_excursion(position, float(bar["close"]))
                 if self._market_close_force_close_due(market_close_rule, current_time, symbol=position.symbol):
@@ -1792,6 +1793,14 @@ class StudioBacktestRunner:
         point_value: float,
     ) -> tuple[_OpenPosition | None, float]:
         intent = str(signal.get("intent") or signal.get("action") or "").upper()
+        if intent == "EXIT_LONG":
+            if position is None or position.side != "LONG":
+                return position, cash
+            intent = "EXIT"
+        elif intent == "EXIT_SHORT":
+            if position is None or position.side != "SHORT":
+                return position, cash
+            intent = "EXIT"
         side = str(signal.get("side") or signal.get("action") or "").upper()
         quantity = order_quantity(signal, default_quantity=float(state.request.execution.default_quantity or 1))
         if side in {"BUY", "LONG"}:
@@ -2636,7 +2645,7 @@ class StudioBacktestRunner:
                 "bars": self._bars_cache_key(request),
                 "timeframes": request.timeframes,
                 "parameters": request.parameters.model_dump(mode="json", by_alias=True),
-                "signalCacheVersion": 9,
+                "signalCacheVersion": 10,
             }
         )
 
@@ -2881,23 +2890,75 @@ class StudioBacktestRunner:
             return [None] * len(bars)
         if not rows:
             return None
-        by_timestamp: dict[str, Mapping[str, Any]] = {}
+        by_timestamp: dict[str, list[Mapping[str, Any]]] = {}
         for row in rows:
             timestamp = self._normalize_signal_timestamp(self._signal_timestamp_value(row))
             if timestamp:
-                by_timestamp[timestamp] = row
+                by_timestamp.setdefault(timestamp, []).append(row)
         if not by_timestamp:
             return None
         signals: list[Mapping[str, Any] | None] = []
         matched = 0
         for bar in bars:
             timestamp = self._normalize_signal_timestamp(bar.get("timestamp") or bar.get("time"))
-            signal = by_timestamp.get(timestamp) if timestamp else None
-            if signal is not None:
+            raw_candidates = by_timestamp.get(timestamp) if timestamp else None
+            candidates: list[Mapping[str, Any]] = []
+            seen_candidates: set[str] = set()
+            for candidate in raw_candidates or []:
+                fingerprint = json.dumps(candidate, ensure_ascii=False, sort_keys=True, default=str)
+                if fingerprint not in seen_candidates:
+                    seen_candidates.add(fingerprint)
+                    candidates.append(candidate)
+            if candidates:
                 matched += 1
-                signal = self._signal_with_bar_timestamp(signal, bar)
+                if len(candidates) == 1:
+                    signal = self._signal_with_bar_timestamp(candidates[0], bar)
+                else:
+                    signal = {
+                        "timestamp": bar.get("timestamp") or bar.get("time"),
+                        "_backtestCandidates": [
+                            self._signal_with_bar_timestamp(candidate, bar)
+                            for candidate in candidates
+                        ],
+                    }
+            else:
+                signal = None
             signals.append(signal)
         return signals if matched > 0 else None
+
+    @staticmethod
+    def _select_backtest_signal(
+        signal: Mapping[str, Any] | None,
+        *,
+        position: _OpenPosition | None,
+    ) -> Mapping[str, Any] | None:
+        """Choose the executable row when a vectorized DSL emits entry and exit on one bar."""
+        if not isinstance(signal, Mapping):
+            return None
+        raw_candidates = signal.get("_backtestCandidates")
+        if not isinstance(raw_candidates, list):
+            return signal
+        candidates = [item for item in raw_candidates if isinstance(item, Mapping)]
+        if position is None:
+            return next(
+                (
+                    item
+                    for item in candidates
+                    if str(item.get("intent") or item.get("action") or "").upper()
+                    in {"OPEN", "ENTRY", "BUY", "SELL", "REVERSE"}
+                ),
+                None,
+            )
+        expected_exit = "EXIT_LONG" if position.side == "LONG" else "EXIT_SHORT"
+        return next(
+            (
+                item
+                for item in candidates
+                if str(item.get("intent") or item.get("action") or "").upper()
+                in {expected_exit, "CLOSE", "EXIT", "REVERSE"}
+            ),
+            None,
+        )
 
     @staticmethod
     def _has_signal_rows_contract(payload: Any) -> bool:

@@ -1042,6 +1042,65 @@ def test_full_workflow_empty_signal_contract_returns_no_signal_series() -> None:
     assert signals == [None, None, None]
 
 
+def test_full_workflow_keeps_same_bar_entry_and_exit_candidates() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars(2)
+    workflow = SimpleNamespace(nodes=[])
+    request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
+    timestamp = bars[0]["timestamp"]
+
+    class _Engine:
+        async def run(self, *_args, **_kwargs) -> SimpleNamespace:
+            rows = [
+                {"timestamp": timestamp, "action": "BUY", "side": "long"},
+                {"timestamp": timestamp, "action": "EXIT_SHORT", "side": "short"},
+            ]
+            return SimpleNamespace(
+                status="completed",
+                output={
+                    "type": "trade_signal_batch",
+                    "signals": rows,
+                    "data": {"signals": rows},
+                },
+            )
+
+    runner._studio_service = SimpleNamespace(_workflow_engine=_Engine())
+
+    signals = runner._try_compute_full_workflow_signal_rows(workflow, bars, request)
+
+    assert signals is not None
+    assert [item["action"] for item in signals[0]["_backtestCandidates"]] == ["BUY", "EXIT_SHORT"]  # type: ignore[index]
+    assert StudioBacktestRunner._select_backtest_signal(signals[0], position=None)["action"] == "BUY"  # type: ignore[index]
+    short_position = _OpenPosition("MNQ", "SHORT", 1, bars[0]["timestamp"], 100.0)
+    assert StudioBacktestRunner._select_backtest_signal(signals[0], position=short_position)["action"] == "EXIT_SHORT"  # type: ignore[index]
+
+
+def test_apply_signal_closes_matching_dsl_exit_action() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    request = _request(datetime(2026, 1, 1, tzinfo=UTC))
+    state = SimpleNamespace(request=request, markers=[], trades=[], bars=[])
+    bar = {"timestamp": datetime(2026, 1, 1, 14, 35, tzinfo=UTC)}
+    position = _OpenPosition("MNQ", "LONG", 1, datetime(2026, 1, 1, 14, 30, tzinfo=UTC), 100.0)
+
+    position, cash = StudioBacktestRunner._apply_signal(
+        runner,
+        state=state,
+        signal={"action": "EXIT_LONG", "side": "long"},
+        bar=bar,
+        bar_index=1,
+        fill_price=101.0,
+        cash=10_000.0,
+        position=position,
+        ee_spec=None,
+        ee_atr=None,
+        point_value=1.0,
+    )
+
+    assert position is None
+    assert cash == pytest.approx(10_001.0)
+    assert len(state.trades) == 1
+
+
 def test_signal_rule_engine_dsl_large_replay_requires_vectorized_rows() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(5001)
