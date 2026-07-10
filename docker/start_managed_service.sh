@@ -127,7 +127,7 @@ if [[ ! -f "${ENV_PATH}" ]]; then
   fi
 fi
 
-if [[ -f "/app/docker/replace_localhost.sh" ]]; then
+if [[ "${START_MANAGED_SERVICE_SKIP_LOCALHOST_REPLACE:-0}" != "1" && -f "/app/docker/replace_localhost.sh" ]]; then
   /app/docker/replace_localhost.sh /app || true
 fi
 

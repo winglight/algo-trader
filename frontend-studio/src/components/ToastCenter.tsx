@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { ToastDebugPayload, removeToast } from '@store/toastSlice';
 import { getRecentStudioApiFailures, submitStudioIssueReport, StudioIssueReportPayload } from '@services/studioApi';
@@ -19,7 +19,6 @@ interface ToastMessageProps {
   onDismiss: (id: string) => void;
 }
 
-const ERROR_AUTO_DISMISS_MS = 5000;
 const recentConsoleMessages: string[] = [];
 const MAX_CONSOLE_MESSAGES = 30;
 
@@ -130,27 +129,16 @@ const issueText = (payload: StudioIssueReportPayload): string => [
   .map(([label, value]) => `${label}: ${String(value).trim()}`)
   .join('\n\n');
 
-const ToastMessage = ({ id, title, message, variant, statusCode, debug, duration, onDismiss }: ToastMessageProps) => {
+const ToastMessage = ({ id, title, message, variant, statusCode, debug, onDismiss }: ToastMessageProps) => {
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [submitFailed, setSubmitFailed] = useState(false);
-  const [autoDismissEnabled, setAutoDismissEnabled] = useState(true);
   const issuePayload = useMemo(
     () => buildIssuePayload(message, title, statusCode, debug),
     [debug, message, statusCode, title]
   );
   const detailText = useMemo(() => issueText(issuePayload), [issuePayload]);
-  const effectiveDuration = variant === 'error' ? ERROR_AUTO_DISMISS_MS : duration ?? ERROR_AUTO_DISMISS_MS;
-
-  useEffect(() => {
-    if (!autoDismissEnabled) {
-      return undefined;
-    }
-    const timer = window.setTimeout(() => onDismiss(id), effectiveDuration);
-    return () => window.clearTimeout(timer);
-  }, [autoDismissEnabled, effectiveDuration, id, onDismiss]);
-
   const handleCopy = async () => {
     await navigator.clipboard.writeText(detailText);
     setCopied(true);
@@ -169,38 +157,27 @@ const ToastMessage = ({ id, title, message, variant, statusCode, debug, duration
   };
 
   return (
-    <div
-      className={`${styles.toast} ${styles[variant]}`}
-      onClickCapture={() => {
-        if (variant === 'error') {
-          setAutoDismissEnabled(false);
-        }
-      }}
-    >
-      <div className={styles.content}>
-        {title ? <div className={styles.title}>{title}</div> : null}
-        <div className={styles.message}>
+    <div className={`${styles.toast} ${styles[variant]}`}>
+      <div className={styles.header}>
+        <div className={styles.title}>{title || variant.toUpperCase()}</div>
+        <button type="button" className={styles.close} onClick={() => onDismiss(id)} aria-label="Dismiss notification">×</button>
+      </div>
+      <div className={styles.body}>
+        <div className={styles.content}>
+          <div className={styles.message}>
           {typeof statusCode === 'number' ? <span className={styles.statusCode}>{statusCode}</span> : null}
           <span>{message}</span>
-        </div>
-        {variant === 'error' ? (
-          <div className={styles.actions}>
-            <button type="button" onClick={() => setExpanded((value) => !value)}>
-              {expanded ? '隐藏调试信息' : '显示调试信息'}
-            </button>
-            <button type="button" onClick={() => void handleCopy()}>
-              {copied ? '已复制' : '复制错误信息'}
-            </button>
-            <button type="button" onClick={() => void handleSubmit()}>
-              {submitted ? '已提交' : submitFailed ? '提交失败' : '一键提交 issue'}
-            </button>
           </div>
-        ) : null}
-        {expanded && variant === 'error' ? <pre className={styles.debug}>{detailText}</pre> : null}
+          {variant === 'error' ? (
+            <div className={styles.actions}>
+              <button type="button" onClick={() => setExpanded((value) => !value)}>{expanded ? '隐藏调试信息' : '显示调试信息'}</button>
+              <button type="button" onClick={() => void handleCopy()}>{copied ? '已复制' : '复制错误信息'}</button>
+              <button type="button" onClick={() => void handleSubmit()}>{submitted ? '已提交' : submitFailed ? '提交失败' : '一键提交 issue'}</button>
+            </div>
+          ) : null}
+          {expanded && variant === 'error' ? <pre className={styles.debug}>{detailText}</pre> : null}
+        </div>
       </div>
-      <button type="button" className={styles.close} onClick={() => onDismiss(id)} aria-label="Dismiss notification">
-        x
-      </button>
     </div>
   );
 };
@@ -208,16 +185,37 @@ const ToastMessage = ({ id, title, message, variant, statusCode, debug, duration
 const ToastCenter = ({ position = 'top-right' }: ToastCenterProps) => {
   const dispatch = useAppDispatch();
   const toasts = useAppSelector((state) => state.toast.items);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const handleDismiss = useCallback((id: string) => {
     dispatch(removeToast(id));
   }, [dispatch]);
+
+  useEffect(() => {
+    if (!toasts.length) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        handleDismiss(toasts[toasts.length - 1].id);
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && containerRef.current?.contains(event.target)) return;
+      toasts.forEach((toast) => handleDismiss(toast.id));
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [handleDismiss, toasts]);
 
   if (!toasts.length) {
     return null;
   }
 
   return (
-    <div className={`${styles.toastContainer} ${styles[position]}`}>
+    <div ref={containerRef} className={`${styles.toastContainer} ${styles[position]}`}>
       {toasts.map((toast) => (
         <ToastMessage
           key={toast.id}

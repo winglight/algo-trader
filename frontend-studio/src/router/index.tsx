@@ -20,11 +20,15 @@ const routes: RouteObject[] = [
   },
   {
     path: '/backtests',
-    element: <Navigate to="/workflows" replace />
+    element: <StudioWorkbenchPage initialView="backtests" />
   },
   {
     path: '/simulations',
-    element: <Navigate to="/workflows" replace />
+    element: <StudioWorkbenchPage initialView="simulations" />
+  },
+  {
+    path: '/agents',
+    element: <StudioWorkbenchPage initialView="agents" />
   }
 ];
 

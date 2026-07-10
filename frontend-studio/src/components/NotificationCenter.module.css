@@ -60,12 +60,22 @@
   justify-content: space-between;
   gap: 12px;
   padding: 12px 14px;
-  border-bottom: 1px solid rgba(226, 232, 240, 0.95);
+  border-bottom: 1px solid rgba(126, 159, 141, 0.3);
+  background: #10251d;
+  color: #f7fbf8;
 }
 
 .panelFooter {
   border-top: 1px solid rgba(226, 232, 240, 0.95);
   border-bottom: 0;
+}
+
+.panelHeader .panelTitle {
+  color: #f7fbf8;
+}
+
+.panelHeader .panelSub {
+  color: #8da195;
 }
 
 .panelTitle {
@@ -82,6 +92,10 @@
 .headerActions {
   display: flex;
   gap: 8px;
+}
+
+.panelHeader .actionButton {
+  color: #35e58d;
 }
 
 .actionButton {
@@ -132,6 +146,7 @@
 
 .list {
   overflow: auto;
+  background: #f8fafc;
 }
 
 .item {

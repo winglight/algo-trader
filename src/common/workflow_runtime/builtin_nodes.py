@@ -284,7 +284,7 @@ class DecisionCodedSignalNode(_RunnerBackedNode):
         nodeType="decision.coded_signal",
         title="Coded Signal",
         category="decision",
-        description="通过可编辑 Python 代码实现自定义交易信号逻辑。",
+        description="通过可编辑 Python 代码实现自定义交易信号逻辑。不推荐新建使用，优先使用 Indicator Pack + Signal Rule Engine。",
         inputKeys=[],
         configSchema={"required": ["sourceCode"]},
         uiSchema={"fields": [

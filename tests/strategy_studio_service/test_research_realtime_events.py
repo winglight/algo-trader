@@ -1639,6 +1639,56 @@ def test_manual_input_action_can_save_ai_evaluation_without_text() -> None:
     asyncio.run(scenario())
 
 
+def test_manual_input_accepts_recommended_action_nested_in_workflow() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        studio_service = _StudioService()
+        service = StudioResearchService(repository, studio_service=studio_service)  # type: ignore[arg-type]
+        workflow = _vector_workflow_payload("wf_manual_evaluation")
+        workflow["recommendedAction"] = "review"
+        workflow["nodes"] = [
+            {
+                "id": item.pop("nodeId"),
+                "name": item.pop("title"),
+                **item,
+            }
+            for item in workflow["nodes"]
+        ]
+        workflow["edges"] = [
+            {
+                "id": f"edge_{index}",
+                "source": item.pop("fromNodeId"),
+                "target": item.pop("toNodeId"),
+                "targetPort": item.pop("toInputKey"),
+                "sourcePath": item.pop("fromPath"),
+            }
+            for index, item in enumerate(workflow["edges"])
+        ]
+
+        _, source = await service.apply_action(
+            "src_realtime",
+            StudioResearchActionRequest(
+                actionType="manual_input",
+                metadata={
+                    "manualEvaluation": {
+                        "workflow": workflow,
+                    },
+                },
+            ),
+        )
+
+        assert source.latest_evaluation is not None
+        assert source.latest_evaluation["recommendedAction"] == "review"
+        assert source.latest_evaluation["workflowId"] == "wf_manual_evaluation"
+        assert source.latest_evaluation["strategySummary"].startswith("Imported workflow")
+        assert source.source["linkedWorkflowId"] == "wf_manual_evaluation"
+        assert studio_service.saved_workflow is not None
+        assert studio_service.saved_workflow.nodes[0].node_id == "bars"
+        assert studio_service.saved_workflow.edges[0].from_node_id == "bars"
+
+    asyncio.run(scenario())
+
+
 def test_url_only_tradingview_source_uses_targeted_evaluation_prompt() -> None:
     service = StudioResearchService(None)  # type: ignore[arg-type]
     source = {

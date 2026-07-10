@@ -1,5 +1,6 @@
 import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type DragEvent, type ReactNode, type UIEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
 import {
   Background,
@@ -475,6 +476,28 @@ const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
   { key: 'backtests', label: 'Backtests', short: 'BT' },
   { key: 'simulations', label: 'Simulations', short: 'SIM' }
 ];
+
+const NODE_REGISTRY_CATEGORY_ORDER: Record<string, number> = {
+  source: 0,
+  data_source: 0,
+  feature: 1,
+  decision: 2,
+  output: 3,
+  planning: 4,
+  plan: 4,
+  risk: 5,
+  workflow: 6,
+  not_recommended: 99
+};
+
+const STUDIO_VIEW_PATHS: Record<StudioView, string> = {
+  workflows: '/workflows',
+  'spec-market': '/workflows',
+  research: '/research',
+  agents: '/agents',
+  backtests: '/backtests',
+  simulations: '/simulations'
+};
 
 const WORKFLOW_TABS: Array<{ key: WorkflowDetailTab; label: string }> = [
   { key: 'designer', label: 'Designer' },
@@ -1125,18 +1148,31 @@ const deriveSignalRuleAvailableFeatures = (
   const candidateNodes = workflow.nodes.filter((node) =>
     node.type === 'feature.indicator_pack' && (!upstreamFeatureNodeIds.size || upstreamFeatureNodeIds.has(node.nodeId))
   );
+  const addFeatureValue = (value: unknown) => {
+    const feature = asString(value);
+    if (feature) {
+      features.add(feature);
+    }
+  };
+  const addFeatureValues = (value: unknown) => {
+    if (typeof value === 'string') {
+      addFeatureValue(value);
+      return;
+    }
+    asArray(value).forEach((item) => {
+      if (typeof item === 'string') {
+        addFeatureValue(item);
+        return;
+      }
+      const itemRecord = asRecord(item);
+      ['key', 'name', 'id', 'ref'].forEach((field) => addFeatureValue(itemRecord[field]));
+      ['outputs', 'featureOutputs', 'outputFeatures'].forEach((field) => addFeatureValues(itemRecord[field]));
+    });
+  };
   candidateNodes.forEach((node) => {
     const config = asRecord(node.config);
-    ['features', 'indicators'].forEach((key) => {
-      asArray(config[key]).forEach((item) => {
-        ['key', 'name', 'id'].forEach((field) => {
-          const value = asString(item[field]);
-          if (value) {
-            features.add(value);
-          }
-        });
-      });
-    });
+    ['featureOutputs', 'outputFeatures', 'featureNames', 'features', 'indicators', 'customFeatures', 'customIndicators', 'featureSpecs', 'indicatorSpecs']
+      .forEach((key) => addFeatureValues(config[key]));
     Object.keys(asRecord(config.derivedFeatures)).forEach((key) => {
       if (key.trim()) {
         features.add(key.trim());
@@ -3824,6 +3860,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const dispatch = useAppDispatch();
   const { language, setLanguage } = useI18n();
   const activeView = useAppSelector((state) => state.studioShell.activeView);
+  const navigate = useNavigate();
 
   useEffect(() => {
     dispatch(setActiveView(initialView));
@@ -3835,6 +3872,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
   const [systemInfo, setSystemInfo] = useState<StudioSystemInfo | null>(null);
   const [cloudOverview, setCloudOverview] = useState<CloudPrincipalOverview | null>(null);
+  const canAccessAgents = cloudOverview?.isAdmin === true;
   const [cloudSubscription, setCloudSubscription] = useState<CloudSubscriptionSummary | null>(null);
   const [cloudCredits, setCloudCredits] = useState<CloudCreditSummary | null>(null);
   const [creditLedger, setCreditLedger] = useState<CloudCreditLedgerEntry[]>([]);
@@ -3863,6 +3901,12 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const [workflowDraft, setWorkflowDraft] = useState<StudioWorkflowDefinition | null>(null);
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null);
   const skipNextWorkflowDetailLoadRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (cloudOverview && !canAccessAgents && activeView === 'agents') {
+      navigate(STUDIO_VIEW_PATHS.workflows, { replace: true });
+    }
+  }, [activeView, canAccessAgents, cloudOverview, navigate]);
 
   useEffect(() => {
     if (!accountMenuOpen) {
@@ -4285,16 +4329,29 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       if (isUnimplementedStatus(item.status)) {
         return;
       }
-      const key = item.category?.trim() || 'general';
+      const key = item.status === 'not_recommended'
+        ? 'not_recommended'
+        : item.category?.trim() || 'general';
       const current = groups.get(key) ?? [];
       current.push(item);
       groups.set(key, current);
     });
     return Array.from(groups.entries())
-      .sort(([left], [right]) => translateText(left, language).localeCompare(translateText(right, language)))
+      .sort(([left], [right]) => {
+        const leftKey = left.trim().toLowerCase();
+        const rightKey = right.trim().toLowerCase();
+        const leftOrder = NODE_REGISTRY_CATEGORY_ORDER[leftKey] ?? Number.MAX_SAFE_INTEGER;
+        const rightOrder = NODE_REGISTRY_CATEGORY_ORDER[rightKey] ?? Number.MAX_SAFE_INTEGER;
+        if (leftOrder !== rightOrder) {
+          return leftOrder - rightOrder;
+        }
+        return translateText(left, language).localeCompare(translateText(right, language));
+      })
       .map(([category, items]) => ({
         category,
-        categoryLabel: translateText(category, language),
+        categoryLabel: category === 'not_recommended'
+          ? (language === 'zh' ? '不推荐' : 'Not recommended')
+          : translateText(category, language),
         items: [...items].sort((left, right) => (
           translateText(left.title, language).localeCompare(translateText(right.title, language))
         ))
@@ -4450,7 +4507,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         setSelectedWorkflowId(workflowId);
         setDetailTab('designer');
         startTransition(() => {
-          dispatch(setActiveView('workflows'));
+          navigate(STUDIO_VIEW_PATHS.workflows);
         });
         const issueCount = validation.issues.length;
         setStatus(
@@ -4462,7 +4519,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         setError(applyError instanceof Error ? applyError.message : 'Failed to apply simulation recommendation to workflow draft');
       }
     },
-    [acceptCurrentWorkflowDesignerDraftAsClean, dispatch, isWorkflowDesignerDirty, selectedWorkflowId]
+    [acceptCurrentWorkflowDesignerDraftAsClean, dispatch, isWorkflowDesignerDirty, navigate, selectedWorkflowId]
   );
 
   const loadWorkflowsWorkflowPage = useCallback(async (page = 1, append = false) => {
@@ -5413,18 +5470,24 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
   const switchActiveView = useCallback(
     (nextView: StudioView) => {
+      if (nextView === 'agents' && !canAccessAgents) {
+        return;
+      }
       if (nextView !== activeView && !confirmDiscardWorkflowDesignerChanges()) {
         return;
       }
       startTransition(() => {
-        dispatch(setActiveView(nextView));
+        navigate(STUDIO_VIEW_PATHS[nextView]);
       });
     },
-    [activeView, confirmDiscardWorkflowDesignerChanges, dispatch]
+    [activeView, canAccessAgents, confirmDiscardWorkflowDesignerChanges, navigate]
   );
 
   const switchRailView = useCallback(
     (nextView: StudioView) => {
+      if (nextView === 'agents' && !canAccessAgents) {
+        return;
+      }
       if (nextView !== activeView && !confirmDiscardWorkflowDesignerChanges()) {
         return;
       }
@@ -5437,10 +5500,10 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         setSimulationRunId(null);
       }
       startTransition(() => {
-        dispatch(setActiveView(nextView));
+        navigate(STUDIO_VIEW_PATHS[nextView]);
       });
     },
-    [activeView, confirmDiscardWorkflowDesignerChanges, dispatch]
+    [activeView, canAccessAgents, confirmDiscardWorkflowDesignerChanges, navigate]
   );
 
   const selectWorkflow = useCallback(
@@ -5461,10 +5524,10 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setSelectedWorkflowId(workflowId);
       setDetailTab('designer');
       startTransition(() => {
-        dispatch(setActiveView('workflows'));
+        navigate(STUDIO_VIEW_PATHS.workflows);
       });
     },
-    [confirmDiscardWorkflowDesignerChanges, dispatch, selectedWorkflowId]
+    [confirmDiscardWorkflowDesignerChanges, navigate, selectedWorkflowId]
   );
 
   const openWorkflowAfterCreate = useCallback(
@@ -5475,10 +5538,10 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setSelectedWorkflowId(workflowId);
       setDetailTab('designer');
       startTransition(() => {
-        dispatch(setActiveView('workflows'));
+        navigate(STUDIO_VIEW_PATHS.workflows);
       });
     },
-    [dispatch]
+    [navigate]
   );
 
   const openBacktestRunDetail = useCallback(
@@ -6641,7 +6704,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setSelectedWorkflowId(workflowId);
       setDetailTab('designer');
       startTransition(() => {
-        dispatch(setActiveView('workflows'));
+        navigate(STUDIO_VIEW_PATHS.workflows);
       });
       if (options.closeDialog) {
         closeAgentDialog();
@@ -6650,7 +6713,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       await refreshBase(workflowId);
       return true;
     },
-    [closeAgentDialog, dispatch, refreshBase]
+    [closeAgentDialog, navigate, refreshBase]
   );
 
   const agentDialogDismiss = useTopModalDismiss(agentDialogMode !== null, closeAgentDialog);
@@ -7207,8 +7270,9 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         : selectedEditorNode?.type === 'decision.signal_rule_engine' && leafKey === 'ref'
           ? signalRuleAvailableFeatures
           : [];
-    const options = uniqueOptionValues(normalizeOptionValues([...baseOptions, ...dslOptions]));
+    const options = uniqueOptionValues(normalizeOptionValues([...baseOptions, ...dslOptions, value]));
     const hasOptions = options.length > 0;
+    const isSignalRuleFeatureRef = selectedEditorNode?.type === 'decision.signal_rule_engine' && leafKey === 'ref';
     const editValue = configEditorDraft?.value ?? '';
     const datalistId = `config-value-options-${path.join('-')}`;
     const commitSelectValue = (nextValue: string) => {
@@ -7220,7 +7284,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     };
     if (editing) {
       if (hasOptions) {
-        if (options.length > 8) {
+        if (options.length > 8 && !isSignalRuleFeatureRef) {
           return (
             <>
               <input
@@ -7322,7 +7386,11 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       rows.push(
         <div
           key={pathKey}
-          className={clsx(styles.configRow, isContainer && styles.configContainerRow)}
+          className={clsx(
+            styles.configRow,
+            isContainer && styles.configContainerRow,
+            signalRuleEngineValidation?.issues.some((issue) => issue.path === `config.${pathKey}`) && styles.configRowInvalid
+          )}
           style={{ '--config-depth': depth } as CSSProperties}
         >
           <span className={styles.configKey}>{label}</span>
@@ -11246,7 +11314,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
         <div className={styles.topBarRight}>
           <nav className={styles.topNav} aria-label="Studio navigation">
-            {NAV_ITEMS.map((item) => (
+            {NAV_ITEMS.filter((item) => item.key !== 'agents' || canAccessAgents).map((item) => (
               <button
                 key={item.key}
                 type="button"
@@ -11377,7 +11445,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
             onCreditAction={noteCreditConsumption}
           />
         ) : null}
-        {!loading && activeView === 'agents' ? agentsView : null}
+        {!loading && activeView === 'agents' && canAccessAgents ? agentsView : null}
         {!loading && activeView === 'backtests' ? (
           <StudioBacktestsPage
             embedded

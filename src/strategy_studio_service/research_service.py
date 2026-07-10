@@ -2124,6 +2124,9 @@ class StudioResearchService:
         source_id = str(source["sourceId"])
         manual_text = str(payload.metadata.get("manualInputText") or payload.note or "").strip()
         pinescript = str(payload.metadata.get("pinescript") or payload.metadata.get("manualPinescript") or "").strip()
+        manual_workflow = self._manual_workflow_payload(
+            payload.metadata.get("manualWorkflow") or payload.metadata.get("manualEvaluation")
+        )
         manual_evaluation = self._normalize_manual_evaluation(payload.metadata.get("manualEvaluation"))
         source_json = dict(source.get("source") or {})
         provided_media = payload.metadata.get("manualInputMediaUrls")
@@ -2152,6 +2155,9 @@ class StudioResearchService:
                 }
             )
             updated = await self._repository.update_source_payload(source_id, source=source_json) or refreshed_source
+        if manual_workflow is not None:
+            updated = await self._save_manual_workflow(updated or source, manual_workflow)
+            manual_evaluation = self._manual_workflow_evaluation(manual_workflow)
         if manual_evaluation is not None:
             await self._repository.save_evaluation(
                 evaluation_id=f"eval_{uuid4().hex[:16]}",
@@ -2163,6 +2169,90 @@ class StudioResearchService:
             if refreshed is not None:
                 updated = refreshed
         return updated
+
+    @staticmethod
+    def _manual_workflow_payload(value: Any) -> dict[str, Any] | None:
+        if not isinstance(value, dict):
+            return None
+        workflow = value.get("workflow") if isinstance(value.get("workflow"), dict) else value
+        if not isinstance(workflow, dict) or "workflowId" not in workflow or "nodes" not in workflow:
+            return None
+        return dict(workflow)
+
+    @staticmethod
+    def _manual_workflow_evaluation(workflow: dict[str, Any]) -> dict[str, Any]:
+        profile = workflow.get("executionProfile") if isinstance(workflow.get("executionProfile"), dict) else {}
+        symbol = str(profile.get("symbol") or "").strip()
+        timeframe = str(profile.get("timeframe") or "").strip()
+        name = str(workflow.get("name") or workflow.get("workflowId") or "Imported workflow").strip()
+        node_types = [
+            str(node.get("type") or "").strip()
+            for node in workflow.get("nodes", [])
+            if isinstance(node, dict) and str(node.get("type") or "").strip()
+        ]
+        scope = " ".join(item for item in (symbol, timeframe) if item)
+        return {
+            "recommendedAction": str(workflow.get("recommendedAction") or "review").strip() or "review",
+            "strategySummary": f"Imported workflow: {name}{f' ({scope})' if scope else ''}.",
+            "reasoningSummary": "Workflow JSON was manually imported and validated against the Strategy Studio graph contract.",
+            "keyLogic": node_types,
+            "missingInformation": [],
+            "riskWarnings": [],
+            "manualInputEvaluation": True,
+            "workflowId": str(workflow.get("workflowId") or "").strip(),
+        }
+
+    async def _save_manual_workflow(
+        self,
+        source: dict[str, Any],
+        workflow_payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        service = self._studio_service
+        if service is None:
+            raise RuntimeError("Strategy Studio service is not configured")
+        source_id = str(source["sourceId"])
+        workflow_id = str(workflow_payload.get("workflowId") or "").strip()
+        if not workflow_id:
+            raise ValueError("Manual workflow requires workflowId")
+        summary = await self._source_summary(source)
+        baseline = self._build_workflow_payload(
+            summary,
+            self._manual_workflow_evaluation(workflow_payload),
+            name=str(workflow_payload.get("name") or summary.title or "Research Workflow"),
+            workflow_id=workflow_id,
+        )
+        normalized_payload = self._normalize_generated_workflow_payload(
+            workflow_payload,
+            baseline_payload=baseline,
+            source_id=source_id,
+            evaluation_id=None,
+            generated_workflow_id=workflow_id,
+            name=str(workflow_payload.get("name") or summary.title or "Research Workflow"),
+        )
+        workflow = StrategyStudioWorkflowDefinition.model_validate(normalized_payload)
+        consistency_errors = self._workflow_symbol_timeframe_consistency_errors(workflow)
+        if consistency_errors:
+            raise ValueError("workflow symbol/timeframe consistency failed: " + "; ".join(consistency_errors))
+        vector_errors = self._workflow_vectorization_errors(workflow)
+        if vector_errors:
+            raise ValueError("workflow vectorization check failed: " + "; ".join(vector_errors))
+        issues = service._workflow_engine.validate(workflow)  # noqa: SLF001 - canonical validator belongs to Studio service.
+        blocking = [item for item in issues if item.severity == "error"]
+        if blocking:
+            raise ValueError("workflow validation failed: " + "; ".join(item.message for item in blocking))
+        saved = await service.save_workflow(
+            workflow,
+            change_note=f"Manually imported from research source {source_id}",
+        )
+        source_json = dict(source.get("source") or {})
+        source_json.update(
+            {
+                "linkedWorkflowId": saved.workflow.workflow_id,
+                "linkedWorkflowUpdatedAt": datetime.now(UTC).isoformat(),
+                "manualWorkflowImportedAt": datetime.now(UTC).isoformat(),
+            }
+        )
+        return await self._repository.update_source_payload(source_id, source=source_json) or source
 
     async def _save_manual_input_text(
         self,
@@ -2749,6 +2839,12 @@ class StudioResearchService:
         evaluation = dict(value)
         if not evaluation:
             raise ValueError("Manual AI evaluation cannot be empty")
+        nested_workflow = evaluation.get("workflow")
+        if (
+            not str(evaluation.get("recommendedAction") or "").strip()
+            and isinstance(nested_workflow, dict)
+        ):
+            evaluation = dict(nested_workflow)
         recommended_action = str(evaluation.get("recommendedAction") or "").strip()
         if not recommended_action:
             raise ValueError("Manual AI evaluation requires recommendedAction")
@@ -3300,6 +3396,12 @@ class StudioResearchService:
     @staticmethod
     def _normalize_generated_workflow_node(node: dict[str, Any]) -> dict[str, Any]:
         normalized = dict(node)
+        if "nodeId" not in normalized and isinstance(normalized.get("id"), str):
+            normalized["nodeId"] = normalized["id"]
+        if "title" not in normalized and isinstance(normalized.get("name"), str):
+            normalized["title"] = normalized["name"]
+        normalized.pop("id", None)
+        normalized.pop("name", None)
         if "type" not in normalized and isinstance(normalized.get("nodeType"), str):
             normalized["type"] = normalized["nodeType"]
         normalized.pop("nodeType", None)
@@ -3310,11 +3412,26 @@ class StudioResearchService:
     @staticmethod
     def _normalize_generated_workflow_edge(edge: dict[str, Any]) -> dict[str, Any]:
         normalized = dict(edge)
+        if "fromNodeId" not in normalized and isinstance(normalized.get("source"), str):
+            normalized["fromNodeId"] = normalized["source"]
+        if "toNodeId" not in normalized and isinstance(normalized.get("target"), str):
+            normalized["toNodeId"] = normalized["target"]
+        if "toInputKey" not in normalized and isinstance(normalized.get("targetPort"), str):
+            normalized["toInputKey"] = normalized["targetPort"]
+        if "fromPath" not in normalized and isinstance(normalized.get("sourcePath"), str):
+            normalized["fromPath"] = normalized["sourcePath"]
         if "fromNodeId" not in normalized and isinstance(normalized.get("sourceNodeId"), str):
             normalized["fromNodeId"] = normalized["sourceNodeId"]
         if "toNodeId" not in normalized and isinstance(normalized.get("targetNodeId"), str):
             normalized["toNodeId"] = normalized["targetNodeId"]
         normalized.pop("edgeId", None)
+        normalized.pop("id", None)
+        normalized.pop("source", None)
+        normalized.pop("target", None)
+        normalized.pop("sourcePort", None)
+        normalized.pop("targetPort", None)
+        normalized.pop("sourcePath", None)
+        normalized.pop("targetPath", None)
         normalized.pop("sourceNodeId", None)
         normalized.pop("targetNodeId", None)
         if normalized.get("fromPath") == "bars":

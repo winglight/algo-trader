@@ -110,14 +110,18 @@ const researchPageSize = 10;
 const researchSearchHistoryLimit = 8;
 const researchSearchHistoryStorageKey = 'strategy-studio.research.searchHistory';
 const statusLabels: Record<string, string> = {
-  review: 'RV',
-  user_review: 'RV',
-  reject: 'RJ',
-  user_reject: 'RJ',
-  llm_parse_failed: 'LP',
-  llm_request_failed: 'LF',
-  llm_not_configured: 'NC',
-  llm_disabled: 'LD'
+  collected: 'Collected',
+  evaluated: 'Evaluated',
+  duplicate: 'Duplicate',
+  llm_disabled: 'LLM disabled',
+  llm_not_configured: 'LLM not configured',
+  llm_parse_failed: 'LLM failed',
+  llm_request_failed: 'LLM failed',
+  user_watch: 'User watch',
+  user_review: 'User review',
+  user_reject: 'User reject',
+  review: 'User review',
+  reject: 'User reject'
 };
 const formatDateTime = (value: string | null | undefined): string => {
   if (!value) {
@@ -204,6 +208,10 @@ const manualEvaluationNumberFields = [
   'studioCompatibilityScore'
 ];
 const manualEvaluationArrayFields = ['keyLogic', 'missingInformation', 'riskWarnings'];
+type ParsedManualResearchInput = {
+  evaluation: Record<string, unknown>;
+  workflow?: Record<string, unknown>;
+};
 const stripJsonFence = (value: string): string => {
   const trimmed = value.trim();
   const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
@@ -222,7 +230,7 @@ const formatJsonParseError = (value: string, error: unknown): string => {
   const location = positionMatch ? ` at ${jsonSyntaxLocation(value, Number(positionMatch[1]))}` : '';
   return `AI evaluation must be valid JSON${location}: ${message}. JSON strings must escape inner double quotes, for example input.timeframe(\\\"\\\").`;
 };
-const parseManualEvaluationInput = (value: string): Record<string, unknown> => {
+const parseManualEvaluationInput = (value: string): ParsedManualResearchInput => {
   const jsonText = stripJsonFence(value);
   let parsed: unknown;
   try {
@@ -233,7 +241,15 @@ const parseManualEvaluationInput = (value: string): Record<string, unknown> => {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('AI evaluation must be a JSON object.');
   }
-  const evaluation = { ...(parsed as Record<string, unknown>) };
+  const payload = parsed as Record<string, unknown>;
+  const nestedWorkflow = payload.workflow;
+  const workflow = !payload.recommendedAction
+    && nestedWorkflow
+    && typeof nestedWorkflow === 'object'
+    && !Array.isArray(nestedWorkflow)
+    ? { ...(nestedWorkflow as Record<string, unknown>) }
+    : undefined;
+  const evaluation = workflow ? { ...workflow } : { ...payload };
   const recommendedAction = typeof evaluation.recommendedAction === 'string'
     ? evaluation.recommendedAction.trim()
     : '';
@@ -267,7 +283,7 @@ const parseManualEvaluationInput = (value: string): Record<string, unknown> => {
       throw new Error(`AI evaluation field ${field} must be a string.`);
     }
   }
-  return evaluation;
+  return { evaluation, workflow };
 };
 const statusBadgeText = (status: string): string => {
   const normalized = status.trim().toLowerCase();
@@ -281,8 +297,8 @@ const statusBadgeText = (status: string): string => {
   return withoutUser
     .split(/[_\s-]+/)
     .filter(Boolean)
-    .map((part) => part[0]?.toUpperCase() ?? '')
-    .join('');
+    .map((part) => part[0]?.toUpperCase() + part.slice(1))
+    .join(' ');
 };
 const decodeHtmlEntities = (value: string): string =>
   value
@@ -428,7 +444,11 @@ const needsCrawl = (source: StudioResearchSource): boolean => {
   if (source.sourceType === 'tradingview' && !sourceString(source.source, 'pinescript')) {
     return true;
   }
-  return sourceString(source.source, 'crawlStatus') !== 'completed';
+  const crawlStatus = sourceString(source.source, 'crawlStatus');
+  if (crawlStatus) {
+    return crawlStatus !== 'completed';
+  }
+  return ['crawl_pending', 'crawl_failed'].includes(source.processingStatus);
 };
 const hasCompletedEvaluation = (source: StudioResearchSource): boolean => {
   if (!source.latestEvaluation) {
@@ -808,10 +828,6 @@ function StudioResearchInboxPage({
     const raw = selected?.source?.githubReadmeMarkdown;
     return typeof raw === 'string' ? raw.trim() : '';
   }, [selected]);
-  const selectedReadmeBlocks = useMemo(
-    () => selectedReadmeMarkdown ? markdownBlocks(selectedReadmeMarkdown) : [],
-    [selectedReadmeMarkdown]
-  );
   const selectedDescriptionMarkdown = useMemo(() => {
     const raw = selected?.source?.description;
     return typeof raw === 'string' ? raw.trim() : '';
@@ -1553,9 +1569,12 @@ function StudioResearchInboxPage({
     const evaluationText = sourceManualEvaluationInput.trim();
     const pinescript = sourceManualPinescriptInput.trim();
     let manualEvaluation: Record<string, unknown> | undefined;
+    let manualWorkflow: Record<string, unknown> | undefined;
     if (evaluationText) {
       try {
-        manualEvaluation = parseManualEvaluationInput(evaluationText);
+        const parsed = parseManualEvaluationInput(evaluationText);
+        manualEvaluation = parsed.evaluation;
+        manualWorkflow = parsed.workflow;
       } catch (nextError) {
         setSourceManualInputError(nextError instanceof Error ? nextError.message : 'AI evaluation is invalid.');
         return;
@@ -1577,7 +1596,8 @@ function StudioResearchInboxPage({
           ...(text ? { manualInputText: text } : {}),
           ...(sourceManualInputImages.length ? { manualInputMediaUrls: sourceManualInputImages } : {}),
           ...(pinescript ? { pinescript } : {}),
-          ...(manualEvaluation ? { manualEvaluation } : {})
+          ...(manualEvaluation ? { manualEvaluation } : {}),
+          ...(manualWorkflow ? { manualWorkflow } : {})
         }
       });
       setSources((current) => mergeSource(current, result.source));
@@ -2257,6 +2277,24 @@ function StudioResearchInboxPage({
                 <div className={styles.detailHeader}>
                   <h3>{selected.title}</h3>
                   <div className={styles.detailTitleActions}>
+                    {needsCrawl(selected) ? (
+                      <button
+                        type="button"
+                        onClick={() => void crawlSource(selected)}
+                        disabled={!selected.url || crawlingSourceId === selected.sourceId}
+                      >
+                        {crawlingSourceId === selected.sourceId ? 'Crawling...' : 'Crawl'} <CreditCostMark estimateKey="research_crawl" estimates={studioCloudConfig?.creditEstimates} />
+                      </button>
+                    ) : null}
+                    {!hasCompletedEvaluation(selected) ? (
+                      <button
+                        type="button"
+                        onClick={() => void runEvaluation(selected.sourceId)}
+                        disabled={evaluatingSourceId === selected.sourceId}
+                      >
+                        {evaluatingSourceId === selected.sourceId ? 'Evaluating...' : 'Evaluate'} <CreditCostMark estimateKey="research_evaluate" estimates={studioCloudConfig?.creditEstimates} />
+                      </button>
+                    ) : null}
                     <button type="button" onClick={() => openManualInputForSource(selected)}>Manual Input</button>
                     <button type="button" onClick={() => openNotesForSource(selected)}>Notes</button>
                     {selectedPinescript ? (
@@ -2438,26 +2476,6 @@ function StudioResearchInboxPage({
                   {selected.symbolsMentioned.map((item) => <span key={item}>{item}</span>)}
                   {selected.timeframesMentioned.map((item) => <span key={item}>{item}</span>)}
                 </div>
-                <div className={styles.actions}>
-                  {needsCrawl(selected) ? (
-                    <button
-                      type="button"
-                      onClick={() => void crawlSource(selected)}
-                      disabled={!selected.url || crawlingSourceId === selected.sourceId}
-                    >
-                      {crawlingSourceId === selected.sourceId ? 'Crawling...' : 'Crawl'} <CreditCostMark estimateKey="research_crawl" estimates={studioCloudConfig?.creditEstimates} />
-                    </button>
-                  ) : null}
-                  {!hasCompletedEvaluation(selected) ? (
-                    <button
-                      type="button"
-                      onClick={() => void runEvaluation(selected.sourceId)}
-                      disabled={evaluatingSourceId === selected.sourceId}
-                    >
-                      {evaluatingSourceId === selected.sourceId ? 'Evaluating...' : 'Evaluate'} <CreditCostMark estimateKey="research_evaluate" estimates={studioCloudConfig?.creditEstimates} />
-                    </button>
-                  ) : null}
-                </div>
                 {selected.latestEvaluation ? (
                   <div className={styles.evaluationPanel}>
                     <div>
@@ -2498,18 +2516,6 @@ function StudioResearchInboxPage({
                         <p>n/a</p>
                       )}
                     </div>
-                  </div>
-                ) : null}
-                {selected.sourceType === 'github' ? (
-                  <div className={styles.readmePanel}>
-                    <h4>README</h4>
-                    {selectedReadmeBlocks.length ? (
-                      <div className={styles.readmeContent}>
-                        <MarkdownContent blocks={selectedReadmeBlocks} />
-                      </div>
-                    ) : (
-                      <div className={styles.empty}>README not available.</div>
-                    )}
                   </div>
                 ) : null}
               </>
@@ -2560,7 +2566,7 @@ function StudioResearchInboxPage({
             />
             <textarea
               className={styles.manualEvaluationInput}
-              placeholder={'AI evaluation JSON, for example: {"recommendedAction":"watch","overallScore":70,"strategySummary":"..."}'}
+              placeholder={'AI evaluation or workflow JSON, for example: {"recommendedAction":"watch","overallScore":70,"strategySummary":"..."}'}
               value={sourceManualEvaluationInput}
               onChange={(event) => {
                 setSourceManualEvaluationInput(event.target.value);

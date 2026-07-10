@@ -720,6 +720,27 @@ load_env_file() {
 apply_service_runtime_defaults() {
   local key="$1"
   case "$key" in
+    strategy_studio)
+      # The Studio event forwarder uses its dedicated Redis connection.  Mirror
+      # the container launcher for command-line development so crawl progress
+      # is published to the WebSocket topic instead of being silently absent.
+      if [ -z "${STRATEGY_STUDIO_REDIS_URL:-}" ] && [ -n "${REDIS_URL:-}" ]; then
+        local redis_base redis_query
+        if [[ "$REDIS_URL" == *\?* ]]; then
+          redis_base="${REDIS_URL%%\?*}"
+          redis_query="?${REDIS_URL#*\?}"
+        else
+          redis_base="$REDIS_URL"
+          redis_query=""
+        fi
+        if [[ "$redis_base" == */[0-9]* ]]; then
+          STRATEGY_STUDIO_REDIS_URL="${redis_base%/*}/2${redis_query}"
+        else
+          STRATEGY_STUDIO_REDIS_URL="${redis_base%/}/2${redis_query}"
+        fi
+        export STRATEGY_STUDIO_REDIS_URL
+      fi
+      ;;
     ai_model_ops)
       ;;
     news)

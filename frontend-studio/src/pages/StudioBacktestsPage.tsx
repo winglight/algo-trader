@@ -2257,14 +2257,6 @@ export default function StudioBacktestsPage({
     setBatchPreview(items.map(({ dataSource: _dataSource, execution: _execution, risk: _risk, ...candidate }) => candidate));
   };
 
-  const createPreviewBatch = async () => {
-    onCreditAction?.();
-    await createBacktestBatch({ workflowId: form.workflowId, items: buildCurrentBatchItems(), startImmediately: true });
-    setModalOpen(false);
-    setBatchPreview([]);
-    await loadRuns();
-  };
-
   const backtestAgain = async () => {
     let request = asRecord(report?.request);
     if (!Object.keys(request).length && selectedRunId) {
@@ -3471,9 +3463,6 @@ export default function StudioBacktestsPage({
             <div className={styles.actionRow}>
               <button className={styles.secondaryButton} type="button" disabled={!form.workflowId || !form.selectedExitTypes.length} onClick={() => void previewBatch()}>
                 Preview Batch
-              </button>
-              <button className={styles.secondaryButton} type="button" disabled={!batchPreview.length} onClick={() => void createPreviewBatch()}>
-                Run Previewed Batch ({batchPreview.length}) <CreditCostMark estimateKey="backtest_run" estimates={studioCloudConfig?.creditEstimates} />
               </button>
               <button className={styles.primaryButton} type="button" disabled={!form.workflowId || !form.selectedExitTypes.length} onClick={() => void submitRun().catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))}>
                 {form.selectedExitTypes.length > 1 ? `Run ${form.selectedExitTypes.length} Backtests` : 'Run Backtest'} <CreditCostMark estimateKey="backtest_run" estimates={studioCloudConfig?.creditEstimates} />

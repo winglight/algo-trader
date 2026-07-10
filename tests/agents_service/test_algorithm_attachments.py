@@ -1276,6 +1276,7 @@ def test_prompt_node_registry_is_local_and_contains_trade_signal_contract() -> N
 
 def test_prompt_node_registry_filter_rejects_manual_only_and_disabled_nodes() -> None:
     assert AgentsService._is_prompt_node_registry_item_allowed({"nodeType": "source.market_bars"}) is True  # noqa: SLF001
+    assert AgentsService._is_prompt_node_registry_item_allowed({"nodeType": "decision.coded_signal"}) is False  # noqa: SLF001
     assert AgentsService._is_prompt_node_registry_item_allowed({"nodeType": "workflow.subflow"}) is False  # noqa: SLF001
     assert AgentsService._is_prompt_node_registry_item_allowed({"nodeType": "source.market_bars", "status": "disabled"}) is False  # noqa: SLF001
     assert AgentsService._is_prompt_node_registry_item_allowed({"nodeType": "source.market_bars", "status": "未实现"}) is False  # noqa: SLF001

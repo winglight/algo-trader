@@ -66,6 +66,7 @@ WORKFLOW_NODE_TYPES: frozenset[str] = frozenset(
 
 UNIMPLEMENTED_STATUS = "未实现"
 DISABLED_STATUS = "disabled"
+NOT_RECOMMENDED_STATUS = "not_recommended"
 
 UNIMPLEMENTED_WORKFLOW_NODE_TYPES: frozenset[str] = frozenset(
     {
@@ -88,6 +89,13 @@ DISABLED_WORKFLOW_NODE_TYPES: frozenset[str] = frozenset(
         "exit.ee_rule",
         "risk.runtime_rule",
         "strategy.trend_tracker",
+    }
+)
+
+NOT_RECOMMENDED_WORKFLOW_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "decision.coded_signal",
+        "workflow.subflow",
     }
 )
 

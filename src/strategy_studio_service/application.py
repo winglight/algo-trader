@@ -499,8 +499,10 @@ def create_app(
                             app.state.service_registrar = registrar
                     except RedisDependencyError as exc:
                         raise RuntimeError("Redis dependency is unavailable for Strategy Studio") from exc
-                    except Exception:
-                        LOGGER.exception("Failed to initialize Strategy Studio Redis publisher")
+                    except Exception as exc:
+                        raise RuntimeError(
+                            "Strategy Studio Redis publisher is required for WebSocket task progress"
+                        ) from exc
             if redis_manager is not None:
                 websocket_forwarder_stop = asyncio.Event()
                 websocket_forwarder_status = RedisForwarderStatus()
