@@ -181,7 +181,14 @@ class DecisionSignalRuleEngineNode(_RunnerBackedNode):
                 "version": {"type": "string", "const": "signal_rule_engine.dsl.v1"},
                 "direction": {"type": "string", "enum": ["long_only", "short_only", "long_short"]},
                 "combine": {"type": "string", "enum": ["all", "any"]},
-                "entryRules": {"type": "array"},
+                "entryRules": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": (
+                        "Must contain at least one enabled Signal Rule DSL rule. "
+                        "enabled defaults to true; enabled=false rules are ignored."
+                    ),
+                },
                 "exitRules": {"type": "array"},
                 "metadata": {
                     "type": "object",

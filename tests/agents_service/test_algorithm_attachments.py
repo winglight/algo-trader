@@ -537,6 +537,7 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert signal_rule_config_schema["required"] == ["version", "entryRules"]
     assert signal_rule_config_schema["properties"]["version"]["const"] == "signal_rule_engine.dsl.v1"
     assert signal_rule_config_schema["properties"]["entryRules"]["minItems"] == 1
+    assert "enabled" in signal_rule_config_schema["properties"]["entryRules"]["description"]
     assert risk_schema["properties"]["mode"]["enum"] == ["strategy_first", "legacy_first", "global_only"]
     assert risk_schema["additionalProperties"] is False
     assert {"required": ["strategyRisk"]} in risk_schema["not"]["anyOf"]
@@ -617,6 +618,7 @@ def test_prompt_node_registry_requires_signal_rule_engine_dsl() -> None:
     assert signal_rule_node["configSchema"]["required"] == ["version", "entryRules"]
     assert signal_rule_node["configSchema"]["properties"]["version"]["const"] == "signal_rule_engine.dsl.v1"
     assert signal_rule_node["configSchema"]["properties"]["entryRules"]["minItems"] == 1
+    assert "enabled" in signal_rule_node["configSchema"]["properties"]["entryRules"]["description"]
 
 
 def test_missing_workflow_context_is_optional_for_workflow_generation() -> None:
@@ -735,15 +737,49 @@ def test_workflow_json_is_recognized_during_workflow_draft_flow() -> None:
 
 
 @pytest.mark.asyncio
-async def test_modify_workflow_manual_workflow_json_uses_save_workflow_draft_flow(monkeypatch) -> None:
+async def test_modify_workflow_manual_workflow_json_uses_revision_validation(monkeypatch) -> None:
     service = AgentsService.__new__(AgentsService)
-    service._session_store = _MemorySessionStore()  # noqa: SLF001
+    session_store = _MemorySessionStore()
+    service._session_store = session_store  # noqa: SLF001
     service._publish_session_update = _noop_publish_session_update  # noqa: SLF001
+    service._build_contextual_actions = lambda _session: []  # noqa: SLF001
+    service._build_revision_diff_summary = lambda *_args, **_kwargs: {"changed": True, "changedPaths": []}  # noqa: SLF001
 
-    async def fail_validate(*_args, **_kwargs):  # type: ignore[no-untyped-def]
-        raise AssertionError("manual workflow JSON should not enter revision validation before Save Workflow")
+    normalized_workflow = {
+        "workflowId": "wf-existing",
+        "name": "Existing Workflow",
+        "nodes": [
+            {
+                "nodeId": "star_filtered_signal",
+                "type": "decision.signal_rule_engine",
+                "title": "Signal",
+                "enabled": True,
+                "config": {
+                    "version": "signal_rule_engine.dsl.v1",
+                    "entryRules": [{"id": "rule-1", "left": {"type": "feature", "ref": "rmo"}, "operator": "gt", "right": {"type": "constant", "value": 0}}],
+                },
+            }
+        ],
+        "edges": [],
+    }
 
-    monkeypatch.setattr(service, "_validate_workflow_content", fail_validate)
+    async def validate_workflow(_session, workflow_id: str, workflow):  # type: ignore[no-untyped-def]
+        assert workflow_id == "wf-existing"
+        assert workflow["nodes"][0]["config"] == {}
+        return {"ok": True, "issues": [], "normalizedWorkflow": normalized_workflow}
+
+    captured_runtime_workflow: dict[str, object] = {}
+
+    async def validate_runtime(_session, workflow_id: str, workflow):  # type: ignore[no-untyped-def]
+        captured_runtime_workflow.update(workflow)
+        return {"ok": True, "issues": []}
+
+    async def current_detail(_session, _workflow_id: str):  # type: ignore[no-untyped-def]
+        return {"workflow": {"workflowId": "wf-existing", "name": "Before", "nodes": [], "edges": []}}
+
+    monkeypatch.setattr(service, "_validate_workflow_content", validate_workflow)
+    monkeypatch.setattr(service, "_validate_workflow_risk_ee", validate_runtime)
+    monkeypatch.setattr(service, "_resolve_current_workflow_detail", current_detail)
     session = AgentChatSession(
         sessionId="agent-session-modify-manual-workflow",
         agentId="strategy_studio_agent",
@@ -760,12 +796,21 @@ async def test_modify_workflow_manual_workflow_json_uses_save_workflow_draft_flo
         createdAt="2026-06-22T00:00:00Z",
         updatedAt="2026-06-22T00:00:00Z",
     )
+    session_store.session = session
     workflow_json = json.dumps(
         {
             "workflow": {
                 "workflowId": "wf-existing",
                 "name": "Existing Workflow",
-                "nodes": [],
+                "nodes": [
+                    {
+                        "nodeId": "star_filtered_signal",
+                        "type": "decision.signal_rule_engine",
+                        "title": "Signal",
+                        "enabled": True,
+                        "config": {},
+                    }
+                ],
                 "edges": [],
             }
         }
@@ -774,18 +819,25 @@ async def test_modify_workflow_manual_workflow_json_uses_save_workflow_draft_flo
     updated = await service._try_apply_manual_result(session, workflow_json)  # noqa: SLF001
 
     assert updated is not None
-    assert updated.state == "workflow_draft_ready"
-    assert updated.artifacts[-1].type == "workflow_draft"
-    assert updated.artifacts[-1].metadata == {
+    assert updated.state == "workflow_revision_ready"
+    assert captured_runtime_workflow["nodes"] == normalized_workflow["nodes"]
+    revision_artifact = next(item for item in updated.artifacts if item.type == "workflow_revision")
+    assert revision_artifact.content == normalized_workflow
+    assert revision_artifact.metadata == {
         "workflowId": "wf-existing",
         "source": "manual_user_input",
     }
-    assert updated.messages[-1].actions[0].action_id == "save_workflow"
+    assert updated.messages[-1].actions[0].action_id == "apply_workflow_revision"
 
 
 class _MemorySessionStore:
     def __init__(self) -> None:
         self.session: AgentChatSession | None = None
+
+    def get_session(self, session_id: str) -> AgentChatSession:
+        if self.session is None or self.session.session_id != session_id:
+            raise KeyError(session_id)
+        return self.session
 
     async def save_session(self, session: AgentChatSession) -> AgentChatSession:
         self.session = session

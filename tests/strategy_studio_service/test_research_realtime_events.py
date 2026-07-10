@@ -19,6 +19,7 @@ from src.strategy_studio_service.research_service import (
     PlaywrightTimeoutError,
     ResearchEvaluationError,
     StudioResearchService,
+    _batch_run_summary_payload,
     _collect_run_response_payload,
 )
 from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition
@@ -196,6 +197,35 @@ def test_collect_run_response_payload_strips_legacy_scope_fields() -> None:
         "status": "completed",
         "sourcesRequested": ["github"],
         "items": [],
+        "logs": [],
+    }
+
+
+def test_batch_run_summary_payload_strips_legacy_workspace_fields() -> None:
+    payload = _batch_run_summary_payload({
+        "runId": "batch_test",
+        "tenantId": "tenant_admin",
+        "contextId": "guest-default-context",
+        "workspaceId": "guest-default-workspace",
+        "workspace_id": "guest-default-workspace",
+        "userId": "user_admin",
+        "status": "completed",
+        "initial": {"totalIdeas": 0, "needCrawl": 0, "needEvaluate": 0, "needWorkflow": 0},
+        "totals": {"success": 0, "failed": 0, "workflowRateOver4": 0},
+        "evaluationResults": [],
+        "errors": [],
+        "logs": [],
+    })
+
+    assert payload == {
+        "runId": "batch_test",
+        "tenantId": "tenant_admin",
+        "userId": "user_admin",
+        "status": "completed",
+        "initial": {"totalIdeas": 0, "needCrawl": 0, "needEvaluate": 0, "needWorkflow": 0},
+        "totals": {"success": 0, "failed": 0, "workflowRateOver4": 0},
+        "evaluationResults": [],
+        "errors": [],
         "logs": [],
     }
 
