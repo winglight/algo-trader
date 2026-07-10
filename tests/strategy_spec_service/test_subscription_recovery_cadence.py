@@ -126,7 +126,84 @@ async def test_missing_subscription_recovery_bypasses_cooldown_for_owner_attach(
     assert calls == [7, 7]
 
 
-def test_missing_subscription_trigger_bypasses_cooldown_without_forcing_existing() -> None:
+@pytest.mark.asyncio
+async def test_subscription_recovery_wakes_runtime_when_cached_bars_are_pending() -> None:
+    service = StrategySpecService()
+    ensured: list[int] = []
+    woken: list[int] = []
+
+    async def _get_bundle(_version_id: int):
+        return object()
+
+    async def _resolve_pending(*, deployment, bundle):
+        return [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "timeframe": "5m",
+                "timestamp": "2026-07-10T01:30:00+00:00",
+            }
+        ]
+
+    async def _ensure_runtime_task(deployment_id: int):
+        ensured.append(deployment_id)
+
+    def _wake_runtime(deployment_id: int):
+        woken.append(deployment_id)
+
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service._resolve_pending_bar_triggers = _resolve_pending  # type: ignore[method-assign]
+    service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
+    service._wake_deployment_runtime = _wake_runtime  # type: ignore[method-assign]
+
+    await service._wake_deployment_runtime_for_pending_cached_bars(
+        {
+            "deployment_id": 8,
+            "version_id": 33,
+            "status": "running",
+        }
+    )
+
+    assert ensured == [8]
+    assert woken == [8]
+
+
+@pytest.mark.asyncio
+async def test_subscription_recovery_does_not_wake_runtime_without_pending_cached_bars() -> None:
+    service = StrategySpecService()
+    ensured: list[int] = []
+    woken: list[int] = []
+
+    async def _get_bundle(_version_id: int):
+        return object()
+
+    async def _resolve_pending(*, deployment, bundle):
+        return []
+
+    async def _ensure_runtime_task(deployment_id: int):
+        ensured.append(deployment_id)
+
+    def _wake_runtime(deployment_id: int):
+        woken.append(deployment_id)
+
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service._resolve_pending_bar_triggers = _resolve_pending  # type: ignore[method-assign]
+    service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
+    service._wake_deployment_runtime = _wake_runtime  # type: ignore[method-assign]
+
+    await service._wake_deployment_runtime_for_pending_cached_bars(
+        {
+            "deployment_id": 8,
+            "version_id": 33,
+            "status": "running",
+        }
+    )
+
+    assert ensured == []
+    assert woken == []
+
+
+def test_missing_subscription_trigger_honors_cooldown_without_forcing_existing() -> None:
     service = StrategySpecService(market_data_client=object())
     deployment = {
         "deployment_id": 8,
@@ -157,7 +234,7 @@ def test_missing_subscription_trigger_bypasses_cooldown_without_forcing_existing
         == "queued"
     )
 
-    assert calls == [(True, False)]
+    assert calls == [(False, False)]
 
 
 def test_bar_update_is_not_due_before_own_timeframe() -> None:

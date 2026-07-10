@@ -2980,6 +2980,69 @@ async def test_runtime_records_processed_timestamps_for_loaded_workflow_timefram
     }
 
 
+def test_workflow_market_input_issues_block_missing_required_timeframe() -> None:
+    deployment = {
+        "deployment_id": 51,
+        "symbol_override": "MNQ",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            },
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+            },
+        ],
+    }
+    service = StrategySpecService()
+    workflow = SimpleNamespace(
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        nodes=[
+            SimpleNamespace(
+                node_id="mnq_5m_bars",
+                type="source.market_bars",
+                config={"symbol": "MNQ", "timeframe": "5m"},
+            ),
+            SimpleNamespace(
+                node_id="mnq_1h_bars",
+                type="source.market_bars",
+                config={"symbol": "MNQ", "timeframe": "1h"},
+            ),
+        ],
+    )
+
+    issues = service._workflow_market_input_issues(
+        workflow=workflow,  # type: ignore[arg-type]
+        deployment=deployment,
+        workflow_inputs={
+            "mnq_5m_bars": [
+                {
+                    "timestamp": "2026-05-19T14:55:00+00:00",
+                    "time": "2026-05-19T14:55:00+00:00",
+                    "end": "2026-05-19T15:00:00+00:00",
+                    "is_closed": True,
+                }
+            ]
+        },
+        evaluation_at=datetime(2026, 5, 19, 15, 0, tzinfo=timezone.utc),
+    )
+
+    assert issues == [
+        {
+            "nodeId": "mnq_1h_bars",
+            "symbol": "MNQ",
+            "timeframe": "1h",
+            "subscriptionId": "MNQ|bar_1h",
+            "reason": "missing_required_market_bars",
+        }
+    ]
+
+
 @pytest.mark.asyncio
 async def test_runtime_records_processed_timestamps_from_workflow_node_outputs() -> None:
     deployment = {

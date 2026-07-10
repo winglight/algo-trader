@@ -897,6 +897,19 @@ def _normalise_error_text(value: Any) -> str:
     return text.strip().lower()
 
 
+def _subscription_stream_label(config: MarketDataSubscription) -> str:
+    streams: list[str] = []
+    if bool(getattr(config, "enable_bars", False)):
+        streams.append("bars")
+    if bool(getattr(config, "enable_latest_price", False)):
+        streams.append("latest_price")
+    if bool(getattr(config, "enable_ticker", False)):
+        streams.append("ticker")
+    if bool(getattr(config, "enable_dom", False)):
+        streams.append("dom")
+    return ",".join(streams) or "unknown"
+
+
 @asynccontextmanager
 async def _optional_semaphore(
     semaphore: asyncio.Semaphore | None,
@@ -965,6 +978,7 @@ def _is_contract_qualification_service_unavailable(exc: BaseException) -> bool:
         exc,
         (
             BrokerConnectionError,
+            asyncio.TimeoutError,
             httpx.ConnectError,
             httpx.ConnectTimeout,
             httpx.PoolTimeout,
@@ -2607,6 +2621,8 @@ class MarketDataService:
         )
         self._service_restart_lock = asyncio.Lock()
         self._last_service_restart_at: float | None = None
+        self._broker_runner_restart_lock = asyncio.Lock()
+        self._last_broker_runner_restart_at: float | None = None
         self._last_recovery_notification_at: dict[str, datetime] = {}
         self._live_request_locks: dict[_LiveRequestKey, asyncio.Lock] = {}
         self._live_request_claims: dict[_LiveRequestKey, _LiveRequestClaim] = {}
@@ -5364,6 +5380,15 @@ class MarketDataService:
                                     "Unable to qualify contract for "
                                     f"{config.subscription_id}; broker runner unavailable"
                                 )
+                                await self._request_broker_runner_restart(
+                                    reason="contract_qualification_unavailable",
+                                    details={
+                                        "subscription_id": config.subscription_id,
+                                        "symbol": config.symbol,
+                                        "stream": _subscription_stream_label(config),
+                                        "error": str(exc),
+                                    },
+                                )
                                 raise ContractQualificationServiceUnavailableError(message) from exc
                             continue
 
@@ -6080,7 +6105,7 @@ class MarketDataService:
                 range_start: datetime, range_end: datetime
             ) -> list[Any]:
                 duration = _duration_from_bounds(range_start, range_end)
-                end_stamp = _format_ib_timestamp(range_end, tz=timezone)
+                end_stamp = _format_broker_timestamp(range_end, tz=timezone)
                 try:
                     async with self._claim_live_request(
                         stream="historical_bars",
@@ -8511,6 +8536,109 @@ class MarketDataService:
             LOGGER.error("market.service.restart_failed", extra=payload)
             return False
 
+    async def _request_broker_runner_restart(
+        self,
+        *,
+        reason: str,
+        details: Mapping[str, Any] | None = None,
+    ) -> bool:
+        if not bool(getattr(self.settings, "broker_runner_restart_enabled", True)):
+            payload: dict[str, Any] = {
+                "event": "market.broker_runner.restart.disabled",
+                "reason": reason,
+            }
+            if details:
+                payload["details"] = dict(details)
+            LOGGER.error("market.broker_runner.restart_disabled", extra=payload)
+            return False
+
+        restart_url = _normalise_string(
+            getattr(self.settings, "broker_runner_restart_url", None)
+        )
+        if not restart_url:
+            payload = {
+                "event": "market.broker_runner.restart.unconfigured",
+                "reason": reason,
+            }
+            if details:
+                payload["details"] = dict(details)
+            LOGGER.error("market.broker_runner.restart_unconfigured", extra=payload)
+            return False
+
+        async with self._broker_runner_restart_lock:
+            cooldown_seconds = max(
+                1.0,
+                float(
+                    getattr(
+                        self.settings,
+                        "broker_runner_restart_cooldown_seconds",
+                        600.0,
+                    )
+                    or 600.0
+                ),
+            )
+            now = monotonic()
+            if (
+                self._last_broker_runner_restart_at is not None
+                and (now - self._last_broker_runner_restart_at) < cooldown_seconds
+            ):
+                payload = {
+                    "event": "market.broker_runner.restart.cooldown",
+                    "reason": reason,
+                    "cooldown_seconds": cooldown_seconds,
+                    "next_allowed_in_seconds": round(
+                        cooldown_seconds - (now - self._last_broker_runner_restart_at),
+                        3,
+                    ),
+                }
+                if details:
+                    payload["details"] = dict(details)
+                LOGGER.error("market.broker_runner.restart_cooldown", extra=payload)
+                return False
+
+            try:
+                result = await invoke_runtime_action(
+                    restart_url,
+                    timeout=10.0,
+                    payload={
+                        "reason": reason,
+                        "source": "market-data:auto-recovery",
+                    },
+                )
+            except Exception as exc:
+                payload = {
+                    "event": "market.broker_runner.restart.failed",
+                    "reason": reason,
+                    "broker_runner_restart_url": restart_url,
+                    "error": str(exc),
+                }
+                if details:
+                    payload["details"] = dict(details)
+                LOGGER.exception("market.broker_runner.restart_failed", extra=payload)
+                return False
+
+            succeeded = bool(result.get("succeeded"))
+            payload = {
+                "event": (
+                    "market.broker_runner.restart.triggered"
+                    if succeeded
+                    else "market.broker_runner.restart.failed"
+                ),
+                "reason": reason,
+                "broker_runner_restart_url": restart_url,
+                "status_code": result.get("status_code"),
+                "detail": result.get("detail"),
+            }
+            if details:
+                payload["details"] = dict(details)
+            if succeeded:
+                self._last_broker_runner_restart_at = now
+                LOGGER.error("market.broker_runner.restart_triggered", extra=payload)
+                return True
+
+            LOGGER.error("market.broker_runner.restart_failed", extra=payload)
+            return False
+
     async def _restart_ib_gateway(
         self,
         *,
@@ -9421,18 +9549,15 @@ def _normalize_ib_timezone(value: str | tzinfo | None) -> tuple[str, tzinfo]:
     return ("UTC", UTC)
 
 
-def _format_ib_timestamp(value: datetime, tz: str | tzinfo | None = None) -> str:
-    if tz is None:
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=UTC)
-        else:
-            value = value.astimezone(UTC)
-        return value.strftime("%Y%m%d-%H:%M:%S")
-    suffix, target_tz = _normalize_ib_timezone(tz)
+def _format_broker_timestamp(value: datetime, tz: str | tzinfo | None = None) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
-    value = value.astimezone(target_tz)
-    return value.strftime("%Y%m%d-%H:%M:%S") + " " + suffix
+    if tz is None:
+        return value.astimezone(UTC).isoformat()
+    _suffix, target_tz = _normalize_ib_timezone(tz)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(target_tz).isoformat()
 
 
 def _to_iso(timestamp: datetime) -> str:

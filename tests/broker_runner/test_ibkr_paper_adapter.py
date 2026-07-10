@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from src.broker_adapters.ibkr_paper.adapter import IBKRPaperAdapter
 from src.common.broker.dto import OptionOrderRequest
-from src.common.broker.errors import BrokerCapabilityError
+from src.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
 
 
 class FakeIBClient:
@@ -295,6 +297,64 @@ async def test_ibkr_paper_adapter_normalizes_iso_datetimes_for_ib_client() -> No
         end_datetime="2026-07-01T03:01:37.131+00:00",
         duration="1 D",
     )
+    await adapter.get_historical_data(
+        payload,
+        end_datetime="20260701-03:01:37",
+        duration="1 D",
+    )
 
-    assert client.historical_kwargs[0]["end_datetime"] == "20260701-03:01:37"
-    assert client.historical_kwargs[1]["end_datetime"] == "20260701-03:01:37"
+    assert client.historical_kwargs[0]["end_datetime"] == "20260630 23:01:37 US/Eastern"
+    assert client.historical_kwargs[1]["end_datetime"] == "20260630 23:01:37 US/Eastern"
+    assert client.historical_kwargs[2]["end_datetime"] == "20260630 23:01:37 US/Eastern"
+
+
+@pytest.mark.asyncio
+async def test_ibkr_paper_adapter_times_out_stalled_contract_qualification() -> None:
+    class StalledQualificationClient(FakeIBClient):
+        async def qualify_contract(self, contract):
+            self.calls.append(("qualify_contract", contract))
+            await asyncio.sleep(10)
+            return contract
+
+    client = StalledQualificationClient()
+    adapter = IBKRPaperAdapter(
+        {"ib_qualification_timeout": 0.01},
+        client=client,
+        supervisor=FakeSupervisor(),
+    )
+
+    with pytest.raises(BrokerConnectionError) as exc_info:
+        await adapter.qualify_contract(
+            {"symbol": "MNQ", "secType": "FUT", "exchange": "CME", "currency": "USD"}
+        )
+    assert exc_info.value.code == "broker_connection_error"
+    assert exc_info.value.details["operation"] == "qualify_contract"
+    assert ("reconnect", "contract_qualification_timeout") in client.calls
+
+
+@pytest.mark.asyncio
+async def test_ibkr_paper_adapter_preserves_connection_error_when_reconnect_is_cancelled() -> None:
+    class CancelledReconnectClient(FakeIBClient):
+        async def qualify_contract(self, contract):
+            self.calls.append(("qualify_contract", contract))
+            await asyncio.sleep(10)
+            return contract
+
+        async def reconnect(self, *, reason: str | None = None) -> None:
+            self.calls.append(("reconnect", reason))
+            raise asyncio.CancelledError()
+
+    client = CancelledReconnectClient()
+    adapter = IBKRPaperAdapter(
+        {"ib_qualification_timeout": 0.01},
+        client=client,
+        supervisor=FakeSupervisor(),
+    )
+
+    with pytest.raises(BrokerConnectionError) as exc_info:
+        await adapter.qualify_contract(
+            {"symbol": "MNQ", "secType": "FUT", "exchange": "CME", "currency": "USD"}
+        )
+    assert exc_info.value.code == "broker_connection_error"
+    assert exc_info.value.details["operation"] == "qualify_contract"
+    assert ("reconnect", "contract_qualification_timeout") in client.calls

@@ -2255,6 +2255,49 @@ async def test_request_service_restart_uses_backend_restart_url_and_persists_att
 
 
 @pytest.mark.asyncio
+async def test_contract_qualification_unavailable_requests_broker_runner_restart(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            broker_runner_restart_enabled=True,
+            broker_runner_restart_url=(
+                "http://service-watchdog:8110/watchdog/actions/services/"
+                "broker-runner/restart"
+            ),
+        )
+    )
+    requested: list[tuple[str, dict]] = []
+
+    async def _invoke(url, *, timeout, payload):
+        requested.append((url, dict(payload)))
+        return {"succeeded": True, "status_code": 202, "detail": "accepted"}
+
+    monkeypatch.setattr("src.market_data.service.invoke_runtime_action", _invoke)
+
+    restarted = await service._request_broker_runner_restart(
+        reason="contract_qualification_unavailable",
+        details={"subscription_id": "MNQ|bar_5m", "stream": "bars"},
+    )
+    cooled_down = await service._request_broker_runner_restart(
+        reason="contract_qualification_unavailable",
+        details={"subscription_id": "MNQ|bar_5m", "stream": "bars"},
+    )
+
+    assert restarted is True
+    assert cooled_down is False
+    assert requested == [
+        (
+            "http://service-watchdog:8110/watchdog/actions/services/broker-runner/restart",
+            {
+                "reason": "contract_qualification_unavailable",
+                "source": "market-data:auto-recovery",
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
 async def test_ib_health_alert_escalates_to_ib_restart_after_recent_service_restart(
     monkeypatch,
     tmp_path,

@@ -80,18 +80,61 @@ class _AsyncIteratorWithReqId(Generic[T]):
 
 
 _EXECUTOR_THREAD_STATE = threading.local()
+_IB_HISTORICAL_TIMESTAMP_ZONE = ZoneInfo("America/New_York")
+_IB_HISTORICAL_TIMESTAMP_ZONE_LABEL = "US/Eastern"
 
 
 def _coerce_ib_datetime(value: datetime | str | None) -> str:
     if value is None:
         return ""
     if isinstance(value, str):
-        return value
+        token = value.strip()
+        parsed: datetime | None = None
+        for candidate, fmt in (
+            (token, None),
+            (token.replace("Z", "+00:00"), None),
+            (token, "%Y%m%d-%H:%M:%S"),
+            (token, "%Y%m%d %H:%M:%S"),
+        ):
+            try:
+                parsed = (
+                    datetime.fromisoformat(candidate)
+                    if fmt is None
+                    else datetime.strptime(candidate, fmt)
+                )
+                break
+            except ValueError:
+                continue
+        if parsed is None:
+            return value
+        value = parsed
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     else:
         value = value.astimezone(timezone.utc)
-    return value.strftime("%Y%m%d-%H:%M:%S")
+    return (
+        value.astimezone(_IB_HISTORICAL_TIMESTAMP_ZONE).strftime("%Y%m%d %H:%M:%S")
+        + f" {_IB_HISTORICAL_TIMESTAMP_ZONE_LABEL}"
+    )
+
+
+def _parse_ib_datetime_input(value: str) -> datetime | None:
+    token = value.strip()
+    for candidate, fmt in (
+        (token, None),
+        (token.replace("Z", "+00:00"), None),
+        (token, "%Y%m%d-%H:%M:%S"),
+        (token, "%Y%m%d %H:%M:%S"),
+    ):
+        try:
+            return (
+                datetime.fromisoformat(candidate)
+                if fmt is None
+                else datetime.strptime(candidate, fmt)
+            )
+        except ValueError:
+            continue
+    return None
 
 
 @dataclass(slots=True)
@@ -1397,21 +1440,22 @@ class IBAsyncClient:
             execution_filter: ExecutionFilter | None = None
             if since is not None:
                 execution_filter = ExecutionFilter()
-                if isinstance(since, datetime):
-                    if since.tzinfo is None:
-                        normalized = since.replace(tzinfo=timezone.utc)
-                    else:
-                        normalized = since.astimezone(timezone.utc)
-                    execution_filter.time = _format_ib_execution_filter_time(
-                        normalized
-                    )
-                else:
-                    execution_filter.time = str(since)
+                execution_filter.time = _coerce_ib_execution_filter_time(since)
                 account = getattr(self._settings, "account", None)
                 if account:
                     execution_filter.acctCode = account
 
             try:
+                if execution_filter is not None:
+                    LOGGER.debug(
+                        "IB executions request timestamp prepared",
+                        extra={
+                            "event": "ib.request.executions.timestamp",
+                            "raw_since": str(since),
+                            "filter_time": execution_filter.time,
+                            "account": getattr(execution_filter, "acctCode", None),
+                        },
+                    )
                 if execution_filter is None:
                     executions = await method()  # type: ignore[misc]
                 else:
@@ -1564,6 +1608,18 @@ class IBAsyncClient:
                     error_handler = None
 
             try:
+                LOGGER.debug(
+                    "IB historical bars request timestamp prepared",
+                    extra={
+                        "event": "ib.request.historical_bars.timestamp",
+                        "end_datetime": end_value,
+                        "duration": duration,
+                        "bar_size": bar_size,
+                        "what_to_show": what_to_show,
+                        "use_rth": use_rth,
+                        "keep_up_to_date": False,
+                    },
+                )
                 request = self._call_async_with_timeout(
                     ib.reqHistoricalDataAsync,
                     contract,
@@ -1629,6 +1685,17 @@ class IBAsyncClient:
 
         async def fetch(ib: IB) -> list[HistoricalTickBidAsk | HistoricalTickLast]:
             timeout = getattr(self._settings, "historical_timeout", 15.0)
+            LOGGER.debug(
+                "IB historical ticks request timestamp prepared",
+                extra={
+                    "event": "ib.request.historical_ticks.timestamp",
+                    "start_datetime": start_value,
+                    "end_datetime": end_value,
+                    "number_of_ticks": number_of_ticks,
+                    "what_to_show": what_to_show,
+                    "use_rth": use_rth,
+                },
+            )
             request = self._call_async_with_timeout(
                 ib.reqHistoricalTicksAsync,  # type: ignore[attr-defined]
                 contract,
@@ -1681,6 +1748,18 @@ class IBAsyncClient:
             timeout = max(
                 5.0,
                 float(getattr(self._settings, "historical_timeout", 60.0) or 60.0),
+            )
+            LOGGER.debug(
+                "IB historical stream request timestamp prepared",
+                extra={
+                    "event": "ib.request.historical_stream.timestamp",
+                    "end_datetime": end_value,
+                    "duration": duration,
+                    "bar_size": bar_size,
+                    "what_to_show": what_to_show,
+                    "use_rth": use_rth,
+                    "keep_up_to_date": keep_up_to_date,
+                },
             )
             request = self._call_async_with_timeout(
                 ib.reqHistoricalDataAsync,
@@ -3960,9 +4039,14 @@ def _require_contract(contract: Any) -> Any:
 _IB_TIMESTAMP_ZONE = ZoneInfo("America/New_York")
 
 
-def _format_ib_execution_filter_time(value: datetime) -> str:
-    """Format an execution filter timestamp in IB/TWS timestamp timezone."""
+def _coerce_ib_execution_filter_time(value: datetime | str) -> str:
+    """Format IB execution filter time without a timezone suffix."""
 
+    if isinstance(value, str):
+        parsed = _parse_ib_datetime_input(value)
+        if parsed is None:
+            return value
+        value = parsed
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(_IB_TIMESTAMP_ZONE).strftime("%Y%m%d %H:%M:%S")
