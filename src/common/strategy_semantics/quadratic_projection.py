@@ -110,7 +110,7 @@ def _solve_3x3(matrix: list[list[float]], vector: list[float]) -> tuple[float, f
     return rows[0][3], rows[1][3], rows[2][3]
 
 
-def _weighted_quadratic_projection(
+def weighted_quadratic_projection(
     values: Sequence[float | None],
     end_index: int,
     lookback: int,
@@ -200,7 +200,7 @@ def evaluate_quadratic_projection_signals(
     for index, row in enumerate(rows):
         close = closes[index]
         open_price = opens[index]
-        projected_end, segment_slope, r_squared = _weighted_quadratic_projection(
+        projected_end, segment_slope, r_squared = weighted_quadratic_projection(
             closes,
             index,
             lookback,

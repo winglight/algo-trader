@@ -812,6 +812,29 @@ async def test_llm_service_run_logs_estimated_usage_when_upstream_raises(
 
 
 @pytest.mark.asyncio
+async def test_llm_service_run_rejects_empty_json_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_request_chat_completion(**_kwargs):
+        return "{}", {"promptTokens": 10, "completionTokens": 1, "totalTokens": 11}
+
+    monkeypatch.setattr(llm_service_module, "_request_chat_completion", fake_request_chat_completion)
+    log_store = _DummyLogStore()
+    service = LlmService(
+        config_store=_DummyConfigStore(),
+        template_store=_DummyTemplateStore(),
+        log_store=log_store,
+    )
+
+    result = await service.run(module="news", template_id="news-llm-trade-default", variables={"symbol": "NQ"})
+
+    assert result.ok is False
+    assert result.error == "AI service returned an empty JSON object"
+    assert result.json_payload == {}
+    assert log_store.requests[0]["error"] == result.error
+
+
+@pytest.mark.asyncio
 async def test_news_llm_prompt_test_endpoint_recovers_partial_chunked_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

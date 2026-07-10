@@ -112,6 +112,7 @@ from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
 from src.common.license_state import (
     LocalLicenseManager,
+    _parse_dt,
     cloud_license_sync_enabled,
 )
 from src.common.predictive_runtime import (
@@ -1169,14 +1170,30 @@ def create_app(
         async def _cloud_license_monitor() -> None:
             try:
                 interval = max(
-                    3600.0,
-                    float(os.getenv("LICENSE_CLOUD_MONITOR_INTERVAL_SECONDS", "86400")),
+                    60.0,
+                    float(os.getenv("LICENSE_CLOUD_MONITOR_INTERVAL_SECONDS", "3600")),
                 )
             except (TypeError, ValueError):
-                interval = 86400.0
+                interval = 3600.0
+
+            def _next_license_check_delay(state: Mapping[str, Any]) -> float:
+                """Never sleep past the runtime lease renewal window."""
+
+                lease = state.get("runtime_lease")
+                if not isinstance(lease, Mapping):
+                    return interval
+                expires_at = _parse_dt(lease.get("expires_at"))
+                if expires_at is None:
+                    return interval
+                # Leave a five-minute window for transient gateway failures and
+                # retry at least once a minute when the window has already begun.
+                renew_in = (expires_at - datetime.now(timezone.utc)).total_seconds() - 300.0
+                return max(60.0, min(interval, renew_in))
+
             try:
                 while not license_monitor_stop.is_set():
                     license_manager = getattr(app.state, "license_manager", None)
+                    state: Mapping[str, Any] = {}
                     if (
                         isinstance(license_manager, LocalLicenseManager)
                         and cloud_license_sync_enabled()
@@ -1194,7 +1211,10 @@ def create_app(
                         except Exception:
                             LOGGER.warning("Cloud license monitor failed", exc_info=True)
                     try:
-                        await asyncio.wait_for(license_monitor_stop.wait(), timeout=interval)
+                        await asyncio.wait_for(
+                            license_monitor_stop.wait(),
+                            timeout=_next_license_check_delay(state),
+                        )
                     except asyncio.TimeoutError:
                         continue
             except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation

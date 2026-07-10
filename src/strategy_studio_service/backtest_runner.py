@@ -1548,21 +1548,26 @@ class StudioBacktestRunner:
                             bar=bar,
                         )
                         close_price = target_price
+                        can_close_position = True
                         if order_runner_plan is not None:
-                            if order_runner_fill_price is None:
-                                continue
-                            close_price = order_runner_fill_price
-                        position, cash = self._close_position(
-                            state=state,
-                            position=position,
-                            bar=bar,
-                            price=close_price,
-                            cash=cash,
-                            point_value=point_value,
-                            reason=decision.action.reason,
-                            ee_rule_id=decision.source.rule_id,
-                            order_runner_plan=order_runner_plan,
-                        )
+                            if order_runner_fill_price is not None:
+                                close_price = order_runner_fill_price
+                            else:
+                                # A rejected protective exit must not skip the remainder of this bar.
+                                # Doing so strands the position and corrupts chart/progress/PnL state.
+                                can_close_position = False
+                        if can_close_position:
+                            position, cash = self._close_position(
+                                state=state,
+                                position=position,
+                                bar=bar,
+                                price=close_price,
+                                cash=cash,
+                                point_value=point_value,
+                                reason=decision.action.reason,
+                                ee_rule_id=decision.source.rule_id,
+                                order_runner_plan=order_runner_plan,
+                            )
                     elif action in {"PLACE_STOP", "MOVE_STOP", "PLACE_TAKE_PROFIT", "MOVE_TAKE_PROFIT"}:
                         if decision.action.target_price is not None:
                             if action in {"PLACE_STOP", "MOVE_STOP"}:
@@ -2725,25 +2730,18 @@ class StudioBacktestRunner:
                 strategy_node = node
                 break
         if strategy_node is None:
-            self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
-            return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
+            return self._require_full_workflow_signal_rows(workflow, bars, request, market_data)
         if self._workflow_has_unsupported_fast_signal_business_nodes(workflow):
-            self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
-            return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
+            return self._require_full_workflow_signal_rows(workflow, bars, request, market_data)
         if self._find_node(workflow, "risk.signal_guardrails") is not None:
-            signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
-            if signals is not None:
-                return signals
-            self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
-            return self._try_compute_per_bar_workflow_signal_rows(workflow, bars, request, market_data)
+            return self._require_full_workflow_signal_rows(workflow, bars, request, market_data)
         if (
             market_data is not None
             and self._workflow_requires_full_vector_run(workflow, market_data)
             and self._find_node(workflow, "risk.trend_guardrails") is None
         ):
-            self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
-            return self._try_compute_workflow_signal_rows(workflow, bars, request, market_data)
-        return self._try_compute_exact_signal_rule_engine_signals(workflow, bars, request, market_data)
+            return self._require_full_workflow_signal_rows(workflow, bars, request, market_data)
+        return self._require_full_workflow_signal_rows(workflow, bars, request, market_data)
 
     @staticmethod
     def _workflow_has_unsupported_fast_signal_business_nodes(workflow: Any) -> bool:
@@ -2820,10 +2818,7 @@ class StudioBacktestRunner:
         request: StudioBacktestRunCreateRequest,
         market_data: _BacktestMarketData | None = None,
     ) -> list[Mapping[str, Any] | None] | None:
-        signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
-        if signals is not None:
-            return signals
-        return self._try_compute_per_bar_workflow_signal_rows(workflow, bars, request, market_data)
+        return self._require_full_workflow_signal_rows(workflow, bars, request, market_data)
 
     def _try_compute_exact_signal_rule_engine_signals(
         self,
@@ -2832,18 +2827,23 @@ class StudioBacktestRunner:
         request: StudioBacktestRunCreateRequest,
         market_data: _BacktestMarketData | None,
     ) -> list[Mapping[str, Any] | None] | None:
+        return self._require_full_workflow_signal_rows(workflow, bars, request, market_data)
+
+    def _require_full_workflow_signal_rows(
+        self,
+        workflow: Any,
+        bars: list[dict[str, Any]],
+        request: StudioBacktestRunCreateRequest,
+        market_data: _BacktestMarketData | None = None,
+    ) -> list[Mapping[str, Any] | None]:
         signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
-        if signals is not None:
-            return signals
-        limit = self._configured_full_workflow_signal_max_bars()
-        if limit > 0 and len(bars) > limit:
+        if signals is None:
             raise ValueError(
-                "Backtest signal computation cannot compile decision.signal_rule_engine DSL or the workflow did not "
-                "produce vectorized signal rows through execution.trade_signal_batch, and "
-                f"per-bar exact replay for {len(bars)} bars exceeds {BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS_ENV}={limit}. "
-                "Fix the workflow so decision.signal_rule_engine has a valid DSL and execution.trade_signal_batch emits historical signal rows."
+                "Backtest workflow did not produce timestamp-matched vectorized signal rows through "
+                "execution.trade_signal_batch. Per-bar signal replay is disabled; fix the workflow graph "
+                "or its vectorized node execution before rerunning."
             )
-        return self._try_compute_per_bar_workflow_signal_rows(workflow, bars, request, market_data)
+        return signals
 
     def _try_compute_full_workflow_signal_rows(
         self,
@@ -2879,24 +2879,27 @@ class StudioBacktestRunner:
                     f"at node {getattr(exc, 'node_id', '-') or '-'}, rule {getattr(exc, 'rule_id', '-') or '-'}, "
                     f"path {getattr(exc, 'path', '-') or '-'}: {exc}"
                 ) from exc
-            return None
+            raise RuntimeError(
+                "Backtest vectorized workflow execution failed; per-bar signal replay is disabled: "
+                f"{exc.__class__.__name__}: {exc}"
+            ) from exc
         if run.status != "completed":
             dsl_error = self._workflow_run_signal_dsl_error(run)
             if dsl_error:
                 raise ValueError(dsl_error)
-            return None
+            raise RuntimeError("Backtest vectorized workflow execution did not complete.")
         rows = _engine_extract_signal_rows(run.output)
         if not rows and self._has_signal_rows_contract(run.output):
-            return [None] * len(bars)
+            raise ValueError("Backtest workflow emitted an empty vectorized signal contract.")
         if not rows:
-            return None
+            raise ValueError("Backtest workflow did not emit vectorized signal rows.")
         by_timestamp: dict[str, list[Mapping[str, Any]]] = {}
         for row in rows:
             timestamp = self._normalize_signal_timestamp(self._signal_timestamp_value(row))
             if timestamp:
                 by_timestamp.setdefault(timestamp, []).append(row)
         if not by_timestamp:
-            return None
+            raise ValueError("Backtest workflow signal rows do not contain usable timestamps.")
         signals: list[Mapping[str, Any] | None] = []
         matched = 0
         for bar in bars:
@@ -2924,7 +2927,9 @@ class StudioBacktestRunner:
             else:
                 signal = None
             signals.append(signal)
-        return signals if matched > 0 else None
+        if matched <= 0:
+            raise ValueError("Backtest workflow signal rows do not match the requested historical bar timestamps.")
+        return signals
 
     @staticmethod
     def _select_backtest_signal(

@@ -514,7 +514,10 @@ def _refresh_expiration_state_with_anchor(
         return state
     if expires_at and now > expires_at:
         state["license_state"] = "grace_offline"
-        state["activation_required"] = True
+        # A short-lived online lease expiring does not invalidate the binding.
+        # Keep the runtime usable until the cloud-issued offline hard deadline;
+        # the monitor will renew it as soon as connectivity returns.
+        state["activation_required"] = False
         return state
     if current in {"active", "trialing"}:
         state["activation_required"] = False

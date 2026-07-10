@@ -10,6 +10,12 @@ services:
     volumes:
       - ../:/app
     environment:
+      # A bound local runtime must renew its cloud-issued lease through the
+      # gateway.  Without this monitor, an otherwise valid binding transitions
+      # to grace_offline when its short-lived runtime lease expires, which also
+      # prevents non-bootstrap services from registering in Redis.
+      ATI_CLOUD_LICENSE_SYNC_ENABLED: "1"
+      ATI_CLOUD_GATEWAY_URL: http://cloud-gateway:8200
       APP_MANAGED_SERVICES: "api|http://backend:8000/healthz|||restart_mode=watchdog;broker-runner|http://broker-runner-service:8115/healthz|||restart_mode=watchdog;account|http://account-service:8100/healthz|||restart_mode=watchdog;orders|http://orders-service:8101/healthz|||restart_mode=watchdog;market-data|http://market-data-service:8102/healthz|||restart_mode=watchdog;risk|http://risk-service:8103/healthz|||restart_mode=watchdog;strategy|http://strategy-service:8104/healthz|||restart_mode=watchdog;simulation|http://simulation-service:8111/healthz|||restart_mode=watchdog;audit|http://audit-service:8109/healthz|||restart_mode=watchdog;strategy-studio|http://strategy-studio-service:8112/healthz|||restart_mode=watchdog;strategy-spec|http://strategy-spec-service:8114/healthz|||restart_mode=watchdog"
       SERVICE_WATCHDOG_URL: http://service-watchdog:8110
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110

@@ -874,6 +874,8 @@ class LlmService:
                 if normalized_text in {"", "no response found"}:
                     raise RuntimeError("No response found from upstream AI service")
             json_payload = extract_json_payload(response_text)
+            if json_payload == {}:
+                raise RuntimeError("AI service returned an empty JSON object")
             logged_response_payload = {"text": response_text, "json": json_payload}
         except Exception as exc:  # noqa: BLE001
             error_message = str(exc).strip() or exc.__class__.__name__

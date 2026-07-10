@@ -11,7 +11,6 @@ import copy
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping
-from zoneinfo import ZoneInfo
 
 from src.common.broker.adapter import (
     BrokerAdapterManifest,
@@ -42,10 +41,6 @@ from src.common.broker.errors import (
 from src.common.trade_update import TradeUpdate
 
 
-_IB_HISTORICAL_TIMEZONE = ZoneInfo("America/New_York")
-_IB_HISTORICAL_TIMEZONE_LABEL = "US/Eastern"
-
-
 def _ib_datetime_payload(value: Any) -> Any:
     if value is None:
         return value
@@ -55,10 +50,7 @@ def _ib_datetime_payload(value: Any) -> Any:
             parsed = parsed.replace(tzinfo=UTC)
         else:
             parsed = parsed.astimezone(UTC)
-        return (
-            parsed.astimezone(_IB_HISTORICAL_TIMEZONE).strftime("%Y%m%d %H:%M:%S")
-            + f" {_IB_HISTORICAL_TIMEZONE_LABEL}"
-        )
+        return parsed.strftime("%Y%m%d-%H:%M:%S")
     if not isinstance(value, str):
         return value
     token = value.strip()
@@ -86,10 +78,7 @@ def _ib_datetime_payload(value: Any) -> Any:
         parsed = parsed.replace(tzinfo=UTC)
     else:
         parsed = parsed.astimezone(UTC)
-    return (
-        parsed.astimezone(_IB_HISTORICAL_TIMEZONE).strftime("%Y%m%d %H:%M:%S")
-        + f" {_IB_HISTORICAL_TIMEZONE_LABEL}"
-    )
+    return parsed.strftime("%Y%m%d-%H:%M:%S")
 
 
 def _ib_market_kwargs(kwargs: Mapping[str, Any]) -> dict[str, Any]:
@@ -98,6 +87,39 @@ def _ib_market_kwargs(kwargs: Mapping[str, Any]) -> dict[str, Any]:
         if key in normalized:
             normalized[key] = _ib_datetime_payload(normalized[key])
     return normalized
+
+
+def _iter_exception_chain(exc: BaseException) -> Iterable[BaseException]:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
+def _is_transient_ib_disconnect(exc: BaseException) -> bool:
+    for item in _iter_exception_chain(exc):
+        if isinstance(item, (asyncio.TimeoutError, ConnectionError)):
+            return True
+        name = type(item).__name__.lower()
+        text = str(item).lower()
+        if name in {"ibconnectionerror", "connecterror", "connecttimeout", "readtimeout"}:
+            return True
+        if any(
+            token in text
+            for token in (
+                "lost connection",
+                "unable to connect",
+                "disconnected client",
+                "not connected",
+                "connection reset",
+                "all connection attempts failed",
+                "timed out",
+            )
+        ):
+            return True
+    return False
 
 
 class IBKRPaperAdapter:
@@ -163,6 +185,48 @@ class IBKRPaperAdapter:
 
     async def ensure_connected(self) -> None:
         await self._client.ensure_connected()
+
+    async def _call_with_transient_reconnect(
+        self,
+        operation: str,
+        call_factory: Callable[[], Awaitable[Any]],
+        *,
+        attempts: int = 2,
+    ) -> Any:
+        attempts = max(1, attempts)
+        last_exc: BaseException | None = None
+        for attempt in range(attempts):
+            try:
+                return await call_factory()
+            except Exception as exc:
+                last_exc = exc
+                if not _is_transient_ib_disconnect(exc):
+                    raise
+                reason = f"{operation}_ib_disconnect"
+                if attempt >= attempts - 1:
+                    raise BrokerConnectionError(
+                        f"IB connection unavailable during {operation}",
+                        details={
+                            "operation": operation,
+                            "reconnect_reason": reason,
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                        },
+                    ) from exc
+                try:
+                    await asyncio.wait_for(self.reconnect(reason=reason), timeout=5.0)
+                except (Exception, asyncio.CancelledError):
+                    pass
+                await asyncio.sleep(0.2 * (attempt + 1))
+        if last_exc is not None:
+            raise BrokerConnectionError(
+                f"IB connection unavailable during {operation}",
+                details={"operation": operation, "error": str(last_exc)},
+            ) from last_exc
+        raise BrokerConnectionError(
+            f"IB connection unavailable during {operation}",
+            details={"operation": operation},
+        )
 
     def manifest(self) -> BrokerAdapterManifest:
         return BrokerAdapterManifest(
@@ -383,10 +447,13 @@ class IBKRPaperAdapter:
                 reason="market_snapshot_qualification_timeout",
                 operation="request_market_snapshot",
             )
-        return await self._client.request_market_snapshot(
-            qualified,
-            generic_tick_list=generic_tick_list,
-            snapshot_timeout=snapshot_timeout,
+        return await self._call_with_transient_reconnect(
+            "request_market_snapshot",
+            lambda: self._client.request_market_snapshot(
+                qualified,
+                generic_tick_list=generic_tick_list,
+                snapshot_timeout=snapshot_timeout,
+            ),
         )
 
     async def request_option_snapshot(
@@ -407,7 +474,11 @@ class IBKRPaperAdapter:
                 reason="historical_data_qualification_timeout",
                 operation="get_historical_data",
             )
-        return await self._client.get_historical_data(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
+        market_kwargs = _ib_market_kwargs(kwargs)
+        return await self._call_with_transient_reconnect(
+            "get_historical_data",
+            lambda: self._client.get_historical_data(qualified, **market_kwargs),
+        )  # type: ignore[return-value]
 
     async def get_historical_ticks(
         self, contract: Mapping[str, Any], **kwargs: Any
@@ -419,7 +490,11 @@ class IBKRPaperAdapter:
                 reason="historical_ticks_qualification_timeout",
                 operation="get_historical_ticks",
             )
-        return await self._client.get_historical_ticks(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
+        market_kwargs = _ib_market_kwargs(kwargs)
+        return await self._call_with_transient_reconnect(
+            "get_historical_ticks",
+            lambda: self._client.get_historical_ticks(qualified, **market_kwargs),
+        )  # type: ignore[return-value]
 
     async def stream_historical_bars(self, contract: Mapping[str, Any], **kwargs: Any) -> AsyncIterator[HistoricalBar]:
         try:
@@ -429,7 +504,11 @@ class IBKRPaperAdapter:
                 reason="historical_stream_qualification_timeout",
                 operation="stream_historical_bars",
             )
-        return await self._client.stream_historical_bars(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
+        market_kwargs = _ib_market_kwargs(kwargs)
+        return await self._call_with_transient_reconnect(
+            "stream_historical_bars",
+            lambda: self._client.stream_historical_bars(qualified, **market_kwargs),
+        )  # type: ignore[return-value]
 
     async def stream_real_time_price(
         self, contract: Mapping[str, Any], *, snapshot: bool = False
@@ -441,7 +520,10 @@ class IBKRPaperAdapter:
                 reason="realtime_price_qualification_timeout",
                 operation="stream_real_time_price",
             )
-        return await self._client.stream_real_time_price(qualified, snapshot=snapshot)  # type: ignore[return-value]
+        return await self._call_with_transient_reconnect(
+            "stream_real_time_price",
+            lambda: self._client.stream_real_time_price(qualified, snapshot=snapshot),
+        )  # type: ignore[return-value]
 
     async def stream_tick_by_tick_data(self, contract: Mapping[str, Any], **kwargs: Any) -> AsyncIterator[TickByTickBidAsk | TickByTickLast | TickByTickMidPoint]:
         try:
@@ -451,7 +533,11 @@ class IBKRPaperAdapter:
                 reason="tick_by_tick_qualification_timeout",
                 operation="stream_tick_by_tick_data",
             )
-        return await self._client.stream_tick_by_tick_data(qualified, **_ib_market_kwargs(kwargs))  # type: ignore[return-value]
+        market_kwargs = _ib_market_kwargs(kwargs)
+        return await self._call_with_transient_reconnect(
+            "stream_tick_by_tick_data",
+            lambda: self._client.stream_tick_by_tick_data(qualified, **market_kwargs),
+        )  # type: ignore[return-value]
 
     async def stream_market_depth(
         self, contract: Mapping[str, Any], *, depth: int | None = None

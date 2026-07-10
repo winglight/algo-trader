@@ -242,7 +242,10 @@ _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
                     "type": "object",
                     "properties": {
                         "id": {"type": "string"},
-                        "name": {"type": "string"},
+                        "name": {
+                            "type": "string",
+                            "enum": ["atr", "bullish_bearish_candle_volume_ratio", "ema", "weighted_quadratic_regression"],
+                        },
                         "outputs": {
                             "type": "array",
                             "items": {"type": "string"},
@@ -252,11 +255,6 @@ _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
                 },
             },
             "features": {"type": "array"},
-            "featureOutputs": {
-                "type": "array",
-                "items": {"type": "string"},
-                "description": "Declared feature_set output keys valid for Signal Rule DSL feature refs.",
-            },
             "derivedFeatures": {
                 "type": "object",
                 "additionalProperties": {"type": "string"},
@@ -420,6 +418,8 @@ _WORKFLOW_AGENT_COMMANDS = {
     *tuple(_WORKFLOW_EVALUATION_COMMAND_GOALS),
     "/generate_strategy_intent",
 }
+_IDEA_DESCRIPTION_ATTACHMENT_NAME = "idea_description.txt"
+_IDEA_DESCRIPTION_ATTACHMENT_THRESHOLD = 500
 
 
 def _now() -> str:
@@ -1782,6 +1782,19 @@ class AgentsService:
                     "content": content,
                     "mime_type": str(entry.get("mime_type") or entry.get("mimeType") or "text/plain"),
                 }
+            )
+        if len(latest_request) > _IDEA_DESCRIPTION_ATTACHMENT_THRESHOLD:
+            files.insert(
+                0,
+                {
+                    "name": _IDEA_DESCRIPTION_ATTACHMENT_NAME,
+                    "content": latest_request,
+                    "mime_type": "text/plain",
+                },
+            )
+            latest_request = (
+                f"完整 research idea 描述见附件 `{_IDEA_DESCRIPTION_ATTACHMENT_NAME}`；"
+                "该附件是本轮意图分析的权威正文。"
             )
         deduped_files: list[dict[str, Any]] = []
         seen_file_contents: set[str] = set()
@@ -3306,7 +3319,10 @@ class AgentsService:
 
     @staticmethod
     def _should_attach_request(content: str) -> bool:
-        return len([line for line in content.splitlines() if line.strip()]) > 1
+        return (
+            len(content) > _IDEA_DESCRIPTION_ATTACHMENT_THRESHOLD
+            or len([line for line in content.splitlines() if line.strip()]) > 1
+        )
 
     @staticmethod
     def _estimate_duration_ms(action_id: str) -> int:

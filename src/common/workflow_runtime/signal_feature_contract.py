@@ -11,6 +11,13 @@ DEFAULT_SIGNAL_RULE_FEATURES = frozenset({
     "hma", "rsi", "atr", "adx", "plusDi", "minusDi",
 })
 
+SUPPORTED_DECLARATIVE_INDICATORS = frozenset({
+    "atr",
+    "bullish_bearish_candle_volume_ratio",
+    "ema",
+    "weighted_quadratic_regression",
+})
+
 
 def available_signal_rule_features(workflow: Any, signal_node_id: str | None = None) -> set[str]:
     """Return features produced by a signal node's direct indicator-pack inputs.
@@ -35,7 +42,7 @@ def available_signal_rule_features(workflow: Any, signal_node_id: str | None = N
         if isinstance(value, str) and value.strip():
             features.add(value.strip())
 
-    def add_names(value: Any) -> None:
+    def add_output_names(value: Any) -> None:
         if isinstance(value, str):
             add_name(value)
         elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
@@ -43,10 +50,8 @@ def available_signal_rule_features(workflow: Any, signal_node_id: str | None = N
                 if isinstance(item, str):
                     add_name(item)
                 elif isinstance(item, Mapping):
-                    for key in ("key", "name", "id", "ref"):
-                        add_name(item.get(key))
                     for key in ("outputs", "featureOutputs", "outputFeatures"):
-                        add_names(item.get(key))
+                        add_output_names(item.get(key))
 
     for node in nodes:
         if not getattr(node, "enabled", True) or getattr(node, "type", None) != "feature.indicator_pack" or getattr(node, "node_id", None) not in upstream_ids:
@@ -54,8 +59,16 @@ def available_signal_rule_features(workflow: Any, signal_node_id: str | None = N
         config = getattr(node, "config", {})
         if not isinstance(config, Mapping):
             continue
-        for key in ("featureOutputs", "outputFeatures", "featureNames", "features", "indicators", "customFeatures", "customIndicators", "featureSpecs", "indicatorSpecs"):
-            add_names(config.get(key))
+        indicators = config.get("indicators")
+        if isinstance(indicators, Sequence) and not isinstance(indicators, (str, bytes)):
+            for indicator in indicators:
+                if not isinstance(indicator, Mapping):
+                    continue
+                name = str(indicator.get("name") or "").strip().lower()
+                if name in SUPPORTED_DECLARATIVE_INDICATORS:
+                    add_output_names(indicator.get("outputs"))
+        for key in ("features", "customFeatures", "featureSpecs"):
+            add_output_names(config.get(key))
         derived = config.get("derivedFeatures")
         if isinstance(derived, Mapping):
             features.update(str(key).strip() for key in derived if str(key).strip())

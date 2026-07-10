@@ -870,6 +870,34 @@ def test_service_registration_requires_active_runtime_lease_for_non_bootstrap_se
     assert manager.is_service_allowed("orders", purpose="registration") is False
 
 
+def test_expired_online_lease_keeps_bound_runtime_available_until_hard_deadline(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    now = datetime.now(timezone.utc)
+    manager.save_state(
+        {
+            **manager.load_state(),
+            "license_state": "active",
+            "activation_required": False,
+            "allowed_services": ["risk"],
+            "runtime_lease": {
+                "cloud_lease_id": "lease_grace",
+                "expires_at": (now - timedelta(minutes=1)).isoformat(),
+                "offline_hard_deadline_at": (now + timedelta(days=1)).isoformat(),
+            },
+        }
+    )
+
+    snapshot = manager.snapshot()
+
+    assert snapshot["license_state"] == "grace_offline"
+    assert snapshot["activation_required"] is False
+    assert manager.is_service_allowed("risk") is True
+
+
 def test_broker_runner_is_allowed_for_legacy_market_data_license(
     tmp_path: Path,
     monkeypatch,

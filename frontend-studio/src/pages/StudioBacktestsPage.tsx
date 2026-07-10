@@ -105,7 +105,7 @@ type CompareColumn = {
 type ExitScenarioType = 'spec' | 'fixed' | 'atr' | 'trail_atr';
 type InlineExitScenarioType = Exclude<ExitScenarioType, 'spec'>;
 const BACKTEST_MARKET_TIMEZONE = 'America/New_York';
-const BACKTEST_CHART_PAGE_SIZE = 500;
+const BACKTEST_CHART_PAGE_SIZE = 20_000;
 const BACKTEST_RUN_PAGE_SIZE = 10;
 const EXIT_SCENARIO_TYPES: ExitScenarioType[] = ['spec', 'fixed', 'atr', 'trail_atr'];
 const INLINE_EXIT_SCENARIO_TYPES: InlineExitScenarioType[] = ['fixed', 'atr', 'trail_atr'];
@@ -3015,8 +3015,8 @@ export default function StudioBacktestsPage({
             </div>
             <div className={styles.card} ref={chartSectionRef}>
               <div className={styles.cardHeader}>
-                <div className={styles.cardTitle}>K-line Signals</div>
-                <div className={styles.subtitle}>Scroll horizontally to load more bars.</div>
+                <div className={styles.cardTitle}>K-line Signals · {String(report?.universe?.timeframe ?? '')}</div>
+                <div className={styles.subtitle}>Uses the strategy primary timeframe and the complete backtest window.</div>
               </div>
               <div className={styles.chartBox}>
                 {chart?.bars ? (

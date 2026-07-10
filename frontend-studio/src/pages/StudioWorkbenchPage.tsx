@@ -1132,6 +1132,13 @@ const DEFAULT_SIGNAL_RULE_FEATURES = [
   'minusDi'
 ];
 
+const SUPPORTED_DECLARATIVE_INDICATORS = new Set([
+  'atr',
+  'bullish_bearish_candle_volume_ratio',
+  'ema',
+  'weighted_quadratic_regression'
+]);
+
 const deriveSignalRuleAvailableFeatures = (
   workflow: StudioWorkflowDefinition | null,
   nodeId: string | null
@@ -1146,7 +1153,7 @@ const deriveSignalRuleAvailableFeatures = (
       .map((edge) => edge.fromNodeId)
   );
   const candidateNodes = workflow.nodes.filter((node) =>
-    node.type === 'feature.indicator_pack' && (!upstreamFeatureNodeIds.size || upstreamFeatureNodeIds.has(node.nodeId))
+    node.type === 'feature.indicator_pack' && upstreamFeatureNodeIds.has(node.nodeId)
   );
   const addFeatureValue = (value: unknown) => {
     const feature = asString(value);
@@ -1165,14 +1172,19 @@ const deriveSignalRuleAvailableFeatures = (
         return;
       }
       const itemRecord = asRecord(item);
-      ['key', 'name', 'id', 'ref'].forEach((field) => addFeatureValue(itemRecord[field]));
       ['outputs', 'featureOutputs', 'outputFeatures'].forEach((field) => addFeatureValues(itemRecord[field]));
     });
   };
   candidateNodes.forEach((node) => {
     const config = asRecord(node.config);
-    ['featureOutputs', 'outputFeatures', 'featureNames', 'features', 'indicators', 'customFeatures', 'customIndicators', 'featureSpecs', 'indicatorSpecs']
-      .forEach((key) => addFeatureValues(config[key]));
+    asArray(config.indicators).forEach((item) => {
+      const indicator = asRecord(item);
+      const name = asString(indicator.name)?.toLowerCase();
+      if (name && SUPPORTED_DECLARATIVE_INDICATORS.has(name)) {
+        addFeatureValues(indicator.outputs);
+      }
+    });
+    ['features', 'customFeatures', 'featureSpecs'].forEach((key) => addFeatureValues(config[key]));
     Object.keys(asRecord(config.derivedFeatures)).forEach((key) => {
       if (key.trim()) {
         features.add(key.trim());
@@ -4129,6 +4141,22 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       ...current.filter((run) => run.sessionId !== sessionId)
     ]);
   }, []);
+  const reconcileAgentSessionRealtimeState = useCallback(async (sessionId: string) => {
+    const [session] = await Promise.all([
+      fetchAgentSession(sessionId),
+      refreshAgentRunsForSession(sessionId)
+    ]);
+    setAgentSession((current) => (current?.sessionId === session.sessionId ? session : current));
+    setAgentSessions((current) => {
+      const index = current.findIndex((item) => item.sessionId === session.sessionId);
+      if (index < 0) {
+        return [session, ...current];
+      }
+      const next = current.slice();
+      next[index] = session;
+      return next;
+    });
+  }, [refreshAgentRunsForSession]);
   const visibleAgentRuns = useMemo(
     () => getVisibleAgentRunsForSession(agentRuns, agentSession),
     [agentRuns, agentSession]
@@ -5009,6 +5037,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       sessionId: agentSession.sessionId,
       onSubscribed: () => {
         setAgentDialogError(null);
+        void reconcileAgentSessionRealtimeState(agentSession.sessionId);
       },
       onEvent: (event) => {
         setAgentSession(event.session);
@@ -5028,7 +5057,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     return () => {
       subscription.dispose();
     };
-  }, [agentSession?.sessionId, refreshAgentRunsForSession]);
+  }, [agentSession?.sessionId, reconcileAgentSessionRealtimeState, refreshAgentRunsForSession]);
 
   useEffect(() => {
     if (!agentSession?.sessionId) {
@@ -5051,6 +5080,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       sessionId: agentSession.sessionId,
       onSubscribed: () => {
         setAgentDialogError(null);
+        void reconcileAgentSessionRealtimeState(agentSession.sessionId);
       },
       onEvent: (event) => {
         setAgentRuns((current) => {
@@ -5069,7 +5099,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       cancelled = true;
       subscription.dispose();
     };
-  }, [agentSession?.sessionId, refreshAgentRunsForSession]);
+  }, [agentSession?.sessionId, reconcileAgentSessionRealtimeState, refreshAgentRunsForSession]);
 
   useEffect(() => {
     if (!agentMessagesRef.current) {
