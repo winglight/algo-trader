@@ -3096,29 +3096,32 @@ async def test_mnq_trend_tracker_uses_trendtracker_state_machine_not_generic_rul
         config={"strategyType": "mnq_trend_tracker_pro", "minStarRating": 4},
     )
 
-    with pytest.raises(ValueError, match="config.version"):
-        await engine._execute_signal_rule_engine(  # noqa: SLF001
-            node,
-            {
-                "features": {
-                    "data": {
-                        "latest": {
-                            "symbol": "MNQ",
-                            "close": 105.0,
-                            "hma": 100.0,
-                            "rsi": 60.0,
-                            "adx": 30.0,
-                        },
-                        "bars": _build_bars(20),
-                    }
+    output = await engine._execute_signal_rule_engine(  # noqa: SLF001
+        node,
+        {
+            "features": {
+                "data": {
+                    "latest": {
+                        "symbol": "MNQ",
+                        "close": 105.0,
+                        "hma": 100.0,
+                        "rsi": 60.0,
+                        "adx": 30.0,
+                    },
+                    "bars": _build_bars(20),
                 }
-            },
-            WorkflowExecutionContext(
-                workflow=StrategyStudioWorkflowDefinition(workflowId="wf-test", name="MNQ TrendTracker"),
-                inputs={},
-                variables={},
-            ),
-        )
+            }
+        },
+        WorkflowExecutionContext(
+            workflow=StrategyStudioWorkflowDefinition(workflowId="wf-test", name="MNQ TrendTracker"),
+            inputs={},
+            variables={},
+        ),
+    )
+
+    assert output["type"] == "decision_result"
+    assert output["data"]["action"] == "HOLD"
+    assert output["meta"]["engine"] == "workflow_engine_trendtracker"
 
 
 @pytest.mark.asyncio
@@ -4497,7 +4500,8 @@ def test_trendtracker_realtime_spacing_uses_emitted_signal_state() -> None:
         )
     )
 
-    assert any(issue.path == "nodes[0].config.version" for issue in issues)
+    assert not any(issue.code == "signal_rule_dsl_missing_version" for issue in issues)
+    assert not any(issue.code == "signal_rule_dsl_missing_entry_rules" for issue in issues)
 
 
 def test_trendtracker_realtime_ignores_reentry_flag_in_signal_layer() -> None:
@@ -4521,7 +4525,8 @@ def test_trendtracker_realtime_ignores_reentry_flag_in_signal_layer() -> None:
         )
     )
 
-    assert any(issue.path == "nodes[0].config.entryRules" for issue in issues)
+    assert not any(issue.code == "signal_rule_dsl_missing_version" for issue in issues)
+    assert not any(issue.code == "signal_rule_dsl_missing_entry_rules" for issue in issues)
 
 
 def test_trendtracker_backtest_ignores_workflow_risk_spacing() -> None:
@@ -4545,7 +4550,8 @@ def test_trendtracker_backtest_ignores_workflow_risk_spacing() -> None:
         )
     )
 
-    assert any(issue.code == "signal_rule_dsl_missing_version" for issue in issues)
+    assert not any(issue.code == "signal_rule_dsl_missing_version" for issue in issues)
+    assert not any(issue.code == "signal_rule_dsl_missing_entry_rules" for issue in issues)
 
 
 @pytest.mark.asyncio

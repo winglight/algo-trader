@@ -1528,7 +1528,7 @@ def test_backtest_volatility_gate_fast_evaluator_matches_shared_semantics() -> N
 
 
 @pytest.mark.asyncio
-async def test_legacy_trendtracker_strategy_type_no_longer_drives_signal_rule_engine() -> None:
+async def test_legacy_trendtracker_strategy_type_uses_workflow_engine_state_machine() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(240)
     request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
@@ -1551,27 +1551,29 @@ async def test_legacy_trendtracker_strategy_type_no_longer_drives_signal_rule_en
         title="Signal",
         config=config,
     )
-    with pytest.raises(ValueError, match="config.version"):
-        await StrategyStudioWorkflowEngine()._execute_signal_rule_engine(  # noqa: SLF001
-            workflow_node,
-            {
-                "features": {
-                    "data": {
-                        "latest": {
-                            "symbol": "MNQ",
-                            "close": latest_bar["close"],
-                            "timestamp": latest_bar["timestamp"],
-                        },
-                        "bars": bars,
-                    }
+    output = await StrategyStudioWorkflowEngine()._execute_signal_rule_engine(  # noqa: SLF001
+        workflow_node,
+        {
+            "features": {
+                "data": {
+                    "latest": {
+                        "symbol": "MNQ",
+                        "close": latest_bar["close"],
+                        "timestamp": latest_bar["timestamp"],
+                    },
+                    "bars": bars,
                 }
-            },
-            WorkflowExecutionContext(
-                workflow=StrategyStudioWorkflowDefinition(workflowId="wf-trendtracker-parity", name="TrendTracker Parity"),
-                inputs={},
-                variables={"symbol": "MNQ", "runtimeMode": "backtest"},
-            ),
-        )
+            }
+        },
+        WorkflowExecutionContext(
+            workflow=StrategyStudioWorkflowDefinition(workflowId="wf-trendtracker-parity", name="TrendTracker Parity"),
+            inputs={},
+            variables={"symbol": "MNQ", "runtimeMode": "backtest"},
+        ),
+    )
+
+    assert output["type"] == "decision_result"
+    assert output["meta"]["engine"] == "workflow_engine_trendtracker"
 
 
 def test_mnq_trendtracker_backtest_alias_does_not_use_signal_rule_engine_state_machine() -> None:

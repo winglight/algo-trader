@@ -4000,6 +4000,7 @@ class StudioResearchService:
         self._emit_rendered_crawl_progress(
             f"TradingView opened an unexpected page; opening a new tab for {requested_url}: {reason}"
         )
+        page = None
         try:
             page = context.new_page()
             if hasattr(page, "set_default_timeout"):
@@ -4014,12 +4015,40 @@ class StudioResearchService:
             title, body_text, final_url = self._rendered_page_snapshot(page, requested_url)
             self._emit_rendered_crawl_progress(f"reloaded crawl page in a new tab for {requested_url}")
             return page, title, body_text, final_url
+        except PlaywrightTimeoutError:
+            if source_type == "tradingview":
+                LOGGER.warning(
+                    "Timed out reloading TradingView crawl page in a new tab; waiting for manual intervention: %s",
+                    requested_url,
+                )
+                self._emit_rendered_crawl_progress(
+                    f"timed out reloading TradingView crawl page in a new tab for {requested_url}; waiting for manual browser intervention"
+                )
+            else:
+                LOGGER.exception("Failed to reload rendered crawl page in a new tab for %s", requested_url)
+            self._close_rendered_page(page)
+            return None
         except Exception:
             LOGGER.exception("Failed to reload rendered crawl page in a new tab for %s", requested_url)
             self._emit_rendered_crawl_progress(
                 f"failed to reload crawl page in a new tab for {requested_url}; waiting for manual browser intervention"
             )
+            self._close_rendered_page(page)
             return None
+
+    @staticmethod
+    def _close_rendered_page(page: Any | None) -> None:
+        if page is None:
+            return
+        try:
+            if hasattr(page, "is_closed") and page.is_closed():
+                return
+        except Exception:
+            pass
+        try:
+            page.close()
+        except Exception:
+            pass
 
     def _fetch_tradingview_pinescript_from_rendered_page(
         self,
@@ -4350,6 +4379,7 @@ class StudioResearchService:
         self._emit_rendered_crawl_progress(f"manual browser intervention required for {requested_url}: {reason}")
         started_at = datetime.now(UTC)
         wait_iterations = 0
+        auto_retry_attempted = False
         while True:
             try:
                 page.wait_for_timeout(2000)
@@ -4390,13 +4420,14 @@ class StudioResearchService:
                 elapsed = (datetime.now(UTC) - started_at).total_seconds()
                 if elapsed >= timeout_seconds:
                     raise RuntimeError(f"Timed out waiting for manual browser intervention: {current_reason}")
-            if self._should_auto_retry_manual_intervention_url(
+            if not auto_retry_attempted and self._should_auto_retry_manual_intervention_url(
                 source_type=source_type,
                 requested_url=requested_url,
                 final_url=final_url,
                 title=title,
                 body_text=body_text,
             ):
+                auto_retry_attempted = True
                 recovered = self._reload_rendered_crawl_page_in_new_tab(
                     context,
                     source_type=source_type,
