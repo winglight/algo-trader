@@ -110,6 +110,16 @@ const researchPageSize = 10;
 const researchSearchHistoryLimit = 8;
 const researchSearchHistoryStorageKey = 'strategy-studio.research.searchHistory';
 const statusLabels: Record<string, string> = {
+  review: 'RV',
+  user_review: 'RV',
+  reject: 'RJ',
+  user_reject: 'RJ',
+  llm_parse_failed: 'LP',
+  llm_request_failed: 'LF',
+  llm_not_configured: 'NC',
+  llm_disabled: 'LD'
+};
+const statusMenuLabels: Record<string, string> = {
   collected: 'Collected',
   evaluated: 'Evaluated',
   duplicate: 'Duplicate',
@@ -297,8 +307,15 @@ const statusBadgeText = (status: string): string => {
   return withoutUser
     .split(/[_\s-]+/)
     .filter(Boolean)
-    .map((part) => part[0]?.toUpperCase() + part.slice(1))
-    .join(' ');
+    .map((part) => part[0]?.toUpperCase() ?? '')
+    .join('');
+};
+const statusMenuText = (status: string): string => {
+  const normalized = status.trim().toLowerCase();
+  const withoutUser = normalized.startsWith('user_') ? normalized.slice(5) : normalized;
+  return statusMenuLabels[normalized]
+    ?? statusMenuLabels[withoutUser]
+    ?? normalized.split(/[_\s-]+/).filter(Boolean).map((part) => part[0]?.toUpperCase() + part.slice(1)).join(' ');
 };
 const decodeHtmlEntities = (value: string): string =>
   value
@@ -771,6 +788,7 @@ function StudioResearchInboxPage({
   const researchGuide = useOnceGuidance('research-layout-v1', true);
   const ideaGuide = useOnceGuidance('research-idea-actions-v1', Boolean(selectedId));
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const ideaStatusMenuRef = useRef<HTMLDetailsElement | null>(null);
 
   const selectCollectRun = useCallback((run: StudioResearchCollectRun | null) => {
     activeCollectRunIdRef.current = run?.runId ?? null;
@@ -781,6 +799,29 @@ function StudioResearchInboxPage({
     () => sources.find((item) => item.sourceId === selectedId) ?? sources[0] ?? null,
     [selectedId, sources]
   );
+
+  useEffect(() => {
+    const closeMenu = () => ideaStatusMenuRef.current?.removeAttribute('open');
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && ideaStatusMenuRef.current?.open) {
+        event.preventDefault();
+        closeMenu();
+      }
+    };
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && ideaStatusMenuRef.current?.contains(target)) {
+        return;
+      }
+      closeMenu();
+    };
+    document.addEventListener('keydown', closeOnEscape);
+    document.addEventListener('pointerdown', closeOnOutsidePointer);
+    return () => {
+      document.removeEventListener('keydown', closeOnEscape);
+      document.removeEventListener('pointerdown', closeOnOutsidePointer);
+    };
+  }, [selected?.sourceId]);
   const sourceTitleById = useCallback((sourceId: string): string => (
     sources.find((item) => item.sourceId === sourceId)?.title ?? sourceId
   ), [sources]);
@@ -2306,8 +2347,8 @@ function StudioResearchInboxPage({
                     {linkedWorkflowId(selected) && onOpenWorkflow ? (
                       <button type="button" onClick={() => void openLinkedWorkflow(selected)}>Open Workflow</button>
                     ) : null}
-                    <details className={styles.ideaStatusMenu}>
-                      <summary>{statusBadgeText(selected.processingStatus)}</summary>
+                    <details ref={ideaStatusMenuRef} className={styles.ideaStatusMenu}>
+                      <summary>{statusMenuText(selected.processingStatus)}</summary>
                       <div className={styles.ideaStatusMenuPanel}>
                         {selected.processingStatus === 'user_watch' ? (
                           <button
