@@ -582,6 +582,11 @@ def _extract_runtime_signal_rows(payload: Any) -> list[dict[str, Any]]:
     return _extract_signal_rows(payload)
 
 
+def _is_legacy_trendtracker_signal_rule_config(config: Mapping[str, Any]) -> bool:
+    strategy_type = str(config.get("strategyType") or config.get("strategy_type") or "").strip().lower()
+    return strategy_type in {"trendtracker_2_pro", "mnq_trend_tracker_pro"}
+
+
 def _sort_bars_chronologically(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     parsed: list[tuple[int, datetime | None, dict[str, Any]]] = []
     has_timestamp = False
@@ -1333,6 +1338,8 @@ class StrategyStudioWorkflowEngine:
                     )
             if node.type == "decision.signal_rule_engine":
                 signal_rule_engine_errors = 0
+                if _is_legacy_trendtracker_signal_rule_config(node.config):
+                    continue
                 if node.config.get("version") != DSL_VERSION:
                     signal_rule_engine_errors += 1
                     issues.append(
@@ -1593,6 +1600,12 @@ class StrategyStudioWorkflowEngine:
                 )
             required_config = definition.config_schema.get("required", [])
             for key in required_config:
+                if (
+                    node.type == "decision.signal_rule_engine"
+                    and key in {"version", "entryRules"}
+                    and _is_legacy_trendtracker_signal_rule_config(node.config)
+                ):
+                    continue
                 if key not in node.config:
                     issues.append(
                         StrategyStudioWorkflowValidationIssue(
@@ -2596,6 +2609,8 @@ class StrategyStudioWorkflowEngine:
         inputs: dict[str, Any],
         context: WorkflowExecutionContext,
     ) -> dict[str, Any]:
+        if _is_legacy_trendtracker_signal_rule_config(node.config):
+            return await self._execute_legacy_trendtracker_signal_rule(node, inputs, context)
         features = inputs.get("features")
         bars = self._extract_bars_rows(features)
         latest = self._extract_feature_latest(features)
@@ -2661,6 +2676,99 @@ class StrategyStudioWorkflowEngine:
             "signals": evaluation.signals,
             "runtimeSignals": evaluation.runtime_signals,
             "latestSignal": evaluation.latest_signal,
+        }
+
+    async def _execute_legacy_trendtracker_signal_rule(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        context: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        features = inputs.get("features")
+        bars = self._extract_bars_rows(features)
+        if not bars:
+            raise RuntimeError("Legacy TrendTracker signal rule requires `features.data.bars` input.")
+        latest = self._extract_feature_latest(features)
+        latest_bar = bars[-1]
+        symbol = _normalize_symbol(
+            latest.get("symbol")
+            or latest_bar.get("symbol")
+            or context.variables.get("symbol")
+            or context.workflow.execution_profile.symbol
+        )
+        signals = emit_trendtracker_state_machine_signals(
+            bars,
+            node.config,
+            symbol=symbol,
+            replay_source="workflow_engine_trendtracker",
+        )
+        event_timestamp = _timestamp_to_iso(context.variables.get("eventTimestamp"))
+        latest_bar_timestamp = _timestamp_to_iso(latest_bar.get("time")) or _timestamp_to_iso(latest_bar.get("timestamp"))
+        runtime_signal_timestamps = {
+            stamp
+            for stamp in (event_timestamp, latest_bar_timestamp)
+            if isinstance(stamp, str) and stamp.strip()
+        }
+        runtime_signals = [
+            dict(signal)
+            for signal in signals
+            if _timestamp_to_iso(signal.get("timestamp")) in runtime_signal_timestamps
+        ]
+        latest_signal = runtime_signals[-1] if runtime_signals else None
+        latest_historical_signal = signals[-1] if signals else None
+        if latest_signal is not None:
+            action = str(latest_signal.get("action") or "HOLD").upper()
+            confidence = _coerce_float(latest_signal.get("confidence")) or 0.0
+            reason = str(latest_signal.get("reason") or "trendtracker_signal")
+            data = {
+                **dict(latest),
+                **dict(latest_signal),
+                "symbol": latest_signal.get("symbol") or symbol,
+                "action": action,
+                "confidence": confidence,
+                "reason": reason,
+            }
+        else:
+            action = "HOLD"
+            confidence = 0.32 if latest_historical_signal is not None else 0.0
+            reason = "trendtracker_spacing_or_threshold_blocked" if latest_historical_signal is not None else "trendtracker_no_signal"
+            data = {
+                **dict(latest),
+                "symbol": symbol,
+                "action": action,
+                "confidence": confidence,
+                "price": latest.get("close") or latest_bar.get("close"),
+                "entryPrice": latest.get("close") or latest_bar.get("close"),
+                "timestamp": _timestamp_to_iso(latest.get("timestamp") or latest_bar.get("timestamp") or latest_bar.get("time")),
+                "reason": reason,
+            }
+        trace = {
+            "rule": str(node.config.get("strategyType") or "trendtracker_2_pro"),
+            "acceptedSignals": [
+                {"index": item.get("barIndex"), "side": item.get("side") or item.get("action")}
+                for item in signals
+            ],
+            "latest": dict(latest_historical_signal) if latest_historical_signal is not None else None,
+            "reasons": [] if latest_signal is not None else [reason],
+        }
+        return {
+            "type": "decision_result",
+            "data": data,
+            "meta": {
+                "engine": "workflow_engine_trendtracker",
+                "signals": len(signals),
+                "runtimeSignals": len(runtime_signals),
+            },
+            "trace": trace,
+            "artifacts": {"bars": bars},
+            "stats": {
+                "signals": len(signals),
+                "runtimeSignals": len(runtime_signals),
+            },
+            "signals": signals,
+            "runtimeSignals": runtime_signals,
+            "latestSignal": latest_signal,
+            "latestHistoricalSignal": latest_historical_signal,
         }
 
     @staticmethod

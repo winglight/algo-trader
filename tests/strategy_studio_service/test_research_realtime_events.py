@@ -16,6 +16,7 @@ from src.strategy_studio_service.research_schemas import (
     StudioResearchSettings,
 )
 from src.strategy_studio_service.research_service import (
+    PlaywrightTimeoutError,
     ResearchEvaluationError,
     StudioResearchService,
     _collect_run_response_payload,
@@ -2329,6 +2330,53 @@ def test_tradingview_support_page_reload_in_new_tab_reports_automatic_progress()
     assert progress_messages == [
         "TradingView opened an unexpected page; opening a new tab for https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/: TradingView returned a help/not-found page instead of the requested idea page",
         "reloaded crawl page in a new tab for https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
+    ]
+
+
+def test_tradingview_new_tab_reload_timeout_closes_page_without_error() -> None:
+    class TimeoutPage:
+        def __init__(self) -> None:
+            self.closed = False
+            self.goto_calls: list[str] = []
+
+        def set_default_timeout(self, _value: int) -> None:
+            return None
+
+        def goto(self, url: str, **_kwargs: Any) -> None:
+            self.goto_calls.append(url)
+            raise PlaywrightTimeoutError("Page.goto: Timeout 30000ms exceeded.")
+
+        def is_closed(self) -> bool:
+            return self.closed
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FakeContext:
+        def __init__(self) -> None:
+            self.page = TimeoutPage()
+
+        def new_page(self) -> TimeoutPage:
+            return self.page
+
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    progress_messages: list[str] = []
+    service._crawl_progress_local.callback = progress_messages.append  # type: ignore[attr-defined]
+    context = FakeContext()
+
+    result = service._reload_rendered_crawl_page_in_new_tab(  # type: ignore[attr-defined]
+        context,
+        source_type="tradingview",
+        requested_url="https://www.tradingview.com/v/WhBzgfDu/",
+        reason="TradingView returned a help/not-found page instead of the requested idea page",
+    )
+
+    assert result is None
+    assert context.page.closed is True
+    assert context.page.goto_calls == ["https://www.tradingview.com/v/WhBzgfDu/"]
+    assert progress_messages == [
+        "TradingView opened an unexpected page; opening a new tab for https://www.tradingview.com/v/WhBzgfDu/: TradingView returned a help/not-found page instead of the requested idea page",
+        "timed out reloading TradingView crawl page in a new tab for https://www.tradingview.com/v/WhBzgfDu/; waiting for manual browser intervention",
     ]
 
 
