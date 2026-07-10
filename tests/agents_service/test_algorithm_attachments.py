@@ -15,6 +15,17 @@ from src.common.node_semantics_registry import UNIMPLEMENTED_RISK_SPEC_SETTINGS
 from src.common.risk_runtime import SUPPORTED_RUNTIME_RISK_RULE_SCOPES, SUPPORTED_RUNTIME_RISK_RULE_TYPES
 
 
+def _schema_has_string_description(value: object) -> bool:
+    if isinstance(value, dict):
+        return any(
+            (key == "description" and isinstance(item, str)) or _schema_has_string_description(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return any(_schema_has_string_description(item) for item in value)
+    return False
+
+
 def _session_with_pinescript_attachment() -> AgentChatSession:
     return AgentChatSession(
         sessionId="agent-session-test",
@@ -486,15 +497,15 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert [item["name"] for item in variables["files"]] == [
         "strategy_intent.json",
         "node_registry.json",
-        "workflow_schema.json",
+        "workflow_schema.llm.json",
         "workflow_spec_summary.json",
     ]
     assert "strategy_intent_json" not in variables
     assert "workflow_generation_attachment_purpose" in variables
     assert "strategy_intent.json 为权威需求来源" in variables["workflow_generation_hint"]
-    assert "workflow_schema.json、node_registry.json、workflow_spec_summary.json" in variables["workflow_generation_hint"]
+    assert "workflow_schema.llm.json、node_registry.json、workflow_spec_summary.json" in variables["workflow_generation_hint"]
     assert "timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步" in variables["workflow_generation_hint"]
-    assert "workflow.metadata 只使用 workflow_spec_summary.json 的 metadataAllowedKeys" in variables["workflow_generation_hint"]
+    assert "runtime/order/simulation specs 可省略" in variables["workflow_generation_hint"]
     assert len(variables["workflow_generation_hint"]) < 430
     assert "runtimeSpecs.riskSpec 必须严格遵循" not in variables["workflow_generation_hint"]
     assert "workflow.origin.sourceType" not in variables["workflow_generation_hint"]
@@ -503,26 +514,29 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert "不得" not in variables["workflow_generation_hint"]
     assert "SPEC V2" not in variables["workflow_generation_hint"]
     assert "related_workflow.json" not in variables["workflow_generation_attachment_purpose"]
-    schema_file = next(item for item in variables["files"] if item["name"] == "workflow_schema.json")
+    schema_file = next(item for item in variables["files"] if item["name"] == "workflow_schema.llm.json")
     schema = json.loads(schema_file["content"])
-    origin_schema = schema["properties"]["workflow"]["properties"]["origin"]
-    assert origin_schema["properties"]["sourceType"]["enum"] == ["manual", "agent_generated", "imported"]
-    metadata_schema = schema["properties"]["workflow"]["properties"]["metadata"]
-    assert metadata_schema["additionalProperties"] is False
-    assert "sourceWorkspaceId" not in metadata_schema["properties"]
-    assert "sourceWorkspace" not in metadata_schema["properties"]
+    assert "title" not in schema
+    assert not _schema_has_string_description(schema)
+    assert "xSafetyNotes" in schema
+    assert "$schema" not in schema
+    assert "$id" not in schema
+    assert schema["required"] == ["workflow"]
+    assert "patch" not in schema["properties"]
+    assert set(schema["properties"]["workflow"]["properties"]) == {
+        "nodes", "edges", "outputNodeId", "outputContract"
+    }
     assert "pinescript.pine" not in variables["attachment_context_hint"]
     assert "risk_ee_v2_operation_guide.md" not in variables["attachment_context_hint"]
     assert "strategy_studio_upgrade3.md" not in variables["attachment_context_hint"]
-    schema_file = next(item for item in variables["files"] if item["name"] == "workflow_schema.json")
+    schema_file = next(item for item in variables["files"] if item["name"] == "workflow_schema.llm.json")
     schema = json.loads(schema_file["content"])
     node_schema = schema["properties"]["workflow"]["properties"]["nodes"]["items"]
     edge_schema = schema["properties"]["workflow"]["properties"]["edges"]["items"]
-    risk_schema = schema["properties"]["workflow"]["properties"]["runtimeSpecs"]["properties"]["riskSpec"]
-    ee_schema = schema["properties"]["workflow"]["properties"]["runtimeSpecs"]["properties"]["eeSpec"]
-    order_schema = schema["properties"]["workflow"]["properties"]["runtimeSpecs"]["properties"]["orderSpec"]
-    simulation_schema = schema["properties"]["workflow"]["properties"]["simulationSpec"]
     assert node_schema["required"] == ["nodeId", "type", "title", "enabled", "config"]
+    assert "workflow.subflow" not in node_schema["properties"]["type"]["enum"]
+    assert "input.market_bars" not in node_schema["properties"]["type"]["enum"]
+    assert "decision.ee_signal_engine" not in node_schema["properties"]["type"]["enum"]
     assert {"required": ["nodeType"]} in node_schema["not"]["anyOf"]
     assert {"required": ["id"]} in node_schema["not"]["anyOf"]
     assert edge_schema["required"] == ["fromNodeId", "toNodeId", "toInputKey", "fromPath"]
@@ -537,7 +551,7 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert signal_rule_config_schema["required"] == ["version", "entryRules"]
     assert signal_rule_config_schema["properties"]["version"]["const"] == "signal_rule_engine.dsl.v1"
     assert signal_rule_config_schema["properties"]["entryRules"]["minItems"] == 1
-    assert "enabled" in signal_rule_config_schema["properties"]["entryRules"]["description"]
+    assert "description" not in signal_rule_config_schema["properties"]["entryRules"]
     rule_schema = signal_rule_config_schema["properties"]["entryRules"]["items"]
     feature_operand_condition = next(
         item for item in rule_schema["properties"]["left"]["allOf"]
@@ -545,39 +559,14 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     )
     assert feature_operand_condition["then"]["required"] == ["ref"]
     assert {"required": ["key"]} in rule_schema["properties"]["left"]["not"]["anyOf"]
-    assert risk_schema["properties"]["mode"]["enum"] == ["strategy_first", "legacy_first", "global_only"]
-    assert risk_schema["additionalProperties"] is False
-    assert {"required": ["strategyRisk"]} in risk_schema["not"]["anyOf"]
-    assert {"required": ["guards"]} in risk_schema["not"]["anyOf"]
-    runtime_rule_schema = risk_schema["properties"]["rules"]["properties"]["preEntry"]["items"]
-    implemented_risk_rule_types = SUPPORTED_RUNTIME_RISK_RULE_TYPES - UNIMPLEMENTED_RISK_SPEC_SETTINGS
-    assert runtime_rule_schema["properties"]["type"]["enum"] == sorted(implemented_risk_rule_types)
-    assert runtime_rule_schema["required"] == ["type", "enabled", "params"]
-    assert {"required": ["ruleId"]} in runtime_rule_schema["not"]["anyOf"]
-    assert {"required": ["ruleType"]} in runtime_rule_schema["not"]["anyOf"]
-    assert ee_schema["properties"]["mode"]["enum"] == ["strategy_first"]
-    assert ee_schema["additionalProperties"] is False
-    assert "fallbackPolicy" in ee_schema["required"]
-    assert ee_schema["properties"]["fallbackPolicy"]["required"] == ["whenRuleUnsupported"]
-    ee_rule_schema = (
-        ee_schema["properties"]["strategyEESpec"]["properties"]["layers"]["properties"]["risk"]["items"]
-    )
-    assert ee_rule_schema["properties"]["ruleId"]["enum"] == sorted(SUPPORTED_EE_RULE_IDS)
-    assert {"required": ["templates"]} in ee_schema["not"]["anyOf"]
-    assert {"required": ["strategyExit"]} in ee_schema["not"]["anyOf"]
-    assert order_schema["properties"]["schemaVersion"]["const"] == "order.v2"
-    assert "exitProtection" in order_schema["required"]
-    assert order_schema["properties"]["capabilities"]["properties"]["allowedOrderTypes"]["items"]["enum"] == ["MKT", "LMT"]
-    assert simulation_schema["properties"]["schemaVersion"]["const"] == "simulation.v2"
-    assert simulation_schema["required"] == ["schemaVersion", "enabled"]
 
 
 def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
     summary = AgentsService._build_workflow_spec_summary()  # noqa: SLF001
     graph_contract = summary["graphContract"]
 
-    assert graph_contract["requiredFlow"] == "source.market_bars/input.market_bars -> feature/decision nodes -> execution.trade_signal_batch"
-    assert graph_contract["requiredMarketDataSourceNodeTypes"] == ["source.market_bars", "input.market_bars"]
+    assert graph_contract["requiredFlow"] == "source.market_bars -> feature/decision nodes -> execution.trade_signal_batch"
+    assert graph_contract["requiredMarketDataSourceNodeTypes"] == ["source.market_bars"]
     assert graph_contract["requiredMarketDataEdge"] == {
         "toNodeType": ["feature.indicator_pack"],
         "toInputKey": "bars",
@@ -619,9 +608,22 @@ def test_workflow_spec_summary_requires_market_bars_to_decision_flow() -> None:
 
 def test_prompt_node_registry_requires_signal_rule_engine_dsl() -> None:
     registry = AgentsService._build_prompt_node_registry()  # noqa: SLF001
+    node_types = {item["nodeType"] for item in registry}
 
+    feature_node = next(item for item in registry if item["nodeType"] == "feature.indicator_pack")
     signal_rule_node = next(item for item in registry if item["nodeType"] == "decision.signal_rule_engine")
 
+    assert "workflow.subflow" not in node_types
+    assert "input.market_bars" not in node_types
+    assert "analysis.news_sentiment" not in node_types
+    assert "analysis.market_regime" not in node_types
+    assert "decision.ee_signal_engine" not in node_types
+    assert "exit.ee_rule" not in node_types
+    assert "risk.runtime_rule" not in node_types
+    assert "strategy.trend_tracker" not in node_types
+    feature_schema = feature_node["configSchema"]["properties"]
+    assert feature_schema["featureOutputs"]["items"]["type"] == "string"
+    assert feature_schema["indicators"]["items"]["properties"]["outputs"]["items"]["type"] == "string"
     assert signal_rule_node["configSchema"]["required"] == ["version", "entryRules"]
     assert signal_rule_node["configSchema"]["properties"]["version"]["const"] == "signal_rule_engine.dsl.v1"
     assert signal_rule_node["configSchema"]["properties"]["entryRules"]["minItems"] == 1
@@ -647,7 +649,13 @@ def test_workflow_revision_includes_schema_context_attachments() -> None:
 
     variables = service._build_workflow_revision_llm_variables(  # noqa: SLF001
         _session_with_pinescript_attachment(),
-        current_workflow={"workflowId": "wf-test", "nodes": [], "edges": []},
+        current_workflow={
+            "workflowId": "wf-test",
+            "nodes": [],
+            "edges": [],
+            "runtimeSpecs": {"riskSpec": {"schemaVersion": "risk.v2"}, "eeSpec": {"schemaVersion": "ee.v2"}},
+            "simulationSpec": {"schemaVersion": "simulation.v2", "enabled": False},
+        },
         workflow_id="wf-test",
         node_registry=[],
     )
@@ -656,11 +664,11 @@ def test_workflow_revision_includes_schema_context_attachments() -> None:
         "pinescript.pine",
         "current_workflow.json",
         "node_registry.json",
-        "workflow_schema.json",
+        "workflow_schema.llm.json",
         "workflow_spec_summary.json",
     ]
-    assert "current_workflow.json 做定向修改" in variables["revision_generation_hint"]
-    assert "workflow_schema.json" in variables["revision_generation_hint"]
+    assert "workflow patch" in variables["revision_generation_hint"]
+    assert "workflow_schema.llm.json" in variables["revision_generation_hint"]
     assert "node_registry.json" in variables["revision_generation_hint"]
     assert "workflow_spec_summary.json" in variables["revision_generation_hint"]
     assert "riskSpec 字段集合使用" not in variables["revision_generation_hint"]
@@ -670,6 +678,18 @@ def test_workflow_revision_includes_schema_context_attachments() -> None:
     assert "不要" not in variables["revision_generation_hint"]
     assert "不得" not in variables["revision_generation_hint"]
     assert "SPEC V2" not in variables["revision_generation_hint"]
+    current_file = next(item for item in variables["files"] if item["name"] == "current_workflow.json")
+    current_payload = json.loads(current_file["content"])
+    assert "nodes" in current_payload
+    assert "edges" in current_payload
+    assert "runtimeSpecs" not in current_payload
+    assert "simulationSpec" not in current_payload
+    revision_schema = json.loads(next(
+        item["content"] for item in variables["files"] if item["name"] == "workflow_schema.llm.json"
+    ))
+    assert revision_schema["required"] == ["patch"]
+    assert "runtimeSpecs" not in revision_schema["properties"]["patch"]["properties"]
+    assert revision_schema["properties"]["patch"]["properties"]["nodes"]["items"]["required"] == ["nodeId"]
 
 
 def test_workflow_revision_command_body_becomes_latest_user_request() -> None:
@@ -680,6 +700,70 @@ def test_workflow_revision_command_body_becomes_latest_user_request() -> None:
 
     assert variables["latest_user_request"] == "目标：优化止损和止盈，不要修改节点。"
     assert "目标：优化止损和止盈" in variables["conversation"]
+
+
+def test_current_workflow_attachment_projects_named_node_and_incident_edges() -> None:
+    workflow = {
+        "workflowId": "wf-test",
+        "nodes": [
+            {"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {}},
+            {"nodeId": "features", "type": "feature.indicator_pack", "title": "Features", "config": {}},
+            {"nodeId": "decision", "type": "decision.signal_rule_engine", "title": "Decision", "config": {}},
+            {"nodeId": "output", "type": "execution.trade_signal_batch", "title": "Output", "config": {}},
+        ],
+        "edges": [
+            {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data.bars"},
+            {"fromNodeId": "features", "toNodeId": "decision", "toInputKey": "features", "fromPath": "$"},
+            {"fromNodeId": "decision", "toNodeId": "output", "toInputKey": "decision", "fromPath": "$.data"},
+        ],
+    }
+
+    payload = AgentsService._build_current_workflow_llm_attachment(  # noqa: SLF001
+        workflow,
+        goal="workflow_nodes",
+        request="修改 feature.indicator_pack 的指标配置",
+    )
+
+    assert [node["nodeId"] for node in payload["nodes"]] == ["bars", "features", "decision"]
+    assert len(payload["edges"]) == 2
+
+
+def test_generated_workflow_core_graph_gets_server_owned_runtime_defaults() -> None:
+    service = AgentsService.__new__(AgentsService)
+    payload = service._apply_generated_workflow_template_defaults(  # noqa: SLF001
+        {
+            "nodes": [{"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "enabled": True, "config": {}}],
+            "edges": [],
+            "outputNodeId": "bars",
+            "outputContract": {"type": "generic_object", "publishable": False},
+        },
+        strategy_intent={"summary": "Test", "symbols": ["MNQ"], "timeframe": "5m", "rules": {}},
+        workflow_id="agent-draft-test",
+        workflow_name="Test Workflow",
+    )
+
+    assert set(payload["runtimeSpecs"]) == {"riskSpec", "eeSpec", "orderSpec"}
+    assert payload["simulationSpec"] == {"schemaVersion": "simulation.v2", "enabled": False}
+    assert [node["nodeId"] for node in payload["nodes"]] == ["bars"]
+
+
+def test_workflow_patch_merges_nodes_and_preserves_unmentioned_graph_items() -> None:
+    revised = AgentsService._apply_workflow_patch(  # noqa: SLF001
+        {
+            "workflowId": "wf-test",
+            "nodes": [
+                {"nodeId": "bars", "type": "source.market_bars", "config": {"timeframe": "5m"}},
+                {"nodeId": "decision", "type": "decision.signal_rule_engine", "config": {"version": "v1", "entryRules": []}},
+            ],
+            "edges": [],
+        },
+        {"nodes": [{"nodeId": "decision", "config": {"entryRules": [{"id": "rule-1"}]}}]},
+        workflow_id="wf-test",
+    )
+
+    assert [node["nodeId"] for node in revised["nodes"]] == ["bars", "decision"]
+    assert revised["nodes"][1]["type"] == "decision.signal_rule_engine"
+    assert revised["nodes"][1]["config"] == {"version": "v1", "entryRules": [{"id": "rule-1"}]}
 
 
 def test_risk_spec_revision_uses_minimal_workflow_attachments() -> None:
@@ -694,7 +778,17 @@ def test_risk_spec_revision_uses_minimal_workflow_attachments() -> None:
             "/recommend_risk_spec\n\n目标：推荐适合 5m MNQ 的风控。",
             attachments=[{"name": "extra.md", "content": "do not send", "mimeType": "text/markdown"}],
         ),
-        current_workflow={"workflowId": "wf-test", "nodes": [], "edges": []},
+        current_workflow={
+            "workflowId": "wf-test",
+            "nodes": [],
+            "edges": [],
+            "runtimeSpecs": {
+                "riskSpec": {"schemaVersion": "risk.v2"},
+                "eeSpec": {"schemaVersion": "ee.v2"},
+                "orderSpec": {"schemaVersion": "order.v2"},
+            },
+            "simulationSpec": {"schemaVersion": "simulation.v2", "enabled": False},
+        },
         workflow_id="wf-test",
         node_registry=[{"nodeType": "source.market_bars"}],
     )
@@ -703,9 +797,19 @@ def test_risk_spec_revision_uses_minimal_workflow_attachments() -> None:
     assert variables["workflow_revision_goal"] == "risk_spec"
     assert [item["name"] for item in variables["files"]] == [
         "current_workflow.json",
-        "workflow_schema.json",
+        "workflow_schema.llm.json",
         "workflow_spec_summary.json",
     ]
+    current_file = next(item for item in variables["files"] if item["name"] == "current_workflow.json")
+    current_payload = json.loads(current_file["content"])
+    assert current_payload.get("runtimeSpecs") == {"riskSpec": {"schemaVersion": "risk.v2"}}
+    assert "simulationSpec" not in current_payload
+    risk_schema = json.loads(next(
+        item["content"] for item in variables["files"] if item["name"] == "workflow_schema.llm.json"
+    ))
+    assert set(
+        risk_schema["properties"]["workflow"]["properties"]["runtimeSpecs"]["properties"]
+    ) == {"riskSpec"}
     assert "node_registry.json" not in variables["attachment_context_hint"]
     assert "risk_ee_v2_operation_guide.md" not in variables["attachment_context_hint"]
     assert "strategy_studio_upgrade3.md" not in variables["attachment_context_hint"]
@@ -785,7 +889,15 @@ async def test_modify_workflow_manual_workflow_json_uses_revision_validation(mon
         return {"ok": True, "issues": []}
 
     async def current_detail(_session, _workflow_id: str):  # type: ignore[no-untyped-def]
-        return {"workflow": {"workflowId": "wf-existing", "name": "Before", "nodes": [], "edges": []}}
+        return {
+            "workflow": {
+                "workflowId": "wf-existing",
+                "name": "Before",
+                "nodes": [{"nodeId": "old", "type": "source.market_bars", "title": "Old", "enabled": True, "config": {}}],
+                "edges": [],
+                "runtimeSpecs": {"riskSpec": {"schemaVersion": "risk.v2"}},
+            }
+        }
 
     monkeypatch.setattr(service, "_validate_workflow_content", validate_workflow)
     monkeypatch.setattr(service, "_validate_workflow_risk_ee", validate_runtime)
@@ -809,9 +921,7 @@ async def test_modify_workflow_manual_workflow_json_uses_revision_validation(mon
     session_store.session = session
     workflow_json = json.dumps(
         {
-            "workflow": {
-                "workflowId": "wf-existing",
-                "name": "Existing Workflow",
+            "patch": {
                 "nodes": [
                     {
                         "nodeId": "star_filtered_signal",
@@ -1154,11 +1264,21 @@ def test_prompt_node_registry_is_local_and_contains_trade_signal_contract() -> N
     market_bars = by_type["source.market_bars"]
 
     assert "decision.coded_signal" not in by_type
+    assert "workflow.subflow" not in by_type
+    assert "input.market_bars" not in by_type
+    assert "source.market_bars" in by_type
     assert trade_signal["inputContracts"]["decision"]["expectedObjectTypes"] == ["decision_result", "trade_signal"]
     assert trade_signal["outputContract"]["publishable"] is True
     assert trade_signal["outputContract"]["type"] == "trade_signal_batch"
     assert market_bars["outputContract"]["primaryFromPath"] == "$.data.bars"
     assert "$.data.rows" in market_bars["outputContract"]["compatibleFromPaths"]
+
+
+def test_prompt_node_registry_filter_rejects_manual_only_and_disabled_nodes() -> None:
+    assert AgentsService._is_prompt_node_registry_item_allowed({"nodeType": "source.market_bars"}) is True  # noqa: SLF001
+    assert AgentsService._is_prompt_node_registry_item_allowed({"nodeType": "workflow.subflow"}) is False  # noqa: SLF001
+    assert AgentsService._is_prompt_node_registry_item_allowed({"nodeType": "source.market_bars", "status": "disabled"}) is False  # noqa: SLF001
+    assert AgentsService._is_prompt_node_registry_item_allowed({"nodeType": "source.market_bars", "status": "未实现"}) is False  # noqa: SLF001
 
 
 def test_generate_strategy_intent_command_body_is_latest_user_request() -> None:

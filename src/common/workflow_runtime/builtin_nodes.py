@@ -196,7 +196,37 @@ class FeatureIndicatorPackNode(_RunnerBackedNode):
         category="feature",
         description="计算 HMA / RSI / ATR / ADX 等技术特征，输出 feature_set。",
         inputKeys=["bars"],
-        configSchema={"required": []},
+        configSchema={
+            "required": [],
+            "properties": {
+                "indicators": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "name": {"type": "string"},
+                            "outputs": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Feature names produced by this indicator and valid for decision.signal_rule_engine feature refs.",
+                            },
+                        },
+                    },
+                },
+                "features": {"type": "array"},
+                "featureOutputs": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Declared feature_set output keys valid for Signal Rule DSL feature refs.",
+                },
+                "derivedFeatures": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": "Derived feature expressions keyed by their output feature name.",
+                },
+            },
+        },
         uiSchema={"fields": [
             {"name": "hmaLen", "component": "number"},
             {"name": "rsiLen", "component": "number"},

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from src.strategy_studio_service.research_schemas import (
     StudioResearchActionRequest,
     StudioResearchGenerateWorkflowRequest,
+    StudioResearchInputRequest,
     StudioResearchSettings,
 )
 from src.strategy_studio_service.research_service import (
@@ -354,6 +355,30 @@ class _ResearchRepository:
 
     async def get_source(self, source_id: str, **_kwargs: Any) -> dict[str, Any] | None:
         return deepcopy(self.source) if source_id == self.source["sourceId"] else None
+
+    async def find_source_by_url(self, *_args: Any, **_kwargs: Any) -> dict[str, Any] | None:
+        return None
+
+    async def create_source(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        self.source = {
+            "sourceId": payload["source_id"],
+            "sourceType": payload["source_type"],
+            "title": payload["title"],
+            "url": payload.get("url"),
+            "author": payload.get("author"),
+            "publishedAt": payload.get("published_at"),
+            "collectedAt": payload["collected_at"].isoformat() if hasattr(payload["collected_at"], "isoformat") else payload["collected_at"],
+            "rawContentHash": payload.get("raw_content_hash"),
+            "symbolsMentioned": list(payload.get("symbols_mentioned") or []),
+            "timeframesMentioned": list(payload.get("timeframes_mentioned") or []),
+            "hasCode": bool(payload.get("has_code")),
+            "publicCode": bool(payload.get("public_code")),
+            "rightsStatus": payload.get("rights_status") or "public_summary",
+            "processingStatus": payload.get("processing_status") or "collected",
+            "duplicateOfSourceId": payload.get("duplicate_of_source_id"),
+            "source": dict(payload.get("source") or {}),
+        }
+        return deepcopy(self.source)
 
     async def load_settings(self, **_kwargs: Any) -> tuple[StudioResearchSettings, str | None]:
         return StudioResearchSettings(), None
@@ -940,6 +965,34 @@ def test_enqueue_source_crawl_pushes_queued_run_snapshot() -> None:
     asyncio.run(scenario())
 
 
+def test_create_sources_from_url_saves_placeholder_before_scheduling_crawl() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        service = StudioResearchService(repository)  # type: ignore[arg-type]
+        scheduled: list[tuple[str, list[str]]] = []
+
+        def schedule(run_id: str, source_ids: list[str], **_kwargs: Any) -> None:
+            assert source_ids
+            assert repository.source["sourceId"] == source_ids[0]
+            assert repository.source["processingStatus"] == "crawl_pending"
+            assert repository.run["runId"] == run_id
+            assert repository.run["items"][0]["sourceId"] == source_ids[0]
+            scheduled.append((run_id, list(source_ids)))
+
+        service._schedule_crawl_run = schedule  # type: ignore[method-assign]
+
+        sources = await service.create_sources_from_input_for_user(
+            StudioResearchInputRequest(content="https://www.tradingview.com/v/WhBzgfDu/"),
+            owner_user_id="user_admin",
+            allow_url_batch=True,
+        )
+
+        assert len(sources) == 1
+        assert scheduled == [(repository.run["runId"], [sources[0].source_id])]
+
+    asyncio.run(scenario())
+
+
 def test_enqueue_source_evaluation_pushes_queued_source_snapshot() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
@@ -1459,6 +1512,36 @@ def test_candidate_payload_saves_crawled_tradingview_pinescript() -> None:
     assert payload["pinescriptFetchedAt"] == "2026-06-25T00:00:00+00:00"
 
 
+def test_tradingview_recrawl_overwrites_existing_description_when_pinescript_is_found() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        repository.source["sourceType"] = "tradingview"
+        repository.source["url"] = "https://www.tradingview.com/script/example/"
+        repository.source["source"] = {
+            "contentUrl": repository.source["url"],
+            "description": "Old partial TradingView description.",
+            "crawlStatus": "completed",
+        }
+        service = StudioResearchService(repository)  # type: ignore[arg-type]
+
+        await service._apply_crawled_candidate(  # type: ignore[attr-defined]
+            repository.source,
+            "tradingview",
+            {
+                "url": repository.source["url"],
+                "title": "Refreshed TradingView idea",
+                "summary": "Fresh full TradingView description.",
+                "pinescript": "//@version=6\nindicator(\"Example\")",
+            },
+        )
+
+        assert repository.source["source"]["description"] == "Fresh full TradingView description."
+        assert repository.source["source"]["pinescript"] == "//@version=6\nindicator(\"Example\")"
+        assert repository.source["source"]["crawlStatus"] == "completed"
+
+    asyncio.run(scenario())
+
+
 def test_workflow_validator_allows_secondary_timeframe_market_bars() -> None:
     workflow = StrategyStudioWorkflowDefinition.model_validate(_vector_workflow_payload("wf_drift"))
     workflow.nodes[0].config["timeframe"] = "5m"
@@ -1644,6 +1727,20 @@ def test_tradingview_redirect_requires_manual_browser_intervention() -> None:
         "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5 to "
         "https://www.tradingview.com/support/solutions/43000529348-i-see-the-page-was-not-found"
     )
+
+
+def test_tradingview_v_url_to_script_url_does_not_require_manual_intervention() -> None:
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+
+    reason = service._rendered_crawl_manual_intervention_reason(  # type: ignore[attr-defined]
+        source_type="tradingview",
+        requested_url="https://www.tradingview.com/v/WhBzgfDu/",
+        final_url="https://www.tradingview.com/script/WhBzgfDu-Machine-Learning-Lorentzian-Classification/",
+        title="Machine Learning: Lorentzian Classification",
+        body_text="Machine Learning Lorentzian Classification Pine Script indicator",
+    )
+
+    assert reason is None
 
 
 def test_tradingview_navigation_text_does_not_require_manual_intervention() -> None:

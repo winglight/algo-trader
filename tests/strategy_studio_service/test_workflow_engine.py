@@ -255,6 +255,59 @@ def test_validate_workflow_rejects_signal_rule_engine_unknown_feature_ref() -> N
     assert issue.path == "nodes[2].config.entryRules[0].left.ref"
 
 
+def test_validate_workflow_allows_signal_rule_engine_declared_indicator_outputs() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-declared-feature-ref",
+            "name": "Declared Feature Ref",
+            "nodes": [
+                {"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {"symbol": "MNQ", "timeframe": "5m"}},
+                {
+                    "nodeId": "features",
+                    "type": "feature.indicator_pack",
+                    "title": "Features",
+                    "config": {
+                        "featureOutputs": ["starRating"],
+                        "indicators": [{"id": "rmo", "name": "RMO", "outputs": ["rmo_histogram"]}],
+                    },
+                },
+                {
+                    "nodeId": "decision",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Decision",
+                    "config": {
+                        "version": "signal_rule_engine.dsl.v1",
+                        "direction": "long_only",
+                        "entryRules": [
+                            {
+                                "id": "minimum_four_star_signal",
+                                "left": {"type": "feature", "ref": "starRating"},
+                                "operator": "gte",
+                                "right": {"type": "constant", "value": 4},
+                            },
+                            {
+                                "id": "rmo_positive",
+                                "left": {"type": "feature", "ref": "rmo_histogram"},
+                                "operator": "gt",
+                                "right": {"type": "constant", "value": 0},
+                            },
+                        ],
+                        "exitRules": [],
+                    },
+                },
+            ],
+            "edges": [
+                {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data.bars"},
+                {"fromNodeId": "features", "toNodeId": "decision", "toInputKey": "features", "fromPath": "$"},
+            ],
+        }
+    )
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    assert not [item for item in issues if item.code == "signal_rule_dsl_unknown_feature"]
+
+
 def test_validate_workflow_allows_multi_timeframe_bar_subscriptions_and_nodes() -> None:
     workflow = StrategyStudioWorkflowDefinition.model_validate(
         {
@@ -2133,6 +2186,17 @@ def test_service_node_registry_exposes_all_business_nodes_for_studio_palette(tmp
     definitions = {item.node_type: item for item in registry.items}
 
     assert set(BUSINESS_NODE_SEMANTICS) <= set(definitions)
+    assert definitions["source.market_bars"].status != "disabled"
+    assert definitions["input.market_bars"].status == "disabled"
+    for disabled_node_type in {
+        "analysis.news_sentiment",
+        "analysis.market_regime",
+        "decision.ee_signal_engine",
+        "exit.ee_rule",
+        "risk.runtime_rule",
+        "strategy.trend_tracker",
+    }:
+        assert definitions[disabled_node_type].status == "disabled"
     for node_type in BUSINESS_NODE_SEMANTICS:
         definition = definitions[node_type]
         assert definition.config_schema is not None
@@ -3502,6 +3566,63 @@ async def test_create_workflow_from_empty_source_creates_blank_workflow(tmp_path
     assert created.workflow.nodes == []
     assert created.workflow.edges == []
     assert created.workflow.output_node_id is None
+
+
+@pytest.mark.asyncio
+async def test_save_workflow_source_accepts_patch_payload(tmp_path) -> None:
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+    )
+    await workflow_store.initialize()
+    service = StrategyStudioService(
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    created = await service.create_workflow(name="Patch Target")
+
+    response = await service.save_workflow_source(
+        created.workflow.workflow_id,
+        source_text=json.dumps(
+            {
+                "patch": {
+                    "nodes": [
+                        {
+                            "nodeId": "bars",
+                            "type": "source.market_bars",
+                            "title": "Bars",
+                            "enabled": True,
+                            "config": {"symbol": "MNQ", "timeframe": "5m"},
+                        }
+                    ],
+                    "edges": [],
+                    "outputNodeId": "bars",
+                    "outputContract": {"type": "market_bars", "publishable": False},
+                }
+            }
+        ),
+        change_note="Patch workflow source",
+    )
+
+    assert response.normalized_workflow.workflow_id == created.workflow.workflow_id
+    assert response.normalized_workflow.nodes[0].node_id == "bars"
+    assert response.normalized_workflow.output_node_id == "bars"
+
+    merged = await service.save_workflow_source(
+        created.workflow.workflow_id,
+        source_text=json.dumps({"patch": {"nodes": [{"nodeId": "bars", "config": {"lookbackBars": 240}}]}}),
+        change_note="Merge node config patch",
+    )
+
+    assert len(merged.normalized_workflow.nodes) == 1
+    assert merged.normalized_workflow.nodes[0].type == "source.market_bars"
+    assert merged.normalized_workflow.nodes[0].config == {
+        "symbol": "MNQ",
+        "timeframe": "5m",
+        "lookbackBars": 240,
+    }
 
 
 

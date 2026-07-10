@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EERiskState, EEStateMetrics, evaluate_ee
 from src.common.node_semantics_registry import (
+    DISABLED_STATUS,
+    DISABLED_WORKFLOW_NODE_TYPES,
     UNIMPLEMENTED_STATUS,
     UNIMPLEMENTED_WORKFLOW_NODE_TYPES,
 )
@@ -1040,7 +1042,11 @@ class StrategyStudioWorkflowEngine:
         return self._decorate_node_definition(self._definitions[node_type])
 
     def _decorate_node_definition(self, definition: StrategyStudioNodeDefinition) -> StrategyStudioNodeDefinition:
-        status = UNIMPLEMENTED_STATUS if definition.node_type in UNIMPLEMENTED_WORKFLOW_NODE_TYPES else definition.status
+        status = definition.status
+        if definition.node_type in DISABLED_WORKFLOW_NODE_TYPES:
+            status = DISABLED_STATUS
+        elif definition.node_type in UNIMPLEMENTED_WORKFLOW_NODE_TYPES:
+            status = UNIMPLEMENTED_STATUS
         return definition.model_copy(
             update={
                 "status": status,
@@ -1187,21 +1193,34 @@ class StrategyStudioWorkflowEngine:
             "plusDi",
             "minusDi",
         }
+
+        def add_name(value: Any) -> None:
+            if isinstance(value, str) and value.strip():
+                features.add(value.strip())
+
+        def add_names(value: Any) -> None:
+            if isinstance(value, str):
+                add_name(value)
+                return
+            if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+                return
+            for item in value:
+                if isinstance(item, str):
+                    add_name(item)
+                elif isinstance(item, Mapping):
+                    for key in ("key", "name", "id", "ref"):
+                        add_name(item.get(key))
+                    for key in ("outputs", "featureOutputs", "outputFeatures"):
+                        add_names(item.get(key))
+
         for node in workflow.nodes:
             if not node.enabled or node.type != "feature.indicator_pack":
                 continue
             config = node.config if isinstance(node.config, Mapping) else {}
-            for list_key in ("features", "indicators"):
-                declared = config.get(list_key)
-                if not isinstance(declared, Sequence) or isinstance(declared, (str, bytes)):
-                    continue
-                for item in declared:
-                    if not isinstance(item, Mapping):
-                        continue
-                    for key in ("key", "name", "id"):
-                        value = item.get(key)
-                        if isinstance(value, str) and value.strip():
-                            features.add(value.strip())
+            for list_key in ("featureOutputs", "outputFeatures", "featureNames"):
+                add_names(config.get(list_key))
+            for list_key in ("features", "indicators", "customFeatures", "customIndicators", "featureSpecs", "indicatorSpecs"):
+                add_names(config.get(list_key))
             derived = config.get("derivedFeatures")
             if isinstance(derived, Mapping):
                 features.update(str(key).strip() for key in derived if str(key).strip())
