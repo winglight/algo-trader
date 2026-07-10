@@ -1264,6 +1264,46 @@ async def test_indicator_pack_sorts_bars_before_calculating_atr() -> None:
 
 
 @pytest.mark.asyncio
+async def test_indicator_pack_materializes_lorentzian_classifier_outputs() -> None:
+    start = datetime(2026, 1, 2, 14, 30, tzinfo=UTC)
+    bars = []
+    for index in range(96):
+        close = 100.0 + index * 0.15 + (1.2 if index % 7 < 3 else -0.8)
+        bars.append({
+            "timestamp": (start + timedelta(days=index)).isoformat(),
+            "symbol": "SPY",
+            "open": close - 0.2,
+            "high": close + 0.8,
+            "low": close - 0.8,
+            "close": close,
+            "volume": 1000 + index,
+        })
+    node = StrategyStudioWorkflowNode(
+        nodeId="indicator_pack",
+        type="feature.indicator_pack",
+        title="Lorentzian Classification Feature Pack",
+        config={
+            "features": [
+                {"id": "rsi_14", "type": "rsi", "inputs": {"source": "close"}, "params": {"length": 14}, "outputs": ["rsi_14"]},
+                {"id": "cci_20", "type": "cci", "inputs": {"source": "hlc3"}, "params": {"length": 20}, "outputs": ["cci_20"]},
+                {"id": "adx_14", "type": "adx", "params": {"length": 14}, "outputs": ["adx_14"]},
+                {"id": "classifier", "type": "lorentzian_classification", "inputs": {"featureRefs": ["rsi_14", "cci_20", "adx_14"]}, "params": {"neighborsCount": 8, "maxBarsBack": 80, "predictionHorizonBars": 4, "chronologicalSpacingBars": 4}, "outputs": ["lorentzian_prediction", "lorentzian_signal"]},
+            ],
+        },
+    )
+    workflow = StrategyStudioWorkflowDefinition(workflowId="wf-lorentzian", name="Lorentzian", nodes=[node])
+
+    output = await StrategyStudioWorkflowEngine()._execute_indicator_pack(  # noqa: SLF001
+        node, {"bars": bars}, WorkflowExecutionContext(workflow=workflow, inputs={}, variables={})
+    )
+
+    feature_rows = output["data"]["featureRows"]
+    assert "lorentzian_prediction" in output["data"]["latest"]
+    assert "lorentzian_signal" in output["data"]["latest"]
+    assert any(row["lorentzian_signal"] in {-1, 0, 1} for row in feature_rows)
+
+
+@pytest.mark.asyncio
 async def test_runtime_risk_rule_node_blocks_decision_from_node_config() -> None:
     engine = StrategyStudioWorkflowEngine()
     node = StrategyStudioWorkflowNode(
@@ -2197,6 +2237,8 @@ def test_service_node_registry_exposes_all_business_nodes_for_studio_palette(tmp
         "strategy.trend_tracker",
     }:
         assert definitions[disabled_node_type].status == "disabled"
+    assert definitions["decision.coded_signal"].status == "not_recommended"
+    assert definitions["workflow.subflow"].status == "not_recommended"
     for node_type in BUSINESS_NODE_SEMANTICS:
         definition = definitions[node_type]
         assert definition.config_schema is not None

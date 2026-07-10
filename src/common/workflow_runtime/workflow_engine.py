@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 import hashlib
 import json
+import math
 import os
 from statistics import pstdev
 import traceback
@@ -21,6 +22,8 @@ from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EERisk
 from src.common.node_semantics_registry import (
     DISABLED_STATUS,
     DISABLED_WORKFLOW_NODE_TYPES,
+    NOT_RECOMMENDED_STATUS,
+    NOT_RECOMMENDED_WORKFLOW_NODE_TYPES,
     UNIMPLEMENTED_STATUS,
     UNIMPLEMENTED_WORKFLOW_NODE_TYPES,
 )
@@ -666,6 +669,83 @@ def _percentile_linear(values: Sequence[float], percentile: float) -> float | No
     return _shared_percentile_linear(values, percentile)
 
 
+def _ema_series(values: Sequence[float | None], period: int) -> list[float | None]:
+    """EMA which keeps its warm-up values explicit instead of inventing data."""
+    result: list[float | None] = []
+    alpha = 2.0 / (max(period, 1) + 1.0)
+    previous: float | None = None
+    for value in values:
+        if value is None:
+            result.append(None)
+            continue
+        previous = float(value) if previous is None else alpha * float(value) + (1.0 - alpha) * previous
+        result.append(previous)
+    return result
+
+
+def _cci_series(highs: Sequence[float | None], lows: Sequence[float | None], closes: Sequence[float | None], period: int) -> list[float | None]:
+    typical = [None if high is None or low is None or close is None else (high + low + close) / 3.0 for high, low, close in zip(highs, lows, closes, strict=False)]
+    result: list[float | None] = []
+    for index in range(len(typical)):
+        window = typical[max(0, index - period + 1) : index + 1]
+        if len(window) < period or any(value is None for value in window):
+            result.append(None)
+            continue
+        mean = sum(float(value) for value in window) / period
+        mean_deviation = sum(abs(float(value) - mean) for value in window) / period
+        result.append(0.0 if mean_deviation == 0 else (float(typical[index]) - mean) / (0.015 * mean_deviation))
+    return result
+
+
+def _wavetrend_series(source: Sequence[float | None], channel_length: int, average_length: int) -> list[float | None]:
+    esa = _ema_series(source, channel_length)
+    deviation = _ema_series([None if value is None or baseline is None else abs(value - baseline) for value, baseline in zip(source, esa, strict=False)], channel_length)
+    ci = [None if value is None or baseline is None or spread in (None, 0) else (value - baseline) / (0.015 * spread) for value, baseline, spread in zip(source, esa, deviation, strict=False)]
+    return _ema_series(ci, average_length)
+
+
+def _lorentzian_classification_series(
+    closes: Sequence[float | None],
+    features: Sequence[Sequence[float | None]],
+    *,
+    neighbors_count: int,
+    max_bars_back: int,
+    prediction_horizon: int,
+    chronological_spacing: int,
+) -> tuple[list[float | None], list[int | None]]:
+    """Causal k-NN classifier using TradingView's Lorentzian distance metric."""
+    predictions: list[float | None] = []
+    signals: list[int | None] = []
+    spacing = max(chronological_spacing, 1)
+    for index in range(len(closes)):
+        current = [series[index] for series in features]
+        if closes[index] is None or any(value is None for value in current):
+            predictions.append(None)
+            signals.append(None)
+            continue
+        first = max(0, index - max(max_bars_back, 1))
+        candidates: list[tuple[float, int]] = []
+        for history_index in range(first, index - prediction_horizon + 1):
+            if (index - history_index) % spacing:
+                continue
+            before, after = closes[history_index], closes[history_index + prediction_horizon]
+            historical = [series[history_index] for series in features]
+            if before is None or after is None or any(value is None for value in historical):
+                continue
+            label = 1 if after > before else -1 if after < before else 0
+            distance = sum(math.log1p(abs(float(value) - float(previous))) for value, previous in zip(current, historical, strict=False))
+            candidates.append((distance, label))
+        if not candidates:
+            predictions.append(None)
+            signals.append(None)
+            continue
+        nearest = sorted(candidates, key=lambda item: item[0])[: max(neighbors_count, 1)]
+        prediction = float(sum(label for _, label in nearest))
+        predictions.append(prediction)
+        signals.append(1 if prediction > 0 else -1 if prediction < 0 else 0)
+    return predictions, signals
+
+
 @dataclass
 class WorkflowExecutionContext:
     workflow: StrategyStudioWorkflowDefinition
@@ -1045,6 +1125,8 @@ class StrategyStudioWorkflowEngine:
         status = definition.status
         if definition.node_type in DISABLED_WORKFLOW_NODE_TYPES:
             status = DISABLED_STATUS
+        elif definition.node_type in NOT_RECOMMENDED_WORKFLOW_NODE_TYPES:
+            status = NOT_RECOMMENDED_STATUS
         elif definition.node_type in UNIMPLEMENTED_WORKFLOW_NODE_TYPES:
             status = UNIMPLEMENTED_STATUS
         return definition.model_copy(
@@ -2555,6 +2637,69 @@ class StrategyStudioWorkflowEngine:
                     "timeframe": bar.get("timeframe") or bar.get("interval") or context.variables.get("timeframe"),
                 }
             )
+        # A feature declaration is not an output value.  Materialize every configured
+        # Lorentzian input and classifier output so DSL validation and execution use
+        # the same feature contract.
+        configured_features = node.config.get("features")
+        computed_features: dict[str, list[float | int | None]] = {}
+        if isinstance(configured_features, Sequence) and not isinstance(configured_features, (str, bytes)):
+            hlc3 = [None if high is None or low is None or close is None else (high + low + close) / 3.0 for high, low, close in zip(highs, lows, closes, strict=False)]
+            for definition in configured_features:
+                if not isinstance(definition, Mapping):
+                    continue
+                definition_type = str(definition.get("type") or "").strip().lower()
+                parameters = definition.get("params") if isinstance(definition.get("params"), Mapping) else {}
+                outputs = definition.get("outputs") if isinstance(definition.get("outputs"), Sequence) and not isinstance(definition.get("outputs"), (str, bytes)) else []
+                output_names = [str(output).strip() for output in outputs if str(output).strip()]
+                if not output_names:
+                    continue
+                source_name = str((definition.get("inputs") or {}).get("source") or "close").lower() if isinstance(definition.get("inputs"), Mapping) else "close"
+                source = hlc3 if source_name == "hlc3" else closes
+                if definition_type == "rsi":
+                    values = _rsi_series(source, max(_coerce_int(parameters.get("length"), default=14), 1))
+                elif definition_type == "cci":
+                    values = _cci_series(highs, lows, closes, max(_coerce_int(parameters.get("length"), default=20), 1))
+                elif definition_type == "adx":
+                    values = adx
+                elif definition_type == "wavetrend":
+                    values = _wavetrend_series(
+                        source,
+                        max(_coerce_int(parameters.get("channelLength"), default=10), 1),
+                        max(_coerce_int(parameters.get("averageLength"), default=11), 1),
+                    )
+                else:
+                    continue
+                for output_name in output_names:
+                    computed_features[output_name] = values
+
+            for definition in configured_features:
+                if not isinstance(definition, Mapping) or str(definition.get("type") or "").strip().lower() != "lorentzian_classification":
+                    continue
+                inputs = definition.get("inputs") if isinstance(definition.get("inputs"), Mapping) else {}
+                references = inputs.get("featureRefs") if isinstance(inputs.get("featureRefs"), Sequence) and not isinstance(inputs.get("featureRefs"), (str, bytes)) else []
+                feature_series = [computed_features.get(str(reference).strip()) for reference in references]
+                if not feature_series or any(series is None for series in feature_series):
+                    continue
+                parameters = definition.get("params") if isinstance(definition.get("params"), Mapping) else {}
+                prediction, signal = _lorentzian_classification_series(
+                    closes,
+                    feature_series,  # type: ignore[arg-type]
+                    neighbors_count=max(_coerce_int(parameters.get("neighborsCount"), default=8), 1),
+                    max_bars_back=max(_coerce_int(parameters.get("maxBarsBack"), default=len(rows)), 1),
+                    prediction_horizon=max(_coerce_int(parameters.get("predictionHorizonBars"), default=4), 1),
+                    chronological_spacing=max(_coerce_int(parameters.get("chronologicalSpacingBars"), default=4), 1),
+                )
+                outputs = definition.get("outputs") if isinstance(definition.get("outputs"), Sequence) and not isinstance(definition.get("outputs"), (str, bytes)) else []
+                for output_name in (str(output).strip() for output in outputs):
+                    if output_name == "lorentzian_prediction":
+                        computed_features[output_name] = prediction
+                    elif output_name == "lorentzian_signal":
+                        computed_features[output_name] = signal
+            for index, row in enumerate(feature_rows):
+                for name, series in computed_features.items():
+                    row[name] = series[index]
+            if feature_rows:
+                latest = {**latest, **{name: series[-1] for name, series in computed_features.items()}}
         ae_smf_rows: list[dict[str, Any]] = []
         if any(
             isinstance(item, Mapping)
