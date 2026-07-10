@@ -145,6 +145,75 @@ _PROMPT_NODE_INPUT_CONTRACTS_BY_TYPE: dict[str, dict[str, dict[str, Any]]] = {
     },
 }
 
+
+def _signal_rule_operand_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+            "type": {"type": "string", "enum": ["feature", "bar", "constant", "parameter"]},
+            "ref": {
+                "type": "string",
+                "description": "Required for feature and parameter operands. Feature operands must use ref, not key/name.",
+            },
+            "field": {
+                "type": "string",
+                "enum": ["open", "high", "low", "close", "volume", "timestamp", "time", "end", "start"],
+                "description": "Required for bar operands only.",
+            },
+            "value": {"description": "Required for constant operands only."},
+        },
+        "allOf": [
+            {"if": {"properties": {"type": {"const": "feature"}}}, "then": {"required": ["ref"]}},
+            {"if": {"properties": {"type": {"const": "parameter"}}}, "then": {"required": ["ref"]}},
+            {"if": {"properties": {"type": {"const": "bar"}}}, "then": {"required": ["field"]}},
+            {"if": {"properties": {"type": {"const": "constant"}}}, "then": {"required": ["value"]}},
+        ],
+        "not": {
+            "anyOf": [
+                {"required": ["key"]},
+                {"required": ["name"]},
+            ]
+        },
+    }
+
+
+def _signal_rule_dsl_rule_schema() -> dict[str, Any]:
+    operand_schema = _signal_rule_operand_schema()
+    return {
+        "type": "object",
+        "required": ["id", "left", "operator"],
+        "properties": {
+            "id": {"type": "string", "minLength": 1},
+            "enabled": {"type": "boolean", "description": "Defaults to true. enabled=false rules are ignored."},
+            "side": {"type": "string", "enum": ["long", "short", "both"]},
+            "left": operand_schema,
+            "operator": {
+                "type": "string",
+                "enum": [
+                    "gt",
+                    "gte",
+                    "lt",
+                    "lte",
+                    "eq",
+                    "neq",
+                    "crosses_above",
+                    "crosses_below",
+                    "rising",
+                    "falling",
+                    "is_true",
+                    "is_false",
+                ],
+            },
+            "right": operand_schema,
+        },
+        "description": (
+            "Signal Rule DSL rule. Feature operand example: "
+            "{\"type\":\"feature\",\"ref\":\"starRating\"}. Do not use key/name for feature operands."
+        ),
+    }
+
+
 _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
     "input.market_bars": {"required": ["symbol", "timeframe"]},
     "source.market_bars": {"required": ["symbol", "timeframe"]},
@@ -169,9 +238,10 @@ _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
             "entryRules": {
                 "type": "array",
                 "minItems": 1,
+                "items": _signal_rule_dsl_rule_schema(),
                 "description": "Must contain at least one DSL rule whose enabled field is not false. Each rule needs id, left, operator, and right unless the operator is unary.",
             },
-            "exitRules": {"type": "array"},
+            "exitRules": {"type": "array", "items": _signal_rule_dsl_rule_schema()},
         },
     },
     "decision.ee_signal_engine": {"required": []},
@@ -2085,12 +2155,13 @@ class AgentsService:
                                     "entryRules": {
                                         "type": "array",
                                         "minItems": 1,
+                                        "items": _signal_rule_dsl_rule_schema(),
                                         "description": (
                                             "Must contain at least one enabled DSL rule. enabled defaults to true; "
                                             "a rule with enabled=false does not satisfy this requirement."
                                         ),
                                     },
-                                    "exitRules": {"type": "array"},
+                                    "exitRules": {"type": "array", "items": _signal_rule_dsl_rule_schema()},
                                     "direction": {"type": "string", "enum": ["long_only", "short_only", "long_short"]},
                                     "combine": {"type": "string", "enum": ["all", "any"]},
                                 },
@@ -2304,6 +2375,7 @@ class AgentsService:
                         "entryRules": (
                             "Required machine-executable DSL rules; at least one rule must be enabled or omit enabled. "
                             "Each enabled rule needs id, left operand, operator, and right operand where needed. "
+                            "Feature operands must be objects like {\"type\":\"feature\",\"ref\":\"starRating\"}; never use key/name for feature operands. "
                             "Supported operands are feature, bar, constant, and parameter; supported operators are gt/gte/lt/lte/eq/neq/"
                             "crosses_above/crosses_below/rising/falling/is_true/is_false."
                         ),

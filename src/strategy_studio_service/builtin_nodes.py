@@ -11,6 +11,46 @@ from .schemas import StrategyStudioNodeDefinition
 NodeRunner = Callable[[NodeContext, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
+def _signal_rule_operand_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+            "type": {"type": "string", "enum": ["feature", "bar", "constant", "parameter"]},
+            "ref": {"type": "string", "description": "Required for feature and parameter operands. Use ref, not key/name."},
+            "field": {"type": "string", "description": "Required for bar operands only."},
+            "value": {"description": "Required for constant operands only."},
+        },
+        "allOf": [
+            {"if": {"properties": {"type": {"const": "feature"}}}, "then": {"required": ["ref"]}},
+            {"if": {"properties": {"type": {"const": "parameter"}}}, "then": {"required": ["ref"]}},
+            {"if": {"properties": {"type": {"const": "bar"}}}, "then": {"required": ["field"]}},
+            {"if": {"properties": {"type": {"const": "constant"}}}, "then": {"required": ["value"]}},
+        ],
+        "not": {"anyOf": [{"required": ["key"]}, {"required": ["name"]}]},
+    }
+
+
+def _signal_rule_dsl_rule_schema() -> dict[str, Any]:
+    operand_schema = _signal_rule_operand_schema()
+    return {
+        "type": "object",
+        "required": ["id", "left", "operator"],
+        "properties": {
+            "id": {"type": "string", "minLength": 1},
+            "enabled": {"type": "boolean", "description": "Defaults to true. enabled=false rules are ignored."},
+            "side": {"type": "string", "enum": ["long", "short", "both"]},
+            "left": operand_schema,
+            "operator": {
+                "type": "string",
+                "enum": ["gt", "gte", "lt", "lte", "eq", "neq", "crosses_above", "crosses_below", "rising", "falling", "is_true", "is_false"],
+            },
+            "right": operand_schema,
+        },
+        "description": "Feature operand example: {\"type\":\"feature\",\"ref\":\"starRating\"}. Do not use key/name.",
+    }
+
+
 class _RunnerBackedNode(BaseNode):
     DEFINITION: StrategyStudioNodeDefinition
 
@@ -184,12 +224,13 @@ class DecisionSignalRuleEngineNode(_RunnerBackedNode):
                 "entryRules": {
                     "type": "array",
                     "minItems": 1,
+                    "items": _signal_rule_dsl_rule_schema(),
                     "description": (
                         "Must contain at least one enabled Signal Rule DSL rule. "
                         "enabled defaults to true; enabled=false rules are ignored."
                     ),
                 },
-                "exitRules": {"type": "array"},
+                "exitRules": {"type": "array", "items": _signal_rule_dsl_rule_schema()},
                 "metadata": {
                     "type": "object",
                 }

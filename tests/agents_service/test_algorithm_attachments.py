@@ -538,6 +538,13 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert signal_rule_config_schema["properties"]["version"]["const"] == "signal_rule_engine.dsl.v1"
     assert signal_rule_config_schema["properties"]["entryRules"]["minItems"] == 1
     assert "enabled" in signal_rule_config_schema["properties"]["entryRules"]["description"]
+    rule_schema = signal_rule_config_schema["properties"]["entryRules"]["items"]
+    feature_operand_condition = next(
+        item for item in rule_schema["properties"]["left"]["allOf"]
+        if item["if"]["properties"]["type"]["const"] == "feature"
+    )
+    assert feature_operand_condition["then"]["required"] == ["ref"]
+    assert {"required": ["key"]} in rule_schema["properties"]["left"]["not"]["anyOf"]
     assert risk_schema["properties"]["mode"]["enum"] == ["strategy_first", "legacy_first", "global_only"]
     assert risk_schema["additionalProperties"] is False
     assert {"required": ["strategyRisk"]} in risk_schema["not"]["anyOf"]
@@ -619,6 +626,9 @@ def test_prompt_node_registry_requires_signal_rule_engine_dsl() -> None:
     assert signal_rule_node["configSchema"]["properties"]["version"]["const"] == "signal_rule_engine.dsl.v1"
     assert signal_rule_node["configSchema"]["properties"]["entryRules"]["minItems"] == 1
     assert "enabled" in signal_rule_node["configSchema"]["properties"]["entryRules"]["description"]
+    rule_schema = signal_rule_node["configSchema"]["properties"]["entryRules"]["items"]
+    assert rule_schema["properties"]["left"]["properties"]["ref"]["type"] == "string"
+    assert {"required": ["key"]} in rule_schema["properties"]["left"]["not"]["anyOf"]
 
 
 def test_missing_workflow_context_is_optional_for_workflow_generation() -> None:
