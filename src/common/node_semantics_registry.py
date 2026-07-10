@@ -65,6 +65,7 @@ WORKFLOW_NODE_TYPES: frozenset[str] = frozenset(
 )
 
 UNIMPLEMENTED_STATUS = "未实现"
+DISABLED_STATUS = "disabled"
 
 UNIMPLEMENTED_WORKFLOW_NODE_TYPES: frozenset[str] = frozenset(
     {
@@ -75,6 +76,18 @@ UNIMPLEMENTED_WORKFLOW_NODE_TYPES: frozenset[str] = frozenset(
         "content.news_fetch",
         "selector.symbol_ranker",
         "risk.signal_guardrails",
+    }
+)
+
+DISABLED_WORKFLOW_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "input.market_bars",
+        "analysis.news_sentiment",
+        "analysis.market_regime",
+        "decision.ee_signal_engine",
+        "exit.ee_rule",
+        "risk.runtime_rule",
+        "strategy.trend_tracker",
     }
 )
 

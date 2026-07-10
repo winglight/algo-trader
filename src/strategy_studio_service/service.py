@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import re
@@ -1559,13 +1560,10 @@ class StrategyStudioService:
         return await self.get_workflow_detail(base_workflow.workflow_id)
 
     @staticmethod
-    def _parse_workflow_source_text(source_text: str) -> StrategyStudioWorkflowDefinition:
+    def _parse_workflow_source_payload(source_text: str) -> Mapping[str, Any]:
         text = str(source_text or "").strip()
         if not text:
-            return StrategyStudioWorkflowDefinition(
-                workflowId=f"wf-{uuid4().hex[:10]}",
-                name="Untitled Workflow",
-            )
+            return {"workflowId": f"wf-{uuid4().hex[:10]}", "name": "Untitled Workflow"}
 
         parse_errors: list[str] = []
         parsers: list[tuple[str, Callable[[str], Any]]]
@@ -1589,7 +1587,102 @@ class StrategyStudioService:
         workflow_payload = parsed.get("workflow") if isinstance(parsed.get("workflow"), Mapping) else parsed
         if not isinstance(workflow_payload, Mapping):
             raise ValueError("workflow must be an object when provided.")
-        return StrategyStudioWorkflowDefinition.model_validate(dict(workflow_payload))
+        return workflow_payload
+
+    @classmethod
+    def _parse_workflow_source_text(cls, source_text: str) -> StrategyStudioWorkflowDefinition:
+        return StrategyStudioWorkflowDefinition.model_validate(dict(cls._parse_workflow_source_payload(source_text)))
+
+    @staticmethod
+    def _extract_workflow_source_patch(payload: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        for key in ("patch", "workflowPatch", "workflow_patch"):
+            value = payload.get(key)
+            if isinstance(value, Mapping):
+                return value
+        if isinstance(payload.get("workflow"), Mapping):
+            return None
+        patch_keys = {
+            "nodes",
+            "edges",
+            "outputNodeId",
+            "outputContract",
+            "runtimeSpecs",
+            "simulationSpec",
+            "executionProfile",
+            "workflowConfig",
+            "universeSpec",
+            "dataSubscriptionSpec",
+            "metadata",
+        }
+        return payload if any(key in payload for key in patch_keys) else None
+
+    @classmethod
+    def _merge_workflow_source_patch_value(cls, current: Any, patch: Any) -> Any:
+        if isinstance(current, Mapping) and isinstance(patch, Mapping):
+            merged = copy.deepcopy(dict(current))
+            for key, value in patch.items():
+                if key == "_delete":
+                    continue
+                merged[key] = cls._merge_workflow_source_patch_value(merged.get(key), value)
+            return merged
+        return copy.deepcopy(patch)
+
+    @classmethod
+    def _merge_workflow_source_patch_items(
+        cls,
+        current_items: Any,
+        patch_items: Any,
+        *,
+        identity_keys: tuple[str, ...],
+    ) -> list[Any]:
+        current = copy.deepcopy(current_items) if isinstance(current_items, list) else []
+
+        def identity(item: Any) -> tuple[str, ...] | None:
+            if not isinstance(item, Mapping):
+                return None
+            values = tuple(str(item.get(key) or "") for key in identity_keys)
+            return values if all(values) else None
+
+        positions = {item_id: index for index, item in enumerate(current) if (item_id := identity(item)) is not None}
+        deleted: set[int] = set()
+        for item_patch in patch_items if isinstance(patch_items, list) else []:
+            item_id = identity(item_patch)
+            if item_id is None:
+                current.append(copy.deepcopy(item_patch))
+                continue
+            position = positions.get(item_id)
+            if bool(item_patch.get("_delete")):
+                if position is not None:
+                    deleted.add(position)
+                continue
+            if position is None:
+                positions[item_id] = len(current)
+                current.append(cls._merge_workflow_source_patch_value({}, item_patch))
+            else:
+                current[position] = cls._merge_workflow_source_patch_value(current[position], item_patch)
+        return [item for index, item in enumerate(current) if index not in deleted]
+
+    @classmethod
+    def _apply_workflow_source_patch(
+        cls,
+        workflow: StrategyStudioWorkflowDefinition,
+        patch: Mapping[str, Any],
+    ) -> StrategyStudioWorkflowDefinition:
+        payload = workflow.model_dump(by_alias=True, mode="json")
+        for key, value in patch.items():
+            if key in {"workflowId", "workflow_id", "_delete"}:
+                continue
+            if key == "nodes":
+                payload[key] = cls._merge_workflow_source_patch_items(
+                    payload.get(key), value, identity_keys=("nodeId",)
+                )
+            elif key == "edges":
+                payload[key] = cls._merge_workflow_source_patch_items(
+                    payload.get(key), value, identity_keys=("fromNodeId", "toNodeId", "toInputKey")
+                )
+            else:
+                payload[key] = cls._merge_workflow_source_patch_value(payload.get(key), value)
+        return StrategyStudioWorkflowDefinition.model_validate(payload)
 
     async def create_workflow_from_source(
         self,
@@ -1610,7 +1703,9 @@ class StrategyStudioService:
                 owner_user_id=owner_user_id,
                 tenant_id=tenant_id,
             )
-        workflow = self._parse_workflow_source_text(source_text)
+        payload = self._parse_workflow_source_payload(source_text)
+        patch = self._extract_workflow_source_patch(payload)
+        workflow = StrategyStudioWorkflowDefinition.model_validate(dict(patch or payload))
         workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
         if isinstance(name, str) and name.strip():
             workflow.name = name.strip()
@@ -1619,6 +1714,14 @@ class StrategyStudioService:
         if isinstance(category, str) and category.strip():
             workflow.category = category.strip()
         workflow.origin.source_type = "imported"
+        if not workflow.runtime_specs.risk_spec:
+            workflow.runtime_specs.risk_spec = self._build_runtime_default_risk_spec(workflow, "minimal_guardrails")
+        if not workflow.runtime_specs.ee_spec:
+            workflow.runtime_specs.ee_spec = self._build_runtime_default_ee_spec(workflow, "intraday_trend_atr_trailing")
+        if not workflow.runtime_specs.order_spec:
+            workflow.runtime_specs.order_spec = build_default_order_spec()
+        if not workflow.simulation_spec:
+            workflow.simulation_spec = {"schemaVersion": "simulation.v2", "enabled": False}
         return await self.save_workflow(
             workflow,
             owner_user_id=owner_user_id,
@@ -1633,7 +1736,12 @@ class StrategyStudioService:
         source_text: str,
         change_note: str | None = None,
     ) -> StrategyStudioWorkflowValidateResponse:
-        workflow = self._parse_workflow_source_text(source_text)
+        payload = self._parse_workflow_source_payload(source_text)
+        patch = self._extract_workflow_source_patch(payload)
+        if isinstance(patch, Mapping):
+            workflow = self._apply_workflow_source_patch(self._get_workflow_draft(workflow_id), patch)
+        else:
+            workflow = StrategyStudioWorkflowDefinition.model_validate(dict(payload))
         if workflow.workflow_id != workflow_id:
             raise ValueError(f"workflowId must stay aligned with the selected workflow: {workflow_id}")
         return self._validate_and_store_workflow_draft(workflow_id, workflow)
@@ -1782,7 +1890,7 @@ class StrategyStudioService:
             target_node.config = self._delete_path_value(config, path)
         else:
             raise ValueError(f"Unsupported node config operation: {operation}")
-        return self._validate_and_store_workflow_draft(workflow_id, next_workflow)
+        return self._validate_and_store_workflow_draft(workflow_id, next_workflow, allow_validation_errors=True)
 
     def apply_workflow_designer_patch(
         self,

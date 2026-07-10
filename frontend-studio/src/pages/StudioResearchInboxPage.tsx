@@ -424,8 +424,12 @@ const sourceString = (source: Record<string, unknown>, key: string): string | nu
   const value = source[key];
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 };
-const hasCompletedCrawl = (source: StudioResearchSource): boolean =>
-  sourceString(source.source, 'crawlStatus') === 'completed';
+const needsCrawl = (source: StudioResearchSource): boolean => {
+  if (source.sourceType === 'tradingview' && !sourceString(source.source, 'pinescript')) {
+    return true;
+  }
+  return sourceString(source.source, 'crawlStatus') !== 'completed';
+};
 const hasCompletedEvaluation = (source: StudioResearchSource): boolean => {
   if (!source.latestEvaluation) {
     return false;
@@ -2435,7 +2439,7 @@ function StudioResearchInboxPage({
                   {selected.timeframesMentioned.map((item) => <span key={item}>{item}</span>)}
                 </div>
                 <div className={styles.actions}>
-                  {!hasCompletedCrawl(selected) ? (
+                  {needsCrawl(selected) ? (
                     <button
                       type="button"
                       onClick={() => void crawlSource(selected)}

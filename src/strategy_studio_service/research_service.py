@@ -878,8 +878,15 @@ class StudioResearchService:
         source_id = str(source["sourceId"])
         existing_json = dict(source.get("source") or {})
         merged_json = self._candidate_source_payload(source_type, candidate)
+        # A successful crawl is authoritative for the rendered description.  In
+        # particular, a TradingView retry that finally obtains PineScript must
+        # refresh the old description rather than preserving it.
+        crawled_description = str(
+            candidate.get("summary") or candidate.get("description") or candidate.get("title") or ""
+        ).strip()
         merged_json.update(
             {
+                "description": crawled_description,
                 "crawlStatus": "completed",
                 "crawlCompletedAt": datetime.now(UTC).isoformat(),
                 "crawlError": None,
@@ -3197,7 +3204,7 @@ class StudioResearchService:
             "ideaDescription": self._evaluation_target_summary(self._evaluation_idea_payload(source.model_dump(by_alias=True))),
             "requiredContract": (
                 "Return one JSON object with key workflow. The workflow uses the current Strategy Studio workflow schema, is publishable, "
-                "vectorized, and use source.market_bars or input.market_bars -> indicator/feature nodes -> "
+                "vectorized, and use source.market_bars -> indicator/feature nodes -> "
                 "decision.signal_rule_engine -> execution.trade_signal_batch. "
                 "Use workflow.metadata keys researchSourceId, researchEvaluationId, and generatedFromResearch for research lineage. "
                 "Set outputNodeId to the execution.trade_signal_batch node and outputContract.type to trade_signal_batch. "
@@ -3395,28 +3402,34 @@ class StudioResearchService:
             "plusDi",
             "minusDi",
         }
+
+        def add_name(value: Any) -> None:
+            if isinstance(value, str) and value.strip():
+                features.add(value.strip())
+
+        def add_names(value: Any) -> None:
+            if isinstance(value, str):
+                add_name(value)
+                return
+            if not isinstance(value, list):
+                return
+            for item in value:
+                if isinstance(item, str):
+                    add_name(item)
+                elif isinstance(item, dict):
+                    for key in ("key", "name", "id", "ref"):
+                        add_name(item.get(key))
+                    for key in ("outputs", "featureOutputs", "outputFeatures"):
+                        add_names(item.get(key))
+
         for node in workflow.nodes:
             if not node.enabled or node.type != "feature.indicator_pack":
                 continue
             config = node.config if isinstance(node.config, dict) else {}
-            declared = config.get("features")
-            if isinstance(declared, list):
-                for item in declared:
-                    if not isinstance(item, dict):
-                        continue
-                    for key in ("key", "name", "id"):
-                        value = item.get(key)
-                        if isinstance(value, str) and value.strip():
-                            features.add(value.strip())
-            indicators = config.get("indicators")
-            if isinstance(indicators, list):
-                for item in indicators:
-                    if not isinstance(item, dict):
-                        continue
-                    for key in ("key", "name", "id"):
-                        value = item.get(key)
-                        if isinstance(value, str) and value.strip():
-                            features.add(value.strip())
+            for list_key in ("featureOutputs", "outputFeatures", "featureNames"):
+                add_names(config.get(list_key))
+            for list_key in ("features", "indicators", "customFeatures", "customIndicators", "featureSpecs", "indicatorSpecs"):
+                add_names(config.get(list_key))
             derived = config.get("derivedFeatures")
             if isinstance(derived, dict):
                 features.update(str(key).strip() for key in derived if str(key).strip())
@@ -4538,6 +4551,21 @@ class StudioResearchService:
             or "/support/" in final_url.lower()
         )
 
+    @staticmethod
+    def _tradingview_idea_key(url: str) -> str | None:
+        parsed = urlparse(url)
+        hostname = (parsed.hostname or "").lower()
+        if not hostname.endswith("tradingview.com"):
+            return None
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) < 2:
+            return None
+        if parts[0] == "v":
+            return parts[1] or None
+        if parts[0] == "script":
+            return parts[1].split("-", 1)[0] or None
+        return None
+
     def _rendered_crawl_manual_intervention_reason(
         self,
         *,
@@ -4599,6 +4627,10 @@ class StudioResearchService:
         lowered_title = title.lower()
         lowered_body = body_text.lower()
         if source_type == "tradingview":
+            requested_idea_key = self._tradingview_idea_key(requested_url)
+            final_idea_key = self._tradingview_idea_key(final_url)
+            if requested_idea_key and final_idea_key and requested_idea_key == final_idea_key:
+                return None
             requested_url_normalized = self._normalize_candidate_url(source_type, requested_url).rstrip("/")
             final_url_normalized = self._normalize_candidate_url(source_type, final_url).rstrip("/")
             if final_url_normalized and requested_url_normalized and final_url_normalized != requested_url_normalized:

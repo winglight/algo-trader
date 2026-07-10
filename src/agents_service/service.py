@@ -13,10 +13,11 @@ from uuid import uuid4
 import httpx
 
 from src.common.discovery import ServiceDiscovery, ServiceDiscoveryError, build_service_url
-from src.common.node_semantics_registry import WORKFLOW_NODE_TYPES
 from src.common.node_semantics_registry import (
+    DISABLED_WORKFLOW_NODE_TYPES,
     UNIMPLEMENTED_RISK_SPEC_SETTINGS,
     UNIMPLEMENTED_WORKFLOW_NODE_TYPES,
+    WORKFLOW_NODE_TYPES,
 )
 from src.common.schemas import build_subscription_item_id
 from src.common.ee_engine import SUPPORTED_EE_RULE_IDS
@@ -58,6 +59,15 @@ from .schemas import (
 
 LOGGER = logging.getLogger(__name__)
 
+_PROMPT_EXCLUDED_WORKFLOW_NODE_TYPES = frozenset(
+    {
+        "decision.coded_signal",
+        "workflow.subflow",
+        *DISABLED_WORKFLOW_NODE_TYPES,
+        *UNIMPLEMENTED_WORKFLOW_NODE_TYPES,
+    }
+)
+
 _PROMPT_NODE_OUTPUT_CONTRACT_BY_TYPE: dict[str, str] = {
     "input.market_bars": "market_bars",
     "source.market_bars": "market_bars",
@@ -81,7 +91,6 @@ _PROMPT_NODE_OUTPUT_CONTRACT_BY_TYPE: dict[str, str] = {
     "execution.trade_signal_batch": "trade_signal_batch",
     "strategy.trend_tracker": "trade_signal",
     "signal.trade_plan": "trade_signal",
-    "workflow.subflow": "generic_object",
 }
 
 _PROMPT_NODE_INPUT_CONTRACTS_BY_TYPE: dict[str, dict[str, dict[str, Any]]] = {
@@ -224,7 +233,37 @@ _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
     "analysis.news_sentiment": {"required": []},
     "analysis.market_regime": {"required": []},
     "selector.symbol_ranker": {"required": []},
-    "feature.indicator_pack": {"required": []},
+    "feature.indicator_pack": {
+        "required": [],
+        "properties": {
+            "indicators": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "name": {"type": "string"},
+                        "outputs": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Feature names produced by this indicator and valid for decision.signal_rule_engine feature refs.",
+                        },
+                    },
+                },
+            },
+            "features": {"type": "array"},
+            "featureOutputs": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Declared feature_set output keys valid for Signal Rule DSL feature refs.",
+            },
+            "derivedFeatures": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "description": "Derived feature expressions keyed by their output feature name.",
+            },
+        },
+    },
     "decision.signal_rule_engine": {
         "required": ["version", "entryRules"],
         "properties": {
@@ -253,7 +292,6 @@ _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
     "execution.trade_signal_batch": {"required": []},
     "strategy.trend_tracker": {"required": ["hmaLen", "rsiLen", "autoLen"]},
     "signal.trade_plan": {"required": []},
-    "workflow.subflow": {"required": ["workflowId"]},
 }
 
 _PROMPT_NODE_OUTPUT_FROM_PATHS: dict[str, tuple[str, ...]] = {
@@ -312,7 +350,7 @@ def _build_workflow_generation_attachment_purpose(files: list[dict[str, Any]]) -
         "strategy_intent.json": "本次 workflow draft 的权威策略需求来源。",
         "related_workflow.json": "相关 workflow 上下文参考；新草稿使用 target_workflow_id。",
         "node_registry.json": "可用节点、inputContracts、outputContract、fromPath/toInputKey 约束。",
-        "workflow_schema.json": "必须严格遵守的当前版 workflow JSON Schema；输出字段名以它为准。",
+        "workflow_schema.llm.json": "发给 LLM 的精简 workflow JSON Schema；输出字段名以它为准，本地保留完整 schema 校验。",
         "workflow_spec_summary.json": "当前版 workflow 图结构、运行规格、安全与版本语义约束。",
     }
     lines = [
@@ -333,11 +371,12 @@ def _build_workflow_generation_hint(*, has_related_workflow: bool) -> str:
         else ""
     )
     return (
-        "按附件生成完整当前版 Strategy Studio workflow JSON。"
-        " strategy_intent.json 为权威需求来源；workflow_schema.json、node_registry.json、workflow_spec_summary.json 约束字段/节点/运行规格。"
-        " workflow.metadata 只使用 workflow_spec_summary.json 的 metadataAllowedKeys。"
-        " timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步；symbol 同步到 executionProfile/universeSpec/subscriptions/market_bars。"
-        " signal_rule_engine 必须设置 DSL v1 config.version 与可编译 entryRules；logic/notes 不参与执行。"
+        "按附件生成 Strategy Studio workflow 核心图。"
+        " strategy_intent.json 为权威需求来源；workflow_schema.llm.json、node_registry.json、workflow_spec_summary.json 约束字段/节点/规格。"
+        " 返回 {\"workflow\":{\"nodes\":[...],\"edges\":[...],\"outputNodeId\":\"...\",\"outputContract\":{...}}}；"
+        " runtime/order/simulation specs 可省略，由系统默认模板补齐。"
+        " timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步。"
+        " signal_rule_engine 必须使用 DSL v1 且 entryRules 可编译。"
         f"{related_workflow_hint}"
     )
 
@@ -424,6 +463,7 @@ class AgentsService:
         )
         self._workflow_spec_summary = self._build_workflow_spec_summary()
         self._workflow_schema = self._build_workflow_schema()
+        self._workflow_schema_llm = self._build_llm_workflow_schema(self._workflow_schema)
         self._run_tasks: dict[str, asyncio.Task[None]] = {}
 
     def list_agents(self) -> AgentListResponse:
@@ -1025,7 +1065,15 @@ class AgentsService:
             raise RuntimeError(prompt_result.error or "workflow generation failed")
         workflow_payload = self._extract_workflow_content(prompt_result.json_payload)
         if not isinstance(workflow_payload, Mapping):
-            raise RuntimeError("workflow generation response did not return workflow object")
+            workflow_payload = self._extract_workflow_patch_content(prompt_result.json_payload)
+        if not isinstance(workflow_payload, Mapping):
+            raise RuntimeError("workflow generation response did not return workflow object or workflow patch")
+        workflow_payload = self._apply_generated_workflow_template_defaults(
+            workflow_payload,
+            strategy_intent=intent,
+            workflow_id=draft_workflow_id,
+            workflow_name=base_name,
+        )
         workflow_payload = self._normalize_workflow_draft_payload(
             workflow_payload,
             workflow_id=draft_workflow_id,
@@ -1125,9 +1173,14 @@ class AgentsService:
         )
         if not prompt_result.ok:
             raise RuntimeError(prompt_result.error or "workflow revision generation failed")
-        revised_workflow = self._extract_workflow_content(prompt_result.json_payload)
+        workflow_patch = self._extract_workflow_patch_content(prompt_result.json_payload)
+        revised_workflow = (
+            self._apply_workflow_patch(current_workflow, workflow_patch, workflow_id=workflow_id)
+            if isinstance(workflow_patch, Mapping)
+            else self._extract_workflow_content(prompt_result.json_payload)
+        )
         if not isinstance(revised_workflow, Mapping):
-            raise RuntimeError("workflow revision response did not return workflow object")
+            raise RuntimeError("workflow revision response did not return workflow patch or workflow object")
         revised_workflow = self._with_workflow_description_note(
             revised_workflow,
             self._build_workflow_revision_description_note(session),
@@ -1778,10 +1831,15 @@ class AgentsService:
         variables = self._build_llm_variables(session)
         workflow_goal = self._latest_workflow_command_goal(session)
         files = list(variables.get("files") or [])
+        current_workflow_attachment = self._build_current_workflow_llm_attachment(
+            current_workflow,
+            goal=workflow_goal,
+            request=str(variables.get("latest_user_request") or ""),
+        )
         files.append(
             {
                 "name": "current_workflow.json",
-                "content": json.dumps(current_workflow, ensure_ascii=False, indent=2),
+                "content": json.dumps(current_workflow_attachment, ensure_ascii=False, indent=2),
                 "mime_type": "application/json",
             }
         )
@@ -1795,15 +1853,23 @@ class AgentsService:
             )
         files.append(
             {
-                "name": "workflow_schema.json",
-                "content": json.dumps(self._workflow_schema, ensure_ascii=False, indent=2),
+                "name": "workflow_schema.llm.json",
+                "content": json.dumps(
+                    self._build_llm_workflow_schema(self._workflow_schema, goal=workflow_goal),
+                    ensure_ascii=False,
+                    indent=2,
+                ),
                 "mime_type": "application/schema+json",
             }
         )
         files.append(
             {
                 "name": "workflow_spec_summary.json",
-                "content": json.dumps(self._workflow_spec_summary, ensure_ascii=False, indent=2),
+                "content": json.dumps(
+                    self._build_workflow_spec_summary_llm(self._workflow_spec_summary, goal=workflow_goal),
+                    ensure_ascii=False,
+                    indent=2,
+                ),
                 "mime_type": "application/json",
             }
         )
@@ -1817,10 +1883,12 @@ class AgentsService:
             "request_context_hint": attachment_context_hint,
             "attachment_context_hint": attachment_context_hint,
             "revision_generation_hint": (
-                "对 current_workflow.json 做定向修改，返回修改后的完整 workflow 对象，不返回 patch。"
+                "对 current_workflow.json 做定向修改，只返回 workflow patch，不返回完整 workflow。"
                 " 附件是字段、节点、运行规格和安全语义的权威来源；无需在正文中复述附件内容。"
-                " 只实现用户本次目标，保留目标之外的字段、节点、边、runtime specs、simulation specs 和 metadata。"
-                " 涉及节点/连线时遵循 node_registry.json；涉及字段、required、enum 或 forbidden 字段时遵循 workflow_schema.json；"
+                " patch 只包含 changed paths；未涉及字段由系统从当前 workflow 保留。"
+                " nodes 按 nodeId、edges 按 fromNodeId/toNodeId/toInputKey 合并；只返回变更项，删除项设置 _delete=true。"
+                " 只有优化 Risk/EE 时才包含对应 runtimeSpecs.riskSpec 或 runtimeSpecs.eeSpec。"
+                " 涉及节点/连线时遵循 node_registry.json；涉及字段、required、enum 或 forbidden 字段时遵循 workflow_schema.llm.json；"
                 " 涉及 Risk/EE/Order/Simulation 支持项时遵循 workflow_spec_summary.json。"
                 " 如变更 symbol/timeframe 或运行模板，补充 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
@@ -1848,13 +1916,21 @@ class AgentsService:
                 "mime_type": "application/json",
             },
             {
-                "name": "workflow_schema.json",
-                "content": json.dumps(self._workflow_schema, ensure_ascii=False, indent=2),
+                "name": "workflow_schema.llm.json",
+                "content": json.dumps(
+                    self._build_llm_workflow_schema(self._workflow_schema, goal="core_graph"),
+                    ensure_ascii=False,
+                    indent=2,
+                ),
                 "mime_type": "application/schema+json",
             },
             {
                 "name": "workflow_spec_summary.json",
-                "content": json.dumps(self._workflow_spec_summary, ensure_ascii=False, indent=2),
+                "content": json.dumps(
+                    self._build_workflow_spec_summary_llm(self._workflow_spec_summary, goal="core_graph"),
+                    ensure_ascii=False,
+                    indent=2,
+                ),
                 "mime_type": "application/json",
             },
         ]
@@ -2304,6 +2380,296 @@ class AgentsService:
             },
         }
 
+    @classmethod
+    def _build_llm_workflow_schema(cls, schema: Mapping[str, Any], *, goal: str = "general") -> dict[str, Any]:
+        allowed_keys = {
+            "$defs",
+            "$ref",
+            "additionalProperties",
+            "allOf",
+            "anyOf",
+            "const",
+            "else",
+            "enum",
+            "exclusiveMaximum",
+            "exclusiveMinimum",
+            "format",
+            "if",
+            "items",
+            "maximum",
+            "maxItems",
+            "maxLength",
+            "maxProperties",
+            "minimum",
+            "minItems",
+            "minLength",
+            "minProperties",
+            "multipleOf",
+            "not",
+            "oneOf",
+            "pattern",
+            "patternProperties",
+            "properties",
+            "propertyNames",
+            "required",
+            "then",
+            "type",
+            "uniqueItems",
+        }
+
+        def prune(value: Any, *, preserve_member_names: bool = False) -> Any:
+            if isinstance(value, Mapping):
+                pruned: dict[str, Any] = {}
+                for key, item in value.items():
+                    key_text = str(key)
+                    if preserve_member_names:
+                        pruned[key_text] = prune(item)
+                    elif key in {"$defs", "properties"}:
+                        pruned[key_text] = prune(item, preserve_member_names=True)
+                    elif key in allowed_keys:
+                        pruned[key_text] = prune(item)
+                return pruned
+            if isinstance(value, list):
+                return [prune(item) for item in value]
+            return value
+
+        result = prune(schema)
+        if isinstance(result, dict):
+            properties = result.get("properties")
+            workflow_schema = properties.get("workflow") if isinstance(properties, Mapping) else None
+            if isinstance(workflow_schema, Mapping):
+                compact_workflow_schema = copy.deepcopy(dict(workflow_schema))
+                workflow_properties = compact_workflow_schema.get("properties")
+                nodes_schema = workflow_properties.get("nodes") if isinstance(workflow_properties, Mapping) else None
+                node_items = nodes_schema.get("items") if isinstance(nodes_schema, Mapping) else None
+                node_properties = node_items.get("properties") if isinstance(node_items, Mapping) else None
+                node_type_schema = node_properties.get("type") if isinstance(node_properties, Mapping) else None
+                node_type_enum = node_type_schema.get("enum") if isinstance(node_type_schema, Mapping) else None
+                if isinstance(node_type_enum, list) and isinstance(node_type_schema, dict):
+                    node_type_schema["enum"] = [
+                        node_type for node_type in node_type_enum if node_type not in _PROMPT_EXCLUDED_WORKFLOW_NODE_TYPES
+                    ]
+                required = compact_workflow_schema.get("required")
+                if isinstance(required, list):
+                    compact_workflow_schema["required"] = [
+                        key for key in required if key in {"nodes", "edges", "outputNodeId", "outputContract"}
+                    ]
+                if isinstance(properties, dict):
+                    properties["workflow"] = compact_workflow_schema
+                    workflow_properties = compact_workflow_schema.get("properties")
+                    patch_properties = {
+                        key: {"$ref": f"#/properties/workflow/properties/{key}"}
+                        for key in workflow_properties
+                        if key not in {"workflowId", "nodes", "edges"}
+                    } if isinstance(workflow_properties, Mapping) else {}
+                    node_type_schema = (
+                        workflow_properties.get("nodes", {}).get("items", {}).get("properties", {}).get("type", {})
+                        if isinstance(workflow_properties, Mapping)
+                        else {}
+                    )
+                    patch_properties["nodes"] = {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["nodeId"],
+                            "properties": {
+                                "nodeId": {"type": "string", "minLength": 1},
+                                "type": copy.deepcopy(node_type_schema),
+                                "title": {"type": "string", "minLength": 1},
+                                "description": {"type": ["string", "null"]},
+                                "enabled": {"type": "boolean"},
+                                "config": {"type": "object"},
+                                "_delete": {"type": "boolean"},
+                            },
+                        },
+                    }
+                    patch_properties["edges"] = {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["fromNodeId", "toNodeId", "toInputKey"],
+                            "properties": {
+                                "fromNodeId": {"type": "string", "minLength": 1},
+                                "toNodeId": {"type": "string", "minLength": 1},
+                                "toInputKey": {"type": "string", "minLength": 1},
+                                "fromPath": {"type": "string", "minLength": 1},
+                                "_delete": {"type": "boolean"},
+                            },
+                        },
+                    }
+                    patch_schema = {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "minProperties": 1,
+                        "properties": patch_properties,
+                    }
+                    properties["patch"] = patch_schema
+                result["anyOf"] = [{"required": ["workflow"]}, {"required": ["patch"]}]
+                result.pop("required", None)
+                allowed_fields_by_goal = {
+                    "core_graph": {"nodes", "edges", "outputNodeId", "outputContract"},
+                    "risk_spec": {
+                        "executionProfile", "workflowConfig", "universeSpec", "dataSubscriptionSpec",
+                        "nodes", "edges", "outputNodeId", "outputContract", "runtimeSpecs",
+                    },
+                    "ee_spec": {
+                        "executionProfile", "workflowConfig", "universeSpec", "dataSubscriptionSpec",
+                        "nodes", "edges", "outputNodeId", "outputContract", "runtimeSpecs",
+                    },
+                }
+                if goal in {"general", "workflow_nodes", "workflow_logic_review"}:
+                    allowed_fields = set(compact_workflow_schema.get("properties") or {}) - {
+                        "runtimeSpecs", "simulationSpec"
+                    }
+                else:
+                    allowed_fields = allowed_fields_by_goal.get(goal)
+                if allowed_fields is not None:
+                    compact_properties = compact_workflow_schema.get("properties")
+                    if isinstance(compact_properties, dict):
+                        compact_workflow_schema["properties"] = {
+                            key: value for key, value in compact_properties.items() if key in allowed_fields
+                        }
+                    compact_required = compact_workflow_schema.get("required")
+                    if isinstance(compact_required, list):
+                        compact_workflow_schema["required"] = [
+                            key for key in compact_required if key in allowed_fields
+                        ]
+                    patch_properties = patch_schema.get("properties")
+                    if isinstance(patch_properties, dict):
+                        patch_schema["properties"] = {
+                            key: value for key, value in patch_properties.items() if key in allowed_fields
+                        }
+                if goal in {"risk_spec", "ee_spec"}:
+                    runtime_schema = compact_workflow_schema.get("properties", {}).get("runtimeSpecs")
+                    runtime_properties = runtime_schema.get("properties") if isinstance(runtime_schema, Mapping) else None
+                    if isinstance(runtime_properties, dict):
+                        target_key = "riskSpec" if goal == "risk_spec" else "eeSpec"
+                        runtime_schema["properties"] = {
+                            target_key: runtime_properties[target_key]
+                        }
+                        runtime_schema["required"] = [target_key]
+                if goal == "core_graph":
+                    properties.pop("patch", None)
+                    result.pop("anyOf", None)
+                    result["required"] = ["workflow"]
+                elif goal != "runtime_review":
+                    result.pop("anyOf", None)
+                    result["required"] = ["patch"]
+            result["xSafetyNotes"] = [
+                "LLM may omit runtimeSpecs/orderSpec/eeSpec/riskSpec/simulationSpec for new workflow drafts; the server applies safe defaults.",
+                "Workflow revisions should return patch objects and only include runtimeSpecs or simulationSpec when the request targets those specs.",
+                "Patch nodes merge by nodeId and patch edges merge by fromNodeId/toNodeId/toInputKey; use _delete=true for explicit removal.",
+                "Node and edge types must match node_registry.json; disabled/manual-only nodes are absent from LLM node_registry.json.",
+            ]
+        return result if isinstance(result, dict) else {}
+
+    @staticmethod
+    def _build_current_workflow_llm_attachment(
+        workflow: Mapping[str, Any],
+        *,
+        goal: str,
+        request: str = "",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        for key in (
+            "workflowId",
+            "name",
+            "category",
+            "description",
+            "tags",
+            "status",
+            "executionProfile",
+            "workflowConfig",
+            "universeSpec",
+            "dataSubscriptionSpec",
+            "nodes",
+            "edges",
+            "outputNodeId",
+            "outputContract",
+            "metadata",
+        ):
+            if key in workflow:
+                payload[key] = copy.deepcopy(workflow[key])
+        nodes = payload.get("nodes")
+        edges = payload.get("edges")
+        request_text = request.casefold().strip()
+        if request_text and isinstance(nodes, list) and isinstance(edges, list):
+            matched_ids = {
+                str(node.get("nodeId") or "")
+                for node in nodes
+                if isinstance(node, Mapping)
+                and any(
+                    candidate and candidate.casefold() in request_text
+                    for candidate in (
+                        str(node.get("nodeId") or "").strip(),
+                        str(node.get("type") or "").strip(),
+                        str(node.get("title") or "").strip(),
+                    )
+                )
+            }
+            if matched_ids:
+                selected_edges = [
+                    edge
+                    for edge in edges
+                    if isinstance(edge, Mapping)
+                    and (
+                        str(edge.get("fromNodeId") or "") in matched_ids
+                        or str(edge.get("toNodeId") or "") in matched_ids
+                    )
+                ]
+                selected_ids = set(matched_ids)
+                for edge in selected_edges:
+                    selected_ids.add(str(edge.get("fromNodeId") or ""))
+                    selected_ids.add(str(edge.get("toNodeId") or ""))
+                payload["nodes"] = [
+                    node
+                    for node in nodes
+                    if isinstance(node, Mapping) and str(node.get("nodeId") or "") in selected_ids
+                ]
+                payload["edges"] = selected_edges
+        runtime_specs = workflow.get("runtimeSpecs")
+        if isinstance(runtime_specs, Mapping):
+            selected_runtime: dict[str, Any] = {}
+            runtime_keys_by_goal = {
+                "risk_spec": ("riskSpec",),
+                "ee_spec": ("eeSpec",),
+                "runtime_review": ("riskSpec", "eeSpec", "orderSpec"),
+            }
+            for key in runtime_keys_by_goal.get(goal, ()):
+                if key in runtime_specs:
+                    selected_runtime[key] = copy.deepcopy(runtime_specs[key])
+            if selected_runtime:
+                payload["runtimeSpecs"] = selected_runtime
+        if goal == "runtime_review" and "simulationSpec" in workflow:
+            payload["simulationSpec"] = copy.deepcopy(workflow["simulationSpec"])
+        return payload
+
+    @staticmethod
+    def _build_workflow_spec_summary_llm(summary: Mapping[str, Any], *, goal: str) -> dict[str, Any]:
+        payload = copy.deepcopy(dict(summary))
+        required_fields = payload.get("requiredTopLevelFields")
+        if isinstance(required_fields, list):
+            payload["requiredTopLevelFields"] = [
+                key for key in required_fields if key not in {"runtimeSpecs", "simulationSpec"}
+            ]
+        if goal == "runtime_review":
+            return payload
+        runtime_specs = payload.get("runtimeSpecs")
+        if goal == "risk_spec" and isinstance(runtime_specs, Mapping):
+            payload["runtimeSpecs"] = {"riskSpec": copy.deepcopy(runtime_specs.get("riskSpec"))}
+        elif goal == "ee_spec" and isinstance(runtime_specs, Mapping):
+            payload["runtimeSpecs"] = {"eeSpec": copy.deepcopy(runtime_specs.get("eeSpec"))}
+        else:
+            payload.pop("runtimeSpecs", None)
+        payload.pop("simulationSpec", None)
+        payload["safety"] = [
+            "Generated graph drafts use server-owned default Risk, EE, Order, and Simulation templates unless the request targets those specs.",
+            "Node and edge contracts must remain structurally executable before backtest or simulation.",
+        ]
+        return payload
+
     @staticmethod
     def _build_workflow_spec_summary() -> dict[str, Any]:
         supported_risk_rule_types = sorted(SUPPORTED_RUNTIME_RISK_RULE_TYPES - UNIMPLEMENTED_RISK_SPEC_SETTINGS)
@@ -2347,9 +2713,9 @@ class AgentsService:
                 "simulationSpec",
             ],
             "graphContract": {
-                "preferredFlow": "source.market_bars/input.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch",
-                "requiredFlow": "source.market_bars/input.market_bars -> feature/decision nodes -> execution.trade_signal_batch",
-                "requiredMarketDataSourceNodeTypes": ["source.market_bars", "input.market_bars"],
+                "preferredFlow": "source.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch",
+                "requiredFlow": "source.market_bars -> feature/decision nodes -> execution.trade_signal_batch",
+                "requiredMarketDataSourceNodeTypes": ["source.market_bars"],
                 "requiredMarketDataEdge": {
                     "toNodeType": ["feature.indicator_pack"],
                     "toInputKey": "bars",
@@ -2369,6 +2735,14 @@ class AgentsService:
                 "generatedWorkflowNodeTypes": "Use node types from node_registry.json; agent-created research/backtest workflows use feature.indicator_pack plus decision.signal_rule_engine for vectorized signal computation.",
                 "codedSignalMigration": "Existing coded signal logic maps to feature.indicator_pack plus decision.signal_rule_engine, with unsupported residual logic recorded in notes/migrationDiff.requiresReview.",
                 "nodeConfigRequirements": {
+                    "feature.indicator_pack": {
+                        "featureRefs": (
+                            "Feature names usable by decision.signal_rule_engine must be explicit output keys from the feature_set. "
+                            "Declare custom indicator outputs in config.featureOutputs, config.outputFeatures, config.indicators[].outputs, "
+                            "config.features[].outputs, or config.derivedFeatures keys. If a feature ref is not declared or computable, do not "
+                            "invent it; record the unsupported logic in migrationDiff.requiresReview instead."
+                        )
+                    },
                     "decision.signal_rule_engine": {
                         "required": ["config.version", "config.entryRules"],
                         "version": "Must be signal_rule_engine.dsl.v1.",
@@ -2376,6 +2750,7 @@ class AgentsService:
                             "Required machine-executable DSL rules; at least one rule must be enabled or omit enabled. "
                             "Each enabled rule needs id, left operand, operator, and right operand where needed. "
                             "Feature operands must be objects like {\"type\":\"feature\",\"ref\":\"starRating\"}; never use key/name for feature operands. "
+                            "The ref value must match a built-in feature name or a declared feature.indicator_pack output key. "
                             "Supported operands are feature, bar, constant, and parameter; supported operators are gt/gte/lt/lte/eq/neq/"
                             "crosses_above/crosses_below/rising/falling/is_true/is_false."
                         ),
@@ -2389,7 +2764,7 @@ class AgentsService:
                 "timeframeRules": {
                     "validExamples": ["1m", "5m", "15m", "1h", "1d"],
                     "disallowedPlaceholders": ["chart_timeframe", "timeframe", "primary_timeframe"],
-                    "sourceOfTruth": "source.market_bars/input.market_bars and dataSubscriptionSpec.subscriptions are the only business source for workflow timeframe.",
+                    "sourceOfTruth": "source.market_bars and dataSubscriptionSpec.subscriptions are the only business source for workflow timeframe.",
                     "derivedFields": [
                         "executionProfile.timeframe",
                         "executionProfile.subscriptionTargets[].timeframe",
@@ -2491,7 +2866,7 @@ class AgentsService:
     def _build_prompt_node_registry() -> list[dict[str, Any]]:
         registry: list[dict[str, Any]] = []
         for node_type in sorted(WORKFLOW_NODE_TYPES):
-            if node_type == "decision.coded_signal" or node_type in UNIMPLEMENTED_WORKFLOW_NODE_TYPES:
+            if node_type in _PROMPT_EXCLUDED_WORKFLOW_NODE_TYPES:
                 continue
             output_type = _PROMPT_NODE_OUTPUT_CONTRACT_BY_TYPE.get(node_type, "generic_object")
             compatible_paths = _PROMPT_NODE_OUTPUT_FROM_PATHS.get(output_type, ("$",))
@@ -2513,6 +2888,14 @@ class AgentsService:
             )
         return registry
 
+    @staticmethod
+    def _is_prompt_node_registry_item_allowed(item: Mapping[str, Any]) -> bool:
+        node_type = str(item.get("nodeType") or item.get("node_type") or "").strip()
+        if not node_type or node_type in _PROMPT_EXCLUDED_WORKFLOW_NODE_TYPES:
+            return False
+        status = str(item.get("status") or "").strip().lower()
+        return status not in {"disabled", "deprecated", "未实现"}
+
     def _build_workflow_evaluation_llm_variables(
         self,
         session: AgentChatSession,
@@ -2523,24 +2906,26 @@ class AgentsService:
         variables = self._build_llm_variables(session)
         workflow_goal = self._latest_workflow_command_goal(session)
         files = list(variables.get("files") or [])
+        current_workflow_attachment = self._build_current_workflow_llm_attachment(
+            current_workflow,
+            goal=workflow_goal,
+            request=str(variables.get("latest_user_request") or ""),
+        )
         files.append(
             {
                 "name": "current_workflow.json",
-                "content": json.dumps(current_workflow, ensure_ascii=False, indent=2),
+                "content": json.dumps(current_workflow_attachment, ensure_ascii=False, indent=2),
                 "mime_type": "application/json",
             }
         )
         files.append(
             {
-                "name": "workflow_schema.json",
-                "content": json.dumps(self._workflow_schema, ensure_ascii=False, indent=2),
-                "mime_type": "application/schema+json",
-            }
-        )
-        files.append(
-            {
                 "name": "workflow_spec_summary.json",
-                "content": json.dumps(self._workflow_spec_summary, ensure_ascii=False, indent=2),
+                "content": json.dumps(
+                    self._build_workflow_spec_summary_llm(self._workflow_spec_summary, goal=workflow_goal),
+                    ensure_ascii=False,
+                    indent=2,
+                ),
                 "mime_type": "application/json",
             }
         )
@@ -3100,13 +3485,30 @@ class AgentsService:
                 actions=self._build_contextual_actions(session),
                 state="awaiting_manual_workflow_revision",
             )
+        workflow_patch = self._extract_workflow_patch_content(payload)
         workflow_content = self._extract_workflow_content(payload)
+        current_workflow_for_diff: Mapping[str, Any] | None = None
+        if isinstance(workflow_patch, Mapping):
+            try:
+                current_detail = await self._resolve_current_workflow_detail(session, workflow_id)
+                current_workflow = current_detail.get("workflow")
+            except Exception:
+                current_workflow = None
+            if not isinstance(current_workflow, Mapping):
+                return await self._append_assistant_message(
+                    session,
+                    content="手工 `Workflow` patch 导入失败：无法读取当前 workflow 作为 patch 基线。",
+                    actions=self._build_contextual_actions(session),
+                    state="awaiting_manual_workflow_revision",
+                )
+            current_workflow_for_diff = current_workflow
+            workflow_content = self._apply_workflow_patch(current_workflow, workflow_patch, workflow_id=workflow_id)
         if not isinstance(workflow_content, Mapping):
             if self._looks_like_workflow_evaluation_payload(payload):
                 return await self._apply_manual_workflow_evaluation(session, payload)
             return await self._append_assistant_message(
                 session,
-                content="手工 `Workflow` 导入失败：JSON 顶层必须是 workflow 对象，或包含 `workflow` 对象。",
+                content="手工 `Workflow` 导入失败：JSON 顶层必须是 workflow 对象、包含 `workflow` 对象，或包含 `patch` 对象。",
                 actions=self._build_contextual_actions(session),
                 state="awaiting_manual_workflow_revision",
             )
@@ -3132,14 +3534,15 @@ class AgentsService:
             **validation,
             "riskEeValidation": runtime_validation,
         }
-        try:
-            current_detail = await self._resolve_current_workflow_detail(session, workflow_id)
-            current_workflow = current_detail.get("workflow")
-        except Exception:
-            current_workflow = None
+        if current_workflow_for_diff is None:
+            try:
+                current_detail = await self._resolve_current_workflow_detail(session, workflow_id)
+                current_workflow_for_diff = current_detail.get("workflow") if isinstance(current_detail.get("workflow"), Mapping) else None
+            except Exception:
+                current_workflow_for_diff = None
         diff_summary = (
-            self._build_revision_diff_summary(current_workflow, workflow_content)
-            if isinstance(current_workflow, Mapping)
+            self._build_revision_diff_summary(current_workflow_for_diff, workflow_content)
+            if isinstance(current_workflow_for_diff, Mapping)
             else {"changed": True, "changedPaths": [], "changedPathCount": 0, "summary": "Manual workflow JSON validated."}
         )
         artifacts = [
@@ -3449,6 +3852,100 @@ class AgentsService:
             return payload
         return None
 
+    @staticmethod
+    def _extract_workflow_patch_content(payload: Any) -> Mapping[str, Any] | None:
+        if not isinstance(payload, Mapping):
+            return None
+        for key in ("patch", "workflowPatch", "workflow_patch"):
+            value = payload.get(key)
+            if isinstance(value, Mapping):
+                return value
+        if isinstance(payload.get("workflow"), Mapping):
+            return None
+        patch_keys = {
+            "nodes",
+            "edges",
+            "outputNodeId",
+            "outputContract",
+            "runtimeSpecs",
+            "simulationSpec",
+            "executionProfile",
+            "workflowConfig",
+            "universeSpec",
+            "dataSubscriptionSpec",
+            "metadata",
+        }
+        if any(key in payload for key in patch_keys):
+            return payload
+        return None
+
+    @classmethod
+    def _merge_workflow_patch_value(cls, current: Any, patch: Any) -> Any:
+        if isinstance(current, Mapping) and isinstance(patch, Mapping):
+            merged = copy.deepcopy(dict(current))
+            for key, value in patch.items():
+                if key == "_delete":
+                    continue
+                merged[key] = cls._merge_workflow_patch_value(merged.get(key), value)
+            return merged
+        return copy.deepcopy(patch)
+
+    @classmethod
+    def _merge_workflow_patch_items(
+        cls,
+        current_items: Any,
+        patch_items: Any,
+        *,
+        identity_keys: tuple[str, ...],
+    ) -> list[Any]:
+        current = copy.deepcopy(current_items) if isinstance(current_items, list) else []
+        if not isinstance(patch_items, list):
+            return copy.deepcopy(patch_items)
+
+        def identity(item: Any) -> tuple[str, ...] | None:
+            if not isinstance(item, Mapping):
+                return None
+            values = tuple(str(item.get(key) or "") for key in identity_keys)
+            return values if all(values) else None
+
+        positions = {item_id: index for index, item in enumerate(current) if (item_id := identity(item)) is not None}
+        deleted: set[int] = set()
+        for item_patch in patch_items:
+            item_id = identity(item_patch)
+            if item_id is None:
+                current.append(copy.deepcopy(item_patch))
+                continue
+            position = positions.get(item_id)
+            if bool(item_patch.get("_delete")):
+                if position is not None:
+                    deleted.add(position)
+                continue
+            if position is None:
+                positions[item_id] = len(current)
+                current.append(cls._merge_workflow_patch_value({}, item_patch))
+            else:
+                current[position] = cls._merge_workflow_patch_value(current[position], item_patch)
+        return [item for index, item in enumerate(current) if index not in deleted]
+
+    @classmethod
+    def _apply_workflow_patch(cls, current_workflow: Mapping[str, Any], patch: Mapping[str, Any], *, workflow_id: str) -> dict[str, Any]:
+        workflow = copy.deepcopy(dict(current_workflow))
+        workflow["workflowId"] = workflow_id
+        for key, value in patch.items():
+            if key in {"workflowId", "workflow_id", "_delete"}:
+                continue
+            if key == "nodes":
+                workflow[key] = cls._merge_workflow_patch_items(
+                    workflow.get(key), value, identity_keys=("nodeId",)
+                )
+            elif key == "edges":
+                workflow[key] = cls._merge_workflow_patch_items(
+                    workflow.get(key), value, identity_keys=("fromNodeId", "toNodeId", "toInputKey")
+                )
+            else:
+                workflow[key] = cls._merge_workflow_patch_value(workflow.get(key), value)
+        return workflow
+
     def _normalize_workflow_draft_payload(
         self,
         workflow_payload: Mapping[str, Any],
@@ -3476,6 +3973,29 @@ class AgentsService:
         self._normalize_workflow_payload_symbols(workflow)
         self._normalize_signal_rule_engine_feature_edges(workflow)
         return self._strip_removed_workflow_metadata(workflow)
+
+    def _apply_generated_workflow_template_defaults(
+        self,
+        workflow_payload: Mapping[str, Any],
+        *,
+        strategy_intent: Mapping[str, Any],
+        workflow_id: str,
+        workflow_name: str,
+    ) -> dict[str, Any]:
+        template = self._build_workflow_from_strategy_intent(
+            strategy_intent,
+            workflow_id=workflow_id,
+            name=workflow_name,
+        )
+        merged = copy.deepcopy(template)
+        for key, value in workflow_payload.items():
+            if key == "runtimeSpecs" and isinstance(value, Mapping):
+                runtime_specs = dict(merged.get("runtimeSpecs") or {})
+                runtime_specs.update(copy.deepcopy(dict(value)))
+                merged[key] = runtime_specs
+                continue
+            merged[key] = copy.deepcopy(value)
+        return merged
 
     @staticmethod
     def _strip_removed_workflow_metadata(workflow: Mapping[str, Any]) -> dict[str, Any]:
@@ -3739,7 +4259,11 @@ class AgentsService:
         response = await self._strategy_studio_request(session, "GET", "/strategy-studio/node-registry")
         items = response.get("items")
         if isinstance(items, list):
-            return [item for item in items if isinstance(item, Mapping)]
+            return [
+                dict(item)
+                for item in items
+                if isinstance(item, Mapping) and self._is_prompt_node_registry_item_allowed(item)
+            ]
         return []
 
     async def _fetch_workflow_detail(self, session: AgentChatSession, workflow_id: str) -> dict[str, Any]:

@@ -200,9 +200,10 @@ type TemplateHoverDetail = {
 };
 
 const UNIMPLEMENTED_STATUS = '未实现';
+const HIDDEN_NODE_REGISTRY_STATUSES = new Set(['disabled', 'deprecated', UNIMPLEMENTED_STATUS]);
 
 const isUnimplementedStatus = (status: unknown): boolean => (
-  typeof status === 'string' && status.trim() === UNIMPLEMENTED_STATUS
+  typeof status === 'string' && HIDDEN_NODE_REGISTRY_STATUSES.has(status.trim().toLowerCase())
 );
 
 const asPlainRecord = (value: unknown): Record<string, unknown> | null => {
@@ -5508,8 +5509,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         setValidationResult(response);
         setWorkflowDraft(response.normalizedWorkflow);
         setWorkflowDesignerDirtyFromBackend(Boolean(response.isDirty));
-        const blockingIssue = response.issues.find((issue) => issue.severity === 'error');
-        setError(blockingIssue?.message ?? null);
+        setError(null);
         return response;
       } catch (patchError) {
         setError(patchError instanceof Error ? patchError.message : 'Failed to update workflow designer.');
@@ -5733,18 +5733,26 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   };
 
   const applyBackendWorkflowDraft = useCallback(
-    (response: StudioWorkflowValidateResponse): boolean => {
+    (response: StudioWorkflowValidateResponse, options: { allowValidationIssues?: boolean; notifyValidationIssues?: boolean } = {}): boolean => {
       setValidationResult(response);
-      if (!response.ok || response.issues.some((issue) => issue.severity === 'error')) {
-        setError(response.issues.find((issue) => issue.severity === 'error')?.message ?? 'Workflow validation failed.');
+      const blockingIssue = response.issues.find((issue) => issue.severity === 'error');
+      if ((!response.ok || blockingIssue) && !options.allowValidationIssues) {
+        setError(blockingIssue?.message ?? 'Workflow validation failed.');
         return false;
       }
       setWorkflowDraft(response.normalizedWorkflow);
       setWorkflowDesignerDirtyFromBackend(Boolean(response.isDirty));
       setError(null);
+      if (blockingIssue && options.notifyValidationIssues) {
+        dispatch(addToast({
+          message: blockingIssue.message || 'Workflow draft has validation issues. Review Checks before saving.',
+          variant: 'warning',
+          duration: 5000
+        }));
+      }
       return true;
     },
-    []
+    [dispatch]
   );
 
   const applySelectedNodeConfigPatch = useCallback(
@@ -5759,7 +5767,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           key: payload.key ?? null,
           value: payload.value
         });
-        return applyBackendWorkflowDraft(response);
+        return applyBackendWorkflowDraft(response, { allowValidationIssues: true, notifyValidationIssues: true });
       } catch (patchError) {
         setError(patchError instanceof Error ? patchError.message : 'Failed to update node config.');
         return false;
