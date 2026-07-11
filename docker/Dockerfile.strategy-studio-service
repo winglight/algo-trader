@@ -37,6 +37,7 @@ COPY src/config.py ./src/config.py
 COPY src/strategy_studio_service ./src/strategy_studio_service
 COPY src/common ./src/common
 COPY src/app_logging ./src/app_logging
+COPY src/redis_client ./src/redis_client
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
