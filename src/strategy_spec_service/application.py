@@ -327,7 +327,10 @@ def create_app(
         market_data_client: MarketDataServiceClient | None = None
 
         def _orders_client_factory(resolver: ServiceConfigResolver) -> OrderServiceClient:
-            client = OrderServiceClient("", timeout=settings.orders_request_timeout)
+            client = OrderServiceClient(
+                settings.orders_service_url or "",
+                timeout=settings.orders_request_timeout,
+            )
             endpoint = resolver.endpoint
             if endpoint is not None:
                 client.set_base_url_resolver(endpoint.resolve)
@@ -336,7 +339,7 @@ def create_app(
         def _risk_client_factory(resolver: ServiceConfigResolver) -> RiskServiceClient:
             endpoint = resolver.endpoint
             return RiskServiceClient(
-                "",
+                settings.risk_service_url or "",
                 timeout=settings.risk_request_timeout,
                 base_url_resolver=endpoint.resolve if endpoint is not None else None,
             )
@@ -346,8 +349,8 @@ def create_app(
         ) -> MarketDataServiceClient:
             endpoint = resolver.endpoint
             return MarketDataServiceClient(
-                "",
-                timeout=10.0,
+                settings.market_data_service_url or "",
+                timeout=settings.market_data_request_timeout,
                 base_url_resolver=endpoint.resolve if endpoint is not None else None,
             )
 
@@ -409,16 +412,19 @@ def create_app(
                     service_name="orders",
                     state_attr="orders_client",
                     factory=_orders_client_factory,
+                    explicit_base_url=settings.orders_service_url,
                 ),
                 DiscoveredServiceClientSpec(
                     service_name="risk",
                     state_attr="risk_client",
                     factory=_risk_client_factory,
+                    explicit_base_url=settings.risk_service_url,
                 ),
                 DiscoveredServiceClientSpec(
                     service_name="market-data",
                     state_attr="market_data_client",
                     factory=_market_data_client_factory,
+                    explicit_base_url=settings.market_data_service_url,
                     metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"),
                 ),
             ),

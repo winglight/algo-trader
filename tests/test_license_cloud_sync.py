@@ -834,7 +834,7 @@ def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(
     assert state["runtime_lease"]["cloud_lease_id"] == "lease_cloud"
 
 
-def test_service_registration_requires_active_runtime_lease_for_non_bootstrap_services(
+def test_service_registration_remains_available_for_discovery_when_binding_is_recoverable(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -851,7 +851,7 @@ def test_service_registration_requires_active_runtime_lease_for_non_bootstrap_se
     )
 
     assert manager.is_service_allowed("api", purpose="registration") is True
-    assert manager.is_service_allowed("orders", purpose="registration") is False
+    assert manager.is_service_allowed("orders", purpose="registration") is True
 
     active = manager.load_state()
     active["license_state"] = "active"
@@ -867,7 +867,42 @@ def test_service_registration_requires_active_runtime_lease_for_non_bootstrap_se
     grace = manager.load_state()
     grace["license_state"] = "grace_offline"
     manager.save_state(grace)
+    assert manager.is_service_allowed("orders", purpose="registration") is True
+
+    revoked = manager.load_state()
+    revoked["license_state"] = "revoked"
+    manager.save_state(revoked)
     assert manager.is_service_allowed("orders", purpose="registration") is False
+
+
+def test_strategy_spec_license_expands_required_local_dependencies(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager.save_state(
+        {
+            **license_state._default_state(),
+            "license_state": "active",
+            "allowed_services": ["strategy_spec"],
+            "runtime_lease": {
+                "cloud_lease_id": "lease_cloud",
+                "expires_at": (datetime.now(timezone.utc) + timedelta(hours=6)).isoformat(),
+                "offline_hard_deadline_at": (
+                    datetime.now(timezone.utc) + timedelta(days=7)
+                ).isoformat(),
+            },
+        }
+    )
+
+    snapshot = manager.snapshot()
+    allowed = set(snapshot["allowed_services"])
+    assert {"strategy_spec", "risk", "market_data", "orders", "broker_runner"} <= allowed
+    assert manager.is_service_allowed("strategy-spec") is True
+    assert manager.is_service_allowed("risk") is True
+    assert manager.is_service_allowed("market-data") is True
 
 
 def test_expired_online_lease_keeps_bound_runtime_available_until_hard_deadline(
@@ -1051,7 +1086,7 @@ def test_runtime_lease_cache_refreshes_redis_ttl_after_cloud_update(tmp_path: Pa
     assert 0 < ttl <= 24 * 3600
     payload = json.loads(raw_payload)
     assert payload["environment_id"] == "env_redis"
-    assert payload["allowed_services"] == ["risk"]
+    assert payload["allowed_services"] == ["risk", "market_data", "broker_runner"]
     assert "runtime_access_token" not in raw_payload
 
 
@@ -1093,4 +1128,4 @@ def test_runtime_lease_cache_recovers_missing_local_state(tmp_path: Path, monkey
     assert asyncio.run(recovered.restore_runtime_state_from_cache(redis)) is True
     state = recovered.load_state()
     assert state["environment_id"] == "env_cached"
-    assert state["allowed_services"] == ["risk"]
+    assert state["allowed_services"] == ["risk", "market_data", "broker_runner"]

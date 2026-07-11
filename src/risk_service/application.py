@@ -562,7 +562,7 @@ def create_app(
         ) -> MarketDataSubscriptionBootstrapper:
             endpoint = resolver.endpoint
             return MarketDataSubscriptionBootstrapper(
-                "",
+                settings.market_data_rest_base_url or "",
                 timeout=settings.market_data_rest_timeout,
                 base_url_resolver=endpoint.resolve if endpoint else None,
             )
@@ -652,6 +652,7 @@ def create_app(
                     service_name=settings.market_data_service_name,
                     state_attr="market_data_helper",
                     factory=_market_data_helper_factory,
+                    explicit_base_url=settings.market_data_rest_base_url,
                     metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"),
                     channel_prefix=settings.market_data_channel_prefix,
                     channels=market_data_channels,
@@ -696,6 +697,7 @@ def create_app(
             or ServiceConfigResolver(
                 settings.market_data_service_name,
                 metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"),
+                explicit_base_url=settings.market_data_rest_base_url,
                 explicit_channel_prefix=settings.market_data_channel_prefix,
                 explicit_channels=market_data_channels,
             )

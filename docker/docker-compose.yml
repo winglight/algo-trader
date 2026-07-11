@@ -228,6 +228,9 @@ services:
       - ../:/app
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+      ORDERS_SERVICE_URL: http://orders-service:8101
+      RISK_SERVICE_URL: http://risk-service:8103
+      MARKET_DATA_SERVICE_URL: http://market-data-service:8102
     command: ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
     restart: unless-stopped
     networks:
