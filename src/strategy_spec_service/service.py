@@ -386,6 +386,11 @@ class StrategySpecService:
                 snapshots=snapshots,
             )
             if not isinstance(snapshot, Mapping):
+                if stream == "bars" and not self._bar_binding_market_window(
+                    binding,
+                    now=datetime.now(timezone.utc),
+                )[0]:
+                    continue
                 if self._binding_realtime_required(binding):
                     return False
                 if self._binding_has_current_processed_bar(
@@ -401,6 +406,11 @@ class StrategySpecService:
                 owner_id=owner_id,
             )
             if subscriber is None:
+                if stream == "bars" and not self._bar_binding_market_window(
+                    binding,
+                    now=datetime.now(timezone.utc),
+                )[0]:
+                    continue
                 if self._binding_realtime_required(binding):
                     return False
                 if self._binding_has_current_processed_bar(
@@ -447,6 +457,8 @@ class StrategySpecService:
                 owner_id=owner_id,
             )
             if not isinstance(subscriber, Mapping):
+                if not self._bar_binding_market_window(binding, now=now)[0]:
+                    continue
                 if self._binding_realtime_required(binding):
                     return False
                 if self._binding_has_current_processed_bar(
@@ -699,6 +711,11 @@ class StrategySpecService:
                 snapshots=snapshots,
             )
             if not isinstance(snapshot, Mapping):
+                if stream == "bars" and not self._bar_binding_market_window(
+                    binding,
+                    now=now,
+                )[0]:
+                    continue
                 if self._binding_has_current_processed_bar(
                     deployment,
                     binding,
@@ -713,6 +730,11 @@ class StrategySpecService:
                 owner_id=owner_id,
             )
             if not isinstance(subscriber, Mapping):
+                if stream == "bars" and not self._bar_binding_market_window(
+                    binding,
+                    now=now,
+                )[0]:
+                    continue
                 if self._binding_has_current_processed_bar(
                     deployment,
                     binding,
@@ -3308,6 +3330,49 @@ class StrategySpecService:
             and any(symbol == root or symbol.startswith(root) for root in _CME_INDEX_FUTURE_ROOTS)
         )
 
+    @classmethod
+    def _bar_binding_market_window(
+        cls,
+        binding: Mapping[str, Any],
+        *,
+        now: datetime,
+    ) -> tuple[bool, datetime | None]:
+        symbol = str(binding.get("symbol") or "").strip().upper() or None
+        exchange = str(binding.get("exchange") or "").strip().upper() or None
+        sec_type = (
+            str(binding.get("secType") or binding.get("sec_type") or "").strip().upper()
+            or None
+        )
+        try:
+            market_open = is_market_open(
+                now,
+                symbol=symbol,
+                exchange=exchange,
+                sec_type=sec_type,
+            )
+        except Exception:
+            LOGGER.exception(
+                "Failed to evaluate market hours for Strategy Spec bar binding",
+                extra={"symbol": symbol, "exchange": exchange, "sec_type": sec_type},
+            )
+            return True, None
+        if market_open:
+            return True, None
+        try:
+            next_open = next_market_open(
+                now,
+                symbol=symbol,
+                exchange=exchange,
+                sec_type=sec_type,
+            )
+        except Exception:
+            LOGGER.exception(
+                "Failed to resolve next market open for Strategy Spec bar binding",
+                extra={"symbol": symbol, "exchange": exchange, "sec_type": sec_type},
+            )
+            return False, None
+        return False, next_open.astimezone(timezone.utc)
+
     @staticmethod
     def _latest_cme_daily_close_before(now: datetime) -> datetime:
         current = now.astimezone(_TRADING_TIMEZONE)
@@ -3335,6 +3400,9 @@ class StrategySpecService:
         reference_at: datetime | None,
         now: datetime,
     ) -> bool:
+        market_open, _next_open = cls._bar_binding_market_window(binding, now=now)
+        if not market_open:
+            return False
         if reference_at is None:
             return True
         interval = cls._timeframe_interval_delta(
@@ -8347,6 +8415,13 @@ class StrategySpecService:
                 binding,
                 latest_bar_at=latest_bar_at_for_processed,
             )
+            market_open = True
+            next_market_open_at: datetime | None = None
+            if stream == "bars":
+                market_open, next_market_open_at = self._bar_binding_market_window(
+                    binding,
+                    now=now_utc,
+                )
             live_pushed_at = pushed_at
             inferred_from_processed_bar = (
                 stream == "bars"
@@ -8420,12 +8495,18 @@ class StrategySpecService:
             )
             if stream == "bars" and not processed_update_due:
                 processing_lag_seconds = 0
+            if stream == "bars" and not market_open:
+                staleness_seconds = 0
+                processing_lag_seconds = 0
             occurred_at = processed_at or pushed_at or last_heartbeat_at or subscribed_at or now_utc
             severity = "info"
             event_name = "subscription.active"
             if not snapshots_available:
                 severity = "warning"
                 event_name = "subscription.snapshot_unavailable"
+            elif stream == "bars" and not market_open:
+                event_name = "subscription.market_closed"
+                severity = "info"
             elif snapshot is None and not inferred_from_processed_bar:
                 severity = "warning"
                 event_name = "subscription.missing"
@@ -8444,6 +8525,8 @@ class StrategySpecService:
             status = (
                 "unknown"
                 if not snapshots_available
+                else "idle"
+                if stream == "bars" and not market_open
                 else "missing"
                 if snapshot is None and not inferred_from_processed_bar
                 else "stale"
@@ -8455,16 +8538,23 @@ class StrategySpecService:
             effective_recovery_status = recovery_status
             if status == "active" and recovery_status != _SUBSCRIPTION_RECOVERY_RECOVERED:
                 effective_recovery_status = _SUBSCRIPTION_RECOVERY_NONE
-            reason = self._describe_subscription_health_reason(
-                binding=binding,
-                snapshot={} if inferred_from_processed_bar else snapshot,
-                snapshots_available=snapshots_available,
-                historical_count=historical_count,
-                has_live_push=has_live_push,
-                sibling_push_detected=bool(symbol and sibling_push_by_symbol.get(symbol)),
-                update_due=source_update_due or processed_update_due,
-                recovery_status=effective_recovery_status,
-            )
+            if stream == "bars" and not market_open:
+                next_open_text = next_market_open_at.isoformat() if next_market_open_at else "unknown"
+                reason = (
+                    f"{timeframe or 'bars'} 市场当前关闭，订阅延迟检查已暂停；"
+                    f"将在 {next_open_text} 开市后恢复检查。"
+                )
+            else:
+                reason = self._describe_subscription_health_reason(
+                    binding=binding,
+                    snapshot={} if inferred_from_processed_bar else snapshot,
+                    snapshots_available=snapshots_available,
+                    historical_count=historical_count,
+                    has_live_push=has_live_push,
+                    sibling_push_detected=bool(symbol and sibling_push_by_symbol.get(symbol)),
+                    update_due=source_update_due or processed_update_due,
+                    recovery_status=effective_recovery_status,
+                )
             if reason is None and stream == "bars" and history_update_due:
                 last_bar_at = (
                     cached_history.get("lastBarAt")
@@ -8534,6 +8624,12 @@ class StrategySpecService:
                         "processedUpdateDue": processed_update_due,
                         "historyUpdateDue": history_update_due,
                         "openNewerBarPending": open_newer_bar_pending,
+                        "marketOpen": market_open if stream == "bars" else None,
+                        "nextMarketOpenAt": (
+                            next_market_open_at.isoformat()
+                            if next_market_open_at is not None
+                            else None
+                        ),
                         "status": status,
                         "reason": reason,
                         "recoveryStatus": effective_recovery_status,
