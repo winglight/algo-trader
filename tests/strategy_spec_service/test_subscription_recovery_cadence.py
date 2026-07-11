@@ -59,6 +59,15 @@ class _SnapshotMarketDataClient:
         ]
 
 
+def _freeze_service_datetime(monkeypatch: pytest.MonkeyPatch, current: datetime) -> None:
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return current.astimezone(tz) if tz else current.replace(tzinfo=None)
+
+    monkeypatch.setattr("src.strategy_spec_service.service.datetime", _FixedDateTime)
+
+
 def test_subscription_recovery_interval_uses_shortest_bar_timeframe() -> None:
     interval = StrategySpecService._market_data_subscription_recovery_interval_seconds(
         {
@@ -263,6 +272,20 @@ def test_bar_update_is_due_after_own_timeframe() -> None:
     )
 
 
+def test_bar_update_is_not_due_when_market_is_closed_after_friday_close() -> None:
+    pushed_at = datetime(2026, 7, 11, 0, 22, tzinfo=timezone.utc)
+    after_friday_close = pushed_at + timedelta(hours=3)
+
+    assert (
+        StrategySpecService._bar_binding_update_due(
+            {"stream": "bars", "symbol": "MNQ", "timeframe": "5m"},
+            reference_at=pushed_at,
+            now=after_friday_close,
+        )
+        is False
+    )
+
+
 def test_cme_daily_update_is_not_due_during_sunday_evening_session() -> None:
     friday_close = datetime(2026, 6, 26, 21, 0, tzinfo=timezone.utc)
     sunday_evening = datetime(2026, 6, 29, 1, 20, tzinfo=timezone.utc)
@@ -353,6 +376,96 @@ def test_cme_daily_active_summary_zeroes_weekend_processing_lag(monkeypatch: pyt
     assert summaries[0]["payload"]["processedUpdateDue"] is False
 
 
+def test_cme_intraday_summary_pauses_staleness_after_friday_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = StrategySpecService(market_data_client=object())
+    pushed_at = datetime(2026, 7, 11, 0, 22, tzinfo=timezone.utc)
+    after_friday_close = pushed_at + timedelta(hours=3)
+    _freeze_service_datetime(monkeypatch, after_friday_close)
+    deployment = {
+        "deployment_id": 8,
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_5m": {
+            "symbol": "MNQ",
+            "timeframe": "bar_5m",
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "pushed_at": pushed_at.isoformat(),
+                }
+            ],
+        }
+    }
+
+    summaries = service._build_live_subscription_summaries(deployment, snapshots=snapshots)
+
+    assert summaries[0]["event_name"] == "subscription.market_closed"
+    assert summaries[0]["severity"] == "info"
+    assert summaries[0]["payload"]["status"] == "idle"
+    assert summaries[0]["payload"]["stalenessSeconds"] == 0
+    assert summaries[0]["payload"]["processingLagSeconds"] == 0
+    assert summaries[0]["payload"]["processedUpdateDue"] is False
+    assert summaries[0]["payload"]["marketOpen"] is False
+    assert summaries[0]["payload"]["nextMarketOpenAt"] is not None
+
+
+def test_cme_intraday_missing_snapshot_does_not_recover_after_friday_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = StrategySpecService(market_data_client=object())
+    after_friday_close = datetime(2026, 7, 11, 3, 22, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, after_friday_close)
+    deployment = {
+        "deployment_id": 8,
+        "status": "running",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "realtimeRequired": True,
+            }
+        ],
+    }
+
+    assert (
+        service._deployment_market_data_subscriptions_present(
+            deployment,
+            snapshots={},
+        )
+        is True
+    )
+    assert (
+        service._deployment_market_data_subscriptions_current(
+            deployment,
+            snapshots={},
+        )
+        is True
+    )
+    assert (
+        service._trigger_missing_market_data_subscription_recovery(
+            deployment,
+            snapshots={},
+        )
+        == "none"
+    )
+
+    summaries = service._build_live_subscription_summaries(deployment, snapshots={})
+
+    assert summaries[0]["event_name"] == "subscription.market_closed"
+    assert summaries[0]["payload"]["status"] == "idle"
+    assert summaries[0]["payload"]["marketOpen"] is False
+
+
 def test_present_but_stale_subscription_is_not_current() -> None:
     service = StrategySpecService(market_data_client=object())
     pushed_at = datetime.now(timezone.utc) - timedelta(minutes=7)
@@ -389,9 +502,10 @@ def test_present_but_stale_subscription_is_not_current() -> None:
     )
 
 
-def test_recent_push_is_not_current_when_runtime_has_not_processed_bar() -> None:
+def test_recent_push_is_not_current_when_runtime_has_not_processed_bar(monkeypatch: pytest.MonkeyPatch) -> None:
     service = StrategySpecService(market_data_client=object())
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 7, 10, 15, 0, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
     deployment = {
         "deployment_id": 8,
         "runtime_state": {
@@ -452,9 +566,10 @@ def test_recent_push_is_not_current_when_runtime_has_not_processed_bar() -> None
     assert summaries[0]["occurred_at"] == (now - timedelta(minutes=20)).isoformat()
 
 
-def test_recent_push_with_stale_history_snapshot_reports_stale() -> None:
+def test_recent_push_with_stale_history_snapshot_reports_stale(monkeypatch: pytest.MonkeyPatch) -> None:
     service = StrategySpecService(market_data_client=object())
-    now = datetime.now(timezone.utc).replace(microsecond=0)
+    now = datetime(2026, 7, 10, 15, 0, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
     deployment = {
         "deployment_id": 8,
         "subscription_bindings": [
@@ -498,9 +613,10 @@ def test_recent_push_with_stale_history_snapshot_reports_stale() -> None:
     assert "历史缓存最新 bar" in summaries[0]["payload"]["reason"]
 
 
-def test_processed_bar_newer_than_live_push_keeps_subscription_active() -> None:
+def test_processed_bar_newer_than_live_push_keeps_subscription_active(monkeypatch: pytest.MonkeyPatch) -> None:
     service = StrategySpecService(market_data_client=object())
-    now = datetime.now(timezone.utc).replace(microsecond=0)
+    now = datetime(2026, 7, 10, 15, 0, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
     processed_at = now - timedelta(minutes=20)
     pushed_at = processed_at - timedelta(hours=1)
     deployment = {
@@ -561,9 +677,10 @@ def test_processed_bar_newer_than_live_push_keeps_subscription_active() -> None:
     assert summaries[0]["payload"]["processedUpdateDue"] is False
 
 
-def test_current_subscription_requires_fresh_history_snapshot() -> None:
+def test_current_subscription_requires_fresh_history_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     service = StrategySpecService(market_data_client=object())
-    now = datetime.now(timezone.utc).replace(microsecond=0)
+    now = datetime(2026, 7, 10, 15, 0, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
     deployment = {
         "deployment_id": 8,
         "runtime_state": {
@@ -607,9 +724,10 @@ def test_current_subscription_requires_fresh_history_snapshot() -> None:
     )
 
 
-def test_recoverable_subscription_ignores_stale_history_when_subscriber_is_current() -> None:
+def test_recoverable_subscription_ignores_stale_history_when_subscriber_is_current(monkeypatch: pytest.MonkeyPatch) -> None:
     service = StrategySpecService(market_data_client=object())
-    now = datetime.now(timezone.utc).replace(microsecond=0)
+    now = datetime(2026, 7, 10, 15, 0, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
     deployment = {
         "deployment_id": 8,
         "subscription_bindings": [
@@ -648,9 +766,10 @@ def test_recoverable_subscription_ignores_stale_history_when_subscriber_is_curre
     assert recoverable == []
 
 
-def test_open_newer_hour_bar_does_not_make_processed_subscription_stale() -> None:
+def test_open_newer_hour_bar_does_not_make_processed_subscription_stale(monkeypatch: pytest.MonkeyPatch) -> None:
     service = StrategySpecService(market_data_client=object())
-    now = datetime.now(timezone.utc).replace(microsecond=0)
+    now = datetime(2026, 7, 10, 15, 20, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
     open_bar_at = now.replace(minute=0, second=0)
     processed_at = open_bar_at - timedelta(hours=1)
     deployment = {
@@ -864,8 +983,9 @@ async def test_unprocessed_live_push_defers_when_runtime_is_already_running() ->
 
 
 @pytest.mark.asyncio
-async def test_background_subscription_sync_wakes_unprocessed_live_push() -> None:
-    now = datetime.now(timezone.utc)
+async def test_background_subscription_sync_wakes_unprocessed_live_push(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 7, 10, 15, 0, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
     deployment = {
         "deployment_id": 8,
         "package_id": 7,
@@ -1091,8 +1211,12 @@ async def test_force_recovery_restarts_present_but_stale_subscription() -> None:
 
 
 @pytest.mark.asyncio
-async def test_missing_subscription_recovery_does_not_restart_existing_stale_stream() -> None:
-    pushed_at = datetime.now(timezone.utc) - timedelta(minutes=8)
+async def test_missing_subscription_recovery_does_not_restart_existing_stale_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 7, 10, 15, 0, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    pushed_at = now - timedelta(minutes=8)
     deployment = {
         "deployment_id": 8,
         "package_id": 7,
