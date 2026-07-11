@@ -27,6 +27,7 @@ class DiscoveredServiceClientSpec:
     service_name: str
     state_attr: str
     factory: ClientFactory
+    explicit_base_url: str | None = None
     metadata_keys: Sequence[str] = field(
         default_factory=lambda: ("rest_base_url", "api_url", "url")
     )
@@ -156,7 +157,7 @@ class DiscoveredServiceClientBootstrap:
                 spec.service_name,
                 discovery=self._discovery,
                 metadata_keys=spec.metadata_keys,
-                explicit_base_url=None,
+                explicit_base_url=spec.explicit_base_url,
                 explicit_channel_prefix=spec.channel_prefix,
                 explicit_channels=spec.channels,
             )

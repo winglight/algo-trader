@@ -1166,9 +1166,11 @@ def test_missing_signal_rule_engine_dsl_fails_with_explicit_message() -> None:
         )
 
 
-def test_quadratic_projection_signal_rule_engine_requires_dsl_or_workflow_rows() -> None:
+def test_quadratic_projection_signal_rule_engine_uses_full_workflow_rows() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(120)
+    expected = [None, {"timestamp": bars[1]["timestamp"], "action": "BUY"}]
+    runner._try_compute_full_workflow_signal_rows = lambda *_args, **_kwargs: expected  # type: ignore[method-assign]
 
     signals = runner._try_compute_fast_signals(
         _quadratic_projection_workflow(),
@@ -1176,7 +1178,7 @@ def test_quadratic_projection_signal_rule_engine_requires_dsl_or_workflow_rows()
         _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
     )
 
-    assert signals is None
+    assert signals == expected
 
 
 def test_tension_flow_bos_signal_rule_engine_requires_dsl_or_workflow_rows(monkeypatch: pytest.MonkeyPatch) -> None:

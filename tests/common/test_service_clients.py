@@ -108,3 +108,30 @@ async def test_discovered_service_client_bootstrap_uses_existing_discovery() -> 
     assert await bootstrap.ensure_once() is True
     assert state.service_discovery is discovery
     assert isinstance(state.orders_client, _Client)
+
+
+@pytest.mark.asyncio
+async def test_discovered_service_client_bootstrap_preserves_explicit_base_url() -> None:
+    state = _State()
+    discovery = _Discovery()
+
+    bootstrap = DiscoveredServiceClientBootstrap(
+        redis_manager=None,
+        app_state=state,
+        discovery=discovery,  # type: ignore[arg-type]
+        specs=(
+            DiscoveredServiceClientSpec(
+                service_name="market-data",
+                state_attr="market_data_client",
+                factory=_Client,
+                explicit_base_url="http://market-data-service:8102",
+            ),
+        ),
+    )
+
+    assert await bootstrap.ensure_once() is True
+    assert isinstance(state.market_data_client, _Client)
+    assert (
+        state.market_data_client.resolver.current.base_url
+        == "http://market-data-service:8102"
+    )

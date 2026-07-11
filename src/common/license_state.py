@@ -96,6 +96,14 @@ CLOUD_TO_LOCAL_SERVICE_MAP = {
 }
 
 BROKER_RUNNER_DEPENDENT_SERVICES = frozenset({"account", "orders", "market_data"})
+LOCAL_SERVICE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
+    "account": ("broker_runner",),
+    "orders": ("broker_runner",),
+    "market_data": ("broker_runner",),
+    "risk": ("market_data",),
+    "strategy": ("market_data", "orders", "risk"),
+    "strategy_spec": ("market_data", "orders", "risk"),
+}
 
 
 def cloud_license_sync_enabled() -> bool:
@@ -343,6 +351,19 @@ def _local_services_from_cloud(cloud_services: list[Any]) -> list[str]:
 
 def _expand_allowed_services(services: list[Any]) -> list[str]:
     result: list[str] = []
+    pending = [normalize_service_name(str(item)) for item in services]
+    while pending:
+        item = pending.pop(0)
+        if not item:
+            continue
+        normalized = normalize_service_name(item)
+        if not normalized or normalized in result:
+            continue
+        result.append(normalized)
+        for dependency in LOCAL_SERVICE_DEPENDENCIES.get(normalized, ()):
+            dependency_name = normalize_service_name(dependency)
+            if dependency_name and dependency_name not in result:
+                pending.append(dependency_name)
     for item in services:
         normalized = normalize_service_name(str(item))
         if normalized and normalized not in result:
@@ -1068,15 +1089,10 @@ class LocalLicenseManager:
         }
         if license_state in {"expired_hard", "revoked"}:
             return False
+        if purpose == "registration":
+            return True
         if state.get("activation_required") and not isinstance(state.get("runtime_lease"), Mapping):
             return normalized_service in bootstrap_allowed
-        if purpose == "registration" and license_state == "grace_offline":
-            return False
-        if purpose == "registration" and normalized_service not in bootstrap_allowed:
-            if license_state not in {"active", "trialing"}:
-                return False
-            if not isinstance(state.get("runtime_lease"), Mapping):
-                return False
         allowed = {
             normalize_service_name(str(item)) for item in state.get("allowed_services") or []
         }

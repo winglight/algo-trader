@@ -51,6 +51,8 @@ class StrategySpecServiceSettings:
     orders_request_timeout: float = 10.0
     risk_service_url: str | None = None
     risk_request_timeout: float = 10.0
+    market_data_service_url: str | None = None
+    market_data_request_timeout: float = 10.0
     runtime_heartbeat_interval_seconds: float = 15.0
     runtime_evaluation_scheduler_enabled: bool = False
     runtime_evaluation_scheduler_poll_interval_seconds: float = 60.0
@@ -122,6 +124,8 @@ def load_strategy_spec_service_example_defaults() -> dict[str, str]:
         "ORDERS_SERVICE_TIMEOUT": str(defaults.orders_request_timeout),
         "RISK_SERVICE_URL": defaults.risk_service_url or "",
         "RISK_SERVICE_TIMEOUT": str(defaults.risk_request_timeout),
+        "MARKET_DATA_SERVICE_URL": defaults.market_data_service_url or "",
+        "MARKET_DATA_SERVICE_TIMEOUT": str(defaults.market_data_request_timeout),
         "STRATEGY_SPEC_RUNTIME_HEARTBEAT_INTERVAL_SECONDS": str(
             defaults.runtime_heartbeat_interval_seconds
         ),
@@ -260,6 +264,19 @@ def load_strategy_spec_service_settings(
             env_map.get(
                 "RISK_SERVICE_TIMEOUT",
                 str(defaults.risk_request_timeout),
+            )
+        ),
+        market_data_service_url=(
+            env_map.get("MARKET_DATA_SERVICE_URL")
+            or env_map.get("MARKET_DATA_BASE_URL")
+            or env_map.get("STRATEGY_SPEC_MARKET_DATA_SERVICE_URL")
+            or ""
+        ).strip()
+        or None,
+        market_data_request_timeout=float(
+            env_map.get(
+                "MARKET_DATA_SERVICE_TIMEOUT",
+                str(defaults.market_data_request_timeout),
             )
         ),
         runtime_heartbeat_interval_seconds=float(
