@@ -354,6 +354,9 @@ class StudioSimulationRunner:
         if not self._studio_service.are_user_workers_enabled():
             raise ValueError("Strategy Studio workers are disabled")
         workflow = await self._resolve_workflow_for_new_run(request)
+        # Simulation shares the same bounded historical-replay model as backtests.
+        # The caller will receive one logical request; chunk orchestration is handled by
+        # the Studio backtest path when simulations are launched from a backtest batch.
         workflow_version = request.workflow_version
         request.workflow_snapshot = workflow.model_copy(deep=True) if hasattr(workflow, "model_copy") else copy.deepcopy(workflow)
         template_ids = self._template_ids(request)
@@ -375,6 +378,7 @@ class StudioSimulationRunner:
             self._tasks[run_id] = asyncio.create_task(self._run_via_user_worker_queue(run_id, request))
         await self._notify(run_id)
         return run
+
 
     async def _run_via_user_worker_queue(
         self,

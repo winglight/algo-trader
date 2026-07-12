@@ -179,6 +179,16 @@ class _BacktestMarketData:
 
 
 @dataclass
+class _ReplaySession:
+    cash: float
+    point_value: float
+    equity_peak: float
+    position: _OpenPosition | None = None
+    pending_signal: Mapping[str, Any] | None = None
+    processed_bars: int = 0
+
+
+@dataclass
 class _RunState:
     request: StudioBacktestRunCreateRequest
     summary: StudioBacktestRunSummary
@@ -687,10 +697,10 @@ class StudioBacktestRunner:
     async def create_run(self, request: StudioBacktestRunCreateRequest) -> StudioBacktestRunSummary:
         if not self._studio_service.are_user_workers_enabled():
             raise ValueError("Strategy Studio workers are disabled")
-        run_id = f"sbt_{uuid4().hex[:12]}"
         workflow = await self._resolve_backtest_workflow(request)
         workflow = self._apply_node_overrides(workflow, request.parameters.node_overrides)
         request.workflow_snapshot = workflow.model_copy(deep=True) if hasattr(workflow, "model_copy") else copy.deepcopy(workflow)
+        run_id = f"sbt_{uuid4().hex[:12]}"
         workflow_version = request.workflow_version
         if workflow_version is None:
             with contextlib.suppress(Exception):
@@ -1225,6 +1235,32 @@ class StudioBacktestRunner:
             workflow = await self._resolve_backtest_workflow(request)
             workflow = self._apply_node_overrides(workflow, request.parameters.node_overrides)
             workflow = self._project_workflow_symbols_for_backtest(workflow, request)
+            interval_seconds = max(self._timeframe_seconds(request.timeframe), 1)
+            estimated_bars = int(math.ceil((request.end_time - request.start_time).total_seconds() / interval_seconds)) + 1
+            if estimated_bars > self._configured_full_workflow_signal_max_bars() > 0:
+                state.summary.total_bars = estimated_bars
+                state.summary.status_message = "Planning internal backtest batches."
+                await self._persist_run_now(run_id)
+                ee_spec = self._resolve_ee_spec(workflow, request)
+                await self._replay_virtual_chunks(run_id, workflow, request, ee_spec, total_bars=estimated_bars)
+                report = self._build_report(run_id, workflow)
+                state.report = report
+                state.summary.progress = 1.0
+                state.summary.finished_at = datetime.now(UTC)
+                state.summary.updated_at = state.summary.finished_at
+                state.summary.live_trade_count = len(state.trades)
+                state.summary.total_pnl = float(report.execution.get("totalPnl") or 0)
+                state.summary.win_rate = float(report.trades.get("winRate") or 0)
+                state.summary.evaluation = self._evaluate_backtest_result(report)
+                state.summary.status = "passed" if bool(state.summary.evaluation.get("passed")) else "completed"
+                state.summary.status_message = "Backtest completed."
+                await self._persist_pending_trades(run_id)
+                if self._repository is not None:
+                    await self._repository.save_report(run_id, report)
+                    await self._repository.save_run(request=state.request, summary=state.summary)
+                await self._notify(run_id)
+                await self._push_result_notification(run_id)
+                return
             try:
                 market_data = await self._load_market_data(workflow, request)
                 bars = market_data.primary_bars
@@ -1262,7 +1298,10 @@ class StudioBacktestRunner:
             )
             for warning in market_data.coverage_warnings:
                 await self._append_log(run_id, "warning", warning, {})
-            await self._replay(run_id, workflow, market_data, ee_spec)
+            if len(bars) > self._configured_full_workflow_signal_max_bars() > 0:
+                await self._replay_virtual_chunks(run_id, workflow, request, ee_spec, total_bars=len(bars))
+            else:
+                await self._replay(run_id, workflow, market_data, ee_spec)
             report = self._build_report(run_id, workflow)
             state.report = report
             state.summary.progress = 1.0
@@ -1347,37 +1386,81 @@ class StudioBacktestRunner:
                     {"error": str(exc), "analysis": "monte_carlo"},
                 )
 
+    async def _replay_virtual_chunks(
+        self,
+        run_id: str,
+        workflow: Any,
+        request: StudioBacktestRunCreateRequest,
+        ee_spec: ExitEngineSpec | None,
+        *,
+        total_bars: int,
+    ) -> None:
+        """Replay a long request in private windows without creating child runs."""
+        limit = self._configured_full_workflow_signal_max_bars()
+        interval = timedelta(seconds=max(self._timeframe_seconds(request.timeframe), 1))
+        span = interval * max(limit - 1, 1)
+        windows: list[tuple[datetime, datetime]] = []
+        start = request.start_time
+        while start < request.end_time:
+            end = min(start + span, request.end_time)
+            windows.append((start, end))
+            start = end + interval
+        state = self._state(run_id)
+        session: _ReplaySession | None = None
+        for index, (start, end) in enumerate(windows, start=1):
+            chunk_request = request.model_copy(deep=True)
+            chunk_request.start_time = start
+            chunk_request.end_time = end
+            market_data = await self._load_market_data(workflow, chunk_request)
+            bars = market_data.primary_bars
+            if not bars:
+                raise ValueError(f"Virtual backtest chunk {index}/{len(windows)} contains no historical bars.")
+            state.bars = bars
+            state.summary.status_message = f"Processing internal batch {index}/{len(windows)} ({len(bars):,} bars)."
+            await self._append_log(run_id, "info", "Processing internal backtest batch", {
+                "chunkIndex": index, "chunkTotal": len(windows), "bars": len(bars),
+                "start": start.isoformat(), "end": end.isoformat(),
+            })
+            await self._persist_run_now(run_id)
+            await self._notify(run_id)
+            session = await self._replay(
+                run_id, workflow, market_data, ee_spec, session,
+                total_bars=total_bars, final_chunk=index == len(windows),
+            )
+
     async def _replay(
         self,
         run_id: str,
         workflow: Any,
         market_data: _BacktestMarketData,
         ee_spec: ExitEngineSpec | None,
-    ) -> None:
+        session: _ReplaySession | None = None,
+        *,
+        total_bars: int | None = None,
+        final_chunk: bool = True,
+    ) -> _ReplaySession:
         state = self._state(run_id)
         request = state.request
         bars = market_data.primary_bars
-        state.trades.clear()
-        state.markers.clear()
-        state.equity_curve.clear()
-        state.drawdown_curve.clear()
-        state.buy_and_hold_curve.clear()
-        state.daily_pnl.clear()
-        state.daily_equity.clear()
-        state.max_drawdown = 0.0
-        state.max_drawdown_pct = 0.0
-        state.persisted_trade_count = 0
-        cash = request.execution.initial_cash
-        point_value = self._point_value(request.symbols[0])
-        equity_peak = cash
-        position: _OpenPosition | None = None
-        pending_signal: Mapping[str, Any] | None = None
+        if session is None:
+            state.trades.clear(); state.markers.clear(); state.equity_curve.clear(); state.drawdown_curve.clear()
+            state.buy_and_hold_curve.clear(); state.daily_pnl.clear(); state.daily_equity.clear()
+            state.max_drawdown = 0.0; state.max_drawdown_pct = 0.0; state.persisted_trade_count = 0
+            cash = request.execution.initial_cash
+            point_value = self._point_value(request.symbols[0])
+            equity_peak = cash
+            position: _OpenPosition | None = None
+            pending_signal: Mapping[str, Any] | None = None
+            session = _ReplaySession(cash=cash, point_value=point_value, equity_peak=equity_peak)
+        else:
+            cash, point_value, equity_peak = session.cash, session.point_value, session.equity_peak
+            position, pending_signal = session.position, session.pending_signal
         ee_atr_values = self._estimate_atr_series(bars, ee_spec) if ee_spec is not None else None
         order_spec = self._resolve_order_spec(workflow)
         risk_spec = self._resolve_risk_spec(workflow)
         market_close_rule = self._market_close_protection_rule(risk_spec)
         notify_interval = max(100, len(bars) // 200)
-        curve_interval = self._report_series_interval(len(bars))
+        curve_interval = self._report_series_interval(total_bars or len(bars))
         signal_key = self._signal_cache_key(workflow, request)
         cached_signals = self._signal_cache.get(signal_key)
         signals: list[Mapping[str, Any] | None] | None = None
@@ -1594,20 +1677,20 @@ class StudioBacktestRunner:
             if index == 0 or index == len(bars) - 1 or index % curve_interval == 0:
                 state.equity_curve.append({"time": current_time.isoformat(), "value": equity})
                 state.drawdown_curve.append({"time": current_time.isoformat(), "value": drawdown})
-            state.summary.processed_bars = index + 1
+            state.summary.processed_bars = session.processed_bars + index + 1
             state.summary.current_bar_time = current_time
             state.summary.progress = max(
                 state.summary.progress,
-                min(0.96, 0.08 + ((index + 1) / max(len(bars), 1)) * 0.88),
+                min(0.96, 0.08 + ((session.processed_bars + index + 1) / max(total_bars or len(bars), 1)) * 0.88),
             )
             state.summary.live_trade_count = len(state.trades)
             if index % notify_interval == 0 or index == len(bars) - 1:
-                state.summary.status_message = f"Replayed {index + 1}/{len(bars)} bars."
+                state.summary.status_message = f"Replayed {session.processed_bars + index + 1}/{total_bars or len(bars)} bars."
                 state.summary.updated_at = datetime.now(UTC)
                 await self._persist_pending_trades(run_id)
                 await self._persist_run_now(run_id)
                 await self._notify(run_id)
-        if position is not None and request.execution.flatten_at_end:
+        if position is not None and request.execution.flatten_at_end and final_chunk:
             _, cash = self._close_position(
                 state=state,
                 position=position,
@@ -1619,6 +1702,13 @@ class StudioBacktestRunner:
                 ee_rule_id=None,
             )
             await self._persist_pending_trades(run_id)
+        session.cash = cash
+        session.point_value = point_value
+        session.equity_peak = equity_peak
+        session.position = position
+        session.pending_signal = pending_signal
+        session.processed_bars += len(bars)
+        return session
 
     def _build_buy_and_hold_curve(self, state: _RunState) -> list[dict[str, Any]]:
         return self._build_buy_and_hold_curve_from_inputs(state.bars, state.trades, state.request)
@@ -2784,21 +2874,15 @@ class StudioBacktestRunner:
         limit = self._configured_full_workflow_signal_max_bars()
         if limit <= 0 or bar_count <= limit:
             return
-        unsupported = self._unsupported_fast_signal_business_node_types(workflow)
-        node_types = self._workflow_node_types(workflow)
-        reason = (
-            f"unsupported fast-signal node(s): {', '.join(unsupported)}"
-            if unsupported
-            else f"workflow graph lacks a vectorized decision.signal_rule_engine path; nodes: {', '.join(node_types) or '-'}"
-        )
         raise ValueError(
-            "Backtest signal computation would require full workflow replay for "
-            f"{bar_count} bars, which exceeds {BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS_ENV}={limit}; "
-            f"{reason}. Rewrite the workflow with the vectorized node path "
-            "source.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> "
-            "execution.trade_signal_batch. Do not use decision.coded_signal for backtestable generated workflows; "
-            "move unsupported PineScript details into workflow notes or migrationDiff.requiresReview."
+            "Backtest rejected before signal computation: the selected range contains "
+            f"{bar_count:,} bars, exceeding the server safety limit "
+            f"{BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS_ENV}={limit:,}. "
+            "This workflow evaluates the complete bar set in memory; continuing would exhaust the "
+            "Studio worker. Reduce the date range, select a larger timeframe, or split the backtest "
+            "into smaller windows."
         )
+
 
     @staticmethod
     def _workflow_requires_full_vector_run(workflow: Any, market_data: _BacktestMarketData) -> bool:
@@ -2840,6 +2924,7 @@ class StudioBacktestRunner:
         request: StudioBacktestRunCreateRequest,
         market_data: _BacktestMarketData | None = None,
     ) -> list[Mapping[str, Any] | None]:
+        self._raise_if_full_workflow_signal_replay_too_large(workflow, len(bars))
         signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
         if signals is None:
             raise ValueError(
@@ -2900,7 +2985,10 @@ class StudioBacktestRunner:
             raise RuntimeError("Backtest vectorized workflow execution did not complete without an error detail.")
         rows = _engine_extract_signal_rows(run.output)
         if not rows and self._has_signal_rows_contract(run.output):
-            raise ValueError("Backtest workflow emitted an empty vectorized signal contract.")
+            # An empty trade_signal_batch is a valid all-HOLD outcome, not a
+            # malformed workflow. Preserve the one-signal-per-bar replay contract
+            # so the execution ledger can finish with zero trades.
+            return [None] * len(bars)
         if not rows:
             raise ValueError("Backtest workflow did not emit vectorized signal rows.")
         by_timestamp: dict[str, list[Mapping[str, Any]]] = {}
