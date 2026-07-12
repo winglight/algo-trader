@@ -939,7 +939,7 @@ class AccountDataService:
         if self._ib_factory is None:
             if self._settings.publish_on_startup:
                 LOGGER.warning(
-                    "Skipping initial account refresh because IB client factory is not configured"
+                    "Skipping initial account refresh because broker runner client factory is not configured"
                 )
             return
         self._ensure_ib_startup_task()
@@ -971,7 +971,7 @@ class AccountDataService:
             try:
                 await supervisor.stop()
             except Exception:  # pragma: no cover - defensive cleanup
-                LOGGER.exception("Failed to stop IB client supervisor during shutdown")
+                LOGGER.exception("Failed to stop broker runner client supervisor during shutdown")
         elif client is not None:
             try:
                 setter = getattr(client, "set_position_update_handler", None)
@@ -979,7 +979,7 @@ class AccountDataService:
                     setter(None)
                 await client.disconnect()
             except Exception:  # pragma: no cover - defensive cleanup
-                LOGGER.exception("Failed to disconnect IB client during shutdown")
+                LOGGER.exception("Failed to disconnect broker runner client during shutdown")
 
     def _ensure_ib_startup_task(self) -> None:
         task = self._ib_startup_task
@@ -995,9 +995,9 @@ class AccountDataService:
             ib_connected = await self._try_connect_ib()
             if not ib_connected:
                 if self._settings.ib_connection_required and not self._settings.allow_degraded_mode:
-                    LOGGER.error("Failed to connect to IB and IB connection is required")
+                    LOGGER.error("Failed to connect to broker runner and broker connection is required")
                 else:
-                    LOGGER.warning("Failed to connect to IB but continuing without it")
+                    LOGGER.warning("Failed to connect to broker runner but continuing in degraded mode")
                 return
             client = self._ib_client
             if client is not None:
@@ -1012,7 +1012,7 @@ class AccountDataService:
         except asyncio.CancelledError:
             raise
         except Exception:
-            LOGGER.exception("Account IB startup warmup failed")
+            LOGGER.exception("Account broker runner startup warmup failed")
         finally:
             current_task = asyncio.current_task()
             if self._ib_startup_task is current_task:
@@ -2630,12 +2630,12 @@ class AccountDataService:
         if supervisor is not None:
             state = supervisor.connection_state()
             if not bool(state.get("started")) and self._ib_startup_task is None:
-                LOGGER.info("Scheduling account IB startup warmup (%s)", reason)
+                LOGGER.info("Scheduling account broker runner startup warmup (%s)", reason)
                 self._ensure_ib_startup_task()
             return
 
         if self._ib_factory is not None and self._ib_client is None and self._ib_startup_task is None:
-            LOGGER.info("Scheduling account IB startup warmup (%s)", reason)
+            LOGGER.info("Scheduling account broker runner startup warmup (%s)", reason)
             self._ensure_ib_startup_task()
 
     async def _retry_market_data_subscription(self, key: str) -> None:
@@ -2723,29 +2723,29 @@ class AccountDataService:
             LOGGER.exception("Failed to enqueue account command %s", action)
 
     async def _try_connect_ib(self) -> bool:
-        """Try to connect to IB with retry logic. Returns True if successful."""
+        """Try to connect to the broker runner with retry logic."""
         supervisor = self._ib_supervisor
         if supervisor is not None:
             try:
                 await supervisor.start()
                 self._ib_client = await supervisor.ensure_client()
             except Exception as exc:
-                LOGGER.warning("IB supervisor connection attempt failed: %s", exc)
+                LOGGER.warning("Broker runner supervisor connection attempt failed: %s", exc)
                 return False
             return True
 
         if self._ib_factory is None:
-            LOGGER.warning("IB client factory is not configured")
+            LOGGER.warning("Broker runner client factory is not configured")
             return False
 
         for attempt in range(self._settings.ib_connection_retry_attempts):
             try:
-                LOGGER.info("Attempting IB connection (attempt %d/%d)", 
+                LOGGER.info("Attempting broker runner connection (attempt %d/%d)",
                            attempt + 1, self._settings.ib_connection_retry_attempts)
                 
                 client = self._ib_factory()
                 if client is None:
-                    LOGGER.warning("IB client factory returned None")
+                    LOGGER.warning("Broker runner client factory returned None")
                     continue
                 
                 # Try to connect with timeout
@@ -2755,22 +2755,22 @@ class AccountDataService:
                 # Test the connection
                 await client.get_account_summary()
                 
-                LOGGER.info("Successfully connected to IB")
+                LOGGER.info("Successfully connected to broker runner")
                 self._ib_client = client
                 return True
                 
             except asyncio.TimeoutError:
-                LOGGER.warning("IB connection attempt %d timed out after %.1f seconds", 
+                LOGGER.warning("Broker runner connection attempt %d timed out after %.1f seconds",
                              attempt + 1, connect_timeout)
             except Exception as exc:
-                LOGGER.warning("IB connection attempt %d failed: %s", attempt + 1, exc)
+                LOGGER.warning("Broker runner connection attempt %d failed: %s", attempt + 1, exc)
             
             if attempt < self._settings.ib_connection_retry_attempts - 1:
                 delay = self._settings.ib_connection_retry_delay
                 LOGGER.info("Waiting %.1f seconds before retry", delay)
                 await asyncio.sleep(delay)
         
-        LOGGER.error("Failed to connect to IB after %d attempts", 
+        LOGGER.error("Failed to connect to broker runner after %d attempts",
                     self._settings.ib_connection_retry_attempts)
         return False
 
@@ -2788,28 +2788,28 @@ class AccountDataService:
                     else:
                         self._ib_client = await supervisor.ensure_client()
                 except Exception as exc:
-                    raise AccountDataUnavailable("IB supervisor is not available") from exc
+                    raise AccountDataUnavailable("Broker runner supervisor is not available") from exc
             else:
                 if self._ib_factory is None:
-                    raise AccountDataUnavailable("IB client factory is not configured")
+                    raise AccountDataUnavailable("Broker runner client factory is not configured")
 
                 # If we're in degraded mode and IB is not required, try to connect but don't fail
                 if self._settings.allow_degraded_mode and not self._settings.ib_connection_required:
                     connected = await self._try_connect_ib()
                     if not connected:
                         raise AccountDataUnavailable(
-                            "IB connection unavailable in degraded mode"
+                            "Broker runner connection unavailable in degraded mode"
                         )
                 else:
                     # Original behavior for required connections
                     client = self._ib_factory()
                     if client is None:
-                        raise AccountDataUnavailable("IB client factory returned None")
+                        raise AccountDataUnavailable("Broker runner client factory returned None")
                     LOGGER.debug("Created broker client using configured factory")
                     self._ib_client = client
 
         if self._ib_client is None:
-            raise AccountDataUnavailable("IB client is not available")
+            raise AccountDataUnavailable("Broker runner client is not available")
 
         self._configure_ib_streams(self._ib_client)
         return self._ib_client
