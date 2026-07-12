@@ -196,6 +196,7 @@ class _RunState:
     trades: list[StudioBacktestTradeRecord] = field(default_factory=list)
     report: StudioBacktestReportResponse | None = None
     bars: list[dict[str, Any]] = field(default_factory=list)
+    report_bars: list[dict[str, Any]] = field(default_factory=list)
     markers: list[dict[str, Any]] = field(default_factory=list)
     equity_curve: list[dict[str, Any]] = field(default_factory=list)
     drawdown_curve: list[dict[str, Any]] = field(default_factory=list)
@@ -1448,6 +1449,12 @@ class StudioBacktestRunner:
                 run_id, workflow, market_data, ee_spec, session,
                 total_bars=total_bars, final_chunk=index == len(windows),
             )
+            state.report_bars.extend(
+                self._sample_sequence_by_index(
+                    bars,
+                    max(2, math.ceil(self._max_report_series_points() / max(len(windows), 1))),
+                )
+            )
         if completed_chunks == 0:
             raise ValueError("No cached bars are available in any internal backtest batch for the requested range.")
         if session is not None and session.position is not None and request.execution.flatten_at_end and last_bar is not None:
@@ -1485,7 +1492,7 @@ class StudioBacktestRunner:
         bars = market_data.primary_bars
         if session is None:
             state.trades.clear(); state.markers.clear(); state.equity_curve.clear(); state.drawdown_curve.clear()
-            state.buy_and_hold_curve.clear(); state.daily_pnl.clear(); state.daily_equity.clear()
+            state.buy_and_hold_curve.clear(); state.daily_pnl.clear(); state.daily_equity.clear(); state.report_bars.clear()
             state.max_drawdown = 0.0; state.max_drawdown_pct = 0.0; state.persisted_trade_count = 0
             cash = request.execution.initial_cash
             point_value = self._point_value(request.symbols[0])
@@ -1755,7 +1762,7 @@ class StudioBacktestRunner:
         return session
 
     def _build_buy_and_hold_curve(self, state: _RunState) -> list[dict[str, Any]]:
-        return self._build_buy_and_hold_curve_from_inputs(state.bars, state.trades, state.request)
+        return self._build_buy_and_hold_curve_from_inputs(state.report_bars or state.bars, state.trades, state.request)
 
     @staticmethod
     def _resolve_risk_spec(workflow: Any) -> dict[str, Any]:
@@ -2422,7 +2429,7 @@ class StudioBacktestRunner:
                 "dailyPnl": state.daily_pnl,
             },
             chart={
-                "bars": self._sample_sequence_by_index(state.bars, self._max_report_series_points()),
+                "bars": self._sample_sequence_by_index(state.report_bars or state.bars, self._max_report_series_points()),
                 "markers": state.markers,
             },
             tradeList=state.trades,
