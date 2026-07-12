@@ -16,6 +16,10 @@ def test_license_service_name_normalizes_broker_runner() -> None:
     assert service_watchdog._normalize_license_service_name("broker-runner-service") == "broker_runner"
 
 
+def test_market_data_vps_sync_job_is_disabled() -> None:
+    assert "sync_market_data_to_vps" in service_watchdog.DISABLED_SCHEDULED_JOB_NAMES
+
+
 def test_parse_services_supports_docker_metadata() -> None:
     raw = (
         "api|http://backend:8000/healthz||"
@@ -316,6 +320,22 @@ def test_watchdog_restart_action_is_blocked_when_binding_is_inactive(monkeypatch
     assert result["blocked"] is True
     assert "license binding" in result["detail"]
     assert restart_calls["count"] == 0
+
+
+def test_watchdog_remains_active_during_offline_license_grace(monkeypatch) -> None:
+    class _FakeManager:
+        def snapshot(self):
+            return {
+                "license_state": "grace_offline",
+                "activation_required": False,
+            }
+
+    monkeypatch.setattr(service_watchdog.LocalLicenseManager, "default", lambda: _FakeManager())
+
+    suspended, snapshot = service_watchdog._license_suspends_service_watchdog()
+
+    assert suspended is False
+    assert snapshot["license_state"] == "grace_offline"
 
 
 def test_cloud_watchdog_targets_skip_local_license_enforcement(monkeypatch) -> None:

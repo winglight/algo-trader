@@ -4479,7 +4479,12 @@ class AgentsService:
             return "当前无法连接到 LLM 服务，请检查模型服务地址、端口或服务进程是否可用"
         if "connection refused" in lowered:
             return "LLM 服务拒绝连接，请确认模型服务已经启动并监听正确端口"
-        if "timed out" in lowered or "timeout" in lowered:
+        if (
+            "readtimeout" in lowered
+            or "connecttimeout" in lowered
+            or "timed out" in lowered
+            or "timeout" in lowered
+        ):
             return "LLM 服务请求超时，请稍后重试或检查模型服务负载"
         if "server error '500" in lowered or "500 internal server error" in lowered:
             return "LLM 上游服务返回 500，请检查模型服务日志、模型路由或请求处理进程"

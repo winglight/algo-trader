@@ -4,7 +4,12 @@ import asyncio
 from pathlib import Path
 from urllib import error as urllib_error
 
-from tools.service_watchdog import CollectorConfig, EventCollector, _flush_collector_events
+from tools.service_watchdog import (
+    CollectorConfig,
+    EventCollector,
+    _flush_collector_events,
+    _send_json_response,
+)
 
 
 def _collector(tmp_path: Path) -> EventCollector:
@@ -104,3 +109,25 @@ def test_collector_flush_success_dequeues(monkeypatch, tmp_path: Path) -> None:
     stats = collector.stats()
     assert stats["forward_failures"] == 0
     assert stats["forwarded"] == 2
+
+
+def test_json_response_ignores_client_disconnect() -> None:
+    class _DisconnectedHandler:
+        wfile: object
+
+        def __init__(self) -> None:
+            self.wfile = self
+
+        def send_response(self, _status_code: int) -> None:
+            return None
+
+        def send_header(self, _name: str, _value: str) -> None:
+            return None
+
+        def end_headers(self) -> None:
+            return None
+
+        def write(self, _body: bytes) -> None:
+            raise BrokenPipeError()
+
+    _send_json_response(_DisconnectedHandler(), 200, {"ok": True})  # type: ignore[arg-type]

@@ -1124,6 +1124,40 @@ async def test_subscription_check_scheduler_honors_recovery_cooldown() -> None:
     assert 860 <= delay <= 900
 
 
+@pytest.mark.asyncio
+async def test_subscription_check_scheduler_honors_persisted_failed_recovery_cooldown() -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    deployment = {
+        "deployment_id": 8,
+        "status": "running",
+        "runtime_state": {
+            "subscriptionRecovery": {
+                "status": "start_failed",
+                "nextAllowedAt": (now + timedelta(minutes=4)).isoformat(),
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1m",
+            }
+        ],
+    }
+    repository = _RecoveryRepository()
+    repository.deployments = [deployment]
+    service = StrategySpecService(repository=repository)  # type: ignore[arg-type]
+
+    delay = await service.seconds_until_next_market_data_subscription_check(
+        default_delay_seconds=15.0,
+        min_delay_seconds=1.0,
+        max_delay_seconds=900.0,
+    )
+
+    assert 235 <= delay <= 240
+
+
 def test_missing_realtime_subscription_is_not_current_even_when_bar_processed() -> None:
     service = StrategySpecService(market_data_client=object())
     now = datetime.now(timezone.utc)

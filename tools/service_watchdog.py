@@ -40,6 +40,7 @@ from tools.service_scheduler import (
 
 
 DEFAULT_STATE_PATH = "logs/service_watchdog.state.json"
+DISABLED_SCHEDULED_JOB_NAMES = frozenset({"sync_market_data_to_vps"})
 DEFAULT_SERVICES = (
     "api|http://127.0.0.1:8000/healthz|./scripts/run/backend.sh restart api;"
     "account|http://127.0.0.1:8100/healthz|./scripts/run/backend.sh restart account;"
@@ -73,6 +74,25 @@ def _utc_now() -> datetime:
 def _env_truthy(value: str | None) -> bool:
     text = (value or "").strip().lower()
     return text in {"1", "true", "yes", "on"}
+
+
+def _send_json_response(
+    handler: BaseHTTPRequestHandler,
+    status_code: int,
+    payload: Mapping[str, Any],
+) -> None:
+    """Send a JSON response, tolerating clients that disconnect mid-request."""
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    try:
+        handler.send_response(status_code)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+    except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+        # A caller can time out or cancel a request after the action completed.
+        # The response is no longer deliverable, but this is not a server error.
+        return
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
@@ -440,12 +460,7 @@ class EventCollector:
 
         class _Handler(BaseHTTPRequestHandler):
             def _send_json(self, status_code: int, payload: Mapping[str, Any]) -> None:
-                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                self.send_response(status_code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                _send_json_response(self, status_code, payload)
 
             def _read_json_body(self) -> Any:
                 raw_len = self.headers.get("Content-Length", "0")
@@ -2049,7 +2064,6 @@ def _license_suspends_service_watchdog() -> tuple[bool, dict[str, Any]]:
     snapshot = manager.snapshot()
     license_state = str(snapshot.get("license_state") or "").strip().lower()
     suspended = bool(snapshot.get("activation_required")) or license_state in {
-        "grace_offline",
         "expired_hard",
         "revoked",
     }
@@ -2434,6 +2448,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Exception as exc:
         _log(f"invalid scheduled job config: {exc}")
         return 1
+    disabled_scheduled_jobs = [
+        job.name for job in scheduled_jobs if job.name in DISABLED_SCHEDULED_JOB_NAMES
+    ]
+    scheduled_jobs = [
+        job for job in scheduled_jobs if job.name not in DISABLED_SCHEDULED_JOB_NAMES
+    ]
+    if disabled_scheduled_jobs:
+        _log("disabled scheduled jobs: " + ", ".join(disabled_scheduled_jobs))
     scheduled_job_states: dict[str, ScheduledJobState] = restore_job_states(
         loaded.get("scheduled_jobs")
     )

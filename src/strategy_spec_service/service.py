@@ -973,6 +973,20 @@ class StrategySpecService:
         for deployment in deployments:
             if str(deployment.get("status") or "").strip().lower() != "running":
                 continue
+            recovery_state = self._subscription_recovery_state_for_deployment(deployment)
+            next_allowed_at = self._parse_datetime(recovery_state.get("nextAllowedAt"))
+            if next_allowed_at is not None and next_allowed_at > now:
+                # A failed recovery is persisted across service restarts.  Do
+                # not fall through to the one-second "no bar timestamp" path,
+                # which would otherwise re-poll the market-data snapshot until
+                # that persisted retry deadline has elapsed.
+                delays.append(
+                    max(
+                        float(min_delay_seconds),
+                        (next_allowed_at - now).total_seconds(),
+                    )
+                )
+                continue
             runtime_state = deployment.get("runtime_state")
             runtime_state_map = runtime_state if isinstance(runtime_state, Mapping) else {}
             cooldown_delay = self._subscription_check_cooldown_delay(
@@ -9147,12 +9161,20 @@ class StrategySpecService:
                     for subscription_id in [self._canonical_market_data_subscription_id(binding)]
                     if subscription_id
                 ]
+                cooldown_seconds = self._market_data_subscription_recovery_interval_seconds(
+                    latest
+                )
+                next_allowed_at = datetime.now(timezone.utc) + timedelta(
+                    seconds=cooldown_seconds
+                )
                 await self._persist_subscription_recovery_state(
                     latest,
                     self._subscription_recovery_payload(
                         status=_SUBSCRIPTION_RECOVERY_START_FAILED,
                         reason="recovery_task_failed",
                         subscription_ids=subscription_ids,
+                        cooldown_seconds=cooldown_seconds,
+                        next_allowed_at=next_allowed_at,
                         message=str(exc),
                     ),
                 )
