@@ -72,6 +72,69 @@ def test_humanize_error_text_maps_llm_upstream_server_errors() -> None:
         )
         == "LLM 上游网关连接超时 522，请检查模型服务是否可达、网关超时或服务负载"
     )
+    assert (
+        AgentsService._humanize_error_text("ReadTimeout")  # noqa: SLF001
+        == "LLM 服务请求超时，请稍后重试或检查模型服务负载"
+    )
+
+
+@pytest.mark.asyncio
+async def test_execute_action_run_records_read_timeout_as_a_user_facing_failure() -> None:
+    service = AgentsService.__new__(AgentsService)
+    run_store = _FakeRunStore()
+    session = _build_session()
+    run = AgentActionRun(
+        runId="agent-run-timeout",
+        sessionId=session.session_id,
+        agentId=session.agent_id,
+        actionId="generate_strategy_intent",
+        status="queued",
+        progress=0,
+        steps=[],
+        createdAt="2026-07-04T00:00:00Z",
+        updatedAt="2026-07-04T00:00:00Z",
+    )
+    run_store.runs[run.run_id] = run
+    service._run_store = run_store  # noqa: SLF001
+    service._session_store = _FakeSessionStore(session)  # noqa: SLF001
+
+    updates: list[tuple[str, str | None]] = []
+    guidance: list[str] = []
+
+    async def fake_update_run_state(
+        current_run: AgentActionRun,
+        *,
+        status: str,
+        error_message: str | None = None,
+        **_kwargs: object,
+    ) -> AgentActionRun:
+        current_run.status = status
+        current_run.error = error_message
+        run_store.runs[current_run.run_id] = current_run.model_copy(deep=True)
+        updates.append((status, error_message))
+        return current_run
+
+    async def fail_intent(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("ReadTimeout")
+
+    async def fake_append_assistant_message(
+        current_session: AgentChatSession,
+        *,
+        content: str,
+        **_kwargs: object,
+    ) -> AgentChatSession:
+        guidance.append(content)
+        return current_session
+
+    service._update_run_state = fake_update_run_state  # noqa: SLF001
+    service._execute_generate_strategy_intent = fail_intent  # noqa: SLF001
+    service._append_assistant_message = fake_append_assistant_message  # noqa: SLF001
+    service._build_contextual_actions = lambda _session: []  # noqa: SLF001
+
+    await service._execute_action_run(run.run_id)  # noqa: SLF001
+
+    assert updates[-1] == ("failed", "LLM 服务请求超时，请稍后重试或检查模型服务负载")
+    assert "LLM 服务请求超时，请稍后重试或检查模型服务负载" in guidance[-1]
 
 
 @pytest.mark.asyncio
