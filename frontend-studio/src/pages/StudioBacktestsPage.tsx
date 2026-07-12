@@ -677,6 +677,28 @@ const formatRunProgressText = (run: StudioBacktestRunSummary): string => {
   return message.includes(barsText) ? message : `${message} ${barsText}`;
 };
 
+const backtestBatchProgress = (run: StudioBacktestRunSummary) => {
+  const match = /(?:internal )?(?:batch|chunk)\s+(\d+)\s*\/\s*(\d+)/i.exec(run.statusMessage ?? '');
+  return {
+    current: match?.[1] ?? '1',
+    total: match?.[2] ?? '1',
+    processedBars: numberFmt.format(run.processedBars),
+    totalBars: numberFmt.format(run.totalBars),
+    percent: numberFmt.format(Math.round(run.progress * 100)),
+  };
+};
+
+const BacktestProgressMeta = ({ run }: { run: StudioBacktestRunSummary }) => {
+  const progress = backtestBatchProgress(run);
+  return (
+    <div className={styles.backtestProgressMeta} aria-label="Backtest progress">
+      <span>Batch <strong>{progress.current}</strong> / <strong>{progress.total}</strong></span>
+      <span>Replayed <strong>{progress.processedBars}</strong> / <strong>{progress.totalBars}</strong> bars</span>
+      <span>Complete <strong>{progress.percent}%</strong></span>
+    </div>
+  );
+};
+
 const defaultDateRange = () => {
   const end = new Date();
   const start = new Date(end);
@@ -2779,9 +2801,7 @@ export default function StudioBacktestsPage({
                       </p>
                     </div>
                   ) : (
-                    <p className={styles.subtitle}>
-                      {formatRunProgressText(selectedRun)}
-                    </p>
+                    <BacktestProgressMeta run={selectedRun} />
                   )}
                 </div>
               ) : null}
@@ -3152,9 +3172,7 @@ export default function StudioBacktestsPage({
               <div className={styles.progressTrack}>
                 <div className={styles.progressFill} style={{ width: `${Math.round(selectedRun.progress * 100)}%` }} />
               </div>
-              <p className={styles.subtitle}>
-                {formatRunProgressText(selectedRun)}
-              </p>
+              <BacktestProgressMeta run={selectedRun} />
             </div>
             <div className={styles.card}>
               <div className={styles.cardTitle}>Live Logs</div>

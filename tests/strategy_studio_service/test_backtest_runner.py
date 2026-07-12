@@ -1070,6 +1070,21 @@ def test_full_workflow_failure_includes_failed_node_context() -> None:
         runner._try_compute_full_workflow_signal_rows(workflow, bars, request)
 
 
+def test_empty_historical_window_is_skippable_for_virtual_backtest_chunks() -> None:
+    assert StudioBacktestRunner._is_empty_historical_window_error(
+        ValueError("No cached bars for symbol 'MNQ' using timeframe 'bar_1m'.")
+    )
+    assert StudioBacktestRunner._is_empty_historical_window_error(
+        ValueError("No historical bars available for MNQ 1m in the requested date range.")
+    )
+    assert not StudioBacktestRunner._is_empty_historical_window_error(ValueError("Workflow graph is invalid."))
+
+
+def test_virtual_chunk_status_prefix_is_retained_for_heartbeat_updates() -> None:
+    state = SimpleNamespace(virtual_chunk_index=89, virtual_chunk_total=211)
+    assert StudioBacktestRunner._virtual_chunk_status_prefix(state) == "Internal batch 89/211 · "
+
+
 def test_full_workflow_keeps_same_bar_entry_and_exit_candidates() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(2)

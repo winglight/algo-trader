@@ -60,6 +60,21 @@
   color: #64748b;
 }
 
+.backtestProgressMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-top: 8px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.backtestProgressMeta strong {
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+}
+
 .backtestFailure {
   margin-top: 10px;
   border: 1px solid #fecaca;

@@ -207,6 +207,8 @@ class _RunState:
     stream_version: int = 0
     next_log_index: int = 0
     persisted_trade_count: int = 0
+    virtual_chunk_index: int = 0
+    virtual_chunk_total: int = 0
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     task: asyncio.Task[None] | None = None
 
@@ -1407,16 +1409,35 @@ class StudioBacktestRunner:
             start = end + interval
         state = self._state(run_id)
         session: _ReplaySession | None = None
+        completed_chunks = 0
+        last_bar: dict[str, Any] | None = None
         for index, (start, end) in enumerate(windows, start=1):
             chunk_request = request.model_copy(deep=True)
             chunk_request.start_time = start
             chunk_request.end_time = end
-            market_data = await self._load_market_data(workflow, chunk_request)
+            try:
+                market_data = await self._load_market_data(workflow, chunk_request)
+            except ValueError as exc:
+                if not self._is_empty_historical_window_error(exc):
+                    raise
+                await self._append_log(run_id, "warning", "Skipping internal backtest batch with no cached bars", {
+                    "chunkIndex": index, "chunkTotal": len(windows),
+                    "start": start.isoformat(), "end": end.isoformat(), "reason": str(exc),
+                })
+                continue
             bars = market_data.primary_bars
             if not bars:
-                raise ValueError(f"Virtual backtest chunk {index}/{len(windows)} contains no historical bars.")
+                await self._append_log(run_id, "warning", "Skipping internal backtest batch with no cached bars", {
+                    "chunkIndex": index, "chunkTotal": len(windows),
+                    "start": start.isoformat(), "end": end.isoformat(),
+                })
+                continue
+            completed_chunks += 1
+            last_bar = bars[-1]
             state.bars = bars
-            state.summary.status_message = f"Processing internal batch {index}/{len(windows)} ({len(bars):,} bars)."
+            state.virtual_chunk_index = index
+            state.virtual_chunk_total = len(windows)
+            state.summary.status_message = f"Internal batch {index}/{len(windows)} · processing {len(bars):,} bars."
             await self._append_log(run_id, "info", "Processing internal backtest batch", {
                 "chunkIndex": index, "chunkTotal": len(windows), "bars": len(bars),
                 "start": start.isoformat(), "end": end.isoformat(),
@@ -1427,6 +1448,26 @@ class StudioBacktestRunner:
                 run_id, workflow, market_data, ee_spec, session,
                 total_bars=total_bars, final_chunk=index == len(windows),
             )
+        if completed_chunks == 0:
+            raise ValueError("No cached bars are available in any internal backtest batch for the requested range.")
+        if session is not None and session.position is not None and request.execution.flatten_at_end and last_bar is not None:
+            _, session.cash = self._close_position(
+                state=state,
+                position=session.position,
+                bar=last_bar,
+                price=float(last_bar["close"]),
+                cash=session.cash,
+                point_value=session.point_value,
+                reason="flatten_at_end",
+                ee_rule_id=None,
+            )
+            session.position = None
+            await self._persist_pending_trades(run_id)
+
+    @staticmethod
+    def _is_empty_historical_window_error(error: ValueError) -> bool:
+        message = str(error).lower()
+        return "no cached bars" in message or "no historical bars available" in message
 
     async def _replay(
         self,
@@ -1685,7 +1726,10 @@ class StudioBacktestRunner:
             )
             state.summary.live_trade_count = len(state.trades)
             if index % notify_interval == 0 or index == len(bars) - 1:
-                state.summary.status_message = f"Replayed {session.processed_bars + index + 1}/{total_bars or len(bars)} bars."
+                state.summary.status_message = (
+                    f"{self._virtual_chunk_status_prefix(state)}"
+                    f"Replayed {session.processed_bars + index + 1}/{total_bars or len(bars)} bars."
+                )
                 state.summary.updated_at = datetime.now(UTC)
                 await self._persist_pending_trades(run_id)
                 await self._persist_run_now(run_id)
@@ -3966,10 +4010,18 @@ class StudioBacktestRunner:
                 suffix = ""
                 if include_bars and state.summary.total_bars:
                     suffix = f" {state.summary.processed_bars}/{state.summary.total_bars} bars."
-                state.summary.status_message = f"{label} ({int(elapsed)}s elapsed).{suffix}"
+                state.summary.status_message = (
+                    f"{self._virtual_chunk_status_prefix(state)}{label} ({int(elapsed)}s elapsed).{suffix}"
+                )
                 state.summary.updated_at = datetime.now(UTC)
                 await self._persist_run_now(run_id)
                 await self._append_log(run_id, "info", state.summary.status_message, {})
+
+    @staticmethod
+    def _virtual_chunk_status_prefix(state: _RunState) -> str:
+        if state.virtual_chunk_total > 0:
+            return f"Internal batch {state.virtual_chunk_index}/{state.virtual_chunk_total} · "
+        return ""
 
     async def _notify(self, run_id: str) -> None:
         state = self._state(run_id)
