@@ -1432,6 +1432,9 @@ run_service() {
       agents)
         "$PYTHON_BIN" ./scripts/env/generate_agents_service_env.py --overwrite >/dev/null 2>&1 || true
         ;;
+      service_watchdog)
+        "$PYTHON_BIN" ./scripts/env/generate_service_watchdog_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
     esac
   }
   service_env_is_stale() {
@@ -1747,6 +1750,7 @@ start_strategy_watchdog() {
 }
 
 start_service_watchdog() {
+  "$PYTHON_BIN" ./scripts/env/generate_service_watchdog_env.py --overwrite >/dev/null 2>&1 || true
   local watchdog_env="${project_root}/config/service_watchdog.env"
   local watchdog_env_example="${project_root}/config/service_watchdog.env.example"
   if [ -f "$watchdog_env" ]; then

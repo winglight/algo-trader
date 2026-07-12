@@ -101,6 +101,7 @@ generate_service_envs() {
     generate_sim_env.py
     generate_strategy_env.py
     generate_strategy_studio_service_env.py
+    generate_service_watchdog_env.py
     generate_strategy_spec_service_env.py
     generate_agents_service_env.py
     generate_ai_model_ops_env.py
@@ -131,6 +132,7 @@ generate_service_envs() {
     strategy_spec_service.env
     agents_service.env
     optimizer_service.env
+    service_watchdog.env
   )
   for name in "${examples[@]}"; do
     local out_path="${LOCAL_CONFIG_DIR}/${name}"
