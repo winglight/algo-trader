@@ -1080,6 +1080,15 @@ def test_empty_historical_window_is_skippable_for_virtual_backtest_chunks() -> N
     assert not StudioBacktestRunner._is_empty_historical_window_error(ValueError("Workflow graph is invalid."))
 
 
+def test_empty_historical_window_detection_supports_storage_errors() -> None:
+    class _StorageError(RuntimeError):
+        pass
+
+    assert StudioBacktestRunner._is_empty_historical_window_error(
+        _StorageError("No cached bars for symbol 'MNQ' using timeframe 'bar_1m'.")
+    )
+
+
 def test_virtual_chunk_status_prefix_is_retained_for_heartbeat_updates() -> None:
     state = SimpleNamespace(virtual_chunk_index=89, virtual_chunk_total=211)
     assert StudioBacktestRunner._virtual_chunk_status_prefix(state) == "Internal batch 89/211 · "
