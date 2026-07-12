@@ -1889,6 +1889,12 @@ def test_backtest_projects_request_symbol_to_workflow_bar_sources() -> None:
             ],
         ),
         universe_spec=SimpleNamespace(symbols=["MNQ"]),
+        data_subscription_spec=SimpleNamespace(
+            subscriptions=[
+                SimpleNamespace(symbol="MNQ", stream="bars", timeframe="5m"),
+                SimpleNamespace(symbol="NQ", stream="ticker", timeframe=None),
+            ]
+        ),
         nodes=[
             SimpleNamespace(
                 node_id="bars_5m",
@@ -1917,6 +1923,8 @@ def test_backtest_projects_request_symbol_to_workflow_bar_sources() -> None:
     assert workflow.nodes[0].config["symbol"] == "MNQ"
     assert projected.execution_profile.symbol == "MES"
     assert projected.universe_spec.symbols == ["MES"]
+    assert projected.data_subscription_spec.subscriptions[0].symbol == "MES"
+    assert projected.data_subscription_spec.subscriptions[1].symbol == "NQ"
     assert projected.nodes[0].config["symbol"] == "MES"
     assert projected.nodes[1].config["symbol"] == "MES"
     assert projected.nodes[2].config["symbol"] == "MNQ"

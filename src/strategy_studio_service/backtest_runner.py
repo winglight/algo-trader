@@ -2543,6 +2543,10 @@ class StudioBacktestRunner:
         universe_spec = getattr(projected, "universe_spec", None)
         if universe_spec is not None and hasattr(universe_spec, "symbols"):
             universe_spec.symbols = [symbol]
+        data_subscription_spec = getattr(projected, "data_subscription_spec", None)
+        for subscription in getattr(data_subscription_spec, "subscriptions", []) or []:
+            if str(getattr(subscription, "stream", "") or "").strip() == "bars" and hasattr(subscription, "symbol"):
+                subscription.symbol = symbol
         for node in getattr(projected, "nodes", []) or []:
             if not getattr(node, "enabled", True):
                 continue
