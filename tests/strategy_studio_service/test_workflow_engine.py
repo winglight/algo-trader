@@ -11,7 +11,7 @@ from src.common.market_data.api import MarketDataServiceClient
 from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS, WORKFLOW_NODE_TYPES
 from src.common.schemas import StrategySpecDocument
 from src.common.strategy_semantics import emit_trendtracker_state_machine_signals
-from src.common.workflow_runtime.workflow_engine import _timestamp_to_iso
+from src.common.workflow_runtime.workflow_engine import _evaluate_derived_feature_expression, _timestamp_to_iso
 from src.strategy_studio_service.repository import (
     StrategyStudioBindingStore,
     StrategyStudioWorkflowDefinitionRepository,
@@ -74,6 +74,63 @@ def test_timestamp_to_iso_preserves_historical_datetime() -> None:
     value = datetime(2020, 7, 10, 4, 0, tzinfo=UTC)
 
     assert _timestamp_to_iso(value) == "2020-07-10T04:00:00+00:00"
+
+
+def test_derived_feature_expression_supports_market_time_bar_prefix_and_history() -> None:
+    values = {"time": "09:30:00", "high": 12.0, "close": 11.0}
+    series = {
+        "time": ["09:29:00", "09:30:00", "09:31:00"],
+        "high": [10.0, 12.0, 11.0],
+        "close": [9.0, 11.0, 10.0],
+    }
+
+    assert _evaluate_derived_feature_expression(
+        "bar.time >= '09:30:00' and time <= '11:30:00'",
+        values,
+        series=series,
+        index=1,
+    ) is True
+    assert _evaluate_derived_feature_expression(
+        "highest(bar.high, 2)[-1]",
+        values,
+        series=series,
+        index=2,
+    ) == 12.0
+
+
+@pytest.mark.asyncio
+async def test_indicator_pack_materializes_market_time_for_derived_features() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-derived-market-time",
+        name="Derived Market Time",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MES", "timeframe": "1m", "bars": _build_bars(4)},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features",
+                type="feature.indicator_pack",
+                title="Features",
+                config={"derivedFeatures": {"opening_reversal_window": "bar.time >= '00:00:00'"}},
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="bars", toNodeId="features", toInputKey="bars", fromPath="$.data.bars"
+            )
+        ],
+        outputNodeId="features",
+    )
+
+    run = await StrategyStudioWorkflowEngine().run(workflow)
+
+    assert run.status == "completed"
+    feature_run = next(item for item in run.node_runs if item.node_id == "features")
+    assert feature_run.output["data"]["featureRows"][-1]["opening_reversal_window"] is True
+    assert feature_run.output["data"]["featureRows"][-1]["time"]
 
 
 def test_normalize_workflow_definition_rewrites_signal_rule_engine_bars_edge() -> None:

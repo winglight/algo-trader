@@ -4311,6 +4311,19 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     () => workflowDraft?.nodes.find((item) => item.nodeId === selectedEditorNodeId) ?? null,
     [selectedEditorNodeId, workflowDraft]
   );
+  const runtimeConfigErrorPaths = useMemo(() => {
+    const nodeRun = selectedRunNodeDetail ?? runNodes.find((item) => item.nodeId === selectedRunNodeId) ?? null;
+    if (!selectedEditorNode || nodeRun?.nodeId !== selectedEditorNode.nodeId || !nodeRun.error) {
+      return new Set<string>();
+    }
+    const paths = new Set<string>();
+    for (const match of nodeRun.error.matchAll(/Invalid derived feature [`']([^`']+)[`']/g)) {
+      if (match[1]?.trim()) {
+        paths.add(`derivedFeatures.${match[1].trim()}`);
+      }
+    }
+    return paths;
+  }, [runNodes, selectedEditorNode, selectedRunNodeDetail, selectedRunNodeId]);
   const selectWorkflowNode = useCallback((nodeId: string | null) => {
     setSelectedEditorNodeId(nodeId);
     setSelectedRunNodeId(nodeId);
@@ -7301,9 +7314,13 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           ? signalRuleAvailableFeatures
           : [];
     const options = uniqueOptionValues(normalizeOptionValues([...baseOptions, ...dslOptions, value]));
+    const isTimeframeField = leafKey === 'timeframe';
+    // Timeframes are a protocol enum. Do not add an arbitrary existing value to
+    // the choices: editing must select one of the supported subscription periods.
+    const controlOptions = isTimeframeField ? TIMEFRAME_OPTIONS : options;
     // Symbols are free-form market identifiers; a registry/default value must not turn
     // their inline editor into a closed select control.
-    const hasOptions = leafKey !== 'symbol' && options.length > 0;
+    const hasOptions = leafKey !== 'symbol' && controlOptions.length > 0;
     const isSignalRuleFeatureRef = selectedEditorNode?.type === 'decision.signal_rule_engine' && leafKey === 'ref';
     const editValue = configEditorDraft?.value ?? '';
     const datalistId = `config-value-options-${path.join('-')}`;
@@ -7316,7 +7333,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     };
     if (editing) {
       if (hasOptions) {
-        if (options.length > 8 && !isSignalRuleFeatureRef) {
+        if (controlOptions.length > 8 && !isSignalRuleFeatureRef && !isTimeframeField) {
           return (
             <>
               <input
@@ -7337,7 +7354,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                 }}
               />
               <datalist id={datalistId}>
-                {options.map((option) => (
+                {controlOptions.map((option) => (
                   <option key={optionToInputValue(option)} value={optionToInputValue(option)} />
                 ))}
               </datalist>
@@ -7357,7 +7374,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
               }
             }}
           >
-            {options.map((option) => (
+            {controlOptions.map((option) => (
               <option key={optionToInputValue(option)} value={optionToInputValue(option)}>
                 {optionToInputValue(option)}
               </option>
@@ -7421,6 +7438,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           className={clsx(
             styles.configRow,
             isContainer && styles.configContainerRow,
+            runtimeConfigErrorPaths.has(pathKey) && styles.configRowInvalid,
             signalRuleEngineValidation?.issues.some((issue) => issue.path === `config.${pathKey}`) && styles.configRowInvalid
           )}
           style={{ '--config-depth': depth } as CSSProperties}

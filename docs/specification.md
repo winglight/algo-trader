@@ -182,6 +182,14 @@
 - Risk runtime、Cloud Studio backtest 和 Cloud Studio simulation 必须读取同一份 `runtimeSpecs.eeSpec`。backtest/simulation 每根 primary bar 评估时应作为该 timeframe 的 close confirmed；live runtime 只有收到明确的 confirmed timeframe 上下文时才执行非实时规则。
   - IB 在下单后拒绝订单时，必须产生订单状态事件与通知告警；临时无原因 `Inactive` 不应误报。
 
+### 5.4 Strategy Studio Derived Feature 表达式约定
+
+- `feature.indicator_pack.config.derivedFeatures` 的每个 key 是一个输出特征名，value 是受限、可矢量化的表达式；表达式不得访问任意 Python 对象或执行任意代码。
+- 当前 bar 的原始字段 `symbol`、`timestamp`、`time`、`timeframe`、`open`、`high`、`low`、`close`、`volume` 可直接按名称使用，也可写为 `bar.<field>`。自定义/已计算特征也以其已声明的输出名访问；原始 bar 字段不得被同名 derived feature 覆盖。
+- `timestamp` 保留原始 UTC instant；`time` 是由该 timestamp 计算出的 `America/New_York` 交易时钟字符串 `HH:MM:SS`，用于如 `bar.time >= '09:30:00'` 的时段条件。
+- 支持 `min`、`max`、`abs`、`clamp`、`highest(field, lookback)`、`lowest(field, lookback)`；`[-N]` 表示前 N 根 bar（例如 `bar.high[-1]`）。不得使用未来索引或未声明的函数/名称。
+- 节点、schema、Agent workflow generation 附件和 prompt 必须使用这一相同契约。表达式错误必须带输出 feature 名；Designer 必须将对应 `config.derivedFeatures.<featureName>` 以红框标出。
+
 ## 6. 数据与存储策略
 - MariaDB 存储订单、风险规则、策略配置、日志等结构化数据，初始化可基于 `demo/db.sql` 补全 schema，并通过 `initialize_database()` 在部署脚本中完成建表、缺省配置播种与迁移应用。
 - MariaDB 初始化 SQL 文件必须按部署边界维护：

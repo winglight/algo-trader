@@ -60,6 +60,29 @@
   color: #64748b;
 }
 
+.backtestFailure {
+  margin-top: 10px;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  padding: 10px 12px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.backtestFailureTitle {
+  font-weight: 800;
+}
+
+.backtestFailure p {
+  margin: 4px 0 0;
+}
+
+.backtestFailureMeta {
+  color: #7f1d1d;
+}
+
 .primaryButton,
 .secondaryButton,
 .dangerButton,

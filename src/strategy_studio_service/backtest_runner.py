@@ -2650,7 +2650,7 @@ class StudioBacktestRunner:
                 "bars": self._bars_cache_key(request),
                 "timeframes": request.timeframes,
                 "parameters": request.parameters.model_dump(mode="json", by_alias=True),
-                "signalCacheVersion": 10,
+                "signalCacheVersion": 11,
             }
         )
 
@@ -2887,7 +2887,13 @@ class StudioBacktestRunner:
             dsl_error = self._workflow_run_signal_dsl_error(run)
             if dsl_error:
                 raise ValueError(dsl_error)
-            raise RuntimeError("Backtest vectorized workflow execution did not complete.")
+            failure_detail = self._workflow_run_failure_detail(run)
+            if failure_detail:
+                raise ValueError(
+                    "Backtest vectorized workflow execution did not complete: "
+                    f"{failure_detail}"
+                )
+            raise RuntimeError("Backtest vectorized workflow execution did not complete without an error detail.")
         rows = _engine_extract_signal_rows(run.output)
         if not rows and self._has_signal_rows_contract(run.output):
             raise ValueError("Backtest workflow emitted an empty vectorized signal contract.")
@@ -2987,6 +2993,21 @@ class StudioBacktestRunner:
                 f"at node {getattr(node_run, 'nodeId', '-') or '-'}: {error}"
             )
         return None
+
+    @staticmethod
+    def _workflow_run_failure_detail(run: Any) -> str | None:
+        """Return the engine's failed-node context for a persisted backtest error."""
+        for node_run in getattr(run, "node_runs", []) or []:
+            if str(getattr(node_run, "status", "") or "") != "failed":
+                continue
+            error = str(getattr(node_run, "error", "") or "").strip()
+            node_id = str(getattr(node_run, "nodeId", "") or "-")
+            node_type = str(getattr(node_run, "nodeType", "") or "-")
+            if error:
+                return f"node {node_id} ({node_type}) failed: {error}"
+            return f"node {node_id} ({node_type}) failed without an error detail"
+        error = str(getattr(run, "error", "") or "").strip()
+        return error or None
 
     def _try_compute_per_bar_workflow_signal_rows(
         self,

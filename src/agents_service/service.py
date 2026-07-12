@@ -258,7 +258,7 @@ _PROMPT_NODE_CONFIG_SCHEMA_BY_TYPE: dict[str, dict[str, Any]] = {
             "derivedFeatures": {
                 "type": "object",
                 "additionalProperties": {"type": "string"},
-                "description": "Derived feature expressions keyed by their output feature name.",
+                "description": "Derived feature expressions keyed by output name. Raw bar fields symbol, timestamp, time, timeframe, open, high, low, close and volume are available by name or as bar.<field>; time is America/New_York HH:MM:SS. Use highest/lowest(field, lookback) and [-N] for prior bars.",
             },
         },
     },
@@ -1892,6 +1892,7 @@ class AgentsService:
                 " nodes 按 nodeId、edges 按 fromNodeId/toNodeId/toInputKey 合并；只返回变更项，删除项设置 _delete=true。"
                 " 只有优化 Risk/EE 时才包含对应 runtimeSpecs.riskSpec 或 runtimeSpecs.eeSpec。"
                 " 节点类型只使用 node_registry.json 中出现的类型，附件未列出的节点不新增；连线遵循 registry contract；字段约束遵循 workflow_schema.llm.json；"
+                " derivedFeatures 遵循 schema 中的统一 bar-expression 契约：time 是纽约 HH:MM:SS，timestamp 是 UTC；raw bar field 可写作 bare name 或 bar.<field>。"
                 " 输出必须是可直接解析的 JSON；除 JSON 结构定界符外，key 名称和字符串 value 内容避免双引号，改用单引号或改写文本，字符串保持单行。"
                 " 如变更 symbol/timeframe 或运行模板，补充 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
@@ -2762,7 +2763,12 @@ class AgentsService:
                             "Declare custom indicator outputs in config.featureOutputs, config.outputFeatures, config.indicators[].outputs, "
                             "config.features[].outputs, or config.derivedFeatures keys. If a feature ref is not declared or computable, do not "
                             "invent it; record the unsupported logic in migrationDiff.requiresReview instead."
-                        )
+                        ),
+                        "derivedExpressions": (
+                            "Derived expressions may use raw bar fields symbol, timestamp, time, timeframe, open, high, low, close and volume "
+                            "by bare name or bar.<field>. time is America/New_York HH:MM:SS; timestamp remains the original UTC instant. "
+                            "Use highest/lowest(field, lookback) and [-N] for previous bars."
+                        ),
                     },
                     "decision.signal_rule_engine": {
                         "required": ["config.version", "config.entryRules"],

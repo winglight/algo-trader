@@ -221,7 +221,7 @@ class FeatureIndicatorPackNode(_RunnerBackedNode):
                 "derivedFeatures": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},
-                    "description": "Derived feature expressions keyed by their output feature name.",
+                    "description": "Derived feature expressions keyed by output name. Raw bar fields symbol, timestamp, time, timeframe, open, high, low, close and volume are available by name or as bar.<field>; time is America/New_York HH:MM:SS. Use highest/lowest(field, lookback) and [-N] for prior bars.",
                 },
             },
         },

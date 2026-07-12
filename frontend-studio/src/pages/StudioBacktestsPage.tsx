@@ -669,6 +669,9 @@ function useLazyVisible<T extends HTMLElement>(active: boolean, resetKey: string
 }
 
 const formatRunProgressText = (run: StudioBacktestRunSummary): string => {
+  if (run.status === 'failed') {
+    return run.error ?? run.statusMessage ?? 'Backtest failed.';
+  }
   const message = run.statusMessage ?? 'Backtest running.';
   const barsText = `${run.processedBars}/${run.totalBars} bars`;
   return message.includes(barsText) ? message : `${message} ${barsText}`;
@@ -2767,9 +2770,19 @@ export default function StudioBacktestsPage({
                   <div className={styles.progressTrack}>
                     <div className={styles.progressFill} style={{ width: `${Math.round(selectedRun.progress * 100)}%` }} />
                   </div>
-                  <p className={styles.subtitle}>
-                    {formatRunProgressText(selectedRun)}
-                  </p>
+                  {selectedRun.status === 'failed' ? (
+                    <div className={styles.backtestFailure}>
+                      <div className={styles.backtestFailureTitle}>Backtest failed</div>
+                      <p>{formatRunProgressText(selectedRun)}</p>
+                      <p className={styles.backtestFailureMeta}>
+                        Processed {selectedRun.processedBars} of {selectedRun.totalBars} bars. Fix the named workflow node or its configuration, then run the backtest again.
+                      </p>
+                    </div>
+                  ) : (
+                    <p className={styles.subtitle}>
+                      {formatRunProgressText(selectedRun)}
+                    </p>
+                  )}
                 </div>
               ) : null}
             </div>

@@ -1956,6 +1956,11 @@
   display: none;
 }
 
+.reactFlowPane :global(.react-flow__node.selected) {
+  border: 2px solid #10b981 !important;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+}
+
 .miniMap {
   background: rgba(255, 255, 255, 0.96);
 }

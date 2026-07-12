@@ -1041,6 +1041,36 @@ def test_full_workflow_empty_signal_contract_fails_without_per_bar_fallback() ->
         runner._try_compute_full_workflow_signal_rows(workflow, bars, request)
 
 
+def test_full_workflow_failure_includes_failed_node_context() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars(3)
+    workflow = SimpleNamespace(nodes=[])
+    request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
+
+    class _Engine:
+        async def run(self, *_args, **_kwargs) -> SimpleNamespace:
+            return SimpleNamespace(
+                status="failed",
+                error="Invalid derived feature `opening_reversal_window` expression: Unknown feature `time` in derived expression.",
+                node_runs=[
+                    SimpleNamespace(
+                        status="failed",
+                        nodeId="price-action-reversal-features",
+                        nodeType="feature.indicator_pack",
+                        error="Invalid derived feature `opening_reversal_window` expression: Unknown feature `time` in derived expression.",
+                    )
+                ],
+            )
+
+    runner._studio_service = SimpleNamespace(_workflow_engine=_Engine())
+
+    with pytest.raises(
+        ValueError,
+        match=r"node price-action-reversal-features \(feature\.indicator_pack\) failed: .*Unknown feature `time`",
+    ):
+        runner._try_compute_full_workflow_signal_rows(workflow, bars, request)
+
+
 def test_full_workflow_keeps_same_bar_entry_and_exit_candidates() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(2)
