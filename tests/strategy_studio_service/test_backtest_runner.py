@@ -1022,7 +1022,7 @@ def test_unknown_signal_rule_engine_strategy_uses_exact_workflow_rows() -> None:
     assert signals is sentinel
 
 
-def test_full_workflow_empty_signal_contract_fails_without_per_bar_fallback() -> None:
+def test_full_workflow_empty_signal_contract_replays_as_all_hold() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(3)
     workflow = SimpleNamespace(nodes=[])
@@ -1037,8 +1037,7 @@ def test_full_workflow_empty_signal_contract_fails_without_per_bar_fallback() ->
 
     runner._studio_service = SimpleNamespace(_workflow_engine=_Engine())
 
-    with pytest.raises(ValueError, match="empty vectorized signal contract"):
-        runner._try_compute_full_workflow_signal_rows(workflow, bars, request)
+    assert runner._try_compute_full_workflow_signal_rows(workflow, bars, request) == [None, None, None]
 
 
 def test_full_workflow_failure_includes_failed_node_context() -> None:
