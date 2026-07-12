@@ -10,6 +10,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -24,6 +25,7 @@ DEFAULT_API_URL = "http://localhost:8000"
 DEFAULT_STATE_PATH = "logs/strategy_watchdog.state.json"
 RESTART_REQUEST_REASON = "strategy_watchdog_stalled_streams"
 RESTART_REQUEST_SOURCE = "strategy-watchdog:auto-recovery"
+_NEXT_RUNTIME_PROBE_AT: dict[str, float] = {}
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
@@ -375,32 +377,56 @@ async def _collect_strategy_states() -> list[StrategyStreamState]:
     items = payload.get("strategies")
     if not isinstance(items, Sequence):
         return []
-    tasks: list[asyncio.Future[StrategyStreamState | None]] = []
+    tasks: list[tuple[str, float, asyncio.Future[StrategyStreamState | None]]] = []
+    active_strategy_ids: set[str] = set()
+    now_monotonic = time.monotonic()
     for entry in items:
         if not isinstance(entry, Mapping):
+            continue
+        # The list endpoint contains persisted strategies as well as active
+        # runtimes. A runtime snapshot is only defined for an active strategy,
+        # so probing inactive entries would produce an expected 404 each cycle.
+        if entry.get("active") is not True:
             continue
         strategy_id = entry.get("id") or entry.get("strategy_id")
         name = str(entry.get("name") or entry.get("title") or "").strip()
         if strategy_id is None or not name:
             continue
         interval_seconds = _extract_strategy_interval_seconds(entry)
+        # A runtime snapshot can only establish bar-stream health when the
+        # strategy declares its real candle interval. Probe once per interval,
+        # not at the service watchdog's generic health-check cadence.
+        if interval_seconds is None:
+            continue
+        identifier = str(strategy_id)
+        active_strategy_ids.add(identifier)
+        if now_monotonic < _NEXT_RUNTIME_PROBE_AT.get(identifier, 0.0):
+            continue
         tasks.append(
-            asyncio.ensure_future(
-                _fetch_runtime_state(
-                    str(strategy_id),
-                    name,
-                    base,
-                    bar_interval_seconds=interval_seconds,
-                )
+            (
+                identifier,
+                interval_seconds,
+                asyncio.ensure_future(
+                    _fetch_runtime_state(
+                        identifier,
+                        name,
+                        base,
+                        bar_interval_seconds=interval_seconds,
+                    )
+                ),
             )
         )
+    for identifier in tuple(_NEXT_RUNTIME_PROBE_AT):
+        if identifier not in active_strategy_ids:
+            _NEXT_RUNTIME_PROBE_AT.pop(identifier, None)
     if not tasks:
         return []
-    results = await asyncio.gather(*tasks, return_exceptions=True)
+    results = await asyncio.gather(*(task for _, _, task in tasks), return_exceptions=True)
     states: list[StrategyStreamState] = []
-    for result in results:
+    for (identifier, interval_seconds, _), result in zip(tasks, results):
         if isinstance(result, StrategyStreamState):
             states.append(result)
+            _NEXT_RUNTIME_PROBE_AT[identifier] = now_monotonic + interval_seconds
     return states
 
 

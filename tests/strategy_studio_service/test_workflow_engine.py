@@ -1999,6 +1999,50 @@ async def test_market_bars_node_reads_local_cache_when_market_data_endpoint_miss
 
 
 @pytest.mark.asyncio
+async def test_research_market_bars_node_uses_latest_cached_history_when_recent_window_is_empty() -> None:
+    class _LocalProvider:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def fetch_bars(self, symbol, timeframe, *, start=None, end=None):
+            self.calls.append({"symbol": symbol, "timeframe": timeframe, "start": start, "end": end})
+            if start is not None:
+                from src.market_data.storage import DataUnavailableError
+
+                raise DataUnavailableError("No bars in recent window", reason="window_empty")
+            return _build_bars(80)
+
+    provider = _LocalProvider()
+    engine = StrategyStudioWorkflowEngine(market_data_client=MarketDataServiceClient(""))
+    engine._get_local_bar_provider = lambda: provider  # type: ignore[method-assign]
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-local-cache-latest-research",
+        name="Local Cache Latest Research",
+        executionProfile=StrategyStudioWorkflowExecutionProfile(mode="research"),
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MES", "timeframe": "1m", "lookbackBars": 50},
+            ),
+        ],
+        edges=[],
+        outputNodeId="bars",
+    )
+
+    run = await engine.run(workflow)
+
+    bars_run = next(item for item in run.node_runs if item.node_id == "bars")
+    assert run.status == "completed"
+    assert bars_run.output["source"] == "local_parquet"
+    assert bars_run.output["stats"]["rows"] == 50
+    assert len(provider.calls) == 2
+    assert provider.calls[0]["start"] is not None
+    assert provider.calls[1]["start"] is None
+
+
+@pytest.mark.asyncio
 async def test_market_bars_node_refills_short_history_cache_from_historical_source() -> None:
     market_data_client = _WorkflowSourceAwareMarketDataClient(
         cache_bars=_build_bars(10),

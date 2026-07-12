@@ -522,6 +522,7 @@ def test_workflow_generation_uses_clean_context_attachments() -> None:
     assert "workflow_generation_attachment_purpose" in variables
     assert "strategy_intent.json 为权威需求来源" in variables["workflow_generation_hint"]
     assert "workflow_schema.llm.json 与 node_registry.json" in variables["workflow_generation_hint"]
+    assert "workflow 必填 workflowId=target_workflow_id、name=target_workflow_name" in variables["workflow_generation_hint"]
     assert "timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步" in variables["workflow_generation_hint"]
     assert "runtime/order/simulation specs 可省略" in variables["workflow_generation_hint"]
     assert len(variables["workflow_generation_hint"]) < 520

@@ -509,13 +509,13 @@ class OrderExecutionService:
         self._ib_gateway_failure_streak += 1
         stuck_orders = await self._count_stuck_risk_orders()
         LOGGER.error(
-            "IB gateway connectivity failure during %s; streak=%s stuck_risk_orders=%s auto_restart=%s",
+            "Broker runner reported a broker connectivity failure during %s; streak=%s stuck_risk_orders=%s auto_restart=%s",
             context,
             self._ib_gateway_failure_streak,
             stuck_orders,
             self._ib_gateway_auto_restart_enabled,
             extra={
-                "event": "orders.ib_gateway.failure",
+                "event": "orders.broker_runner.connection_failure",
                 "context": context,
                 "failure_streak": self._ib_gateway_failure_streak,
                 "stuck_risk_orders": stuck_orders,
@@ -9398,7 +9398,7 @@ class OrderExecutionService:
         reconnect_reason = str(payload.get("reconnect_reason") or "").strip()
         code = payload.get("code")
         reason = reconnect_reason or (f"ib_error_{code}" if code else state)
-        exc = OrderExecutionError(f"IB gateway connection state {state}: {reason}")
+        exc = OrderExecutionError(f"Broker runner connection state {state}: {reason}")
         await self._handle_ib_gateway_failure(
             exc,
             context=f"connection_state:{state}:{reason}",
