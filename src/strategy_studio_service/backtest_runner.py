@@ -1417,7 +1417,7 @@ class StudioBacktestRunner:
             chunk_request.end_time = end
             try:
                 market_data = await self._load_market_data(workflow, chunk_request)
-            except ValueError as exc:
+            except Exception as exc:
                 if not self._is_empty_historical_window_error(exc):
                     raise
                 await self._append_log(run_id, "warning", "Skipping internal backtest batch with no cached bars", {
@@ -1465,7 +1465,7 @@ class StudioBacktestRunner:
             await self._persist_pending_trades(run_id)
 
     @staticmethod
-    def _is_empty_historical_window_error(error: ValueError) -> bool:
+    def _is_empty_historical_window_error(error: Exception) -> bool:
         message = str(error).lower()
         return "no cached bars" in message or "no historical bars available" in message
 
