@@ -715,21 +715,110 @@ def _wavetrend_series(source: Sequence[float | None], channel_length: int, avera
     return _ema_series(ci, average_length)
 
 
-def _evaluate_derived_feature_expression(expression: str, values: Mapping[str, Any]) -> Any:
+_DERIVED_EXPRESSION_MARKET_TZ = ZoneInfo("America/New_York")
+_DERIVED_EXPRESSION_RAW_BAR_FIELDS = frozenset(
+    {"symbol", "timestamp", "time", "timeframe", "open", "high", "low", "close", "volume"}
+)
+_DERIVED_EXPRESSION_FUNCTIONS = frozenset({"min", "max", "abs", "clamp", "highest", "lowest"})
+
+
+def _derived_expression_market_time(value: Any) -> str | None:
+    timestamp = _parse_timestamp(value)
+    return timestamp.astimezone(_DERIVED_EXPRESSION_MARKET_TZ).strftime("%H:%M:%S") if timestamp else None
+
+
+def _validate_derived_feature_expression(expression: str, available_names: set[str]) -> None:
+    tree = ast.parse(expression, mode="eval")
+    allowed_names = available_names | set(_DERIVED_EXPRESSION_RAW_BAR_FIELDS) | set(_DERIVED_EXPRESSION_FUNCTIONS) | {"bar"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id not in allowed_names:
+            raise ValueError(f"Unknown feature `{node.id}` in derived expression.")
+        if isinstance(node, ast.Attribute):
+            if not isinstance(node.value, ast.Name) or node.value.id != "bar" or node.attr not in _DERIVED_EXPRESSION_RAW_BAR_FIELDS:
+                raise ValueError("Only declared bar.<field> attributes are supported in derived expressions.")
+
+
+def _derived_expression_available_names(config: Mapping[str, Any]) -> set[str]:
+    names = {"hma", "rsi", "atr", "adx", "plusDi", "minusDi"}
+
+    def add_outputs(value: Any) -> None:
+        if isinstance(value, str) and value.strip():
+            names.add(value.strip())
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            for item in value:
+                if isinstance(item, str) and item.strip():
+                    names.add(item.strip())
+                elif isinstance(item, Mapping):
+                    for key in ("outputs", "featureOutputs", "outputFeatures"):
+                        add_outputs(item.get(key))
+
+    for key in ("featureOutputs", "outputFeatures", "features", "customFeatures", "featureSpecs"):
+        add_outputs(config.get(key))
+    indicators = config.get("indicators")
+    if isinstance(indicators, Sequence) and not isinstance(indicators, (str, bytes)):
+        for indicator in indicators:
+            if isinstance(indicator, Mapping):
+                add_outputs(indicator.get("outputs"))
+    derived = config.get("derivedFeatures")
+    if isinstance(derived, Mapping):
+        names.update(str(name).strip() for name in derived if str(name).strip())
+    return names
+
+
+def _evaluate_derived_feature_expression(
+    expression: str,
+    values: Mapping[str, Any],
+    *,
+    series: Mapping[str, Sequence[Any]] | None = None,
+    index: int | None = None,
+) -> Any:
     tree = ast.parse(expression, mode="eval")
 
-    def evaluate(node: ast.AST) -> Any:
+    def value_for_name(name: str, at_index: int | None) -> Any:
+        if at_index is not None and series is not None:
+            items = series.get(name)
+            if items is not None:
+                return items[at_index] if 0 <= at_index < len(items) else None
+        if name not in values:
+            raise ValueError(f"Unknown feature `{name}` in derived expression.")
+        return values[name]
+
+    def bar_field_name(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "bar":
+            return node.attr
+        return None
+
+    def history_offset(node: ast.AST) -> int | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+            return abs(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant):
+            if isinstance(node.operand.value, int) and not isinstance(node.operand.value, bool):
+                return abs(node.operand.value)
+        return None
+
+    def evaluate(node: ast.AST, at_index: int | None = index) -> Any:
         if isinstance(node, ast.Expression):
-            return evaluate(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (bool, int, float)):
+            return evaluate(node.body, at_index)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (bool, int, float, str)):
             return node.value
         if isinstance(node, ast.Name):
-            if node.id not in values:
-                raise ValueError(f"Unknown feature `{node.id}` in derived expression.")
-            return values[node.id]
+            return value_for_name(node.id, at_index)
+        if isinstance(node, ast.Attribute):
+            field = bar_field_name(node)
+            if field is None:
+                raise ValueError("Only bar.<field> attributes are supported in derived expressions.")
+            return value_for_name(field, at_index)
+        if isinstance(node, ast.Subscript):
+            offset = history_offset(node.slice)
+            if offset is None:
+                raise ValueError("History offsets must be integer literals in derived expressions.")
+            target_index = (at_index if at_index is not None else 0) - offset
+            return evaluate(node.value, target_index)
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
-            left = evaluate(node.left)
-            right = evaluate(node.right)
+            left = evaluate(node.left, at_index)
+            right = evaluate(node.right, at_index)
             if left is None or right is None:
                 return None
             if isinstance(node.op, ast.Add):
@@ -740,19 +829,19 @@ def _evaluate_derived_feature_expression(expression: str, values: Mapping[str, A
                 return left * right
             return left / right
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub, ast.Not)):
-            operand = evaluate(node.operand)
+            operand = evaluate(node.operand, at_index)
             if isinstance(node.op, ast.Not):
                 return not bool(operand)
             if operand is None:
                 return None
             return operand if isinstance(node.op, ast.UAdd) else -operand
         if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
-            operands = [evaluate(item) for item in node.values]
+            operands = [evaluate(item, at_index) for item in node.values]
             return all(bool(item) for item in operands) if isinstance(node.op, ast.And) else any(bool(item) for item in operands)
         if isinstance(node, ast.Compare):
-            left = evaluate(node.left)
+            left = evaluate(node.left, at_index)
             for operator, comparator in zip(node.ops, node.comparators, strict=False):
-                right = evaluate(comparator)
+                right = evaluate(comparator, at_index)
                 if left is None or right is None:
                     return False
                 if isinstance(operator, ast.Lt):
@@ -774,7 +863,21 @@ def _evaluate_derived_feature_expression(expression: str, values: Mapping[str, A
                 left = right
             return True
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            arguments = [evaluate(item) for item in node.args]
+            if node.func.id in {"highest", "lowest"} and len(node.args) == 2:
+                field = bar_field_name(node.args[0])
+                lookback = evaluate(node.args[1], at_index)
+                if field is None or not isinstance(lookback, (int, float)) or isinstance(lookback, bool):
+                    raise ValueError(f"{node.func.id} requires a bar or feature name and an integer lookback.")
+                items = series.get(field) if series is not None else None
+                current_index = at_index if at_index is not None else 0
+                if items is None:
+                    items = [value_for_name(field, current_index)]
+                    current_index = 0
+                window = [value for value in items[max(0, current_index - int(lookback) + 1) : current_index + 1] if isinstance(value, (int, float)) and not isinstance(value, bool)]
+                if not window:
+                    return None
+                return max(window) if node.func.id == "highest" else min(window)
+            arguments = [evaluate(item, at_index) for item in node.args]
             if any(item is None for item in arguments):
                 return None
             if node.func.id == "min":
@@ -1473,6 +1576,37 @@ class StrategyStudioWorkflowEngine:
                         )
                     )
             if node.type == "feature.indicator_pack":
+                derived_features = node.config.get("derivedFeatures")
+                if isinstance(derived_features, Mapping):
+                    available_names = _derived_expression_available_names(node.config)
+                    for feature_name, expression in derived_features.items():
+                        normalized_name = str(feature_name).strip()
+                        expression_text = str(expression).strip()
+                        if not normalized_name or not expression_text:
+                            continue
+                        if normalized_name in _DERIVED_EXPRESSION_RAW_BAR_FIELDS:
+                            issues.append(
+                                StrategyStudioWorkflowValidationIssue(
+                                    severity="error",
+                                    path=f"nodes[{index}].config.derivedFeatures.{normalized_name}",
+                                    message=f"Derived feature `{normalized_name}` cannot overwrite a raw bar field.",
+                                    code="derived_feature_reserved_name",
+                                    nodeId=node.node_id,
+                                )
+                            )
+                            continue
+                        try:
+                            _validate_derived_feature_expression(expression_text, available_names)
+                        except (SyntaxError, ValueError) as exc:
+                            issues.append(
+                                StrategyStudioWorkflowValidationIssue(
+                                    severity="error",
+                                    path=f"nodes[{index}].config.derivedFeatures.{normalized_name}",
+                                    message=f"Invalid derived feature `{normalized_name}` expression: {exc}",
+                                    code="derived_feature_expression_invalid",
+                                    nodeId=node.node_id,
+                                )
+                            )
                 indicators = node.config.get("indicators")
                 if isinstance(indicators, Sequence) and not isinstance(indicators, (str, bytes)):
                     for indicator_index, indicator in enumerate(indicators):
@@ -2666,6 +2800,12 @@ class StrategyStudioWorkflowEngine:
                 or _timestamp_to_iso(rows[latest_index].get("timestamp"))
                 or _timestamp_to_iso(rows[latest_index].get("end"))
             ),
+            "time": _derived_expression_market_time(
+                rows[latest_index].get("time")
+                or rows[latest_index].get("timestamp")
+                or rows[latest_index].get("end")
+                or rows[latest_index].get("start")
+            ),
             "timeframe": rows[-1].get("timeframe") or rows[-1].get("interval"),
         }
         feature_rows: list[dict[str, Any]] = []
@@ -2691,6 +2831,9 @@ class StrategyStudioWorkflowEngine:
                     "low": lows[index],
                     "volume": _coerce_float(bar.get("volume")),
                     "timestamp": timestamp,
+                    "time": _derived_expression_market_time(
+                        bar.get("time") or bar.get("timestamp") or bar.get("end") or bar.get("start")
+                    ),
                     "timeframe": bar.get("timeframe") or bar.get("interval") or context.variables.get("timeframe"),
                 }
             )
@@ -2852,9 +2995,22 @@ class StrategyStudioWorkflowEngine:
                 expression_text = str(expression).strip()
                 if not feature_name or not expression_text:
                     continue
-                for feature_row in feature_rows:
+                if feature_name in _DERIVED_EXPRESSION_RAW_BAR_FIELDS:
+                    raise RuntimeError(
+                        f"Invalid derived feature `{feature_name}`: raw bar field names cannot be overwritten."
+                    )
+                expression_series = {
+                    key: [row.get(key) for row in feature_rows]
+                    for key in {key for row in feature_rows for key in row}
+                }
+                for index, feature_row in enumerate(feature_rows):
                     try:
-                        feature_row[feature_name] = _evaluate_derived_feature_expression(expression_text, feature_row)
+                        feature_row[feature_name] = _evaluate_derived_feature_expression(
+                            expression_text,
+                            feature_row,
+                            series=expression_series,
+                            index=index,
+                        )
                     except (SyntaxError, TypeError, ValueError, ZeroDivisionError) as exc:
                         raise RuntimeError(
                             f"Invalid derived feature `{feature_name}` expression: {exc}"
