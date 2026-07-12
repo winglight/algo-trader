@@ -6,6 +6,85 @@ from datetime import timedelta
 import tools.strategy_watchdog as strategy_watchdog
 
 
+def test_collect_strategy_states_only_fetches_active_strategies(monkeypatch) -> None:
+    requested_urls: list[str] = []
+
+    async def _fake_fetch_json(url: str, *, timeout: float = 5.0):  # type: ignore[no-untyped-def]
+        requested_urls.append(url)
+        if url.endswith("/strategies"):
+            return {
+                "strategies": [
+                    {"id": 1, "name": "Stopped", "active": False},
+                    {"id": 2, "name": "MissingState"},
+                    {"id": 3, "name": "Running", "active": True, "interval": "5m"},
+                ]
+            }
+        if url.endswith("/strategies/3/runtime"):
+            return {"runtime": {"telemetry": {}}}
+        raise AssertionError(f"Unexpected request: {url}")
+
+    monkeypatch.setattr(strategy_watchdog, "_fetch_json", _fake_fetch_json)
+    monkeypatch.setattr(strategy_watchdog, "_strategy_api_base", lambda: "http://strategy")
+
+    states = asyncio.run(strategy_watchdog._collect_strategy_states())
+
+    assert [state.identifier for state in states] == ["3"]
+    assert requested_urls == [
+        "http://strategy/strategies",
+        "http://strategy/strategies/3/runtime",
+    ]
+
+
+def test_collect_strategy_states_makes_no_runtime_requests_without_active_strategies(
+    monkeypatch,
+) -> None:
+    requested_urls: list[str] = []
+
+    async def _fake_fetch_json(url: str, *, timeout: float = 5.0):  # type: ignore[no-untyped-def]
+        requested_urls.append(url)
+        return {
+            "strategies": [
+                {"id": 1, "name": "Stopped", "active": False},
+                {"id": 2, "name": "Unknown"},
+            ]
+        }
+
+    monkeypatch.setattr(strategy_watchdog, "_fetch_json", _fake_fetch_json)
+    monkeypatch.setattr(strategy_watchdog, "_strategy_api_base", lambda: "http://strategy")
+
+    assert asyncio.run(strategy_watchdog._collect_strategy_states()) == []
+    assert requested_urls == ["http://strategy/strategies"]
+
+
+def test_collect_strategy_states_waits_for_each_strategy_timeframe(monkeypatch) -> None:
+    requested_urls: list[str] = []
+    clock = {"now": 0.0}
+
+    async def _fake_fetch_json(url: str, *, timeout: float = 5.0):  # type: ignore[no-untyped-def]
+        requested_urls.append(url)
+        if url.endswith("/strategies"):
+            return {"strategies": [{"id": 3, "name": "Running", "active": True, "interval": "5m"}]}
+        return {"runtime": {"telemetry": {}}}
+
+    monkeypatch.setattr(strategy_watchdog, "_fetch_json", _fake_fetch_json)
+    monkeypatch.setattr(strategy_watchdog, "_strategy_api_base", lambda: "http://strategy")
+    monkeypatch.setattr(strategy_watchdog.time, "monotonic", lambda: clock["now"])
+    strategy_watchdog._NEXT_RUNTIME_PROBE_AT.clear()
+
+    assert len(asyncio.run(strategy_watchdog._collect_strategy_states())) == 1
+    clock["now"] = 299.0
+    assert asyncio.run(strategy_watchdog._collect_strategy_states()) == []
+    clock["now"] = 300.0
+    assert len(asyncio.run(strategy_watchdog._collect_strategy_states())) == 1
+    assert requested_urls == [
+        "http://strategy/strategies",
+        "http://strategy/strategies/3/runtime",
+        "http://strategy/strategies",
+        "http://strategy/strategies",
+        "http://strategy/strategies/3/runtime",
+    ]
+
+
 def test_run_once_uses_dynamic_bar_threshold(monkeypatch) -> None:
     now = strategy_watchdog._utc_now()
     strategy_state = strategy_watchdog.StrategyStreamState(

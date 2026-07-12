@@ -371,6 +371,7 @@ def _build_workflow_generation_hint(*, has_related_workflow: bool) -> str:
         "按附件生成 Strategy Studio workflow 核心图。"
         " strategy_intent.json 为权威需求来源；workflow_schema.llm.json 与 node_registry.json 约束字段、节点和连线。"
         " 返回 {\"workflow\":{\"nodes\":[...],\"edges\":[...],\"outputNodeId\":\"...\",\"outputContract\":{...}}}；"
+        " workflow 必填 workflowId=target_workflow_id、name=target_workflow_name。"
         " runtime/order/simulation specs 可省略，由系统默认模板补齐。"
         " timeframe 只能从 market bars 节点和 dataSubscriptionSpec 派生并同步。"
         " signal_rule_engine 必须使用 DSL v1 且 entryRules 可编译。"

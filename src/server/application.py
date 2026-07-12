@@ -1010,12 +1010,18 @@ def create_app(
     else:
         settings = _merge_settings_with_discovery(settings, discovered_services)
 
-    merged_bootstrap, bootstrap_discovered = _sync_discovered_managed_services(
-        settings=settings,
-        service_discovery=service_discovery,
-        discovery_snapshot=discovery_snapshot,
-        registry=resources.service_registry,
-    )
+    # Uvicorn builds the application from an active event loop.  In that case
+    # the deferred lifecycle refresh below is the bootstrap path; attempting a
+    # second synchronous refresh would require nesting asyncio.run().
+    if deferred_managed_refresh:
+        merged_bootstrap, bootstrap_discovered = settings.managed_services, {}
+    else:
+        merged_bootstrap, bootstrap_discovered = _sync_discovered_managed_services(
+            settings=settings,
+            service_discovery=service_discovery,
+            discovery_snapshot=discovery_snapshot,
+            registry=resources.service_registry,
+        )
     if bootstrap_discovered:
         discovered_services.update(bootstrap_discovered)
         resources.discovered_services = dict(discovered_services)
@@ -1532,8 +1538,10 @@ def create_app(
 
         resources.service_discovery_snapshot = discovery_snapshot
         app.state.service_discovery_snapshot = discovery_snapshot
+        app.state.backfill_runtime_active = True
         await _start_service_client_bootstrap()
         _ensure_runtime_dependencies()
+        await _start_backfill_worker()
 
         async def _warm_strategy_spec_proxy_cache() -> None:
             try:
@@ -1679,6 +1687,8 @@ def create_app(
         except asyncio.CancelledError:
             LOGGER.info("API service lifespan cancelled; shutting down")
         finally:
+            app.state.backfill_runtime_active = False
+            await _stop_backfill_worker()
             service_status_cache_stop.set()
             if service_status_cache_task is not None:
                 service_status_cache_task.cancel()
@@ -1818,6 +1828,7 @@ def create_app(
     app.state.metrics = metrics
     app.state.predictive_model_repository = resources.predictive_model_repository
     app.state.predictive_inference_engine = resources.predictive_inference_engine
+    app.state.backfill_runtime_active = False
 
     hub = resources.websocket_hub or WebSocketHub()
 
@@ -2410,7 +2421,6 @@ def create_app(
 
     from .routes import account as account_routes
 
-    backfill_handlers_registered = False
     backfill_warning_emitted = False
 
     def _base_url_resolver(
@@ -2464,6 +2474,12 @@ def create_app(
                 resources.market_stream_manager = stream_manager
                 app.state.market_stream_manager = stream_manager
                 hub.add_disconnect_listener(stream_manager.release_client)
+
+        # Discovery can recover after startup.  Bind and start the backfill
+        # worker then, rather than leaving its configured queue idle.
+        _ensure_runtime_dependencies()
+        if getattr(app.state, "backfill_runtime_active", False):
+            await _start_backfill_worker()
 
         strategy_client = clients.get("strategy_client")
         if strategy_client is not None and hasattr(strategy_client, "set_unavailable_handler"):
@@ -2606,7 +2622,7 @@ def create_app(
             await worker.stop()
 
     def _ensure_runtime_dependencies() -> None:
-        nonlocal settings, backfill_handlers_registered, backfill_warning_emitted, backfill_queue
+        nonlocal settings, backfill_warning_emitted, backfill_queue
 
         current_settings = getattr(app.state, "settings", settings)
         if current_settings is not settings:
@@ -2702,9 +2718,12 @@ def create_app(
 
         resolver_available = resources.service_discovery is not None and settings.service_discovery_enabled
 
-        if market_data_client is None and resolver_available:
+        configured_market_data_url = settings.market_data_service_url
+        if market_data_client is None and (
+            resolver_available or configured_market_data_url
+        ):
             market_data_client = MarketDataServiceClient(
-                "",
+                configured_market_data_url or "",
                 timeout=settings.market_data_request_timeout,
                 base_url_resolver=_resolve_market_base_url if resolver_available else None,
             )
@@ -2762,7 +2781,10 @@ def create_app(
             backfill_worker is None
             and backfill_queue is not None
             and market_data_client is not None
-            and market_data_client.base_url
+            and (
+                market_data_client.base_url
+                or market_data_client.has_base_url_resolver
+            )
         ):
             try:
                 backfill_worker = MarketDataBackfillWorker(
@@ -3082,11 +3104,6 @@ def create_app(
             runtime_dependencies["predictive_inference_client"] = predictive_inference_client
         else:
             runtime_dependencies.pop("predictive_inference_client", None)
-
-        if backfill_worker is not None and not backfill_handlers_registered:
-            app.add_event_handler("startup", _start_backfill_worker)
-            app.add_event_handler("shutdown", _stop_backfill_worker)
-            backfill_handlers_registered = True
 
     app.state.ensure_runtime_dependencies = _ensure_runtime_dependencies
     _ensure_runtime_dependencies()

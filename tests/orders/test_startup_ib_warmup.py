@@ -133,7 +133,7 @@ async def test_orders_connection_state_failure_enters_gateway_recovery() -> None
 
     assert captured == [
         (
-            "IB gateway connection state reconnecting: ib_error_1100",
+            "Broker runner connection state reconnecting: ib_error_1100",
             "connection_state:reconnecting:ib_error_1100",
         )
     ]

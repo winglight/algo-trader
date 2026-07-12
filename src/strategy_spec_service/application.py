@@ -325,6 +325,7 @@ def create_app(
         orders_client: OrderServiceClient | None = None
         risk_client: RiskServiceClient | None = None
         market_data_client: MarketDataServiceClient | None = None
+        market_data_subscription_sync_on_bind_completed = False
 
         def _orders_client_factory(resolver: ServiceConfigResolver) -> OrderServiceClient:
             client = OrderServiceClient(
@@ -364,6 +365,7 @@ def create_app(
             _resolvers: Mapping[str, ServiceConfigResolver],
         ) -> None:
             nonlocal redis_publisher, orders_client, risk_client, market_data_client
+            nonlocal market_data_subscription_sync_on_bind_completed
             orders_candidate = clients.get("orders_client")
             risk_candidate = clients.get("risk_client")
             market_candidate = clients.get("market_data_client")
@@ -388,7 +390,16 @@ def create_app(
             )
             if discovery_clients_ready is not None and not discovery_clients_ready.is_set():
                 discovery_clients_ready.set()
-            if market_data_client is not None:
+            # Discovery refreshes bindings on its retry cadence even when the
+            # already-bound client has not changed.  A full subscription
+            # snapshot here would turn that housekeeping loop into polling of
+            # market-data.  Bootstrap the running deployments once; normal
+            # subscription lifecycle actions handle later recovery.
+            if (
+                market_data_client is not None
+                and not market_data_subscription_sync_on_bind_completed
+            ):
+                market_data_subscription_sync_on_bind_completed = True
                 try:
                     await app.state.strategy_spec_service.synchronize_running_market_data_subscriptions()
                 except asyncio.CancelledError:
@@ -500,69 +511,6 @@ def create_app(
             app.state.resume_running_deployments_task = asyncio.create_task(
                 _resume_running_deployments()
             )
-            if risk_client is not None:
-                async def _sync_risk_spec_runtime_forever() -> None:
-                    try:
-                        retry_interval = max(
-                            _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS,
-                            float(settings.runtime_heartbeat_interval_seconds),
-                        )
-                    except (TypeError, ValueError):
-                        retry_interval = _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS
-                    while True:
-                        try:
-                            await app.state.strategy_spec_service.synchronize_running_risk_spec_runtime()
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception:
-                            LOGGER.exception("Failed to synchronize Strategy Spec risk runtime")
-                        await asyncio.sleep(retry_interval)
-
-                app.state.risk_spec_runtime_sync_task = asyncio.create_task(
-                    _sync_risk_spec_runtime_forever(),
-                    name="strategy-spec-risk-runtime-sync",
-                )
-            if market_data_client is not None:
-                async def _sync_market_data_subscriptions_on_due_time() -> None:
-                    try:
-                        default_delay = max(
-                            _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS,
-                            float(settings.runtime_heartbeat_interval_seconds),
-                        )
-                    except (TypeError, ValueError):
-                        default_delay = _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS
-                    while True:
-                        try:
-                            await app.state.strategy_spec_service.synchronize_running_market_data_subscriptions()
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception:
-                            LOGGER.exception(
-                                "Failed to synchronize Strategy Spec market-data subscriptions"
-                            )
-                        try:
-                            next_delay = (
-                                await app.state.strategy_spec_service
-                                .seconds_until_next_market_data_subscription_check(
-                                    default_delay_seconds=default_delay,
-                                    min_delay_seconds=1.0,
-                                    max_delay_seconds=86400.0,
-                                )
-                            )
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception:
-                            LOGGER.exception(
-                                "Failed to schedule next Strategy Spec market-data subscription check"
-                            )
-                            next_delay = default_delay
-                        await asyncio.sleep(next_delay)
-
-                app.state.market_data_subscription_sync_task = asyncio.create_task(
-                    _sync_market_data_subscriptions_on_due_time(),
-                    name="strategy-spec-market-data-sync",
-                )
-
         yield
 
         warm_task = getattr(app.state, "strategy_spec_package_cache_warm_task", None)

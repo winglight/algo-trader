@@ -7301,7 +7301,9 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           ? signalRuleAvailableFeatures
           : [];
     const options = uniqueOptionValues(normalizeOptionValues([...baseOptions, ...dslOptions, value]));
-    const hasOptions = options.length > 0;
+    // Symbols are free-form market identifiers; a registry/default value must not turn
+    // their inline editor into a closed select control.
+    const hasOptions = leafKey !== 'symbol' && options.length > 0;
     const isSignalRuleFeatureRef = selectedEditorNode?.type === 'decision.signal_rule_engine' && leafKey === 'ref';
     const editValue = configEditorDraft?.value ?? '';
     const datalistId = `config-value-options-${path.join('-')}`;

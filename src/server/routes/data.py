@@ -219,25 +219,6 @@ def _entry_daily_counts(entry: Any) -> dict[str, int]:
     return _read_daily_counts(path)
 
 
-def _entry_complete_day_statuses(entry: Any) -> dict[str, str]:
-    start = getattr(entry, "start", None)
-    end = getattr(entry, "end", None)
-    if not isinstance(start, datetime) or not isinstance(end, datetime):
-        return {}
-    start_day = start.astimezone(UTC).date()
-    end_day = end.astimezone(UTC).date()
-    if end_day < start_day:
-        return {}
-    statuses: dict[str, str] = {}
-    current = start_day
-    while current <= end_day:
-        key = current.isoformat()
-        if _is_weekday_key(key):
-            statuses[key] = "complete"
-        current += timedelta(days=1)
-    return statuses
-
-
 def _status_from_daily_counts(daily_counts: dict[str, int], *, year: int | None = None) -> list[dict[str, str]]:
     filtered = {
         day: count
@@ -267,11 +248,11 @@ def _summarise_cache_entries(entries: list[Any]) -> dict[str, Any]:
         symbol = str(entry.symbol).strip()
         if not symbol:
             continue
-        complete_days = _entry_complete_day_statuses(entry)
-        if not complete_days:
-            daily_counts = _entry_daily_counts(entry)
-            complete_days = {day: "complete" for day, count in daily_counts.items() if count > 0}
-        if not complete_days:
+        # IndexedFile.start/end may be inferred from a monthly filename, not from
+        # the rows in that file. Calendar coverage must therefore use timestamps
+        # read from the parquet rows, never an inferred month-wide range.
+        daily_counts = _entry_daily_counts(entry)
+        if not daily_counts:
             continue
         symbol_payload = symbol_map.setdefault(
             symbol,
@@ -296,7 +277,9 @@ def _summarise_cache_entries(entries: list[Any]) -> dict[str, Any]:
         timeframe_payload["file_count"] += 1
         timeframe_payload["total_size"] += int(entry.size_bytes or 0)
 
-        for day_key in sorted(complete_days):
+        for day_key, count in sorted(daily_counts.items()):
+            if count <= 0:
+                continue
             year_key = day_key[:4]
             year = int(year_key)
             year_payload = timeframe_payload["years"].setdefault(
@@ -560,41 +543,9 @@ async def _run_cache_scan_job(
             refresh=False,
         )
         totals = {"file_count": 0, "total_size": 0}
-        by_year: dict[int, dict[str, str]] = {}
         for entry in sorted(entries, key=lambda item: str(getattr(item, "path", ""))):
             totals["file_count"] += 1
             totals["total_size"] += int(getattr(entry, "size_bytes", 0) or 0)
-            for day_key, status in sorted(_entry_complete_day_statuses(entry).items()):
-                try:
-                    item_year = int(day_key[:4])
-                except ValueError:
-                    continue
-                by_year.setdefault(item_year, {})[day_key] = status
-
-        def _year_priority(item: tuple[int, dict[str, str]]) -> tuple[int, int]:
-            item_year = item[0]
-            if year is not None and item_year == year:
-                return (0, -item_year)
-            return (1, -item_year)
-
-        ordered_years = sorted(by_year.items(), key=_year_priority)
-        for item_year, day_map in ordered_years:
-            await _broadcast_cache_scan(
-                request,
-                "days",
-                _cache_scan_days_payload(
-                    symbol=normalized_symbol,
-                    timeframe=normalized_timeframe,
-                    year=item_year,
-                    days=[
-                        {"date": day, "status": status}
-                        for day, status in sorted(day_map.items())
-                    ],
-                    file_count=totals["file_count"],
-                    total_size=totals["total_size"],
-                ),
-            )
-
         counted_by_year: dict[int, dict[str, int]] = {}
         for entry in sorted(
             entries,

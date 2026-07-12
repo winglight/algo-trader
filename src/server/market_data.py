@@ -2874,6 +2874,12 @@ class MarketDataServiceClient:
 
         return self._base_url
 
+    @property
+    def has_base_url_resolver(self) -> bool:
+        """Whether this client can resolve its endpoint on demand."""
+
+        return self._base_url_resolver is not None
+
     def set_base_url_resolver(
         self, resolver: Callable[[], Awaitable[str | None]] | None
     ) -> None:

@@ -2240,7 +2240,9 @@ class StrategyStudioWorkflowEngine:
         lookback_bars = max(configured_lookback, required_lookback)
         end = datetime.now(UTC)
         interval_seconds = _interval_seconds(timeframe)
-        runtime_mode = str(context.variables.get("runtimeMode") or "").strip().lower()
+        runtime_mode = str(
+            context.variables.get("runtimeMode") or context.workflow.execution_profile.mode or ""
+        ).strip().lower()
         if isinstance(bars, Sequence) and not isinstance(bars, (str, bytes)):
             normalized_bars = _sort_bars_chronologically([dict(item) for item in bars if isinstance(item, Mapping)])
             if not normalized_bars:
@@ -2318,6 +2320,7 @@ class StrategyStudioWorkflowEngine:
             timeframe=timeframe,
             start=start,
             end=end,
+            use_latest_cached_history=runtime_mode in {"", "research"},
         )
         local_result = _sort_bars_chronologically(local_result)
         local_current = runtime_mode != "realtime" or _bars_are_current_for_realtime(
@@ -4044,6 +4047,7 @@ class StrategyStudioWorkflowEngine:
         timeframe: str,
         start: datetime,
         end: datetime,
+        use_latest_cached_history: bool = False,
     ) -> list[dict[str, Any]]:
         if not symbol:
             return []
@@ -4052,7 +4056,19 @@ class StrategyStudioWorkflowEngine:
             return []
         try:
             rows = await provider.fetch_bars(symbol, timeframe, start=start, end=end)
-        except (DataUnavailableError, ImportError):
+        except DataUnavailableError as exc:
+            # A designer research run has no explicit historical date range.  When
+            # its recent window lands outside a weekend/holiday or an older local
+            # cache, preview the latest cached bars rather than reporting an empty
+            # successful market-bars node. Backtest and runtime modes keep their
+            # requested window strict.
+            if not use_latest_cached_history or exc.reason != "window_empty":
+                return []
+            try:
+                rows = await provider.fetch_bars(symbol, timeframe, end=end)
+            except (DataUnavailableError, ImportError):
+                return []
+        except ImportError:
             return []
         normalized: list[dict[str, Any]] = []
         for row in rows:
