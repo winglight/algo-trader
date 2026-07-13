@@ -13,6 +13,7 @@ from .backtest_evaluation_schemas import (
     StudioBacktestAiEvaluationGenerateRequest,
     StudioBacktestAiEvaluationGenerateResponse,
     StudioBacktestAiEvaluationManualSaveRequest,
+    StudioBacktestAiEvaluationPatchResponse,
     StudioBacktestAiEvaluationResponse,
 )
 from .backtest_evaluation_service import StudioBacktestAiEvaluationService
@@ -153,6 +154,59 @@ def _require_batch_backtest_entitlement(request: Request) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Batch backtests require Studio Pro.")
 
 
+def _require_history_window(request: Request, payload: StudioBacktestRunCreateRequest) -> None:
+    """Enforce the Cloud plan's complete historical window server-side."""
+    raw_limit = str(request.headers.get("x-cloud-backtest-max-history-days") or "").strip()
+    if not raw_limit:
+        return
+    try:
+        max_days = int(raw_limit)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid backtest history entitlement")
+    if max_days <= 0:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": "subscription_required", "feature": "backtest_history"})
+    requested_days = (payload.end_time - payload.start_time).total_seconds() / 86_400
+    if requested_days > max_days:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "history_window_upgrade_required",
+                "feature": "backtest_history",
+                "maxHistoryDays": max_days,
+                "requestedHistoryDays": int(requested_days),
+            },
+        )
+
+
+def _require_batch_history_window(request: Request, payload: StudioBacktestBatchPreviewRequest | StudioBacktestBatchCreateRequest) -> None:
+    """Apply the same server-side history guard to every batch candidate."""
+    if isinstance(payload, StudioBacktestBatchPreviewRequest):
+        for window in payload.windows:
+            if not isinstance(window, dict):
+                continue
+            try:
+                _require_history_window(
+                    request,
+                    StudioBacktestRunCreateRequest.model_validate(
+                        {
+                            "workflowId": payload.workflow_id,
+                            "startTime": window.get("startTime"),
+                            "endTime": window.get("endTime"),
+                            "symbols": payload.symbols,
+                            "timeframe": payload.timeframes[0] if payload.timeframes else "1m",
+                        }
+                    ),
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid batch window") from exc
+        return
+    for item in payload.items:
+        try:
+            _require_history_window(request, StudioBacktestRunCreateRequest.model_validate(item))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid batch backtest item") from exc
+
+
 @router.get("/strategy-studio/backtests/runs", response_model=StudioBacktestRunsResponse)
 async def list_backtest_runs(
     request: Request,
@@ -192,6 +246,7 @@ async def create_backtest_run(
     request: Request,
 ) -> StudioBacktestRunResponse:
     try:
+        _require_history_window(request, payload)
         run = await _runner(request).create_run(_with_worker_context(payload, request))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
@@ -220,7 +275,10 @@ async def get_backtest_run(run_id: str, request: Request) -> StudioBacktestRunRe
 async def rerun_backtest_run(run_id: str, request: Request) -> StudioBacktestRunResponse:
     try:
         await _require_run_scope(request, run_id)
-        run = await _runner(request).rerun(run_id)
+        runner = _runner(request)
+        stored = await runner.get_run_request_payload_async(run_id)
+        _require_history_window(request, StudioBacktestRunCreateRequest.model_validate(stored))
+        run = await runner.rerun(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
     except ValueError as exc:
@@ -390,6 +448,21 @@ async def get_backtest_ai_evaluation(run_id: str, request: Request) -> StudioBac
     return StudioBacktestAiEvaluationResponse(runId=run_id, evaluation=evaluation)
 
 
+@router.get(
+    "/strategy-studio/backtests/runs/{run_id}/ai-evaluation/strategy-patch",
+    response_model=StudioBacktestAiEvaluationPatchResponse,
+)
+async def get_backtest_ai_evaluation_strategy_patch(
+    run_id: str,
+    request: Request,
+) -> StudioBacktestAiEvaluationPatchResponse:
+    try:
+        await _require_run_scope(request, run_id)
+        return await _ai_evaluation_service(request).build_strategy_patch(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+
+
 @router.post(
     "/strategy-studio/backtests/runs/{run_id}/ai-evaluation",
     response_model=StudioBacktestAiEvaluationGenerateResponse,
@@ -464,6 +537,7 @@ async def preview_backtest_batch(
     request: Request,
 ) -> StudioBacktestBatchPreviewResponse:
     _require_batch_backtest_entitlement(request)
+    _require_batch_history_window(request, payload)
     return _runner(request).preview_batch(payload)
 
 
@@ -478,6 +552,7 @@ async def create_backtest_batch(
 ) -> StudioBacktestBatchResponse:
     try:
         _require_batch_backtest_entitlement(request)
+        _require_batch_history_window(request, payload)
         context = _cloud_worker_context(request)
         if context:
             for item in payload.items:

@@ -13,7 +13,7 @@
 
 ATI 不是 AI 代客交易、投资建议或收益承诺产品。产品价值分为连续的两层，而不是两个令人困惑的并列软件：
 
-1. **Strategy Studio（云端）**：创建策略、回测、比较、仿真、基于结果优化。
+1. **Strategy Studio（云端）**：创建策略、回测、比较、仿真，以及 AI 评估驱动的策略修改建议。
 2. **Algo Trader Runtime（本地）**：在用户控制的环境中运行已验证策略，提供 paper account、分层风控、平仓规则、运行状态与账户/策略绩效报告。
 
 所有公开叙事止于 **Paper Trading / Strategy Operations**。不使用 “AI trades for you”、“Trading Bot”、“Guaranteed returns” 或 “Live Trading” 作为主卖点；本地经纪商能力仅称为 “user-controlled broker integration”，且默认/演示只支持 paper account。
@@ -28,7 +28,7 @@ ATI 不是 AI 代客交易、投资建议或收益承诺产品。产品价值分
 | 注册验证后赠送 credits（默认 200） | `cloud_platform/routes/auth.py`、`cloud_common/config.py` | 改为一次性 100、仅可用于异步计算任务 |
 | credits 总账、过期和月度配额 | `cloud_platform/state.py` | 增加额度用途/桶，不让免费额度支付 LLM |
 | 网关按路由预扣 credits | `cloud_gateway/routes/proxy.py` | 在扣费前执行 AI 权益和免费首创策略规则 |
-| 回测、批量回测、比较、Monte Carlo、回测 AI 评估 | `src/strategy_studio_service/backtest_*` | 增加“从回测结果生成可验证策略修订”的闭环 |
+| 回测、批量回测、比较、Monte Carlo、回测 AI 评估 | `src/strategy_studio_service/backtest_*` | 在 AI 评估结果中产生可审阅的策略修改 patch |
 | 仿真建议及“应用到草稿” | `simulation_runner.py`、`StudioSimulationsPage.tsx` | 复用其审计、差异预览、人工保存模式 |
 | Studio UI | `frontend-studio/` | 只改用户可见词汇为“策略”，保留 API/storage 的 `workflow` 兼容性 |
 
@@ -49,9 +49,9 @@ ATI 不是 AI 代客交易、投资建议或收益承诺产品。产品价值分
 
 > **Research smarter. Validate deeper. Run responsibly.**
 >
-> Create strategies with AI, test them against historical data, improve them from evidence, and operate them in your own paper-trading environment.
+> Create strategies with AI, test them against historical data, review evidence-based changes, and operate them in your own paper-trading environment.
 
-按钮为 `Start Strategy Research Free`、`See how it works`；不在 Hero 放下载本地软件。首屏下方以 5 步流程表达：**Create → Backtest → Simulate & stress-test → Improve → Paper-run & monitor**。
+按钮为 `Start Strategy Research Free`、`See how it works`；不在 Hero 放下载本地软件。首屏下方以 5 步流程表达：**Create → Backtest → Simulate & stress-test → AI assessment → Paper-run & monitor**。
 
 其中 Simulation 不是“再跑一次回测”的同义词。页面和产品内引导必须明确其位置：先以历史回测验证绩效，再用仿真做参数比较、样本稳定性/过拟合检查与 Monte Carlo 压力检验；只有在这些证据完成后，才建议将策略交给本地 Paper Runtime 长期观察。
 
@@ -60,7 +60,7 @@ ATI 不是 AI 代客交易、投资建议或收益承诺产品。产品价值分
 1. **“What do you want to do?” 分流**：
    * “I want to research a strategy” → 免费注册 / Studio。
    * “I have a tested strategy” → Runtime 页面，说明需要 Pro 订阅与本地安装。
-2. **Strategy Studio 价值段**：AI 创建（首次免费）、历史回测、回测比较、仿真和 Evidence-based improvement；明确“回测看历史绩效，仿真检验稳健性与参数”，展示真实但去敏后的回测报告/优化前后比较，不展示收益承诺。
+2. **Strategy Studio 价值段**：AI 创建（首次免费）、历史回测、回测比较、仿真和 AI assessment patch；明确“回测看历史绩效，仿真检验稳健性与参数”，展示真实但去敏后的回测报告/修改建议，不展示收益承诺。
 3. **Runtime 价值段**：分层风险限制、退出规则、策略健康状态、告警、账户/策略绩效；文案固定为 paper operations。
 4. **Responsible by design**：用户拥有策略与账户决定权；ATI 不提供投资建议、不代表用户下单；历史/模拟结果不代表未来表现。
 5. **Pricing teaser**：仅展示三档的价值差异和 “credits included”，把 credits 的具体换算放到对比页及升级弹窗。
@@ -70,7 +70,7 @@ ATI 不是 AI 代客交易、投资建议或收益承诺产品。产品价值分
 | 页面 | 用户要得到的答案 | 主 CTA |
 | --- | --- | --- |
 | `/how-it-works` | 我先在线研究，再在本地 paper-run；不必先安装 Runtime | Start free |
-| `/platform/strategy-studio` | AI 创建、回测、仿真/Monte Carlo、基于回测优化各做什么 | Create a strategy |
+| `/platform/strategy-studio` | AI 创建、回测、仿真/Monte Carlo、AI assessment patch 各做什么 | Create a strategy |
 | `/platform/runtime` | 本地 Runtime 负责风险、平仓、监控、报告，不替我做投资决定 | View Pro plan |
 | `/pricing` | Research 与 Pro 的具体权益差异、credits 的大致工作量 | Choose plan |
 | `/responsible-use` | paper-only 范围、风险说明、数据/隐私和责任边界 | Read docs |
@@ -81,7 +81,7 @@ ATI 不是 AI 代客交易、投资建议或收益承诺产品。产品价值分
 
 ### 4.1 推荐计划
 
-价格沿用当前已配置档位作为初始上线价格，支付 Price ID 改为对应新 code 后才切换；已有订阅必须通过显式迁移，不可静默降级。
+价格采用 Research $89/月、Pro $199/月；当前尚未对外开放，不存在已有订阅、legacy plan 或迁移窗口。支付 Price ID 直接映射新 code。
 
 | | Free Explorer | Research | Pro — Strategy Operations |
 | --- | --- | --- | --- |
@@ -92,7 +92,7 @@ ATI 不是 AI 代客交易、投资建议或收益承诺产品。产品价值分
 | 继续 AI 创建、修改、回测 AI 解读 | 升级后可用 | 可用 | 可用 |
 | 回测/仿真最大历史窗口 | 6 个月 | 2 年 | 5 年 |
 | 异步回测/仿真 | 可用，消耗免费任务额度；1 并发 | 可用；1 并发 | 优先队列；2 并发、批量实验 |
-| 回测比较、Monte Carlo、基于结果优化 | 基础结果查看 | 可用 | 可用 |
+| 回测比较、Monte Carlo、AI assessment patch | 基础结果查看 | 可用 | 可用 |
 | 本地 Runtime | 安装后 24 小时体验，随后需绑定会员 | 含：1 个本地环境、基础 paper operation | 含：最多 3 个本地环境和高级 operations |
 | 月度 included credits | 无；仅一次性 100 task credits | 1,000 | 3,000 |
 
@@ -100,7 +100,7 @@ ATI 不是 AI 代客交易、投资建议或收益承诺产品。产品价值分
 
 ### 4.1.1 回测与仿真窗口必须由后端执行
 
-新增 entitlement：`studio.backtest.max_history_days` 与 `studio.simulation.max_history_days`，分别设为 183 / 730 / 1826。Strategy Studio 在创建、rerun、batch、suggested sweep 和优化验证任务时都必须以服务端最终解析出的 `from/to` 检查窗口；不可只限制日期选择器，也不可自动截断为较短窗口。超出范围返回带 `requiredPlan` 和 `maxHistoryDays` 的可解释业务错误，前端以升级弹窗和 warning toast 说明“此验证需要更长历史窗口”。
+新增 entitlement：`studio.backtest.max_history_days` 与 `studio.simulation.max_history_days`，分别设为 183 / 730 / 1826。Strategy Studio 在创建、rerun、batch、suggested sweep 和 AI 评估所引用的验证任务时都必须以服务端最终解析出的 `from/to` 检查窗口；不可只限制日期选择器，也不可自动截断为较短窗口。超出范围返回带 `requiredPlan` 和 `maxHistoryDays` 的可解释业务错误，前端以升级弹窗和 warning toast 说明“此验证需要更长历史窗口”。
 
 免费引导顺序固定为：创建策略 → **6 个月基础回测** → 回测完成页说明“绩效结果尚不足以证明稳健性” → 进入 Simulation（同样最多 6 个月）检查参数敏感度、过拟合风险和 Monte Carlo → 显示升级价值（2 年/5 年验证窗口、批量实验、更多额度）→ 本地 Paper Runtime。Research/Pro 的 onboarding 使用相同流程，只把可选窗口和实验能力按权益展开。
 
@@ -151,7 +151,7 @@ Credits 是后台资源计量，不是首页主标题。仅在以下场景出现
 * `welcome_first_strategy`：不是 credit，单独 entitlement/event；
 * 消费记录包含 operation class、route、任务/运行 ID、估算与最终结算，失败严格走现有 terminal failure refund 机制。
 
-在 Cloud Gateway 增加 `AI_ROUTE_RULES`。顺序固定为：认证 → entitlement → 首次免费策略判定（仅创建）→ AI 订阅 gate → 对可用额度做原子预留 → 转发 → 终态结算/退款。禁止只在前端隐藏按钮或仅根据 credits 余额允许 AI 路由。`/agents/*`、AI evaluation、研究/生成策略以及新优化 API 都必须纳入此规则。
+在 Cloud Gateway 增加 `AI_ROUTE_RULES`。顺序固定为：认证 → entitlement → 首次免费策略判定（仅创建）→ AI 订阅 gate → 对可用额度做原子预留 → 转发 → 终态结算/退款。禁止只在前端隐藏按钮或仅根据 credits 余额允许 AI 路由。`/agents/*`、AI evaluation 与研究/生成策略都必须纳入此规则；AI 评估产生 patch 不额外产生独立的“优化 API”。
 
 ## 5. 前端边界：官网、Studio 会员中心与管理员后台
 
@@ -189,7 +189,7 @@ Studio 右上角用户弹窗成为唯一的会员入口。弹窗直接展示头�
 
 此规则覆盖 Studio 侧栏菜单、回测/仿真日期范围和提交按钮、AI 创建/修改/优化、Runtime 绑定后可见的 Pro 页面、PnL Calendar、`/reports`、Audit、Simulation，以及会员弹窗中的受限动作。无法授权的功能不得以普通 disabled HTML button 阻断点击，也不能让用户先提交后才收到模糊的系统报错；鼠标/键盘 focus 时提供简短 tooltip，说明所需计划。后端仍必须执行 entitlement 校验，返回结构化 `subscription_required` / `entitlement_required` 业务错误；前端接到同类错误同样打开订阅 modal 并显示普通 warning toast，防止通过直接 URL 或 API 绕开锁定。
 
-本地授权的绑定流程改为 **local-initiated binding**：用户在本地系统点击 Bind，local license-agent 注册安装并携带一次性、短时、签名的 bind request 打开 Studio URL；Studio 用户弹窗显示本机名称、指纹摘要和当前账号，用户只需确认或拒绝。确认请求由 Cloud Gateway 发送给平台绑定 API，成功后本地 agent 轮询/heartbeat 获得 lease 完成同步。Studio 不接受用户手工填写 fingerprint，也不得从 URL 直接信任绑定结果；request 必须单次使用、过期失效、绑定前再次校验当前登录用户和环境数量权益。
+本地授权的绑定流程改为 **local-initiated binding**：用户在本地系统点击 Bind，本地应用向 Cloud Gateway 注册安装并创建一次性、短时 bind request，然后打开 Studio `/account/runtime?bindRequest=…`；Studio 显示本机名称、指纹摘要和当前账号，用户只需确认或拒绝。确认请求由 Gateway 发送给平台绑定 API，产生 lease 与运行 token，并只通过受限的 `localhost`/loopback `postMessage` 回传给发起本地应用以完成同步。Studio 不接受用户手工填写 fingerprint，也不得从 URL 直接信任绑定结果；request 必须单次使用、过期失效，绑定前再次校验当前登录用户、回调来源和环境数量权益。
 
 `/account/billing` 与 `/account/credits` 的列表 API 都必须采用后端全量排序后分页返回（`page`、`pageSize`、`total`、稳定 cursor 或 page），并保留筛选条件于 URL query；禁止浏览器对当前加载片段排序或伪分页。账单购买本身仍在 LemonSqueezy 托管页面完成；支付返回 Studio 后只显示“正在确认”，最终计划与记录以 payment webhook/平台订阅状态为准，不信任浏览器回跳参数。
 
@@ -240,31 +240,13 @@ Studio 右上角用户弹窗成为唯一的会员入口。弹窗直接展示头�
 
 修改范围包括 `frontend-studio/src/pages/StudioWorkbenchPage.tsx`、`StudioBacktestsPage.tsx`、`StudioSimulationsPage.tsx`、`StudioGuidance.tsx`、toast、空状态、i18n 字典、document title、Agent 的用户提示和公共截图。不要把完整 workflow JSON 暴露给普通 UI；继续只用安全摘要、节点投影、专用动作接口，保持现有安全边界。
 
-## 7. 新功能：由回测结果优化策略
+## 7. 新功能：AI assessment 产生策略修改 patch
 
-### 7.1 用户流程
+不新增独立的“回测优化”任务、服务或页面。用户在 completed backtest 或 simulation 结果页执行 AI assessment；评估模板必须返回解释性结论和可选 `workflowPatch`。Patch 只包含受限、可验证的操作（例如特定节点配置字段或 Runtime Spec 字段的 merge），并附带每项修改的原因、所依据的指标与风险提示。
 
-1. 用户完成一个回测，在结果页看到 **Improve this strategy from results**（Research/Pro 权益）。
-2. 后端读取该 run 的指标、交易样本、曲线、执行假设、Monte Carlo（若有）和策略版本，生成诊断：有效区间、弱点、风险警告、建议实验，而不是收益承诺。
-3. 后端产生一个**不可变的候选 Strategy Revision**和结构化 patch；UI 展示改动、证据、预计影响、不确定性与反例。
-4. 用户选择 “Run validation experiment”，系统用基线和候选版本在固定样本内/样本外窗口回测并比较。此任务消耗 credits，必须异步推送状态，前端不得轮询。
-5. 只有比较完成且通过预设稳定性/风险门槛时，允许 “Apply to Strategy Draft”。它只创建/更新草稿，仍需用户审阅、保存和再次验证；绝不自动激活、更不自动部署或改变 paper account。
+后端从已保存的 AI evaluation 读取 patch，验证它指向该 run 的 Strategy/version，验证节点、字段白名单和数据类型；不合规、过期版本或没有 patch 时返回可解释的不可应用状态。LLM 不能直接保存 Strategy，也不能把建议描述为“保证优化”。涉及过拟合、样本不足、回撤恶化或 Monte Carlo 风险时，patch 仍可展示但默认标为需人工审阅。
 
-### 7.2 服务设计
-
-新增 `backtest_optimization_service.py`、`backtest_optimization_repository.py`、`backtest_optimization_schemas.py`，复用 backtest runner、AI evaluation repository、Monte Carlo repository、用户异步队列和 WebSocket topic。
-
-建议 API（均经 Gateway）：
-
-* `POST /strategy-studio/backtests/runs/{run_id}/optimization`：创建异步优化建议任务；
-* `GET /strategy-studio/backtests/runs/{run_id}/optimization`：获取最新建议/状态；
-* `POST /strategy-studio/backtests/optimizations/{id}/validation-runs`：建立候选与基线比较任务；
-* `GET /strategy-studio/backtests/optimizations/{id}`：返回证据、patch、验证结果；
-* `POST /strategy-studio/backtests/optimizations/{id}/apply-to-draft`：仅在验证条件满足时生成草稿 patch。
-
-优化判断必须先做确定性 guardrail，再允许 LLM 给出解释或受限 patch：最少交易样本、样本外窗口、最大回撤恶化、成本假设、参数搜索幅度、过拟合/Monte Carlo 风险、策略版本一致性。LLM 不能单独把候选标成“已优化”；无足够证据时状态为 `experiment_required` 或 `insufficient_evidence`。每个建议持久化输入 run/version、prompt 模板版本、patch、比较指标与审计 ID。
-
-前端新增 Backtest Result 的 “Optimization” 标签，沿用现有 Simulation recommendation 的 diff 预览和 `Apply to Workflow Draft` 的人工审阅模式，但可见文案改为 Strategy。优化失败、证据不足或权益不足均为可解释的 warning/info toast；网络/5xx 才是 error toast。
+前端沿用 Simulation 的 diff 预览与 `Apply to Strategy Draft`：点击后切换到 Strategy Designer、加载相应版本的草稿、逐项应用服务端已验证的 patch，并保留为未保存草稿；用户必须在 Designer 审阅并主动 Save Strategy。该动作只产生普通业务 toast；权益不足显示订阅弹窗。
 
 ## 8. 营销漏斗进入管理员统计
 
@@ -314,17 +296,17 @@ Studio 右上角用户弹窗成为唯一的会员入口。弹窗直接展示头�
 ### Phase 3：Strategy 术语迁移与 Simulation 引导（1 周）
 
 * 完成 Studio 所有普通用户可见文案、导航、空状态、Agent dialog、通知和 i18n 替换；更新标题为 “ATI Strategy Studio”。
-* 在 onboarding、回测结果页和 Simulation 页增加“Backtest → Simulation → Improve → Paper Runtime”的下一步引导，说明模拟的参数优化、过拟合检查和 Monte Carlo 目的及证据边界。
+* 在 onboarding、回测结果页和 Simulation 页增加“Backtest → Simulation → AI assessment → Paper Runtime”的下一步引导，说明模拟的参数优化、过拟合检查和 Monte Carlo 目的及证据边界。
 * 保持内部 API、数据库、版本和加密迁移兼容；补回归测试，确保 UI 不发送完整 workflow 明文。
 
 验收：普通用户页面没有 “workflow/工作流” 术语（管理员内部边界和开发文档除外）；从回测完成可进入 Simulation 并理解其目的；既有策略/版本/运行仍可访问。
 
-### Phase 4：回测优化闭环（2–3 周）
+### Phase 4：AI assessment patch（1–2 周）
 
-* 交付优化任务/证据存储、确定性 guardrail、受限 LLM patch、候选 revision、比较回测和草稿应用。
-* 在回测页交付结果解释、改动 diff、验证状态与实时推送；新增 credits 操作类和审计。
+* 扩展 AI evaluation template/schema，交付受限 patch 的服务端校验、diff 预览和到 Strategy Designer 的草稿应用；不创建优化任务或候选 revision 服务。
+* 在回测页交付结果解释、改动 diff 与审阅状态；沿用既有 AI 调用审计。
 
-验收：优化从 completed backtest 开始；无证据不会产生可应用 patch；通过验证也只更新 draft；每一条建议可追溯至原回测、版本和费用；无前端轮询。
+验收：patch 仅来自 completed run 的已保存 AI evaluation；无 patch、版本不一致或不合规 patch 不可应用；应用只更新 draft；每条建议可追溯至原 run、版本和 AI 调用；无前端轮询。
 
 ### Phase 5：公开官网与转化分析（1–2 周）
 
@@ -344,6 +326,6 @@ Studio 右上角用户弹窗成为唯一的会员入口。弹窗直接展示头�
 
 ## 10. 交付顺序与风险控制
 
-先上线 Phase 1，再公开宣传 “first AI strategy free”。否则营销扩大注册时会先扩大模型成本和滥用面。Phase 3 可与 Phase 2 并行，但不要先改变 API 名称。Phase 4 的“优化”只能描述为 evidence-based suggestion / validation experiment，不能描述为保证优化或自动获利。Phase 6 依赖 Phase 2 形成的用户/支付页面边界与 Phase 5 的营销事件模型，但管理员路由拆分可提前进行。
+先上线 Phase 1，再公开宣传 “first AI strategy free”。否则营销扩大注册时会先扩大模型成本和滥用面。Phase 3 可与 Phase 2 并行，但不要先改变 API 名称。Phase 4 的 AI patch 只能描述为 evidence-based suggestion，不能描述为保证优化或自动获利。Phase 6 依赖 Phase 2 形成的用户/支付页面边界与 Phase 5 的营销事件模型，但管理员路由拆分可提前进行。
 
 每期均需执行相应 Python tests、`./scripts/run/frontend_studio.sh check`、Cloud frontend build/check，并通过 Gateway 做端到端验收。服务重启/恢复遵循 service-watchdog 边界；外部入口始终只经 Cloud Gateway。

@@ -279,13 +279,12 @@ src/strategy_spec_service/runtime_settings_repository.py
 
 新增表必须遵守现有 MariaDB 边界：
 
-1. `data/mariadb_init.sql`：全集 schema，包含云端 Studio 与本地运行表。
-2. `public/mariadb_init.sql`：本地运行系统专用 schema，不包含 cloud 专属服务表，但可包含本地运行需要的 Studio 表。
-3. `cloud/data/mariadb_init.sql`：云平台专用 schema，包含云端 Studio Research 表，不包含本地 SPEC Runtime 运行绩效表。
+1. `data/algo_trader.sql`：本地交易系统 schema，包含本地 Runtime 表。
+2. `cloud/data/cloud_platform.sql`：云平台 schema，包含云端 Studio Research 表，不包含本地 SPEC Runtime 运行绩效表。
 
 ### 5.2 云端 Studio Research 表
 
-新增到 `data/mariadb_init.sql` 与 `cloud/data/mariadb_init.sql`：
+云端 Studio Research 表新增到 `cloud/data/cloud_platform.sql`：
 
 ```sql
 CREATE TABLE IF NOT EXISTS studio_strategy_sources (
@@ -386,7 +385,7 @@ CREATE TABLE IF NOT EXISTS studio_research_settings (
 
 ### 5.3 本地 SPEC Runtime 绩效评估表
 
-新增到 `data/mariadb_init.sql` 与 `public/mariadb_init.sql`：
+本地 SPEC Runtime 绩效评估表新增到 `data/algo_trader.sql`：
 
 ```sql
 CREATE TABLE IF NOT EXISTS spec_runtime_backtest_baselines (
@@ -1418,9 +1417,8 @@ MVP 建议先做用户手工录入，再逐步接 GitHub、YouTube、Reddit、Tr
 后续开发每新增或调整 MariaDB 表，必须同步检查：
 
 ```text
-data/mariadb_init.sql
-public/mariadb_init.sql
-cloud/data/mariadb_init.sql
+data/algo_trader.sql
+cloud/data/cloud_platform.sql
 ```
 
 ---

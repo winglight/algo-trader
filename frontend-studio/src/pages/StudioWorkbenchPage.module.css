@@ -132,6 +132,26 @@
   box-shadow: inset 0 0 0 1px rgba(53, 229, 141, 0.28);
 }
 
+.topNavButtonLocked {
+  color: #a8b1ab;
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.topNavButtonLocked:hover {
+  color: #d7ddd9;
+  background: rgba(148, 163, 184, 0.18);
+}
+
+.featureLock {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  margin-left: 5px;
+  color: #94a3b8;
+  vertical-align: -2px;
+}
+
 .accountMenuWrap {
   position: relative;
   flex: 0 0 auto;

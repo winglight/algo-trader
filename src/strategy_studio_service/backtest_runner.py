@@ -3116,7 +3116,19 @@ class StudioBacktestRunner:
                 "execution.trade_signal_batch. Per-bar signal replay is disabled; fix the workflow graph "
                 "or its vectorized node execution before rerunning."
             )
-        return signals
+        # The workflow graph runs risk nodes once against the latest vector
+        # payload.  Apply their timestamp-aware rules here to every emitted
+        # historical decision row before the execution ledger consumes it.
+        signals = self._apply_trend_guardrails_to_signals(
+            signals,
+            workflow=workflow,
+            market_data=market_data,
+        )
+        return self._apply_volatility_range_gate_to_signals(
+            signals,
+            bars=bars,
+            workflow=workflow,
+        )
 
     def _try_compute_full_workflow_signal_rows(
         self,
@@ -3464,13 +3476,7 @@ class StudioBacktestRunner:
             raise ValueError(
                 "Backtest signal computation requires a workflow-backed decision.signal_rule_engine DSL path."
             )
-        signals = self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
-        if signals is None:
-            raise ValueError(
-                "Backtest signal computation cannot compile decision.signal_rule_engine DSL or no vectorized signal rows were emitted."
-            )
-        signals = self._apply_trend_guardrails_to_signals(signals, workflow=workflow, market_data=market_data)
-        return self._apply_volatility_range_gate_to_signals(signals, bars=bars, workflow=workflow)
+        return self._require_full_workflow_signal_rows(workflow, bars, request, market_data)
 
     def _apply_trend_guardrails_to_signals(
         self,

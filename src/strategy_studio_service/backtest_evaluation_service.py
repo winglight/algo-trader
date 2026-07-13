@@ -9,6 +9,7 @@ from src.llm import LlmService
 
 from .backtest_evaluation_repository import StudioBacktestAiEvaluationRepository
 from .backtest_evaluation_schemas import (
+    StudioBacktestAiEvaluationPatchResponse,
     StudioBacktestAiEvaluationGenerateRequest,
     StudioBacktestAiEvaluationManualSaveRequest,
 )
@@ -33,6 +34,81 @@ class StudioBacktestAiEvaluationService:
     async def latest(self, run_id: str) -> dict[str, Any] | None:
         self._runner.get_run(run_id)
         return await self._repository.latest_for_run(run_id)
+
+    async def build_strategy_patch(self, run_id: str) -> StudioBacktestAiEvaluationPatchResponse:
+        """Expose only the constrained patch contract produced by the saved evaluation.
+
+        The LLM never receives a write capability.  The Designer applies these
+        operations through its normal, validated node-config endpoint and leaves
+        the resulting Strategy as an unsaved draft for user review.
+        """
+        run = self._runner.get_run(run_id)
+        evaluation_record = await self._repository.latest_for_run(run_id)
+        unavailable = dict(
+            runId=run_id,
+            workflowId=run.workflow_id,
+            workflowVersion=run.workflow_version,
+            applicable=False,
+        )
+        if not evaluation_record or str(evaluation_record.get("status") or "") not in {"evaluated", "manual"}:
+            return StudioBacktestAiEvaluationPatchResponse(
+                **unavailable,
+                reason="No completed AI assessment is available for this backtest.",
+            )
+        evaluation = evaluation_record.get("evaluation")
+        if not isinstance(evaluation, Mapping):
+            return StudioBacktestAiEvaluationPatchResponse(
+                **unavailable,
+                reason="The AI assessment did not contain a structured strategy patch.",
+            )
+        raw_patch = evaluation.get("workflowPatch")
+        if not isinstance(raw_patch, Mapping):
+            return StudioBacktestAiEvaluationPatchResponse(
+                **unavailable,
+                reason="This AI assessment has no strategy patch to review.",
+            )
+        raw_operations = raw_patch.get("operations")
+        if not isinstance(raw_operations, list) or not raw_operations:
+            return StudioBacktestAiEvaluationPatchResponse(
+                **unavailable,
+                reason="The AI strategy patch has no applicable operations.",
+            )
+        operations: list[dict[str, Any]] = []
+        for raw_operation in raw_operations[:20]:
+            if not isinstance(raw_operation, Mapping):
+                continue
+            if str(raw_operation.get("type") or "") != "merge_node_config":
+                continue
+            node_id = str(raw_operation.get("nodeId") or "").strip()
+            config_patch = raw_operation.get("configPatch")
+            if not node_id or not isinstance(config_patch, Mapping) or not config_patch:
+                continue
+            if not all(isinstance(key, str) and key.strip() for key in config_patch):
+                continue
+            operations.append(
+                {
+                    "type": "merge_node_config",
+                    "nodeId": node_id,
+                    "configPatch": dict(config_patch),
+                    "reason": str(raw_operation.get("reason") or "AI assessment recommendation"),
+                    "evidence": raw_operation.get("evidence"),
+                    "source": "backtest_ai_assessment",
+                }
+            )
+        if not operations:
+            return StudioBacktestAiEvaluationPatchResponse(
+                **unavailable,
+                reason="The AI strategy patch contained unsupported or invalid operations.",
+            )
+        return StudioBacktestAiEvaluationPatchResponse(
+            runId=run_id,
+            workflowId=run.workflow_id,
+            workflowVersion=run.workflow_version,
+            applicable=True,
+            reason="AI assessment produced a reviewable strategy patch.",
+            summary=str(raw_patch.get("summary") or evaluation.get("summary") or "") or None,
+            operations=operations,
+        )
 
     async def generate(self, run_id: str, request: StudioBacktestAiEvaluationGenerateRequest) -> dict[str, Any]:
         run = self._runner.get_run(run_id)

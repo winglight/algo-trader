@@ -11,6 +11,7 @@ import {
   deleteBacktestRuns,
   fetchBacktestChart,
   fetchBacktestAiEvaluation,
+  fetchBacktestAiEvaluationPatch,
   fetchBacktestCurves,
   fetchBacktestLogs,
   fetchBacktestReportSummary,
@@ -23,9 +24,9 @@ import {
   fetchWorkflowVersions,
   fetchWorkflows,
   generateBacktestAiEvaluation,
-  rerunMonteCarloAnalysis,
   saveBacktestAiEvaluation,
   type StudioBacktestAiEvaluation,
+  type StudioBacktestAiEvaluationPatch,
   type StudioBacktestCompareEntry,
   type StudioBacktestLogEntry,
   type StudioBacktestReportSummary,
@@ -111,7 +112,7 @@ const EXIT_SCENARIO_TYPES: ExitScenarioType[] = ['spec', 'fixed', 'atr', 'trail_
 const INLINE_EXIT_SCENARIO_TYPES: InlineExitScenarioType[] = ['fixed', 'atr', 'trail_atr'];
 const COMPARE_COLUMNS: CompareColumn[] = [
   { key: 'runId', label: 'Run' },
-  { key: 'strategyName', label: 'Workflow' },
+  { key: 'strategyName', label: 'Strategy' },
   { key: 'workflowVersion', label: 'Version', numeric: true },
   { key: 'symbols', label: 'Symbol' },
   { key: 'eeVariantId', label: 'EE' },
@@ -170,9 +171,25 @@ interface StudioBacktestsPageProps {
   autoOpenCreateKey?: number;
   onAutoOpenCreateHandled?: (requestKey: number) => void;
   onOpenWorkflow?: (workflowId: string) => void;
+  onOpenSimulation?: (prefill: StudioSimulationPrefill) => void;
+  onApplyAiAssessmentPatch?: (patch: StudioBacktestAiEvaluationPatch) => Promise<void> | void;
   studioCloudConfig?: StudioCloudConfigResponse | null;
   onCreditAction?: () => void;
 }
+
+export type StudioSimulationPrefill = {
+  workflowId: string;
+  workflowName?: string;
+  workflowVersion?: number | null;
+  symbols: string[];
+  timeframe: string;
+  timeframes: string[];
+  startDate?: string;
+  endDate?: string;
+  initialCash?: string;
+  defaultQuantity?: string;
+  commissionModel?: string;
+};
 
 const numberFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const pctFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, style: 'percent' });
@@ -1390,6 +1407,8 @@ export default function StudioBacktestsPage({
   autoOpenCreateKey = 0,
   onAutoOpenCreateHandled,
   onOpenWorkflow,
+  onOpenSimulation,
+  onApplyAiAssessmentPatch,
   studioCloudConfig,
   onCreditAction
 }: StudioBacktestsPageProps) {
@@ -1417,6 +1436,8 @@ export default function StudioBacktestsPage({
   const [loadedTradePage, setLoadedTradePage] = useState<string | null>(null);
   const [selectedLogs, setSelectedLogs] = useState<StudioBacktestLogEntry[]>([]);
   const [aiEvaluation, setAiEvaluation] = useState<StudioBacktestAiEvaluation | null>(null);
+  const [aiAssessmentPatch, setAiAssessmentPatch] = useState<StudioBacktestAiEvaluationPatch | null>(null);
+  const [applyingAiAssessmentPatch, setApplyingAiAssessmentPatch] = useState(false);
   const [aiEvaluationLoading, setAiEvaluationLoading] = useState(false);
   const [manualAiEvaluationOpen, setManualAiEvaluationOpen] = useState(false);
   const [manualAiEvaluationText, setManualAiEvaluationText] = useState(MANUAL_AI_EVALUATION_TEMPLATE);
@@ -1451,6 +1472,7 @@ export default function StudioBacktestsPage({
   const [tradePage, setTradePage] = useState(1);
   const [focusedTradeTime, setFocusedTradeTime] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [openingSimulation, setOpeningSimulation] = useState(false);
   const runListRef = useRef<HTMLUListElement | null>(null);
   const selectedRunIdRef = useRef<string | null>(null);
   const backtestStreamRef = useRef<{ runId: string; source: EventSource } | null>(null);
@@ -2308,6 +2330,41 @@ export default function StudioBacktestsPage({
     setModalOpen(true);
   };
 
+  const openSimulationFromBacktest = async () => {
+    if (!selectedRun?.workflowId || !onOpenSimulation) return;
+    setOpeningSimulation(true);
+    setError(null);
+    try {
+      const response = await fetchBacktestRun(selectedRun.runId);
+      const request = asRecord(response.request);
+      const execution = asRecord(request.execution);
+      const symbols = Array.isArray(request.symbols)
+        ? request.symbols.map(String).filter(Boolean)
+        : selectedRun.symbols;
+      const timeframe = String(request.timeframe || selectedRun.timeframe);
+      const timeframes = Array.isArray(request.timeframes)
+        ? request.timeframes.map(String).filter(Boolean)
+        : selectedRun.timeframes?.length ? selectedRun.timeframes : [timeframe];
+      onOpenSimulation({
+        workflowId: String(request.workflowId || selectedRun.workflowId),
+        workflowName: selectedRun.strategyName,
+        workflowVersion: request.workflowVersion == null ? selectedRun.workflowVersion : Number(request.workflowVersion),
+        symbols,
+        timeframe,
+        timeframes: timeframes.length ? timeframes : [timeframe],
+        startDate: dateInputInZone(request.startTime || selectedRun.startTime),
+        endDate: dateInputInZone(request.endTime || selectedRun.endTime),
+        initialCash: numberString(execution.initialCash, ''),
+        defaultQuantity: numberString(execution.defaultQuantity, ''),
+        commissionModel: execution.commissionModel == null ? undefined : String(execution.commissionModel)
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOpeningSimulation(false);
+    }
+  };
+
   const runCompare = async () => {
     if (!selectedRuns.length) return;
     if (!compareEligible) {
@@ -2353,6 +2410,7 @@ export default function StudioBacktestsPage({
         includeCurves: true
       });
       setAiEvaluation(response.evaluation);
+      setAiAssessmentPatch(null);
       if (!response.ok && response.error) {
         setError(response.error);
       }
@@ -2360,6 +2418,25 @@ export default function StudioBacktestsPage({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setAiEvaluationLoading(false);
+    }
+  };
+
+  const applyAiAssessmentPatch = async () => {
+    if (!selectedRunId || !onApplyAiAssessmentPatch) return;
+    setApplyingAiAssessmentPatch(true);
+    setError(null);
+    try {
+      const patch = await fetchBacktestAiEvaluationPatch(selectedRunId);
+      setAiAssessmentPatch(patch);
+      if (!patch.applicable) {
+        setError(patch.reason);
+        return;
+      }
+      await onApplyAiAssessmentPatch(patch);
+    } catch (patchError) {
+      setError(patchError instanceof Error ? patchError.message : 'Unable to apply the AI assessment patch.');
+    } finally {
+      setApplyingAiAssessmentPatch(false);
     }
   };
 
@@ -2438,23 +2515,6 @@ export default function StudioBacktestsPage({
       if (response.analysis.status === 'failed' && response.analysis.error) {
         setError(response.analysis.error);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setMcSubmitting(false);
-    }
-  };
-
-  const rerunMonteCarlo = async () => {
-    onCreditAction?.();
-    const latest = mcAnalyses[0];
-    if (!latest) return;
-    setError(null);
-      setMcSubmitting(true);
-    try {
-      const response = await rerunMonteCarloAnalysis(latest.analysisId);
-      upsertMonteCarloAnalysis(response.analysis);
-      setMcReport(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -2555,7 +2615,7 @@ export default function StudioBacktestsPage({
           <div className={styles.titleRow}>
             <div>
               <h1 className={styles.title}>Backtests {runCountLabel}</h1>
-              <p className={styles.subtitle}>Workflow StrategySpec V2 reports</p>
+              <p className={styles.subtitle}>Strategy backtest reports</p>
             </div>
             <button className={styles.primaryButton} type="button" onClick={openCreateModal}>
               New
@@ -2590,7 +2650,7 @@ export default function StudioBacktestsPage({
             <span>Select loaded ({runs.length}/{runsTotal})</span>
           </label>
           <div className={styles.filterRow}>
-            <label>Workflow</label>
+            <label>Strategy</label>
             <select value={workflowFilter} onChange={(event) => setWorkflowFilter(event.target.value)}>
               <option value="">All</option>
               {workflows.map((workflow) => (
@@ -2797,7 +2857,7 @@ export default function StudioBacktestsPage({
                       <div className={styles.backtestFailureTitle}>Backtest failed</div>
                       <p>{formatRunProgressText(selectedRun)}</p>
                       <p className={styles.backtestFailureMeta}>
-                        Processed {selectedRun.processedBars} of {selectedRun.totalBars} bars. Fix the named workflow node or its configuration, then run the backtest again.
+                        Processed {selectedRun.processedBars} of {selectedRun.totalBars} bars. Fix the named strategy node or its configuration, then run the backtest again.
                       </p>
                     </div>
                   ) : (
@@ -2831,6 +2891,24 @@ export default function StudioBacktestsPage({
             <div className={styles.card}>
               <div className={styles.cardHeader}>
                 <div>
+                  <div className={styles.cardTitle}>Next: test robustness in Simulation</div>
+                  <p className={styles.subtitle}>A backtest validates historical performance. Simulation compares parameter sensitivity, checks for overfitting, and runs Monte Carlo stress tests before paper operations.</p>
+                </div>
+                <div className={styles.headerActions}>
+                  <button
+                    className={styles.secondaryButton}
+                    type="button"
+                    disabled={openingSimulation || !onOpenSimulation || !selectedRun?.workflowId}
+                    onClick={() => void openSimulationFromBacktest()}
+                  >
+                    {openingSimulation ? 'Opening...' : 'Open Simulation'}
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.cardHeader}>
+                <div>
                   <div className={styles.cardTitle}>Monte Carlo</div>
                   <p className={styles.subtitle}>
                     {mcAnalyses[0]
@@ -2839,11 +2917,6 @@ export default function StudioBacktestsPage({
                   </p>
                 </div>
                 <div className={styles.headerActions}>
-                  {mcAnalyses[0] ? (
-                    <button className={styles.secondaryButton} type="button" disabled={mcSubmitting} onClick={() => void rerunMonteCarlo()}>
-                      Rerun <CreditCostMark estimateKey="monte_carlo" estimates={studioCloudConfig?.creditEstimates} />
-                    </button>
-                  ) : null}
                   <button className={styles.secondaryButton} type="button" disabled={mcSubmitting || !isCompletedBacktestStatus(selectedRun?.status)} onClick={() => void runMonteCarlo()}>
                     {mcSubmitting ? 'Starting...' : 'Run MC'} <CreditCostMark estimateKey="monte_carlo" estimates={studioCloudConfig?.creditEstimates} />
                   </button>
@@ -3031,6 +3104,19 @@ export default function StudioBacktestsPage({
                   <EvaluationList title="Weaknesses" items={aiEvaluation.weaknesses} />
                   <EvaluationList title="Risk Warnings" items={aiEvaluation.riskWarnings} />
                   <EvaluationList title="Next Actions" items={aiEvaluation.nextActions} />
+                  <div className={styles.aiEvalSection}>
+                    <div className={styles.aiEvalSectionTitle}>Strategy patch</div>
+                    <p className={styles.aiEvalSummary}>{aiAssessmentPatch?.summary ?? 'Review the specific strategy changes proposed by this AI assessment before saving them.'}</p>
+                    {aiAssessmentPatch ? <pre className={styles.simCodeBlock}>{JSON.stringify(aiAssessmentPatch.operations, null, 2)}</pre> : null}
+                    <button
+                      className={styles.secondaryButton}
+                      type="button"
+                      disabled={!onApplyAiAssessmentPatch || applyingAiAssessmentPatch}
+                      onClick={() => void applyAiAssessmentPatch()}
+                    >
+                      {applyingAiAssessmentPatch ? 'Applying…' : 'Apply to Strategy Draft'}
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className={styles.empty}>{aiEvaluationLoading ? 'Loading AI evaluation...' : 'No AI evaluation generated yet.'}</div>
@@ -3333,9 +3419,9 @@ export default function StudioBacktestsPage({
             </div>
             <div className={styles.formGrid}>
               <label>
-                Workflow
+                Strategy
                 <select value={form.workflowId} onChange={(event) => void applyWorkflowDefaults(event.target.value)}>
-                  <option value="">Select workflow</option>
+                  <option value="">Select strategy</option>
                   {workflows.map((workflow) => (
                     <option key={workflow.workflowId} value={workflow.workflowId}>
                       {workflow.name}
@@ -3344,7 +3430,7 @@ export default function StudioBacktestsPage({
                 </select>
               </label>
               <label>
-                Workflow Version
+                Strategy Version
                 <select
                   value={form.workflowVersion}
                   disabled={!form.workflowId || workflowVersions.length === 0}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import math
 from typing import Any, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -142,6 +143,17 @@ class StudioSimulationRunCreateRequest(BaseModel):
             raise ValueError("endTime must be greater than startTime")
         if not self.workflow_id:
             raise ValueError("workflowId is required")
+        if self.optimization_objective in {"increase_trade_count", "decrease_trade_count"}:
+            raw_target = self.template.parameter_sweep.get("targetSignalsPerDay")
+            try:
+                target = float(raw_target)
+            except (TypeError, ValueError):
+                target = None
+            if target is None or not math.isfinite(target) or target <= 0:
+                raise ValueError(
+                    "template.parameterSweep.targetSignalsPerDay is required and must be greater than 0 "
+                    "when optimizationObjective increases or decreases trade count"
+                )
         normalized_symbols = [str(item).strip().upper() for item in self.symbols if str(item).strip()]
         if not normalized_symbols:
             raise ValueError("symbols must contain at least one symbol")

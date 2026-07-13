@@ -34,7 +34,7 @@
 
 ## 数据模型（MariaDB）
 
-主初始化脚本为 `data/mariadb_init.sql`（发布文件 `public/mariadb_init.sql` 由其同步生成）：
+本地审计服务初始化 schema 为 `data/algo_trader.sql`（云平台审计功能则使用 `cloud/data/cloud_platform.sql`）：
 
 - `audit_events`
 - `audit_rollups_daily`

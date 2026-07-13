@@ -37,6 +37,7 @@ import { useAppDispatch } from '../store/hooks';
 import { addToast } from '../store/toastSlice';
 import { useTopModalDismiss } from '../utils/modalDismiss';
 import { CreditCostMark, GuidedIntro, useOnceGuidance } from '../components/StudioGuidance';
+import type { StudioSimulationPrefill } from './StudioBacktestsPage';
 import styles from './StudioBacktestsPage.module.css';
 
 interface StudioSimulationsPageProps {
@@ -45,6 +46,7 @@ interface StudioSimulationsPageProps {
   initialRunId?: string | null;
   initialWorkflowName?: string | null;
   initialWorkflowVersion?: number | null;
+  initialPrefill?: StudioSimulationPrefill | null;
   autoOpenCreateKey?: number;
   onAutoOpenCreateHandled?: (key: number) => void;
   onApplyRecommendationPatch?: (patch: StudioSimulationRecommendationPatch) => Promise<void> | void;
@@ -148,6 +150,11 @@ const formatDecimal = (value: unknown, digits = 2) => asNumber(value).toFixed(di
 
 const formatRatio = (value: unknown) => `${Math.round(asNumber(value) * 100)}%`;
 
+const signedMetricTone = (value: unknown) => {
+  const numeric = asNumber(value);
+  return numeric > 0 ? styles.positive : numeric < 0 ? styles.negative : undefined;
+};
+
 const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
 const formatJsonPreview = (value: unknown) => JSON.stringify(value ?? {}, null, 2);
@@ -178,7 +185,7 @@ const formatSimulationSourceLabel = (value: unknown) => {
   if (!source || source === 'not_configured') return 'Not configured';
   if (source.startsWith('workflow.simulationSpec.')) {
     const field = source.slice('workflow.simulationSpec.'.length).replace(/\./g, ' / ');
-    return `Workflow Simulation Spec: ${field}`;
+    return `Strategy Simulation Spec: ${field}`;
   }
   if (source.startsWith('latest_matching_backtest.')) {
     const match = source.match(/^latest_matching_backtest\.([^.]+)\.tradesPerYear=([^;]+)/);
@@ -455,6 +462,7 @@ export default function StudioSimulationsPage({
   initialRunId,
   initialWorkflowName,
   initialWorkflowVersion,
+  initialPrefill = null,
   autoOpenCreateKey = 0,
   onAutoOpenCreateHandled,
   onApplyRecommendationPatch,
@@ -500,11 +508,11 @@ export default function StudioSimulationsPage({
   const [form, setForm] = useState<SimulationFormState>({
     workflowId: initialWorkflowId ?? '',
     workflowVersion: initialWorkflowVersion == null ? '' : String(initialWorkflowVersion),
-    symbols: 'MNQ',
-    timeframe: '5m',
-    timeframes: '5m, 1h, 1d',
-    startDate: daysAgoDate(60),
-    endDate: todayDate(),
+    symbols: initialPrefill?.symbols.join(', ') || 'MNQ',
+    timeframe: initialPrefill?.timeframe || '5m',
+    timeframes: initialPrefill?.timeframes.join(', ') || '5m, 1h, 1d',
+    startDate: initialPrefill?.startDate || daysAgoDate(60),
+    endDate: initialPrefill?.endDate || todayDate(),
     templateIds: ['deployment_readiness', 'signal_diagnostics', 'execution_readiness'],
     phaseIds: ['phase1', 'phase2', 'phase3'],
     optimizationObjective: 'balanced_activity',
@@ -517,9 +525,9 @@ export default function StudioSimulationsPage({
     guidedEntryMaxDistance: '8',
     guidedOrderMaxSlippage: '1',
     guidedEeHardStop: '8',
-    initialCash: '100000',
-    defaultQuantity: '1',
-    commissionModel: 'IBKR_DEFAULT',
+    initialCash: initialPrefill?.initialCash || '100000',
+    defaultQuantity: initialPrefill?.defaultQuantity || '1',
+    commissionModel: initialPrefill?.commissionModel || 'IBKR_DEFAULT',
     slippageTicks: '0, 1, 2'
   });
 
@@ -590,13 +598,16 @@ export default function StudioSimulationsPage({
   const workflowDisplayName = initialWorkflowName?.trim() || form.workflowId;
   const workflowVersionLabel = form.workflowVersion ? `V${form.workflowVersion}` : 'V-';
   const simulationSpecSourceText = form.simulationSpecMode === 'workflow_current'
-    ? '使用 workflow 当前 Simulation Spec；Template 负责选择自动化仿真阶段。'
-    : '忽略 workflow 当前 Simulation Spec，使用所选 Template 的默认仿真配置。';
+    ? '使用策略当前 Simulation Spec；Template 负责选择自动化仿真阶段。'
+    : '忽略策略当前 Simulation Spec，使用所选 Template 的默认仿真配置。';
   const selectedOptimizationObjective = OPTIMIZATION_OBJECTIVES[form.optimizationObjective] ?? OPTIMIZATION_OBJECTIVES.balanced_activity;
+  const requiresTargetSignalsPerDay = ['increase_trade_count', 'decrease_trade_count'].includes(form.optimizationObjective);
   const targetSignalsPerDayPreview = Number(form.targetSignalsPerDay);
   const targetSignalsPerDayText = Number.isFinite(targetSignalsPerDayPreview) && targetSignalsPerDayPreview > 0
     ? `${targetSignalsPerDayPreview} signals/day`
-    : '需要在创建任务前填写目标 signals/day。';
+    : requiresTargetSignalsPerDay
+      ? '需要在创建任务前填写目标 signals/day。'
+      : '未设置；该优化目标不需要固定的 signals/day 目标。';
   const parameterSweepText = !form.phaseIds.includes('phase3') || form.parameterSweepMode === 'disabled'
     ? '不会运行参数候选对比。'
     : form.parameterSweepMode === 'guided'
@@ -605,11 +616,11 @@ export default function StudioSimulationsPage({
       ? '会使用下方 Custom candidates JSON 中的候选参数进行真实回放对比。'
       : '如果没有手工指定 candidates，后端会先跑 baseline，再按 optimization objective 和 target signals/day 与 baseline 的偏离方向生成系统候选并真实回放对比。';
   const simulationPlanDescription = [
-    `本次会对 ${workflowDisplayName || 'selected workflow'} ${workflowVersionLabel} 在 ${form.startDate} 至 ${form.endDate} 的 ${form.symbols || '-'} / ${form.timeframes || form.timeframe} 数据窗口上运行 ${selectedTemplateLabels} 模板。`,
+    `本次会对 ${workflowDisplayName || 'selected strategy'} ${workflowVersionLabel} 在 ${form.startDate} 至 ${form.endDate} 的 ${form.symbols || '-'} / ${form.timeframes || form.timeframe} 数据窗口上运行 ${selectedTemplateLabels} 模板。`,
     `只会创建一个综合 Simulation 任务；后端会在同一个 run 内部展开 baseline、所选模板覆盖范围和参数候选，并最终生成一个综合报告。`,
     `任务阶段：${selectedPhaseLabels || 'no phases selected'}。默认覆盖 Phase 1 baseline、Phase 2 runtime execution、Phase 3 deep historical replay + parameter sweep。`,
     `优化目标：${selectedOptimizationObjective.label}；${selectedOptimizationObjective.description}`,
-    `信号活跃度目标：${targetSignalsPerDayText} 报告会用它作为 targetSignalsPerDay，而不是留下 not_configured。`,
+    `信号活跃度目标：${targetSignalsPerDayText}`,
     form.monteCarloStressEnabled
       ? 'Simulation 完成前会执行内联 Monte Carlo stress，并在报告里生成 MC stress 结果。'
       : '本次不会执行 Monte Carlo stress；报告会只包含确定性 simulation 结果。',
@@ -799,16 +810,21 @@ export default function StudioSimulationsPage({
         ...current,
         workflowId,
         workflowVersion: detailWorkflowVersion ?? current.workflowVersion,
-        symbols,
-        timeframe,
-        timeframes: (timeframes.length ? timeframes : [timeframe]).join(', ')
+        symbols: initialPrefill?.symbols.length ? initialPrefill.symbols.join(', ') : symbols,
+        timeframe: initialPrefill?.timeframe || timeframe,
+        timeframes: (initialPrefill?.timeframes.length ? initialPrefill.timeframes : timeframes.length ? timeframes : [timeframe]).join(', '),
+        startDate: initialPrefill?.startDate || current.startDate,
+        endDate: initialPrefill?.endDate || current.endDate,
+        initialCash: initialPrefill?.initialCash || current.initialCash,
+        defaultQuantity: initialPrefill?.defaultQuantity || current.defaultQuantity,
+        commissionModel: initialPrefill?.commissionModel || current.commissionModel
       }));
       void loadWorkflowVersions(workflowId, detailWorkflowVersion);
     }).catch((err: unknown) => {
       if (workflowDefaultsRequestRef.current !== requestId) return;
       setError(err instanceof Error ? err.message : 'Failed to load workflow defaults.');
     });
-  }, [initialWorkflowId, initialWorkflowVersion, loadWorkflowVersions]);
+  }, [initialPrefill, initialWorkflowId, initialWorkflowVersion, loadWorkflowVersions]);
 
   useEffect(() => {
     if (autoOpenCreateKey > 0) {
@@ -965,7 +981,7 @@ export default function StudioSimulationsPage({
     onCreditAction?.();
     const workflowId = form.workflowId.trim();
     if (!workflowId) {
-      setError('Workflow is required.');
+      setError('Strategy is required.');
       return;
     }
     if (!form.templateIds.length) {
@@ -977,7 +993,8 @@ export default function StudioSimulationsPage({
       return;
     }
     const targetSignalsPerDay = Number(form.targetSignalsPerDay);
-    if (!Number.isFinite(targetSignalsPerDay) || targetSignalsPerDay <= 0) {
+    const requiresTargetSignalsPerDay = ['increase_trade_count', 'decrease_trade_count'].includes(form.optimizationObjective);
+    if (requiresTargetSignalsPerDay && (!Number.isFinite(targetSignalsPerDay) || targetSignalsPerDay <= 0)) {
       setError('Target signals/day is required and must be greater than 0.');
       return;
     }
@@ -1022,7 +1039,7 @@ export default function StudioSimulationsPage({
           parameterSweep: {
             enabled: parameterSweepEnabled,
             mode: form.parameterSweepMode,
-            targetSignalsPerDay,
+            ...(Number.isFinite(targetSignalsPerDay) && targetSignalsPerDay > 0 ? { targetSignalsPerDay } : {}),
             candidates: ['custom', 'guided'].includes(form.parameterSweepMode) ? customCandidates : []
           }
         },
@@ -1175,7 +1192,7 @@ export default function StudioSimulationsPage({
       const patch = await fetchSimulationRecommendationPatch(selectedRunId);
       setRecommendationPatch(patch);
       if (!patch.applicable) {
-        setError(patch.reason || 'No verified simulation recommendation can be applied to the workflow draft.');
+        setError(patch.reason || 'No verified simulation recommendation can be applied to the strategy draft.');
         return;
       }
       await onApplyRecommendationPatch(patch);
@@ -1524,13 +1541,13 @@ export default function StudioSimulationsPage({
                 const mcEventMetrics = asRecord(mcParameterFragility.eventMetrics);
                 const diagnosticNotes = [
                   'This deterministic report is a deployment-readiness gate for the selected simulation templates; it is not a profit forecast.',
-                  'The automated objective is workflow-parameter quality: preserve a comparable activity sample while improving signal, Risk, Exit Engine, Order, and closed-trade diagnostics.'
+                  'The automated objective is strategy-parameter quality: preserve a comparable activity sample while improving signal, Risk, Exit Engine, Order, and closed-trade diagnostics.'
                 ];
                 return (
                   <div className={styles.reportGrid}>
                     <div className={styles.reportMainColumn}>
                       <div>
-                        <p className={styles.subtitle}>Workflow</p>
+                        <p className={styles.subtitle}>Strategy</p>
                         <strong>{String(report.workflow.name ?? selectedRun.strategyName)} · V{String(report.workflow.workflowVersion ?? selectedRun.workflowVersion ?? '-')}</strong>
                         <div className={styles.metricGrid}>
                           <div className={styles.metric}><span className={styles.metricLabel}>Verdict</span><div className={styles.metricValue}>{verdictLabel}</div></div>
@@ -1589,10 +1606,10 @@ export default function StudioSimulationsPage({
                         <p className={styles.subtitle}>Trade Performance</p>
                         <div className={styles.metricGrid}>
                           <div className={styles.metric}><span className={styles.metricLabel}>Closed trades</span><div className={styles.metricValue}>{formatDecimal(tradeMetrics.closedTrades, 0)}</div></div>
-                          <div className={styles.metric}><span className={styles.metricLabel}>Total PnL</span><div className={styles.metricValue}>{formatDecimal(tradeMetrics.totalPnl, 2)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Total PnL</span><div className={clsx(styles.metricValue, signedMetricTone(tradeMetrics.totalPnl))}>{formatDecimal(tradeMetrics.totalPnl, 2)}</div></div>
                           <div className={styles.metric}><span className={styles.metricLabel}>Win rate</span><div className={styles.metricValue}>{formatRatio(tradeMetrics.winRate)}</div></div>
-                          <div className={styles.metric}><span className={styles.metricLabel}>Profit factor</span><div className={styles.metricValue}>{tradeMetrics.profitFactor == null ? 'n/a' : formatDecimal(tradeMetrics.profitFactor, 2)}</div></div>
-                          <div className={styles.metric}><span className={styles.metricLabel}>Max drawdown</span><div className={styles.metricValue}>{formatDecimal(tradeMetrics.maxDrawdown, 2)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Profit factor</span><div className={clsx(styles.metricValue, tradeMetrics.profitFactor == null ? undefined : asNumber(tradeMetrics.profitFactor) >= 1 ? styles.positive : styles.negative)}>{tradeMetrics.profitFactor == null ? 'n/a' : formatDecimal(tradeMetrics.profitFactor, 2)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Max drawdown</span><div className={clsx(styles.metricValue, asNumber(tradeMetrics.maxDrawdown) !== 0 && styles.negative)}>{formatDecimal(tradeMetrics.maxDrawdown, 2)}</div></div>
                           <div className={styles.metric}><span className={styles.metricLabel}>Trades/year</span><div className={styles.metricValue}>{formatDecimal(tradeMetrics.tradesPerYear, 2)}</div></div>
                         </div>
                         <p className={styles.fieldHint}>
@@ -1723,7 +1740,7 @@ export default function StudioSimulationsPage({
                       </div>
 
                       <div>
-                        <p className={styles.subtitle}>Workflow Draft Patch</p>
+                        <p className={styles.subtitle}>Strategy Draft Patch</p>
                         {recommendationPatch ? (
                           <>
                             <div className={styles.metricGrid}>
@@ -1746,7 +1763,7 @@ export default function StudioSimulationsPage({
                             ) : (
                               <>
                                 <p className={styles.fieldHint}>
-                                  No workflow draft patch is available because the verified candidate did not improve the configured/backtest reference enough to be safely applied.
+                                  No strategy draft patch is available because the verified candidate did not improve the configured/backtest reference enough to be safely applied.
                                   The object below is evidence for the decision, not an applicable patch.
                                 </p>
                                 <pre className={styles.simCodeBlock}>{formatJsonPreview({
@@ -1762,11 +1779,11 @@ export default function StudioSimulationsPage({
                               disabled={!onApplyRecommendationPatch || !recommendationPatch.applicable || applyingRecommendationPatch}
                               onClick={() => void applyRecommendationPatch()}
                             >
-                              {applyingRecommendationPatch ? 'Applying...' : recommendationPatch.applicable ? 'Apply to Workflow Draft' : 'No verified patch to apply'}
+                              {applyingRecommendationPatch ? 'Applying...' : recommendationPatch.applicable ? 'Apply to Strategy Draft' : 'No verified patch to apply'}
                             </button>
                           </>
                         ) : (
-                          <div className={styles.empty}>Workflow patch is not ready.</div>
+                          <div className={styles.empty}>Strategy patch is not ready.</div>
                         )}
                       </div>
                     </div>
@@ -1869,8 +1886,8 @@ export default function StudioSimulationsPage({
               </span>
             </div>
             <div className={styles.formGrid}>
-              <label title="The workflow selected in Workflow Designer. Simulation runs against this workflow id, while the name is shown for review.">
-                Workflow
+              <label title="The strategy selected in Strategy Designer. Simulation runs against its internal id, while the name is shown for review.">
+                Strategy
                 <input
                   value={initialWorkflowName ? workflowDisplayName : form.workflowId}
                   onChange={(event) => setForm((current) => ({ ...current, workflowId: event.target.value }))}
@@ -1878,8 +1895,8 @@ export default function StudioSimulationsPage({
                 />
                 {initialWorkflowName ? <span className={styles.fieldHint}>ID: {form.workflowId}</span> : null}
               </label>
-              <label title="Select the workflow version used for this simulation run.">
-                Workflow Version
+              <label title="Select the strategy version used for this simulation run.">
+                Strategy Version
                 <select
                   value={form.workflowVersion}
                   disabled={!form.workflowId || workflowVersions.length === 0}
@@ -1939,19 +1956,19 @@ export default function StudioSimulationsPage({
                 </div>
                 <span className={styles.fieldHint}>Phase 3 executes historical_signal_replay and parameter_sweep; it is selected by default.</span>
               </div>
-              <label title="Controls the Simulation Spec source. Workflow current settings uses the selected workflow's Simulation Spec; template defaults ignores workflow Simulation Spec and uses the selected template's default stage/runtime assumptions.">
+              <label title="Controls the Simulation Spec source. Strategy current settings uses the selected strategy's Simulation Spec; template defaults ignores Strategy Simulation Spec and uses the selected template's default stage/runtime assumptions.">
                 Simulation Spec
                 <select value={form.simulationSpecMode} onChange={(event) => setForm((current) => ({ ...current, simulationSpecMode: event.target.value }))}>
-                  <option value="workflow_current">Use workflow current Simulation Spec</option>
+                  <option value="workflow_current">Use strategy current Simulation Spec</option>
                   <option value="template_defaults">Use template defaults</option>
                 </select>
                 <span className={styles.fieldHint}>
                   {form.simulationSpecMode === 'workflow_current'
-                    ? 'Uses the workflow current simulationSpec; template selects the automated stages.'
-                    : 'Ignores workflow simulationSpec and runs with template defaults.'}
+                    ? 'Uses the strategy current simulationSpec; template selects the automated stages.'
+                    : 'Ignores strategy simulationSpec and runs with template defaults.'}
                 </span>
               </label>
-              <label title="Controls the direction used by automatic candidates, suggested sweeps, recommendations, and workflow patch selection.">
+              <label title="Controls the direction used by automatic candidates, suggested sweeps, recommendations, and strategy patch selection.">
                 Optimization objective
                 <select value={form.optimizationObjective} onChange={(event) => setForm((current) => ({ ...current, optimizationObjective: event.target.value }))}>
                   {Object.entries(OPTIMIZATION_OBJECTIVES).map(([value, detail]) => (
@@ -1960,18 +1977,21 @@ export default function StudioSimulationsPage({
                 </select>
                 <span className={styles.fieldHint}>{selectedOptimizationObjective.description}</span>
               </label>
-              <label title="Explicit activity reference used by the report as template.parameterSweep.targetSignalsPerDay. It prevents the simulation report from showing Signal target source: not_configured.">
-                Target signals/day
+              <label title="Required only when the optimization objective is to increase or decrease trade count.">
+                Target signals/day{requiresTargetSignalsPerDay ? ' *' : ' (optional)'}
                 <input
                   type="number"
                   min="0.01"
                   step="0.01"
+                  required={requiresTargetSignalsPerDay}
                   value={form.targetSignalsPerDay}
                   onChange={(event) => setForm((current) => ({ ...current, targetSignalsPerDay: event.target.value }))}
                   placeholder="e.g. 3"
                 />
                 <span className={styles.fieldHint}>
-                  Required. Use the expected daily signal activity for this strategy and symbol window.
+                  {requiresTargetSignalsPerDay
+                    ? 'Required. Set the intended daily signal activity for this strategy and symbol window.'
+                    : 'Optional. Only set this when you want a fixed signal-activity reference.'}
                 </span>
               </label>
               <div className={styles.formWide} title="Runs Monte Carlo execution/risk/parameter stress inline before the simulation completes, while runtime event details are still available.">
@@ -1997,7 +2017,7 @@ export default function StudioSimulationsPage({
                 </select>
                 <span className={styles.fieldHint}>
                   {form.parameterSweepMode === 'custom'
-                    ? 'Sends the JSON candidates below. Each candidate can patch workflow node config or runtimeSpecs.'
+                    ? 'Sends the JSON candidates below. Each candidate can patch strategy node config or runtimeSpecs.'
                     : form.parameterSweepMode === 'guided'
                       ? 'Generates explicit Risk / EE / Order runtimeSpec candidates from the fields below.'
                     : form.parameterSweepMode === 'disabled'

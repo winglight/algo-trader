@@ -57,8 +57,11 @@ import {
   fetchArtifactPreview,
   fetchCloudCreditLedger,
   fetchCloudCreditSummary,
+  fetchCloudMembershipPlans,
   fetchCloudPrincipalOverview,
   fetchCloudSubscriptionSummary,
+  createCloudSubscriptionCheckout,
+  changeCloudPassword,
   fetchStudioCloudConfig,
   fetchNodeRegistry,
   fetchStudioSystemInfo,
@@ -98,8 +101,10 @@ import {
   type StudioArtifactPageResponse,
   type StudioArtifactPreviewResponse,
   type StudioBacktestRunSummary,
+  type StudioBacktestAiEvaluationPatch,
   type CloudCreditLedgerEntry,
   type CloudCreditSummary,
+  type CloudMembershipPlan,
   type CloudPrincipalOverview,
   type CloudSubscriptionSummary,
   type StudioCloudConfigResponse,
@@ -139,10 +144,12 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { setActiveView, type StudioView } from '@store/studioShellSlice';
 import { addToast } from '@store/toastSlice';
 import styles from './StudioWorkbenchPage.module.css';
-import StudioBacktestsPage from './StudioBacktestsPage';
+import StudioBacktestsPage, { type StudioSimulationPrefill } from './StudioBacktestsPage';
 import StudioSimulationsPage from './StudioSimulationsPage';
 import StudioResearchInboxPage from './StudioResearchInboxPage';
 import NotificationCenter from '../components/NotificationCenter';
+import { ChangePasswordDialog, UpgradeDialog, type UpgradeContext } from '../components/StudioAccountDialogs';
+import { StudioRuntimeAuthorizationDialog } from '../components/StudioRuntimeAuthorizationDialog';
 import { CreditCostMark, CreditIntro, GuidedIntro, useOnceGuidance } from '../components/StudioGuidance';
 import { readBrowserLanguage, translateText, useI18n } from '../i18n';
 
@@ -470,7 +477,7 @@ const buildAgentRunMessageGroups = (
 };
 
 const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
-  { key: 'workflows', label: 'Workflows', short: 'WS' },
+  { key: 'workflows', label: 'Strategies', short: 'ST' },
   { key: 'research', label: 'Research', short: 'RS' },
   { key: 'agents', label: 'Agents', short: 'AG' },
   { key: 'backtests', label: 'Backtests', short: 'BT' },
@@ -598,10 +605,10 @@ const buildWorkflowVersionTree = (items: StudioWorkflowVersionSummary[]): Workfl
 const formatAgentRunAction = (actionId: string): string => {
   const labels: Record<string, string> = {
     generate_strategy_intent: 'Generate Strategy Intent',
-    generate_workflow: 'Generate Workflow',
-    modify_workflow: 'Modify Workflow',
-    evaluate_workflow: 'Evaluate Workflow',
-    apply_workflow_revision: 'Apply Workflow Revision'
+    generate_workflow: 'Generate Strategy',
+    modify_workflow: 'Modify Strategy',
+    evaluate_workflow: 'Evaluate Strategy',
+    apply_workflow_revision: 'Apply Strategy Revision'
   };
   return labels[actionId] ?? actionId;
 };
@@ -3884,12 +3891,24 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
   const [systemInfo, setSystemInfo] = useState<StudioSystemInfo | null>(null);
   const [cloudOverview, setCloudOverview] = useState<CloudPrincipalOverview | null>(null);
-  const canAccessAgents = cloudOverview?.isAdmin === true;
+  // Free accounts may use their single welcome strategy creation, but do not
+  // receive the general AI workspace. Research and Pro both do.
+  const canAccessAgents = cloudOverview?.isAdmin === true || (
+    cloudOverview?.entitlements?.['agents.enabled'] === true
+    && cloudOverview?.entitlements?.['studio.ai.subscription_required'] !== true
+  );
   const [cloudSubscription, setCloudSubscription] = useState<CloudSubscriptionSummary | null>(null);
   const [cloudCredits, setCloudCredits] = useState<CloudCreditSummary | null>(null);
   const [creditLedger, setCreditLedger] = useState<CloudCreditLedgerEntry[]>([]);
   const [studioCloudConfig, setStudioCloudConfig] = useState<StudioCloudConfigResponse | null>(null);
   const [creditIntroOpen, setCreditIntroOpen] = useState(false);
+  const [upgradeContext, setUpgradeContext] = useState<UpgradeContext | null>(null);
+  const [membershipPlans, setMembershipPlans] = useState<CloudMembershipPlan[]>([]);
+  const [checkoutOpening, setCheckoutOpening] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [changePasswordSubmitting, setChangePasswordSubmitting] = useState(false);
+  const [runtimeAuthorizationOpen, setRuntimeAuthorizationOpen] = useState(false);
+  const [runtimeBindToken, setRuntimeBindToken] = useState<string | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const [feedbackTopic, setFeedbackTopic] = useState<(typeof FEEDBACK_TOPIC_OPTIONS)[number]['value']>('usage_problem');
@@ -3943,6 +3962,8 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const [backtestRunId, setBacktestRunId] = useState<string | null>(null);
   const [backtestCreateNonce, setBacktestCreateNonce] = useState(0);
   const [simulationWorkflowId, setSimulationWorkflowId] = useState<string | null>(null);
+  const [simulationWorkflowVersion, setSimulationWorkflowVersion] = useState<number | null>(null);
+  const [simulationPrefill, setSimulationPrefill] = useState<StudioSimulationPrefill | null>(null);
   const [simulationRunId, setSimulationRunId] = useState<string | null>(null);
   const [simulationCreateNonce, setSimulationCreateNonce] = useState(0);
   const [specSummary, setSpecSummary] = useState<StudioSpecSummaryResponse | null>(null);
@@ -4558,6 +4579,53 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         );
       } catch (applyError) {
         setError(applyError instanceof Error ? applyError.message : 'Failed to apply simulation recommendation to workflow draft');
+      }
+    },
+    [acceptCurrentWorkflowDesignerDraftAsClean, dispatch, isWorkflowDesignerDirty, navigate, selectedWorkflowId]
+  );
+
+  const handleApplyBacktestAiAssessmentPatch = useCallback(
+    async (patch: StudioBacktestAiEvaluationPatch) => {
+      if (!patch.applicable || !patch.workflowId) {
+        dispatch(addToast({ message: patch.reason || 'AI assessment patch is not applicable.', variant: 'warning', duration: 5000 }));
+        return;
+      }
+      if (patch.workflowId !== selectedWorkflowId && isWorkflowDesignerDirty) {
+        if (!window.confirm('Strategy Designer has unsaved changes. Leave without saving the strategy?')) return;
+        acceptCurrentWorkflowDesignerDraftAsClean();
+      }
+      try {
+        const beforePatch = await fetchWorkflowDetail(patch.workflowId);
+        const invalidOperation = patch.operations.find((operation) => {
+          const node = beforePatch.workflow.nodes.find((item) => item.nodeId === operation.nodeId);
+          if (!node) return true;
+          return Object.keys(operation.configPatch).some(
+            (key) => !Object.prototype.hasOwnProperty.call(node.config ?? {}, key)
+          );
+        });
+        if (invalidOperation) {
+          throw new Error(
+            `AI assessment patch cannot be applied because ${invalidOperation.nodeId} or one of its existing configuration keys no longer matches this Strategy draft.`
+          );
+        }
+        for (const operation of patch.operations) {
+          for (const [key, value] of Object.entries(operation.configPatch)) {
+            await applyWorkflowNodeConfigPatch(patch.workflowId, operation.nodeId, {
+              operation: 'set', path: [key], value
+            });
+          }
+        }
+        const detail = await fetchWorkflowDetail(patch.workflowId);
+        const validation = await validateWorkflow(patch.workflowId);
+        setWorkflowDetail({ ...detail, workflow: validation.normalizedWorkflow });
+        setWorkflowDraft(validation.normalizedWorkflow);
+        setWorkflowDesignerBaseline(workflowDesignerSignature(detail.workflow, deriveWorkflowSubscriptions(detail.workflow)));
+        setSelectedWorkflowId(patch.workflowId);
+        setDetailTab('designer');
+        startTransition(() => navigate(STUDIO_VIEW_PATHS.workflows));
+        setStatus('AI assessment patch applied to the Strategy draft. Review and Save Strategy manually.');
+      } catch (patchError) {
+        setError(patchError instanceof Error ? patchError.message : 'Failed to apply AI assessment patch to the Strategy draft.');
       }
     },
     [acceptCurrentWorkflowDesignerDraftAsClean, dispatch, isWorkflowDesignerDirty, navigate, selectedWorkflowId]
@@ -5540,6 +5608,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       }
       if (nextView === 'simulations') {
         setSimulationWorkflowId(null);
+        setSimulationWorkflowVersion(null);
         setSimulationRunId(null);
       }
       startTransition(() => {
@@ -5599,6 +5668,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const openSimulationRunDetail = useCallback(
     (run: StudioSimulationRunSummary) => {
       setSimulationWorkflowId(run.workflowId);
+      setSimulationWorkflowVersion(run.workflowVersion ?? null);
       setSimulationRunId(run.runId);
       switchActiveView('simulations');
     },
@@ -6583,10 +6653,21 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     setIsRunMenuOpen(false);
     noteCreditConsumption();
     setSimulationWorkflowId(selectedWorkflowId);
+    setSimulationWorkflowVersion(workflowDetail?.versionNumber ?? null);
+    setSimulationPrefill(null);
     setSimulationRunId(null);
     setSimulationCreateNonce((current) => current + 1);
     switchActiveView('simulations');
   };
+
+  const openSimulationFromBacktest = useCallback((prefill: StudioSimulationPrefill) => {
+    setSimulationWorkflowId(prefill.workflowId);
+    setSimulationWorkflowVersion(prefill.workflowVersion ?? null);
+    setSimulationPrefill(prefill);
+    setSimulationRunId(null);
+    setSimulationCreateNonce((current) => current + 1);
+    switchActiveView('simulations');
+  }, [switchActiveView]);
 
   const handleSimulationCreateAutoOpenHandled = useCallback((requestKey: number) => {
     setSimulationCreateNonce((current) => (current === requestKey ? 0 : current));
@@ -11263,10 +11344,98 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const latestCreditEntry = creditLedger[0] ?? null;
   const cloudPlatformHomeUrl = resolveCloudPlatformUrl('/');
 
-  const openCloudUserCenter = useCallback(() => {
+  const openUpgradeDialog = useCallback((context: UpgradeContext = {}) => {
     setAccountMenuOpen(false);
-    window.location.assign(cloudPlatformHomeUrl);
-  }, [cloudPlatformHomeUrl]);
+    setUpgradeContext(context);
+    void fetchCloudMembershipPlans()
+      .then((response) => setMembershipPlans(response.items))
+      .catch((loadError) => {
+        dispatch(addToast({ message: loadError instanceof Error ? loadError.message : 'Unable to load plans', variant: 'error' }));
+      });
+  }, [dispatch]);
+
+  useEffect(() => {
+    const handleSubscriptionRequired = (event: Event) => {
+      const detail = (event as CustomEvent<Record<string, unknown>>).detail || {};
+      const requiredPlan = detail.requiredPlan === 'pro' ? 'pro' : 'research';
+      const feature = String(detail.feature || 'this capability').replace(/_/g, ' ');
+      const maxDays = Number(detail.maxHistoryDays);
+      openUpgradeDialog({
+        feature,
+        requiredPlan,
+        message: Number.isFinite(maxDays) && maxDays > 0
+          ? `This validation needs a longer historical window than your current ${maxDays}-day limit.`
+          : 'This capability requires a paid membership. Choose a plan to continue.'
+      });
+    };
+    window.addEventListener('ati:subscription-required', handleSubscriptionRequired);
+    return () => window.removeEventListener('ati:subscription-required', handleSubscriptionRequired);
+  }, [openUpgradeDialog]);
+
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search);
+    const bindRequest = query.get('bindRequest');
+    if (!bindRequest) return;
+    setRuntimeBindToken(bindRequest);
+    setRuntimeAuthorizationOpen(true);
+    query.delete('bindRequest');
+    const remaining = query.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${remaining ? `?${remaining}` : ''}`);
+  }, []);
+
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search);
+    const requestedPlan = query.get('upgrade');
+    if (requestedPlan !== 'research' && requestedPlan !== 'pro') return;
+    openUpgradeDialog({
+      requiredPlan: requestedPlan,
+      feature: query.get('feature') || 'this capability',
+      message: 'Choose a membership to unlock this capability in your local Strategy Runtime.'
+    });
+    query.delete('upgrade');
+    query.delete('feature');
+    const remaining = query.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${remaining ? `?${remaining}` : ''}`);
+  }, [openUpgradeDialog]);
+
+  const openAccountPath = useCallback((path: string) => {
+    setAccountMenuOpen(false);
+    navigate(path);
+  }, [navigate]);
+
+  const handleOpenCheckout = useCallback((planCode: string) => {
+    setCheckoutOpening(true);
+    void createCloudSubscriptionCheckout(planCode)
+      .then((response) => {
+        if (response.checkoutUrl) {
+          window.location.assign(response.checkoutUrl);
+          return;
+        }
+        dispatch(addToast({ message: response.message || 'Checkout is not configured for this plan.', variant: 'warning' }));
+      })
+      .catch((checkoutError) => {
+        dispatch(addToast({ message: checkoutError instanceof Error ? checkoutError.message : 'Unable to start checkout', variant: 'error' }));
+      })
+      .finally(() => setCheckoutOpening(false));
+  }, [dispatch]);
+
+  const handleChangePassword = useCallback((currentPassword: string, newPassword: string) => {
+    setChangePasswordSubmitting(true);
+    void changeCloudPassword(currentPassword, newPassword)
+      .then(() => {
+        setChangePasswordOpen(false);
+        dispatch(addToast({ message: 'Password updated. Please sign in again.', variant: 'success' }));
+        return logoutCloudSession().catch(() => undefined);
+      })
+      .then(() => {
+        clearStoredAuthTokens();
+        window.location.replace(cloudPlatformHomeUrl);
+      })
+      .catch((passwordError) => {
+        dispatch(addToast({ message: passwordError instanceof Error ? passwordError.message : 'Unable to update password', variant: 'warning' }));
+      })
+      .finally(() => setChangePasswordSubmitting(false));
+  }, [cloudPlatformHomeUrl, dispatch]);
 
   const openFeedbackModal = useCallback(() => {
     setAccountMenuOpen(false);
@@ -11364,16 +11533,20 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
         <div className={styles.topBarRight}>
           <nav className={styles.topNav} aria-label="Studio navigation">
-            {NAV_ITEMS.filter((item) => item.key !== 'agents' || canAccessAgents).map((item) => (
+            {NAV_ITEMS.map((item) => {
+              const locked = item.key === 'agents' && !canAccessAgents;
+              return (
               <button
                 key={item.key}
                 type="button"
-                className={clsx(styles.topNavButton, activeView === item.key && styles.topNavButtonActive)}
-                onClick={() => switchRailView(item.key)}
+                className={clsx(styles.topNavButton, activeView === item.key && !locked && styles.topNavButtonActive, locked && styles.topNavButtonLocked)}
+                onClick={() => locked ? openUpgradeDialog({ feature: 'AI strategy assistance', requiredPlan: 'research' }) : switchRailView(item.key)}
+                title={locked ? 'Upgrade to Research to unlock AI strategy assistance' : undefined}
               >
-                {item.label}
+                {item.label}{locked ? <svg className={styles.featureLock} viewBox="0 0 16 16" aria-label="Requires subscription" role="img"><path d="M4.5 7V5.2a3.5 3.5 0 0 1 7 0V7M3.2 7h9.6v7H3.2zM8 10v1.8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg> : null}
               </button>
-            ))}
+              );
+            })}
           </nav>
 
           <NotificationCenter />
@@ -11447,11 +11620,30 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                     </div>
                   </div>
                   <div className={styles.accountMenuCloudActions}>
-                    <button type="button" className={styles.accountActionButton} onClick={openCloudUserCenter}>
-                      Member page
+                    <button type="button" className={styles.accountActionButton} onClick={() => openUpgradeDialog()}>
+                      Plan & upgrade
+                    </button>
+                    <button type="button" className={styles.accountActionButton} onClick={() => openAccountPath('/account/billing')}>
+                      Billing history
+                    </button>
+                  </div>
+                  <div className={styles.accountMenuCloudActions}>
+                    <button type="button" className={styles.accountActionButton} onClick={() => openAccountPath('/account/credits')}>
+                      Credits history
+                    </button>
+                    <button type="button" className={styles.accountActionButton} onClick={() => { setRuntimeBindToken(null); setRuntimeAuthorizationOpen(true); }}>
+                      Local authorization
+                    </button>
+                  </div>
+                  <div className={styles.accountMenuCloudActions}>
+                    <button type="button" className={styles.accountActionButton} onClick={() => openAccountPath('/feedback')}>
+                      Feedback
+                    </button>
+                    <button type="button" className={styles.accountActionButton} onClick={() => setChangePasswordOpen(true)}>
+                      Reset password
                     </button>
                     <button type="button" className={styles.accountActionButton} onClick={openFeedbackModal}>
-                      Submit feedback
+                      Quick feedback
                     </button>
                   </div>
                 </div>
@@ -11504,6 +11696,8 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
             autoOpenCreateKey={backtestCreateNonce}
             onAutoOpenCreateHandled={handleBacktestCreateAutoOpenHandled}
             onOpenWorkflow={openWorkflowFromRun}
+            onOpenSimulation={openSimulationFromBacktest}
+            onApplyAiAssessmentPatch={handleApplyBacktestAiAssessmentPatch}
             studioCloudConfig={studioCloudConfig}
             onCreditAction={noteCreditConsumption}
           />
@@ -11513,8 +11707,9 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
             embedded
             initialWorkflowId={simulationWorkflowId}
             initialRunId={simulationRunId}
-            initialWorkflowName={workflowDraft?.name ?? workflowDetail?.workflow?.name ?? null}
-            initialWorkflowVersion={workflowDetail?.versionNumber ?? null}
+            initialWorkflowName={simulationPrefill?.workflowName ?? workflowDraft?.name ?? workflowDetail?.workflow?.name ?? null}
+            initialWorkflowVersion={simulationWorkflowVersion ?? workflowDetail?.versionNumber ?? null}
+            initialPrefill={simulationPrefill}
             autoOpenCreateKey={simulationCreateNonce}
             onAutoOpenCreateHandled={handleSimulationCreateAutoOpenHandled}
             onApplyRecommendationPatch={handleApplySimulationRecommendationPatch}
@@ -11614,6 +11809,28 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         ]}
       />
       <CreditIntro open={creditIntroOpen} estimates={studioCloudConfig?.creditEstimates} onClose={() => setCreditIntroOpen(false)} />
+      {upgradeContext ? (
+        <UpgradeDialog
+          context={upgradeContext}
+          plans={membershipPlans}
+          loading={checkoutOpening}
+          onClose={() => setUpgradeContext(null)}
+          onCheckout={handleOpenCheckout}
+        />
+      ) : null}
+      {changePasswordOpen ? (
+        <ChangePasswordDialog
+          loading={changePasswordSubmitting}
+          onClose={() => setChangePasswordOpen(false)}
+          onSubmit={handleChangePassword}
+        />
+      ) : null}
+      {runtimeAuthorizationOpen ? (
+        <StudioRuntimeAuthorizationDialog
+          bindToken={runtimeBindToken}
+          onClose={() => { setRuntimeAuthorizationOpen(false); setRuntimeBindToken(null); }}
+        />
+      ) : null}
       {createWorkflowModal}
       {workflowSourceModal}
       {workflowVersionsModal}

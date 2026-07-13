@@ -113,6 +113,30 @@ async def readyz() -> dict[str, str]:
     return {"status": "ready"}
 
 
+@router.post("/internal/runtime/risk-spec/reload")
+async def reload_running_risk_specs(request: Request) -> dict[str, bool]:
+    """Replay active SPEC EE registrations after a Risk-service restart."""
+
+    service = _get_service(request)
+    # ``synchronize_running_risk_spec_runtime`` also runs during normal
+    # Strategy Spec startup, where an unavailable Risk client is harmless.
+    # It is not harmless for this recovery action: returning success here
+    # would make a freshly restarted Risk service stop retrying with an empty
+    # in-memory registry.
+    if service._risk_client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="risk_spec_runtime_client_unavailable",
+        )
+    synced = await service.synchronize_running_risk_spec_runtime()
+    if not synced:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="risk_spec_runtime_sync_failed",
+        )
+    return {"synced": True}
+
+
 @router.get("/service-info")
 async def service_info(request: Request) -> dict[str, object]:
     settings = request.app.state.settings

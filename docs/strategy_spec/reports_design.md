@@ -507,9 +507,8 @@ CREATE TABLE IF NOT EXISTS spec_runtime_period_reports (
 
 SQL 文件同步边界：
 
-1. `data/mariadb_init.sql`：必须包含该表。
-2. `public/mariadb_init.sql`：必须包含该表。
-3. `cloud/data/mariadb_init.sql`：不包含该本地运行表，除非后续云平台也实现同名功能。
+1. `data/algo_trader.sql`：必须包含该本地 Runtime 表。
+2. `cloud/data/cloud_platform.sql`：不包含该本地运行表，除非后续云平台也实现同名功能。
 
 ## 10. 前端页面设计
 

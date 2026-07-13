@@ -127,6 +127,29 @@ def _with_worker_context(
     return payload
 
 
+def _require_history_window(request: Request, payload: StudioSimulationRunCreateRequest) -> None:
+    raw_limit = str(request.headers.get("x-cloud-simulation-max-history-days") or "").strip()
+    if not raw_limit:
+        return
+    try:
+        max_days = int(raw_limit)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid simulation history entitlement")
+    if max_days <= 0:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": "subscription_required", "feature": "simulation_history"})
+    requested_days = (payload.end_time - payload.start_time).total_seconds() / 86_400
+    if requested_days > max_days:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "history_window_upgrade_required",
+                "feature": "simulation_history",
+                "maxHistoryDays": max_days,
+                "requestedHistoryDays": int(requested_days),
+            },
+        )
+
+
 @router.get("/strategy-studio/simulations/runs", response_model=StudioSimulationRunsResponse)
 async def list_simulation_runs(
     request: Request,
@@ -147,6 +170,7 @@ async def create_simulation_run(
     request: Request,
 ) -> StudioSimulationRunResponse:
     try:
+        _require_history_window(request, payload)
         run = await _runner(request).create_run(_with_worker_context(payload, request))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
@@ -186,7 +210,12 @@ async def get_simulation_run(run_id: str, request: Request) -> StudioSimulationR
 async def rerun_simulation_run(run_id: str, request: Request) -> StudioSimulationRunResponse:
     try:
         await _require_run_scope(request, run_id)
-        run = await _runner(request).rerun(run_id)
+        runner = _runner(request)
+        stored = await runner.repository.get_request(run_id)
+        if stored is None:
+            raise KeyError(run_id)
+        _require_history_window(request, stored)
+        run = await runner.rerun(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
     except ValueError as exc:
@@ -202,7 +231,12 @@ async def rerun_simulation_run(run_id: str, request: Request) -> StudioSimulatio
 async def rerun_simulation_with_suggested_sweep(run_id: str, request: Request) -> StudioSimulationRunResponse:
     try:
         await _require_run_scope(request, run_id)
-        run = await _runner(request).rerun_with_suggested_sweep(run_id)
+        runner = _runner(request)
+        stored = await runner.repository.get_request(run_id)
+        if stored is None:
+            raise KeyError(run_id)
+        _require_history_window(request, stored)
+        run = await runner.rerun_with_suggested_sweep(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
     except ValueError as exc:

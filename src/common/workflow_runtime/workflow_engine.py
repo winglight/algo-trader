@@ -598,6 +598,34 @@ def _extract_runtime_signal_rows(payload: Any) -> list[dict[str, Any]]:
     return _extract_signal_rows(payload)
 
 
+def _preserve_vector_signal_contract(payload: Any) -> dict[str, Any]:
+    """Keep vectorized decision rows intact while a scalar risk node transforms latest data.
+
+    Risk nodes are evaluated once per vectorized backtest run.  Their scalar
+    ``data`` payload describes the latest bar only, whereas ``signals`` carries
+    the historical decision rows consumed by ``execution.trade_signal_batch``.
+    Dropping that contract turns a valid replay into an all-HOLD result.
+    """
+    if not isinstance(payload, Mapping):
+        return {}
+    candidates: list[Mapping[str, Any]] = [payload]
+    data = payload.get("data")
+    if isinstance(data, Mapping):
+        candidates.append(data)
+    preserved: dict[str, Any] = {}
+    for key in ("signals", "runtimeSignals", "latestSignal", "latestHistoricalSignal"):
+        for candidate in candidates:
+            if key not in candidate:
+                continue
+            value = candidate.get(key)
+            if key in {"signals", "runtimeSignals"} and isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+                preserved[key] = [dict(item) for item in value if isinstance(item, Mapping)]
+            elif key in {"latestSignal", "latestHistoricalSignal"} and isinstance(value, Mapping):
+                preserved[key] = dict(value)
+            break
+    return preserved
+
+
 def _is_legacy_trendtracker_signal_rule_config(config: Mapping[str, Any]) -> bool:
     strategy_type = str(config.get("strategyType") or config.get("strategy_type") or "").strip().lower()
     return strategy_type in {"trendtracker_2_pro", "mnq_trend_tracker_pro"}
@@ -3585,6 +3613,7 @@ class StrategyStudioWorkflowEngine:
             "meta": {"guardrailsApplied": True},
             "trace": {},
             "artifacts": {},
+            **_preserve_vector_signal_contract(decision),
             "stats": {
                 "positions": len(active_positions),
                 "rawPositions": len(account_positions),
@@ -3660,6 +3689,7 @@ class StrategyStudioWorkflowEngine:
                 "inputRuleTrace": input_trace,
             },
             "artifacts": {},
+            **_preserve_vector_signal_contract(decision),
             "stats": {
                 "score": result.score,
                 "allow": 1 if result.decision == "allow" else 0,
@@ -3796,6 +3826,7 @@ class StrategyStudioWorkflowEngine:
                 ),
             },
             "artifacts": {},
+            **_preserve_vector_signal_contract(decision),
             "stats": {
                 "allow": 1 if decision_status == "allow" else 0,
                 "degrade": 1 if decision_status == "degrade" else 0,
@@ -3824,6 +3855,7 @@ class StrategyStudioWorkflowEngine:
                 "meta": {"volatilityRangeGateApplied": False},
                 "trace": {},
                 "artifacts": {},
+                **_preserve_vector_signal_contract(decision),
                 "stats": {"allow": 1, "block": 0},
             }
 
@@ -3868,6 +3900,7 @@ class StrategyStudioWorkflowEngine:
             "meta": {"volatilityRangeGateApplied": True, "preEntryDecision": "block" if reasons else "allow"},
             "trace": {"volatilityRangeGateReasons": reasons, "diagnostics": diagnostics},
             "artifacts": {},
+            **_preserve_vector_signal_contract(decision),
             "stats": {"allow": 0 if reasons else 1, "block": 1 if reasons else 0},
         }
 

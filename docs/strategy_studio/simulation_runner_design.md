@@ -344,9 +344,8 @@ Tables:
 
 MariaDB init SQL boundaries must be maintained:
 
-- `data/mariadb_init.sql`: full local schema.
-- `cloud/data/mariadb_init.sql`: cloud platform schema.
-- `public/mariadb_init.sql`: local public-only schema, no cloud tables.
+- `data/algo_trader.sql`: local Runtime schema.
+- `cloud/data/cloud_platform.sql`: cloud platform schema.
 
 Complex diagnostics may be stored as JSON text columns inside MariaDB, but there must be no filesystem JSON persistence for simulation runs.
 
@@ -555,7 +554,7 @@ Order diagnostics:
 | --- | --- | --- | --- |
 | Merge Workflow Designer `Run workflow`, `Backtest`, and `Run simulation` into one `RUN` dropdown | Implemented | `frontend-studio/src/pages/StudioWorkbenchPage.tsx` renders one `RUN` details menu with `Run Workflow`, `Run Backtest`, and `Run Simulation` actions | UI is a native details dropdown, not separate top-level buttons. |
 | Create a dedicated Studio Simulations page with create dialog, task list, status, stages, logs, report | Implemented | `frontend-studio/src/pages/StudioSimulationsPage.tsx`; `src/strategy_studio_service/simulation_api.py` | Page supports compact list, details, stage table, report, logs, rerun/cancel. |
-| Store Simulation data in MariaDB, not filesystem JSON | Implemented for simulation runs | `src/strategy_studio_service/simulation_repository.py`; `data/mariadb_init.sql`; `cloud/data/mariadb_init.sql` | JSON is only used as JSON text inside MariaDB columns. |
+| Store Simulation data in MariaDB, not filesystem JSON | Implemented for simulation runs | `src/strategy_studio_service/simulation_repository.py`; `data/algo_trader.sql`; `cloud/data/cloud_platform.sql` | JSON is only used as JSON text inside MariaDB columns. |
 | Show workflow name and version in create dialog, list, and report | Implemented | `StudioSimulationsPage.tsx`; `StudioSimulationRunSummary.workflowVersion`; report `workflow.workflowVersion` | Create dialog disables the workflow field when opened from Designer and displays `name · Vn`. |
 | Commission should default to IBKR model, not `None` | Implemented | `StudioSimulationsPage.tsx` default `IBKR_DEFAULT`; `StudioSimulationExecutionConfig.commission_model` default `IBKR_DEFAULT` | Backend default was corrected to match UI and Backtest expectation. |
 | Create dialog must explain simulation settings, phases, source of `simulationSpec`, objective, and report output | Implemented | `StudioSimulationsPage.tsx` `simulationPlanDescription`, template/phase tooltips | Dialog states one run, selected templates/phases, parameter mode, `simulationSpec` source, execution assumptions, objective, and conclusion type. |
@@ -711,7 +710,7 @@ Remaining work modules, grouped for implementation:
   - existing unrelated React Flow container-size warnings were still present in console logs.
 - Validation still confirms that workflow final output can surface only latest signal wrappers. The runner avoids treating those as historical replay when they do not align to bar timestamps, but direct replay calibration remains necessary.
 - Added simulation AI evaluation persistence and API:
-  - `studio_simulation_ai_evaluations` is created by the Strategy Studio service and included in `data/mariadb_init.sql` and `cloud/data/mariadb_init.sql`;
+  - `studio_simulation_ai_evaluations` is created by the Strategy Studio service and included in `cloud/data/cloud_platform.sql`;
   - `GET /strategy-studio/simulations/runs/{run_id}/ai-evaluation` returns the latest stored evaluation;
   - `POST /strategy-studio/simulations/runs/{run_id}/ai-evaluation` builds a deterministic input summary from the completed simulation report plus sampled signal/risk/exit/order events, then calls the shared LLM service.
 - Added default LLM template `strategy-simulation-evaluation-default` for module `strategy_simulation_evaluation`. The prompt requires strict JSON and forbids inventing untested parameter performance.

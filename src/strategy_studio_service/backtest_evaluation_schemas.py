@@ -36,3 +36,17 @@ class StudioBacktestAiEvaluationGenerateResponse(BaseModel):
     run_id: str = Field(alias="runId")
     evaluation: dict[str, Any] | None = None
     error: str | None = None
+
+
+class StudioBacktestAiEvaluationPatchResponse(BaseModel):
+    """A reviewed, non-persisted Designer patch derived from an AI evaluation."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    run_id: str = Field(alias="runId")
+    workflow_id: str = Field(alias="workflowId")
+    workflow_version: int | None = Field(default=None, alias="workflowVersion")
+    applicable: bool = False
+    reason: str
+    summary: str | None = None
+    operations: list[dict[str, Any]] = Field(default_factory=list)

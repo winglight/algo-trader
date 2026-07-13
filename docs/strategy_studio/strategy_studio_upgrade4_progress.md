@@ -150,15 +150,13 @@ Backtest evaluation 输出约定：
 
 已更新：
 
-1. `data/mariadb_init.sql`
-2. `public/mariadb_init.sql`
-3. `cloud/data/mariadb_init.sql`
+1. `data/algo_trader.sql`
+2. `cloud/data/cloud_platform.sql`
 
 边界：
 
-1. `data/mariadb_init.sql` 包含云端 Research 表和本地 SPEC Runtime Evaluation 表。
-2. `public/mariadb_init.sql` 只包含本地 SPEC Runtime Evaluation 表。
-3. `cloud/data/mariadb_init.sql` 包含云端 Research 表和 Backtest AI Evaluation 表。
+1. `data/algo_trader.sql` 包含本地 SPEC Runtime Evaluation 表。
+2. `cloud/data/cloud_platform.sql` 包含云端 Research 表和 Backtest AI Evaluation 表。
 
 新增表：
 

@@ -264,7 +264,7 @@ Backtest runner、Studio Simulation runner 和本地 Simulation Service 不直�
 
 ## 数据模型
 
-新增 MariaDB 表，云端 schema 必须写入 `cloud/data/mariadb_init.sql`，根目录全集 schema 必须同步写入 `data/mariadb_init.sql`，不得写入 `public/mariadb_init.sql`。
+新增 MariaDB 表时，云端 Studio 功能写入 `cloud/data/cloud_platform.sql`；本地 Runtime 功能写入 `data/algo_trader.sql`。不得创建或写入任何 `mariadb_init.sql` / `public/mariadb_init.sql` 文件。
 
 ```sql
 CREATE TABLE IF NOT EXISTS studio_monte_carlo_runs (

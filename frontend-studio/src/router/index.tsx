@@ -1,5 +1,7 @@
 import { Navigate, useRoutes, type RouteObject } from 'react-router-dom';
 import StudioWorkbenchPage from '@pages/StudioWorkbenchPage';
+import StudioAccountHistoryPage from '@pages/StudioAccountHistoryPage';
+import StudioFeedbackPage from '@pages/StudioFeedbackPage';
 
 const routes: RouteObject[] = [
   {
@@ -29,6 +31,22 @@ const routes: RouteObject[] = [
   {
     path: '/agents',
     element: <StudioWorkbenchPage initialView="agents" />
+  },
+  {
+    path: '/account/billing',
+    element: <StudioAccountHistoryPage kind="billing" />
+  },
+  {
+    path: '/account/credits',
+    element: <StudioAccountHistoryPage kind="credits" />
+  },
+  {
+    path: '/account/runtime',
+    element: <Navigate to="/workflows" replace />
+  },
+  {
+    path: '/feedback',
+    element: <StudioFeedbackPage />
   }
 ];
 

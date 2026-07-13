@@ -3323,6 +3323,14 @@ async def test_trend_guardrails_block_preserves_original_entry_action() -> None:
                     "quantity": 1.0,
                     "timestamp": "2026-06-15T10:00:00+00:00",
                 },
+                "signals": [
+                    {
+                        "symbol": "MNQ",
+                        "action": "SELL",
+                        "timestamp": "2026-06-15T10:00:00+00:00",
+                        "entryPrice": 30547.0,
+                    }
+                ],
             },
             "features": {"data": {"latest": {"close": 30547.0, "hma": 30647.0, "adx": 28.94}}},
             "trendFeatures": {"data": {"latest": {"close": 30680.0, "hma": 30600.0}}},
@@ -3340,6 +3348,23 @@ async def test_trend_guardrails_block_preserves_original_entry_action() -> None:
     assert data["blockedSide"] == "SELL"
     assert data["preEntryRisk"]["decision"] == "block"
     assert data["preEntryRisk"]["direction"] == "short"
+    assert output["signals"][0]["action"] == "SELL"
+
+    batch = await engine._execute_trade_signal_batch(  # noqa: SLF001
+        StrategyStudioWorkflowNode(
+            nodeId="signal_batch",
+            type="execution.trade_signal_batch",
+            title="Trade Signal Batch",
+            config={},
+        ),
+        {"decision": output},
+        WorkflowExecutionContext(
+            workflow=StrategyStudioWorkflowDefinition(workflowId="wf-test", name="Guardrail Test"),
+            inputs={},
+            variables={"runtimeMode": "backtest"},
+        ),
+    )
+    assert batch["data"]["signals"][0]["action"] == "SELL"
 
 
 @pytest.mark.asyncio

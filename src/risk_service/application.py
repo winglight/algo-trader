@@ -10,6 +10,8 @@ from dataclasses import replace
 from urllib.parse import parse_qs, urlparse
 from typing import Callable, Mapping
 
+import httpx
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -828,6 +830,47 @@ def create_app(
         app.state.spec_ee_state_store = spec_ee_state_store
         app.state.risk_repository = repository
         app.state.risk_state_store = state_store
+
+        async def _reload_spec_runtime_after_start() -> None:
+            """Ask Strategy Spec to replay registrations for this fresh Risk process.
+
+            The registry is intentionally in-memory.  This is a bounded startup
+            recovery, not a background reconciliation loop: a successful replay
+            stops immediately and repeated failures are surfaced in logs.
+            """
+
+            base_url = os.environ.get(
+                "STRATEGY_SPEC_SERVICE_URL", "http://strategy-spec-service:8114"
+            ).rstrip("/")
+            for attempt in range(1, 6):
+                try:
+                    async with httpx.AsyncClient(timeout=5.0) as client:
+                        response = await client.post(
+                            f"{base_url}/internal/runtime/risk-spec/reload"
+                        )
+                    response.raise_for_status()
+                    LOGGER.info(
+                        "Reloaded running Strategy SPEC risk registrations after Risk startup"
+                    )
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if attempt == 5:
+                        LOGGER.error(
+                            "Failed to reload Strategy SPEC risk registrations after %s attempts: %s",
+                            attempt,
+                            exc,
+                        )
+                        return
+                    await asyncio.sleep(float(attempt))
+
+        background_tasks.append(
+            asyncio.create_task(
+                _reload_spec_runtime_after_start(),
+                name="risk-spec-runtime-startup-reload",
+            )
+        )
         if monitor is not None:
             app.state.risk_monitor = monitor
         if orders_client is not None:

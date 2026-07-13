@@ -741,15 +741,20 @@
   inset: 0;
   background: rgba(15, 23, 42, 0.42);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
+  box-sizing: border-box;
+  overflow-y: auto;
+  /* Keep the dialog below the sticky title bar without exposing a gap. */
+  padding: 80px 16px 16px;
   z-index: 20;
 }
 
 .modal {
-  width: min(980px, calc(100vw - 28px));
-  max-height: calc(100vh - 42px);
-  overflow: auto;
+  width: min(980px, 100%);
+  max-height: calc(100dvh - 96px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: #ffffff;
   border-radius: 8px;
   border: 1px solid #dce5ef;
@@ -1125,6 +1130,15 @@
 .aiEvalSectionTitle,
 .eeRuleToggle {
   color: var(--text-primary);
+}
+
+/* Keep financial gain/loss semantics above the generic metric text color. */
+.metricValue.positive {
+  color: #16803c;
+}
+
+.metricValue.negative {
+  color: #c02626;
 }
 
 .chartToolbar,

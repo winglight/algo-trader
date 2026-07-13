@@ -123,6 +123,17 @@ export interface CloudSubscriptionSummary {
   billing?: Record<string, unknown>;
 }
 
+export interface CloudMembershipPlan {
+  id: string;
+  code: string;
+  name: string;
+  status?: string;
+  priceCents?: number;
+  currency?: string;
+  features?: Record<string, unknown>;
+  entitlements?: Record<string, unknown>;
+}
+
 export interface CloudCreditSummary {
   balance?: number;
   spent?: number;
@@ -783,6 +794,23 @@ export interface StudioBacktestAiEvaluation {
   updatedAt?: string | null;
 }
 
+export interface StudioBacktestAiEvaluationPatch {
+  runId: string;
+  workflowId: string;
+  workflowVersion?: number | null;
+  applicable: boolean;
+  reason: string;
+  summary?: string | null;
+  operations: Array<{
+    type: 'merge_node_config';
+    nodeId: string;
+    configPatch: Record<string, unknown>;
+    reason?: string;
+    evidence?: unknown;
+    source?: string;
+  }>;
+}
+
 export interface StudioBacktestCompareEntry {
   runId: string;
   workflowId: string;
@@ -968,7 +996,8 @@ export class StudioApiError extends Error {
     public readonly status?: number,
     public readonly url?: string,
     public readonly responseText?: string,
-    public readonly method?: string
+    public readonly method?: string,
+    public readonly detail?: Record<string, unknown> | null
   ) {
     super(message);
     this.name = 'StudioApiError';
@@ -1028,6 +1057,24 @@ const parseErrorText = (raw: string): string => {
   return text;
 };
 
+const parseBusinessDetail = (raw: string): Record<string, unknown> | null => {
+  try {
+    const parsed = JSON.parse(raw) as { detail?: unknown };
+    return parsed.detail && typeof parsed.detail === 'object' && !Array.isArray(parsed.detail)
+      ? parsed.detail as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const dispatchSubscriptionRequired = (detail: Record<string, unknown> | null) => {
+  if (!detail || typeof window === 'undefined') return;
+  const code = String(detail.code ?? '');
+  if (!['subscription_required', 'entitlement_required', 'history_window_upgrade_required'].includes(code)) return;
+  window.dispatchEvent(new CustomEvent('ati:subscription-required', { detail }));
+};
+
 type StudioRequestInit = RequestInit & {
   cacheTtlMs?: number;
 };
@@ -1067,6 +1114,7 @@ async function requestJson<T>(path: string, init: StudioRequestInit = {}): Promi
     if (!response.ok) {
       const text = await response.text();
       const message = parseErrorText(text) || `Request failed: ${response.status}`;
+      const detail = parseBusinessDetail(text);
       recordStudioApiFailure({
         timestamp: new Date().toISOString(),
         method,
@@ -1080,7 +1128,8 @@ async function requestJson<T>(path: string, init: StudioRequestInit = {}): Promi
       if (isAuthSessionFailure(response.status, message)) {
         redirectToCloudLogin();
       }
-      throw new StudioApiError(message, response.status, url, text, method);
+      dispatchSubscriptionRequired(detail);
+      throw new StudioApiError(message, response.status, url, text, method, detail);
     }
     if (response.status === 204) {
       return undefined as T;
@@ -1128,6 +1177,21 @@ export function submitStudioIssueReport(payload: StudioIssueReportPayload) {
   });
 }
 
+export interface CloudFeedbackItem {
+  id: string;
+  status?: string | null;
+  message?: string | null;
+  feedbackTopic?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  response?: string | null;
+  [key: string]: unknown;
+}
+
+export function fetchCloudFeedback() {
+  return requestJson<{ items: CloudFeedbackItem[] }>('/cloud/issues?ticketType=feedback');
+}
+
 export function fetchCloudPrincipalOverview() {
   return requestJson<CloudPrincipalOverview>('/cloud/me/overview');
 }
@@ -1144,6 +1208,24 @@ export function updateCloudUserPreferences(payload: { language: 'zh' | 'en' }) {
 
 export function fetchCloudSubscriptionSummary() {
   return requestJson<CloudSubscriptionSummary>('/cloud/me/subscription');
+}
+
+export function fetchCloudMembershipPlans() {
+  return requestJson<{ items: CloudMembershipPlan[] }>('/cloud/subscription-plans', { cacheTtlMs: 60_000 });
+}
+
+export function createCloudSubscriptionCheckout(planCode: string) {
+  return requestJson<{ status: string; checkoutUrl?: string | null; message?: string | null; plan?: CloudMembershipPlan }>(
+    '/cloud/subscription/checkout',
+    { method: 'POST', body: JSON.stringify({ planCode }) }
+  );
+}
+
+export function changeCloudPassword(currentPassword: string, newPassword: string) {
+  return requestJson<{ status: string }>('/cloud/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword })
+  });
 }
 
 export function logoutCloudSession() {
@@ -1163,6 +1245,64 @@ export function fetchCloudCreditLedger(params: { page?: number; pageSize?: numbe
   return requestJson<{ items: CloudCreditLedgerEntry[]; total: number; page: number; pageSize: number }>(
     `/cloud/me/credits/ledger${suffix}`
   );
+}
+
+export interface CloudBillingHistoryEntry {
+  id: string;
+  provider?: string | null;
+  eventType?: string | null;
+  handled?: boolean;
+  createdAt?: string | null;
+  planCode?: string | null;
+  amount?: number | string | null;
+  currency?: string | null;
+  status?: string | null;
+}
+
+export function fetchCloudBillingHistory(params: { page?: number; pageSize?: number } = {}) {
+  return requestJson<{ items: CloudBillingHistoryEntry[]; total: number; page: number; pageSize: number }>(
+    `/cloud/me/billing/history${buildQuery({
+      page: params.page == null ? undefined : String(params.page),
+      page_size: params.pageSize == null ? undefined : String(params.pageSize),
+    })}`
+  );
+}
+
+export interface CloudLocalEnvironment {
+  id: string;
+  name?: string | null;
+  status?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface CloudLocalBindRequest {
+  id: string;
+  name?: string | null;
+  installId?: string | null;
+  fingerprintSuffix?: string | null;
+  expiresAt?: string | null;
+}
+
+export function fetchCloudLocalEnvironments() {
+  return requestJson<{ items: CloudLocalEnvironment[] }>('/cloud/me/local-environments');
+}
+
+export function fetchCloudLocalBindRequest(token: string) {
+  return requestJson<{ request: CloudLocalBindRequest }>(`/cloud/me/local-bind-requests/${encodeURIComponent(token)}`);
+}
+
+export function confirmCloudLocalBindRequest(token: string) {
+  return requestJson<{
+    environment: CloudLocalEnvironment;
+    sessionToken: string;
+    runtimeToken: string;
+    runtimeTokenExpiresAt: string | null;
+    gatewayUrl: string;
+    localOrigin: string | null;
+  }>('/cloud/me/local-bind-requests/confirm', {
+    method: 'POST', body: JSON.stringify({ token })
+  });
 }
 
 export function fetchWorkflows(params: {
@@ -1674,6 +1814,12 @@ export function fetchBacktestLogs(runId: string) {
 export function fetchBacktestAiEvaluation(runId: string) {
   return requestJson<{ runId: string; evaluation: StudioBacktestAiEvaluation | null }>(
     `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/ai-evaluation`
+  );
+}
+
+export function fetchBacktestAiEvaluationPatch(runId: string) {
+  return requestJson<StudioBacktestAiEvaluationPatch>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/ai-evaluation/strategy-patch`
   );
 }
 
