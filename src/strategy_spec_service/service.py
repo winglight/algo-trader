@@ -4281,10 +4281,12 @@ class StrategySpecService:
         workflow: StrategyStudioWorkflowDefinition,
         deployment: Mapping[str, Any],
         end_at: datetime | None = None,
+        trigger_timeframe: str | None = None,
     ) -> dict[str, Any]:
         workflow_inputs: dict[str, Any] = {}
         default_symbol = str(workflow.execution_profile.symbol or "").strip().upper() or None
         default_timeframe = str(workflow.execution_profile.timeframe or "").strip() or None
+        normalized_trigger_timeframe = _normalize_runtime_timeframe(trigger_timeframe)
         end = end_at or datetime.now(timezone.utc)
         if end.tzinfo is None:
             end = end.replace(tzinfo=timezone.utc)
@@ -4371,7 +4373,17 @@ class StrategySpecService:
                         },
                     )
                     continue
-                if self._bar_binding_update_due(
+                normalized_timeframe = _normalize_runtime_timeframe(timeframe)
+                # A multi-timeframe workflow is evaluated on the bar that woke it.
+                # Higher-timeframe inputs intentionally retain their most recent
+                # *closed* bar until their own next bar closes.  Requiring every
+                # input to be fresh on a 5m wake-up incorrectly blocks the whole
+                # strategy over weekends and between higher-timeframe closes.
+                require_fresh_bar = (
+                    normalized_trigger_timeframe is None
+                    or normalized_timeframe == normalized_trigger_timeframe
+                )
+                if require_fresh_bar and self._bar_binding_update_due(
                     {
                         "symbol": config.get("symbol")
                         or getattr(getattr(workflow, "execution_profile", None), "symbol", None),
@@ -4401,6 +4413,7 @@ class StrategySpecService:
         workflow_inputs: Mapping[str, Any],
         deployment: Mapping[str, Any],
         evaluation_at: datetime | None,
+        trigger_timeframe: str | None = None,
     ) -> list[dict[str, Any]]:
         default_symbol = str(workflow.execution_profile.symbol or "").strip().upper()
         default_timeframe = str(workflow.execution_profile.timeframe or "").strip()
@@ -4408,6 +4421,7 @@ class StrategySpecService:
             deployment.get("symbol_override") or deployment.get("symbol") or ""
         ).strip().upper()
         now = evaluation_at or datetime.now(timezone.utc)
+        normalized_trigger_timeframe = _normalize_runtime_timeframe(trigger_timeframe)
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
         else:
@@ -4448,7 +4462,14 @@ class StrategySpecService:
             }
             if subscription_id:
                 binding["subscriptionId"] = subscription_id
-            if self._bar_binding_update_due(binding, reference_at=latest_end_at, now=now):
+            if (
+                normalized_trigger_timeframe is None
+                or timeframe == normalized_trigger_timeframe
+            ) and self._bar_binding_update_due(
+                binding,
+                reference_at=latest_end_at,
+                now=now,
+            ):
                 issues.append(
                     {
                         "nodeId": node.node_id,
@@ -5336,6 +5357,7 @@ class StrategySpecService:
             workflow=workflow,
             deployment=deployment,
             end_at=self._parse_utc_datetime(trigger_timestamp) if trigger_timestamp else None,
+            trigger_timeframe=trigger_timeframe or None,
         )
         mark_stage("build_inputs")
         input_issues = self._workflow_market_input_issues(
@@ -5347,6 +5369,7 @@ class StrategySpecService:
                 if trigger_timestamp
                 else datetime.now(timezone.utc)
             ),
+            trigger_timeframe=trigger_timeframe or None,
         )
         if input_issues:
             self._queue_market_data_subscription_recovery(deployment)
