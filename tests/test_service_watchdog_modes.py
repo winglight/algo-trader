@@ -175,6 +175,51 @@ def test_studio_worker_pool_reconcile_stops_when_pool_disabled(tmp_path: Path) -
     assert marker.read_text(encoding="utf-8") == "reconcile 0"
 
 
+def test_studio_worker_pool_restart_uses_configured_pool_size(tmp_path: Path) -> None:
+    marker = tmp_path / "marker.json"
+    script = tmp_path / "run_studio_worker_pool.sh"
+    marker_path = str(marker).replace("'", "'\\''")
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '{\"args\":[\"%s\",\"%s\"],\"count\":\"%s\",\"concurrency\":\"%s\"}' "
+        "\"$1\" \"${2:-}\" \"$STRATEGY_STUDIO_WORKER_POOL_CONTAINER_COUNT\" "
+        f"\"$STRATEGY_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY\" > '{marker_path}'\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    collector = service_watchdog.EventCollector(
+        service_watchdog.CollectorConfig(
+            enabled=True,
+            host="127.0.0.1",
+            port=0,
+            max_buffer=100,
+            flush_batch_size=10,
+            forward_timeout=1.0,
+            audit_service_url="",
+            queue_path=str(tmp_path / "queue.jsonl"),
+        ),
+        studio_worker_pool=service_watchdog.StudioWorkerPoolConfig(
+            enabled=True,
+            script_path=str(script),
+            cwd=str(tmp_path),
+            timeout=5.0,
+            max_count=10,
+            container_count=3,
+            container_concurrency=7,
+        ),
+    )
+
+    result = collector._restart_studio_worker_pool(collector._studio_worker_pool, {})
+
+    assert result["succeeded"] is True
+    assert result["desired_count"] == 3
+    assert json.loads(marker.read_text(encoding="utf-8")) == {
+        "args": ["restart", "3"],
+        "count": "3",
+        "concurrency": "7",
+    }
+
+
 def test_notification_endpoint_uses_api_service_url() -> None:
     endpoint = service_watchdog._notification_endpoint_from_env(
         {"API_SERVICE_URL": "http://backend:8000"}

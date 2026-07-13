@@ -393,6 +393,8 @@ class StudioWorkerPoolConfig:
     timeout: float
     min_count: int = 0
     max_count: int = 64
+    container_count: int = 4
+    container_concurrency: int = 8
 
 
 class EventCollector:
@@ -539,7 +541,10 @@ class EventCollector:
                     status_code = 200 if result.get("succeeded") else 409 if result.get("blocked") else 503
                     self._send_json(status_code, result)
                     return
-                if self.path == "/watchdog/actions/studio-worker-pool/reconcile":
+                if self.path in {
+                    "/watchdog/actions/studio-worker-pool/reconcile",
+                    "/watchdog/actions/studio-worker-pool/restart",
+                }:
                     watchdog_config = collector._studio_worker_pool
                     if watchdog_config is None or not watchdog_config.enabled:
                         self._send_json(
@@ -548,7 +553,12 @@ class EventCollector:
                         )
                         return
                     payload = self._read_json_body()
-                    result = collector._reconcile_studio_worker_pool(watchdog_config, payload)
+                    action = self.path.rsplit("/", 1)[-1]
+                    result = collector._run_studio_worker_pool_action(
+                        watchdog_config,
+                        payload,
+                        action=action,
+                    )
                     status_code = 200 if result.get("succeeded") else 400 if result.get("blocked") else 503
                     self._send_json(status_code, result)
                     return
@@ -745,6 +755,24 @@ class EventCollector:
         config: StudioWorkerPoolConfig,
         payload: Any,
     ) -> dict[str, Any]:
+        return self._run_studio_worker_pool_action(config, payload, action="reconcile")
+
+    def _restart_studio_worker_pool(
+        self,
+        config: StudioWorkerPoolConfig,
+        payload: Any,
+    ) -> dict[str, Any]:
+        return self._run_studio_worker_pool_action(config, payload, action="restart")
+
+    def _run_studio_worker_pool_action(
+        self,
+        config: StudioWorkerPoolConfig,
+        payload: Any,
+        *,
+        action: str,
+    ) -> dict[str, Any]:
+        if action not in {"reconcile", "restart"}:
+            raise ValueError(f"unsupported studio worker pool action: {action}")
         request_payload = payload if isinstance(payload, Mapping) else {}
         enabled = bool(request_payload.get("enabled", True))
         pool_enabled = bool(request_payload.get("poolEnabled", True))
@@ -752,7 +780,7 @@ class EventCollector:
         try:
             desired_count = int(raw_count)
         except (TypeError, ValueError):
-            desired_count = config.min_count
+            desired_count = config.container_count
         if not enabled or not pool_enabled:
             desired_count = 0
         desired_count = max(config.min_count, min(config.max_count, desired_count))
@@ -760,8 +788,8 @@ class EventCollector:
         try:
             container_concurrency = max(1, int(raw_concurrency))
         except (TypeError, ValueError):
-            container_concurrency = 1
-        reason = str(request_payload.get("reason") or "studio_worker_pool_reconcile").strip()
+            container_concurrency = config.container_concurrency
+        reason = str(request_payload.get("reason") or f"studio_worker_pool_{action}").strip()
         source = str(request_payload.get("source") or "watchdog_api").strip()
 
         script = Path(config.script_path).expanduser()
@@ -773,7 +801,7 @@ class EventCollector:
                 "reason": reason,
                 "source": source,
             }
-        command = [str(script), "reconcile", str(desired_count)]
+        command = [str(script), action, str(desired_count)]
         env = os.environ.copy()
         env["STRATEGY_STUDIO_WORKER_POOL_CONTAINER_COUNT"] = str(desired_count)
         env["STRATEGY_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY"] = str(container_concurrency)
@@ -794,7 +822,7 @@ class EventCollector:
             return {
                 "succeeded": False,
                 "blocked": False,
-                "detail": f"studio worker pool reconcile timeout>{config.timeout:.1f}s",
+                "detail": f"studio worker pool {action} timeout>{config.timeout:.1f}s",
                 "command": command,
                 "return_code": None,
                 "stdout": exc.stdout or "",
@@ -807,7 +835,7 @@ class EventCollector:
             }
         duration_ms = (time.monotonic() - started) * 1000
         ok = completed.returncode == 0
-        detail = "studio worker pool reconcile completed" if ok else "studio worker pool reconcile failed"
+        detail = f"studio worker pool {action} completed" if ok else f"studio worker pool {action} failed"
         return {
             "succeeded": ok,
             "blocked": False,
@@ -1127,6 +1155,11 @@ def _build_studio_worker_pool_config_from_env(env: Mapping[str, str]) -> StudioW
         ),
         min_count=max(0, int(env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_MIN_COUNT", "0"))),
         max_count=max(1, int(env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_MAX_COUNT", "64"))),
+        container_count=max(0, int(env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_CONTAINER_COUNT", "4"))),
+        container_concurrency=max(
+            1,
+            int(env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY", "8")),
+        ),
     )
 
 

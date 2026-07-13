@@ -4,6 +4,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Mapping
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -1089,6 +1090,67 @@ def test_empty_historical_window_detection_supports_storage_errors() -> None:
     )
 
 
+def test_multi_timeframe_virtual_chunks_align_to_largest_bar_boundary() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    request = _request(datetime(2025, 1, 2, 5, tzinfo=UTC))
+    request.end_time = datetime(2025, 2, 10, 5, tzinfo=UTC)
+    request.timeframes = ["5m", "1d"]
+
+    windows = runner._virtual_chunk_windows(
+        request,
+        [
+            _BarSubscription(node_id=None, symbol="MNQ", timeframe="5m"),
+            _BarSubscription(node_id="daily", symbol="MNQ", timeframe="1d"),
+        ],
+        limit=5000,
+    )
+
+    assert len(windows) > 1
+    assert windows[0][1] + timedelta(minutes=5) == windows[1][0]
+    assert windows[1][0].astimezone(ZoneInfo("America/New_York")).hour == 0
+    assert windows[1][0].astimezone(ZoneInfo("America/New_York")).minute == 0
+
+
+def test_single_timeframe_virtual_chunks_keep_bar_count_boundary() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    request = _request(datetime(2025, 1, 2, 5, tzinfo=UTC))
+    request.end_time = request.start_time + timedelta(days=30)
+
+    windows = runner._virtual_chunk_windows(
+        request,
+        [_BarSubscription(node_id=None, symbol="MNQ", timeframe="5m")],
+        limit=5000,
+    )
+
+    assert windows[0][1] == request.start_time + timedelta(minutes=5 * 4999)
+
+
+def test_daily_coverage_rejects_missing_trading_dates_but_not_market_holiday() -> None:
+    missing_daily = [
+        {"timestamp": datetime(2024, 12, 13, 5, tzinfo=UTC)},
+        {"timestamp": datetime(2024, 12, 18, 5, tzinfo=UTC)},
+    ]
+    with pytest.raises(ValueError, match="2024-12-16T05:00:00\\+00:00"):
+        StudioBacktestRunner._validate_daily_trading_day_coverage(
+            symbol="MNQ",
+            timeframe="1d",
+            primary_start=datetime(2024, 12, 16, 5, tzinfo=UTC),
+            primary_end=datetime(2024, 12, 18, 5, tzinfo=UTC),
+            bars=missing_daily,
+        )
+
+    StudioBacktestRunner._validate_daily_trading_day_coverage(
+        symbol="MNQ",
+        timeframe="1d",
+        primary_start=datetime(2025, 1, 17, 5, tzinfo=UTC),
+        primary_end=datetime(2025, 1, 21, 5, tzinfo=UTC),
+        bars=[
+            {"timestamp": datetime(2025, 1, 17, 5, tzinfo=UTC)},
+            {"timestamp": datetime(2025, 1, 21, 5, tzinfo=UTC)},
+        ],
+    )
+
+
 def test_virtual_chunk_status_prefix_is_retained_for_heartbeat_updates() -> None:
     state = SimpleNamespace(virtual_chunk_index=89, virtual_chunk_total=211)
     assert StudioBacktestRunner._virtual_chunk_status_prefix(state) == "Internal batch 89/211 · "
@@ -1964,7 +2026,7 @@ def test_backtest_projects_request_symbol_to_workflow_bar_sources() -> None:
 
 
 @pytest.mark.asyncio
-async def test_backtest_rejects_secondary_timeframe_that_does_not_cover_primary_window() -> None:
+async def test_backtest_warns_when_secondary_timeframe_does_not_cover_primary_window() -> None:
     runner = object.__new__(StudioBacktestRunner)
     request = _request(datetime(2024, 6, 1, tzinfo=UTC))
     request.end_time = datetime(2026, 6, 2, tzinfo=UTC)
@@ -2001,8 +2063,10 @@ async def test_backtest_rejects_secondary_timeframe_that_does_not_cover_primary_
         execution_profile=SimpleNamespace(subscription_targets=[]),
     )
 
-    with pytest.raises(ValueError, match="Incomplete historical bars for MNQ 1h"):
-        await runner._load_market_data(workflow, request)
+    market_data = await runner._load_market_data(workflow, request)
+
+    assert any("Incomplete historical bars for MNQ 1h" in item for item in market_data.coverage_warnings)
+    assert any("Incomplete historical bars for MNQ 1d" in item for item in market_data.coverage_warnings)
 
 
 @pytest.mark.asyncio

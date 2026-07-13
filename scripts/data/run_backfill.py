@@ -18,8 +18,9 @@ import asyncio
 import logging
 import re
 import shlex
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import sys
 from pathlib import Path
@@ -33,6 +34,7 @@ if str(_ROOT) not in sys.path:
 
 from scripts.env._env_shared import ROOT_DIR, load_env_file
 from src.common.ib_gateway import IBGatewaySettings, _parse_client_id_fallbacks
+from src.common.market_hours import is_us_equity_trading_day
 from src.ib.client import IBAsyncClient
 from src.ib.contract_builder import ContractDefaults, ContractParams, IBContractFactory
 from src.market_data.config import load_market_data_settings
@@ -75,6 +77,7 @@ _INDEX_FUTURE_ROOTS: tuple[str, ...] = (
 )
 
 _QUARTERLY_CONTRACT_MONTHS: tuple[int, ...] = (3, 6, 9, 12)
+_NEW_YORK = ZoneInfo("America/New_York")
 
 
 class ConsoleHub:
@@ -535,6 +538,60 @@ def _cached_bar_count(
     return total
 
 
+def _expected_daily_bar_timestamps(start: datetime, end: datetime) -> list[datetime]:
+    """Return expected daily-bar boundaries for the selected New York date range.
+
+    Daily futures cache entries are timestamped at the New York trading-date
+    boundary (04:00Z or 05:00Z depending on daylight saving time).  A raw
+    record count cannot prove coverage because it can hide holes between two
+    otherwise populated dates.
+    """
+
+    start_utc = start.astimezone(timezone.utc)
+    end_utc = end.astimezone(timezone.utc)
+    current = start_utc.astimezone(_NEW_YORK).date()
+    final = end_utc.astimezone(_NEW_YORK).date()
+    expected: list[datetime] = []
+    while current <= final:
+        if is_us_equity_trading_day(current):
+            boundary = datetime.combine(current, time.min, tzinfo=_NEW_YORK).astimezone(timezone.utc)
+            if start_utc <= boundary <= end_utc:
+                expected.append(boundary)
+        current += timedelta(days=1)
+    return expected
+
+
+async def _missing_cached_daily_ranges(
+    provider: HistoricalDataProvider,
+    *,
+    symbol: str,
+    timeframe: str,
+    start: datetime,
+    end: datetime,
+) -> list[tuple[datetime, datetime]]:
+    """Return exact daily trading-date ranges absent from the local cache."""
+
+    if timeframe.strip().lower() != "bar_1d":
+        return []
+    try:
+        records = await provider.fetch_bars(symbol, timeframe, start=start, end=end)
+    except Exception:
+        records = []
+    actual = {
+        value.astimezone(timezone.utc)
+        for item in records
+        for value in [item.get("timestamp")]
+        if isinstance(value, datetime)
+    }
+    missing: list[tuple[datetime, datetime]] = []
+    for expected in _expected_daily_bar_timestamps(start, end):
+        if expected not in actual:
+            next_boundary = (expected.astimezone(_NEW_YORK).date() + timedelta(days=1))
+            range_end = datetime.combine(next_boundary, time.min, tzinfo=_NEW_YORK).astimezone(timezone.utc)
+            missing.append((expected, range_end - timedelta(microseconds=1)))
+    return missing
+
+
 def _mutate_contract_for_retry(
     contract: Any,
     *,
@@ -566,7 +623,7 @@ async def run_backfill(
 ) -> bool:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-    cache_skip_ratio = 0.9
+    cache_skip_ratio = min(max(float(args.skip_cache_min_ratio), 0.0), 1.0)
     skip_catalog_refresh = bool(args.skip_catalog_refresh)
     catalog = None if skip_catalog_refresh else MarketDataCatalog(base_path=args.output_dir)
     provider = HistoricalDataProvider(base_path=args.output_dir)
@@ -658,10 +715,18 @@ async def run_backfill(
                 chunk_start,
                 chunk_end,
             )
+            cached_daily_gaps = await _missing_cached_daily_ranges(
+                provider,
+                symbol=args.symbol,
+                timeframe=args.timeframe,
+                start=chunk_start,
+                end=chunk_end,
+            )
             if (
                 args.skip_if_cached
                 and cached_bars is not None
                 and cached_bars >= int(target_bars * cache_skip_ratio)
+                and not cached_daily_gaps
             ):
                 chunk_summaries.append(
                     {
@@ -679,6 +744,11 @@ async def run_backfill(
                     f" cached_bars={cached_bars} target_bars={target_bars}"
                 )
                 continue
+            if cached_daily_gaps:
+                print(
+                    "Cached daily coverage has missing trading dates; refetching chunk: "
+                    + ", ".join(start.isoformat() for start, _end in cached_daily_gaps)
+                )
 
             job = await manager.enqueue_backfill(
                 args.symbol,
@@ -944,13 +1014,12 @@ async def run_backfill(
                                     target.id,
                                     "Direct IB request returned no bars",
                                 )
-                                return {
-                                    "file_path": None,
-                                    "record_count": 0,
-                                    "timeframe": target.data_type,
-                                    "source_start": target.start.isoformat(),
-                                    "source_end": target.end.isoformat(),
-                                }
+                                raise RuntimeError(
+                                    "IB returned no bars for requested historical range "
+                                    f"{start_utc.isoformat()} -> {end_utc.isoformat()} "
+                                    f"({target.symbol} {target.data_type}, "
+                                    f"contract={_contract_debug_snapshot(qualified_contract)})"
+                                )
                             file_path = await provider.cache_bars(
                                 target.symbol,
                                 records,
@@ -971,6 +1040,57 @@ async def run_backfill(
                             job.id,
                             client=client,
                             storage=provider,
+                        )
+
+                    missing_daily_ranges = await _missing_cached_daily_ranges(
+                        provider,
+                        symbol=args.symbol,
+                        timeframe=args.timeframe,
+                        start=chunk_start,
+                        end=chunk_end,
+                    )
+                    if missing_daily_ranges:
+                        await manager.append_log(
+                            job.id,
+                            "Daily coverage incomplete after chunk fetch; retrying exact missing ranges: "
+                            + ", ".join(start.isoformat() for start, _end in missing_daily_ranges),
+                        )
+                    for missing_start, missing_end in missing_daily_ranges:
+                        repair_job = await manager.enqueue_backfill(
+                            args.symbol,
+                            args.timeframe,
+                            start=missing_start,
+                            end=missing_end,
+                        )
+                        print(
+                            "Retrying missing daily range: "
+                            f"{missing_start.isoformat()} -> {missing_end.isoformat()}"
+                        )
+                        if args.direct_ib:
+                            repair_job = await manager.run_backfill_job(repair_job.id, runner=_runner)
+                        else:
+                            assert client is not None
+                            repair_job = await manager.run_backfill_job_with_service(
+                                repair_job.id,
+                                client=client,
+                                storage=provider,
+                            )
+                        if str(repair_job.status).lower() != "completed":
+                            raise RuntimeError(
+                                "Backfill retry failed for missing daily range "
+                                f"{missing_start.isoformat()} -> {missing_end.isoformat()}"
+                            )
+                    remaining_daily_ranges = await _missing_cached_daily_ranges(
+                        provider,
+                        symbol=args.symbol,
+                        timeframe=args.timeframe,
+                        start=chunk_start,
+                        end=chunk_end,
+                    )
+                    if remaining_daily_ranges:
+                        raise RuntimeError(
+                            "Backfill completed without full daily coverage: "
+                            + ", ".join(start.isoformat() for start, _end in remaining_daily_ranges)
                         )
                     break
                 except MarketDataServiceUnavailable as exc:

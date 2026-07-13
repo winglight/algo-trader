@@ -16,6 +16,7 @@ from itertools import product
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from src.common.ee_engine import (
     EEContext,
@@ -28,6 +29,7 @@ from src.common.ee_engine import (
     extract_ee_atr_period,
 )
 from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS
+from src.common.market_hours import is_us_equity_trading_day
 from src.common.pricing_defaults import extract_index_future_root, resolve_index_future_point_value
 from src.common.risk_runtime import market_close_protection_state, order_quantity
 from src.common.runtime_baseline import build_backtest_runtime_baseline_artifact
@@ -71,6 +73,7 @@ from .workflow_engine import (
 )
 
 BACKTEST_MARKET_TIMEZONE = "America/New_York"
+_BACKTEST_MARKET_ZONE = ZoneInfo(BACKTEST_MARKET_TIMEZONE)
 BACKTEST_PASS_MIN_TRADES = 30
 BACKTEST_PASS_MIN_PROFIT_FACTOR = 1.05
 BACKTEST_PASS_MAX_DRAWDOWN_PCT = 0.15
@@ -1400,14 +1403,10 @@ class StudioBacktestRunner:
     ) -> None:
         """Replay a long request in private windows without creating child runs."""
         limit = self._configured_full_workflow_signal_max_bars()
-        interval = timedelta(seconds=max(self._timeframe_seconds(request.timeframe), 1))
-        span = interval * max(limit - 1, 1)
-        windows: list[tuple[datetime, datetime]] = []
-        start = request.start_time
-        while start < request.end_time:
-            end = min(start + span, request.end_time)
-            windows.append((start, end))
-            start = end + interval
+        subscriptions = self._derive_bar_subscriptions(workflow, request)
+        windows = self._virtual_chunk_windows(request, subscriptions, limit=limit)
+        subscription_keys = {(item.symbol, item.timeframe) for item in subscriptions}
+        needs_higher_timeframe_context = len(subscription_keys) > 1
         state = self._state(run_id)
         session: _ReplaySession | None = None
         completed_chunks = 0
@@ -1417,7 +1416,11 @@ class StudioBacktestRunner:
             chunk_request.start_time = start
             chunk_request.end_time = end
             try:
-                market_data = await self._load_market_data(workflow, chunk_request)
+                market_data = await self._load_market_data(
+                    workflow,
+                    chunk_request,
+                    higher_timeframe_context_start=(request.start_time if needs_higher_timeframe_context else None),
+                )
             except Exception as exc:
                 if not self._is_empty_historical_window_error(exc):
                     raise
@@ -1470,6 +1473,56 @@ class StudioBacktestRunner:
             )
             session.position = None
             await self._persist_pending_trades(run_id)
+
+    def _virtual_chunk_windows(
+        self,
+        request: StudioBacktestRunCreateRequest,
+        subscriptions: list[_BarSubscription],
+        *,
+        limit: int,
+    ) -> list[tuple[datetime, datetime]]:
+        """Plan long backtest windows without splitting a multi-timeframe bar boundary."""
+
+        interval = timedelta(seconds=max(self._timeframe_seconds(request.timeframe), 1))
+        span = interval * max(limit - 1, 1)
+        timeframe_keys = {(item.symbol, item.timeframe) for item in subscriptions}
+        largest_timeframe = max(
+            (item.timeframe for item in subscriptions),
+            key=self._timeframe_seconds,
+            default=request.timeframe,
+        )
+        align_multi_timeframe = len(timeframe_keys) > 1
+        windows: list[tuple[datetime, datetime]] = []
+        start = request.start_time
+        while start < request.end_time:
+            end = min(start + span, request.end_time)
+            if align_multi_timeframe and end < request.end_time:
+                boundary = self._floor_timeframe_boundary(end, largest_timeframe)
+                aligned_end = boundary - interval
+                if aligned_end > start:
+                    end = aligned_end
+            windows.append((start, end))
+            start = end + interval
+        return windows
+
+    @staticmethod
+    def _floor_timeframe_boundary(value: datetime, timeframe: str) -> datetime:
+        text = str(timeframe or "").strip().lower().removeprefix("bar_")
+        match = re.fullmatch(r"(\d+)(s|m|h|d)", text)
+        if not match:
+            return value
+        amount = max(int(match.group(1)), 1)
+        unit = match.group(2)
+        if unit == "d":
+            local = value.astimezone(_BACKTEST_MARKET_ZONE)
+            anchor = local.replace(hour=0, minute=0, second=0, microsecond=0)
+            epoch = datetime(1970, 1, 1, tzinfo=_BACKTEST_MARKET_ZONE)
+            days = max((anchor.date() - epoch.date()).days, 0)
+            return (anchor - timedelta(days=days % amount)).astimezone(UTC)
+        seconds = amount * {"s": 1, "m": 60, "h": 3600}[unit]
+        moment = value.astimezone(UTC)
+        epoch_seconds = int(moment.timestamp())
+        return datetime.fromtimestamp(epoch_seconds - (epoch_seconds % seconds), tz=UTC)
 
     @staticmethod
     def _is_empty_historical_window_error(error: Exception) -> bool:
@@ -2494,7 +2547,13 @@ class StudioBacktestRunner:
             },
         }
 
-    async def _load_market_data(self, workflow: Any, request: StudioBacktestRunCreateRequest) -> _BacktestMarketData:
+    async def _load_market_data(
+        self,
+        workflow: Any,
+        request: StudioBacktestRunCreateRequest,
+        *,
+        higher_timeframe_context_start: datetime | None = None,
+    ) -> _BacktestMarketData:
         primary = _BarSubscription(
             node_id=None,
             symbol=request.symbols[0],
@@ -2510,10 +2569,17 @@ class StudioBacktestRunner:
         for subscription in subscriptions:
             key = (subscription.symbol, subscription.timeframe)
             if key not in bars_by_key:
+                load_kwargs: dict[str, datetime] = {}
+                if (
+                    higher_timeframe_context_start is not None
+                    and self._timeframe_seconds(subscription.timeframe) > self._timeframe_seconds(primary.timeframe)
+                ):
+                    load_kwargs["start_time"] = min(higher_timeframe_context_start, request.start_time)
                 bars_by_key[key] = await self._load_bars(
                     request,
                     symbol=subscription.symbol,
                     timeframe=subscription.timeframe,
+                    **load_kwargs,
                 )
             if request.data_source.require_complete_coverage and not bars_by_key[key]:
                 raise ValueError(
@@ -2562,11 +2628,30 @@ class StudioBacktestRunner:
                 raise ValueError(f"No historical bars available for {symbol} {timeframe} in the requested date range.")
             timeframe_seconds = max(self._timeframe_seconds(timeframe), 1)
             tolerance = timedelta(seconds=timeframe_seconds)
+            if timeframe_seconds == 86400:
+                try:
+                    self._validate_daily_trading_day_coverage(
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        primary_start=primary_start,
+                        primary_end=primary_end,
+                        bars=bars,
+                    )
+                except ValueError as exc:
+                    warnings.append(
+                        f"{exc} Replay will continue with the available {timeframe} context."
+                    )
             if start > primary_start + tolerance:
-                raise ValueError(
+                message = (
                     f"Incomplete historical bars for {symbol} {timeframe}: first bar {start.isoformat()} "
                     f"is later than primary {primary.timeframe} first bar {primary_start.isoformat()}."
                 )
+                if timeframe_seconds > primary_seconds:
+                    warnings.append(
+                        f"{message} Replay will continue once higher-timeframe context is available."
+                    )
+                else:
+                    raise ValueError(message)
             if end < primary_end - tolerance:
                 if timeframe_seconds > primary_seconds:
                     warnings.append(
@@ -2580,6 +2665,38 @@ class StudioBacktestRunner:
                     f"is earlier than primary {primary.timeframe} last bar {primary_end.isoformat()}."
                 )
         return warnings
+
+    @staticmethod
+    def _validate_daily_trading_day_coverage(
+        *,
+        symbol: str,
+        timeframe: str,
+        primary_start: datetime,
+        primary_end: datetime,
+        bars: list[dict[str, Any]],
+    ) -> None:
+        actual = {
+            timestamp.astimezone(UTC)
+            for item in bars
+            for timestamp in [StudioBacktestRunner._coerce_timestamp(item.get("timestamp") or item.get("time"))]
+            if timestamp is not None
+        }
+        day = primary_start.astimezone(_BACKTEST_MARKET_ZONE).date()
+        final_day = primary_end.astimezone(_BACKTEST_MARKET_ZONE).date()
+        missing: list[datetime] = []
+        while day <= final_day:
+            if is_us_equity_trading_day(day):
+                expected = datetime.combine(day, datetime.min.time(), tzinfo=_BACKTEST_MARKET_ZONE).astimezone(UTC)
+                if primary_start <= expected <= primary_end and expected not in actual:
+                    missing.append(expected)
+            day += timedelta(days=1)
+        if missing:
+            rendered = ", ".join(item.isoformat() for item in missing[:8])
+            suffix = " …" if len(missing) > 8 else ""
+            raise ValueError(
+                f"Incomplete historical bars for {symbol} {timeframe}: missing required trading-day bars "
+                f"at {rendered}{suffix}."
+            )
 
     @classmethod
     def _bar_time_bounds(cls, bars: list[dict[str, Any]]) -> tuple[datetime | None, datetime | None]:
@@ -2705,15 +2822,25 @@ class StudioBacktestRunner:
         *,
         symbol: str | None = None,
         timeframe: str | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
     ) -> list[dict[str, Any]]:
         target_symbol = str(symbol or request.symbols[0]).strip().upper()
         target_timeframe = str(timeframe or request.timeframe).strip()
+        load_start = start_time or request.start_time
+        load_end = end_time or request.end_time
         if request.data_source.type == "uploaded_dataset":
             if target_symbol != request.symbols[0] or target_timeframe != request.timeframe:
                 raise ValueError("uploaded_dataset backtests can only satisfy the primary symbol/timeframe.")
-            return self._load_uploaded_bars(request.data_source, request.start_time, request.end_time)
+            return self._load_uploaded_bars(request.data_source, load_start, load_end)
         if request.data_source.type == "studio_cache":
-            key = self._bars_cache_key(request, symbol=target_symbol, timeframe=target_timeframe)
+            key = self._bars_cache_key(
+                request,
+                symbol=target_symbol,
+                timeframe=target_timeframe,
+                start_time=load_start,
+                end_time=load_end,
+            )
             cached = self._bars_cache.get(key)
             if cached is not None:
                 return cached
@@ -2722,6 +2849,8 @@ class StudioBacktestRunner:
                 request,
                 symbol=target_symbol,
                 timeframe=target_timeframe,
+                start_time=load_start,
+                end_time=load_end,
             )
             self._bars_cache[key] = bars
             return bars
@@ -2733,6 +2862,8 @@ class StudioBacktestRunner:
         *,
         symbol: str | None = None,
         timeframe: str | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
     ) -> list[dict[str, Any]]:
         target_symbol = str(symbol or request.symbols[0]).strip().upper()
         target_timeframe = str(timeframe or request.timeframe).strip()
@@ -2741,8 +2872,8 @@ class StudioBacktestRunner:
             provider.fetch_bars(
                 target_symbol,
                 timeframe=f"bar_{target_timeframe}",
-                start=request.start_time,
-                end=request.end_time,
+                start=start_time or request.start_time,
+                end=end_time or request.end_time,
             )
         )
         bars: list[dict[str, Any]] = []
@@ -2769,6 +2900,8 @@ class StudioBacktestRunner:
         *,
         symbol: str | None = None,
         timeframe: str | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
     ) -> str:
         return self._fingerprint(
             {
@@ -2776,8 +2909,8 @@ class StudioBacktestRunner:
                 "rootPath": request.data_source.root_path,
                 "symbol": str(symbol or request.symbols[0]).strip().upper(),
                 "timeframe": str(timeframe or request.timeframe).strip(),
-                "start": request.start_time.isoformat(),
-                "end": request.end_time.isoformat(),
+                "start": (start_time or request.start_time).isoformat(),
+                "end": (end_time or request.end_time).isoformat(),
             }
         )
 

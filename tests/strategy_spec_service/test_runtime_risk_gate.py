@@ -1469,6 +1469,49 @@ async def test_build_workflow_runtime_inputs_skips_stale_cached_bars() -> None:
 
 
 @pytest.mark.asyncio
+async def test_build_workflow_runtime_inputs_keeps_last_closed_higher_timeframe_bar() -> None:
+    now = datetime(2026, 7, 13, 0, 25, tzinfo=timezone.utc)
+    cache_key = history_cache_bar_key("MNQ", "bar_1h")
+    redis_manager = _FakeRedisManager(
+        {
+            cache_key: [
+                {
+                    "timestamp": "2026-07-10T20:00:00+00:00",
+                    "time": "2026-07-10T20:00:00+00:00",
+                    "end": "2026-07-10T21:00:00+00:00",
+                    "is_closed": True,
+                    "open": 29980.0,
+                    "high": 29982.0,
+                    "low": 29978.0,
+                    "close": 29981.0,
+                    "volume": 1000,
+                }
+            ]
+        }
+    )
+    service = StrategySpecService(repository=_FakeRepository(), redis_manager=redis_manager)  # type: ignore[arg-type]
+    workflow = SimpleNamespace(
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        nodes=[
+            SimpleNamespace(
+                node_id="mnq_1h_bars",
+                type="source.market_bars",
+                config={"symbol": "MNQ", "timeframe": "1h", "lookbackBars": 300},
+            )
+        ],
+    )
+
+    inputs = await service._build_workflow_runtime_inputs(
+        workflow=workflow,  # type: ignore[arg-type]
+        deployment={"deployment_id": 17},
+        end_at=now,
+        trigger_timeframe="5m",
+    )
+
+    assert inputs["mnq_1h_bars"][-1]["end"] == "2026-07-10T21:00:00+00:00"
+
+
+@pytest.mark.asyncio
 async def test_build_workflow_runtime_inputs_accepts_current_daily_cache_timestamp() -> None:
     now = datetime(2026, 7, 9, 13, 40, tzinfo=timezone.utc)
     cache_key = history_cache_bar_key("MNQ", "bar_1d")
