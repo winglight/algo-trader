@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 from typing import (
     Any,
+    Awaitable,
     Callable,
     Collection,
     Iterable,
@@ -444,6 +445,8 @@ class RiskService:
         self._account_client: AccountClientProtocol | None = None
         self._simulation_client = simulation_client
         self._spec_runtime_registry = spec_runtime_registry
+        self._spec_runtime_loader: Callable[[str], Awaitable[bool]] | None = None
+        self._spec_runtime_snapshot_unavailable: set[str] = set()
         self._spec_ee_state_store = spec_ee_state_store
         self._redis_manager = redis_manager
         self._audit_reporter = audit_reporter
@@ -558,6 +561,13 @@ class RiskService:
 
     def set_spec_runtime_registry(self, registry: SpecRiskRuntimeRegistry | None) -> None:
         self._spec_runtime_registry = registry
+
+    def set_spec_runtime_loader(
+        self, loader: Callable[[str], Awaitable[bool]] | None
+    ) -> None:
+        """Set the authoritative Strategy Spec snapshot loader for Risk/EE rules."""
+
+        self._spec_runtime_loader = loader
 
     def set_spec_ee_state_store(self, store: SpecEEStateStore | None) -> None:
         self._spec_ee_state_store = store
@@ -2748,9 +2758,12 @@ class RiskService:
                     local_symbol=position.local_symbol,
                     contract_id=position.contract_id,
                 )
+                # Summary rendering is also a rule-load boundary.  It must
+                # refresh the authoritative SPEC snapshot before exposing
+                # asset-level SL/TP values, even while order attribution is
+                # temporarily unavailable.
+                await self._ensure_spec_position_management_for_context(spec_context)
                 require_spec_attribution = self._orders_client is not None
-                if require_spec_attribution:
-                    await self._ensure_spec_position_management_for_context(spec_context)
                 spec_record = self._resolve_spec_exit_record_for_position(
                     spec_context,
                     require_attribution=require_spec_attribution,
@@ -5007,6 +5020,22 @@ class RiskService:
         normalized_symbol = self._normalize_symbol(context.symbol)
         if not normalized_symbol:
             return
+        loader = self._spec_runtime_loader
+        if loader is not None:
+            # A load is an authoritative snapshot replacement, not a retry
+            # loop.  Only an explicit empty snapshot permits legacy asset EE.
+            try:
+                await loader(normalized_symbol)
+                self._spec_runtime_snapshot_unavailable.discard(normalized_symbol)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._spec_runtime_snapshot_unavailable.add(normalized_symbol)
+                LOGGER.exception(
+                    "Unable to load effective Strategy SPEC Risk/EE snapshot | symbol=%s",
+                    normalized_symbol,
+                )
+                return
         registry = self._spec_runtime_registry
         records = (
             registry.records_for_symbol(normalized_symbol)
@@ -5090,7 +5119,7 @@ class RiskService:
         items = payload.get("items") if isinstance(payload, Mapping) else None
         if not isinstance(items, list):
             items = []
-        loaded_identities, loaded_quantity, opened_at = self._collect_open_position_strategy_identities(
+        loaded_identities, loaded_quantity, opened_at = self._collect_current_position_strategy_identities(
             items=items,
             side=side,
             remaining=remaining,
@@ -5099,6 +5128,82 @@ class RiskService:
         identities.update(loaded_identities)
         accumulated += loaded_quantity
         return identities, opened_at
+
+    def _collect_current_position_strategy_identities(
+        self,
+        *,
+        items: Sequence[Mapping[str, Any]],
+        side: str,
+        remaining: float,
+        account: str | None,
+    ) -> tuple[set[str], float, datetime | None]:
+        """Recover the current position owner from a newest-first order page.
+
+        Orders is paginated newest-first.  Treating that page as a complete
+        historical ledger is incorrect once a symbol has more than one page of
+        fills: old unmatched lots can cancel the current opening lots.  Walk
+        backwards instead, using only opens of the current side and closes that
+        increase the amount that must be traced further back.
+        """
+
+        normalized_account = self._normalize_account(account)
+        needed = abs(float(remaining))
+        expected_side = side.strip().upper()
+        close_side = "SELL" if expected_side == "BUY" else "BUY"
+        identities: set[str] = set()
+        collected = 0.0
+        opened_at: datetime | None = None
+        ordered_items = sorted(
+            (item for item in items if isinstance(item, Mapping)),
+            key=lambda item: (
+                self._parse_datetime_value(
+                    self._order_mapping_value(item, "executed_at", "executedAt")
+                    or self._order_mapping_value(item, "order_timestamp", "orderTimestamp")
+                    or self._order_mapping_value(item, "created_at", "createdAt")
+                )
+                or datetime.min.replace(tzinfo=timezone.utc),
+                str(item.get("id") or item.get("order_id") or ""),
+            ),
+            reverse=True,
+        )
+        for item in ordered_items:
+            item_account = self._normalize_account(
+                self._to_text(self._order_mapping_value(item, "account"))
+            )
+            if item_account is not None and normalized_account is not None and item_account != normalized_account:
+                continue
+            item_side = str(item.get("side") or item.get("action") or "").strip().upper()
+            quantity = self._to_float(
+                self._order_mapping_value(item, "filled_quantity", "filledQuantity", "filled")
+                or self._order_mapping_value(item, "quantity", "qty")
+            )
+            if quantity is None or quantity <= 0:
+                continue
+            effect = str(
+                self._order_mapping_value(item, "position_effect", "positionEffect") or ""
+            ).strip().upper()
+            if item_side == expected_side and effect not in {"CLOSE", "REDUCE"}:
+                used = min(needed, quantity)
+                if used <= self._exit_position_epsilon:
+                    continue
+                identities.update(self._order_strategy_identity_candidates(item))
+                collected += used
+                needed -= used
+                item_opened_at = self._parse_datetime_value(
+                    self._order_mapping_value(item, "position_opened_at", "positionOpenedAt")
+                    or self._order_mapping_value(item, "executed_at", "executedAt")
+                    or self._order_mapping_value(item, "order_timestamp", "orderTimestamp")
+                    or self._order_mapping_value(item, "created_at", "createdAt")
+                )
+                if isinstance(item_opened_at, datetime) and (
+                    opened_at is None or item_opened_at > opened_at
+                ):
+                    opened_at = item_opened_at
+                if needed <= self._exit_position_epsilon:
+                    break
+            elif item_side == close_side and effect in {"CLOSE", "REDUCE"}:
+                needed += quantity
+        return identities, collected, opened_at
 
     def _collect_open_position_strategy_identities(
         self,
@@ -5277,7 +5382,11 @@ class RiskService:
     ):
         registry = self._spec_runtime_registry
         normalized_symbol = self._normalize_symbol(context.symbol)
-        if registry is None or not normalized_symbol:
+        if (
+            registry is None
+            or not normalized_symbol
+            or normalized_symbol in self._spec_runtime_snapshot_unavailable
+        ):
             return None
         records = registry.records_for_symbol(normalized_symbol)
         if not records:
@@ -6701,6 +6810,14 @@ class RiskService:
         normalized_symbol = self._normalize_symbol(context.symbol)
         if not normalized_symbol:
             return tuple()
+        if normalized_symbol in self._spec_runtime_snapshot_unavailable:
+            # A transport/projection failure is not evidence that the strategy
+            # has no SPEC.  Do not silently substitute asset EE in that state.
+            return tuple(
+                rule.id
+                for rule in self.engine.iter_rules_for_symbol(normalized_symbol)
+                if (rule.rule_type or "").strip().lower() == "strategy_exit"
+            )
         records = (
             registry.records_for_symbol(normalized_symbol)
             if registry is not None

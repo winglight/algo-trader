@@ -926,6 +926,14 @@ def test_crawl_progress_from_rendered_browser_is_pushed_to_run_logs() -> None:
     asyncio.run(scenario())
 
 
+def test_crawler_manual_intervention_has_a_finite_default_timeout(monkeypatch: Any) -> None:
+    monkeypatch.delenv("STRATEGY_STUDIO_CRAWLER_MANUAL_INTERVENTION_TIMEOUT_SECONDS", raising=False)
+    assert StudioResearchService._crawler_manual_intervention_timeout_seconds() == 120.0
+
+    monkeypatch.setenv("STRATEGY_STUDIO_CRAWLER_MANUAL_INTERVENTION_TIMEOUT_SECONDS", "0")
+    assert StudioResearchService._crawler_manual_intervention_timeout_seconds() == 120.0
+
+
 def test_tradingview_pinescript_can_be_extracted_from_pine_facade_response() -> None:
     service = StudioResearchService(_ResearchRepository())  # type: ignore[arg-type]
     payload = {

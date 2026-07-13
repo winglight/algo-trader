@@ -137,6 +137,29 @@ async def reload_running_risk_specs(request: Request) -> dict[str, bool]:
     return {"synced": True}
 
 
+@router.get("/internal/runtime/risk-ee-spec")
+async def active_risk_ee_specs_for_symbol(
+    request: Request,
+    symbol: str = Query(..., min_length=1),
+) -> dict[str, object]:
+    """Return the current effective Risk/EE SPECs that explicitly target a symbol.
+
+    This is an internal recovery boundary for Risk.  The response contains only
+    the compiled Risk/EE runtime payload, never a workflow definition.
+    """
+
+    service = _get_service(request)
+    normalized_symbol = symbol.strip().upper()
+    try:
+        records = await service.active_risk_runtime_records_for_symbol(normalized_symbol)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="risk_ee_spec_snapshot_unavailable",
+        ) from exc
+    return {"symbol": normalized_symbol, "records": records}
+
+
 @router.get("/service-info")
 async def service_info(request: Request) -> dict[str, object]:
     settings = request.app.state.settings

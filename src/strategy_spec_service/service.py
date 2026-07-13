@@ -7436,6 +7436,8 @@ class StrategySpecService:
         status: str,
     ) -> dict[str, Any]:
         spec_hash = compute_strategy_spec_hash(spec)
+        symbols = self._risk_runtime_target_symbols(spec)
+        symbol = symbols[0] if len(symbols) == 1 else None
         return {
             "workflowId": spec.metadata.workflow_id,
             "strategyId": str(deployment.get("package_key") or ""),
@@ -7459,8 +7461,74 @@ class StrategySpecService:
                 "versionId": int(deployment.get("version_id") or 0),
                 "runId": deployment.get("run_id"),
                 "symbolOverride": deployment.get("symbol_override"),
+                "symbol": symbol,
+                "symbols": list(symbols),
             },
         }
+
+    @staticmethod
+    def _risk_runtime_target_symbols(spec: StrategySpecDocument) -> tuple[str, ...]:
+        """Return the effective Strategy EE target symbols from the SPEC itself.
+
+        Deployment-level symbol overrides are already applied by
+        ``_effective_spec_for_deployment``.  Keeping this extraction here makes
+        Strategy Spec, rather than Risk, the authority for target resolution.
+        """
+
+        exit_engine_spec = spec.exit_engine_spec
+        strategy_ee_spec = (
+            exit_engine_spec.strategy_ee_spec if exit_engine_spec is not None else None
+        )
+        target = strategy_ee_spec.target if strategy_ee_spec is not None else {}
+        if not isinstance(target, Mapping):
+            return tuple()
+        raw_symbols = target.get("symbols")
+        if isinstance(raw_symbols, str):
+            raw_symbols = [raw_symbols]
+        if not isinstance(raw_symbols, Sequence):
+            return tuple()
+        return tuple(
+            dict.fromkeys(
+                symbol
+                for value in raw_symbols
+                if (symbol := str(value or "").strip().upper())
+            )
+        )
+
+    async def active_risk_runtime_records_for_symbol(self, symbol: str) -> list[dict[str, Any]]:
+        """Build the authoritative active Risk/EE runtime snapshot for ``symbol``.
+
+        This intentionally derives targets from each deployment's *effective*
+        SPEC, including its runtime overlay and symbol override.  It does not
+        rely on previously pushed Risk registrations, which are process-local
+        and disappear whenever Risk restarts.
+        """
+
+        normalized_symbol = str(symbol or "").strip().upper()
+        if not normalized_symbol:
+            return []
+        records: list[dict[str, Any]] = []
+        for deployment in await self.repository.list_deployments():
+            if str(deployment.get("status") or "").strip().lower() != "running":
+                continue
+            projected = await self._ensure_runtime_projection(
+                dict(deployment), project_events=False
+            )
+            version_id = self._coerce_int(projected.get("version_id"))
+            if version_id is None:
+                continue
+            bundle = await self._get_version_bundle_or_raise(version_id)
+            effective_spec = self._effective_spec_for_deployment(bundle, projected)
+            if normalized_symbol not in self._risk_runtime_target_symbols(effective_spec):
+                continue
+            records.append(
+                self._risk_runtime_registration_payload(
+                    deployment=projected,
+                    spec=effective_spec,
+                    status="running",
+                )
+            )
+        return records
 
     async def _register_risk_spec_runtime(
         self,

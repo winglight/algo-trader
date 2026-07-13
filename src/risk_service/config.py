@@ -79,7 +79,10 @@ class RiskServiceSettings:
     orders_channel_prefix: str | None = ""
     orders_status_channel: str | None = "orders.status"
     orders_fill_channel: str | None = "orders.fill"
-    orders_rest_base_url: str | None = None
+    # Position-to-SPEC attribution is part of exit safety.  The Risk container
+    # must be able to query filled orders even while Redis discovery is
+    # recovering, so use the compose service address as its primary endpoint.
+    orders_rest_base_url: str | None = "http://orders-service:8101"
     orders_rest_timeout: float = 10.0
     account_rest_base_url: str | None = None
     account_rest_timeout: float = 5.0
@@ -477,6 +480,7 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
     )
     orders_rest_base_url_raw = _resolve_optional_str(
         env_map.get("RISK_ORDERS_BASE_URL"),
+        env_map.get("ORDERS_SERVICE_URL"),
         default=defaults.orders_rest_base_url,
     )
     orders_rest_base_url = (

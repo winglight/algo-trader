@@ -65,7 +65,7 @@ from .resources import RiskServiceResources
 from .routes import include_routes
 from .sim_client import SimulationClient
 from .service import RiskService
-from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry
+from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, build_spec_runtime_record
 from .state import RiskStateStore
 from .global_state import GlobalRiskRuntime
 from src.server.orders import OrderServiceClient
@@ -535,7 +535,9 @@ def create_app(
         def _orders_client_factory(resolver: ServiceConfigResolver) -> AsyncOrdersClient:
             endpoint = resolver.endpoint
             return AsyncOrdersClient(
-                "",
+                # Keep the configured Orders endpoint usable while service
+                # discovery is reconnecting; the resolver may supersede it.
+                settings.orders_rest_base_url or "",
                 timeout=settings.orders_rest_timeout,
                 base_url_resolver=endpoint.resolve if endpoint else None,
                 max_retries=3,
@@ -632,6 +634,7 @@ def create_app(
                     service_name=settings.orders_service_name,
                     state_attr="orders_client",
                     factory=_orders_client_factory,
+                    explicit_base_url=settings.orders_rest_base_url,
                     metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
                     channel_prefix=settings.orders_channel_prefix,
                     channels=orders_channels,
@@ -640,6 +643,7 @@ def create_app(
                     service_name=settings.orders_service_name,
                     state_attr="orders_http_client",
                     factory=_orders_http_client_factory,
+                    explicit_base_url=settings.orders_rest_base_url,
                     metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
                     channel_prefix=settings.orders_channel_prefix,
                     channels=orders_channels,
@@ -814,6 +818,15 @@ def create_app(
         if market_data_helper is not None and market_data_endpoint is not None:
             market_data_helper.set_base_url_resolver(market_data_endpoint.resolve)
 
+        # Filled-order attribution is required to select one Strategy EE SPEC
+        # when multiple deployments target the same symbol.  Do not leave the
+        # client absent merely because Redis service discovery is temporarily
+        # unavailable; ``orders_base_url`` is the configured primary endpoint.
+        if orders_client is None and orders_base_url:
+            orders_client = _orders_client_factory(orders_config_resolver)
+            resources.orders_client = orders_client
+            app.state.orders_client = orders_client
+
         risk_service.configure_market_data_helper(
             market_data_helper,
             owner_id=_MARKET_DATA_OWNER_ID,
@@ -822,6 +835,31 @@ def create_app(
         )
 
         risk_service.set_orders_client(orders_client)
+        async def _load_spec_runtime_for_symbol(symbol: str) -> bool:
+            base_url = os.environ.get(
+                "STRATEGY_SPEC_SERVICE_URL", "http://strategy-spec-service:8114"
+            ).rstrip("/")
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.get(
+                    f"{base_url}/internal/runtime/risk-ee-spec",
+                    params={"symbol": symbol},
+                )
+            response.raise_for_status()
+            payload = response.json()
+            records_payload = payload.get("records") if isinstance(payload, Mapping) else None
+            if not isinstance(records_payload, list):
+                raise ValueError("Strategy SPEC Risk/EE snapshot is missing records")
+            records = [
+                build_spec_runtime_record(item)
+                for item in records_payload
+                if isinstance(item, Mapping)
+            ]
+            if len(records) != len(records_payload):
+                raise ValueError("Strategy SPEC Risk/EE snapshot contains an invalid record")
+            spec_runtime_registry.replace_for_symbol(symbol, records)
+            return bool(records)
+
+        risk_service.set_spec_runtime_loader(_load_spec_runtime_for_symbol)
         risk_service.set_account_client(account_client)
         risk_service.set_simulation_client(simulation_client)
         risk_service.set_audit_reporter(audit_reporter)

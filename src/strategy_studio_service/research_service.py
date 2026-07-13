@@ -1593,8 +1593,18 @@ class StudioResearchService:
                 tenant_id=str(run.get("tenantId") or self._tenant_id),
                 user_id=str(run.get("userId") or self._user_id or "guest"),
             )
-            self._increment_batch_total(run, "crawled")
             source = await self._repository.get_source(source_id) or source
+            source_json = dict(source.get("source") or {})
+            crawl_error = str(source_json.get("crawlError") or "").strip()
+            crawl_status = str(source.get("processingStatus") or source.get("processing_status") or "").strip()
+            if crawl_status == "crawl_failed" or crawl_error:
+                return await self._record_batch_error(
+                    run,
+                    source_id,
+                    "crawl_source",
+                    crawl_error or "Rendered crawl failed without a result",
+                )
+            self._increment_batch_total(run, "crawled")
         if self._should_batch_evaluate(source):
             run["_batchCurrentOperation"] = "evaluate_source"
             run = await self._append_batch_log(run, f"{source_id}: evaluating idea")
@@ -4521,16 +4531,31 @@ class StudioResearchService:
         ) and any(marker in lowered for marker in ("plot(", "ta.", "input.", "alertcondition", "strategy."))
 
     @staticmethod
-    def _crawler_manual_intervention_timeout_seconds() -> float | None:
-        raw_value = os.environ.get("STRATEGY_STUDIO_CRAWLER_MANUAL_INTERVENTION_TIMEOUT_SECONDS", "0").strip()
+    def _crawler_manual_intervention_timeout_seconds() -> float:
+        default_timeout_seconds = 120.0
+        raw_value = os.environ.get(
+            "STRATEGY_STUDIO_CRAWLER_MANUAL_INTERVENTION_TIMEOUT_SECONDS",
+            str(int(default_timeout_seconds)),
+        ).strip()
         if not raw_value:
-            return None
+            return default_timeout_seconds
         try:
             value = float(raw_value)
         except ValueError:
-            LOGGER.warning("Invalid STRATEGY_STUDIO_CRAWLER_MANUAL_INTERVENTION_TIMEOUT_SECONDS=%r; waiting indefinitely", raw_value)
-            return None
-        return value if value > 0 else None
+            LOGGER.warning(
+                "Invalid STRATEGY_STUDIO_CRAWLER_MANUAL_INTERVENTION_TIMEOUT_SECONDS=%r; using %ss",
+                raw_value,
+                int(default_timeout_seconds),
+            )
+            return default_timeout_seconds
+        if value <= 0:
+            LOGGER.warning(
+                "STRATEGY_STUDIO_CRAWLER_MANUAL_INTERVENTION_TIMEOUT_SECONDS=%r disables no timeout; using %ss",
+                raw_value,
+                int(default_timeout_seconds),
+            )
+            return default_timeout_seconds
+        return value
 
     @staticmethod
     def _crawler_browser_channel() -> str | None:
