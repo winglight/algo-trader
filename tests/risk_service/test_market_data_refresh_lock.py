@@ -184,11 +184,25 @@ async def test_refresh_keeps_latest_price_subscription_for_multiple_contract_mon
     class _MarketDataHelper:
         def __init__(self) -> None:
             self.ensure_calls: list[tuple[str, str | None, frozenset[str], bool]] = []
+            self.owner_restored = False
 
         async def list_subscriptions(self):
-            return []
+            if not self.owner_restored:
+                return []
+            return [
+                SimpleNamespace(
+                    symbol="MNQ",
+                    timeframe=None,
+                    subscribers=[{"owner_id": "risk-service"}],
+                    dom_subscribers=[],
+                    ticker_subscribers=[],
+                    latest_price_subscribers=[{"owner_id": "risk-service"}],
+                    bar_subscribers=[],
+                )
+            ]
 
         async def ensure_subscription(self, _owner_id: str, symbol: str, timeframe: str | None, *args, **kwargs):
+            self.owner_restored = True
             self.ensure_calls.append(
                 (
                     symbol,
@@ -318,8 +332,22 @@ async def test_refresh_forces_latest_price_subscription_when_risk_owner_missing_
     class _MarketDataHelper:
         def __init__(self) -> None:
             self.ensure_calls: list[tuple[str, str | None, frozenset[str], bool]] = []
+            self.owner_restored = False
 
         async def list_subscriptions(self):
+            if self.owner_restored:
+                return [
+                    SimpleNamespace(
+                        subscription_id="MNQ",
+                        symbol="MNQ",
+                        timeframe=None,
+                        subscribers=[{"owner_id": "risk-service"}],
+                        dom_subscribers=[],
+                        ticker_subscribers=[],
+                        latest_price_subscribers=[{"owner_id": "risk-service"}],
+                        bar_subscribers=[],
+                    )
+                ]
             return [
                 SimpleNamespace(
                     subscription_id="MNQ",
@@ -334,6 +362,7 @@ async def test_refresh_forces_latest_price_subscription_when_risk_owner_missing_
             ]
 
         async def ensure_subscription(self, _owner_id: str, symbol: str, timeframe: str | None, *args, **kwargs):
+            self.owner_restored = True
             self.ensure_calls.append(
                 (
                     symbol,
@@ -374,6 +403,45 @@ async def test_refresh_forces_latest_price_subscription_when_risk_owner_missing_
 
 
 @pytest.mark.asyncio
+async def test_subscription_recovery_has_a_finite_retry_budget() -> None:
+    class _MarketDataHelper:
+        def __init__(self) -> None:
+            self.ensure_calls = 0
+
+        async def list_subscriptions(self):
+            return []
+
+        async def ensure_subscription(self, *_args, **_kwargs):
+            self.ensure_calls += 1
+            return SimpleNamespace(
+                success=True,
+                subscribers=[],
+                dom_subscribers=[],
+                ticker_subscribers=[],
+                latest_price_subscribers=[],
+                bar_subscribers=[],
+                historical_bars=[],
+            )
+
+        async def release_subscription(self, *_args, **_kwargs):
+            return SimpleNamespace(success=True, error=None)
+
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {"positions": [{"symbol": "MNQ", "position": 1, "avg_cost": 24400.0}]}
+    )
+    service = RiskService(
+        RiskServiceSettings(market_data_retry_interval_seconds=0.0), state_store=store
+    )
+    helper = _MarketDataHelper()
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
+
+    assert await service.recover_market_data_subscriptions(reason="test") is False
+    assert helper.ensure_calls == 5
+
+
+@pytest.mark.asyncio
 async def test_refresh_does_not_list_downstream_subscriptions_by_default() -> None:
     class _MarketDataHelper:
         def __init__(self) -> None:
@@ -407,9 +475,7 @@ async def test_refresh_does_not_list_downstream_subscriptions_by_default() -> No
     service.configure_market_data_helper(helper, owner_id="risk-service")
     service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
 
-    assert await service.refresh_market_data_subscriptions(
-        reconcile_downstream=True
-    ) is True
+    assert await service.refresh_market_data_subscriptions() is True
     assert helper.ensure_calls == [("MNQ", None)]
 
 

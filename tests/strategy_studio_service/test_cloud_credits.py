@@ -102,7 +102,6 @@ def test_report_llm_token_usage_charges_credits_from_total_tokens(monkeypatch) -
         usage = await cloud_credits.report_llm_token_usage(
             platform_url="http://platform.test",
             service_secret="shared-secret",
-            tokens_per_credit=1000,
             tenant_id="tenant_1",
             user_id="user_1",
             product="studio_research_evaluation",
@@ -116,7 +115,18 @@ def test_report_llm_token_usage_charges_credits_from_total_tokens(monkeypatch) -
         assert usage == {
             "credits": 2,
             "totalTokens": 1250,
-            "tokensPerCredit": 1000,
+            "creditUsage": {
+                "credits": 2,
+                "algorithm": "weighted_token_cost_v1",
+                "promptTokens": 1200,
+                "completionTokens": 50,
+                "totalTokens": 1250,
+                "inputUsdPer1M": 5.0,
+                "outputUsdPer1M": 22.5,
+                "rawCostUsd": 0.007125,
+                "markup": 2.2,
+                "creditUsdPrice": 0.01,
+            },
             "referenceId": "llm_log_1",
         }
         call = _MockAsyncClient.calls[0]
@@ -125,6 +135,7 @@ def test_report_llm_token_usage_charges_credits_from_total_tokens(monkeypatch) -
         assert call["json"]["tenantId"] == "tenant_1"
         assert call["json"]["userId"] == "user_1"
         assert call["json"]["credits"] == 2
+        assert call["json"]["operationClass"] == "ai"
         assert call["json"]["reason"] == "llm_token_usage"
         assert call["json"]["referenceType"] == "strategy_studio_llm_log"
         assert call["json"]["referenceId"] == "llm_log_1"
@@ -142,7 +153,6 @@ def test_report_llm_token_usage_skips_without_tenant(monkeypatch) -> None:
         usage = await cloud_credits.report_llm_token_usage(
             platform_url="http://platform.test",
             service_secret=None,
-            tokens_per_credit=1000,
             tenant_id=None,
             user_id="user_1",
             product="studio_research_evaluation",
@@ -154,6 +164,32 @@ def test_report_llm_token_usage_skips_without_tenant(monkeypatch) -> None:
         )
 
         assert usage is None
+        assert _MockAsyncClient.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_report_llm_token_usage_does_not_charge_a_gateway_prepaid_request(monkeypatch) -> None:
+    async def scenario() -> None:
+        _MockAsyncClient.calls.clear()
+        monkeypatch.setattr(cloud_credits.httpx, "AsyncClient", _MockAsyncClient)
+
+        usage = await cloud_credits.report_llm_token_usage(
+            platform_url="http://platform.test",
+            service_secret="shared-secret",
+            tenant_id="tenant_1",
+            user_id="user_1",
+            product="studio_research_evaluation",
+            module="strategy_research_evaluation",
+            model="gpt-test",
+            request_id="src_1",
+            log_id="llm_log_1",
+            token_usage={"promptTokens": 1200, "completionTokens": 50, "totalTokens": 1250},
+            credit_reference_id="gateway-request-1",
+        )
+
+        assert usage is not None
+        assert usage["credits"] == 2
         assert _MockAsyncClient.calls == []
 
     asyncio.run(scenario())
