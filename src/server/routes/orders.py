@@ -22,7 +22,7 @@ from src.server.orders import (
     OrderServiceUnavailable,
     OrderSyncResponse,
 )
-from src.server.license import require_service_license
+from src.server.license import require_runtime_entitlement, require_service_license
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.account import (
     AccountPosition,
@@ -551,6 +551,7 @@ async def get_pnl_calendar_overview(
     | None = Query(None, description="Anchor month used by the calendar header"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
+    require_runtime_entitlement(request, "local_trading.pnl_calendar.enabled", label="pnl_calendar")
     client = _get_orders_client(request)
     params: dict[str, Any] = {}
     if start is not None:
@@ -606,6 +607,7 @@ async def get_pnl_calendar_calendar(
     month_anchor: date | None = Query(None),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
+    require_runtime_entitlement(request, "local_trading.pnl_calendar.enabled", label="pnl_calendar")
     client = _get_orders_client(request)
     try:
         return await client.get_pnl_calendar_calendar(
@@ -635,6 +637,7 @@ async def get_pnl_calendar_performance(
     month_anchor: date | None = Query(None),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
+    require_runtime_entitlement(request, "local_trading.pnl_calendar.enabled", label="pnl_calendar")
     client = _get_orders_client(request)
     try:
         return await client.get_pnl_calendar_performance(
@@ -662,6 +665,7 @@ async def get_pnl_calendar_trades(
     strategy: str | None = Query(None),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
+    require_runtime_entitlement(request, "local_trading.pnl_calendar.enabled", label="pnl_calendar")
     client = _get_orders_client(request)
     params: dict[str, Any] = {
         "date": trade_date.isoformat(),
@@ -694,6 +698,7 @@ async def get_pnl_calendar_chart(
         raise HTTPException(
             status.HTTP_404_NOT_FOUND, detail=f"Unknown PnL chart '{chart}'"
         )
+    require_runtime_entitlement(request, "local_trading.pnl_calendar.enabled", label="pnl_calendar")
     client = _get_orders_client(request)
     try:
         return await client.get_pnl_calendar_chart(

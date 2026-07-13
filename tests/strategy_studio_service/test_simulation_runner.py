@@ -3475,3 +3475,25 @@ def test_trade_and_exit_events_precompute_ee_atr_once(monkeypatch: pytest.Monkey
 def test_parameter_sweep_candidates_reject_invalid_shapes(parameter_sweep: object, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         StudioSimulationRunCreateRequest.model_validate(_request_payload(parameterSweep=parameter_sweep))
+
+
+@pytest.mark.parametrize("objective", ["increase_trade_count", "decrease_trade_count"])
+def test_trade_count_objectives_require_target_signals_per_day(objective: str) -> None:
+    missing_target_payload = _request_payload()
+    missing_target_payload["optimizationObjective"] = objective
+    with pytest.raises(ValueError, match="targetSignalsPerDay is required"):
+        StudioSimulationRunCreateRequest.model_validate(missing_target_payload)
+
+    valid_payload = _request_payload(parameterSweep={"enabled": True, "targetSignalsPerDay": 3, "candidates": []})
+    valid_payload["optimizationObjective"] = objective
+    request = StudioSimulationRunCreateRequest.model_validate(
+        valid_payload
+    )
+    assert request.template.parameter_sweep["targetSignalsPerDay"] == 3
+
+
+def test_non_trade_count_objective_allows_omitting_target_signals_per_day() -> None:
+    payload = _request_payload()
+    payload["optimizationObjective"] = "optimize_risk_rules"
+    request = StudioSimulationRunCreateRequest.model_validate(payload)
+    assert "targetSignalsPerDay" not in request.template.parameter_sweep

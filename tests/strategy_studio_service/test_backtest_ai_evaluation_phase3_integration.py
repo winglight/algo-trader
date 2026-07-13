@@ -230,6 +230,52 @@ async def test_backtest_ai_evaluation_sends_monte_carlo_context_to_llm() -> None
     assert llm.variables["monteCarlo"]["batch"]["analysisId"] == "mc_batch"
 
 
+@pytest.mark.asyncio
+async def test_backtest_ai_evaluation_exposes_only_constrained_strategy_patch_operations() -> None:
+    run_id = "phase3_patch_run"
+    repository = _MemoryEvaluationRepository()
+    repository.saved = {
+        "runId": run_id,
+        "status": "evaluated",
+        "evaluation": {
+            "summary": "A small signal-rule adjustment is testable.",
+            "workflowPatch": {
+                "summary": "Tighten the existing signal rule.",
+                "operations": [
+                    {
+                        "type": "merge_node_config",
+                        "nodeId": "signal_rule_engine",
+                        "configPatch": {"entryRules": [{"id": "rule-1"}]},
+                        "reason": "Low-quality entries occurred during drawdowns.",
+                    },
+                    {"type": "delete_node", "nodeId": "market_bars", "configPatch": {"x": 1}},
+                    {"type": "merge_node_config", "nodeId": "", "configPatch": {"entryRules": []}},
+                ],
+            },
+        },
+    }
+    service = StudioBacktestAiEvaluationService(
+        repository,  # type: ignore[arg-type]
+        runner=_Runner(run_id),  # type: ignore[arg-type]
+    )
+
+    patch = await service.build_strategy_patch(run_id)
+
+    assert patch.applicable is True
+    assert patch.workflow_id == "wf-phase3"
+    assert patch.summary == "Tighten the existing signal rule."
+    assert patch.operations == [
+        {
+            "type": "merge_node_config",
+            "nodeId": "signal_rule_engine",
+            "configPatch": {"entryRules": [{"id": "rule-1"}]},
+            "reason": "Low-quality entries occurred during drawdowns.",
+            "evidence": None,
+            "source": "backtest_ai_assessment",
+        }
+    ]
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_phase3_backtest_ai_evaluation_uses_real_mariadb_and_redis() -> None:

@@ -251,6 +251,37 @@ JSON 必须能被 JSON.parse 直接解析；任何字符串字段都不得包含
 9. outputNodeId 必须指向 execution.trade_signal_batch 节点；outputContract.type 必须是 trade_signal_batch，publishable 必须是 true。
 10. JSON 必须能被 JSON.parse 直接解析；JSON 字段名使用结构性双引号，但 key 名称和字符串 value 的内容避免双引号，必要时改用单引号或改写文本；字符串保持单行。
 """.strip()
+    backtest_evaluation_template = """
+You are an AI evaluator for an Algo Trader Intelligence Strategy backtest. Return exactly one JSON object; do not use Markdown.
+
+Inputs: backtest contains metrics, trades, curves, execution assumptions and the Strategy/version metadata. monteCarlo contains robustness evidence when available.
+
+Return:
+{
+  "summary": "concise assessment",
+  "recommendation": "paper_test" | "needs_review" | "do_not_paper_test",
+  "confidenceScore": 0.0,
+  "strengths": ["..."],
+  "weaknesses": ["..."],
+  "riskWarnings": ["..."],
+  "overfittingConcerns": ["..."],
+  "nextActions": ["..."],
+  "workflowPatch": {
+    "summary": "what the proposed patch changes and why",
+    "operations": [
+      {
+        "type": "merge_node_config",
+        "nodeId": "an existing node id from backtest.workflow only",
+        "configPatch": {"a top-level existing configuration key": "a supported replacement value"},
+        "reason": "evidence-based reason",
+        "evidence": "specific metric or robustness observation"
+      }
+    ]
+  }
+}
+
+workflowPatch is optional. Include it only when the input names an existing node and a small, testable configuration change. Never add/delete nodes, change symbols, timeframes, account settings, risk limits, broker settings, credentials, or runtime mode. Do not invent performance. If evidence is insufficient or overfitting risk is high, omit workflowPatch and state why in nextActions/riskWarnings. The patch is only a human-reviewed draft, never an instruction to deploy or trade.
+""".strip()
     return [
         LlmPromptTemplate(
             id="strategy-research-evaluation-default",
@@ -269,6 +300,15 @@ JSON 必须能被 JSON.parse 直接解析；任何字符串字段都不得包含
             template=research_workflow_template,
             description="Default Strategy Studio SPEC V2 workflow generation prompt.",
             output_schema_hint="JSON object with workflow containing a publishable vectorized SPEC V2 trade_signal_batch graph.",
+        ),
+        LlmPromptTemplate(
+            id="strategy-backtest-evaluation-default",
+            module="strategy_backtest_evaluation",
+            group="strategy_evaluation",
+            name="Strategy Backtest Evaluation Default",
+            template=backtest_evaluation_template,
+            description="Backtest assessment with an optional constrained, human-reviewed Strategy patch.",
+            output_schema_hint="JSON object with assessment fields and optional workflowPatch.operations using merge_node_config only.",
         ),
     ]
 
