@@ -145,6 +145,33 @@
 
 流式客户端同样必须停止消费/调度后续同 provider 请求，并按 `recommended_wait_seconds` 或 `retry_after` 退避。
 
+#### AI 网页端无有效响应 / 服务暂停
+
+当浏览器插件报告 `No valid response found for provider=...` 时，后端会将该 provider 标记为暂时不可用，返回 **503 Service Unavailable**。客户端应等待响应中的 `Retry-After`（当前为 30 秒）后再试：
+
+```json
+{
+  "detail": "chatgpt is temporarily unavailable. Please wait before retrying.",
+  "error_code": "AI_PROVIDER_TEMPORARILY_UNAVAILABLE",
+  "provider": "chatgpt",
+  "retry_after": 30,
+  "recommended_wait_seconds": 30
+}
+```
+
+如果同一 provider 连续 3 次仍无有效响应，后端会暂停它并返回：
+
+```json
+{
+  "detail": "chatgpt service is suspended. Do not retry until the backend has been restarted.",
+  "error_code": "AI_PROVIDER_SUSPENDED",
+  "provider": "chatgpt",
+  "retryable": false
+}
+```
+
+收到 `AI_PROVIDER_SUSPENDED` 后，客户端不得再调度该 provider。该状态仅保存在后端内存中：后端重启会自动清除；任一正常 AI 响应也会清除暂时不可用计数。
+
 ## 3. 会话管理 (Session)
 
 本系统通过浏览器插件控制网页端（如 ChatGPT）来实现 API 功能。

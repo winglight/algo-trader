@@ -352,6 +352,32 @@ class LlmProviderRateLimitError(RuntimeError):
         self.retry_at = retry_at
 
 
+class LlmProviderUnavailableError(RuntimeError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str,
+        provider: str | None = None,
+        retry_after: int | None = None,
+        retryable: bool = True,
+    ) -> None:
+        parts = [
+            message.strip() or "AI provider is temporarily unavailable",
+            f"error_code={error_code}",
+        ]
+        if provider:
+            parts.append(f"provider={provider}")
+        if retry_after is not None:
+            parts.append(f"retry_after={int(retry_after)}")
+        parts.append(f"retryable={str(bool(retryable)).lower()}")
+        super().__init__("; ".join(parts))
+        self.error_code = error_code
+        self.provider = provider
+        self.retry_after = retry_after
+        self.retryable = retryable
+
+
 class LlmProviderConfigRepository(BaseRepository):
     async def load(self) -> tuple[dict[str, Any], str | None] | None:
         row = await self.fetch_one(
@@ -1152,7 +1178,7 @@ async def _request_chat_completion(
             last_error = exc
             if attempt >= attempts or not _should_retry_llm_request(exc):
                 raise
-            await asyncio.sleep(min(2 ** (attempt - 1), 8))
+            await asyncio.sleep(_llm_request_retry_delay(exc, attempt=attempt))
     if last_error is not None:
         raise last_error
     raise RuntimeError("No response found from upstream AI service")
@@ -1225,6 +1251,12 @@ async def _request_chat_completion_once(
                     body = await response.aread()
                     payload = _safe_parse_json(body.decode("utf-8", errors="replace"))
                     raise _rate_limit_error_from_payload(payload, response=response)
+                if response.status_code == 503:
+                    body = await response.aread()
+                    payload = _safe_parse_json(body.decode("utf-8", errors="replace"))
+                    unavailable_error = _provider_unavailable_error_from_payload(payload, response=response)
+                    if unavailable_error is not None:
+                        raise unavailable_error
                 response.raise_for_status()
                 try:
                     async for chunk in response.aiter_bytes():
@@ -1277,12 +1309,7 @@ async def _request_chat_completion_once(
 
 def _rate_limit_error_from_payload(payload: Any, *, response: httpx.Response | None = None) -> LlmProviderRateLimitError:
     data = payload if isinstance(payload, Mapping) else {}
-    retry_after_header = response.headers.get("Retry-After") if response is not None else None
-    retry_raw = data.get("recommended_wait_seconds") or data.get("retry_after") or retry_after_header
-    try:
-        retry_after = int(float(str(retry_raw))) if retry_raw is not None else None
-    except (TypeError, ValueError):
-        retry_after = None
+    retry_after = _retry_after_from_payload(data, response=response)
     message = str(data.get("detail") or data.get("error") or "AI provider rate limited")
     return LlmProviderRateLimitError(
         message,
@@ -1292,7 +1319,41 @@ def _rate_limit_error_from_payload(payload: Any, *, response: httpx.Response | N
     )
 
 
+def _provider_unavailable_error_from_payload(
+    payload: Any,
+    *,
+    response: httpx.Response | None = None,
+) -> LlmProviderUnavailableError | None:
+    data = payload if isinstance(payload, Mapping) else {}
+    error_code = str(data.get("error_code") or "").strip()
+    if error_code not in {
+        "AI_PROVIDER_TEMPORARILY_UNAVAILABLE",
+        "AI_PROVIDER_SUSPENDED",
+    }:
+        return None
+    retryable = error_code == "AI_PROVIDER_TEMPORARILY_UNAVAILABLE"
+    return LlmProviderUnavailableError(
+        str(data.get("detail") or data.get("error") or "AI provider is temporarily unavailable"),
+        error_code=error_code,
+        provider=str(data.get("provider") or "").strip() or None,
+        retry_after=_retry_after_from_payload(data, response=response),
+        retryable=retryable,
+    )
+
+
+def _retry_after_from_payload(data: Mapping[str, Any], *, response: httpx.Response | None = None) -> int | None:
+    headers = getattr(response, "headers", {}) if response is not None else {}
+    retry_after_header = headers.get("Retry-After") if headers is not None else None
+    retry_raw = data.get("recommended_wait_seconds") or data.get("retry_after") or retry_after_header
+    try:
+        return int(float(str(retry_raw))) if retry_raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _should_retry_llm_request(exc: Exception) -> bool:
+    if isinstance(exc, LlmProviderUnavailableError):
+        return exc.retryable
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code in _LLM_REQUEST_RETRYABLE_STATUS_CODES
     if isinstance(
@@ -1309,6 +1370,12 @@ def _should_retry_llm_request(exc: Exception) -> bool:
         return True
     error_text = str(exc or "").strip().lower()
     return any(fragment in error_text for fragment in _LLM_REQUEST_RETRYABLE_MESSAGE_FRAGMENTS)
+
+
+def _llm_request_retry_delay(exc: Exception, *, attempt: int) -> float:
+    if isinstance(exc, LlmProviderUnavailableError) and exc.retry_after is not None:
+        return max(0, float(exc.retry_after))
+    return min(2 ** (attempt - 1), 8)
 
 
 def _consume_stream_line(

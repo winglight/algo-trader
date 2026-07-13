@@ -69,6 +69,7 @@ from .state import PositionState, PriceState, RiskStateStore, compute_unrealized
 LOGGER = logging.getLogger(__name__)
 
 _DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
+_MAX_MARKET_DATA_RECOVERY_ATTEMPTS = 5
 _REVERSE_SIGNAL_POLICIES = {"ignore", "reduce_only", "close_only", "reduce_then_close"}
 _AUTO_INACTIVE_ZOMBIE_REASON = "Auto-inactive: zombie order"
 
@@ -4557,6 +4558,41 @@ class RiskService:
 
             if result.success:
                 self._update_subscription_cache(key, rule_ids=rule_ids, result=result)
+                if reconcile_downstream:
+                    try:
+                        verified_statuses = await helper.list_subscriptions()
+                    except Exception:
+                        self.record_subscription_failure()
+                        LOGGER.exception(
+                            "Unable to verify Risk market-data subscription recovery | symbol=%s timeframe=%s",
+                            symbol,
+                            timeframe or "",
+                        )
+                        pending.add(key)
+                        continue
+                    if not self._downstream_subscription_has_owner(
+                        verified_statuses,
+                        key,
+                        owner_id=owner_id,
+                        stream=required_stream,
+                    ):
+                        self.record_subscription_failure()
+                        LOGGER.warning(
+                            "Risk market-data subscription was accepted but owner is still absent | symbol=%s timeframe=%s owner=%s stream=%s",
+                            symbol,
+                            timeframe or "",
+                            owner_id,
+                            required_stream,
+                            extra={
+                                "event": "risk.market_data.subscription_recovery_unverified",
+                                "symbol": symbol,
+                                "timeframe": timeframe or "",
+                                "owner": owner_id,
+                                "stream": required_stream,
+                            },
+                        )
+                        pending.add(key)
+                        continue
                 if timeframe is not None:
                     source_token = self._normalize_atr_timeframe(str(timeframe).replace("bar_", ""))
                     target_tokens = self.atr_targets_for_symbol_and_source(symbol, source_token)
@@ -4617,6 +4653,39 @@ class RiskService:
                 reconcile_downstream=reconcile_downstream,
             )
 
+    async def recover_market_data_subscriptions(self, *, reason: str) -> bool:
+        """Verify and restore Risk-owned streams with a finite retry budget."""
+
+        retry_interval = self.settings.market_data_retry_interval_seconds
+        delay = _DEFAULT_MARKET_DATA_RETRY_INTERVAL if retry_interval is None else max(retry_interval, 0.0)
+        for attempt in range(1, _MAX_MARKET_DATA_RECOVERY_ATTEMPTS + 1):
+            try:
+                if await self.refresh_market_data_subscriptions(reconcile_downstream=True):
+                    LOGGER.info(
+                        "Risk market-data subscription recovery succeeded | reason=%s attempt=%s",
+                        reason,
+                        attempt,
+                    )
+                    return True
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self.record_subscription_failure()
+                LOGGER.exception(
+                    "Risk market-data subscription recovery attempt failed | reason=%s attempt=%s",
+                    reason,
+                    attempt,
+                )
+            if attempt < _MAX_MARKET_DATA_RECOVERY_ATTEMPTS:
+                self.record_subscription_retry()
+                await asyncio.sleep(delay)
+        LOGGER.error(
+            "Risk market-data subscription recovery exhausted | reason=%s attempts=%s",
+            reason,
+            _MAX_MARKET_DATA_RECOVERY_ATTEMPTS,
+        )
+        return False
+
     def request_market_data_refresh(self) -> None:
         self._request_market_data_refresh()
 
@@ -4666,63 +4735,8 @@ class RiskService:
 
     async def _run_subscription_refresh_loop(self) -> None:
         try:
-            while True:
-                self._subscription_refresh_requested = False
-                try:
-                    synced = await self.refresh_market_data_subscriptions()
-                except asyncio.CancelledError:
-                    raise
-                except MarketDataServiceUnavailable as exc:
-                    self.record_subscription_failure()
-                    LOGGER.warning(
-                        "Market data service unavailable when refreshing risk rule subscriptions: %s",
-                        exc,
-                        extra={
-                            "event": "risk.market_data.subscription_failure",
-                            "stage": "service_refresh",
-                            "reason": "unavailable",
-                        },
-                    )
-                    synced = False
-                except asyncio.TimeoutError as exc:
-                    self.record_subscription_failure()
-                    LOGGER.warning(
-                        "Timed out refreshing risk rule market data subscriptions: %s",
-                        exc,
-                        extra={
-                            "event": "risk.market_data.subscription_failure",
-                            "stage": "service_refresh",
-                            "reason": "timeout",
-                        },
-                    )
-                    synced = False
-                except Exception:
-                    self.record_subscription_failure()
-                    LOGGER.exception(
-                        "Failed to refresh risk rule market data subscriptions", 
-                        extra={
-                            "event": "risk.market_data.subscription_failure",
-                            "stage": "service_refresh",
-                            "reason": "unexpected_error",
-                        },
-                    )
-                    synced = False
-
-                if synced and not self._subscription_refresh_requested:
-                    break
-                if not synced:
-                    retry_interval = self.settings.market_data_retry_interval_seconds
-                    if retry_interval is None:
-                        retry_interval = _DEFAULT_MARKET_DATA_RETRY_INTERVAL
-                    self.record_subscription_retry()
-                    try:
-                        await asyncio.sleep(max(retry_interval, 0.0))
-                    except asyncio.CancelledError:
-                        raise
-                    continue
-                # If another refresh was requested while we were syncing, loop again immediately.
-                if not self._subscription_refresh_requested:
-                    break
+            self._subscription_refresh_requested = False
+            await self.recover_market_data_subscriptions(reason="refresh_requested")
         finally:
             self._subscription_refresh_task = None
 
@@ -7167,24 +7181,9 @@ class RiskService:
             return None
 
         self.request_market_data_refresh_for_positions([position])
-        refreshed_subscriptions = False
-        try:
-            refreshed_subscriptions = await self.refresh_market_data_subscriptions(
-                seed_atr_history=True,
-                reconcile_downstream=True,
-            )
-        except Exception as exc:
-            LOGGER.warning(
-                "Failed to refresh market-data subscriptions while recovering live price for %s",
-                position.symbol,
-                exc_info=True,
-                extra={
-                    "event": "risk.position.live_price_recovery_failed",
-                    "symbol": position.symbol,
-                    "reason": reason,
-                    "error": str(exc),
-                },
-            )
+        refreshed_subscriptions = await self.recover_market_data_subscriptions(
+            reason=f"{reason}:live_price_unavailable"
+        )
 
         price = await store.get_price(
             position.symbol,
@@ -7209,14 +7208,16 @@ class RiskService:
                 )
                 return price
 
-        if restart_on_failure:
-            await self._request_risk_service_restart(
-                symbol=position.symbol,
-                reason=(
-                    f"{reason}:market_data_subscription_refresh_failed"
-                    if not refreshed_subscriptions
-                    else f"{reason}:live_price_unavailable"
-                ),
+        if not refreshed_subscriptions:
+            LOGGER.error(
+                "Risk live-price recovery failed after bounded subscription retries | symbol=%s reason=%s",
+                position.symbol,
+                reason,
+                extra={
+                    "event": "risk.position.live_price_recovery_exhausted",
+                    "symbol": position.symbol,
+                    "reason": reason,
+                },
             )
         return price
 

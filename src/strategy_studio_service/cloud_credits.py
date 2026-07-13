@@ -92,6 +92,7 @@ async def report_llm_token_usage(
     request_id: str | None,
     log_id: str | None,
     token_usage: Mapping[str, Any] | None,
+    credit_reference_id: str | None = None,
 ) -> dict[str, Any] | None:
     usage = token_usage if isinstance(token_usage, Mapping) else {}
     credit_usage = calculate_llm_credits(token_usage=usage, model=model)
@@ -105,6 +106,15 @@ async def report_llm_token_usage(
         return None
     credits = int(credit_usage["credits"])
     reference_id = log_id or request_id or f"studio-llm-{module}"
+    # The gateway has already charged this request before it reaches Studio.
+    # Recording its final token use must not debit the tenant a second time.
+    if str(credit_reference_id or "").strip():
+        return {
+            "credits": credits,
+            "totalTokens": credit_usage["totalTokens"],
+            "creditUsage": credit_usage,
+            "referenceId": reference_id,
+        }
     headers = {"X-Request-Id": f"{reference_id}:llm-usage"}
     if service_secret:
         headers["X-Cloud-Service-Secret"] = service_secret
@@ -113,6 +123,7 @@ async def report_llm_token_usage(
         "userId": str(user_id or "").strip() or None,
         "credits": credits,
         "reason": "llm_token_usage",
+        "operationClass": "ai",
         "referenceType": "strategy_studio_llm_log",
         "referenceId": reference_id,
         "metadata": {

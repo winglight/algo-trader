@@ -1368,7 +1368,13 @@
 }
 
 .batchErrorList {
-  max-height: 372px;
+  height: 372px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.batchResultList {
+  height: 372px;
   overflow-y: auto;
   padding-right: 4px;
 }
@@ -1389,6 +1395,28 @@
 .batchRunList button {
   cursor: pointer;
   font: inherit;
+}
+
+.batchIdeaLink {
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #0f172a;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 2px;
+}
+
+.batchIdeaLink:hover,
+.batchIdeaLink:focus-visible {
+  color: #2563eb;
+  text-decoration-color: currentColor;
 }
 
 .batchErrorHeader {

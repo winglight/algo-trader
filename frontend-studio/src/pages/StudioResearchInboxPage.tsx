@@ -112,7 +112,7 @@ const researchSearchHistoryStorageKey = 'strategy-studio.research.searchHistory'
 const statusLabels: Record<string, string> = {
   review: 'RV',
   user_review: 'RV',
-  reject: 'RJ',
+  reject: 'AR',
   user_reject: 'RJ',
   llm_parse_failed: 'LP',
   llm_request_failed: 'LF',
@@ -131,7 +131,9 @@ const statusMenuLabels: Record<string, string> = {
   user_review: 'User review',
   user_reject: 'User reject',
   review: 'User review',
-  reject: 'User reject'
+  // `reject` is set by the automated evaluation pipeline.  Keep it distinct
+  // from `user_reject`, which is written only after a user selects Reject.
+  reject: 'Auto reject'
 };
 const formatDateTime = (value: string | null | undefined): string => {
   if (!value) {
@@ -406,6 +408,26 @@ const batchNumber = (value: Record<string, unknown> | null | undefined, key: str
 const batchText = (value: Record<string, unknown>, key: string): string => {
   const raw = value[key];
   return typeof raw === 'string' && raw.trim() ? raw.trim() : 'n/a';
+};
+const batchScoreLabels: Record<string, string> = {
+  overallScore: 'Overall',
+  researchValueScore: 'Research',
+  clarityScore: 'Clarity',
+  implementabilityScore: 'Implementability',
+  riskScore: 'Risk',
+  overfittingRiskScore: 'Overfitting risk',
+  sourceReliabilityScore: 'Source reliability',
+  studioCompatibilityScore: 'Studio compatibility'
+};
+const batchScoreText = (item: Record<string, unknown>): string => {
+  const nested = item.scores;
+  const scores = isRecord(nested) ? nested : item;
+  return Object.entries(batchScoreLabels)
+    .flatMap(([key, label]) => {
+      const value = scores[key];
+      return typeof value === 'number' && Number.isFinite(value) ? [`${label} ${value.toFixed(0)}`] : [];
+    })
+    .join(' · ') || 'No scores returned';
 };
 const batchStatusLabel = (status: string | null | undefined): string => {
   switch (status) {
@@ -1886,6 +1908,26 @@ function StudioResearchInboxPage({
   const batchSummaryTotals = activeBatchIsRunning
     ? activeBatchRun?.totals ?? {}
     : batchSnapshot?.totals ?? activeBatchRun?.totals ?? {};
+  const batchEvaluationResults = activeBatchRun?.evaluationResults ?? [];
+  const batchErrors = activeBatchRun?.errors ?? [];
+
+  const openBatchIdea = async (sourceId: string) => {
+    if (!sourceId) {
+      return;
+    }
+    try {
+      const response = await fetchResearchSource(sourceId);
+      setSources((current) => mergeSource(current, response.source));
+      setSelectedId(response.source.sourceId);
+      setMode('inbox');
+    } catch (nextError) {
+      dispatch(addToast({
+        message: nextError instanceof Error ? nextError.message : 'Failed to open the research idea.',
+        variant: 'warning',
+        duration: 5000
+      }));
+    }
+  };
 
   return (
     <section className={styles.shell}>
@@ -2080,15 +2122,22 @@ function StudioResearchInboxPage({
               </div>
               <div className={styles.batchColumns}>
                 <div className={styles.batchSection}>
-                  <h4>Evaluation Results</h4>
-                  {activeBatchRun.evaluationResults.length ? (
+                  <h4>Evaluation Results ({batchEvaluationResults.length})</h4>
+                  {batchEvaluationResults.length ? (
                     <div className={styles.batchResultList}>
-                      {activeBatchRun.evaluationResults.map((item, index) => (
+                      {batchEvaluationResults.map((item, index) => (
                         <div key={`${batchText(item, 'sourceId')}-${index}`}>
-                          <strong>{batchText(item, 'title')}</strong>
+                          <button
+                            type="button"
+                            className={styles.batchIdeaLink}
+                            onClick={() => void openBatchIdea(batchText(item, 'sourceId') === 'n/a' ? '' : batchText(item, 'sourceId'))}
+                          >
+                            {batchText(item, 'title')}
+                          </button>
                           <span>{batchText(item, 'sourceId')}</span>
-                          <span>{batchText(item, 'recommendedAction')}</span>
-                          <span>Overall {String(item.overallScore ?? 'n/a')} · Research {String(item.researchValueScore ?? 'n/a')}</span>
+                          <span>Processed at {formatOptionalDateTime(batchText(item, 'completedAt') !== 'n/a' ? batchText(item, 'completedAt') : null)}</span>
+                          <span>Recommended action: {batchText(item, 'recommendedAction')}</span>
+                          <span>{batchScoreText(item)}</span>
                         </div>
                       ))}
                     </div>
@@ -2097,13 +2146,19 @@ function StudioResearchInboxPage({
                   )}
                 </div>
                 <div className={styles.batchSection}>
-                  <h4>Errors</h4>
-                  {activeBatchRun.errors.length ? (
+                  <h4>Errors ({batchErrors.length})</h4>
+                  {batchErrors.length ? (
                     <div className={styles.batchErrorList}>
-                      {activeBatchRun.errors.map((item, index) => (
+                      {batchErrors.map((item, index) => (
                         <div key={`${batchText(item, 'sourceId')}-${batchText(item, 'stage')}-${index}`}>
                           <div className={styles.batchErrorHeader}>
-                            <strong>{batchText(item, 'sourceTitle') !== 'n/a' ? batchText(item, 'sourceTitle') : batchText(item, 'sourceId')}</strong>
+                            <button
+                              type="button"
+                              className={styles.batchIdeaLink}
+                              onClick={() => void openBatchIdea(batchText(item, 'sourceId') === 'n/a' ? '' : batchText(item, 'sourceId'))}
+                            >
+                              {batchText(item, 'sourceTitle') !== 'n/a' ? batchText(item, 'sourceTitle') : batchText(item, 'sourceId')}
+                            </button>
                             <time>{formatOptionalDateTime(batchText(item, 'timestamp') !== 'n/a' ? batchText(item, 'timestamp') : null)}</time>
                           </div>
                           <span>
@@ -2162,22 +2217,6 @@ function StudioResearchInboxPage({
           ) : (
             <div className={styles.empty}>No batch run yet.</div>
           )}
-          <div className={styles.batchSection}>
-            <h4>Recent Runs</h4>
-            {batchRuns.length ? (
-              <div className={styles.batchRunList}>
-                {batchRuns.map((run) => (
-                  <button key={run.runId} type="button" onClick={() => setActiveBatchRun(run)}>
-                    <strong>{batchStatusLabel(run.status)}</strong>
-                    <span>{run.runId}</span>
-                    <span>{formatDateTime(run.startedAt)}</span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div className={styles.empty}>No batch history.</div>
-            )}
-          </div>
         </div>
       ) : (
         <div className={styles.layout}>
@@ -2255,6 +2294,7 @@ function StudioResearchInboxPage({
                       <option value="llm_disabled">LLM disabled</option>
                       <option value="llm_not_configured">LLM not configured</option>
                       <option value="llm_request_failed">LLM failed</option>
+                      <option value="reject">Auto reject</option>
                       <option value="user_watch">User watch</option>
                       <option value="user_review">User review</option>
                       <option value="user_reject">User reject</option>

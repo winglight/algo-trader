@@ -231,6 +231,23 @@ def test_batch_run_summary_payload_strips_legacy_workspace_fields() -> None:
     }
 
 
+def test_batch_run_summary_payload_orders_results_and_errors_by_processing_time() -> None:
+    payload = _batch_run_summary_payload({
+        "runId": "batch_ordered",
+        "evaluationResults": [
+            {"sourceId": "old", "completedAt": "2026-07-01T10:00:00+00:00"},
+            {"sourceId": "new", "completedAt": "2026-07-02T10:00:00+00:00"},
+        ],
+        "errors": [
+            {"sourceId": "old", "timestamp": "2026-07-01T10:00:00+00:00"},
+            {"sourceId": "new", "timestamp": "2026-07-02T10:00:00+00:00"},
+        ],
+    })
+
+    assert [item["sourceId"] for item in payload["evaluationResults"]] == ["new", "old"]
+    assert [item["sourceId"] for item in payload["errors"]] == ["new", "old"]
+
+
 def _vector_workflow_payload(workflow_id: str) -> dict[str, Any]:
     return {
         "workflowId": workflow_id,
@@ -489,11 +506,21 @@ class _BatchResearchRepository:
         }
         self.source = {
             "sourceId": "src_resume",
+            "sourceType": "github",
             "title": "Resume Candidate Idea",
+            "rightsStatus": "public",
+            "processingStatus": "collected",
+            "source": {},
         }
 
     async def get_source(self, source_id: str, **_kwargs: Any) -> dict[str, Any] | None:
         return deepcopy(self.source) if source_id == self.source["sourceId"] else None
+
+    async def latest_evaluation(self, _source_id: str) -> dict[str, Any] | None:
+        return None
+
+    async def latest_action(self, _source_id: str) -> dict[str, Any] | None:
+        return None
 
     async def get_batch_run(self, run_id: str) -> dict[str, Any] | None:
         return deepcopy(self.run) if run_id == self.run["runId"] else None
@@ -667,6 +694,22 @@ def test_resume_batch_run_persists_resumed_status() -> None:
     asyncio.run(scenario())
 
 
+def test_batch_update_pushes_current_source_snapshot() -> None:
+    async def scenario() -> None:
+        repository = _BatchResearchRepository()
+        publisher = _CapturePublisher()
+        service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
+
+        await service._publish_batch_update(repository.run, event_type="research.batch.progress")
+
+        event = publisher.messages[-1][1]
+        assert event["eventType"] == "research.batch.progress"
+        assert event["source"]["sourceId"] == "src_resume"
+        assert event["source"]["title"] == "Resume Candidate Idea"
+
+    asyncio.run(scenario())
+
+
 def test_batch_error_detail_includes_llm_timeout_context() -> None:
     error = ResearchEvaluationError(
         "ReadTimeout",
@@ -707,6 +750,19 @@ def test_latest_batch_run_enriches_source_titles() -> None:
                 "timestamp": "2026-07-02T01:41:33+00:00",
             }
         ]
+        repository.run["evaluationResults"] = [{"sourceId": "src_resume"}]
+        repository.run["logs"] = ["2026-07-02T01:42:00+00:00 src_resume: evaluating idea"]
+
+        async def latest_evaluation(_source_id: str) -> dict[str, Any] | None:
+            return {
+                "createdAt": "2026-07-02T01:40:00+00:00",
+                "recommendedAction": "review",
+                "overallScore": 81,
+                "researchValueScore": 77,
+                "clarityScore": 73,
+            }
+
+        repository.latest_evaluation = latest_evaluation  # type: ignore[method-assign]
         service = StudioResearchService(repository)  # type: ignore[arg-type]
 
         run = await service.latest_batch_run(user_id="guest")
@@ -714,6 +770,12 @@ def test_latest_batch_run_enriches_source_titles() -> None:
         assert run is not None
         assert run.current_source_title == "Resume Candidate Idea"
         assert run.errors[0]["sourceTitle"] == "Resume Candidate Idea"
+        assert run.evaluation_results[0]["completedAt"] == "2026-07-02T01:42:00+00:00"
+        assert run.evaluation_results[0]["scores"] == {
+            "overallScore": 81,
+            "researchValueScore": 77,
+            "clarityScore": 73,
+        }
 
     asyncio.run(scenario())
 

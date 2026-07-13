@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Mapping
 from urllib.parse import parse_qs, urljoin, urlparse, urlunparse
 from uuid import uuid4
 
@@ -40,7 +40,7 @@ from src.common.strategy_semantics import SignalRuleEngineDslError, compile_sign
 from src.common.workflow_runtime.signal_feature_contract import available_signal_rule_features
 from src.llm import LlmService
 
-from .cloud_credits import report_credit_terminal_failure, report_llm_token_usage
+from .cloud_credits import cloud_credit_context, report_credit_terminal_failure, report_llm_token_usage
 from .research_repository import StudioResearchRepository
 from .research_schemas import (
     StudioResearchActionRequest,
@@ -92,7 +92,31 @@ def _batch_run_summary_payload(payload: dict[str, Any]) -> dict[str, Any]:
     response.pop("contextId", None)
     response.pop("workspaceId", None)
     response.pop("workspace_id", None)
+    # Ordering is a backend responsibility: the complete persisted run is
+    # ordered before it is sent to clients, rather than sorting a browser slice.
+    for field, timestamp_field in (("evaluationResults", "completedAt"), ("errors", "timestamp")):
+        items = response.get(field)
+        if isinstance(items, list):
+            response[field] = sorted(
+                (dict(item) for item in items if isinstance(item, dict)),
+                key=lambda item: str(item.get(timestamp_field) or ""),
+                reverse=True,
+            )
     return response
+
+
+def _batch_evaluation_log_timestamp(logs: Any, source_id: str) -> str | None:
+    """Return the timestamp from this source's batch evaluation log entry."""
+    if not source_id or not isinstance(logs, list):
+        return None
+    marker = f"{source_id}: evaluating idea"
+    for raw_log in reversed(logs):
+        log = str(raw_log or "").strip()
+        if marker not in log:
+            continue
+        timestamp, _, _message = log.partition(" ")
+        return timestamp or None
+    return None
 
 
 class ResearchEvaluationError(RuntimeError):
@@ -167,7 +191,9 @@ class StudioResearchService:
         module: str,
         request_id: str | None,
         result: Any,
+        credit_context: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
+        context = cloud_credit_context(credit_context)
         return await report_llm_token_usage(
             platform_url=self._cloud_platform_url,
             service_secret=self._cloud_service_shared_secret,
@@ -179,6 +205,7 @@ class StudioResearchService:
             request_id=request_id,
             log_id=getattr(result, "log_id", None),
             token_usage=getattr(result, "token_usage", None),
+            credit_reference_id=context.get("originalReferenceId"),
         )
 
     async def _report_credit_terminal_failure(
@@ -1178,12 +1205,10 @@ class StudioResearchService:
         if current_source_id:
             source_ids.add(current_source_id)
         for item in list(run.get("errors") or []):
-            source_id = str((item or {}).get("sourceId") or "").strip()
-            if source_id:
+            error_item = dict(item or {})
+            source_id = str(error_item.get("sourceId") or "").strip()
+            if source_id and not all(error_item.get(key) for key in ("sourceTitle", "sourceType", "sourceUrl")):
                 source_ids.add(source_id)
-        if not source_ids:
-            return run
-
         sources_by_id: dict[str, dict[str, Any]] = {}
         for source_id in source_ids:
             source = await self._repository.get_source(source_id)
@@ -1208,6 +1233,40 @@ class StudioResearchService:
                 error_item["sourceUrl"] = error_item.get("sourceUrl") or source.get("url") or source_json.get("contentUrl")
             errors.append(error_item)
         enriched["errors"] = errors
+        evaluation_results: list[dict[str, Any]] = []
+        score_fields = (
+            "overallScore",
+            "researchValueScore",
+            "clarityScore",
+            "implementabilityScore",
+            "riskScore",
+            "overfittingRiskScore",
+            "sourceReliabilityScore",
+            "studioCompatibilityScore",
+        )
+        for item in list(enriched.get("evaluationResults") or []):
+            result_item = dict(item or {})
+            source_id = str(result_item.get("sourceId") or "").strip()
+            source = sources_by_id.get(source_id)
+            if source is not None:
+                result_item["title"] = result_item.get("title") or source.get("title") or source_id
+            existing_scores = result_item.get("scores")
+            needs_evaluation_enrichment = not result_item.get("completedAt") or not isinstance(existing_scores, dict)
+            evaluation = await self._repository.latest_evaluation(source_id) if source_id and needs_evaluation_enrichment else None
+            if isinstance(evaluation, dict):
+                result_item["completedAt"] = (
+                    result_item.get("completedAt")
+                    or _batch_evaluation_log_timestamp(enriched.get("logs"), source_id)
+                    or evaluation.get("createdAt")
+                )
+                result_item["recommendedAction"] = result_item.get("recommendedAction") or evaluation.get("recommendedAction")
+                result_item["scores"] = {
+                    field: evaluation[field]
+                    for field in score_fields
+                    if isinstance(evaluation.get(field), (int, float))
+                }
+            evaluation_results.append(result_item)
+        enriched["evaluationResults"] = evaluation_results
         return enriched
 
     async def batch_snapshot(self, *, owner_user_id: str | None = None) -> dict[str, Any]:
@@ -1552,8 +1611,21 @@ class StudioResearchService:
                     "sourceId": source_id,
                     "title": source.get("title"),
                     "recommendedAction": evaluation.get("recommendedAction"),
-                    "overallScore": evaluation.get("overallScore"),
-                    "researchValueScore": evaluation.get("researchValueScore"),
+                    "completedAt": datetime.now(UTC).isoformat(),
+                    "scores": {
+                        key: evaluation.get(key)
+                        for key in (
+                            "overallScore",
+                            "researchValueScore",
+                            "clarityScore",
+                            "implementabilityScore",
+                            "riskScore",
+                            "overfittingRiskScore",
+                            "sourceReliabilityScore",
+                            "studioCompatibilityScore",
+                        )
+                        if isinstance(evaluation.get(key), (int, float))
+                    },
                 }
             )
             if not self._evaluation_requires_workflow(evaluation):
@@ -1598,7 +1670,10 @@ class StudioResearchService:
                 run["totals"] = totals
             return await self._append_batch_log(run, f"{source_id}: workflow generated {result.workflow.workflow_id}")
         self._increment_batch_total(run, "success")
-        return await self._append_batch_log(run, f"{source_id}: no batch action needed")
+        return await self._append_batch_log(
+            run,
+            f"{source_id}: skipped — already evaluated and no workflow action is required",
+        )
 
     async def _batch_initial_snapshot(self, sources: list[dict[str, Any]]) -> dict[str, Any]:
         return {
@@ -1686,11 +1761,24 @@ class StudioResearchService:
         *,
         event_type: str = "research.batch.updated",
     ) -> None:
+        # This is the authoritative backend push for the idea currently being
+        # processed, so the browser never needs to poll or be manually refreshed.
+        source_payload: dict[str, Any] | None = None
+        current_source_id = str(run.get("currentSourceId") or "").strip()
+        if current_source_id:
+            source = await self._repository.get_source(current_source_id)
+            if source is not None:
+                source_payload = (await self._source_summary(source)).model_dump(by_alias=True)
+        enriched_run = await self._enrich_batch_run_source_titles(dict(run))
+        run["evaluationResults"] = enriched_run.get("evaluationResults", [])
+        run["errors"] = enriched_run.get("errors", [])
+        published_run = _batch_run_summary_payload(enriched_run)
         await self._publish_research_event(
             event_type,
             {
                 "runId": run.get("runId"),
-                "run": run,
+                "run": published_run,
+                "source": source_payload,
                 "batchSnapshot": {
                     "status": run.get("status") or "idle",
                     "initial": dict(run.get("initial") or {}),
@@ -2347,7 +2435,12 @@ class StudioResearchService:
                     "research.evaluation.started",
                     {"sourceId": source_id, "status": "running", "source": summary.model_dump(by_alias=True)},
                 )
-            evaluation = await self.evaluate_source(source_id, tenant_id=tenant_id, user_id=user_id)
+            evaluation = await self.evaluate_source(
+                source_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                credit_context=credit_context,
+            )
             refreshed = await self._repository.get_source(source_id)
             payload: dict[str, Any] = {
                 "sourceId": source_id,
@@ -2560,6 +2653,7 @@ class StudioResearchService:
                 payload,
                 user_id=target_user_id,
                 tenant_id=tenant_id,
+                credit_context=credit_context,
             )
             await self._repository.update_source_status(source_id, "workflow_generated")
             refreshed = await self._repository.get_source(source_id)
@@ -2632,6 +2726,7 @@ class StudioResearchService:
         *,
         tenant_id: str | None = None,
         user_id: str | None = None,
+        credit_context: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         source = await self._repository.get_source(source_id)
         if source is None:
@@ -2661,6 +2756,7 @@ class StudioResearchService:
             module="strategy_research_evaluation",
             request_id=source_id,
             result=result,
+            credit_context=credit_context,
         )
         if not result.ok:
             await self._repository.update_source_status(source_id, "llm_request_failed")
@@ -3138,6 +3234,7 @@ class StudioResearchService:
         studio_service: Any | None = None,
         user_id: str = "guest",
         tenant_id: str | None = None,
+        credit_context: Mapping[str, Any] | None = None,
     ) -> StudioResearchGenerateWorkflowResponse:
         service = studio_service or self._studio_service
         if service is None:
@@ -3188,6 +3285,7 @@ class StudioResearchService:
             module="strategy_research_workflow",
             request_id=f"{source_id}:generate_workflow",
             result=result,
+            credit_context=credit_context,
         )
         if not result.ok:
             raise RuntimeError(result.error or "Workflow generation LLM request failed")

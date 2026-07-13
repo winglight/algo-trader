@@ -12,7 +12,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import src.llm.service as llm_service_module
-from src.llm.service import LlmProviderConfig, LlmPromptTemplate, LlmService, _request_chat_completion, extract_json_payload
+from src.llm.service import (
+    LlmProviderConfig,
+    LlmPromptTemplate,
+    LlmProviderUnavailableError,
+    LlmService,
+    _request_chat_completion,
+    extract_json_payload,
+)
 from src.news_service import dependencies as news_dependencies
 from src.news_service.news_llm import NewsLlmPayload
 from src.news_service.news_llm_router import router as news_llm_router
@@ -613,6 +620,63 @@ async def test_request_chat_completion_raises_terminal_error_payload(
         )
 
 
+class _ProviderUnavailableResponse:
+    def __init__(self, payload: dict) -> None:
+        self.status_code = 503
+        self.headers = {"Retry-After": "30"}
+        self._payload = payload
+
+    async def __aenter__(self) -> _ProviderUnavailableResponse:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    async def aread(self) -> bytes:
+        return json.dumps(self._payload).encode("utf-8")
+
+
+class _ProviderUnavailableClient:
+    payload: dict = {}
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _ProviderUnavailableClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def stream(self, *args, **kwargs) -> _ProviderUnavailableResponse:
+        return _ProviderUnavailableResponse(type(self).payload)
+
+
+@pytest.mark.asyncio
+async def test_request_chat_completion_exposes_provider_suspension_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ProviderUnavailableClient.payload = {
+        "detail": "chatgpt service is suspended. Do not retry until the backend has been restarted.",
+        "error_code": "AI_PROVIDER_SUSPENDED",
+        "provider": "chatgpt",
+        "retryable": False,
+    }
+    monkeypatch.setattr(httpx, "AsyncClient", _ProviderUnavailableClient)
+
+    with pytest.raises(LlmProviderUnavailableError) as exc_info:
+        await _request_chat_completion(
+            config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+            prompt="hello",
+            attachments=None,
+            max_attempts=2,
+        )
+
+    assert exc_info.value.error_code == "AI_PROVIDER_SUSPENDED"
+    assert exc_info.value.provider == "chatgpt"
+    assert exc_info.value.retryable is False
+
+
 class _RetryThenSuccessResponse:
     def __init__(self, payload: bytes) -> None:
         self.status_code = 200
@@ -652,6 +716,59 @@ class _RetryThenSuccessClient:
         return _RetryThenSuccessResponse(
             b'{"choices":[{"message":{"content":"{\\"signals\\":[{\\"symbol\\":\\"MNQ\\",\\"action\\":\\"buy\\"}]}"}}]}'
         )
+
+
+class _UnavailableThenSuccessClient:
+    attempts = 0
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _UnavailableThenSuccessClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def stream(self, *args, **kwargs):
+        type(self).attempts += 1
+        if type(self).attempts == 1:
+            return _ProviderUnavailableResponse(
+                {
+                    "detail": "chatgpt is temporarily unavailable. Please wait before retrying.",
+                    "error_code": "AI_PROVIDER_TEMPORARILY_UNAVAILABLE",
+                    "provider": "chatgpt",
+                    "recommended_wait_seconds": 30,
+                }
+            )
+        return _RetryThenSuccessResponse(
+            b'{"choices":[{"message":{"content":"{\\"signals\\":[{\\"symbol\\":\\"MNQ\\",\\"action\\":\\"buy\\"}]}"}}]}'
+        )
+
+
+@pytest.mark.asyncio
+async def test_request_chat_completion_waits_before_retrying_temporary_provider_unavailability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _UnavailableThenSuccessClient.attempts = 0
+    sleeps: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _UnavailableThenSuccessClient)
+    monkeypatch.setattr("src.llm.service.asyncio.sleep", _sleep)
+
+    result, _ = await _request_chat_completion(
+        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+        prompt="hello",
+        attachments=None,
+        max_attempts=2,
+    )
+
+    assert json.loads(result) == {"signals": [{"symbol": "MNQ", "action": "buy"}]}
+    assert _UnavailableThenSuccessClient.attempts == 2
+    assert sleeps == [30.0]
 
 
 @pytest.mark.asyncio
