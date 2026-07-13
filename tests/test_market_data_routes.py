@@ -849,7 +849,7 @@ async def test_latest_price_symbol_lookup_reports_broker_unavailable_during_cont
     service = MarketDataService(MarketDataServiceSettings())
 
     async def _resolve_contract(*args, **kwargs):  # type: ignore[no-untyped-def]
-        raise MarketDataServiceError("Failed to start IB supervisor")
+        raise MarketDataServiceError("Failed to start broker runner supervisor")
 
     service._resolve_contract = _resolve_contract  # type: ignore[method-assign]
 

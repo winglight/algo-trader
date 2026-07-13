@@ -3865,7 +3865,7 @@ class MarketDataService:
                 reason="ib_unavailable",
             ) from exc
         except MarketDataServiceError as exc:
-            if "Failed to start IB supervisor" not in str(exc):
+            if "Failed to start broker runner supervisor" not in str(exc):
                 raise
             raise RealTimeDataUnavailableError(
                 f"IB client unavailable for latest price snapshot {snapshot_config.symbol}",
@@ -5210,8 +5210,10 @@ class MarketDataService:
         if supervisor is not None:
             try:
                 client = await supervisor.ensure_client()
+            except BrokerConnectionError:
+                raise
             except Exception as exc:
-                raise MarketDataServiceError("Failed to start IB supervisor") from exc
+                raise MarketDataServiceError("Failed to start broker runner supervisor") from exc
             self._ib_client = client
             return client
 
@@ -5479,6 +5481,21 @@ class MarketDataService:
             except ContractQualificationServiceUnavailableError:
                 raise
             except Exception as exc:
+                if _is_contract_qualification_service_unavailable(exc):
+                    message = (
+                        "Unable to qualify contract for "
+                        f"{config.subscription_id}; broker runner unavailable"
+                    )
+                    await self._request_broker_runner_restart(
+                        reason="contract_qualification_unavailable",
+                        details={
+                            "subscription_id": config.subscription_id,
+                            "symbol": config.symbol,
+                            "stream": _subscription_stream_label(config),
+                            "error": str(exc),
+                        },
+                    )
+                    raise ContractQualificationServiceUnavailableError(message) from exc
                 if self.settings.allow_degraded_mode:
                     LOGGER.warning(
                         "Contract qualification failed for %s due to IB error; using unqualified contract in degraded mode: %s",
