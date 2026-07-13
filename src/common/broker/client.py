@@ -127,7 +127,11 @@ class BrokerRunnerClient:
         return 0
 
     async def start(self) -> None:
-        await self.connect()
+        # Broker Runner owns the underlying broker connection lifecycle.  A
+        # consumer starting its REST/pubsub client must only verify that the
+        # runner is reachable; calling /broker/connect here makes every
+        # dependent service request an IB connection from the runner.
+        await self.ensure_connected()
         self._ensure_event_tasks()
 
     async def close(self) -> None:

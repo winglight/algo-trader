@@ -12,6 +12,7 @@ from src.market_data.service import (
     MarketDataService,
     _SubscriptionHandle,
 )
+from src.common.broker import BrokerConnectionError
 
 
 class _EmptyHistoricalClient:
@@ -199,6 +200,35 @@ async def test_resolve_contract_stops_after_broker_runner_unavailable(monkeypatc
         await service._resolve_contract(config)
 
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_resolve_contract_reports_broker_runner_unavailable_before_qualification(monkeypatch):
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+    )
+
+    async def unavailable_client():
+        raise BrokerConnectionError("Broker runner is unavailable")
+
+    async def no_restart(**_kwargs):
+        return False
+
+    monkeypatch.setattr(service, "_ensure_ib_client", unavailable_client)
+    monkeypatch.setattr(service, "_request_broker_runner_restart", no_restart)
+
+    with pytest.raises(
+        ContractQualificationServiceUnavailableError,
+        match="broker runner unavailable",
+    ):
+        await service._resolve_contract(config)
 
 
 @pytest.mark.asyncio

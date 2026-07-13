@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from typing import Any, Mapping
 
@@ -29,7 +29,9 @@ from src.common.broker.errors import (
     BrokerCapabilityError,
     BrokerConnectionError,
     BrokerError,
+    IBError,
 )
+from src.ib.exceptions import IBConnectionError, IBMarketDataError, IBOrderError
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -124,7 +126,25 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         )
         app.state.adapter = adapter
         app.state.stream_manager = stream_manager
-        await adapter.start()
+        # A broker gateway can be temporarily unavailable at process start.
+        # Keep the HTTP service alive so health checks and callers can receive
+        # an explicit connection error instead of a restart loop or 500.
+        adapter_start_task = asyncio.create_task(
+            adapter.start(), name="broker-runner.adapter-start"
+        )
+        app.state.adapter_start_task = adapter_start_task
+
+        def _log_adapter_start_failure(task: asyncio.Task[Any]) -> None:
+            if task.cancelled():
+                return
+            error = task.exception()
+            if error is not None:
+                LOGGER.error(
+                    "Broker adapter startup failed",
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+
+        adapter_start_task.add_done_callback(_log_adapter_start_failure)
         try:
             yield
         finally:
@@ -136,6 +156,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             account_setter = getattr(adapter, "set_account_update_handler", None)
             if callable(account_setter):
                 account_setter(None)
+            adapter_start_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await adapter_start_task
             await adapter.close()
             if registrar is not None:
                 await registrar.stop()
@@ -168,6 +191,31 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         else:
             status_code = 400
         return JSONResponse(status_code=status_code, content=exc.to_payload())
+
+    @app.exception_handler(IBError)
+    async def _ib_error_handler(_request: Request, exc: IBError):
+        """Expose expected IB adapter failures as actionable HTTP responses.
+
+        The IB client deliberately raises its own compatibility exceptions.  If
+        they escape the adapter unchanged, FastAPI treats routine gateway
+        disconnects and market-data timeouts as unhandled exceptions (500).
+        """
+        if isinstance(exc, IBConnectionError):
+            status_code = 503
+            code = "broker_connection_error"
+        elif isinstance(exc, IBMarketDataError):
+            status_code = 503
+            code = "broker_market_data_error"
+        elif isinstance(exc, IBOrderError):
+            status_code = 422
+            code = "broker_order_error"
+        else:
+            status_code = 502
+            code = "broker_adapter_error"
+        return JSONResponse(
+            status_code=status_code,
+            content={"code": code, "message": str(exc), "details": {}},
+        )
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:

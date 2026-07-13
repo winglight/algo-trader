@@ -9,6 +9,7 @@ from src.broker_runner.application import create_app
 from src.common.broker.dto import FutureOrderRequest
 from src.common.broker.client import BrokerRunnerClient
 from src.common.broker.errors import BrokerCapabilityError
+from src.ib.exceptions import IBConnectionError, IBMarketDataError
 
 
 class _FakeResolver:
@@ -81,6 +82,15 @@ async def test_client_pnl_request_does_not_forward_account_query_param() -> None
 
 
 @pytest.mark.asyncio
+async def test_client_start_probes_broker_runner_without_connecting_ib() -> None:
+    client = _RecordingGetBrokerRunnerClient(_FakeResolver())
+
+    await client.start()
+
+    assert client.gets == [("/broker/connection", {})]
+
+
+@pytest.mark.asyncio
 async def test_client_runs_registered_resubscribe_tasks_on_connection_restore() -> None:
     client = BrokerRunnerClient(_FakeResolver())
     calls = 0
@@ -131,6 +141,34 @@ def test_sim_historical_bars_respect_requested_recent_window() -> None:
         assert bar["low"] <= min(bar["open"], bar["close"])
         assert bar["high"] >= max(bar["open"], bar["close"])
         assert bar["volume"] > 0
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (IBConnectionError("Lost connection to IB gateway"), "broker_connection_error"),
+        (IBMarketDataError("Historical data request timed out"), "broker_market_data_error"),
+    ],
+)
+def test_ib_historical_bar_failures_are_service_unavailable(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, code: str
+) -> None:
+    async def raise_ib_error(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(
+        "src.broker_adapters.sim.adapter.SimBrokerAdapter.get_historical_data",
+        raise_ib_error,
+    )
+
+    with TestClient(create_app()) as client:
+        response = client.post(
+            "/broker/market/historical-bars",
+            json={"contract": {"symbol": "MNQ"}},
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {"code": code, "message": str(error), "details": {}}
 
 
 def test_sim_market_order_fills_and_creates_position() -> None:
