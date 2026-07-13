@@ -3846,6 +3846,50 @@ async def test_synchronize_running_risk_spec_runtime_replays_running_deployments
 
 
 @pytest.mark.asyncio
+async def test_active_risk_runtime_records_are_resolved_from_effective_ee_target() -> None:
+    deployment = _deployment_row(
+        deployment_id=42,
+        package_id=4,
+        version_id=7,
+        package_key="guest-default-context__wf-179d25a865",
+        symbol_override=None,
+    )
+    repository = _ResumeRepository([deployment])
+    service = StrategySpecService(repository=repository)
+    spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "wf-179d25a865", "name": "Runtime target"},
+            "exitEngineSpec": {
+                "schemaVersion": "ee.v2",
+                "enabled": True,
+                "strategyEESpec": {
+                    "scope": "strategy_position",
+                    "target": {"symbols": ["MNQ", "NQ"]},
+                    "layers": {"risk": [], "profit": []},
+                },
+                "fallbackPolicy": {},
+            },
+        }
+    )
+
+    async def _ensure_runtime_projection(current: dict, **_kwargs):
+        return current
+
+    async def _get_bundle(_version_id: int):
+        return SimpleNamespace()
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service._effective_spec_for_deployment = lambda _bundle, _deployment: spec  # type: ignore[method-assign]
+
+    records = await service.active_risk_runtime_records_for_symbol("mnq")
+
+    assert len(records) == 1
+    assert records[0]["metadata"]["symbols"] == ["MNQ", "NQ"]
+    assert await service.active_risk_runtime_records_for_symbol("ES") == []
+
+
+@pytest.mark.asyncio
 async def test_synchronize_running_market_data_subscriptions_retries_start_failures() -> None:
     deployment = {
         "deployment_id": 33,

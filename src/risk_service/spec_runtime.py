@@ -87,8 +87,26 @@ class SpecRiskRuntimeRegistry:
             record
             for record in self._records.values()
             if _record_has_strategy_ee(record)
-            and _record_symbol(record).upper() == normalized
+            and normalized in _record_symbols(record)
         )
+
+    def replace_for_symbol(
+        self,
+        symbol: str,
+        records: Sequence[SpecRuntimeRecord],
+    ) -> None:
+        """Atomically replace the local runtime view for one target symbol."""
+
+        normalized = _normalize_token(symbol).upper()
+        if not normalized:
+            return
+        self._records = {
+            key: record
+            for key, record in self._records.items()
+            if normalized not in _record_symbols(record)
+        }
+        for record in records:
+            self.register(record)
 
     def resolve_by_strategy_identity(
         self,
@@ -140,13 +158,21 @@ def _record_activated_at_sort_key(record: SpecRuntimeRecord) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def _record_symbol(record: SpecRuntimeRecord) -> str:
+def _record_symbols(record: SpecRuntimeRecord) -> frozenset[str]:
     metadata = record.metadata if isinstance(record.metadata, Mapping) else {}
-    return _normalize_token(
-        metadata.get("symbolOverride")
-        or metadata.get("symbol_override")
-        or metadata.get("symbol")
+    raw_symbols = metadata.get("symbols")
+    if isinstance(raw_symbols, str):
+        raw_symbols = [raw_symbols]
+    if isinstance(raw_symbols, Sequence):
+        symbols = frozenset(
+            _normalize_token(value).upper() for value in raw_symbols if _normalize_token(value)
+        )
+        if symbols:
+            return symbols
+    symbol = _normalize_token(
+        metadata.get("symbolOverride") or metadata.get("symbol_override") or metadata.get("symbol")
     )
+    return frozenset({symbol.upper()}) if symbol else frozenset()
 
 
 def _record_has_strategy_ee(record: SpecRuntimeRecord) -> bool:

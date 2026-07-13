@@ -8,6 +8,8 @@ from src.risk_service.spec_runtime import (
     build_spec_runtime_record,
     evaluate_exit_v2,
 )
+from src.risk_service.config import RiskServiceSettings
+from src.risk_service.service import RiskService
 
 
 def _record(exit_engine_spec: dict):
@@ -126,6 +128,68 @@ def test_spec_runtime_registry_replaces_stale_record_for_same_deployment() -> No
     assert matched is not None
     assert matched.spec_hash == "new-hash"
     assert [record.spec_hash for record in registry.records_for_symbol("MNQ")] == ["new-hash"]
+
+
+def test_spec_runtime_registry_uses_authoritative_multi_symbol_target_snapshot() -> None:
+    registry = SpecRiskRuntimeRegistry()
+    stale = _runtime_record("old-hash")
+    registry.register(stale)
+    record = _runtime_record("target-hash", deployment_id=9)
+    record.metadata.pop("symbolOverride")
+    record.metadata["symbols"] = ["MNQ", "NQ"]
+
+    registry.replace_for_symbol("MNQ", [record])
+
+    assert [item.spec_hash for item in registry.records_for_symbol("MNQ")] == ["target-hash"]
+    assert [item.spec_hash for item in registry.records_for_symbol("NQ")] == ["target-hash"]
+
+
+def test_position_owner_uses_newest_orders_when_history_page_is_truncated() -> None:
+    service = RiskService(RiskServiceSettings())
+    items = [
+        {
+            "id": 4,
+            "side": "BUY",
+            "filled_quantity": 1,
+            "position_effect": "OPEN",
+            "strategy": "spec-deployment:8",
+            "executed_at": "2026-07-13T08:25:02+00:00",
+        },
+        {
+            "id": 3,
+            "side": "BUY",
+            "filled_quantity": 1,
+            "position_effect": "OPEN",
+            "strategy": "spec-deployment:8",
+            "executed_at": "2026-07-13T07:05:04+00:00",
+        },
+        {
+            "id": 2,
+            "side": "BUY",
+            "filled_quantity": 4,
+            "position_effect": "CLOSE",
+            "strategy": "spec-deployment:8",
+            "executed_at": "2026-07-13T05:34:56+00:00",
+        },
+        {
+            "id": 1,
+            "side": "SELL",
+            "filled_quantity": 4,
+            "position_effect": "OPEN",
+            "strategy": "legacy-strategy",
+            "executed_at": "2026-07-13T04:25:01+00:00",
+        },
+    ]
+
+    identities, quantity, _opened_at = service._collect_current_position_strategy_identities(
+        items=items,
+        side="BUY",
+        remaining=2,
+        account=None,
+    )
+
+    assert identities == {"spec-deployment:8"}
+    assert quantity == 2
 
 
 def test_exit_v2_allows_explicit_legacy_asset_ee_fallback_when_strategy_ee_missing() -> None:
