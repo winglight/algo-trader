@@ -7,7 +7,7 @@ import json
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -285,6 +285,14 @@ class OrderServiceClient:
                 "Orders service returned an unexpected payload",
             )
         return OrderRecordPayload.model_validate(record)
+
+    async def get_spec_daily_metrics(self, deployment_ids: Sequence[int]) -> Any:
+        """Fetch today's server-side totals for SPEC deployment cards."""
+        return await self._request(
+            "GET",
+            "/orders/spec-daily-metrics",
+            params={"deployment_ids": [int(deployment_id) for deployment_id in deployment_ids]},
+        )
 
     async def get_pnl_calendar_overview(self, params: Mapping[str, Any] | None = None) -> Any:
         """Fetch aggregated PnL calendar data from the downstream service."""

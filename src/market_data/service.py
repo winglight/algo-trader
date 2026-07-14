@@ -8757,15 +8757,47 @@ class MarketDataService:
             return True
 
         await asyncio.sleep(grace_seconds)
-        client = self._ib_client
-        if client is None:
-            return True
-        try:
-            await client.reconnect(reason=f"{reason}_post_restart")
-        except Exception:
-            LOGGER.exception(
-                "Failed to reconnect IB client after gateway restart",
-                extra={"event": "ib.healthcheck.client_reconnect_failed", "reason": reason},
+        # An IB Gateway restart invalidates the Broker Runner's IB session and
+        # every in-flight historical-bar request held by this service.  Merely
+        # reconnecting the local client leaves the runner's qualifier wedged,
+        # which is exactly the state where HTTP health checks stay green while
+        # contract qualification times out.  Rebuild the chain in dependency
+        # order: Gateway -> Broker Runner -> Market Data.  The final restart
+        # recreates the bar stream tasks instead of resuming their stale
+        # requests against the pre-restart runner session.
+        broker_runner_restarted = await self._request_broker_runner_restart(
+            reason="post_ib_gateway_restart",
+            details={
+                "ib_restart_reason": reason,
+                **(dict(details) if details else {}),
+            },
+        )
+        if not broker_runner_restarted:
+            LOGGER.error(
+                "IB recovery halted because Broker Runner did not restart",
+                extra={
+                    "event": "ib.healthcheck.recovery_chain_failed",
+                    "reason": reason,
+                    "failed_step": "broker_runner_restart",
+                },
+            )
+            return False
+
+        market_data_restarted = await self._request_service_restart(
+            reason="post_ib_gateway_broker_runner_restart",
+            details={
+                "ib_restart_reason": reason,
+                **(dict(details) if details else {}),
+            },
+        )
+        if not market_data_restarted:
+            LOGGER.error(
+                "IB recovery halted because Market Data did not restart",
+                extra={
+                    "event": "ib.healthcheck.recovery_chain_failed",
+                    "reason": reason,
+                    "failed_step": "market_data_restart",
+                },
             )
             return False
         return True
@@ -8958,6 +8990,18 @@ class MarketDataService:
                 **details,
             },
         )
+
+        # A repeatedly stale bar stream is not recoverable by restarting only
+        # Market Data: its Broker Runner request and IB Gateway session may
+        # both still be alive but wedged.  Escalate directly to the ordered
+        # recovery chain (Gateway -> Broker Runner -> Market Data), rather
+        # than first spending a service-only restart and another stale window.
+        if stream == "bars":
+            return await self._restart_ib_gateway(
+                reason="persistent_bar_stream_stale",
+                details=details,
+                reconnect_client=True,
+            )
 
         competing_session = self._competing_live_session_snapshot()
         if competing_session is not None:

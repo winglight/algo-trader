@@ -266,6 +266,7 @@ class AppSettings:
         websocket_channels.add("market_data.backfill_log")
         websocket_channels.add("strategy_spec.runtime")
         websocket_channels.add("strategy_spec.subscription_status")
+        websocket_channels.add("strategy_spec.metrics")
         channel_mappings.setdefault("strategy.status", "strategy.status")
         channel_mappings.setdefault("strategy.metric", "strategy.metric")
         channel_mappings.setdefault("strategy.market_data", "strategy.market_data")
@@ -273,6 +274,7 @@ class AppSettings:
         channel_mappings.setdefault("market_data.cache_scan", "market_data.cache_scan")
         channel_mappings.setdefault("market_data.backfill_log", "market_data.backfill_log")
         channel_mappings.setdefault("strategy_spec.runtime", "strategy_spec.runtime")
+        channel_mappings.setdefault("strategy_spec.metrics", "strategy_spec.metrics")
         channel_mappings.setdefault(
             "strategy_spec.subscription_status",
             "strategy_spec.subscription_status",

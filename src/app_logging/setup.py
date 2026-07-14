@@ -174,13 +174,23 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
     ib_hist_not_found_filter = IBHistoricalNotFoundFilter()
     ib_info_filter = IBWrapperInfoFilter()
     static_field_filter = StaticFieldFilter(config.elk_extra_fields)
-    handler.addFilter(request_id_filter)
-    handler.addFilter(ib_filter)
-    handler.addFilter(ib_cancel_filter)
-    handler.addFilter(ib_hist_cancel_filter)
-    handler.addFilter(ib_hist_not_found_filter)
-    handler.addFilter(ib_info_filter)
-    handler.addFilter(static_field_filter)
+    common_filters = (
+        request_id_filter,
+        ib_filter,
+        ib_cancel_filter,
+        ib_hist_cancel_filter,
+        ib_hist_not_found_filter,
+        ib_info_filter,
+        static_field_filter,
+    )
+
+    def _add_common_filters(target: logging.Handler) -> None:
+        """Keep file, console, and ELK filtering behaviour identical."""
+
+        for log_filter in common_filters:
+            target.addFilter(log_filter)
+
+    _add_common_filters(handler)
 
     formatter: logging.Formatter
     if config.json_format:
@@ -234,12 +244,7 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
     if config.stream:
         stream_handler = logging.StreamHandler()
         stream_handler.setLevel(level)
-        stream_handler.addFilter(request_id_filter)
-        stream_handler.addFilter(ib_filter)
-        stream_handler.addFilter(ib_cancel_filter)
-        stream_handler.addFilter(ib_hist_cancel_filter)
-        stream_handler.addFilter(ib_info_filter)
-        stream_handler.addFilter(static_field_filter)
+        _add_common_filters(stream_handler)
         stream_handler.setFormatter(formatter)
         stream_handler._algo_trader_managed = True  # type: ignore[attr-defined]
         root_logger.addHandler(stream_handler)
@@ -251,12 +256,7 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
         else:
             elk_handler = SocketHandler(config.elk_host, config.elk_port)
         elk_handler.setLevel(level)
-        elk_handler.addFilter(request_id_filter)
-        elk_handler.addFilter(ib_filter)
-        elk_handler.addFilter(ib_cancel_filter)
-        elk_handler.addFilter(ib_hist_cancel_filter)
-        elk_handler.addFilter(ib_info_filter)
-        elk_handler.addFilter(static_field_filter)
+        _add_common_filters(elk_handler)
         elk_handler.setFormatter(formatter)
         elk_handler._algo_trader_managed = True  # type: ignore[attr-defined]
         root_logger.addHandler(elk_handler)

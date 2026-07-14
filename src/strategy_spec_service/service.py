@@ -8559,8 +8559,32 @@ class StrategySpecService:
                     cached_history if isinstance(cached_history, Mapping) else None
                 ),
             )
-            if open_newer_bar_pending:
-                processed_update_due = False
+            # A processing alert must compare the processed closed bar with
+            # the latest closed bar, not with wall-clock time.  Between bar
+            # closes (and during delayed broker pushes) a successfully
+            # processed 5m bar naturally becomes older than five minutes.
+            # Treating that age alone as "unprocessed" produced the
+            # contradictory UI state where deployment.running / HOLD was
+            # recorded but the subscription table claimed the same bar had
+            # not been handled.
+            processed_latest_bar_pending = (
+                (
+                    (processed_at is None or processed_at < latest_bar_at)
+                    if latest_bar_at is not None
+                    # A snapshot without bars has no bar timestamp to compare.
+                    # Keep the existing bounded age check in that degraded
+                    # diagnostic case, so a newly pushed-but-never-processed
+                    # stream is still surfaced and recovered.
+                    else self._bar_binding_update_due(
+                        binding,
+                        reference_at=processed_at
+                        if processed_at is not None
+                        else pushed_at or subscribed_at,
+                        now=now_utc,
+                    )
+                )
+                and not open_newer_bar_pending
+            )
             history_update_due = self._history_snapshot_update_due(
                 binding,
                 cached_history if isinstance(cached_history, Mapping) else None,
@@ -8598,7 +8622,7 @@ class StrategySpecService:
                 if stream == "bars" and processed_at is not None
                 else None
             )
-            if stream == "bars" and not processed_update_due:
+            if stream == "bars" and not processed_latest_bar_pending:
                 processing_lag_seconds = 0
             if stream == "bars" and not market_open:
                 staleness_seconds = 0
@@ -8616,7 +8640,7 @@ class StrategySpecService:
                 severity = "warning"
                 event_name = "subscription.missing"
             elif stream == "bars":
-                if not processed_update_due and not history_update_due:
+                if not processed_latest_bar_pending and not history_update_due:
                     event_name = "subscription.active"
                     severity = "info"
                 elif has_live_push or history_update_due:
@@ -8635,7 +8659,7 @@ class StrategySpecService:
                 else "missing"
                 if snapshot is None and not inferred_from_processed_bar
                 else "stale"
-                if stream == "bars" and (processed_update_due or history_update_due)
+                if stream == "bars" and (processed_latest_bar_pending or history_update_due)
                 else "active"
                 if has_live_push
                 else "idle"
@@ -8674,7 +8698,7 @@ class StrategySpecService:
             if (
                 reason is None
                 and stream == "bars"
-                and processed_update_due
+                and processed_latest_bar_pending
                 and has_live_push
             ):
                 reason = (
@@ -8726,7 +8750,7 @@ class StrategySpecService:
                         "stalenessSeconds": staleness_seconds,
                         "processingLagSeconds": processing_lag_seconds,
                         "sourceUpdateDue": source_update_due,
-                        "processedUpdateDue": processed_update_due,
+                        "processedUpdateDue": processed_latest_bar_pending,
                         "historyUpdateDue": history_update_due,
                         "openNewerBarPending": open_newer_bar_pending,
                         "marketOpen": market_open if stream == "bars" else None,

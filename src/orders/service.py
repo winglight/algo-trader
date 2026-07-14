@@ -9482,12 +9482,47 @@ class OrderExecutionService:
         await self._publisher.publish(
             self._channel(self._settings.redis_status_channel), payload
         )
+        await self._publish_spec_daily_metrics(record, event_time)
         await self._publish_broker_rejection_alert(
             record=record,
             event_time=event_time,
             status_changed=status_changed,
             update=update,
         )
+
+    async def _publish_spec_daily_metrics(
+        self, record: OrderRecord, event_time: datetime
+    ) -> None:
+        """Push server-side daily card totals after a SPEC order changes."""
+        if not self._publisher or record.deployment_id is None:
+            return
+        deployment_id = self._safe_int(record.deployment_id)
+        if deployment_id is None or deployment_id <= 0:
+            return
+        trading_now = event_time.astimezone(ZoneInfo("America/New_York"))
+        day_start = trading_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
+        try:
+            metrics = await self._repository.get_spec_deployment_daily_metrics(
+                deployment_id,
+                start_at=day_start.astimezone(timezone.utc),
+                end_at=day_end.astimezone(timezone.utc),
+            )
+            await self._publisher.publish(
+                self._channel(self._settings.redis_spec_metrics_channel),
+                {
+                    "deploymentId": deployment_id,
+                    "dailyPnl": metrics["daily_pnl"],
+                    "dailyTrades": metrics["daily_trades"],
+                    "tradingDate": day_start.date().isoformat(),
+                    "updatedAt": event_time.astimezone(timezone.utc).isoformat(),
+                    "sourceOrderId": record.id,
+                },
+            )
+        except Exception:
+            LOGGER.exception(
+                "Failed to publish SPEC daily metrics for deployment %s", deployment_id
+            )
 
     async def _publish_broker_rejection_alert(
         self,
@@ -9629,6 +9664,7 @@ class OrderExecutionService:
         await self._publisher.publish(
             self._channel(self._settings.redis_fill_channel), payload
         )
+        await self._publish_spec_daily_metrics(record, event_time)
 
     async def _publish_sync_completion(
         self,
@@ -9698,6 +9734,7 @@ class OrderExecutionService:
             "rule_id": record.rule_id,
             "parent_order_id": record.parent_order_id,
             "metrics_owner_id": record.metrics_owner_id,
+            "deployment_id": record.deployment_id,
             "pnl_estimated": False,
             "timestamp": event_time.isoformat(),
         }

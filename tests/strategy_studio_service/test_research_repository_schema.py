@@ -43,3 +43,13 @@ async def test_ensure_schema_migrates_research_settings_scope_to_user_id() -> No
         == "CREATE UNIQUE INDEX IF NOT EXISTS uq_studio_research_settings_scope ON studio_research_settings (tenant_id, user_id, settings_key)"
         for statement in repository.statements
     )
+    assert any(
+        statement
+        == "ALTER TABLE studio_strategy_sources ADD COLUMN IF NOT EXISTS source_identity_key VARCHAR(255) NULL"
+        for statement in repository.statements
+    )
+    assert any(
+        statement
+        == "CREATE UNIQUE INDEX uq_studio_strategy_sources_identity ON studio_strategy_sources (tenant_id, owner_user_id, source_type, source_identity_key)"
+        for statement in repository.statements
+    )

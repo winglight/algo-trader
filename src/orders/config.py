@@ -35,6 +35,7 @@ class OrdersServiceSettings:
     redis_status_channel: str = "orders.status"
     redis_fill_channel: str = "orders.fill"
     redis_sync_channel: str = "orders.sync"
+    redis_spec_metrics_channel: str = "strategy_spec.metrics"
     redis_channel_prefix: str = ""
     default_stock_exchange: str = "SMART"
     default_stock_currency: str = "USD"
@@ -107,6 +108,7 @@ def _load_orders_env_defaults() -> Mapping[str, str]:
         "ORDERS_REDIS_STATUS_CHANNEL": defaults.redis_status_channel,
         "ORDERS_REDIS_FILL_CHANNEL": defaults.redis_fill_channel,
         "ORDERS_REDIS_SYNC_CHANNEL": defaults.redis_sync_channel,
+        "ORDERS_REDIS_SPEC_METRICS_CHANNEL": defaults.redis_spec_metrics_channel,
         "ORDERS_REDIS_CHANNEL_PREFIX": defaults.redis_channel_prefix,
         "ORDERS_DEFAULT_STOCK_EXCHANGE": defaults.default_stock_exchange,
         "ORDERS_DEFAULT_STOCK_CURRENCY": defaults.default_stock_currency,
@@ -203,6 +205,9 @@ def load_orders_settings(
         ),
         redis_sync_channel=env_map.get(
             "ORDERS_REDIS_SYNC_CHANNEL", defaults.redis_sync_channel
+        ),
+        redis_spec_metrics_channel=env_map.get(
+            "ORDERS_REDIS_SPEC_METRICS_CHANNEL", defaults.redis_spec_metrics_channel
         ),
         redis_channel_prefix=env_map.get(
             "ORDERS_REDIS_CHANNEL_PREFIX", defaults.redis_channel_prefix
@@ -355,4 +360,5 @@ ORDERS_CHANNEL_ENV_VARS: tuple[str, ...] = (
     "ORDERS_REDIS_STATUS_CHANNEL",
     "ORDERS_REDIS_FILL_CHANNEL",
     "ORDERS_REDIS_SYNC_CHANNEL",
+    "ORDERS_REDIS_SPEC_METRICS_CHANNEL",
 )
