@@ -5,8 +5,8 @@
   "machine_fingerprint_hash": "sha256:669e6761c4d445108e3b0e82f8b4f51de23b02d1cae379f7c977ea24b46dbd3f",
   "activation_required": false,
   "activation_session_id": null,
-  "last_online_at": "2026-07-14T07:50:27.621573+00:00",
-  "updated_at": "2026-07-14T07:50:27.621708+00:00",
+  "last_online_at": "2026-07-10T12:23:46.577021+00:00",
+  "updated_at": "2026-07-10T12:23:46.577058+00:00",
   "subscription": {
     "status": "active",
     "plan_code": "pro",
@@ -22,23 +22,23 @@
     "sub": "env_ba8c486b5dfb",
     "tenant_id": "tenant_admin",
     "user_id": "user_admin",
-    "cloud_lease_id": "lease_269c7cb7fc31",
+    "cloud_lease_id": "lease_bcac1022b037",
     "license_status": "active",
     "allowed_services": [
       "api",
       "broker_runner",
       "account",
+      "frontend",
+      "service-watchdog",
       "orders",
       "market_data",
       "risk",
       "strategy",
       "audit",
-      "simulation",
       "strategy_spec",
-      "frontend",
-      "service-watchdog",
-      "agents",
-      "strategy_studio"
+      "backtest",
+      "simulation",
+      "agents"
     ],
     "entitlements": {
       "local_trading.enabled": true,
@@ -51,30 +51,29 @@
       "developer.revenue_share.enabled": true
     },
     "machine_fingerprint_hash": "sha256:669e6761c4d445108e3b0e82f8b4f51de23b02d1cae379f7c977ea24b46dbd3f",
-    "issued_at": "2026-07-14T07:50:27.621573+00:00",
-    "expires_at": "2026-07-15T07:50:27.621573+00:00",
-    "offline_hard_deadline_at": "2026-07-16T07:50:27.621573+00:00",
+    "issued_at": "2026-07-10T12:23:46.266302+00:00",
+    "expires_at": "2026-07-10T18:23:46.266302+00:00",
+    "offline_hard_deadline_at": "2026-07-17T12:23:46.266302+00:00",
     "last_heartbeat_at": null,
     "renewed_at": null,
     "token_version": 1,
-    "jti": "lease_3f667dca91084fb2",
-    "plan_code": "pro"
+    "jti": "lease_bcac1022b037"
   },
   "allowed_services": [
     "api",
     "broker_runner",
     "account",
+    "frontend",
+    "service-watchdog",
     "orders",
     "market_data",
     "risk",
     "strategy",
     "audit",
-    "simulation",
     "strategy_spec",
-    "frontend",
-    "service-watchdog",
-    "agents",
-    "strategy_studio"
+    "backtest",
+    "simulation",
+    "agents"
   ],
   "service_policies": {
     "audit": {
@@ -86,8 +85,8 @@
       "nav_visible": true
     },
     "strategy_studio": {
-      "enabled": true,
-      "nav_visible": true
+      "enabled": false,
+      "nav_visible": false
     },
     "strategy_spec": {
       "enabled": true,
@@ -177,11 +176,11 @@
     "enabled": true,
     "gateway_url": "http://cloud-gateway:8200",
     "environment_id": "env_ba8c486b5dfb",
-    "runtime_lease_id": "lease_269c7cb7fc31",
+    "runtime_lease_id": "lease_bcac1022b037",
     "session_token": "UK83Cq6sEwYr9-zOcn0sFmPG__wp8RhzbwjKmEVhKRc",
-    "runtime_access_token": "lrt_eG3UHahhuDEWFJD5hIvPaT_InVEt4amETUN38cV6a9w",
-    "runtime_access_token_expires_at": "2026-08-09T12:54:35.306493+00:00",
-    "last_sync_at": "2026-07-10T12:54:35.628766+00:00",
+    "runtime_access_token": "lrt_XYjJkmUIKR0QbeY7nZ3gFRuRP6QiTjVZ60c8u3N5Qog",
+    "runtime_access_token_expires_at": "2026-08-09T12:23:46.468080+00:00",
+    "last_sync_at": "2026-07-10T12:23:46.577035+00:00",
     "last_heartbeat_at": null,
     "last_operation": "sync",
     "last_error": null
