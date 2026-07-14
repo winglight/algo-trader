@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SOURCE_DIR="${SOURCE_DIR:-${ROOT_DIR}/data/market-data}"
 REMOTE_SSH_TARGET="${REMOTE_SSH_TARGET:-ubuntu@144.217.243.52}"
-REMOTE_DIR="${REMOTE_DIR:-/home/ubuntu/algo-trader/scripts/maintenance}"
+REMOTE_DIR="${REMOTE_DIR:-/home/ubuntu/algo-trader/data/market-data}"
 SSH_PORT="${SSH_PORT:-22}"
 SSH_STRICT_HOST_KEY_CHECKING="${SSH_STRICT_HOST_KEY_CHECKING:-accept-new}"
 DRY_RUN=0
@@ -17,7 +17,7 @@ Usage:
 Environment overrides:
   SOURCE_DIR                        Local source directory. Default: <repo>/data/market-data
   REMOTE_SSH_TARGET                 Remote SSH target. Default: ubuntu@144.217.243.52
-  REMOTE_DIR                        Remote destination directory. Default: /home/ubuntu/algo-trader/scripts/maintenance
+  REMOTE_DIR                        Remote destination directory. Default: /home/ubuntu/algo-trader/data/market-data
   SSH_PORT                          SSH port. Default: 22
   SSH_STRICT_HOST_KEY_CHECKING      SSH strict host key checking mode. Default: accept-new
 
@@ -74,6 +74,8 @@ ssh_opts=(
 
 rsync_opts=(
   -rltDz
+  --omit-dir-times
+  --chmod=Du=rwx,Dg=rwx,Do=rx,Fu=rw,Fg=rw,Fo=r
   --human-readable
   --partial
   --exclude=.DS_Store

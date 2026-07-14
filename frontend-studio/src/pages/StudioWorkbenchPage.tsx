@@ -3996,6 +3996,8 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const [artifactPage, setArtifactPage] = useState<StudioArtifactPageResponse | null>(null);
   const [artifactChart, setArtifactChart] = useState<StudioArtifactChartResponse | null>(null);
   const [artifactChartOffset, setArtifactChartOffset] = useState(0);
+  const [designerSignalChart, setDesignerSignalChart] = useState<StudioArtifactChartResponse | null>(null);
+  const [designerSignalChartLoading, setDesignerSignalChartLoading] = useState(false);
 
   useEffect(() => {
     setArtifactChartOffset(0);
@@ -5598,6 +5600,48 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       cancelled = true;
     };
   }, [activeView, artifactChartOffset, detailTab, runNodes, selectedRunNodeId, workflowRun?.runId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadDesignerSignalChart = async () => {
+      const hasNodeError = runNodes.some((node) => node.status === 'failed' || Boolean(node.error?.trim()));
+      const outputNodeId = workflowRun?.outputNodeId;
+      if (
+        activeView !== 'workflows' ||
+        detailTab !== 'designer' ||
+        workflowRun?.status !== 'completed' ||
+        !runNodes.length ||
+        hasNodeError ||
+        !outputNodeId
+      ) {
+        setDesignerSignalChart(null);
+        setDesignerSignalChartLoading(false);
+        return;
+      }
+
+      setDesignerSignalChartLoading(true);
+      try {
+        const response = await fetchArtifactChart(`${workflowRun.runId}:${outputNodeId}:output`, {
+          limit: ARTIFACT_CHART_WINDOW_SIZE
+        });
+        if (!cancelled) {
+          setDesignerSignalChart(response);
+        }
+      } catch {
+        if (!cancelled) {
+          setDesignerSignalChart(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setDesignerSignalChartLoading(false);
+        }
+      }
+    };
+    void loadDesignerSignalChart();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, detailTab, runNodes, workflowRun?.outputNodeId, workflowRun?.runId, workflowRun?.status]);
 
   const updateWorkflowDraft = useCallback(
     (updater: (current: StudioWorkflowDefinition) => StudioWorkflowDefinition) => {
@@ -9835,6 +9879,11 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
   const selectedDesignerRunNode =
     selectedRunNodeDetail ?? runNodes.find((item) => item.nodeId === selectedRunNodeId) ?? null;
+  const designerRunHasErrors = runNodes.some((node) => node.status === 'failed' || Boolean(node.error?.trim()));
+  const showDesignerSignalChart = !designerRunHasErrors && workflowRun?.status === 'completed';
+  const designerSignalChartData = designerSignalChart?.chart;
+  const designerSignalChartIsAvailable =
+    (designerSignalChartData?.chartType as string | undefined) === 'candles_with_markers';
 
   const designerRunDebugPanel = (
     <div className={styles.designerDebugPanel}>
@@ -9858,25 +9907,44 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
               </section>
               <section className={styles.designerDebugSection}>
                 <div className={styles.designerDebugSectionHeader}>
-                  <h4>Error Log</h4>
-                  <button
-                    type="button"
-                    className={styles.compactEditButton}
-                    onClick={() => void openWorkflowDebugAgent()}
-                    disabled={!workflowDraft || agentBusy}
+                  <h4>
+                    {showDesignerSignalChart
+                      ? `K-line Signals · ${workflowDraft?.executionProfile.timeframe ?? '—'}`
+                      : 'Error Log'}
+                  </h4>
+                  {!showDesignerSignalChart ? (
+                    <button
+                      type="button"
+                      className={styles.compactEditButton}
+                      onClick={() => void openWorkflowDebugAgent()}
+                      disabled={!workflowDraft || agentBusy}
+                    >
+                      AI Debug <CreditCostMark estimateKey="workflow_ai_debug" estimates={studioCloudConfig?.creditEstimates} />
+                    </button>
+                  ) : null}
+                </div>
+                {showDesignerSignalChart ? (
+                  designerSignalChartIsAvailable ? (
+                    <ArtifactCandlesChart
+                      bars={Array.isArray(designerSignalChartData?.bars) ? (designerSignalChartData.bars as ArtifactChartBar[]) : []}
+                      markers={Array.isArray(designerSignalChartData?.markers) ? (designerSignalChartData.markers as ArtifactChartMarker[]) : []}
+                    />
+                  ) : (
+                    <div className={clsx(styles.previewBlock, styles.designerDebugPreview)}>
+                      <pre>{designerSignalChartLoading ? 'Loading K-line data...' : 'No K-line signal data available.'}</pre>
+                    </div>
+                  )
+                ) : (
+                  <div
+                    className={clsx(
+                      styles.previewBlock,
+                      styles.designerDebugPreview,
+                      selectedDesignerRunNode.error && styles.designerDebugErrorPreview
+                    )}
                   >
-                    AI Debug <CreditCostMark estimateKey="workflow_ai_debug" estimates={studioCloudConfig?.creditEstimates} />
-                  </button>
-                </div>
-                <div
-                  className={clsx(
-                    styles.previewBlock,
-                    styles.designerDebugPreview,
-                    selectedDesignerRunNode.error && styles.designerDebugErrorPreview
-                  )}
-                >
-                  <pre>{selectedDesignerRunNode.error ?? 'No error'}</pre>
-                </div>
+                    <pre>{selectedDesignerRunNode.error ?? 'No error'}</pre>
+                  </div>
+                )}
               </section>
             </div>
           ) : (

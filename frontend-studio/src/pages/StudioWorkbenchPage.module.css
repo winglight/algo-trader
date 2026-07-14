@@ -1913,11 +1913,14 @@
 .designerDebugGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
   gap: 14px;
   margin-top: 0;
 }
 
 .designerDebugSection {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
 }
 
@@ -1944,9 +1947,15 @@
 }
 
 .designerDebugPreview {
-  height: 116px;
-  max-height: 116px;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
   margin-top: 8px;
+}
+
+.designerDebugSection > .chartPanel {
+  margin-top: 8px;
+  margin-bottom: 0;
 }
 
 .designerDebugErrorPreview {
