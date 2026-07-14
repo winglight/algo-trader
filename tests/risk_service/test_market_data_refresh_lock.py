@@ -14,6 +14,43 @@ from src.risk_service.state import RiskStateStore
 from src.server.account import AccountPositionsResponse
 
 
+def test_downstream_subscription_owner_matches_canonical_bar_id_for_short_timeframe() -> None:
+    """A rule's ``5m`` timeframe must match market-data's ``bar_5m`` ID."""
+
+    service = RiskService(RiskServiceSettings())
+    status = SimpleNamespace(
+        subscription_id="MNQ|bar_5m",
+        symbol="MNQ",
+        timeframe="bar_5m",
+        bar_subscribers=[{"owner_id": "risk-service"}],
+    )
+
+    assert service._downstream_subscription_has_owner(
+        [status],
+        ("MNQ", "5m"),
+        owner_id="risk-service",
+        stream="bar",
+    )
+
+
+@pytest.mark.asyncio
+async def test_risk_reload_replaces_strategy_spec_runtime_for_notified_symbols() -> None:
+    service = RiskService(RiskServiceSettings())
+    loaded: list[str] = []
+
+    async def _load(symbol: str) -> bool:
+        loaded.append(symbol)
+        return symbol == "MNQ"
+
+    service.set_spec_runtime_loader(_load)
+
+    assert await service.reload_spec_runtime_for_symbols(["mnq", "MNQ", "mes"]) == {
+        "MNQ": True,
+        "MES": False,
+    }
+    assert loaded == ["MNQ", "MES"]
+
+
 class _BlockingMarketDataHelper:
     def __init__(self) -> None:
         self.entered = asyncio.Event()

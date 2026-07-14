@@ -152,7 +152,7 @@ class RiskRuleSpec(BaseModel):
 
 
 class RiskManagementSpec(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     schema_version: str | None = Field(default=None, alias="schemaVersion")
     risk_spec_id: str | None = Field(default=None, alias="riskSpecId")
@@ -225,7 +225,7 @@ class StrategyEESpec(BaseModel):
 
 
 class ExitEngineSpec(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     schema_version: Literal["ee.v2"] = Field(default="ee.v2", alias="schemaVersion")
     ee_spec_id: str | None = Field(default=None, alias="eeSpecId")

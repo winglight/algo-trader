@@ -399,6 +399,28 @@ async def register_spec_runtime(payload: dict[str, object], request: Request) ->
     }
 
 
+@router.post("/spec-runtime/reload", summary="Reload effective Strategy Spec Risk/EE runtime")
+async def reload_spec_runtime(payload: dict[str, object], request: Request) -> dict[str, object]:
+    """Refresh Risk's in-memory projection after a running deployment changes."""
+
+    service = _get_service(request)
+    raw_symbols = payload.get("symbols")
+    if isinstance(raw_symbols, str):
+        raw_symbols = [raw_symbols]
+    if not isinstance(raw_symbols, list) or not all(isinstance(item, str) for item in raw_symbols):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="symbols must be a non-empty string list")
+    try:
+        refreshed = await service.reload_spec_runtime_for_symbols(raw_symbols)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="strategy_spec_runtime_reload_failed",
+        ) from exc
+    return {"reloaded": True, "symbols": list(refreshed), "recordsPresent": refreshed}
+
+
 @router.post("/spec-runtime/unregister", summary="Unregister Strategy Spec Risk/EE runtime")
 async def unregister_spec_runtime(payload: dict[str, object], request: Request) -> dict[str, object]:
     registry = _get_spec_registry(request)

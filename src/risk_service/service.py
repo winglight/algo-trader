@@ -569,6 +569,34 @@ class RiskService:
 
         self._spec_runtime_loader = loader
 
+    async def reload_spec_runtime_for_symbols(
+        self, symbols: Collection[str],
+    ) -> dict[str, bool]:
+        """Replace Risk/EE runtime records from Strategy SPEC for each symbol.
+
+        This is the explicit deployment-update path.  Strategy SPEC owns the
+        authoritative effective projection, so Risk must fetch and replace its
+        in-memory view instead of attempting to merge a version update locally.
+        """
+
+        loader = self._spec_runtime_loader
+        if loader is None:
+            raise RuntimeError("Strategy SPEC runtime loader is unavailable")
+        normalized_symbols = tuple(
+            dict.fromkeys(
+                symbol
+                for value in symbols
+                if (symbol := self._normalize_symbol(value)) is not None
+            )
+        )
+        if not normalized_symbols:
+            raise ValueError("At least one symbol is required to reload Strategy SPEC runtime")
+        refreshed: dict[str, bool] = {}
+        for symbol in normalized_symbols:
+            refreshed[symbol] = await loader(symbol)
+            self._spec_runtime_snapshot_unavailable.discard(symbol)
+        return refreshed
+
     def set_spec_ee_state_store(self, store: SpecEEStateStore | None) -> None:
         self._spec_ee_state_store = store
 
@@ -4299,6 +4327,13 @@ class RiskService:
         key: tuple[str, str | None],
     ) -> bool:
         symbol, timeframe = key
+        # Market-data exposes bar subscription IDs with the ``bar_`` prefix
+        # (for example ``MNQ|bar_5m``), while callers that originate from a
+        # rule or a persisted setting may still supply the human-facing form
+        # (``5m``).  Normalize here at the external-service boundary so an
+        # existing Risk-owned bar stream is not mistaken for a missing owner
+        # and force-restarted on every health-monitor pass.
+        timeframe = self._normalize_timeframe(timeframe)
         status_symbol = self._normalize_symbol(getattr(status, "symbol", None))
         if status_symbol != symbol:
             return False

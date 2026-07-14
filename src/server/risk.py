@@ -831,6 +831,14 @@ class RiskServiceClient:
             retry_attempts=self._evaluation_retry_attempts,
         )
 
+    async def reload_spec_runtime(self, symbols: Sequence[str]) -> Mapping[str, Any]:
+        return await self._request(
+            "POST",
+            "/risk/spec-runtime/reload",
+            json={"symbols": [str(symbol).strip().upper() for symbol in symbols if str(symbol).strip()]},
+            retry_attempts=self._evaluation_retry_attempts,
+        )
+
     async def unregister_spec_runtime(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
         return await self._request(
             "POST",

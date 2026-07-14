@@ -2050,6 +2050,7 @@ class StrategySpecService:
                 return
             bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
             await self._register_risk_spec_runtime(deployment=deployment, bundle=bundle)
+            await self._notify_risk_spec_runtime_reload(deployment=deployment, bundle=bundle)
             subscription_bindings = self._build_subscription_bindings(bundle, deployment)
             await self._sync_history_cache_targets(deployment, bundle)
             deployment = await self._start_market_data_subscriptions(
@@ -7255,6 +7256,7 @@ class StrategySpecService:
         if str(row.get("status") or "") == "running":
             await self._sync_history_cache_targets(row, bundle)
             await self._register_risk_spec_runtime(deployment=row, bundle=bundle)
+            await self._notify_risk_spec_runtime_reload(deployment=row, bundle=bundle)
         elif str(current.get("status") or "") == "running":
             await self._sync_history_cache_targets(row, clear=True)
         await self._publish_runtime_update(row, reason="deployment_updated")
@@ -7599,6 +7601,22 @@ class StrategySpecService:
                 "symbolOverride": deployment.get("symbol_override"),
             },
         )
+
+    async def _notify_risk_spec_runtime_reload(
+        self,
+        *,
+        deployment: Mapping[str, Any],
+        bundle: StrategyPackageBundle,
+    ) -> None:
+        """Tell Risk to replace its local Risk/EE view from Strategy SPEC."""
+
+        effective_spec = self._effective_spec_for_deployment(bundle, deployment)
+        target_symbols = self._risk_runtime_target_symbols(effective_spec)
+        if not target_symbols:
+            return
+        if self._risk_client is None:
+            raise RuntimeError("Risk client is unavailable for Strategy SPEC runtime reload")
+        await self._risk_client.reload_spec_runtime(target_symbols)
 
     async def _unregister_risk_spec_runtime(
         self,

@@ -108,6 +108,7 @@ class _FakeRiskClient:
         self.permitted = permitted
         self.reason = reason
         self.requests = []
+        self.reload_requests = []
 
     async def evaluate_order(self, payload):
         self.requests.append(payload)
@@ -115,6 +116,9 @@ class _FakeRiskClient:
 
     async def register_spec_runtime(self, payload):
         self.requests.append(payload)
+
+    async def reload_spec_runtime(self, symbols):
+        self.reload_requests.append(list(symbols))
 
 
 def test_runtime_contract_identity_cache_ttl_is_two_hours() -> None:
@@ -363,6 +367,18 @@ async def test_risk_runtime_registration_uses_effective_spec_hash() -> None:
     assert payload["specHash"] == compute_strategy_spec_hash(effective_spec)
     assert payload["specHash"] != bundle.normalized_spec.spec_hash
     assert payload["exitEngineSpec"]["strategyEESpec"]["runtime"]["timeframe"] == "5m"
+
+
+@pytest.mark.asyncio
+async def test_deployment_update_notifies_risk_to_reload_authoritative_spec_snapshot() -> None:
+    risk_client = _FakeRiskClient(permitted=True)
+    service = StrategySpecService(repository=_FakeRepository(), risk_client=risk_client)
+    bundle = _bundle_with_exit_engine()
+    deployment = _deployment_row(symbol_override="MNQ")
+
+    await service._notify_risk_spec_runtime_reload(deployment=deployment, bundle=bundle)
+
+    assert risk_client.reload_requests == [["MNQ"]]
 
 
 @pytest.mark.asyncio
