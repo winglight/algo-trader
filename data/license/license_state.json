@@ -5,8 +5,8 @@
   "machine_fingerprint_hash": "sha256:669e6761c4d445108e3b0e82f8b4f51de23b02d1cae379f7c977ea24b46dbd3f",
   "activation_required": false,
   "activation_session_id": null,
-  "last_online_at": "2026-07-10T12:54:35.628729+00:00",
-  "updated_at": "2026-07-10T12:54:35.629386+00:00",
+  "last_online_at": "2026-07-14T07:50:27.621573+00:00",
+  "updated_at": "2026-07-14T07:50:27.621708+00:00",
   "subscription": {
     "status": "active",
     "plan_code": "pro",
@@ -28,17 +28,17 @@
       "api",
       "broker_runner",
       "account",
-      "frontend",
-      "service-watchdog",
       "orders",
       "market_data",
       "risk",
       "strategy",
       "audit",
-      "strategy_spec",
-      "backtest",
       "simulation",
-      "agents"
+      "strategy_spec",
+      "frontend",
+      "service-watchdog",
+      "agents",
+      "strategy_studio"
     ],
     "entitlements": {
       "local_trading.enabled": true,
@@ -51,29 +51,30 @@
       "developer.revenue_share.enabled": true
     },
     "machine_fingerprint_hash": "sha256:669e6761c4d445108e3b0e82f8b4f51de23b02d1cae379f7c977ea24b46dbd3f",
-    "issued_at": "2026-07-10T12:54:34.685444+00:00",
-    "expires_at": "2026-07-10T18:54:34.685444+00:00",
-    "offline_hard_deadline_at": "2026-07-17T12:54:34.685444+00:00",
+    "issued_at": "2026-07-14T07:50:27.621573+00:00",
+    "expires_at": "2026-07-15T07:50:27.621573+00:00",
+    "offline_hard_deadline_at": "2026-07-16T07:50:27.621573+00:00",
     "last_heartbeat_at": null,
     "renewed_at": null,
     "token_version": 1,
-    "jti": "lease_269c7cb7fc31"
+    "jti": "lease_3f667dca91084fb2",
+    "plan_code": "pro"
   },
   "allowed_services": [
     "api",
     "broker_runner",
     "account",
-    "frontend",
-    "service-watchdog",
     "orders",
     "market_data",
     "risk",
     "strategy",
     "audit",
-    "strategy_spec",
-    "backtest",
     "simulation",
-    "agents"
+    "strategy_spec",
+    "frontend",
+    "service-watchdog",
+    "agents",
+    "strategy_studio"
   ],
   "service_policies": {
     "audit": {
@@ -85,8 +86,8 @@
       "nav_visible": true
     },
     "strategy_studio": {
-      "enabled": false,
-      "nav_visible": false
+      "enabled": true,
+      "nav_visible": true
     },
     "strategy_spec": {
       "enabled": true,

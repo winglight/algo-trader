@@ -385,6 +385,36 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             return None
         return items, None, updated_at
 
+    async def load_workflow(
+        self,
+        workflow_id: str,
+        *,
+        codec: WorkflowStorageCodec | None = None,
+    ) -> tuple[StrategyStudioWorkflowDefinition, str, str, str | None]:
+        """Read one workflow from the authoritative definition table."""
+        await self._ensure_workflow_version_schema()
+        row = await self.fetch_one(
+            """
+            SELECT workflow_id, workflow_json, owner_user_id, tenant_id, updated_at,
+                   storage_mode, encryption_policy_id, encrypted_workflow_ref,
+                   workflow_ciphertext_hash, plaintext_workflow_hash
+            FROM studio_workflow_definitions
+            WHERE workflow_id = ?
+            """,
+            (workflow_id,),
+        )
+        if row is None:
+            raise KeyError(workflow_id)
+        if codec is not None:
+            workflow = await codec.decode_for_internal_use(row)
+        else:
+            workflow = StrategyStudioWorkflowDefinition.model_validate(
+                _parse_config_value(row.get("workflow_json"))
+            )
+        owner_user_id = str(row.get("owner_user_id") or "user_admin").strip() or "user_admin"
+        tenant_id = str(row.get("tenant_id") or "tenant_admin").strip() or "tenant_admin"
+        return workflow, owner_user_id, tenant_id, _normalize_timestamp(row.get("updated_at"))
+
     async def save_workflow(
         self,
         workflow: StrategyStudioWorkflowDefinition,
@@ -1047,29 +1077,34 @@ class StrategyStudioWorkflowDefinitionStore:
         return self._repository
 
     async def initialize(self) -> None:
-        if self._repository is not None:
-            if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
-                loaded = await self._repository.load(codec=self._workflow_storage_codec)
-                if loaded is not None:
-                    items, selected_workflow_id, updated_at = loaded
-                    self._items = {
-                        workflow.workflow_id: workflow
-                        for workflow, _owner_user_id, _tenant_id, _ in items
-                    }
-                    self._item_owner_scope = {
-                        workflow.workflow_id: (owner_user_id, tenant_id)
-                        for workflow, owner_user_id, tenant_id, _ in items
-                    }
-                    self._item_updated_at = {
-                        workflow.workflow_id: updated_at
-                        for workflow, _owner_user_id, _tenant_id, updated_at in items
-                    }
-                    self._selected_workflow_id = selected_workflow_id
-                    self._updated_at = updated_at
-                    if self._items:
-                        return
+        if await self.refresh_from_repository():
+            return
         self._ensure_selected_workflow()
         await self._persist()
+
+    async def refresh_from_repository(self) -> bool:
+        """Reload the authoritative workflow definitions when another service added one."""
+        if not isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
+            return False
+        loaded = await self._repository.load(codec=self._workflow_storage_codec)
+        if loaded is None:
+            return False
+        items, selected_workflow_id, updated_at = loaded
+        self._items = {
+            workflow.workflow_id: workflow
+            for workflow, _owner_user_id, _tenant_id, _ in items
+        }
+        self._item_owner_scope = {
+            workflow.workflow_id: (owner_user_id, tenant_id)
+            for workflow, owner_user_id, tenant_id, _ in items
+        }
+        self._item_updated_at = {
+            workflow.workflow_id: item_updated_at
+            for workflow, _owner_user_id, _tenant_id, item_updated_at in items
+        }
+        self._selected_workflow_id = selected_workflow_id
+        self._updated_at = updated_at
+        return bool(self._items)
 
     def list_items(self) -> list[StrategyStudioWorkflowDefinition]:
         return [workflow.model_copy(deep=True) for workflow in self._items.values()]
@@ -1108,6 +1143,19 @@ class StrategyStudioWorkflowDefinitionStore:
             raise KeyError(workflow_id or "workflow")
         workflow = self._items[resolved_id]
         return workflow.model_copy(deep=True)
+
+    async def get_workflow_from_repository(
+        self,
+        workflow_id: str,
+    ) -> tuple[StrategyStudioWorkflowDefinition, str, str, str | None]:
+        if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
+            return await self._repository.load_workflow(
+                workflow_id,
+                codec=self._workflow_storage_codec,
+            )
+        workflow = self.get_workflow(workflow_id)
+        owner_user_id, tenant_id = self.workflow_owner_scope(workflow_id)
+        return workflow, owner_user_id, tenant_id, self._item_updated_at.get(workflow_id)
 
     async def save_workflow(
         self,

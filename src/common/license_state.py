@@ -16,6 +16,11 @@ from threading import RLock
 from typing import Any, Mapping, Literal
 from uuid import uuid4
 
+try:  # pragma: no cover - dependency is required by production runtime
+    import redis
+except Exception:  # pragma: no cover - exercised only in minimal test environments
+    redis = None  # type: ignore[assignment]
+
 UTC = timezone.utc
 
 DEFAULT_TRIAL_DAYS = 1
@@ -31,6 +36,7 @@ DEFAULT_EULA_VERSION = "draft-2026-05-08"
 DEFAULT_LOCAL_INSTALLATION_BOOTSTRAP_PATH = "/cloud/local-installations/bootstrap"
 RUNTIME_STATE_CACHE_PREFIX = "license:runtime-state"
 RUNTIME_STATE_CACHE_TTL_SECONDS = 3600
+LOCAL_LICENSE_REDIS_KEY_PREFIX = "license:local-runtime:state"
 _INSTALL_SECRET_CACHE: dict[Path, str] = {}
 _INSTALL_SECRET_LOCK = RLock()
 
@@ -392,6 +398,7 @@ def _cloud_runtime_lease_to_local(
         "tenant_id": str(environment.get("tenantId") or lease.get("tenantId") or ""),
         "user_id": str(environment.get("userId") or lease.get("userId") or ""),
         "cloud_lease_id": str(lease.get("id") or ""),
+        "is_admin": bool(lease.get("isAdmin") is True),
         "license_status": str(lease.get("status") or "active"),
         "allowed_services": allowed_services,
         "entitlements": dict(lease.get("entitlements") or {}),
@@ -408,8 +415,8 @@ def _cloud_runtime_lease_to_local(
     }
 
 
-def _default_state() -> dict[str, Any]:
-    install_secret = ensure_install_secret()
+def _default_state(*, install_secret: str | None = None) -> dict[str, Any]:
+    install_secret = install_secret or ensure_install_secret()
     now = _utc_now()
     allowed_services = _expand_allowed_services(list(PRO_ALLOWED_SERVICES))
     return {
@@ -584,7 +591,7 @@ def _infer_legacy_installed_at(payload: Mapping[str, Any]) -> datetime | None:
 
 @dataclass(slots=True)
 class LocalLicenseManager:
-    path: Path
+    path: Path | None = None
     _lock: RLock = field(init=False, repr=False)
     _cached_state: dict[str, Any] | None = field(init=False, default=None, repr=False)
     _cached_mtime_ns: int | None = field(init=False, default=None, repr=False)
@@ -593,9 +600,23 @@ class LocalLicenseManager:
         default=None,
         repr=False,
     )
+    _redis_client: Any | None = field(init=False, default=None, repr=False)
+    _redis_key: str | None = field(init=False, default=None, repr=False)
 
     def __post_init__(self) -> None:
-        self.path = self.path.expanduser()
+        if self.path is not None:
+            self.path = self.path.expanduser()
+        else:
+            redis_url = str(os.getenv("REDIS_URL") or "").strip()
+            if not redis_url:
+                raise RuntimeError("REDIS_URL is required for local license state")
+            if redis is None:
+                raise RuntimeError("redis dependency is required for local license state")
+            self._redis_client = redis.Redis.from_url(redis_url, decode_responses=True)
+            key_suffix = str(os.getenv("LOCAL_LICENSE_REDIS_KEY") or "").strip()
+            if not key_suffix:
+                key_suffix = platform.node().strip().lower() or "unknown-host"
+            self._redis_key = f"{LOCAL_LICENSE_REDIS_KEY_PREFIX}:{key_suffix}"
         self._lock = RLock()
         self._cached_state = None
         self._cached_mtime_ns = None
@@ -603,10 +624,85 @@ class LocalLicenseManager:
 
     @classmethod
     def default(cls) -> "LocalLicenseManager":
-        return cls(default_license_state_path())
+        # Production authorization is Redis-only. File-backed managers remain
+        # available only when a caller explicitly supplies a test fixture path.
+        return cls()
+
+    def _read_redis_state_unlocked(self) -> dict[str, Any] | None:
+        if self._redis_client is None or not self._redis_key:
+            return None
+        raw = self._redis_client.get(self._redis_key)
+        if not raw:
+            return None
+        try:
+            payload = json.loads(str(raw))
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("local license Redis state is invalid") from exc
+        if not isinstance(payload, dict):
+            raise RuntimeError("local license Redis state is invalid")
+        return payload
+
+    def _migrate_file_state_to_redis_unlocked(self) -> dict[str, Any] | None:
+        """One-time migration; remove local credentials only after Redis writes."""
+
+        if self._redis_client is None:
+            return None
+        state_path = default_license_state_path()
+        _migrate_legacy_license_artifact(state_path)
+        _migrate_legacy_license_artifact(default_install_secret_path(), secret=True)
+        if not state_path.exists():
+            return None
+        try:
+            payload = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("cannot migrate local license state to Redis") from exc
+        if not isinstance(payload, dict):
+            raise RuntimeError("cannot migrate local license state to Redis")
+        secret_path = default_install_secret_path()
+        try:
+            install_secret = secret_path.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise RuntimeError("cannot migrate local license installation secret to Redis") from exc
+        if not install_secret:
+            raise RuntimeError("cannot migrate empty local license installation secret")
+        state = _default_state(install_secret=install_secret)
+        state.update(payload)
+        state["install_secret"] = install_secret
+        self._write_state_unlocked(state)
+        # The successful Redis write is the commit point: no credential file is
+        # retained afterwards, and there is intentionally no file fallback.
+        state_path.unlink(missing_ok=True)
+        secret_path.unlink(missing_ok=True)
+        _legacy_license_state_path().unlink(missing_ok=True)
+        _legacy_install_secret_path().unlink(missing_ok=True)
+        return state
 
     def load_state(self) -> dict[str, Any]:
         with self._lock:
+            if self._redis_client is not None:
+                payload = self._read_redis_state_unlocked()
+                if payload is None:
+                    payload = self._migrate_file_state_to_redis_unlocked()
+                if payload is None:
+                    # Do not derive identity from a file in Redis-only mode.
+                    install_secret = secrets.token_hex(32)
+                    payload = _default_state(install_secret=install_secret)
+                    payload["install_secret"] = install_secret
+                    self._write_state_unlocked(payload)
+                install_secret = str(payload.get("install_secret") or "").strip()
+                if not install_secret:
+                    raise RuntimeError("local license Redis state is missing installation secret")
+                state = _default_state(install_secret=install_secret)
+                state.update(payload)
+                state["allowed_services"] = _expand_allowed_services(list(state.get("allowed_services") or []))
+                state["available_plans"] = build_plan_catalog(state.get("plan_overrides"))
+                state["service_policies"] = _service_policies(list(state.get("allowed_services") or []))
+                self._cache_state_unlocked(state)
+                return _refresh_expiration_state_with_anchor(
+                    state,
+                    install_anchor=self._boot_install_anchor,
+                    require_remote_install_anchor=self._requires_remote_install_anchor(state),
+                )
             _migrate_legacy_license_artifact(self.path)
             try:
                 current_mtime_ns = self.path.stat().st_mtime_ns
@@ -697,6 +793,12 @@ class LocalLicenseManager:
             return mutable
 
     def _write_state_unlocked(self, state: Mapping[str, Any]) -> None:
+        if self._redis_client is not None:
+            if not self._redis_key:
+                raise RuntimeError("local license Redis key is not configured")
+            self._redis_client.set(self._redis_key, json.dumps(dict(state), ensure_ascii=False))
+            return
+        assert self.path is not None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -713,6 +815,10 @@ class LocalLicenseManager:
 
     def _cache_state_unlocked(self, state: Mapping[str, Any]) -> None:
         self._cached_state = dict(state)
+        if self._redis_client is not None:
+            self._cached_mtime_ns = None
+            return
+        assert self.path is not None
         try:
             self._cached_mtime_ns = self.path.stat().st_mtime_ns
         except FileNotFoundError:
@@ -880,6 +986,7 @@ class LocalLicenseManager:
             "activation_required": bool(state.get("activation_required")),
             "allowed_services": list(state.get("allowed_services") or []),
             "runtime_lease_id": runtime_lease.get("cloud_lease_id"),
+            "is_admin": bool(runtime_lease.get("is_admin") is True),
             "user_id": runtime_lease.get("user_id"),
             "tenant_id": runtime_lease.get("tenant_id"),
             "plan_code": runtime_lease.get("plan_code"),
@@ -932,6 +1039,7 @@ class LocalLicenseManager:
                 "allowed_services": list(payload.get("allowed_services") or []),
                 "runtime_lease": {
                     "cloud_lease_id": payload.get("runtime_lease_id"),
+                    "is_admin": bool(payload.get("is_admin") is True),
                     "user_id": payload.get("user_id"),
                     "tenant_id": payload.get("tenant_id"),
                     "plan_code": payload.get("plan_code"),
@@ -1050,6 +1158,7 @@ class LocalLicenseManager:
 
     def snapshot(self) -> dict[str, Any]:
         state = self.load_state()
+        state.pop("install_secret", None)
         cloud_authorization = dict(state.get("cloud_authorization") or {})
         if cloud_authorization.get("session_token"):
             cloud_authorization["session_token"] = None

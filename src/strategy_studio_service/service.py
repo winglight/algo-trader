@@ -926,6 +926,14 @@ class StrategyStudioService:
             return False
         return True
 
+    async def workflow_owner_scope_async(self, workflow_id: str) -> tuple[str, str]:
+        if self._workflow_store is None:
+            return self.workflow_owner_scope(workflow_id)
+        _workflow, owner_user_id, tenant_id, _updated_at = (
+            await self._workflow_store.get_workflow_from_repository(workflow_id)
+        )
+        return owner_user_id, tenant_id
+
     def workflow_owner_scope(self, workflow_id: str) -> tuple[str, str]:
         if self._workflow_store is not None:
             self._workflow_store.get_workflow(workflow_id)
@@ -1159,20 +1167,30 @@ class StrategyStudioService:
         )
 
     async def get_workflow_detail(self, workflow_id: str, *, include_runs: bool = False) -> StrategyStudioWorkflowDetailResponse:
+        if self._workflow_store is not None:
+            workflow, owner_user_id, tenant_id, updated_at = (
+                await self._workflow_store.get_workflow_from_repository(workflow_id)
+            )
+            version_number, version_updated_at = await self._workflow_store.get_current_version_state(workflow_id)
+            return StrategyStudioWorkflowDetailResponse(
+                workflow=workflow,
+                ownerUserId=owner_user_id,
+                tenantId=tenant_id,
+                binding=(
+                    self._binding_store.get_binding(workflow_id)
+                    if self._binding_store is not None
+                    else StrategyStudioBinding()
+                ),
+                workflowRuns=(self._run_store.list_runs(workflow_id) if include_runs and self._run_store is not None else {}),
+                updatedAt=version_updated_at or updated_at,
+                versionNumber=version_number,
+                activeVersionNumber=version_number,
+                latestVersionNumber=version_number,
+                isActiveVersion=True,
+                isLatestVersion=True,
+            )
         detail = self.get_workflow(workflow_id, include_runs=include_runs)
-        if self._workflow_store is None:
-            return detail
-        version_number, updated_at = await self._workflow_store.get_current_version_state(workflow_id)
-        return detail.model_copy(
-            update={
-                "version_number": version_number,
-                "active_version_number": version_number,
-                "latest_version_number": version_number,
-                "is_active_version": True,
-                "is_latest_version": True,
-                "updated_at": updated_at,
-            }
-        )
+        return detail
 
     def get_workflow_node_config_projection(self, workflow_id: str) -> StrategyStudioWorkflowNodeConfigProjectionResponse:
         workflow = self._get_workflow_draft(workflow_id)
@@ -1192,7 +1210,7 @@ class StrategyStudioService:
         workflow_id: str,
         version: int,
     ) -> StrategyStudioWorkflowDetailResponse:
-        current_detail = self.get_workflow(workflow_id)
+        current_detail = await self.get_workflow_detail(workflow_id)
         if self._workflow_store is None:
             if version != 1:
                 raise KeyError(workflow_id)
@@ -1256,7 +1274,10 @@ class StrategyStudioService:
         page: int = 1,
         page_size: int = 10,
     ) -> StrategyStudioWorkflowVersionListResponse:
-        self._find_workflow(workflow_id)
+        if self._workflow_store is not None:
+            await self._workflow_store.get_workflow_from_repository(workflow_id)
+        else:
+            self._find_workflow(workflow_id)
         if self._workflow_store is None:
             return StrategyStudioWorkflowVersionListResponse(workflowId=workflow_id, page=page, pageSize=page_size, total=0, items=[])
         items, total = await self._workflow_store.list_workflow_versions(
@@ -4740,6 +4761,19 @@ class StrategyStudioService:
             workflow=workflow,
             spec=context.strategy_spec,
             context_id=context.context_id,
+        )
+
+    async def get_strategy_spec_summary_for_workflow(
+        self,
+        *,
+        workflow_id: str,
+    ) -> StrategyStudioSpecSummaryResponse:
+        detail = await self.get_workflow_detail(workflow_id)
+        spec = self._build_strategy_spec(detail.workflow)
+        return self._build_spec_summary(
+            workflow=detail.workflow,
+            spec=spec,
+            context_id=f"user-workflows-{detail.owner_user_id}",
         )
 
     async def get_strategy_spec_summary_for_version(

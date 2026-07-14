@@ -8523,12 +8523,14 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const renderServerCalculatedDistance = (value: unknown): string => {
     const distance = asRecord(value);
     const parts: string[] = [];
-    const points = Number(distance.points);
-    const percent = Number(distance.percentOfEntry);
-    const atrMultiple = Number(distance.atrMultiple);
-    if (Number.isFinite(points)) parts.push(`${formatDecimalNumber(points)} points`);
-    if (Number.isFinite(percent)) parts.push(`${formatDecimalNumber(percent)}% of entry`);
-    if (Number.isFinite(atrMultiple)) parts.push(`${formatDecimalNumber(atrMultiple)} ATR`);
+    const appendDistance = (rawValue: unknown, suffix: string) => {
+      if (rawValue === null || rawValue === undefined || rawValue === '') return;
+      const numericValue = Number(rawValue);
+      if (Number.isFinite(numericValue)) parts.push(`${formatDecimalNumber(numericValue)}${suffix}`);
+    };
+    appendDistance(distance.points, ' points');
+    appendDistance(distance.percentOfEntry, '% of entry');
+    appendDistance(distance.atrMultiple, ' ATR');
     return parts.join(' · ') || 'Unavailable';
   };
   const renderEeRuleCalculation = (ruleId: string): ReactNode => {
@@ -8538,12 +8540,12 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     }
     if (isHardStopRuleId(ruleId)) {
       const hardStop = asRecord(eeCalculationPreview.hardStop);
-      return <p className={styles.mutedText}>Server-calculated distance from entry: {renderServerCalculatedDistance(hardStop.distance)}</p>;
+      return <p className={styles.mutedText}>Hard stop is {renderServerCalculatedDistance(hardStop.distance)} below/above from the entry price.</p>;
     }
     if (ruleId === 'take_profit.rr') {
       const takeProfit = asRecord(eeCalculationPreview.takeProfitRR);
       return Object.keys(takeProfit).length
-        ? <p className={styles.mutedText}>Server-calculated TP distance from entry: {renderServerCalculatedDistance(takeProfit.distance)}</p>
+        ? <p className={styles.mutedText}>TP is {renderServerCalculatedDistance(takeProfit.distance)} above/below from the entry price.</p>
         : null;
     }
     if (ruleId === 'trailing_stop.atr') {
@@ -8552,9 +8554,9 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       const fromLatest = asRecord(trailing.fromLatestPrice);
       return Object.keys(trailing).length ? (
         <p className={styles.mutedText}>
-          Server-calculated activation from entry: {renderServerCalculatedDistance(activation.distance)}<br />
-          Server-calculated trail stop distance from latest price: {renderServerCalculatedDistance(fromLatest.trailingStopDistance)}<br />
-          Server-calculated trail TP distance from latest price: {renderServerCalculatedDistance(fromLatest.trailingTakeProfitDistance)}
+          Trailing ATR activates when price is {renderServerCalculatedDistance(activation.distance)} above/below from the entry price.<br />
+          Trail stop is {renderServerCalculatedDistance(fromLatest.trailingStopDistance)} below/above from the latest price.<br />
+          Trail TP is {renderServerCalculatedDistance(fromLatest.trailingTakeProfitDistance)} above/below from the latest price.
         </p>
       ) : null;
     }

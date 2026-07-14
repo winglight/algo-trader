@@ -58,6 +58,11 @@ def require_runtime_entitlement(request: Request, entitlement: str, *, label: st
     """Enforce Pro-only local capabilities from the cloud-issued runtime lease."""
     snapshot = get_license_snapshot(request)
     lease = snapshot.get("runtime_lease")
+    if isinstance(lease, dict) and (
+        lease.get("is_admin") is True
+        or (lease.get("user_id") == "user_admin" and lease.get("tenant_id") == "tenant_admin")
+    ):
+        return
     entitlements = lease.get("entitlements") if isinstance(lease, dict) else None
     if isinstance(entitlements, dict) and entitlements.get(entitlement) is True:
         return

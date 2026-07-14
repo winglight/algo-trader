@@ -594,6 +594,21 @@ def _require_workflow_owner(request: Request, workflow_id: str) -> tuple[str, st
     return owner_user_id, tenant_id
 
 
+async def _ensure_workflow_owner(request: Request, workflow_id: str) -> tuple[str, str]:
+    service = _get_service(request)
+    owner_user_id, tenant_id = _cloud_owner_scope(request)
+    direct_scope_lookup = getattr(service, "workflow_owner_scope_async", None)
+    if direct_scope_lookup is None:
+        return _require_workflow_owner(request, workflow_id)
+    try:
+        workflow_owner_user_id, workflow_tenant_id = await direct_scope_lookup(workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+    if workflow_owner_user_id != owner_user_id or workflow_tenant_id != tenant_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found")
+    return owner_user_id, tenant_id
+
+
 def _with_worker_context(
     payload: StrategyStudioWorkflowRunRequest,
     request: Request,
@@ -907,7 +922,7 @@ async def get_workflow(
     include_runs: bool = False,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return _safe_workflow_detail(await _get_service(request).get_workflow_detail(workflow_id, include_runs=include_runs))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
@@ -924,7 +939,7 @@ async def list_workflow_versions(
     page_size: int = 10,
 ) -> StrategyStudioWorkflowVersionListResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return await _get_service(request).list_workflow_versions(
             workflow_id,
             page=page,
@@ -944,7 +959,7 @@ async def get_workflow_version(
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return _safe_workflow_detail(await _get_service(request).get_workflow_version_detail(workflow_id, version))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow version not found") from exc
@@ -1442,16 +1457,17 @@ async def get_strategy_spec_summary(
         if version is not None:
             if not workflow_id:
                 raise ValueError("workflow_id is required when version is provided")
-            _require_workflow_owner(request, workflow_id)
+            await _ensure_workflow_owner(request, workflow_id)
             return await _get_service(request).get_strategy_spec_summary_for_version(
                 workflow_id=workflow_id,
                 version=version,
             )
         if workflow_id:
-            _require_workflow_owner(request, workflow_id)
-        return _get_service(request).get_strategy_spec_summary(
-            workflow_id=workflow_id,
-        )
+            await _ensure_workflow_owner(request, workflow_id)
+            direct_summary = getattr(_get_service(request), "get_strategy_spec_summary_for_workflow", None)
+            if direct_summary is not None:
+                return await direct_summary(workflow_id=workflow_id)
+        return _get_service(request).get_strategy_spec_summary(workflow_id=workflow_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
     except ValueError as exc:

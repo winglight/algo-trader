@@ -1013,7 +1013,7 @@ def test_legacy_license_state_without_install_timestamps_expires_from_persisted_
     assert manager.is_service_allowed("orders") is False
     assert manager.is_service_allowed("api") is True
 
-def test_default_license_artifacts_migrate_from_legacy_logs_directory(
+def test_default_license_artifacts_migrate_from_legacy_logs_directory_to_redis(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -1021,6 +1021,7 @@ def test_default_license_artifacts_migrate_from_legacy_logs_directory(
 
     monkeypatch.delenv("ATI_LICENSE_STATE_PATH", raising=False)
     monkeypatch.delenv("ATI_LICENSE_INSTALL_SECRET_PATH", raising=False)
+    monkeypatch.setenv("REDIS_URL", "redis://license-test")
     monkeypatch.setattr(license_state, "_project_root", lambda: tmp_path)
     license_state._INSTALL_SECRET_CACHE.clear()
     legacy_dir = tmp_path / "logs"
@@ -1040,15 +1041,29 @@ def test_default_license_artifacts_migrate_from_legacy_logs_directory(
         encoding="utf-8",
     )
 
+    class _FakeRedis:
+        values: dict[str, str] = {}
+
+        def get(self, key: str) -> str | None:
+            return self.values.get(key)
+
+        def set(self, key: str, value: str) -> None:
+            self.values[key] = value
+
+    redis_client = _FakeRedis()
+    monkeypatch.setattr(license_state.redis.Redis, "from_url", lambda *_args, **_kwargs: redis_client)
     manager = LocalLicenseManager.default()
     state = manager.load_state()
 
-    assert manager.path == tmp_path / "data/license/license_state.json"
+    assert manager.path is None
     assert state["install_id"] == "inst_existing"
     assert state["environment_id"] == "env_existing"
-    assert (tmp_path / "data/license/license_state.json").exists()
-    assert license_state.ensure_install_secret() == legacy_secret
-    assert (tmp_path / "data/license/install_secret").read_text(encoding="utf-8") == legacy_secret
+    assert state["install_secret"] == legacy_secret
+    assert not (tmp_path / "data/license/license_state.json").exists()
+    assert not (tmp_path / "data/license/install_secret").exists()
+    assert not (legacy_dir / "license_state.json").exists()
+    assert not (legacy_dir / "license_install_secret").exists()
+    assert manager.snapshot().get("install_secret") is None
 
 
 def test_runtime_lease_cache_refreshes_redis_ttl_after_cloud_update(tmp_path: Path) -> None:

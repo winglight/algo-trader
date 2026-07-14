@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from src.common.schemas import StrategySpecDocument
 from src.strategy_spec_service.repository import StrategySpecRepository
 
 
@@ -68,3 +69,28 @@ def test_hydrate_deployment_row_uses_deployment_version_not_id() -> None:
     assert row["deployment_version"] == 2
     assert row["package_name"] == "Alpha Strategy"
     assert row["version_no"] == 3
+
+
+def test_strategy_spec_ignores_unknown_persisted_risk_and_ee_fields() -> None:
+    spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "wf-fallback", "name": "Fallback compatibility"},
+            "riskManagementSpec": {
+                "fallbackPolicy": {
+                    "whenRuleUnsupported": "reject_spec",
+                    "emitAuditEvent": True,
+                },
+            },
+            "exitEngineSpec": {
+                "strategyEESpec": {"layers": {"risk": [], "profit": [], "state": []}},
+                "legacyAssetEESpec": {"schemaVersion": "legacy_asset_ee.v1"},
+                "fallbackPolicy": {"whenStrategyEEMissing": "use_legacy_asset_ee"},
+            },
+        }
+    )
+
+    payload = spec.model_dump(by_alias=True, exclude_none=True)
+
+    assert "fallbackPolicy" not in payload["riskManagementSpec"]
+    assert "legacyAssetEESpec" not in payload["exitEngineSpec"]
+    assert "fallbackPolicy" not in payload["exitEngineSpec"]
