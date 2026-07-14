@@ -1244,6 +1244,12 @@ class StudioBacktestRunner:
             interval_seconds = max(self._timeframe_seconds(request.timeframe), 1)
             estimated_bars = int(math.ceil((request.end_time - request.start_time).total_seconds() / interval_seconds)) + 1
             if estimated_bars > self._configured_full_workflow_signal_max_bars() > 0:
+                # Virtual chunks load their own bars and publish their own progress.  Do
+                # not leave the initial loading heartbeat running: it would otherwise
+                # overwrite the completed result with a stale loading message.
+                loading_done.set()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await loading_heartbeat
                 state.summary.total_bars = estimated_bars
                 state.summary.status_message = "Planning internal backtest batches."
                 await self._persist_run_now(run_id)
@@ -1473,6 +1479,12 @@ class StudioBacktestRunner:
             )
             session.position = None
             await self._persist_pending_trades(run_id)
+        if session is not None:
+            # The initial total is a wall-clock estimate used to plan chunks.  It
+            # includes weekends and market-closed intervals, so publish the actual
+            # replay count once every loaded chunk has finished.
+            state.summary.processed_bars = session.processed_bars
+            state.summary.total_bars = session.processed_bars
 
     def _virtual_chunk_windows(
         self,

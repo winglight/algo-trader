@@ -762,6 +762,7 @@ function StudioResearchInboxPage({
   const [manualInputTarget, setManualInputTarget] = useState<StudioResearchSource | null>(null);
   const [pinescriptModalOpen, setPinescriptModalOpen] = useState(false);
   const [subtitleModalOpen, setSubtitleModalOpen] = useState(false);
+  const [subtitleProgressModalOpen, setSubtitleProgressModalOpen] = useState(false);
   const [jsonModalOpen, setJsonModalOpen] = useState(false);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
   const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
@@ -784,6 +785,10 @@ function StudioResearchInboxPage({
   const sourceManualInputModalDismiss = useTopModalDismiss(Boolean(manualInputTarget), () => setManualInputTarget(null));
   const pinescriptModalDismiss = useTopModalDismiss(pinescriptModalOpen, () => setPinescriptModalOpen(false));
   const subtitleModalDismiss = useTopModalDismiss(subtitleModalOpen, () => setSubtitleModalOpen(false));
+  const subtitleProgressModalDismiss = useTopModalDismiss(
+    subtitleProgressModalOpen,
+    () => setSubtitleProgressModalOpen(false)
+  );
   const jsonModalDismiss = useTopModalDismiss(jsonModalOpen, () => setJsonModalOpen(false));
   const noteModalDismiss = useTopModalDismiss(noteModalOpen, () => setNoteModalOpen(false));
   const duplicateModalDismiss = useTopModalDismiss(duplicateModalOpen, () => setDuplicateModalOpen(false));
@@ -1777,6 +1782,7 @@ function StudioResearchInboxPage({
     onCreditAction?.();
     setError(null);
     setFeedback(null);
+    setSubtitleProgressModalOpen(true);
     setGeneratingSubtitlesId(source.sourceId);
     setSubtitleJobs((current) => ({
       ...current,
@@ -2541,7 +2547,7 @@ function StudioResearchInboxPage({
                           onClick={() => void generateSubtitles(selected)}
                           disabled={generatingSubtitlesId === selected.sourceId}
                         >
-                          {generatingSubtitlesId === selected.sourceId ? 'Generating...' : 'Generate Sub'} <CreditCostMark estimateKey="research_subtitles" estimates={studioCloudConfig?.creditEstimates} />
+                          Generate Sub <CreditCostMark estimateKey="research_subtitles" estimates={studioCloudConfig?.creditEstimates} />
                         </button>
                       ) : null}
                     </div>
@@ -2715,6 +2721,35 @@ function StudioResearchInboxPage({
             <pre className={styles.subtitleCode}>{selectedSubtitleText || 'No subtitles saved.'}</pre>
             <div className={styles.modalActions}>
               <button type="button" onClick={() => setSubtitleModalOpen(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {selected && subtitleProgressModalOpen ? (
+        <div className={styles.modalBackdrop} role="presentation" onClick={subtitleProgressModalDismiss.handleBackdropClick}>
+          <div className={styles.modal}>
+            <div className={styles.modalHeader}>
+              <h3>Subtitle Generation Progress</h3>
+              <button type="button" aria-label="Close" onClick={() => setSubtitleProgressModalOpen(false)}>×</button>
+            </div>
+            <div className={styles.metaGrid}>
+              <span>Idea</span>
+              <strong>{selected.title}</strong>
+              <span>Source ID</span>
+              <strong>{selected.sourceId}</strong>
+              <span>Status</span>
+              <strong>{selectedSubtitleJob ? subtitleStatusLabel(selectedSubtitleJob.status) : 'Preparing'}</strong>
+              <span>Updated</span>
+              <strong>{selectedSubtitleJob ? formatDateTime(selectedSubtitleJob.updatedAt) : '-'}</strong>
+            </div>
+            <div className={styles.evaluationProgressPanel}>
+              <span className={selectedSubtitleJob ? subtitleStatusClass(selectedSubtitleJob.status) : styles.subtitleStatusRunning}>
+                {selectedSubtitleJob ? subtitleStatusLabel(selectedSubtitleJob.status) : 'Preparing'}
+              </span>
+              <p>{selectedSubtitleJob?.message || 'Sending subtitle generation request...'}</p>
+            </div>
+            <div className={styles.modalActions}>
+              <button type="button" onClick={() => setSubtitleProgressModalOpen(false)}>Close</button>
             </div>
           </div>
         </div>

@@ -1834,6 +1834,35 @@ async def list_orders(
     }
 
 
+@router.get(
+    "/orders/spec-daily-metrics",
+    summary="Retrieve current New York trading-day totals for SPEC deployments",
+)
+async def get_spec_daily_metrics(
+    request: Request,
+    deployment_ids: List[int] = Query(default_factory=list, description="SPEC deployment ids"),
+) -> dict[str, Any]:
+    repository = _get_repository(request)
+    now = datetime.now(timezone.utc).astimezone(_MARKET_TZ)
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    metrics = await repository.list_spec_deployment_daily_metrics(
+        deployment_ids,
+        start_at=day_start.astimezone(timezone.utc),
+        end_at=(day_start + timedelta(days=1)).astimezone(timezone.utc),
+    )
+    return {
+        "items": [
+            {
+                "deploymentId": item["deployment_id"],
+                "dailyPnl": item["daily_pnl"],
+                "dailyTrades": item["daily_trades"],
+            }
+            for item in metrics
+        ],
+        "tradingDate": day_start.date().isoformat(),
+    }
+
+
 @router.get("/orders/{order_id:int}", summary="Retrieve a single order")
 async def get_order(order_id: int, request: Request) -> dict[str, Any]:
     repository = _get_repository(request)

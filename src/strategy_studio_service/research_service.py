@@ -412,12 +412,22 @@ class StudioResearchService:
     ) -> StudioResearchSourceSummary:
         source_type = self._infer_source_type_from_url(url)
         owner = owner_user_id or self._user_id or "guest"
-        existing = await self._repository.find_source_by_url(
-            url,
-            tenant_id=self._tenant_id,
-            user_id=self._user_id,
-            owner_user_id=owner,
-        )
+        source_identity_key = self._source_identity_key(source_type, url)
+        if source_identity_key:
+            existing = await self._repository.find_source_by_identity_key(
+                source_type=source_type,
+                source_identity_key=source_identity_key,
+                tenant_id=self._tenant_id,
+                user_id=self._user_id,
+                owner_user_id=owner,
+            )
+        else:
+            existing = await self._repository.find_source_by_url(
+                url,
+                tenant_id=self._tenant_id,
+                user_id=self._user_id,
+                owner_user_id=owner,
+            )
         requested_at = datetime.now(UTC).isoformat()
         if existing is not None and settings.dedup.enabled:
             source_id = str(existing.get("sourceId") or "")
@@ -447,6 +457,7 @@ class StudioResearchService:
                 "source_type": source_type,
                 "title": self._placeholder_title_from_url(source_type, url),
                 "url": url,
+                "source_identity_key": source_identity_key,
                 "author": None,
                 "published_at": None,
                 "collected_at": datetime.now(UTC).replace(tzinfo=None),
@@ -2032,7 +2043,18 @@ class StudioResearchService:
         owner_user_id: str,
     ) -> tuple[str | None, str]:
         candidate_url = str(candidate.get("url") or "").strip()
-        if candidate_url:
+        source_identity_key = self._source_identity_key(source_type, candidate_url)
+        if source_identity_key:
+            existing_by_identity = await self._repository.find_source_by_identity_key(
+                source_type=source_type,
+                source_identity_key=source_identity_key,
+                tenant_id=self._tenant_id,
+                user_id=self._user_id,
+                owner_user_id=owner_user_id,
+            )
+            if existing_by_identity is not None:
+                return str(existing_by_identity.get("sourceId") or ""), "duplicate"
+        elif candidate_url:
             existing_by_url = await self._repository.find_source_by_url(
                 candidate_url,
                 tenant_id=self._tenant_id,
@@ -2080,6 +2102,7 @@ class StudioResearchService:
                 "source_type": source_type,
                 "title": str(candidate.get("title") or "Collected Strategy Idea")[:512],
                 "url": candidate.get("url"),
+                "source_identity_key": source_identity_key,
                 "author": candidate.get("author"),
                 "published_at": candidate.get("published_at"),
                 "collected_at": datetime.now(UTC).replace(tzinfo=None),
@@ -5165,6 +5188,40 @@ class StudioResearchService:
             return url
         video_id = self._youtube_video_id(url)
         return f"https://www.youtube.com/watch?v={video_id}" if video_id else url
+
+    @classmethod
+    def _source_identity_key(cls, source_type: str, url: str) -> str | None:
+        """Return the platform-owned identity used for durable source de-duplication."""
+        normalized_url = str(url or "").strip()
+        if not normalized_url:
+            return None
+        if source_type == "youtube":
+            video_id = cls._youtube_video_id(normalized_url)
+            return f"youtube:{video_id.lower()}" if video_id else None
+        if source_type == "github":
+            repository = cls._parse_github_repo_url(normalized_url)
+            if repository is None:
+                return None
+            owner, name = repository
+            return f"github:{owner.lower()}/{name.lower()}"
+        if source_type == "tradingview":
+            idea_key = cls._tradingview_idea_key(normalized_url)
+            return f"tradingview:{idea_key.lower()}" if idea_key else None
+        if source_type == "reddit":
+            parsed = urlparse(normalized_url)
+            hostname = (parsed.hostname or "").lower()
+            parts = [part for part in parsed.path.split("/") if part]
+            post_id: str | None = None
+            if hostname == "redd.it" and parts:
+                post_id = parts[0]
+            else:
+                for index, part in enumerate(parts[:-1]):
+                    if part.lower() == "comments":
+                        post_id = parts[index + 1]
+                        break
+            if post_id and re.fullmatch(r"[a-z0-9]+", post_id, flags=re.IGNORECASE):
+                return f"reddit:{post_id.lower()}"
+        return None
 
     def _enrich_youtube_candidate_with_subtitles(self, candidate: dict[str, Any]) -> dict[str, Any]:
         url = str(candidate.get("url") or "").strip()

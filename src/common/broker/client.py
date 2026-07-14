@@ -583,6 +583,12 @@ class BrokerRunnerClient:
         text = str(message or "Broker runner request failed")
         if code in {"dom_not_supported", "options_trading_not_supported", "unsupported_broker_capability"}:
             raise BrokerCapabilityError(text, code=str(code), details=details)
+        # A broker-runner 503 means the runner is reachable but its upstream
+        # broker session is not.  Preserve that distinction for callers so a
+        # temporary IB disconnect is surfaced as 503, rather than being
+        # treated as a contract/business failure (or an unhandled 500).
+        if response.status_code == 503 or code == "broker_connection_error":
+            raise BrokerConnectionError(text, details=details)
         if isinstance(code, str) and ("order" in code or response.status_code == 400):
             raise BrokerOrderError(text, code=code, details=details)
         if isinstance(code, str):

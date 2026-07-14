@@ -235,6 +235,22 @@ def _get_orders_client(request: Request) -> OrderServiceClient:
     return client
 
 
+@router.get("/spec-daily-metrics", summary="Get current SPEC card totals")
+async def get_spec_daily_metrics(
+    request: Request,
+    deployment_ids: list[int] = Query(default_factory=list),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_orders_client(request)
+    try:
+        payload = await client.get_spec_daily_metrics(deployment_ids)
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return payload if isinstance(payload, dict) else {"items": []}
+
+
 def _handle_response_error(exc: OrderServiceResponseError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=exc.detail)
 

@@ -141,6 +141,102 @@ class OrderRepository(BaseRepository):
         "is_deleted",
     )
 
+    async def get_spec_deployment_daily_metrics(
+        self, deployment_id: int, *, start_at: datetime, end_at: datetime
+    ) -> dict[str, float | int]:
+        """Return filled-order totals for a deployment within UTC day bounds."""
+        available = await self._get_available_columns()
+        if not {"deployment_id", "status", "created_at"}.issubset(available):
+            return {"daily_pnl": 0.0, "daily_trades": 0}
+        timestamp_candidates = [
+            column
+            for column in ("executed_at", "updated_at", "created_at")
+            if column in available
+        ]
+        timestamp_expression = f"COALESCE({', '.join(timestamp_candidates)})"
+        pnl_candidates = [
+            column for column in ("realized_pnl", "pnl") if column in available
+        ]
+        deleted_clause = (
+            " AND COALESCE(is_deleted, 0) = 0" if "is_deleted" in available else ""
+        )
+        pnl_sql = (
+            f"COALESCE(SUM(COALESCE({', '.join(pnl_candidates)}, 0)), 0)"
+            if pnl_candidates
+            else "0"
+        )
+        row = await self.fetch_one(
+            f"""
+            SELECT {pnl_sql} AS daily_pnl, COUNT(*) AS daily_trades
+            FROM orders
+            WHERE deployment_id = ? AND status = ?
+              AND {timestamp_expression} >= ? AND {timestamp_expression} < ?{deleted_clause}
+            """,
+            (deployment_id, OrderStatus.FILLED.value, start_at, end_at),
+        )
+        return {
+            "daily_pnl": float((row or {}).get("daily_pnl") or 0.0),
+            "daily_trades": int((row or {}).get("daily_trades") or 0),
+        }
+
+    async def list_spec_deployment_daily_metrics(
+        self, deployment_ids: Sequence[int], *, start_at: datetime, end_at: datetime
+    ) -> list[dict[str, float | int]]:
+        """Return settled-order totals for the requested SPEC deployments."""
+        normalized_ids = sorted({int(value) for value in deployment_ids if int(value) > 0})
+        if not normalized_ids:
+            return []
+        available = await self._get_available_columns()
+        if not {"deployment_id", "status", "created_at"}.issubset(available):
+            return [
+                {"deployment_id": deployment_id, "daily_pnl": 0.0, "daily_trades": 0}
+                for deployment_id in normalized_ids
+            ]
+        timestamp_candidates = [
+            column
+            for column in ("executed_at", "updated_at", "created_at")
+            if column in available
+        ]
+        timestamp_expression = f"COALESCE({', '.join(timestamp_candidates)})"
+        pnl_candidates = [
+            column for column in ("realized_pnl", "pnl") if column in available
+        ]
+        pnl_sql = (
+            f"COALESCE(SUM(COALESCE({', '.join(pnl_candidates)}, 0)), 0)"
+            if pnl_candidates
+            else "0"
+        )
+        deleted_clause = (
+            " AND COALESCE(is_deleted, 0) = 0" if "is_deleted" in available else ""
+        )
+        placeholders = ", ".join("?" for _ in normalized_ids)
+        rows = await self.fetch_all(
+            f"""
+            SELECT deployment_id, {pnl_sql} AS daily_pnl, COUNT(*) AS daily_trades
+            FROM orders
+            WHERE deployment_id IN ({placeholders}) AND status = ?
+              AND {timestamp_expression} >= ? AND {timestamp_expression} < ?{deleted_clause}
+            GROUP BY deployment_id
+            """,
+            (*normalized_ids, OrderStatus.FILLED.value, start_at, end_at),
+        )
+        metrics_by_id = {
+            int(row["deployment_id"]): {
+                "deployment_id": int(row["deployment_id"]),
+                "daily_pnl": float(row.get("daily_pnl") or 0.0),
+                "daily_trades": int(row.get("daily_trades") or 0),
+            }
+            for row in rows
+            if row.get("deployment_id") is not None
+        }
+        return [
+            metrics_by_id.get(
+                deployment_id,
+                {"deployment_id": deployment_id, "daily_pnl": 0.0, "daily_trades": 0},
+            )
+            for deployment_id in normalized_ids
+        ]
+
     def __init__(
         self,
         session_factory,

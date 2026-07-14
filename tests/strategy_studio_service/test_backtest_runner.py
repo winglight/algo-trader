@@ -17,7 +17,7 @@ from src.strategy_studio_service.monte_carlo_runner import StudioMonteCarloRunne
 from src.strategy_studio_service.monte_carlo_inputs import build_backtest_monte_carlo_input
 from src.strategy_studio_service.monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
 from src.strategy_studio_service.simulation_schemas import StudioSimulationRunCreateRequest
-from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _BacktestMarketData, _BarSubscription, _FAST_SIGNAL_WORKFLOW_NODE_TYPES, _OpenPosition
+from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _BacktestMarketData, _BarSubscription, _FAST_SIGNAL_WORKFLOW_NODE_TYPES, _OpenPosition, _ReplaySession
 from src.strategy_studio_service.backtest_schemas import (
     StudioBacktestBatchCreateRequest,
     StudioBacktestCompareRequest,
@@ -1154,6 +1154,79 @@ def test_daily_coverage_rejects_missing_trading_dates_but_not_market_holiday() -
 def test_virtual_chunk_status_prefix_is_retained_for_heartbeat_updates() -> None:
     state = SimpleNamespace(virtual_chunk_index=89, virtual_chunk_total=211)
     assert StudioBacktestRunner._virtual_chunk_status_prefix(state) == "Internal batch 89/211 · "
+
+
+def test_virtual_backtest_replaces_wall_clock_estimate_with_replayed_bar_count() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    start = datetime(2026, 1, 2, tzinfo=UTC)
+    request = _request(start)
+    summary = StudioBacktestRunSummary(
+        runId="sbt_virtual_actual_count",
+        workflowId=request.workflow_id,
+        strategyName="Virtual actual count",
+        symbols=request.symbols,
+        timeframe=request.timeframe,
+        status="running",
+        progress=0.08,
+        totalBars=999,
+        createdAt=start,
+        updatedAt=start,
+    )
+    state = SimpleNamespace(
+        summary=summary,
+        report_bars=[],
+        virtual_chunk_index=0,
+        virtual_chunk_total=0,
+    )
+    first_bars = [
+        {"timestamp": start, "close": 1.0},
+        {"timestamp": start + timedelta(minutes=5), "close": 2.0},
+    ]
+    second_bars = [{"timestamp": start + timedelta(minutes=10), "close": 3.0}]
+    market_data = iter(
+        [
+            _BacktestMarketData(primary_symbol="MNQ", primary_timeframe="5m", primary_bars=first_bars),
+            _BacktestMarketData(primary_symbol="MNQ", primary_timeframe="5m", primary_bars=second_bars),
+        ]
+    )
+
+    runner._state = lambda _run_id: state  # type: ignore[method-assign]
+    runner._configured_full_workflow_signal_max_bars = lambda: 2  # type: ignore[method-assign]
+    runner._derive_bar_subscriptions = lambda _workflow, _request: []  # type: ignore[method-assign]
+    runner._virtual_chunk_windows = lambda _request, _subscriptions, *, limit: [  # type: ignore[method-assign]
+        (start, start + timedelta(minutes=5)),
+        (start + timedelta(minutes=10), start + timedelta(minutes=10)),
+    ]
+
+    async def load_market_data(*_args, **_kwargs):
+        return next(market_data)
+
+    async def replay(_run_id, _workflow, loaded, _ee_spec, session=None, **_kwargs):
+        processed = (session.processed_bars if session is not None else 0) + len(loaded.primary_bars)
+        return _ReplaySession(cash=0.0, point_value=1.0, equity_peak=0.0, processed_bars=processed)
+
+    async def noop(*_args, **_kwargs):
+        return None
+
+    runner._load_market_data = load_market_data  # type: ignore[method-assign]
+    runner._replay = replay  # type: ignore[method-assign]
+    runner._append_log = noop  # type: ignore[method-assign]
+    runner._persist_run_now = noop  # type: ignore[method-assign]
+    runner._notify = noop  # type: ignore[method-assign]
+    runner._persist_pending_trades = noop  # type: ignore[method-assign]
+
+    asyncio.run(
+        runner._replay_virtual_chunks(
+            "sbt_virtual_actual_count",
+            SimpleNamespace(),
+            request,
+            None,
+            total_bars=999,
+        )
+    )
+
+    assert summary.processed_bars == 3
+    assert summary.total_bars == 3
 
 
 def test_full_workflow_keeps_same_bar_entry_and_exit_candidates() -> None:

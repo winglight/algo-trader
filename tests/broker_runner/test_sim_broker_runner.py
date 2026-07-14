@@ -8,7 +8,7 @@ from src.broker_adapters.sim import create_adapter
 from src.broker_runner.application import create_app
 from src.common.broker.dto import FutureOrderRequest
 from src.common.broker.client import BrokerRunnerClient
-from src.common.broker.errors import BrokerCapabilityError
+from src.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
 from src.ib.exceptions import IBConnectionError, IBMarketDataError
 
 
@@ -68,6 +68,44 @@ def test_client_preserves_dom_capability_error_code() -> None:
         BrokerRunnerClient._handle_response(response)
 
     assert exc_info.value.code == "dom_not_supported"
+
+
+def test_client_preserves_broker_runner_service_unavailable() -> None:
+    response = httpx.Response(
+        503,
+        json={
+            "code": "broker_connection_error",
+            "message": "IB contract qualification timed out",
+            "details": {"operation": "stream_historical_bars"},
+        },
+    )
+
+    with pytest.raises(BrokerConnectionError) as exc_info:
+        BrokerRunnerClient._handle_response(response)
+
+    assert exc_info.value.code == "broker_connection_error"
+    assert exc_info.value.details["status_code"] == 503
+
+
+def test_historical_bar_stream_broker_disconnect_returns_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def raise_connection_error(*_args, **_kwargs):
+        raise BrokerConnectionError("IB contract qualification timed out")
+
+    monkeypatch.setattr(
+        "src.broker_adapters.sim.adapter.SimBrokerAdapter.stream_historical_bars",
+        raise_connection_error,
+    )
+
+    with TestClient(create_app()) as client:
+        response = client.post(
+            "/broker/streams/historical-bars",
+            json={"contract": {"symbol": "MNQ"}},
+        )
+
+    assert response.status_code == 503
+    assert response.json()["code"] == "broker_connection_error"
 
 
 @pytest.mark.asyncio

@@ -92,6 +92,7 @@ class StudioResearchRepository(BaseRepository):
                 source_type VARCHAR(64) NOT NULL,
                 title VARCHAR(512) NOT NULL,
                 url TEXT NULL,
+                source_identity_key VARCHAR(255) NULL,
                 author VARCHAR(255) NULL,
                 published_at DATETIME NULL,
                 collected_at DATETIME NOT NULL,
@@ -111,14 +112,18 @@ class StudioResearchRepository(BaseRepository):
                 KEY idx_studio_strategy_sources_status (processing_status),
                 KEY idx_studio_strategy_sources_scope_owner (tenant_id, owner_user_id, processing_status),
                 KEY idx_studio_strategy_sources_collected_at (collected_at),
-                KEY idx_studio_strategy_sources_hash (raw_content_hash)
+                KEY idx_studio_strategy_sources_hash (raw_content_hash),
+                CONSTRAINT uq_studio_strategy_sources_identity
+                    UNIQUE KEY (tenant_id, owner_user_id, source_type, source_identity_key)
             )
             """
         )
         await self._run_schema_statements(
             (
                 f"ALTER TABLE {_SOURCE_TABLE} ADD COLUMN IF NOT EXISTS owner_user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
+                f"ALTER TABLE {_SOURCE_TABLE} ADD COLUMN IF NOT EXISTS source_identity_key VARCHAR(255) NULL",
                 f"CREATE INDEX IF NOT EXISTS idx_studio_strategy_sources_scope_owner ON {_SOURCE_TABLE} (tenant_id, owner_user_id, processing_status)",
+                f"CREATE UNIQUE INDEX uq_studio_strategy_sources_identity ON {_SOURCE_TABLE} (tenant_id, owner_user_id, source_type, source_identity_key)",
                 f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud'",
                 f"ALTER TABLE {_COLLECT_RUN_TABLE} ADD COLUMN IF NOT EXISTS user_id VARCHAR(191) NOT NULL DEFAULT 'guest'",
                 f"CREATE INDEX IF NOT EXISTS idx_studio_research_collect_runs_scope ON {_COLLECT_RUN_TABLE} (tenant_id, user_id)",
@@ -307,10 +312,10 @@ class StudioResearchRepository(BaseRepository):
         await self.execute(
             f"""
             INSERT INTO {_SOURCE_TABLE}
-            (source_id, tenant_id, owner_user_id, source_type, title, url, author, published_at,
+            (source_id, tenant_id, owner_user_id, source_type, title, url, source_identity_key, author, published_at,
              collected_at, raw_content_ref, raw_content_hash, symbols_json, timeframes_json,
              has_code, public_code, rights_status, processing_status, duplicate_of_source_id, source_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload["source_id"],
@@ -319,6 +324,7 @@ class StudioResearchRepository(BaseRepository):
                 payload["source_type"],
                 payload["title"],
                 payload.get("url"),
+                payload.get("source_identity_key"),
                 payload.get("author"),
                 payload.get("published_at"),
                 payload["collected_at"],
@@ -396,6 +402,34 @@ class StudioResearchRepository(BaseRepository):
     ) -> dict[str, Any] | None:
         filters = ["url = ?"]
         params: list[Any] = [url]
+        if tenant_id:
+            filters.append("tenant_id = ?")
+            params.append(tenant_id)
+        effective_owner_user_id = owner_user_id or user_id
+        if effective_owner_user_id:
+            filters.append("owner_user_id = ?")
+            params.append(effective_owner_user_id)
+        row = await self.fetch_one(
+            f"""
+            SELECT * FROM {_SOURCE_TABLE}
+            WHERE {' AND '.join(filters)}
+            ORDER BY collected_at DESC, id DESC LIMIT 1
+            """,
+            params,
+        )
+        return self._hydrate_source(row) if row else None
+
+    async def find_source_by_identity_key(
+        self,
+        *,
+        source_type: str,
+        source_identity_key: str,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+        owner_user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        filters = ["source_type = ?", "source_identity_key = ?"]
+        params: list[Any] = [source_type, source_identity_key]
         if tenant_id:
             filters.append("tenant_id = ?")
             params.append(tenant_id)

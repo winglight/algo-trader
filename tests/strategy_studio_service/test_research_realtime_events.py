@@ -376,6 +376,9 @@ class _ResearchRepository:
     async def find_source_by_url(self, *_args: Any, **_kwargs: Any) -> dict[str, Any] | None:
         return None
 
+    async def find_source_by_identity_key(self, **_kwargs: Any) -> dict[str, Any] | None:
+        return None
+
     async def create_source(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         self.source = {
             "sourceId": payload["source_id"],

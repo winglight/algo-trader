@@ -726,7 +726,50 @@ class RiskService:
             resolved_target, source_token = spec
             if source_token == normalized_source:
                 targets.add(resolved_target)
+        registry = self._spec_runtime_registry
+        records = registry.records_for_symbol(symbol) if registry is not None else tuple()
+        for record in records:
+            target_timeframe = self._spec_ee_atr_timeframe(record)
+            if target_timeframe is None:
+                continue
+            spec = self._resolve_atr_subscription_spec(target_timeframe)
+            if spec is None:
+                continue
+            resolved_target, source_token = spec
+            if source_token == normalized_source:
+                targets.add(resolved_target)
         return tuple(sorted(targets))
+
+    def _spec_ee_atr_timeframe(self, record: Any) -> str | None:
+        """Return a SPEC EE ATR timeframe only when its rules actually use ATR."""
+
+        exit_engine_spec = getattr(record, "exit_engine_spec", None)
+        strategy_ee = (
+            getattr(exit_engine_spec, "strategy_ee_spec", None)
+            if exit_engine_spec is not None
+            else None
+        )
+        if strategy_ee is None:
+            return None
+        layers = getattr(strategy_ee, "layers", None)
+        for layer_name in ("risk", "profit", "state"):
+            rules = getattr(layers, layer_name, ()) if layers is not None else ()
+            for rule in rules or ():
+                params = getattr(rule, "params", {})
+                if not isinstance(params, Mapping):
+                    continue
+                if (
+                    str(params.get("unit") or "").strip().lower() == "atr"
+                    or str(params.get("mode") or "").strip().lower()
+                    in {"atr", "atr_multiple", "trail_atr", "trailing_atr"}
+                    or params.get("atrMultiple") is not None
+                    or params.get("atr_multiple") is not None
+                ):
+                    runtime = getattr(strategy_ee, "runtime", None)
+                    return self._normalize_atr_timeframe(
+                        getattr(runtime, "timeframe", None)
+                    )
+        return None
 
     def active_atr_timeframe_for_symbol(self, symbol: str) -> str | None:
         if not symbol:
@@ -4132,6 +4175,19 @@ class RiskService:
             if abs(float(quantity)) < epsilon:
                 continue
             targets[(symbol, None)] = {"position"}
+            registry = self._spec_runtime_registry
+            records = registry.records_for_symbol(symbol) if registry is not None else tuple()
+            for record in records:
+                target_timeframe = self._spec_ee_atr_timeframe(record)
+                if target_timeframe is None:
+                    continue
+                spec = self._resolve_atr_subscription_spec(target_timeframe)
+                if spec is None:
+                    continue
+                _target, source_timeframe = spec
+                targets.setdefault((symbol, source_timeframe), set()).add(
+                    f"spec-ee:{getattr(record, 'strategy_id', 'unknown')}:atr"
+                )
         return targets
 
     def _update_subscription_cache(

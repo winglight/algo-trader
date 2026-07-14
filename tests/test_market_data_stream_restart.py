@@ -2305,6 +2305,50 @@ async def test_contract_qualification_unavailable_requests_broker_runner_restart
 
 
 @pytest.mark.asyncio
+async def test_ib_restart_rebuilds_broker_runner_then_market_data(monkeypatch) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+            ib_restart_post_restart_grace_seconds=1.0,
+        )
+    )
+    ordered_steps: list[str] = []
+
+    async def _invoke_ib_restart(*_args, **_kwargs):
+        ordered_steps.append("ib_gateway")
+        return {"succeeded": True, "status_code": 200, "detail": "restarted"}
+
+    async def _restart_broker_runner(*, reason, details):
+        assert reason == "post_ib_gateway_restart"
+        assert details["ib_restart_reason"] == "qualification_timeout"
+        ordered_steps.append("broker_runner")
+        return True
+
+    async def _restart_market_data(*, reason, details):
+        assert reason == "post_ib_gateway_broker_runner_restart"
+        assert details["ib_restart_reason"] == "qualification_timeout"
+        ordered_steps.append("market_data")
+        return True
+
+    async def _skip_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(service, "_invoke_ib_restart", _invoke_ib_restart)
+    monkeypatch.setattr(service, "_request_broker_runner_restart", _restart_broker_runner)
+    monkeypatch.setattr(service, "_request_service_restart", _restart_market_data)
+    monkeypatch.setattr("src.market_data.service.asyncio.sleep", _skip_sleep)
+
+    recovered = await service._restart_ib_gateway(
+        reason="qualification_timeout",
+        details={"subscription_id": "MNQ|bar_1h"},
+        reconnect_client=True,
+    )
+
+    assert recovered is True
+    assert ordered_steps == ["ib_gateway", "broker_runner", "market_data"]
+
+
+@pytest.mark.asyncio
 async def test_ib_health_alert_escalates_to_ib_restart_after_recent_service_restart(
     monkeypatch,
     tmp_path,
@@ -2777,15 +2821,16 @@ async def test_persistent_stale_stream_requests_market_data_restart(monkeypatch)
 
     await service._check_stream_activity(timeout_seconds=30.0)
 
-    request_restart.assert_awaited_once()
-    assert request_restart.await_args.kwargs["reason"] == "persistent_stream_stale"
-    details = request_restart.await_args.kwargs["details"]
+    request_restart.assert_not_awaited()
+    restart_ib.assert_awaited_once()
+    assert restart_ib.await_args.kwargs["reason"] == "persistent_bar_stream_stale"
+    assert restart_ib.await_args.kwargs["reconnect_client"] is True
+    details = restart_ib.await_args.kwargs["details"]
     assert details["subscription_id"] == "MNQ|bar_1m"
     assert details["stream"] == "bars"
     assert details["source"] == "persistent_stale_stream_watchdog"
     assert details["staleness_seconds"] >= 120.0
     restart_stream.assert_not_awaited()
-    restart_ib.assert_not_awaited()
 
 
 @pytest.mark.asyncio

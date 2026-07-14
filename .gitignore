@@ -266,6 +266,7 @@ docker/tmp/
 .dbg/
 .claude
 .playwright-mcp/
+.pnpm-store/
 data/*.json
 
 reports/*

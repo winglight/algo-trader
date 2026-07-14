@@ -2,7 +2,8 @@
   height: 100vh;
   min-height: 0;
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
+  /* Keep this track aligned with the actual sidebar width. */
+  grid-template-columns: 300px minmax(0, 1fr);
   background: #eef3f8;
   color: #172033;
   overflow: hidden;
@@ -958,7 +959,8 @@
 }
 
 .main {
-  padding: 14px;
+  /* The sidebar divider is the only separation needed between the two panes. */
+  padding: 14px 14px 14px 3px;
 }
 
 .sidebarHeader,
