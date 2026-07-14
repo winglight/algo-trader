@@ -30,6 +30,7 @@ DEFAULT_OFFLINE_GRACE_HOURS = 24
 DEFAULT_EULA_VERSION = "draft-2026-05-08"
 DEFAULT_LOCAL_INSTALLATION_BOOTSTRAP_PATH = "/cloud/local-installations/bootstrap"
 RUNTIME_STATE_CACHE_PREFIX = "license:runtime-state"
+RUNTIME_STATE_CACHE_TTL_SECONDS = 3600
 _INSTALL_SECRET_CACHE: dict[Path, str] = {}
 _INSTALL_SECRET_LOCK = RLock()
 
@@ -852,9 +853,10 @@ class LocalLicenseManager:
     async def cache_runtime_state(self, redis_client: Any) -> bool:
         """Refresh the Redis lease cache after a successful cloud state update.
 
-        Redis is deliberately a cache, not the only copy of the binding.  Its TTL
-        never exceeds the cloud-issued offline hard deadline, and it contains only
-        the watchdog-relevant entitlement fields (never session/runtime tokens).
+        Redis is deliberately a cache, not the only copy of the binding. Its TTL
+        is refreshed as a sliding one-hour window whenever the lease is refreshed,
+        but never exceeds the cloud-issued offline hard deadline. It contains only
+        watchdog-relevant entitlement fields (never session/runtime tokens).
         """
 
         state = self.load_state()
@@ -864,7 +866,10 @@ class LocalLicenseManager:
         offline_deadline = _parse_dt(runtime_lease.get("offline_hard_deadline_at"))
         if offline_deadline is None:
             return False
-        ttl_seconds = int((offline_deadline - _utc_now()).total_seconds())
+        ttl_seconds = min(
+            RUNTIME_STATE_CACHE_TTL_SECONDS,
+            int((offline_deadline - _utc_now()).total_seconds()),
+        )
         if ttl_seconds <= 0:
             return False
         payload = {
@@ -875,6 +880,10 @@ class LocalLicenseManager:
             "activation_required": bool(state.get("activation_required")),
             "allowed_services": list(state.get("allowed_services") or []),
             "runtime_lease_id": runtime_lease.get("cloud_lease_id"),
+            "user_id": runtime_lease.get("user_id"),
+            "tenant_id": runtime_lease.get("tenant_id"),
+            "plan_code": runtime_lease.get("plan_code"),
+            "entitlements": dict(runtime_lease.get("entitlements") or {}),
             "expires_at": runtime_lease.get("expires_at"),
             "offline_hard_deadline_at": runtime_lease.get("offline_hard_deadline_at"),
             "cached_at": _utc_now().isoformat(),
@@ -923,6 +932,10 @@ class LocalLicenseManager:
                 "allowed_services": list(payload.get("allowed_services") or []),
                 "runtime_lease": {
                     "cloud_lease_id": payload.get("runtime_lease_id"),
+                    "user_id": payload.get("user_id"),
+                    "tenant_id": payload.get("tenant_id"),
+                    "plan_code": payload.get("plan_code"),
+                    "entitlements": dict(payload.get("entitlements") or {}),
                     "expires_at": payload.get("expires_at"),
                     "offline_hard_deadline_at": payload.get("offline_hard_deadline_at"),
                 },
@@ -1457,6 +1470,23 @@ class LocalLicenseManager:
                 "spent": int(credits.get("spent") or 0),
             },
         }
+
+    def refresh_cloud_runtime_lease_for_account_summary(self) -> dict[str, Any]:
+        """Refresh cloud-backed permissions before returning the account menu.
+
+        The UI requests this asynchronously when the user opens its account
+        menu. A heartbeat is intentionally used here: it returns the current
+        principal entitlements (including Cloud Admin), then the API route
+        rewrites the short-lived Redis cache with the refreshed snapshot.
+        """
+
+        state = self.load_state()
+        authorization = state.get("cloud_authorization")
+        if not isinstance(authorization, Mapping) or not authorization.get("enabled"):
+            return self.snapshot()
+        if not isinstance(state.get("runtime_lease"), Mapping):
+            return self.snapshot()
+        return self.heartbeat_runtime_lease()
 
     def revalidate_cloud_binding(self) -> dict[str, Any]:
         state = self.load_state()

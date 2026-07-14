@@ -1070,6 +1070,10 @@ def test_runtime_lease_cache_refreshes_redis_ttl_after_cloud_update(tmp_path: Pa
             "allowed_services": ["risk"],
             "runtime_lease": {
                 "cloud_lease_id": "lease_redis",
+                "user_id": "user_admin",
+                "tenant_id": "tenant_admin",
+                "plan_code": "admin",
+                "entitlements": {"local_trading.audit.enabled": True},
                 "expires_at": (now + timedelta(hours=1)).isoformat(),
                 "offline_hard_deadline_at": (now + timedelta(hours=24)).isoformat(),
             },
@@ -1083,10 +1087,11 @@ def test_runtime_lease_cache_refreshes_redis_ttl_after_cloud_update(tmp_path: Pa
     assert len(redis.calls) == 1
     key, raw_payload, ttl = redis.calls[0]
     assert key == f"license:runtime-state:{manager.load_state()['machine_fingerprint_hash']}"
-    assert 0 < ttl <= 24 * 3600
+    assert 0 < ttl <= 3600
     payload = json.loads(raw_payload)
     assert payload["environment_id"] == "env_redis"
     assert payload["allowed_services"] == ["risk", "market_data", "broker_runner"]
+    assert payload["entitlements"] == {"local_trading.audit.enabled": True}
     assert "runtime_access_token" not in raw_payload
 
 
@@ -1112,6 +1117,10 @@ def test_runtime_lease_cache_recovers_missing_local_state(tmp_path: Path, monkey
             "allowed_services": ["risk"],
             "runtime_lease": {
                 "cloud_lease_id": "lease_cached",
+                "user_id": "user_admin",
+                "tenant_id": "tenant_admin",
+                "plan_code": "admin",
+                "entitlements": {"local_trading.pnl_calendar.enabled": True},
                 "expires_at": (now + timedelta(hours=1)).isoformat(),
                 "offline_hard_deadline_at": (now + timedelta(hours=24)).isoformat(),
             },
@@ -1129,3 +1138,4 @@ def test_runtime_lease_cache_recovers_missing_local_state(tmp_path: Path, monkey
     state = recovered.load_state()
     assert state["environment_id"] == "env_cached"
     assert state["allowed_services"] == ["risk", "market_data", "broker_runner"]
+    assert state["runtime_lease"]["entitlements"] == {"local_trading.pnl_calendar.enabled": True}

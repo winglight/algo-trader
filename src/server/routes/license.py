@@ -408,7 +408,13 @@ async def get_cloud_account_summary(
 ) -> dict[str, Any]:
     manager = get_license_manager(request)
     try:
-        return manager.fetch_cloud_account_summary()
+        # Opening the local user menu is an asynchronous cloud refresh point.
+        # Refresh the runtime lease first so changed roles/entitlements are
+        # visible immediately and publish_license_snapshot refreshes Redis TTL.
+        manager.refresh_cloud_runtime_lease_for_account_summary()
+        summary = manager.fetch_cloud_account_summary()
+        summary["license_snapshot"] = await publish_license_snapshot(request)
+        return summary
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ConnectionError as exc:
