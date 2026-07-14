@@ -3,6 +3,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import httpx
+
 
 def _worker_pool_module():
     path = Path(__file__).resolve().parents[1] / "cloud/scripts/studio_worker_pool_docker_api.py"
@@ -21,3 +23,23 @@ def test_worker_pool_avoids_mutating_shared_workspace_env(monkeypatch) -> None:
     environment = module._worker_env()
 
     assert "START_MANAGED_SERVICE_SKIP_LOCALHOST_REPLACE=1" in environment
+
+
+def test_worker_pool_requires_http_healthcheck_before_dispatch(monkeypatch) -> None:
+    module = _worker_pool_module()
+    monkeypatch.setenv("STRATEGY_STUDIO_WORKER_POOL_READY_TIMEOUT_SECONDS", "1")
+    requests: list[tuple[str, dict[str, object]]] = []
+
+    def _healthy(url: str, **kwargs: object) -> httpx.Response:
+        requests.append((url, kwargs))
+        return httpx.Response(200, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(module.httpx, "get", _healthy)
+
+    assert module._wait_for_ready(2) is True
+    assert requests == [
+        (
+            "http://cloud-strategy-studio-worker-2:8112/healthz",
+            {"timeout": 2.0, "trust_env": False},
+        )
+    ]
