@@ -946,6 +946,42 @@ class LocalLicenseManager:
         self.set_boot_install_anchor(install_anchor)
         return dict(self._boot_install_anchor or install_anchor)
 
+    def create_cloud_local_bind_request(
+        self,
+        *,
+        base_url: str | None = None,
+        local_origin: str,
+    ) -> dict[str, Any]:
+        """Create a one-time Cloud Studio binding request for this runtime.
+
+        The local backend, rather than a browser, contacts the Gateway so a
+        container-only Gateway hostname is never exposed to the browser.
+        """
+        state = self.load_state()
+        install_id = str(state.get("install_id") or "").strip()
+        fingerprint = str(
+            state.get("machine_fingerprint_hash") or compute_machine_fingerprint()
+        ).strip()
+        if not install_id:
+            raise ValueError("install_id_missing")
+        if not fingerprint:
+            raise ValueError("machine_fingerprint_missing")
+        origin = str(local_origin or "").strip()
+        if not origin:
+            raise ValueError("local_origin_missing")
+        return self._cloud_request(
+            "POST",
+            "/cloud/local-bind-requests",
+            base_url=(base_url or default_cloud_gateway_url()).rstrip("/"),
+            json_payload={
+                "fingerprint": fingerprint,
+                "installId": install_id,
+                "name": platform.node().strip() or f"Local {install_id}",
+                "metadata": {"localOrigin": origin},
+            },
+            require_session_token=False,
+        )
+
     def install_anchor_cache_key(self, *, boot_id: str, install_id: str | None = None) -> str:
         resolved_install_id = install_id or str(self.load_state().get("install_id") or "").strip() or "unknown"
         return f"license:boot-install-anchor:{boot_id}:{resolved_install_id}"
