@@ -2305,6 +2305,63 @@ async def test_contract_qualification_unavailable_requests_broker_runner_restart
 
 
 @pytest.mark.asyncio
+async def test_broker_runner_restart_cooldown_escalates_to_ordered_ib_recovery(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            broker_runner_restart_enabled=True,
+            broker_runner_restart_url=(
+                "http://service-watchdog:8110/watchdog/actions/services/"
+                "broker-runner/restart"
+            ),
+        )
+    )
+    service._last_broker_runner_restart_at = monotonic()
+    ordered_recovery = AsyncMock(return_value=True)
+    monkeypatch.setattr(service, "_restart_ib_gateway", ordered_recovery)
+
+    recovered = await service._request_broker_runner_restart(
+        reason="contract_qualification_unavailable",
+        details={"subscription_id": "MNQ|bar_5m", "stream": "bars"},
+    )
+
+    assert recovered is True
+    ordered_recovery.assert_awaited_once()
+    assert ordered_recovery.await_args.kwargs["reconnect_client"] is True
+    assert (
+        ordered_recovery.await_args.kwargs["reason"]
+        == "broker_runner_restart_cooldown_with_qualification_failure"
+    )
+
+
+@pytest.mark.asyncio
+async def test_ordered_recovery_forces_broker_runner_restart_past_local_cooldown(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            broker_runner_restart_enabled=True,
+            broker_runner_restart_url="http://watchdog/broker-runner/restart",
+        )
+    )
+    service._last_broker_runner_restart_at = monotonic()
+    invoked = AsyncMock(
+        return_value={"succeeded": True, "status_code": 200, "detail": "restarted"}
+    )
+    monkeypatch.setattr("src.market_data.service.invoke_runtime_action", invoked)
+
+    restarted = await service._request_broker_runner_restart(
+        reason="post_ib_gateway_restart",
+        force=True,
+        escalate_to_ib_on_cooldown=False,
+    )
+
+    assert restarted is True
+    invoked.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_ib_restart_rebuilds_broker_runner_then_market_data(monkeypatch) -> None:
     service = MarketDataService(
         MarketDataServiceSettings(
@@ -2318,9 +2375,11 @@ async def test_ib_restart_rebuilds_broker_runner_then_market_data(monkeypatch) -
         ordered_steps.append("ib_gateway")
         return {"succeeded": True, "status_code": 200, "detail": "restarted"}
 
-    async def _restart_broker_runner(*, reason, details):
+    async def _restart_broker_runner(*, reason, details, force, escalate_to_ib_on_cooldown):
         assert reason == "post_ib_gateway_restart"
         assert details["ib_restart_reason"] == "qualification_timeout"
+        assert force is True
+        assert escalate_to_ib_on_cooldown is False
         ordered_steps.append("broker_runner")
         return True
 

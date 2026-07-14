@@ -1525,7 +1525,7 @@ class StrategyStudioWorkflowEngine:
                 StrategyStudioWorkflowValidationIssue(
                     severity="warning",
                     path="runtimeSpecs.eeSpec",
-                    message="Exit Engine spec is empty. SPEC V2 packages should provide explicit eeSpec configuration or explicit legacy asset EE fallback.",
+                    message="Exit Engine spec is empty. SPEC V2 packages must provide an explicit strategy-level eeSpec configuration.",
                 )
             )
 

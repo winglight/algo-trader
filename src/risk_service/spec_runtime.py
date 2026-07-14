@@ -292,6 +292,51 @@ class SpecEEStateStore:
         self._states[key] = context
         return context
 
+    def restore(
+        self,
+        *,
+        record: SpecRuntimeRecord,
+        symbol: str,
+        quantity: float,
+        avg_cost: float,
+        side: str | None,
+        snapshot: Mapping[str, Any],
+        local_symbol: str | None = None,
+        contract_id: int | None = None,
+    ) -> bool:
+        """Restore a durable EE context only when it is the same position."""
+
+        try:
+            context = EEContext.model_validate(snapshot)
+        except Exception:
+            return False
+        position_side = self._position_side(quantity, side)
+        if not self._same_position(
+            context,
+            quantity=quantity,
+            avg_cost=avg_cost,
+            side=position_side,
+        ):
+            return False
+        key = self._state_key(
+            record=record,
+            symbol=symbol,
+            local_symbol=local_symbol,
+            contract_id=contract_id,
+        )
+        self._states[key] = context
+        return True
+
+    def clear_for_symbol(self, symbol: str) -> None:
+        normalized = str(symbol or "").strip().upper()
+        if not normalized:
+            return
+        self._states = {
+            key: context
+            for key, context in self._states.items()
+            if str(context.position.symbol or "").strip().upper() != normalized
+        }
+
     def replace(
         self,
         *,
@@ -438,7 +483,7 @@ def evaluate_order_v2(
                     metrics=metrics,
                 )
             )
-    if unsupported and str(spec.fallback_policy.get("whenRuleUnsupported") or "") == "reject_spec":
+    if unsupported:
         events.append(
             _event(
                 rule_id="risk.spec.unsupported_rule",
@@ -458,21 +503,7 @@ def evaluate_order_v2(
             reason="; ".join(event.message for event in events),
             events=tuple(events),
         )
-    audit_events = tuple(
-        _event(
-            rule_id="risk.spec.shadowed_asset_rules",
-            symbol=symbol,
-            message="strategy risk spec shadowed legacy asset rules",
-            level=RiskEventLevel.INFO,
-            decision_trace_id=decision_trace_id,
-            metrics={
-                **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
-            },
-        )
-        for _ in [0]
-        if legacy_events and spec.fallback_policy.get("emitAuditEvent") is True
-    )
-    return RiskDecision(permitted=True, events=audit_events)
+    return RiskDecision(permitted=True)
 
 
 def _block_opposite_position_entry(
@@ -560,65 +591,6 @@ def evaluate_exit_v2(
             "strategyId": record.strategy_id,
             "specHash": record.spec_hash,
         }
-    if ee_spec.strategy_ee_spec is None:
-        fallback = str(ee_spec.fallback_policy.get("whenStrategyEEMissing") or "")
-        if fallback != "use_legacy_asset_ee" or ee_spec.legacy_asset_ee_spec is None:
-            return {
-                "permitted": False,
-                "reason": "strategy exit engine spec is missing or disabled",
-                "decisionTraceId": decision_trace_id,
-                "workflowId": record.workflow_id,
-                "strategyId": record.strategy_id,
-                "specHash": record.spec_hash,
-            }
-        context = EEContext(
-            position=EEPosition(
-                symbol=symbol,
-                side="long" if str(side or ("long" if quantity >= 0 else "short")).lower() != "short" else "short",
-                quantity=abs(float(quantity)),
-                entryPrice=float(avg_cost),
-                currentPrice=float(market_price),
-            )
-        )
-        snapshot_signal_action, snapshot_signal_side = ee_signal_context_from_action(signal_action, signal_side)
-        decision = evaluate_ee(
-            ee_spec,
-            context,
-            EEMarketSnapshot(
-                price=float(market_price),
-                high=market_high,
-                low=market_low,
-                timeframe=market_timeframe,
-                atr=atr,
-                isBarClose=is_bar_close,
-                confirmedTimeframes=list(confirmed_timeframes),
-                signalAction=snapshot_signal_action,
-                signalSide=snapshot_signal_side,
-            ),
-        )
-        payload = decision.model_dump(by_alias=True, mode="json")
-        payload.update(
-            {
-                "permitted": True,
-                "decisionTraceId": decision_trace_id,
-                "workflowId": record.workflow_id,
-                "strategyId": record.strategy_id,
-                "specHash": record.spec_hash,
-            }
-        )
-        payload["source"] = {
-            **dict(payload.get("source") or {}),
-            "layer": "none",
-            "ruleId": "legacy_asset_ee",
-            "priority": 0,
-        }
-        payload["explanation"] = {
-            **dict(payload.get("explanation") or {}),
-            "fallbackUsed": True,
-            "fallbackPolicy": fallback,
-            "legacyAssetEESpec": ee_spec.legacy_asset_ee_spec.model_dump(by_alias=True, mode="json"),
-        }
-        return payload
     context = (
         state_store.get_or_create(
             record=record,

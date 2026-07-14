@@ -1962,9 +1962,43 @@ class StrategySpecService:
         payload_is_closed = payload.get("is_closed")
         payload_end = payload.get("end")
         bar = payload.get("bar")
+        # A Market Data stream restart first republishes its recovered history
+        # as a snapshot (``bars``), not as a single live ``bar`` update.  The
+        # snapshot can already contain the bar that closed while the stream was
+        # unavailable.  Select that latest closed record so recovery wakes the
+        # runtime immediately instead of waiting for the next interval.
+        if not isinstance(bar, Mapping):
+            snapshot_bars = payload.get("bars")
+            if isinstance(snapshot_bars, Sequence) and not isinstance(
+                snapshot_bars, (str, bytes, bytearray)
+            ):
+                now = datetime.now(timezone.utc)
+                latest_closed_bar: Mapping[str, Any] | None = None
+                latest_closed_end: datetime | None = None
+                for candidate in snapshot_bars:
+                    if not isinstance(candidate, Mapping):
+                        continue
+                    if candidate.get("is_closed") is False:
+                        continue
+                    candidate_end = self._parse_utc_datetime(candidate.get("end"))
+                    if candidate_end is None or candidate_end > now:
+                        continue
+                    if latest_closed_end is None or candidate_end > latest_closed_end:
+                        latest_closed_bar = candidate
+                        latest_closed_end = candidate_end
+                if latest_closed_bar is not None:
+                    bar = latest_closed_bar
+                    payload_timestamp = self._string_or_none(
+                        latest_closed_bar.get("timestamp") or latest_closed_bar.get("time")
+                    )
+                    payload_end = latest_closed_bar.get("end")
+                    # Historical bootstrap records do not always carry an
+                    # explicit is_closed marker; an end time at or before now
+                    # establishes that this selected snapshot record is closed.
+                    payload_is_closed = True
         if isinstance(bar, Mapping):
             payload_timestamp = payload_timestamp or self._string_or_none(
-                bar.get("timestamp")
+                bar.get("timestamp") or bar.get("time")
             )
             if payload_is_closed is None:
                 payload_is_closed = bar.get("is_closed")

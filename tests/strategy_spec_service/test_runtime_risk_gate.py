@@ -5272,6 +5272,40 @@ async def test_bar_payload_matches_running_deployment_subscription() -> None:
             },
         },
     )
+    # Recovery bootstraps are published as snapshots.  The listener must use
+    # the latest closed record rather than wait for the next live bar update.
+    assert await service._bar_payload_matches_running_deployment(  # noqa: SLF001
+        23,
+        {
+            "symbol": "MNQ",
+            "timeframe": "bar_5m",
+            "is_snapshot": True,
+            "bars": [
+                {
+                    "timestamp": "2026-06-22T01:20:00Z",
+                    "end": "2026-06-22T01:25:00Z",
+                },
+                {
+                    "timestamp": "2026-06-22T01:25:00Z",
+                    "end": "2026-06-22T01:30:00Z",
+                },
+            ],
+        },
+    )
+    assert not await service._bar_payload_matches_running_deployment(  # noqa: SLF001
+        23,
+        {
+            "symbol": "MNQ",
+            "timeframe": "bar_5m",
+            "is_snapshot": True,
+            "bars": [
+                {
+                    "timestamp": "2030-06-22T01:25:00Z",
+                    "end": "2030-06-22T01:30:00Z",
+                }
+            ],
+        },
+    )
     assert not await service._bar_payload_matches_running_deployment(  # noqa: SLF001
         23,
         {

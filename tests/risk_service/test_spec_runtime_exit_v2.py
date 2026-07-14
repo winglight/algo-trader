@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, evaluate_ee
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.risk_service.spec_runtime import (
@@ -48,7 +51,6 @@ def _runtime_record(spec_hash: str, *, deployment_id: int = 8):
                         "profit": [],
                     },
                 },
-                "fallbackPolicy": {},
             },
             "metadata": {
                 "deploymentId": deployment_id,
@@ -89,7 +91,6 @@ def _runtime_record_with_identity(
                     "profit": [],
                 },
             },
-            "fallbackPolicy": {},
         },
         "metadata": {
             "deploymentId": deployment_id,
@@ -192,8 +193,9 @@ def test_position_owner_uses_newest_orders_when_history_page_is_truncated() -> N
     assert quantity == 2
 
 
-def test_exit_v2_allows_explicit_legacy_asset_ee_fallback_when_strategy_ee_missing() -> None:
-    record = _record(
+def test_exit_v2_rejects_legacy_or_missing_strategy_ee_at_parse_time() -> None:
+    with pytest.raises(ValidationError, match="strategyEESpec"):
+        _record(
         {
             "schemaVersion": "ee.v2",
             "eeSpecId": "ee.legacy",
@@ -209,47 +211,7 @@ def test_exit_v2_allows_explicit_legacy_asset_ee_fallback_when_strategy_ee_missi
             },
             "fallbackPolicy": {"whenStrategyEEMissing": "use_legacy_asset_ee"},
         }
-    )
-
-    response = evaluate_exit_v2(
-        record=record,
-        symbol="MNQ",
-        quantity=1,
-        avg_cost=100,
-        market_price=101,
-        decision_trace_id="dt-ee",
-    )
-
-    assert response["permitted"] is True
-    assert response["decisionTraceId"] == "dt-ee"
-    assert response["source"]["ruleId"] == "legacy_asset_ee"
-    assert response["action"]["type"] == "NO_ACTION"
-    assert response["explanation"]["fallbackUsed"] is True
-    assert response["explanation"]["legacyAssetEESpec"]["schemaVersion"] == "legacy_asset_ee.v1"
-
-
-def test_exit_v2_rejects_missing_strategy_ee_without_explicit_legacy_fallback() -> None:
-    record = _record(
-        {
-            "schemaVersion": "ee.v2",
-            "eeSpecId": "ee.invalid",
-            "enabled": True,
-            "strategyEESpec": None,
-            "fallbackPolicy": {},
-        }
-    )
-
-    response = evaluate_exit_v2(
-        record=record,
-        symbol="MNQ",
-        quantity=1,
-        avg_cost=100,
-        market_price=101,
-        decision_trace_id="dt-ee",
-    )
-
-    assert response["permitted"] is False
-    assert response["reason"] == "strategy exit engine spec is missing or disabled"
+        )
 
 
 def test_exit_v2_reverse_signal_uses_common_ee_policy() -> None:
@@ -274,7 +236,6 @@ def test_exit_v2_reverse_signal_uses_common_ee_policy() -> None:
                     ],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
 
@@ -318,7 +279,6 @@ def test_exit_v2_reverse_signal_ignore_policy_does_not_exit() -> None:
                     ],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
 
@@ -373,7 +333,6 @@ def test_exit_v2_resets_state_when_same_symbol_position_reopens_with_new_entry()
                     ],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     state_store = SpecEEStateStore()
@@ -440,7 +399,6 @@ def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
                     ],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     state_store = SpecEEStateStore()
@@ -539,7 +497,6 @@ def test_exit_v2_trailing_atr_uses_bar_low_for_short_watermark() -> None:
                     ],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     state_store = SpecEEStateStore()
@@ -618,7 +575,6 @@ def test_exit_v2_state_store_is_scoped_by_contract_identity() -> None:
                     ],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     state_store = SpecEEStateStore()
@@ -695,7 +651,6 @@ def test_exit_v2_profit_giveback_explains_threshold_and_params() -> None:
                     ],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     state_store = SpecEEStateStore()
@@ -762,7 +717,6 @@ def test_exit_v2_profit_giveback_requires_mfe_at_least_one_atr_by_default() -> N
                     ],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     state_store = SpecEEStateStore()
@@ -820,7 +774,6 @@ def test_exit_v2_take_profit_rr_explains_threshold_calculation() -> None:
                     ],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
 
@@ -875,7 +828,6 @@ def test_exit_v2_max_unrealized_loss_explains_loss_threshold() -> None:
                     "profit": [],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
 
@@ -917,7 +869,6 @@ def test_exit_v2_time_stop_and_stale_data_explain_trigger_values() -> None:
                     "profit": [],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     time_context = EEContext(
@@ -956,7 +907,6 @@ def test_exit_v2_time_stop_and_stale_data_explain_trigger_values() -> None:
                     "profit": [],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     stale_context = EEContext(position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100))
@@ -994,7 +944,6 @@ def test_exit_v2_explicit_holding_bars_override_stale_state_store_metrics() -> N
                     "profit": [],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     state_store = SpecEEStateStore()
@@ -1048,7 +997,6 @@ def test_exit_v2_missing_opened_at_clears_active_stale_holding_metrics() -> None
                     "profit": [],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     state_store = SpecEEStateStore()
@@ -1101,7 +1049,6 @@ def test_exit_v2_missing_opened_at_resets_stale_profit_state() -> None:
                     ],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     state_store = SpecEEStateStore()
@@ -1161,7 +1108,6 @@ def test_exit_v2_partial_take_profit_explains_ladder_level() -> None:
                     ],
                 },
             },
-            "fallbackPolicy": {},
         }
     )
     context = EEContext(position=EEPosition(symbol="MNQ", side="long", quantity=4, entryPrice=100))
