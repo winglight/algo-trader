@@ -5101,7 +5101,11 @@ class StrategyStudioService:
         worker_index = await self._acquire_worker_pool_slot()
         base_url = self._worker_pool_base_url(worker_index)
         try:
-            async with httpx.AsyncClient(base_url=base_url, timeout=None) as client:
+            # Worker pool addresses are Docker-internal service names.  Never send
+            # these requests through a host HTTP(S) proxy: VPS proxy settings
+            # commonly omit the dynamic worker names from NO_PROXY, which turns a
+            # healthy worker into a RemoteProtocolError/disconnected response.
+            async with httpx.AsyncClient(base_url=base_url, timeout=None, trust_env=False) as client:
                 response = await client.post(
                     f"/strategy-studio/internal/workers/backtests/{run_id}/run",
                     headers={"x-strategy-studio-worker-dispatch": "1"},
