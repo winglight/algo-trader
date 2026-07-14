@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import secrets
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -37,6 +38,12 @@ DEFAULT_LOCAL_INSTALLATION_BOOTSTRAP_PATH = "/cloud/local-installations/bootstra
 RUNTIME_STATE_CACHE_PREFIX = "license:runtime-state"
 RUNTIME_STATE_CACHE_TTL_SECONDS = 3600
 LOCAL_LICENSE_REDIS_KEY_PREFIX = "license:local-runtime:state"
+# The API gateway checks the local license state for most requests.  It must not
+# perform a synchronous Redis round trip for every concurrent dashboard request:
+# that would both serialize the async event loop and amplify a transient Redis
+# stall into a slow page load.  State writes still invalidate this cache.
+DEFAULT_LOCAL_LICENSE_MEMORY_CACHE_TTL_SECONDS = 1.0
+DEFAULT_LOCAL_LICENSE_REDIS_SOCKET_TIMEOUT_SECONDS = 1.0
 _INSTALL_SECRET_CACHE: dict[Path, str] = {}
 _INSTALL_SECRET_LOCK = RLock()
 
@@ -589,12 +596,59 @@ def _infer_legacy_installed_at(payload: Mapping[str, Any]) -> datetime | None:
     return None
 
 
+def _positive_float_from_env(name: str, default: float) -> float:
+    """Read a positive timeout/cache value without allowing an unsafe zero."""
+
+    raw_value = str(os.getenv(name) or "").strip()
+    if not raw_value:
+        return default
+    try:
+        value = float(raw_value)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _local_license_memory_cache_ttl_seconds() -> float:
+    return _positive_float_from_env(
+        "LOCAL_LICENSE_MEMORY_CACHE_TTL_SECONDS",
+        DEFAULT_LOCAL_LICENSE_MEMORY_CACHE_TTL_SECONDS,
+    )
+
+
+def _local_license_redis_timeout_seconds(name: str) -> float:
+    return _positive_float_from_env(
+        name,
+        DEFAULT_LOCAL_LICENSE_REDIS_SOCKET_TIMEOUT_SECONDS,
+    )
+
+
+def _usable_runtime_access_token(cloud_authorization: Mapping[str, Any]) -> str | None:
+    """Return the runtime credential only while its recorded expiry is valid.
+
+    A local binding keeps both a Cloud user session and a runtime access token.
+    The latter is short lived and must never override the session once expired:
+    doing so turns a recoverable lease refresh into a rejected cloud request.
+    Older bindings without an expiry retain their existing runtime-token
+    behaviour until the cloud platform can issue a refreshed credential.
+    """
+
+    token = str(cloud_authorization.get("runtime_access_token") or "").strip()
+    if not token:
+        return None
+    expires_at = _parse_dt(cloud_authorization.get("runtime_access_token_expires_at"))
+    if expires_at is not None and expires_at <= _utc_now():
+        return None
+    return token
+
+
 @dataclass(slots=True)
 class LocalLicenseManager:
     path: Path | None = None
     _lock: RLock = field(init=False, repr=False)
     _cached_state: dict[str, Any] | None = field(init=False, default=None, repr=False)
     _cached_mtime_ns: int | None = field(init=False, default=None, repr=False)
+    _cached_at_monotonic: float | None = field(init=False, default=None, repr=False)
     _boot_install_anchor: dict[str, Any] | None = field(
         init=False,
         default=None,
@@ -612,7 +666,16 @@ class LocalLicenseManager:
                 raise RuntimeError("REDIS_URL is required for local license state")
             if redis is None:
                 raise RuntimeError("redis dependency is required for local license state")
-            self._redis_client = redis.Redis.from_url(redis_url, decode_responses=True)
+            self._redis_client = redis.Redis.from_url(
+                redis_url,
+                decode_responses=True,
+                socket_timeout=_local_license_redis_timeout_seconds(
+                    "LOCAL_LICENSE_REDIS_SOCKET_TIMEOUT_SECONDS"
+                ),
+                socket_connect_timeout=_local_license_redis_timeout_seconds(
+                    "LOCAL_LICENSE_REDIS_CONNECT_TIMEOUT_SECONDS"
+                ),
+            )
             key_suffix = str(os.getenv("LOCAL_LICENSE_REDIS_KEY") or "").strip()
             if not key_suffix:
                 key_suffix = platform.node().strip().lower() or "unknown-host"
@@ -620,6 +683,7 @@ class LocalLicenseManager:
         self._lock = RLock()
         self._cached_state = None
         self._cached_mtime_ns = None
+        self._cached_at_monotonic = None
         self._boot_install_anchor = None
 
     @classmethod
@@ -680,6 +744,8 @@ class LocalLicenseManager:
     def load_state(self) -> dict[str, Any]:
         with self._lock:
             if self._redis_client is not None:
+                if self._redis_cache_is_fresh_unlocked():
+                    return self._refresh_cached_state_unlocked()
                 payload = self._read_redis_state_unlocked()
                 if payload is None:
                     payload = self._migrate_file_state_to_redis_unlocked()
@@ -815,6 +881,7 @@ class LocalLicenseManager:
 
     def _cache_state_unlocked(self, state: Mapping[str, Any]) -> None:
         self._cached_state = dict(state)
+        self._cached_at_monotonic = time.monotonic()
         if self._redis_client is not None:
             self._cached_mtime_ns = None
             return
@@ -823,6 +890,22 @@ class LocalLicenseManager:
             self._cached_mtime_ns = self.path.stat().st_mtime_ns
         except FileNotFoundError:
             self._cached_mtime_ns = None
+
+    def _redis_cache_is_fresh_unlocked(self) -> bool:
+        """Return whether the short-lived in-process Redis read cache is valid."""
+
+        if self._cached_state is None or self._cached_at_monotonic is None:
+            return False
+        return time.monotonic() - self._cached_at_monotonic < _local_license_memory_cache_ttl_seconds()
+
+    def _refresh_cached_state_unlocked(self) -> dict[str, Any]:
+        assert self._cached_state is not None
+        cached = dict(self._cached_state)
+        return _refresh_expiration_state_with_anchor(
+            cached,
+            install_anchor=self._boot_install_anchor,
+            require_remote_install_anchor=self._requires_remote_install_anchor(cached),
+        )
 
     def _cloud_request(
         self,
@@ -1216,7 +1299,7 @@ class LocalLicenseManager:
         session_token = str(
             cloud_authorization.get("session_token") or default_cloud_session_token()
         ).strip()
-        runtime_access_token = str(cloud_authorization.get("runtime_access_token") or "").strip()
+        runtime_access_token = _usable_runtime_access_token(cloud_authorization)
         headers: dict[str, str] = {}
         if runtime_access_token:
             headers["Authorization"] = f"Bearer {runtime_access_token}"
@@ -1549,7 +1632,7 @@ class LocalLicenseManager:
         resolved_token = str(
             cloud_authorization.get("session_token") or default_cloud_session_token()
         ).strip()
-        runtime_access_token = str(cloud_authorization.get("runtime_access_token") or "").strip()
+        runtime_access_token = _usable_runtime_access_token(cloud_authorization)
         auth_kwargs = (
             {"runtime_access_token": runtime_access_token}
             if runtime_access_token
@@ -1647,7 +1730,7 @@ class LocalLicenseManager:
         resolved_token = str(
             cloud_authorization.get("session_token") or default_cloud_session_token()
         ).strip()
-        runtime_access_token = str(cloud_authorization.get("runtime_access_token") or "").strip()
+        runtime_access_token = _usable_runtime_access_token(cloud_authorization)
         auth_kwargs = (
             {}
             if resolved_token
@@ -1705,7 +1788,7 @@ class LocalLicenseManager:
         if cloud_license_sync_enabled() and cloud_lease_id:
             resolved_base_url = str(cloud_authorization.get("gateway_url") or default_cloud_gateway_url()).rstrip("/")
             resolved_token = str(cloud_authorization.get("session_token") or default_cloud_session_token())
-            runtime_access_token = str(cloud_authorization.get("runtime_access_token") or "").strip()
+            runtime_access_token = _usable_runtime_access_token(cloud_authorization)
             auth_kwargs = (
                 {"runtime_access_token": runtime_access_token}
                 if runtime_access_token
@@ -1775,7 +1858,7 @@ class LocalLicenseManager:
         if cloud_license_sync_enabled() and cloud_lease_id:
             resolved_base_url = str(cloud_authorization.get("gateway_url") or default_cloud_gateway_url()).rstrip("/")
             resolved_token = str(cloud_authorization.get("session_token") or default_cloud_session_token())
-            runtime_access_token = str(cloud_authorization.get("runtime_access_token") or "").strip()
+            runtime_access_token = _usable_runtime_access_token(cloud_authorization)
             auth_kwargs = (
                 {"runtime_access_token": runtime_access_token}
                 if runtime_access_token

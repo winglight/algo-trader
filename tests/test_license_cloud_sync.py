@@ -262,6 +262,7 @@ def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
     ) -> dict[str, Any]:
         paths.append(path)
         assert session_token == "stored-session-token"
+        assert runtime_access_token is None
         if path.endswith("/renew"):
             return {
                 "lease": {
@@ -323,6 +324,8 @@ def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
                 "environment_id": "env_cloud",
                 "runtime_lease_id": "lease_cloud",
                 "session_token": "stored-session-token",
+                "runtime_access_token": "expired-runtime-token",
+                "runtime_access_token_expires_at": "2026-06-01T00:00:00+00:00",
             },
         }
     )
@@ -1113,6 +1116,46 @@ def test_default_license_artifacts_migrate_from_legacy_logs_directory_to_redis(
     assert not (legacy_dir / "license_state.json").exists()
     assert not (legacy_dir / "license_install_secret").exists()
     assert manager.snapshot().get("install_secret") is None
+
+
+def test_default_license_manager_bounds_redis_timeouts_and_coalesces_hot_reads(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Dashboard fan-out must not issue one blocking Redis GET per API request."""
+
+    monkeypatch.setenv("REDIS_URL", "redis://license-test")
+    monkeypatch.setenv("LOCAL_LICENSE_REDIS_SOCKET_TIMEOUT_SECONDS", "0.25")
+    monkeypatch.setenv("LOCAL_LICENSE_REDIS_CONNECT_TIMEOUT_SECONDS", "0.5")
+    monkeypatch.setenv("LOCAL_LICENSE_MEMORY_CACHE_TTL_SECONDS", "10")
+    monkeypatch.setattr(license_state, "_project_root", lambda: tmp_path)
+
+    state = license_state._default_state(install_secret="cache-test-secret")
+    state["install_secret"] = "cache-test-secret"
+
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.get_calls = 0
+
+        def get(self, _key: str) -> str:
+            self.get_calls += 1
+            return json.dumps(state)
+
+    fake_redis = _FakeRedis()
+    captured_options: dict[str, object] = {}
+
+    def _from_url(*_args, **kwargs):
+        captured_options.update(kwargs)
+        return fake_redis
+
+    monkeypatch.setattr(license_state.redis.Redis, "from_url", _from_url)
+    manager = LocalLicenseManager.default()
+
+    assert manager.load_state()["install_id"] == state["install_id"]
+    assert manager.load_state()["install_id"] == state["install_id"]
+    assert fake_redis.get_calls == 1
+    assert captured_options["socket_timeout"] == 0.25
+    assert captured_options["socket_connect_timeout"] == 0.5
 
 
 def test_runtime_lease_cache_refreshes_redis_ttl_after_cloud_update(tmp_path: Path) -> None:
