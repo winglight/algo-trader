@@ -8292,27 +8292,10 @@ class MarketDataService:
             },
         )
 
-        recent_service_restart = await self._has_recent_service_restart_attempt()
-        if recent_service_restart:
-            LOGGER.error(
-                "ib.healthcheck.escalating_to_ib_restart",
-                extra={
-                    "event": "ib.healthcheck.escalating_to_ib_restart",
-                    "failure_count": self._ib_health_failures,
-                    "error": str(exc),
-                },
-            )
-        else:
-            restart_requested = await self._request_service_restart(
-                reason="ib_healthcheck_failure",
-                details={
-                    "failure_count": self._ib_health_failures,
-                    "error": str(exc),
-                },
-            )
-            if restart_requested:
-                return
-
+        # A failed IB health check means the dependency root is unhealthy.
+        # Restarting Market Data first creates an out-of-order recovery and,
+        # with its long safety cooldown, can then block the final step of the
+        # real recovery.  Always enter the ordered chain instead.
         await self._restart_ib_gateway(
             reason="ib_market_data_recovery",
             details={
@@ -8436,6 +8419,7 @@ class MarketDataService:
         *,
         reason: str,
         details: Mapping[str, Any] | None = None,
+        force: bool = False,
     ) -> bool:
         if not bool(getattr(self.settings, "service_self_restart_enabled", False)):
             payload: dict[str, Any] = {
@@ -8462,7 +8446,7 @@ class MarketDataService:
             now = monotonic()
             recovery_state = await self._load_recent_service_restart_attempt()
             last_requested_at = recovery_state.last_service_restart_requested_at
-            if last_requested_at is not None:
+            if not force and last_requested_at is not None:
                 elapsed_seconds = max(
                     0.0,
                     (datetime.now(UTC) - last_requested_at).total_seconds(),
@@ -8482,6 +8466,8 @@ class MarketDataService:
                     LOGGER.error("market.service.restart_persistent_cooldown", extra=payload)
                     return False
             if (
+                not force
+                and
                 self._last_service_restart_at is not None
                 and (now - self._last_service_restart_at) < cooldown_seconds
             ):
@@ -8810,6 +8796,7 @@ class MarketDataService:
                 "ib_restart_reason": reason,
                 **(dict(details) if details else {}),
             },
+            force=True,
         )
         if not market_data_restarted:
             LOGGER.error(

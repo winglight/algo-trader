@@ -526,6 +526,47 @@ async def test_service_restart_respects_persistent_cooldown(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_ordered_recovery_can_force_market_data_restart_past_persistent_cooldown(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            service_self_restart_enabled=True,
+            service_self_restart_cooldown_seconds=21600.0,
+            service_self_restart_url="http://service-watchdog:8110/watchdog/actions/services/market-data/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    await service._record_service_restart_attempt(reason="stream_restart_exhausted")
+
+    class _FakeResponse:
+        status_code = 200
+        text = '{"succeeded":true}'
+
+    class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json):
+            assert url.endswith("/services/market-data/restart")
+            assert json["reason"] == "post_ib_gateway_broker_runner_restart"
+            return _FakeResponse()
+
+    monkeypatch.setattr("src.market_data.service.httpx.AsyncClient", lambda **_: _FakeClient())
+
+    restarted = await service._request_service_restart(
+        reason="post_ib_gateway_broker_runner_restart",
+        force=True,
+    )
+
+    assert restarted is True
+
+
+@pytest.mark.asyncio
 async def test_unconfirmed_legacy_service_restart_state_does_not_block_recovery(
     tmp_path,
 ) -> None:
@@ -2383,9 +2424,10 @@ async def test_ib_restart_rebuilds_broker_runner_then_market_data(monkeypatch) -
         ordered_steps.append("broker_runner")
         return True
 
-    async def _restart_market_data(*, reason, details):
+    async def _restart_market_data(*, reason, details, force):
         assert reason == "post_ib_gateway_broker_runner_restart"
         assert details["ib_restart_reason"] == "qualification_timeout"
+        assert force is True
         ordered_steps.append("market_data")
         return True
 
@@ -2435,6 +2477,33 @@ async def test_ib_health_alert_escalates_to_ib_restart_after_recent_service_rest
         "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
         reason="ib_market_data_recovery",
         timeout=10.0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_ib_health_alert_enters_ordered_recovery_without_market_data_first(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+            ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+        )
+    )
+    service._ib_health_failures = 4
+    request_restart = AsyncMock(return_value=True)
+    restart_ib = AsyncMock(return_value=True)
+    monkeypatch.setattr(service, "_request_service_restart", request_restart)
+    monkeypatch.setattr(service, "_restart_ib_gateway", restart_ib)
+
+    await service._handle_ib_health_alert(RuntimeError("IB connection lost"))
+
+    request_restart.assert_not_awaited()
+    restart_ib.assert_awaited_once_with(
+        reason="ib_market_data_recovery",
+        details={"failure_count": 4, "error": "IB connection lost"},
+        reconnect_client=True,
     )
 
 
