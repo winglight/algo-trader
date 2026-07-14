@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from src.server.license import get_license_manager
+from src.server.routes.cloud_gateway import cloud_gateway_service_url_from_request
 from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["license"])
@@ -42,6 +43,10 @@ class CloudLicenseSyncRequest(BaseModel):
     cloud_gateway_url: str | None = None
     cloud_runtime_token: str | None = None
     cloud_runtime_token_expires_at: str | None = None
+
+
+class CloudBindRequestCreateRequest(BaseModel):
+    local_origin: str = Field(..., min_length=1, max_length=2048)
 
 
 class BillingIntervalRequest(BaseModel):
@@ -399,6 +404,40 @@ async def sync_cloud_license_compat(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     return await sync_cloud_license(payload, request, user)
+
+
+@router.post("/license/cloud/bind-request", summary="Create a Cloud Studio local binding request")
+async def create_cloud_bind_request(
+    payload: CloudBindRequestCreateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Keep the Gateway's service address on the local runtime network."""
+    del user
+    try:
+        bind_request = get_license_manager(request).create_cloud_local_bind_request(
+            base_url=cloud_gateway_service_url_from_request(request),
+            local_origin=payload.local_origin,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    studio_url = str(bind_request.get("studioUrl") or "").strip()
+    if not studio_url:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="cloud_studio_url_missing")
+    return {"studioUrl": studio_url, "expiresAt": bind_request.get("expiresAt")}
+
+
+@compat_router.post("/license/cloud/bind-request", summary="Create a Cloud Studio local binding request")
+async def create_cloud_bind_request_compat(
+    payload: CloudBindRequestCreateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await create_cloud_bind_request(payload, request, user)
 
 
 @router.get("/license/cloud/account-summary", summary="Fetch current bound cloud account summary")

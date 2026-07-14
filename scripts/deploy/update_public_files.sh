@@ -79,6 +79,15 @@ sedi() {
   fi
 }
 
+# The public package must never inherit the repository's local development
+# setting. Keep this after copying the root template so every package refresh
+# produces a production-ready public environment file.
+if grep -q '^APP_ENV=' "${PUBLIC_DIR}/.env.example"; then
+  sedi 's/^APP_ENV=.*/APP_ENV=prod/' "${PUBLIC_DIR}/.env.example"
+else
+  printf '\nAPP_ENV=prod\n' >> "${PUBLIC_DIR}/.env.example"
+fi
+
 # List of files to process
 FILES_TO_PROCESS=("${PUBLIC_DIR}/.env.example")
 for env_file in "${PUBLIC_CONFIG_EXAMPLES[@]}"; do

@@ -554,6 +554,55 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     assert recovery_calls[0]["environment_id"] == "env_route"
 
 
+def test_cloud_bind_request_is_created_by_local_backend(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+    calls: list[tuple[str, str, str, Mapping[str, Any] | None, bool]] = []
+
+    def fake_cloud_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        base_url: str,
+        session_token: str | None = None,
+        runtime_access_token: str | None = None,
+        json_payload: Mapping[str, Any] | None = None,
+        require_session_token: bool = True,
+    ) -> dict[str, Any]:
+        calls.append((method, path, base_url, json_payload, require_session_token))
+        return {
+            "studioUrl": "https://studio.example.test/workflows?bindRequest=one-time-token",
+            "expiresAt": "2026-07-14T00:10:00+00:00",
+        }
+
+    monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
+    monkeypatch.setattr(
+        license_routes,
+        "cloud_gateway_service_url_from_request",
+        lambda request: "http://cloud-gateway:8200",
+    )
+    app = FastAPI()
+    app.state.license_manager = LocalLicenseManager(tmp_path / "license_state.json")
+    app.include_router(license_routes.router)
+
+    def user() -> AuthenticatedUser:
+        now = datetime.now(timezone.utc)
+        return AuthenticatedUser(username="tester", roles=(), issued_at=now, expires_at=now + timedelta(minutes=5))
+
+    app.dependency_overrides[get_current_user] = user
+    response = TestClient(app).post(
+        "/license/cloud/bind-request",
+        json={"local_origin": "http://localhost:5173"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["studioUrl"].startswith("https://studio.example.test/")
+    assert calls[0][0:3] == ("POST", "/cloud/local-bind-requests", "http://cloud-gateway:8200")
+    assert calls[0][3] is not None
+    assert calls[0][3]["metadata"] == {"localOrigin": "http://localhost:5173"}
+    assert calls[0][4] is False
+
+
 def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeypatch) -> None:
     requests: list[tuple[str, Mapping[str, Any]]] = []
 
