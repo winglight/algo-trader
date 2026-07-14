@@ -2942,6 +2942,19 @@ const pickFirstNonEmpty = (...values: Array<string | null | undefined>): string 
   return null;
 };
 
+const getWorkflowNameFromJsonSource = (sourceText: string): string | null => {
+  try {
+    const parsed: unknown = JSON.parse(sourceText);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    const name = (parsed as { name?: unknown }).name;
+    return typeof name === 'string' && name.trim() ? name.trim() : null;
+  } catch {
+    return null;
+  }
+};
+
 const unwrapWorkflowEditorInput = (value: Record<string, unknown>): Record<string, unknown> => {
   const nestedWorkflow = value.workflow;
   if (!nestedWorkflow) {
@@ -9573,6 +9586,12 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
             onChange={(event) => {
               const nextText = event.target.value;
               setNewWorkflowSourceText(nextText);
+              if (!newWorkflowName.trim()) {
+                const name = getWorkflowNameFromJsonSource(nextText);
+                if (name) {
+                  setNewWorkflowName(name);
+                }
+              }
               setNewWorkflowSourceError(null);
             }}
             placeholder="Optional: paste workflow JSON or YAML"
