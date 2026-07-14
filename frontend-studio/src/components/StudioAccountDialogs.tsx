@@ -72,6 +72,8 @@ export function UpgradeDialog({
               <em>{String(plan.features?.summary || '')}</em>
               {plan.code === 'research' ? <i>1,000 credits · roughly 50 strategy drafts, 20 standard backtests, or 10 simulations</i> : null}
               {plan.code === 'pro' ? <i>3,000 credits · roughly 150 strategy drafts, 60 standard backtests, or 30 simulations</i> : null}
+              {plan.code === 'research' ? <i>Includes local paper Runtime risk controls, exit rules, monitoring, and alerts.</i> : null}
+              {plan.code === 'pro' ? <i>Includes PnL Calendar, strategy reports, Audit, and local Simulation.</i> : null}
             </button>
           ))}
         </div>

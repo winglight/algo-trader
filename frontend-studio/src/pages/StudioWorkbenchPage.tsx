@@ -4021,6 +4021,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const [effectiveRuntimePreview, setEffectiveRuntimePreview] = useState<StudioEffectiveRuntimePreviewResponse | null>(null);
   const [eeCalculationPreview, setEeCalculationPreview] = useState<StudioEECalculationPreviewResponse | null>(null);
   const [recalculatingEePreview, setRecalculatingEePreview] = useState(false);
+  const eeCalculationPreviewWorkflowRef = useRef<string | null>(null);
   const [validatingRuntimeRules, setValidatingRuntimeRules] = useState(false);
   const [agentDialogMode, setAgentDialogMode] = useState<AgentDialogMode | null>(null);
   const [agentResearchSource, setAgentResearchSource] = useState<StudioResearchSource | null>(null);
@@ -4474,6 +4475,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setSpecEditorKind(kind);
       setSpecEditorDraft({});
       setEeCalculationPreview(null);
+      eeCalculationPreviewWorkflowRef.current = null;
       setError(null);
       try {
         const response = await fetchWorkflowSpecEditorDraft(selectedWorkflowId, kind);
@@ -4500,6 +4502,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     setSpecEditorKind(null);
     setSpecEditorDraft({});
     setEeCalculationPreview(null);
+    eeCalculationPreviewWorkflowRef.current = null;
   }, []);
 
   const recalculateEePreview = useCallback(async () => {
@@ -4519,6 +4522,17 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setRecalculatingEePreview(false);
     }
   }, [specEditorDraft, specEditorKind, workflowDraft]);
+
+  useEffect(() => {
+    if (specEditorKind !== 'ee' || !workflowDraft || !Object.keys(specEditorDraft).length) {
+      return;
+    }
+    if (eeCalculationPreviewWorkflowRef.current === workflowDraft.workflowId) {
+      return;
+    }
+    eeCalculationPreviewWorkflowRef.current = workflowDraft.workflowId;
+    void recalculateEePreview();
+  }, [recalculateEePreview, specEditorDraft, specEditorKind, workflowDraft]);
 
   const handleSelectWorkflow = useCallback(
     (workflowId: string) => {
@@ -8671,14 +8685,6 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           {specEditorKind === 'ee' ? (
             <>
               <div className={styles.cardActions}>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() => void recalculateEePreview()}
-                  disabled={recalculatingEePreview || !Object.keys(specEditorDraft).length}
-                >
-                  {recalculatingEePreview ? 'Recalculating...' : 'Recalculate'}
-                </button>
                 {visibleEeTemplates.map((template) => {
                   const templateId = String(template.templateId);
                   const label = templateId.replace('ee_template.', '');
@@ -9454,6 +9460,16 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
             </>
           ) : null}
           <div className={clsx(styles.cardActions, styles.modalStickyActions)}>
+            {specEditorKind === 'ee' ? (
+              <button
+                type="button"
+                className={clsx(styles.secondaryButton, styles.modalRecalculateButton)}
+                onClick={() => void recalculateEePreview()}
+                disabled={recalculatingEePreview || !Object.keys(specEditorDraft).length}
+              >
+                {recalculatingEePreview ? 'Recalculating...' : 'Recalculate'}
+              </button>
+            ) : null}
             <button type="button" className={styles.secondaryButton} onClick={closeSpecEditor}>
               Cancel
             </button>
