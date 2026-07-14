@@ -10,7 +10,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from src.server.discovery import ServiceDiscoveryError
-from src.server.license import require_service_license
+from src.server.license import require_runtime_entitlement, require_service_license
 from src.server.routes.cloud_gateway import cloud_context_headers_from_request
 from src.server.security import AuthenticatedUser, get_current_user
 
@@ -118,6 +118,14 @@ def _strategy_spec_upstream_path(path: str) -> str:
 
 async def _proxy_request(request: Request, path: str) -> Response:
     require_service_license(request, "strategy_spec", label="strategy spec")
+    normalized_path = path.strip("/")
+    if (
+        normalized_path.startswith("runtime/reports")
+        or normalized_path.startswith("runtime/evaluation/reports")
+        or normalized_path.startswith("spec/runtime/reports")
+        or normalized_path.startswith("spec/runtime/evaluation/reports")
+    ):
+        require_runtime_entitlement(request, "local_trading.reports.enabled", label="Strategy reports")
     base_url, timeout, warning = await _resolve_service_url(request)
     if not base_url:
         raise HTTPException(
