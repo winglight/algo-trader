@@ -1,4 +1,4 @@
-import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type DragEvent, type ReactNode, type UIEvent } from 'react';
+import { Fragment, lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type DragEvent, type ReactNode, type UIEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
@@ -56,7 +56,6 @@ import {
   fetchArtifactPage,
   fetchArtifactPreview,
   fetchCloudCreditLedger,
-  fetchCloudCreditSummary,
   fetchCloudMembershipPlans,
   fetchCloudPrincipalOverview,
   fetchCloudSubscriptionSummary,
@@ -146,14 +145,19 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { setActiveView, type StudioView } from '@store/studioShellSlice';
 import { addToast } from '@store/toastSlice';
 import styles from './StudioWorkbenchPage.module.css';
-import StudioBacktestsPage, { type StudioSimulationPrefill } from './StudioBacktestsPage';
-import StudioSimulationsPage from './StudioSimulationsPage';
-import StudioResearchInboxPage from './StudioResearchInboxPage';
+import type { StudioSimulationPrefill } from './StudioBacktestsPage';
 import NotificationCenter from '../components/NotificationCenter';
 import { ChangePasswordDialog, UpgradeDialog, type UpgradeContext } from '../components/StudioAccountDialogs';
 import { StudioRuntimeAuthorizationDialog } from '../components/StudioRuntimeAuthorizationDialog';
 import { CreditCostMark, CreditIntro, GuidedIntro, useOnceGuidance } from '../components/StudioGuidance';
 import { readBrowserLanguage, translateText, useI18n } from '../i18n';
+
+// These workspaces own independent data sources.  Loading their code only when
+// the matching menu is selected also prevents their effects from issuing data
+// requests for hidden tabs.
+const StudioBacktestsPage = lazy(() => import('./StudioBacktestsPage'));
+const StudioSimulationsPage = lazy(() => import('./StudioSimulationsPage'));
+const StudioResearchInboxPage = lazy(() => import('./StudioResearchInboxPage'));
 
 type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs' | 'backtests' | 'simulations';
 type WorkflowVersionView = 'list' | 'tree';
@@ -3871,9 +3875,14 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const { language, setLanguage } = useI18n();
   const activeView = useAppSelector((state) => state.studioShell.activeView);
   const navigate = useNavigate();
+  // The Redux default is "workflows".  Do not let that transient default load
+  // the workflow workspace when a deep link (for example /research) selected
+  // another view.
+  const [viewInitialized, setViewInitialized] = useState(false);
 
   useEffect(() => {
     dispatch(setActiveView(initialView));
+    setViewInitialized(true);
   }, [dispatch, initialView]);
 
   const [loading, setLoading] = useState(true);
@@ -4725,42 +4734,50 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         setNodeRegistry(registryResponse.items);
         nodeRegistryRef.current = registryResponse.items;
       }
-
-      const systemInfoResponse = await fetchStudioSystemInfo().catch(() => null);
-      setSystemInfo(systemInfoResponse);
-
-      const cloudOverviewResponse = await fetchCloudPrincipalOverview().catch(() => null);
-      setCloudOverview(cloudOverviewResponse);
-      if (cloudOverviewResponse) {
-        const serverLanguage = cloudOverviewResponse.user.language === 'zh' || cloudOverviewResponse.user.language === 'en'
-          ? cloudOverviewResponse.user.language
-          : null;
-        if (serverLanguage) {
-          setLanguage(serverLanguage);
-        } else {
-          const browserLanguage = readBrowserLanguage();
-          setLanguage(browserLanguage);
-          updateCloudUserPreferences({ language: browserLanguage })
-            .then((response) => {
-              setCloudOverview((current) => current ? {
-                ...current,
-                user: { ...current.user, language: response.preferences.language }
-              } : current);
-            })
-            .catch(() => undefined);
-        }
-      }
-
-      const cloudSubscriptionResponse = await fetchCloudSubscriptionSummary().catch(() => null);
-      setCloudSubscription(cloudSubscriptionResponse);
-
-      const cloudCreditsResponse = await fetchCloudCreditSummary().catch(() => null);
-      setCloudCredits(cloudCreditsResponse ?? cloudSubscriptionResponse?.credits ?? null);
-
-      const creditLedgerResponse = await fetchCloudCreditLedger({ pageSize: 8 }).catch(() => null);
-      setCreditLedger(creditLedgerResponse?.items ?? []);
+      setSystemInfo(await fetchStudioSystemInfo().catch(() => null));
     })();
-  }, [setLanguage, workflowsWorkflowAvailability, workflowsWorkflowQuery]);
+  }, [workflowsWorkflowAvailability, workflowsWorkflowQuery]);
+
+  // Account identity is useful to the shell, but it must never gate the page
+  // selected by the user.  In particular a slow remote auth/cache lookup must
+  // not hold the Research workspace behind the global loading screen.
+  useEffect(() => {
+    if (!viewInitialized) return;
+    void fetchCloudPrincipalOverview().then((cloudOverviewResponse) => {
+      setCloudOverview(cloudOverviewResponse);
+      const serverLanguage = cloudOverviewResponse.user.language === 'zh' || cloudOverviewResponse.user.language === 'en'
+        ? cloudOverviewResponse.user.language
+        : null;
+      if (serverLanguage) {
+        setLanguage(serverLanguage);
+        return;
+      }
+      const browserLanguage = readBrowserLanguage();
+      setLanguage(browserLanguage);
+      void updateCloudUserPreferences({ language: browserLanguage })
+        .then((response) => {
+          setCloudOverview((current) => current ? {
+            ...current,
+            user: { ...current.user, language: response.preferences.language }
+          } : current);
+        })
+        .catch(() => undefined);
+    }).catch(() => undefined);
+  }, [setLanguage, viewInitialized]);
+
+  // Subscription already contains the credit balance.  Fetch it only when the
+  // account panel is opened instead of duplicating authorization/account calls
+  // during every workspace load.
+  useEffect(() => {
+    if (!accountMenuOpen || cloudSubscription) return;
+    void fetchCloudSubscriptionSummary().then((response) => {
+      setCloudSubscription(response);
+      setCloudCredits(response.credits ?? null);
+    }).catch(() => undefined);
+    void fetchCloudCreditLedger({ pageSize: 8 })
+      .then((response) => setCreditLedger(response.items))
+      .catch(() => undefined);
+  }, [accountMenuOpen, cloudSubscription]);
 
   const handleWorkflowsWorkflowScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     const element = event.currentTarget;
@@ -4799,12 +4816,15 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   }, []);
 
   useEffect(() => {
+    if (!viewInitialized) return undefined;
     let cancelled = false;
     const load = async () => {
       setLoading(true);
       setError(null);
       try {
-        await refreshBase();
+        if (activeView === 'workflows') {
+          await refreshBase();
+        }
       } catch (loadError) {
         if (!cancelled) {
           setError(loadError instanceof Error ? loadError.message : 'Failed to load studio workflows');
@@ -4819,7 +4839,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     return () => {
       cancelled = true;
     };
-  }, [refreshBase]);
+  }, [activeView, refreshBase, viewInitialized]);
 
   useEffect(() => {
     let cancelled = false;
@@ -11749,45 +11769,51 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         {loading ? <div className={styles.loadingState}>Loading studio workflows...</div> : null}
         {!loading && activeView === 'workflows' ? workflowsView : null}
         {!loading && activeView === 'research' ? (
-          <StudioResearchInboxPage
-            isResearchAdmin={cloudOverview?.isAdmin === true}
-            canUseResearchBatch={cloudOverview?.entitlements?.['studio.research_batch.enabled'] === true}
-            onOpenAgentForIdea={openResearchAgentDialog}
-            onOpenWorkflow={openWorkflowFromRun}
-            studioCloudConfig={studioCloudConfig}
-            onCreditAction={noteCreditConsumption}
-          />
+          <Suspense fallback={<div className={styles.loadingState}>Loading research workspace...</div>}>
+            <StudioResearchInboxPage
+              isResearchAdmin={cloudOverview?.isAdmin === true}
+              canUseResearchBatch={cloudOverview?.entitlements?.['studio.research_batch.enabled'] === true}
+              onOpenAgentForIdea={openResearchAgentDialog}
+              onOpenWorkflow={openWorkflowFromRun}
+              studioCloudConfig={studioCloudConfig}
+              onCreditAction={noteCreditConsumption}
+            />
+          </Suspense>
         ) : null}
         {!loading && activeView === 'agents' && canAccessAgents ? agentsView : null}
         {!loading && activeView === 'backtests' ? (
-          <StudioBacktestsPage
-            embedded
-            initialWorkflowId={backtestWorkflowId}
-            initialRunId={backtestRunId}
-            autoOpenCreateKey={backtestCreateNonce}
-            onAutoOpenCreateHandled={handleBacktestCreateAutoOpenHandled}
-            onOpenWorkflow={openWorkflowFromRun}
-            onOpenSimulation={openSimulationFromBacktest}
-            onApplyAiAssessmentPatch={handleApplyBacktestAiAssessmentPatch}
-            studioCloudConfig={studioCloudConfig}
-            onCreditAction={noteCreditConsumption}
-          />
+          <Suspense fallback={<div className={styles.loadingState}>Loading backtests...</div>}>
+            <StudioBacktestsPage
+              embedded
+              initialWorkflowId={backtestWorkflowId}
+              initialRunId={backtestRunId}
+              autoOpenCreateKey={backtestCreateNonce}
+              onAutoOpenCreateHandled={handleBacktestCreateAutoOpenHandled}
+              onOpenWorkflow={openWorkflowFromRun}
+              onOpenSimulation={openSimulationFromBacktest}
+              onApplyAiAssessmentPatch={handleApplyBacktestAiAssessmentPatch}
+              studioCloudConfig={studioCloudConfig}
+              onCreditAction={noteCreditConsumption}
+            />
+          </Suspense>
         ) : null}
         {!loading && activeView === 'simulations' ? (
-          <StudioSimulationsPage
-            embedded
-            initialWorkflowId={simulationWorkflowId}
-            initialRunId={simulationRunId}
-            initialWorkflowName={simulationPrefill?.workflowName ?? workflowDraft?.name ?? workflowDetail?.workflow?.name ?? null}
-            initialWorkflowVersion={simulationWorkflowVersion ?? workflowDetail?.versionNumber ?? null}
-            initialPrefill={simulationPrefill}
-            autoOpenCreateKey={simulationCreateNonce}
-            onAutoOpenCreateHandled={handleSimulationCreateAutoOpenHandled}
-            onApplyRecommendationPatch={handleApplySimulationRecommendationPatch}
-            onOpenWorkflow={openWorkflowFromRun}
-            studioCloudConfig={studioCloudConfig}
-            onCreditAction={noteCreditConsumption}
-          />
+          <Suspense fallback={<div className={styles.loadingState}>Loading simulations...</div>}>
+            <StudioSimulationsPage
+              embedded
+              initialWorkflowId={simulationWorkflowId}
+              initialRunId={simulationRunId}
+              initialWorkflowName={simulationPrefill?.workflowName ?? workflowDraft?.name ?? workflowDetail?.workflow?.name ?? null}
+              initialWorkflowVersion={simulationWorkflowVersion ?? workflowDetail?.versionNumber ?? null}
+              initialPrefill={simulationPrefill}
+              autoOpenCreateKey={simulationCreateNonce}
+              onAutoOpenCreateHandled={handleSimulationCreateAutoOpenHandled}
+              onApplyRecommendationPatch={handleApplySimulationRecommendationPatch}
+              onOpenWorkflow={openWorkflowFromRun}
+              studioCloudConfig={studioCloudConfig}
+              onCreditAction={noteCreditConsumption}
+            />
+          </Suspense>
         ) : null}
       </main>
       {feedbackModalOpen ? (

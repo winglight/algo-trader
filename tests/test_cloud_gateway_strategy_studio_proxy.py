@@ -163,6 +163,9 @@ def test_cloud_edge_configs_do_not_rewrite_strategy_studio_path() -> None:
     assert "path /studio" not in caddy
     assert "rewrite ^/strategy-studio" not in nginx
     assert "proxy_pass $cloud_gateway$request_uri;" in nginx
+    assert 'location /strategy-studio/' in nginx
+    assert 'proxy_set_header Upgrade $http_upgrade;' in nginx
+    assert 'proxy_set_header Connection "upgrade";' in nginx
     assert "return url;" in vite
     assert "'/auth'" not in vite
     assert "'/studio'" not in vite
