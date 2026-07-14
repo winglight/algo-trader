@@ -11,6 +11,7 @@ import {
   fetchResearchBatchRuns,
   fetchResearchBatchSnapshot,
   fetchResearchCollectRuns,
+  fetchResearchRuns,
   fetchResearchSettings,
   fetchResearchSource,
   fetchResearchSources,
@@ -25,6 +26,7 @@ import {
   type StudioResearchBatchSnapshot,
   type StudioResearchBatchRun,
   type StudioResearchCollectRun,
+  type StudioResearchRunHistoryItem,
   type StudioResearchSettings,
   type StudioResearchSource,
   type StudioCloudConfigResponse
@@ -771,6 +773,7 @@ function StudioResearchInboxPage({
   const [collectModalOpen, setCollectModalOpen] = useState(false);
   const [collecting, setCollecting] = useState(false);
   const [collectRuns, setCollectRuns] = useState<StudioResearchCollectRun[]>([]);
+  const [runHistory, setRunHistory] = useState<StudioResearchRunHistoryItem[]>([]);
   const [activeCollectRun, setActiveCollectRun] = useState<StudioResearchCollectRun | null>(null);
   const [batchRuns, setBatchRuns] = useState<StudioResearchBatchRun[]>([]);
   const [activeBatchRun, setActiveBatchRun] = useState<StudioResearchBatchRun | null>(null);
@@ -990,16 +993,18 @@ function StudioResearchInboxPage({
     if (!researchBatchEnabled) {
       setSettings(defaultSettings);
       setCollectRuns([]);
+      setRunHistory([]);
       setBatchRuns([]);
       setActiveBatchRun(null);
       setBatchSnapshot(null);
       selectCollectRun(null);
       return;
     }
-    const [settingsPayload, collectRunsPayload, batchSnapshotPayload] = await Promise.all([
+    const [settingsPayload, collectRunsPayload, batchSnapshotPayload, runHistoryPayload] = await Promise.all([
       isResearchAdmin ? fetchResearchSettings() : Promise.resolve({ settings: defaultSettings }),
       fetchResearchCollectRuns({ pageSize: 5 }),
-      fetchResearchBatchSnapshot()
+      fetchResearchBatchSnapshot(),
+      fetchResearchRuns({ pageSize: 20 })
     ]);
     let batchRunsPayload: { items: StudioResearchBatchRun[]; total: number } = { items: [], total: 0 };
     try {
@@ -1011,6 +1016,7 @@ function StudioResearchInboxPage({
     }
     setSettings(settingsPayload.settings);
     setCollectRuns(collectRunsPayload.items);
+    setRunHistory(runHistoryPayload.items);
     setBatchSnapshot(batchSnapshotPayload);
     setBatchRuns(batchRunsPayload.items);
     setActiveBatchRun((current) => current
@@ -1118,6 +1124,11 @@ function StudioResearchInboxPage({
           const batchSnapshotPayload = payload.batchSnapshot;
           const source = payload.source;
           const eventType = typeof payload.eventType === 'string' ? payload.eventType : '';
+          if (isResearchBatchRun(run) || isResearchCollectRun(run)) {
+            void fetchResearchRuns({ pageSize: 20 })
+              .then((response) => setRunHistory(response.items))
+              .catch(() => undefined);
+          }
           if (isResearchBatchRun(run)) {
             setBatchRuns((current) => mergeBatchRun(current, run));
             setActiveBatchRun((current) => {
@@ -2349,10 +2360,21 @@ function StudioResearchInboxPage({
               </>
             ) : (
               <div className={styles.runHistory}>
-                {collectRuns.length ? collectRuns.map((run) => (
-                  <button key={run.runId} type="button" onClick={() => { selectCollectRun(run); setCollectModalOpen(true); }}>
-                    <strong>{runKindLabel(run)} · {run.status}</strong>
-                    <span>{runProgressText(run)}</span>
+                {runHistory.length ? runHistory.map((run) => (
+                  <button
+                    key={run.runId}
+                    type="button"
+                    onClick={() => {
+                      if (run.collectRun) {
+                        selectCollectRun(run.collectRun);
+                        setCollectModalOpen(true);
+                      }
+                    }}
+                  >
+                    <strong>{run.taskLabel} · {run.status}</strong>
+                    <span>{formatOptionalDateTime(run.startedAt)}</span>
+                    <span>{run.targetSummary}</span>
+                    <span>{run.progressSummary}</span>
                   </button>
                 )) : <div className={styles.empty}>No runs yet.</div>}
               </div>

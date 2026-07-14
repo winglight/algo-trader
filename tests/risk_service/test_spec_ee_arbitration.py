@@ -1862,7 +1862,7 @@ async def test_spec_time_stop_does_not_use_state_counter_without_opened_at(monke
 
     assert orders.list_calls == 1
     assert all("time_stop.not_profitable" not in (submission.notes or "") for submission in orders.submissions)
-    decision = service._evaluate_spec_exit_decision(
+    decision = (await service._evaluate_spec_exit_decision(
         PositionRiskContext(
             symbol="MNQ",
             account="DU123",
@@ -1870,7 +1870,7 @@ async def test_spec_time_stop_does_not_use_state_counter_without_opened_at(monke
             avg_cost=100.0,
             market_price=99.0,
         )
-    )[1]
+    ))[1]
     assert decision is not None
     assert decision["explanation"]["holdingBars"] == 0
 

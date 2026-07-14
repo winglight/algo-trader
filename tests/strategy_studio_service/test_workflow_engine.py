@@ -716,7 +716,6 @@ def test_apply_runtime_defaults_replaces_invalid_risk_ee_specs(tmp_path) -> None
                 "mode": "strategy_first",
                 "scope": "strategy",
                 "target": {"workflowId": "wf-runtime-defaults", "symbols": ["NQ"]},
-                "fallbackPolicy": {"whenStrategyRiskMissing": "reject_spec"},
                 "rules": {
                     "preEntry": [{"type": "environment_gate", "enabled": True, "params": {}}],
                     "position": [{"type": "pyramiding_disabled", "enabled": True, "params": {}}],
@@ -738,7 +737,6 @@ def test_apply_runtime_defaults_replaces_invalid_risk_ee_specs(tmp_path) -> None
                     },
                     "arbitration": {},
                 },
-                "fallbackPolicy": {},
             },
             "orderSpec": {},
         },
@@ -801,7 +799,6 @@ def test_apply_runtime_defaults_syncs_runtime_timeframes_from_market_bars(tmp_pa
                 "mode": "strategy_first",
                 "scope": "strategy",
                 "target": {"workflowId": "wf-timeframe-sync", "symbols": ["MNQ"], "timeframe": "1m"},
-                "fallbackPolicy": {"whenStrategyRiskMissing": "reject_spec"},
                 "rules": {"preEntry": [], "order": [], "position": [], "account": [], "global": []},
             },
             "eeSpec": {
@@ -827,7 +824,6 @@ def test_apply_runtime_defaults_syncs_runtime_timeframes_from_market_bars(tmp_pa
                     },
                     "arbitration": {"profitLayerMayOnlyTightenRisk": True},
                 },
-                "fallbackPolicy": {},
             },
             "orderSpec": {},
         },

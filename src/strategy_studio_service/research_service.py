@@ -47,6 +47,7 @@ from .research_schemas import (
     StudioResearchBatchRunSummary,
     StudioResearchCollectRunRequest,
     StudioResearchCollectRunSummary,
+    StudioResearchRunHistoryItem,
     StudioResearchGenerateWorkflowRequest,
     StudioResearchGenerateWorkflowResponse,
     StudioResearchInputRequest,
@@ -1039,6 +1040,7 @@ class StudioResearchService:
         tenant_id: str | None = None,
         user_id: str | None = None,
         credit_context: dict[str, Any] | None = None,
+        task_type: str = "crawl",
     ) -> StudioResearchCollectRunSummary:
         settings, _ = await self.get_settings()
         allowed = [source for source in (payload.source_types or settings.allowed_sources) if source != "manual"]
@@ -1047,6 +1049,7 @@ class StudioResearchService:
         started_at = datetime.now(UTC).replace(tzinfo=None)
         run: dict[str, Any] = {
             "runId": f"collect_{uuid4().hex[:16]}",
+            "taskType": task_type,
             "status": "running",
             "startedAt": started_at,
             "finishedAt": None,
@@ -1184,6 +1187,71 @@ class StudioResearchService:
             page_size=page_size,
         )
         return [StudioResearchCollectRunSummary.model_validate(_collect_run_response_payload(row)) for row in rows], total
+
+    async def list_run_history(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        user_id: str | None = None,
+    ) -> tuple[list[StudioResearchRunHistoryItem], int]:
+        rows, total = await self._repository.list_run_history(
+            tenant_id=self._tenant_id,
+            user_id=user_id,
+            page=page,
+            page_size=page_size,
+        )
+        return [self._run_history_item(row["kind"], row["run"]) for row in rows], total
+
+    def _run_history_item(self, kind: str, run: dict[str, Any]) -> StudioResearchRunHistoryItem:
+        if kind == "batch":
+            initial = dict(run.get("initial") or {})
+            total = int(initial.get("totalIdeas") or 0)
+            targets = [
+                label for key, label in (("needCrawl", "crawl"), ("needEvaluate", "evaluate"), ("needWorkflow", "generate workflows"))
+                if int(initial.get(key) or 0) > 0
+            ]
+            return StudioResearchRunHistoryItem.model_validate({
+                "runId": run["runId"], "status": run.get("status") or "queued",
+                "startedAt": run.get("startedAt"), "finishedAt": run.get("finishedAt"),
+                "taskType": "batch_idea_processing", "taskLabel": "Batch idea processing",
+                "targetSummary": f"{total} ideas · {', '.join(targets) or 'no eligible actions'}",
+                "targetCount": total,
+                "progressSummary": f"{int(dict(run.get('totals') or {}).get('success') or 0)} completed · {int(dict(run.get('totals') or {}).get('failed') or 0)} failed",
+            })
+        task_type = str(run.get("taskType") or "").strip()
+        items = [dict(item) for item in run.get("items") or [] if isinstance(item, dict)]
+        source_type = str(items[0].get("sourceType") or "").strip().lower() if items else ""
+        if not task_type:
+            task_type = "crawl" if str(run.get("runId") or "").startswith("crawl_") or "crawl" in list(run.get("sourcesRequested") or []) else "scheduled_crawl"
+        labels = {
+            "crawl": "Crawl",
+            "scheduled_crawl": "Scheduled crawl",
+            "subtitles": "Generate subtitles",
+            "pinescript": "Get PineScript",
+        }
+        task_label = labels.get(task_type, task_type.replace("_", " ").title())
+        if task_type == "crawl" and source_type == "youtube":
+            task_label = "Crawl YouTube"
+        elif task_type == "crawl" and source_type == "tradingview":
+            task_label = "Get PineScript"
+        titles = [str(item.get("title") or "").strip() for item in items if str(item.get("title") or "").strip()]
+        target_count = len(items)
+        target_summary = titles[0] if target_count == 1 and titles else f"{target_count} ideas"
+        if target_count > 1:
+            target_summary = f"{target_count} ideas · {titles[0] if titles else 'batch URL crawl'}"
+        completed = sum(item.get("status") == "completed" for item in items)
+        running = sum(item.get("status") == "running" for item in items)
+        queued = sum(item.get("status") == "queued" for item in items)
+        failed = sum(item.get("status") == "failed" for item in items)
+        return StudioResearchRunHistoryItem.model_validate({
+            "runId": run["runId"], "status": run.get("status") or "queued",
+            "startedAt": run.get("startedAt"), "finishedAt": run.get("finishedAt"),
+            "taskType": task_type, "taskLabel": task_label,
+            "targetSummary": target_summary, "targetCount": target_count,
+            "progressSummary": f"{completed} completed · {running} running · {queued} queued · {failed} failed",
+            "collectRun": _collect_run_response_payload(run),
+        })
 
     async def latest_batch_run(self, *, user_id: str | None = None) -> StudioResearchBatchRunSummary | None:
         row = await self._repository.latest_batch_run(
@@ -3087,11 +3155,32 @@ class StudioResearchService:
                 "subtitleQueuedAt": datetime.now(UTC).isoformat(),
             }
         )
+        run_id = f"subtitles_{uuid4().hex[:16]}"
+        source_json["subtitleRunId"] = run_id
         updated = await self._repository.update_source_payload(source_id, source=source_json) or source
+        subtitle_run = await self._repository.save_collect_run({
+            "runId": run_id,
+            "taskType": "subtitles",
+            "tenantId": tenant_id or self._tenant_id,
+            "userId": user_id or self._user_id or "guest",
+            "status": "running",
+            "startedAt": datetime.now(UTC).replace(tzinfo=None),
+            "finishedAt": None,
+            "sourcesRequested": ["subtitles"],
+            "totalFound": 1,
+            "totalCreated": 0,
+            "totalDuplicates": 0,
+            "totalFailed": 0,
+            "items": [{
+                "sourceType": "youtube", "url": url, "title": source.get("title"),
+                "textSummary": None, "sourceId": source_id, "status": "queued", "error": None,
+            }],
+            "logs": [f"queued subtitle generation for {source_id}"],
+        })
         summary = await self._source_summary(updated)
         await self._publish_research_event(
             "research.subtitles.queued",
-            {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
+            {"sourceId": source_id, "runId": run_id, "run": subtitle_run, "status": "queued", "source": summary.model_dump(by_alias=True)},
         )
         self._schedule_subtitle_generation(source_id, tenant_id=tenant_id, user_id=user_id)
         return summary
@@ -3119,6 +3208,7 @@ class StudioResearchService:
             if source is None:
                 raise KeyError(source_id)
             source_json = dict(source.get("source") or {})
+            run_id = str(source_json.get("subtitleRunId") or "").strip()
             source_json.update(
                 {
                     "subtitleStatus": "running",
@@ -3130,14 +3220,19 @@ class StudioResearchService:
             summary = await self._source_summary(updated)
             await self._publish_research_event(
                 "research.subtitles.started",
-                {"sourceId": source_id, "status": "running", "source": summary.model_dump(by_alias=True)},
+                {
+                    "sourceId": source_id, "runId": run_id,
+                    "run": await self._update_crawl_run_item(run_id, source_id, status="running", log=f"started subtitle generation for {source_id}") if run_id else None,
+                    "status": "running", "source": summary.model_dump(by_alias=True),
+                },
             )
             result = await self.generate_subtitles(source_id)
             source_summary = result["source"]
+            subtitle_run = await self._update_crawl_run_item(run_id, source_id, status="completed", log=f"completed subtitle generation for {source_id}") if run_id else None
             await self._publish_research_event(
                 "research.subtitles.completed",
                 {
-                    "sourceId": source_id,
+                    "sourceId": source_id, "runId": run_id, "run": subtitle_run,
                     "status": "completed",
                     "source": source_summary.model_dump(by_alias=True),
                     "subtitleLanguage": result.get("subtitleLanguage"),
@@ -3194,6 +3289,10 @@ class StudioResearchService:
             except Exception:
                 summary = None
             payload: dict[str, Any] = {"sourceId": source_id, "status": "failed", "error": str(exc)}
+            run_id = str(locals().get("run_id") or "").strip()
+            if run_id:
+                payload["runId"] = run_id
+                payload["run"] = await self._update_crawl_run_item(run_id, source_id, status="failed", error=str(exc), log=f"subtitle generation failed for {source_id}: {exc}")
             if summary is not None:
                 payload["source"] = summary.model_dump(by_alias=True)
             await self._publish_research_event("research.subtitles.failed", payload)

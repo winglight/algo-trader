@@ -111,11 +111,6 @@ EE_TEMPLATE_REGISTRY: dict[str, EETemplate] = {
         ),
         params={"hardStopPoints": 20, "maxLossPoints": 30, "maxDataAgeSeconds": 10},
     ),
-    "ee_template.legacy_asset_compatibility": EETemplate(
-        template_id="ee_template.legacy_asset_compatibility",
-        rules=(),
-        params={},
-    ),
 }
 
 
@@ -166,12 +161,6 @@ def build_minimal_risk_management_spec(
             "symbols": normalized_symbols,
             "assetClass": asset_class,
         },
-        "fallbackPolicy": {
-            "whenStrategyRiskMissing": "reject_spec",
-            "whenSameSymbolConflicts": "strategy_overrides_asset",
-            "whenRuleUnsupported": "reject_spec",
-            "emitAuditEvent": True,
-        },
         "rules": {
             "preEntry": [
                 {
@@ -213,7 +202,7 @@ def build_minimal_risk_management_spec(
             ],
             "account": [],
         },
-        "arbitration": {"decisionPolicy": "most_restrictive", "allowDegrade": True, "blockOnCritical": True},
+        "arbitration": {"decisionPolicy": "most_restrictive", "blockOnCritical": True},
         "telemetry": {"emitDecisionTrace": True, "emitRuleBreakdown": True},
     }
 
@@ -334,11 +323,6 @@ def build_strategy_exit_engine_spec(
                 },
                 "telemetry": {"emitDecisionTrace": True, "emitStateSnapshot": True},
             },
-            "fallbackPolicy": {
-                "whenSameSymbolConflicts": "strategy_overrides_asset",
-                "whenRuleUnsupported": "reject_spec",
-                "emitAuditEvent": True,
-            },
         }
     )
 
@@ -402,42 +386,6 @@ def build_percent_exit_engine_spec(
                 },
                 "telemetry": {"emitDecisionTrace": True, "emitStateSnapshot": True},
             },
-            "fallbackPolicy": {
-                "whenSameSymbolConflicts": "strategy_overrides_asset",
-                "whenRuleUnsupported": "reject_spec",
-                "emitAuditEvent": True,
-            },
-        }
-    )
-
-
-def build_legacy_asset_exit_engine_spec(
-    *,
-    ee_spec_id: str = "ee.legacy_asset_compatibility",
-    source: str = "local_simulation_service",
-    supported_modes: list[str] | None = None,
-) -> ExitEngineSpec:
-    return ExitEngineSpec.model_validate(
-        {
-            "schemaVersion": "ee.v2",
-            "eeSpecId": ee_spec_id,
-            "enabled": True,
-            "mode": "strategy_first",
-            "strategyEESpec": None,
-            "legacyAssetEESpec": {
-                "schemaVersion": "legacy_asset_ee.v1",
-                "scope": "asset",
-                "compatibilityMode": True,
-                "source": source,
-                "supportedModes": supported_modes or ["fixed_rr", "atr", "trail_atr"],
-                "activation": {"onlyWhenStrategyEEMissing": True},
-            },
-            "fallbackPolicy": {
-                "whenStrategyEEMissing": "use_legacy_asset_ee",
-                "whenSameSymbolConflicts": "strategy_overrides_asset",
-                "whenRuleUnsupported": "reject_spec",
-                "emitAuditEvent": True,
-            },
         }
     )
 
@@ -453,8 +401,6 @@ def _validate_risk_spec(spec: StrategySpecDocument, issues: list[SpecValidationI
     risk = spec.risk_management_spec
     if risk.schema_version and risk.schema_version != "risk.v2":
         issues.append(SpecValidationIssue(severity="error", path="riskManagementSpec.schemaVersion", message="unsupported risk schemaVersion"))
-    if risk.schema_version == "risk.v2" and not risk.fallback_policy.get("whenStrategyRiskMissing"):
-        issues.append(SpecValidationIssue(severity="error", path="riskManagementSpec.fallbackPolicy.whenStrategyRiskMissing", message="fallback policy must explicitly define whenStrategyRiskMissing"))
     for group, rules in risk.rules.items():
         for index, rule in enumerate(rules):
             rule_type = str(rule.get("type") or rule.get("ruleType") or rule.get("ruleId") or "")
@@ -468,14 +414,6 @@ def _validate_exit_engine_spec(spec: StrategySpecDocument, issues: list[SpecVali
         return
     if ee.schema_version != "ee.v2":
         issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.schemaVersion", message="unsupported exit engine schemaVersion"))
-    if ee.strategy_ee_spec is None:
-        if ee.fallback_policy.get("whenStrategyEEMissing") != "use_legacy_asset_ee":
-            issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.fallbackPolicy.whenStrategyEEMissing", message="missing strategyEESpec requires explicit legacy asset EE fallback"))
-        if ee.legacy_asset_ee_spec is None:
-            issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.legacyAssetEESpec", message="legacyAssetEESpec is required when strategy EE fallback is enabled"))
-        return
-    if not ee.fallback_policy.get("whenRuleUnsupported"):
-        issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.fallbackPolicy.whenRuleUnsupported", message="fallback policy must explicitly define whenRuleUnsupported"))
     rules = _iter_ee_rules(ee)
     _validate_supported_ee_rules(rules, issues)
     _validate_timeframes(spec, ee, rules, issues)
@@ -485,8 +423,6 @@ def _validate_exit_engine_spec(spec: StrategySpecDocument, issues: list[SpecVali
 
 
 def _iter_ee_rules(ee: ExitEngineSpec) -> list[EERuleSpec]:
-    if ee.strategy_ee_spec is None:
-        return []
     layers = ee.strategy_ee_spec.layers
     return [*layers.risk, *layers.profit, *layers.state]
 

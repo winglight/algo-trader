@@ -318,6 +318,15 @@ export interface StudioEffectiveRuntimePreviewResponse {
   issues: StudioWorkflowValidationIssue[];
 }
 
+export interface StudioEECalculationPreviewResponse {
+  available: boolean;
+  runtime: Record<string, unknown>;
+  hardStop?: Record<string, unknown> | null;
+  takeProfitRR?: Record<string, unknown> | null;
+  trailingATR?: Record<string, unknown> | null;
+  issues: string[];
+}
+
 export interface StudioWorkflowBindingResolutionResponse {
   workflowId: string;
   items: Array<{
@@ -1565,8 +1574,8 @@ export function validateRiskEeSpec(payload: {
 export function applyRuntimeDefaults(payload: {
   workflow: StudioWorkflowDefinition;
   workflowId?: string | null;
-  riskMode: 'minimal_guardrails' | 'legacy_asset_default';
-  eeMode: 'intraday_trend_atr_trailing' | 'layered_v2' | 'legacy_asset_default';
+  riskMode: 'minimal_guardrails';
+  eeMode: 'intraday_trend_atr_trailing' | 'layered_v2';
 }) {
   return requestJson<StudioRuntimeDefaultsApplyResponse>('/strategy-studio/specs/apply-runtime-defaults', {
     method: 'POST',
@@ -1580,6 +1589,16 @@ export function previewEffectiveRuntime(payload: {
   spec?: Record<string, unknown>;
 }) {
   return requestJson<StudioEffectiveRuntimePreviewResponse>('/strategy-studio/specs/preview-effective-runtime', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function previewEeCalculations(payload: {
+  workflowId: string;
+  eeSpec: Record<string, unknown>;
+}) {
+  return requestJson<StudioEECalculationPreviewResponse>('/strategy-studio/specs/preview-ee-calculations', {
     method: 'POST',
     body: JSON.stringify(payload)
   });
@@ -2102,6 +2121,19 @@ export interface StudioResearchCollectRun {
   logs: string[];
 }
 
+export interface StudioResearchRunHistoryItem {
+  runId: string;
+  status: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  taskType: string;
+  taskLabel: string;
+  targetSummary: string;
+  targetCount: number;
+  progressSummary: string;
+  collectRun?: StudioResearchCollectRun | null;
+}
+
 export interface StudioResearchBatchRun {
   runId: string;
   status: string;
@@ -2218,6 +2250,16 @@ export function fetchResearchCollectRuns(params: { page?: number; pageSize?: num
   const suffix = search.toString() ? `?${search.toString()}` : '';
   return requestJson<{ items: StudioResearchCollectRun[]; total: number }>(
     `/strategy-studio/research/collect-runs${suffix}`
+  );
+}
+
+export function fetchResearchRuns(params: { page?: number; pageSize?: number } = {}) {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.pageSize) search.set('page_size', String(params.pageSize));
+  const suffix = search.toString() ? `?${search.toString()}` : '';
+  return requestJson<{ items: StudioResearchRunHistoryItem[]; total: number }>(
+    `/strategy-studio/research/runs${suffix}`
   );
 }
 

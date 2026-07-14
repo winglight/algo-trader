@@ -1041,8 +1041,8 @@ class StrategyStudioRuntimeDefaultsApplyRequest(BaseModel):
 
     workflow: StrategyStudioWorkflowDefinition
     workflow_id: str | None = Field(default=None, alias="workflowId")
-    risk_mode: Literal["minimal_guardrails", "legacy_asset_default"] = Field(alias="riskMode")
-    ee_mode: Literal["intraday_trend_atr_trailing", "layered_v2", "legacy_asset_default"] = Field(alias="eeMode")
+    risk_mode: Literal["minimal_guardrails"] = Field(alias="riskMode")
+    ee_mode: Literal["intraday_trend_atr_trailing", "layered_v2"] = Field(alias="eeMode")
 
 
 class StrategyStudioRuntimeDefaultsApplyResponse(BaseModel):
@@ -1091,6 +1091,28 @@ class StrategyStudioEffectiveRuntimePreviewResponse(BaseModel):
     order_spec: dict[str, Any] = Field(alias="orderSpec")
     simulation_spec: dict[str, Any] = Field(alias="simulationSpec")
     issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
+
+
+class StrategyStudioEECalculationPreviewResponse(BaseModel):
+    """Server-calculated, read-only explanation of the current EE prices."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    available: bool
+    runtime: dict[str, Any] = Field(default_factory=dict)
+    hard_stop: dict[str, Any] | None = Field(default=None, alias="hardStop")
+    take_profit_rr: dict[str, Any] | None = Field(default=None, alias="takeProfitRR")
+    trailing_atr: dict[str, Any] | None = Field(default=None, alias="trailingATR")
+    issues: list[str] = Field(default_factory=list)
+
+
+class StrategyStudioEECalculationPreviewRequest(BaseModel):
+    """A narrow editor action; never transports a complete workflow definition."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    workflow_id: str = Field(alias="workflowId")
+    ee_spec: dict[str, Any] = Field(alias="eeSpec")
 
 
 class StrategyStudioReleaseCompareResponse(BaseModel):

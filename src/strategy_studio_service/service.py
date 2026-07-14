@@ -41,7 +41,6 @@ from src.common.schemas import (
 )
 from src.common.risk_ee_spec import (
     build_default_order_spec,
-    build_legacy_asset_exit_engine_spec,
     build_minimal_risk_management_spec,
     build_percent_exit_engine_spec,
     build_strategy_exit_engine_spec,
@@ -129,6 +128,8 @@ from .schemas import (
     StrategyStudioWorkflowBindingResolutionResponse,
     StrategyStudioEffectiveRuntimePreviewRequest,
     StrategyStudioEffectiveRuntimePreviewResponse,
+    StrategyStudioEECalculationPreviewResponse,
+    StrategyStudioEECalculationPreviewRequest,
     StrategyStudioRuntimeDefaultsApplyRequest,
     StrategyStudioRuntimeDefaultsApplyResponse,
     StrategyStudioRiskEEValidateRequest,
@@ -1390,10 +1391,10 @@ class StrategyStudioService:
                 warnings.append("Converted legacy FIXED_STOP_TAKE_PROFIT EE spec to strategy-level ExitEngineSpecV2.")
                 requires_review = True
             else:
-                next_ee = build_legacy_asset_exit_engine_spec(
-                    ee_spec_id=f"ee.{strategy_id}.legacy_asset_compatibility",
+                raise ValueError(
+                    "Cannot migrate an unsupported Exit Engine spec automatically. "
+                    "Provide an explicit ee.v2 strategyEESpec with supported rules."
                 )
-                warnings.append("Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.")
             migrated.runtime_specs.ee_spec = next_ee.model_dump(by_alias=True, exclude_none=True, mode="json")
             changed_paths.append("runtimeSpecs.eeSpec")
 
@@ -3187,6 +3188,7 @@ class StrategyStudioService:
         workflow: StrategyStudioWorkflowDefinition,
     ) -> StrategyStudioWorkflowDefinition:
         payload = workflow.model_dump(by_alias=True, mode="json")
+        StrategyStudioService._remove_retired_runtime_policy_fields(payload)
         primary_timeframe = StrategyStudioService._workflow_primary_market_timeframe(workflow)
         if primary_timeframe:
             StrategyStudioService._sync_workflow_timeframe_payload(payload, primary_timeframe)
@@ -3201,6 +3203,24 @@ class StrategyStudioService:
         for edge in normalized.edges:
             edge.from_path = normalize_workflow_edge_from_path(edge.from_path)
         return normalized
+
+    @staticmethod
+    def _remove_retired_runtime_policy_fields(payload: dict[str, Any]) -> None:
+        """Drop former policy metadata while retaining all executable spec fields.
+
+        These keys previously selected implicit fallback behavior. They no longer
+        affect execution and are removed from a normalized draft so the next
+        explicit save persists a policy-free workflow. Legacy EE definitions are
+        intentionally not converted here: missing strategyEESpec remains a
+        validation error.
+        """
+        runtime_specs = payload.get("runtimeSpecs")
+        if not isinstance(runtime_specs, dict):
+            return
+        for key in ("riskSpec", "eeSpec"):
+            spec = runtime_specs.get(key)
+            if isinstance(spec, dict):
+                spec.pop("fallbackPolicy", None)
 
     @staticmethod
     def _normalize_signal_rule_engine_feature_edges(workflow: dict[str, Any]) -> None:
@@ -4030,12 +4050,6 @@ class StrategyStudioService:
                 symbols=symbols,
                 timeframe=timeframe,
             )
-        if normalized_template_id == "ee_template.legacy_asset_compatibility":
-            return build_legacy_asset_exit_engine_spec(supported_modes=["fixed_rr", "atr", "trail_atr"]).model_dump(
-                by_alias=True,
-                exclude_none=True,
-                mode="json",
-            )
         registry = get_ee_template_registry()
         template = registry.get(normalized_template_id)
         if template is None:
@@ -4262,11 +4276,6 @@ class StrategyStudioService:
                 },
                 "telemetry": {"emitDecisionTrace": True, "emitStateSnapshot": True},
             },
-            "fallbackPolicy": {
-                "whenSameSymbolConflicts": "strategy_overrides_asset",
-                "whenRuleUnsupported": "reject_spec",
-                "emitAuditEvent": True,
-            },
         }
         return ExitEngineSpec.model_validate(raw).model_dump(by_alias=True, exclude_none=True, mode="json")
 
@@ -4369,7 +4378,7 @@ class StrategyStudioService:
     def _build_runtime_default_risk_spec(
         self,
         workflow: StrategyStudioWorkflowDefinition,
-        risk_mode: Literal["minimal_guardrails", "legacy_asset_default"],
+        risk_mode: Literal["minimal_guardrails"],
     ) -> dict[str, Any]:
         risk_spec = build_minimal_risk_management_spec(
             workflow_id=workflow.workflow_id,
@@ -4377,30 +4386,16 @@ class StrategyStudioService:
             symbols=self._workflow_runtime_symbols(workflow),
             asset_class=workflow.universe_spec.instrument_type or workflow.workflow_config.asset_family,
         )
-        if risk_mode == "legacy_asset_default":
-            risk_spec["riskSpecId"] = f"risk.{workflow.workflow_id}.legacy_asset_default"
-            risk_spec["mode"] = "legacy_first"
-            risk_spec["fallbackPolicy"] = {
-                **dict(risk_spec.get("fallbackPolicy") or {}),
-                "whenStrategyRiskMissing": "use_legacy_asset_risk",
-                "emitAuditEvent": True,
-            }
         return risk_spec
 
     def _build_runtime_default_ee_spec(
         self,
         workflow: StrategyStudioWorkflowDefinition,
-        ee_mode: Literal["intraday_trend_atr_trailing", "layered_v2", "legacy_asset_default"],
+        ee_mode: Literal["intraday_trend_atr_trailing", "layered_v2"],
     ) -> dict[str, Any]:
         symbols = self._workflow_runtime_symbols(workflow)
         timeframe = self._workflow_runtime_timeframe(workflow)
         strategy_id = self._workflow_strategy_id(workflow)
-        if ee_mode == "legacy_asset_default":
-            return build_legacy_asset_exit_engine_spec(supported_modes=["fixed_rr", "atr", "trail_atr"]).model_dump(
-                by_alias=True,
-                exclude_none=True,
-                mode="json",
-            )
         if ee_mode == "layered_v2":
             return build_strategy_exit_engine_spec(
                 workflow_id=workflow.workflow_id,
@@ -4532,11 +4527,6 @@ class StrategyStudioService:
                 },
                 "telemetry": {"emitDecisionTrace": True, "emitStateSnapshot": True},
             },
-            "fallbackPolicy": {
-                "whenSameSymbolConflicts": "strategy_overrides_asset",
-                "whenRuleUnsupported": "reject_spec",
-                "emitAuditEvent": True,
-            },
         }
         return ExitEngineSpec.model_validate(raw).model_dump(by_alias=True, exclude_none=True, mode="json")
 
@@ -4557,6 +4547,110 @@ class StrategyStudioService:
             orderSpec=spec.order_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
             simulationSpec=spec.simulation_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
             issues=issues,
+        )
+
+    def preview_ee_calculations(
+        self,
+        request: StrategyStudioEECalculationPreviewRequest,
+    ) -> StrategyStudioEECalculationPreviewResponse:
+        """Explain price distances directly from the EE spec without market-data I/O."""
+        _, stored_workflow = self._find_workflow(request.workflow_id)
+        workflow = stored_workflow.model_copy(deep=True)
+        workflow.runtime_specs.ee_spec = dict(request.ee_spec)
+        spec = self._build_strategy_spec(workflow)
+        ee_spec = spec.exit_engine_spec
+        if ee_spec is None or ee_spec.strategy_ee_spec is None:
+            return StrategyStudioEECalculationPreviewResponse(
+                available=False, issues=["Exit Engine strategyEESpec is required."],
+            )
+        strategy = ee_spec.strategy_ee_spec
+        target = strategy.target if isinstance(strategy.target, Mapping) else {}
+        target_symbols = target.get("symbols") if isinstance(target.get("symbols"), list) else []
+        symbol = (
+            next(iter(target_symbols), None)
+            or workflow.execution_profile.symbol
+            or next(iter(workflow.universe_spec.symbols), None)
+        )
+        timeframe = (
+            strategy.runtime.timeframe
+            or workflow.execution_profile.timeframe
+            or workflow.universe_spec.primary_timeframe
+        )
+        if not symbol or not timeframe:
+            return StrategyStudioEECalculationPreviewResponse(
+                available=False, issues=["Workflow symbol and runtime timeframe are required."],
+            )
+        risk_rules = {rule.rule_id: rule for rule in strategy.layers.risk if rule.enabled}
+        profit_rules = {rule.rule_id: rule for rule in strategy.layers.profit if rule.enabled}
+        hard_stop_rule = next((rule for rule_id, rule in risk_rules.items() if rule_id.startswith("hard_stop.")), None)
+        if hard_stop_rule is None:
+            return StrategyStudioEECalculationPreviewResponse(
+                available=False, issues=["An enabled hard-stop rule is required to define 1R."],
+            )
+        params = hard_stop_rule.params
+        mode = str(params.get("mode") or "").strip().lower()
+        trailing_rule = profit_rules.get("trailing_stop.atr")
+        value = _coerce_float(
+            params.get("value")
+            or params.get("atrMultiplier")
+            or params.get("atrMultiple")
+            or params.get("multiplier")
+        )
+        if hard_stop_rule.rule_id == "hard_stop.atr_multiple" or mode == "atr_multiple":
+            risk_distance = float(value or 0.0)
+            unit = "atr"
+        elif hard_stop_rule.rule_id == "hard_stop.percent" or mode == "percent":
+            risk_distance = float(value or 0.0)
+            unit = "percent"
+        else:
+            risk_distance = float(value or 0.0)
+            unit = "points"
+        if risk_distance <= 0:
+            return StrategyStudioEECalculationPreviewResponse(
+                available=False, issues=["Hard-stop distance must be positive."]
+            )
+
+        def distance_payload(distance: float, *, distance_unit: str = unit) -> dict[str, Any]:
+            return {
+                "points": distance if distance_unit == "points" else None,
+                "percentOfEntry": distance * 100 if distance_unit == "percent" else None,
+                "atrMultiple": distance if distance_unit == "atr" else None,
+            }
+
+        hard_stop = {
+            "ruleId": hard_stop_rule.rule_id,
+            "configuredUnit": unit,
+            "distance": distance_payload(risk_distance),
+        }
+        take_profit = None
+        rule = profit_rules.get("take_profit.rr")
+        if rule is not None:
+            rr = _coerce_float(rule.params.get("rr")) or 0.0
+            if rr > 0:
+                distance = risk_distance * rr
+                take_profit = {"rr": rr, "distance": distance_payload(distance)}
+        trailing = None
+        rule = trailing_rule
+        if rule is not None:
+            activate_rr = _coerce_float(rule.params.get("activateAtRR")) or 0.0
+            multiplier = _coerce_float(rule.params.get("atrMultiple") or rule.params.get("atrMultiplier")) or 0.0
+            if activate_rr > 0 and multiplier > 0:
+                activation_distance = risk_distance * activate_rr
+                trailing = {
+                    "activateAtRR": activate_rr,
+                    "activationFromEntry": {"distance": distance_payload(activation_distance)},
+                    "fromLatestPrice": {
+                        "trailingStopDistance": distance_payload(multiplier, distance_unit="atr"),
+                        "trailingTakeProfitDistance": distance_payload(multiplier, distance_unit="atr"),
+                    },
+                }
+        return StrategyStudioEECalculationPreviewResponse(
+            available=True,
+            runtime={"symbol": str(symbol).strip().upper(), "timeframe": str(timeframe).strip()},
+            hardStop=hard_stop,
+            takeProfitRR=take_profit,
+            trailingATR=trailing,
+            issues=[],
         )
 
     async def migrate_workflow_spec_v2(

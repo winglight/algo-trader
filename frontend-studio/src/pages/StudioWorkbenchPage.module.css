@@ -2418,6 +2418,13 @@
   background: #ffffff;
 }
 
+.mutedText {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
 .ruleEditorToggle {
   color: #0f172a;
   font-size: 13px;

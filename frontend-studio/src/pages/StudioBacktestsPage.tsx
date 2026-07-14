@@ -835,7 +835,6 @@ const buildExitEngineSpec = (type: InlineExitScenarioType, params: Record<string
     eeSpecId: `ee.${workflowId}.${type}`,
     enabled: true,
     mode: 'strategy_first',
-    fallbackPolicy: { whenStrategyEEMissing: 'fail', whenRuleUnsupported: 'fail' },
     strategyEESpec: {
       scope: 'strategy_position',
       runtime: { evaluationFrequency: 'on_bar_close', timeframe, priceSource: 'close' },

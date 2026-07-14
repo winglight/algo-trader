@@ -6013,7 +6013,106 @@ class RiskService:
         )
         return message, metrics
 
-    def _evaluate_spec_exit_decision(
+    def _spec_ee_state_redis_key(self, record: Any, context: PositionRiskContext) -> str:
+        symbol = self._normalize_symbol(context.symbol) or "unknown"
+        identity = (
+            f"conid:{int(context.contract_id)}"
+            if context.contract_id is not None
+            else f"local:{str(context.local_symbol or context.symbol).strip().upper()}"
+        )
+        return "risk:spec-ee-state:" + ":".join(
+            (
+                symbol,
+                str(getattr(record, "workflow_id", "")),
+                str(getattr(record, "strategy_id", "")),
+                str(getattr(record, "spec_hash", "")),
+                identity,
+            )
+        )
+
+    async def _restore_spec_ee_state(
+        self, *, record: Any, context: PositionRiskContext
+    ) -> None:
+        store = self._spec_ee_state_store
+        manager = self._redis_manager
+        if store is None or manager is None:
+            return
+        try:
+            client = await manager.get_client()
+            raw = await client.get(self._spec_ee_state_redis_key(record, context))
+            if raw is None:
+                return
+            payload = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+            if isinstance(payload, Mapping):
+                store.restore(
+                    record=record,
+                    symbol=context.symbol,
+                    quantity=context.quantity,
+                    avg_cost=context.avg_cost,
+                    side="long" if context.quantity > 0 else "short",
+                    snapshot=payload,
+                    local_symbol=context.local_symbol,
+                    contract_id=context.contract_id,
+                )
+        except Exception:
+            LOGGER.exception("Failed to restore durable Strategy EE state | symbol=%s", context.symbol)
+
+    async def _persist_spec_ee_state(
+        self, *, record: Any, context: PositionRiskContext
+    ) -> None:
+        store = self._spec_ee_state_store
+        manager = self._redis_manager
+        if store is None or manager is None:
+            return
+        try:
+            ee_context = store.get_or_create(
+                record=record,
+                symbol=context.symbol,
+                quantity=context.quantity,
+                avg_cost=context.avg_cost,
+                side="long" if context.quantity > 0 else "short",
+                local_symbol=context.local_symbol,
+                contract_id=context.contract_id,
+            )
+            client = await manager.get_client()
+            await client.set(
+                self._spec_ee_state_redis_key(record, context),
+                json.dumps(ee_context.model_dump(by_alias=True, mode="json")),
+                # EE state is only a short recovery aid for a live position.
+                # Every successful evaluation refreshes this one-hour TTL.
+                ex=60 * 60,
+            )
+        except Exception:
+            LOGGER.exception("Failed to persist Strategy EE state | symbol=%s", context.symbol)
+
+    async def clear_spec_ee_state_for_flat_symbols(self, symbols: Iterable[str]) -> None:
+        """Clear durable EE state only after the position subscription reports flat."""
+
+        for symbol in symbols:
+            await self._clear_spec_ee_state_for_symbol(symbol)
+
+    async def _clear_spec_ee_state_for_symbol(self, symbol: str) -> None:
+        normalized_symbol = self._normalize_symbol(symbol)
+        if not normalized_symbol:
+            return
+        if self._spec_ee_state_store is not None:
+            self._spec_ee_state_store.clear_for_symbol(normalized_symbol)
+        if self._redis_manager is None:
+            return
+        try:
+            client = await self._redis_manager.get_client()
+            keys = [
+                key
+                async for key in client.scan_iter(
+                    match=f"risk:spec-ee-state:{normalized_symbol}:*"
+                )
+            ]
+            if keys:
+                await client.delete(*keys)
+        except Exception:
+            LOGGER.exception("Failed to clear durable Strategy EE state | symbol=%s", normalized_symbol)
+
+    async def _evaluate_spec_exit_decision(
         self,
         context: PositionRiskContext,
     ) -> tuple[Any | None, Mapping[str, Any] | None, str | None]:
@@ -6022,6 +6121,7 @@ class RiskService:
         record = self._resolve_spec_exit_record_for_position(context)
         if record is None:
             return None, None, None
+        await self._restore_spec_ee_state(record=record, context=context)
         side = "long" if context.quantity > 0 else "short"
         decision_trace_id = f"spec-ee:{record.strategy_id}:{uuid4().hex[:12]}"
         holding_bars, holding_seconds = self._spec_ee_holding_metrics(
@@ -6049,6 +6149,7 @@ class RiskService:
                 local_symbol=context.local_symbol,
                 contract_id=context.contract_id,
             )
+            await self._persist_spec_ee_state(record=record, context=context)
         except Exception:
             LOGGER.exception(
                 "Strategy spec EE evaluation failed | symbol=%s strategy_id=%s",
@@ -6986,7 +7087,7 @@ class RiskService:
             matched_rules = tuple(
                 rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
             )
-            spec_record, spec_decision, spec_decision_trace_id = self._evaluate_spec_exit_decision(context)
+            spec_record, spec_decision, spec_decision_trace_id = await self._evaluate_spec_exit_decision(context)
             spec_exit_event = (
                 self._spec_exit_event_from_decision(
                     record=spec_record,

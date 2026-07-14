@@ -15,6 +15,7 @@ from .research_schemas import (
     StudioResearchCollectRunListResponse,
     StudioResearchCollectRunRequest,
     StudioResearchCollectRunResponse,
+    StudioResearchRunHistoryListResponse,
     StudioResearchEvaluationResponse,
     StudioResearchGenerateSubtitlesResponse,
     StudioResearchGenerateWorkflowRequest,
@@ -205,6 +206,21 @@ async def list_research_collect_runs(
     return StudioResearchCollectRunListResponse(items=items, total=total)
 
 
+@router.get("/strategy-studio/research/runs", response_model=StudioResearchRunHistoryListResponse)
+async def list_research_runs(
+    request: Request,
+    page: int = 1,
+    page_size: int = 20,
+) -> StudioResearchRunHistoryListResponse:
+    principal = _require_research_batch(request)
+    items, total = await _service(request).list_run_history(
+        page=max(page, 1),
+        page_size=min(max(page_size, 1), 100),
+        user_id=principal.batch_user_scope,
+    )
+    return StudioResearchRunHistoryListResponse(items=items, total=total)
+
+
 @router.get("/strategy-studio/research/batch-runs/latest", response_model=StudioResearchBatchRunResponse)
 async def get_latest_research_batch_run(request: Request) -> StudioResearchBatchRunResponse:
     principal = _require_research_batch(request)
@@ -320,7 +336,7 @@ async def create_scheduled_research_collect_run(
     settings, _ = await service.get_settings()
     if not settings.collect_enabled:
         return {"ok": True, "skipped": True, "reason": "collect disabled"}
-    run = await service.run_collect(StudioResearchCollectRunRequest())
+    run = await service.run_collect(StudioResearchCollectRunRequest(), task_type="scheduled_crawl")
     return StudioResearchCollectRunResponse(run=run)
 
 

@@ -160,7 +160,6 @@ class RiskManagementSpec(BaseModel):
     mode: Literal["strategy_first", "legacy_first", "global_only"] | None = None
     scope: Literal["strategy", "asset", "global"] | None = None
     target: dict[str, Any] = Field(default_factory=dict)
-    fallback_policy: dict[str, Any] = Field(default_factory=dict, alias="fallbackPolicy")
     rules: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     arbitration: dict[str, Any] = Field(default_factory=dict)
     telemetry: dict[str, Any] = Field(default_factory=dict)
@@ -225,30 +224,14 @@ class StrategyEESpec(BaseModel):
     telemetry: dict[str, Any] = Field(default_factory=dict)
 
 
-class LegacyAssetEESpec(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    schema_version: Literal["legacy_asset_ee.v1"] = Field(default="legacy_asset_ee.v1", alias="schemaVersion")
-    scope: Literal["asset"] = "asset"
-    compatibility_mode: bool = Field(default=True, alias="compatibilityMode")
-    source: str = "local_simulation_service"
-    supported_modes: list[str] = Field(
-        default_factory=lambda: ["fixed_rr", "atr", "trail_atr"],
-        alias="supportedModes",
-    )
-    activation: dict[str, Any] = Field(default_factory=lambda: {"onlyWhenStrategyEEMissing": True})
-
-
 class ExitEngineSpec(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_version: Literal["ee.v2"] = Field(default="ee.v2", alias="schemaVersion")
     ee_spec_id: str | None = Field(default=None, alias="eeSpecId")
     enabled: bool = True
-    mode: Literal["strategy_first", "legacy_asset_only"] = "strategy_first"
-    strategy_ee_spec: StrategyEESpec | None = Field(default=None, alias="strategyEESpec")
-    legacy_asset_ee_spec: LegacyAssetEESpec | None = Field(default=None, alias="legacyAssetEESpec")
-    fallback_policy: dict[str, Any] = Field(default_factory=dict, alias="fallbackPolicy")
+    mode: Literal["strategy_first"] = "strategy_first"
+    strategy_ee_spec: StrategyEESpec = Field(alias="strategyEESpec")
 
 
 class OrderSpec(BaseModel):

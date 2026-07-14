@@ -155,6 +155,7 @@ class RiskDataMonitor:
                 flat_symbols = _extract_flat_position_symbols(payload)
                 if flat_symbols:
                     try:
+                        await self._service.clear_spec_ee_state_for_flat_symbols(flat_symbols)
                         await self._service.deactivate_rules_for_symbols(flat_symbols)
                     except Exception:  # pragma: no cover - defensive logging
                         LOGGER.exception(

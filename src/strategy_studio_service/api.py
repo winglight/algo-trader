@@ -69,6 +69,8 @@ from .schemas import (
     StrategyStudioWorkflowValidateResponse,
     StrategyStudioEffectiveRuntimePreviewRequest,
     StrategyStudioEffectiveRuntimePreviewResponse,
+    StrategyStudioEECalculationPreviewResponse,
+    StrategyStudioEECalculationPreviewRequest,
     StrategyStudioRuntimeDefaultsApplyRequest,
     StrategyStudioRuntimeDefaultsApplyResponse,
     StrategyStudioRiskEEValidateRequest,
@@ -1334,6 +1336,25 @@ async def preview_effective_runtime(
         return _get_service(request).preview_effective_runtime(payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/strategy-studio/specs/preview-ee-calculations",
+    response_model=StrategyStudioEECalculationPreviewResponse,
+)
+async def preview_ee_calculations(
+    request: Request,
+    payload: StrategyStudioEECalculationPreviewRequest,
+) -> StrategyStudioEECalculationPreviewResponse:
+    try:
+        _require_workflow_owner(request, payload.workflow_id)
+        return _get_service(request).preview_ee_calculations(payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.errors()) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

@@ -1989,7 +1989,7 @@ class AgentsService:
         risk_spec_schema = {
             "type": "object",
             "additionalProperties": False,
-            "required": ["schemaVersion", "enabled", "mode", "scope", "target", "fallbackPolicy", "rules"],
+            "required": ["schemaVersion", "enabled", "mode", "scope", "target", "rules"],
             "properties": {
                 "schemaVersion": {"type": "string", "const": "risk.v2"},
                 "riskSpecId": {"type": ["string", "null"]},
@@ -1997,17 +1997,6 @@ class AgentsService:
                 "mode": {"type": "string", "enum": ["strategy_first", "legacy_first", "global_only"]},
                 "scope": {"type": ["string", "null"], "enum": ["strategy", "asset", "global", None]},
                 "target": {"type": "object"},
-                "fallbackPolicy": {
-                    "type": "object",
-                    "required": ["whenStrategyRiskMissing"],
-                    "properties": {
-                        "whenStrategyRiskMissing": {"type": "string"},
-                        "whenSameSymbolConflicts": {"type": "string"},
-                        "whenRuleUnsupported": {"type": "string"},
-                        "emitAuditEvent": {"type": "boolean"},
-                    },
-                    "additionalProperties": True,
-                },
                 "rules": {
                     "type": "object",
                     "additionalProperties": False,
@@ -2081,24 +2070,13 @@ class AgentsService:
         ee_spec_schema = {
             "type": "object",
             "additionalProperties": False,
-            "required": ["schemaVersion", "enabled", "mode", "fallbackPolicy"],
+            "required": ["schemaVersion", "enabled", "mode", "strategyEESpec"],
             "properties": {
                 "schemaVersion": {"type": "string", "const": "ee.v2"},
                 "eeSpecId": {"type": ["string", "null"]},
                 "enabled": {"type": "boolean"},
                 "mode": {"type": "string", "enum": ["strategy_first"]},
                 "strategyEESpec": strategy_ee_schema,
-                "fallbackPolicy": {
-                    "type": "object",
-                    "required": ["whenRuleUnsupported"],
-                    "properties": {
-                        "whenRuleUnsupported": {"type": "string"},
-                        "whenSameSymbolConflicts": {"type": "string"},
-                        "whenStrategyEEMissing": {"type": "string"},
-                        "emitAuditEvent": {"type": "boolean"},
-                    },
-                    "additionalProperties": True,
-                },
             },
             "anyOf": [
                 {"required": ["strategyEESpec"]},
@@ -2819,7 +2797,6 @@ class AgentsService:
                         "mode",
                         "scope",
                         "target",
-                        "fallbackPolicy",
                         "rules",
                         "arbitration",
                         "telemetry",
@@ -2827,8 +2804,7 @@ class AgentsService:
                         "assetRules",
                         "globalRules",
                     ],
-                    "fieldSet": "schemaVersion, riskSpecId, enabled, mode, scope, target, fallbackPolicy, rules, arbitration, telemetry, strategyRules, assetRules, globalRules",
-                    "mustDeclare": ["fallbackPolicy.whenStrategyRiskMissing"],
+                    "fieldSet": "schemaVersion, riskSpecId, enabled, mode, scope, target, rules, arbitration, telemetry, strategyRules, assetRules, globalRules",
                     "runtimeRules": {
                         "field": "rules",
                         "runtimeRuleKey": "type",
@@ -2850,14 +2826,13 @@ class AgentsService:
                     "schemaVersion": "ee.v2",
                     "allowedMode": ["strategy_first"],
                     "mustDeclareOneOf": ["strategyEESpec"],
-                    "mustDeclare": ["fallbackPolicy.whenRuleUnsupported"],
                     "strategyEERules": {
                         "field": "strategyEESpec.layers",
                         "runtimeRuleKey": "ruleId",
                         "supportedRuleIds": sorted(SUPPORTED_EE_RULE_IDS),
                         "unsupportedExamples": ["fixed_atr_hard_stop", "fixed_one_r_take_profit"],
                     },
-                    "fieldSet": "schemaVersion, eeSpecId, enabled, mode, strategyEESpec, fallbackPolicy",
+                    "fieldSet": "schemaVersion, eeSpecId, enabled, mode, strategyEESpec",
                 },
                 "orderSpec": {
                     "required": True,
@@ -3290,10 +3265,8 @@ class AgentsService:
         simulation_spec: Mapping[str, Any],
     ) -> list[str]:
         weaknesses: list[str] = []
-        if not risk_spec.get("fallbackPolicy"):
-            weaknesses.append("risk fallback policy is missing")
-        if not ee_spec.get("strategyEESpec") and not ee_spec.get("legacyAssetEESpec"):
-            weaknesses.append("exit engine has no strategy or legacy asset spec")
+        if not ee_spec.get("strategyEESpec"):
+            weaknesses.append("exit engine strategyEESpec is missing")
         if not order_spec:
             weaknesses.append("order spec is missing")
         risk_guards = order_spec.get("riskGuards") if isinstance(order_spec, Mapping) else None

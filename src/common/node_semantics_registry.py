@@ -105,12 +105,7 @@ UNIMPLEMENTED_RISK_SPEC_SETTINGS: frozenset[str] = frozenset(
     }
 )
 
-UNIMPLEMENTED_EE_SPEC_SETTINGS: frozenset[str] = frozenset(
-    {
-        "legacyAssetEESpec",
-        "ee_template.legacy_asset_compatibility",
-    }
-)
+UNIMPLEMENTED_EE_SPEC_SETTINGS: frozenset[str] = frozenset()
 
 UNIMPLEMENTED_ORDER_SPEC_SETTINGS: frozenset[str] = frozenset(
     {

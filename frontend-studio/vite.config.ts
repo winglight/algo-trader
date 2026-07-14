@@ -1,7 +1,8 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 
 const gatewayProxyTarget =
   process.env.VITE_DEV_GATEWAY_PROXY_TARGET ??
@@ -9,13 +10,13 @@ const gatewayProxyTarget =
   process.env.VITE_DEV_PROXY_TARGET ??
   'http://localhost:8200';
 
-const studioProxyPrefixes = ['/strategy-studio'];
+const gatewayHttpProxyPrefixes = ['/strategy-studio', '/cloud'];
 
-const isStudioProxyPath = (url: string | undefined): boolean => {
+const isGatewayHttpProxyPath = (url: string | undefined): boolean => {
   if (!url) {
     return false;
   }
-  return studioProxyPrefixes.some((prefix) => url === prefix || url.startsWith(`${prefix}/`) || url.startsWith(`${prefix}?`));
+  return gatewayHttpProxyPrefixes.some((prefix) => url === prefix || url.startsWith(`${prefix}/`) || url.startsWith(`${prefix}?`));
 };
 
 const isHtmlNavigationRequest = (req: IncomingMessage): boolean => {
@@ -24,8 +25,8 @@ const isHtmlNavigationRequest = (req: IncomingMessage): boolean => {
   return fetchMode === 'navigate' || accept.includes('text/html');
 };
 
-const toGatewayStudioPath = (url: string): string => {
-  if (url.startsWith('/strategy-studio')) {
+const toGatewayPath = (url: string): string => {
+  if (url.startsWith('/strategy-studio') || url.startsWith('/cloud')) {
     return url;
   }
   return `/studio${url.startsWith('/') ? url : `/${url}`}`;
@@ -49,42 +50,74 @@ const proxyFetch = async (
   upstreamPath: string,
   body: Buffer | undefined
 ): Promise<void> => {
-  const headers = new Headers();
-  Object.entries(req.headers).forEach(([key, value]) => {
-    if (!value || key.toLowerCase() === 'host' || key.toLowerCase() === 'content-length') {
-      return;
-    }
-    if (Array.isArray(value)) {
-      value.forEach((item) => headers.append(key, item));
-      return;
-    }
-    headers.set(key, value);
+  const upstream = new URL(`${target.replace(/\/$/, '')}${upstreamPath}`);
+  const headers: IncomingHttpHeaders = { ...req.headers };
+  delete headers.host;
+  delete headers['content-length'];
+
+  await new Promise<void>((resolve, reject) => {
+    const request = (upstream.protocol === 'https:' ? httpsRequest : httpRequest)(upstream, {
+      method: req.method,
+      headers,
+    });
+    let responseStarted = false;
+    let settled = false;
+    const finish = () => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    };
+    const fail = (error: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      reject(error);
+    };
+    const abortUpstream = () => {
+      if (!request.destroyed) {
+        request.destroy();
+      }
+      finish();
+    };
+
+    req.once('aborted', abortUpstream);
+    res.once('close', () => {
+      if (!res.writableEnded) {
+        abortUpstream();
+      }
+    });
+    request.once('error', (error) => {
+      if (responseStarted || req.destroyed || res.destroyed) {
+        if (!res.destroyed) {
+          res.destroy(error);
+        }
+        finish();
+        return;
+      }
+      fail(error);
+    });
+    request.once('response', (upstreamResponse) => {
+      responseStarted = true;
+      res.statusCode = upstreamResponse.statusCode ?? 502;
+      Object.entries(upstreamResponse.headers).forEach(([key, value]) => {
+        if (value !== undefined) {
+          res.setHeader(key, value);
+        }
+      });
+      upstreamResponse.once('error', (error) => {
+        if (!res.destroyed) {
+          res.destroy(error);
+        }
+        finish();
+      });
+      upstreamResponse.once('end', finish);
+      upstreamResponse.pipe(res);
+    });
+    request.setTimeout(0);
+    request.end(body);
   });
-  const response = await fetch(`${target.replace(/\/$/, '')}${upstreamPath}`, {
-    method: req.method,
-    headers,
-    body,
-    redirect: 'manual'
-  });
-  res.statusCode = response.status;
-  response.headers.forEach((value, key) => {
-    if (key.toLowerCase() !== 'content-encoding') {
-      res.setHeader(key, value);
-    }
-  });
-  if (!response.body) {
-    res.end();
-    return;
-  }
-  const reader = response.body.getReader();
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    res.write(Buffer.from(value));
-  }
-  res.end();
 };
 
 export default defineConfig({
@@ -94,14 +127,17 @@ export default defineConfig({
       name: 'studio-gateway-first-proxy',
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
-          if (!isStudioProxyPath(req.url) || isHtmlNavigationRequest(req)) {
+          if (!isGatewayHttpProxyPath(req.url) || isHtmlNavigationRequest(req)) {
             next();
             return;
           }
           const body = await readRequestBody(req);
           try {
-            await proxyFetch(req, res, gatewayProxyTarget, toGatewayStudioPath(req.url ?? '/'), body);
+            await proxyFetch(req, res, gatewayProxyTarget, toGatewayPath(req.url ?? '/'), body);
           } catch (error) {
+            if (req.destroyed || res.destroyed) {
+              return;
+            }
             console.error(`[vite] studio gateway proxy failed for ${req.url}`, error);
             if (!res.headersSent) {
               res.statusCode = 502;
@@ -132,10 +168,6 @@ export default defineConfig({
     host: '0.0.0.0',
     proxy: {
       '/agents': {
-        target: gatewayProxyTarget,
-        changeOrigin: true
-      },
-      '/cloud': {
         target: gatewayProxyTarget,
         changeOrigin: true
       },

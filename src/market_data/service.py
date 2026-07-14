@@ -8598,6 +8598,8 @@ class MarketDataService:
         *,
         reason: str,
         details: Mapping[str, Any] | None = None,
+        escalate_to_ib_on_cooldown: bool = True,
+        force: bool = False,
     ) -> bool:
         if not bool(getattr(self.settings, "broker_runner_restart_enabled", True)):
             payload: dict[str, Any] = {
@@ -8636,6 +8638,8 @@ class MarketDataService:
             )
             now = monotonic()
             if (
+                not force
+                and
                 self._last_broker_runner_restart_at is not None
                 and (now - self._last_broker_runner_restart_at) < cooldown_seconds
             ):
@@ -8651,6 +8655,21 @@ class MarketDataService:
                 if details:
                     payload["details"] = dict(details)
                 LOGGER.error("market.broker_runner.restart_cooldown", extra=payload)
+                # A cooldown only prevents another isolated Broker Runner
+                # restart.  It must not suppress recovery when qualification
+                # keeps failing: that indicates the Gateway -> Runner session
+                # is wedged and needs the full ordered chain.  The chain
+                # itself disables this escalation for its own runner step to
+                # avoid recursion.
+                if escalate_to_ib_on_cooldown:
+                    return await self._restart_ib_gateway(
+                        reason="broker_runner_restart_cooldown_with_qualification_failure",
+                        details={
+                            "broker_runner_restart_reason": reason,
+                            **(dict(details) if details else {}),
+                        },
+                        reconnect_client=True,
+                    )
                 return False
 
             try:
@@ -8771,6 +8790,8 @@ class MarketDataService:
                 "ib_restart_reason": reason,
                 **(dict(details) if details else {}),
             },
+            escalate_to_ib_on_cooldown=False,
+            force=True,
         )
         if not broker_runner_restarted:
             LOGGER.error(

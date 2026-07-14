@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from src.common.ee_engine import SUPPORTED_EE_RULE_IDS, EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
 from src.common.risk_ee_spec import (
     build_minimal_risk_management_spec,
-    build_legacy_asset_exit_engine_spec,
     build_strategy_exit_engine_spec,
     get_ee_rule_registry,
     get_ee_template_registry,
@@ -14,7 +16,6 @@ from src.common.schemas import (
     DataSubscriptionSpec,
     DataSubscriptionTargetSpec,
     ExitEngineSpec,
-    LegacyAssetEESpec,
     RiskManagementSpec,
     StageGraphNodeSpec,
     StageGraphSpec,
@@ -58,10 +59,6 @@ def _spec(exit_engine_spec: dict) -> StrategySpecDocument:
             riskSpecId="risk.phase1",
             mode="strategy_first",
             scope="strategy",
-            fallbackPolicy={
-                "whenStrategyRiskMissing": "use_legacy_asset_risk",
-                "whenRuleUnsupported": "reject_spec",
-            },
         ),
         exitEngineSpec=exit_engine_spec,
     )
@@ -83,41 +80,25 @@ def _layered_ee(rules: list[dict], timeframe: str = "5m") -> dict:
             "layers": layers,
             "arbitration": {"decisionPolicy": "highest_priority", "profitLayerMayOnlyTightenRisk": True},
         },
-        "fallbackPolicy": {
-            "whenSameSymbolConflicts": "strategy_overrides_asset",
-            "whenRuleUnsupported": "reject_spec",
-            "emitAuditEvent": True,
-        },
     }
 
 
 def test_ee_template_registry_rules_are_supported_by_validator() -> None:
     for template_id, template in get_ee_template_registry().items():
-        if template_id == "ee_template.legacy_asset_compatibility":
-            spec = _spec(
-                {
-                    "schemaVersion": "ee.v2",
-                    "eeSpecId": "ee.legacy",
-                    "strategyEESpec": None,
-                    "legacyAssetEESpec": LegacyAssetEESpec().model_dump(by_alias=True),
-                    "fallbackPolicy": {"whenStrategyEEMissing": "use_legacy_asset_ee"},
-                }
-            )
-        else:
-            rules = []
-            for rule_id in template.rules:
-                layer = "state" if rule_id.startswith(("reverse_signal", "emergency_exit")) else "risk" if rule_id.startswith(("hard_stop", "max_unrealized", "time_stop", "stale_data")) else "profit"
-                params = {"value": 10} if rule_id == "hard_stop.fixed_points" else {}
-                if rule_id == "hard_stop.atr_multiple":
-                    params = {"atrMultiplier": 2.0, "timeframe": template.params.get("timeframe", "5m")}
-                if rule_id == "take_profit.rr":
-                    params = {"rr": template.params.get("takeProfitRR", 2.0)}
-                if rule_id == "trailing_stop.atr":
-                    params = {"activateAtRR": 1.5, "atrMultiplier": 2.0, "timeframe": "5m", "monotonic": True}
-                if rule_id == "break_even.after_rr":
-                    params = {"activateAtRR": 1.0}
-                rules.append({"ruleId": rule_id, "layer": layer, "type": "template", "enabled": True, "params": params})
-            spec = _spec(_layered_ee(rules))
+        rules = []
+        for rule_id in template.rules:
+            layer = "state" if rule_id.startswith(("reverse_signal", "emergency_exit")) else "risk" if rule_id.startswith(("hard_stop", "max_unrealized", "time_stop", "stale_data")) else "profit"
+            params = {"value": 10} if rule_id == "hard_stop.fixed_points" else {}
+            if rule_id == "hard_stop.atr_multiple":
+                params = {"atrMultiplier": 2.0, "timeframe": template.params.get("timeframe", "5m")}
+            if rule_id == "take_profit.rr":
+                params = {"rr": template.params.get("takeProfitRR", 2.0)}
+            if rule_id == "trailing_stop.atr":
+                params = {"activateAtRR": 1.5, "atrMultiplier": 2.0, "timeframe": "5m", "monotonic": True}
+            if rule_id == "break_even.after_rr":
+                params = {"activateAtRR": 1.0}
+            rules.append({"ruleId": rule_id, "layer": layer, "type": "template", "enabled": True, "params": params})
+        spec = _spec(_layered_ee(rules))
         assert [issue.model_dump() for issue in validate_strategy_spec_risk_ee(spec)] == [], template_id
 
 
@@ -211,25 +192,9 @@ def test_default_risk_spec_uses_asset_specific_symbol_position_limit() -> None:
     ]
 
 
-def test_missing_strategy_ee_requires_explicit_legacy_fallback() -> None:
-    spec = _spec({"schemaVersion": "ee.v2", "eeSpecId": "ee.invalid", "strategyEESpec": None})
-
-    issues = validate_strategy_spec_risk_ee(spec)
-
-    assert any(issue.path == "exitEngineSpec.fallbackPolicy.whenStrategyEEMissing" for issue in issues)
-
-
-def test_legacy_asset_ee_conversion_wraps_old_modes_with_explicit_fallback() -> None:
-    ee = build_legacy_asset_exit_engine_spec(supported_modes=["fixed_rr", "atr", "trail_atr"])
-    spec = _spec(ee.model_dump(by_alias=True))
-
-    issues = validate_strategy_spec_risk_ee(spec)
-
-    assert issues == []
-    assert spec.exit_engine_spec is not None
-    assert spec.exit_engine_spec.strategy_ee_spec is None
-    assert spec.exit_engine_spec.legacy_asset_ee_spec is not None
-    assert spec.exit_engine_spec.fallback_policy["whenStrategyEEMissing"] == "use_legacy_asset_ee"
+def test_missing_strategy_ee_is_rejected_without_legacy_fallback() -> None:
+    with pytest.raises(ValidationError, match="strategyEESpec"):
+        _spec({"schemaVersion": "ee.v2", "eeSpecId": "ee.invalid", "strategyEESpec": None})
 
 
 def test_profit_rr_requires_initial_risk() -> None:
@@ -447,6 +412,46 @@ def test_evaluate_ee_trailing_atr_moves_stop_without_take_profit_rule() -> None:
     assert second.action.type == "MOVE_STOP"
     assert second.source.rule_id == "trailing_stop.atr"
     assert second.action.target_price == 107.5
+
+
+def test_evaluate_ee_trailing_atr_arms_from_mfe_after_price_retraces() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "hard_stop.atr_multiple",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {"atrMultiplier": 1.0},
+                },
+                {
+                    "ruleId": "trailing_stop.atr",
+                    "layer": "profit",
+                    "type": "trailingStop",
+                    "enabled": True,
+                    "params": {"activateAtRR": 1.5, "atrMultiplier": 0.5},
+                },
+            ]
+        )
+    )
+    context = EEContext(
+        eeId="ee.phase1",
+        position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100),
+    )
+
+    initial = evaluate_ee(ee, context, EEMarketSnapshot(price=100, atr=10))
+    retraced = evaluate_ee(
+        ee,
+        context,
+        EEMarketSnapshot(price=112, high=116, low=112, atr=10),
+    )
+
+    assert initial.action.type == "PLACE_STOP"
+    assert retraced.action.type == "MOVE_STOP"
+    assert retraced.source.rule_id == "trailing_stop.atr"
+    assert retraced.action.target_price == 111
+    assert context.risk.current_rr == 1.2
 
 
 def test_evaluate_ee_exits_when_current_stop_is_crossed() -> None:

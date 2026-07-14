@@ -803,6 +803,57 @@ class StudioResearchRepository(BaseRepository):
         )
         return [self._hydrate_collect_run(row) for row in rows], int((count_row or {}).get("total") or 0)
 
+    async def list_run_history(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return task and batch runs in one database-sorted timeline."""
+        filters = ["tenant_id = ?"]
+        params: list[Any] = [tenant_id]
+        if user_id:
+            filters.append("user_id = ?")
+            params.append(user_id)
+        where_sql = f"WHERE {' AND '.join(filters)}"
+        count_row = await self.fetch_one(
+            f"""
+            SELECT COUNT(*) AS total FROM (
+                SELECT run_id FROM {_COLLECT_RUN_TABLE} {where_sql}
+                UNION ALL
+                SELECT run_id FROM {_BATCH_RUN_TABLE} {where_sql}
+            ) AS research_runs
+            """,
+            (*params, *params),
+        )
+        offset = max(page - 1, 0) * page_size
+        rows = await self.fetch_all(
+            f"""
+            SELECT * FROM (
+                SELECT run_id, started_at, 'collect' AS run_kind
+                FROM {_COLLECT_RUN_TABLE} {where_sql}
+                UNION ALL
+                SELECT run_id, started_at, 'batch' AS run_kind
+                FROM {_BATCH_RUN_TABLE} {where_sql}
+            ) AS research_runs
+            ORDER BY started_at DESC, run_id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (*params, *params, page_size, offset),
+        )
+        hydrated: list[dict[str, Any]] = []
+        for row in rows:
+            run_id = str(row.get("run_id") or "")
+            if row.get("run_kind") == "batch":
+                run = await self.get_batch_run(run_id)
+            else:
+                run = await self.get_collect_run(run_id)
+            if run is not None:
+                hydrated.append({"kind": row.get("run_kind"), "run": run})
+        return hydrated, int((count_row or {}).get("total") or 0)
+
     async def save_batch_run(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         initial = payload.get("initial") if isinstance(payload.get("initial"), Mapping) else {}
         totals = payload.get("totals") if isinstance(payload.get("totals"), Mapping) else {}

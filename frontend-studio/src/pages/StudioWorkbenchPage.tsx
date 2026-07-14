@@ -84,6 +84,7 @@ import {
   fetchWorkflows,
   fetchSimulationRuns,
   logoutCloudSession,
+  previewEeCalculations,
   previewEffectiveRuntime,
   resolveWorkflowBindings,
   runWorkflowAsync,
@@ -113,6 +114,7 @@ import {
   type StudioSubscriptionTargetDefinition,
   type StudioRiskEEValidateResponse,
   type StudioEffectiveRuntimePreviewResponse,
+  type StudioEECalculationPreviewResponse,
   type StudioResearchSource,
   type StudioRuntimeSpecsDefinition,
   type StudioSignalRuleEngineOperatorListResponse,
@@ -3339,12 +3341,6 @@ const buildDefaultRiskSpec = (workflow?: StudioWorkflowDefinition | null): Recor
     symbols: workflow?.universeSpec?.symbols ?? [],
     assetClass: workflow?.universeSpec?.instrumentType ?? workflow?.workflowConfig?.assetFamily ?? null
   },
-  fallbackPolicy: {
-    whenStrategyRiskMissing: 'reject_spec',
-    whenSameSymbolConflicts: 'strategy_overrides_asset',
-    whenRuleUnsupported: 'reject_spec',
-    emitAuditEvent: true
-  },
   rules: {
     preEntry: [
       { ruleId: 'daily_trade_limit.default', type: 'daily_trade_limit', enabled: true, params: { maxTradesPerDay: 5 } },
@@ -3377,7 +3373,7 @@ const buildDefaultRiskSpec = (workflow?: StudioWorkflowDefinition | null): Recor
     ],
     account: [{ ruleId: 'daily_max_loss.default', type: 'daily_max_loss', enabled: true, params: { maxDailyLoss: 500 } }]
   },
-  arbitration: { decisionPolicy: 'most_restrictive', allowDegrade: true, blockOnCritical: true },
+  arbitration: { decisionPolicy: 'most_restrictive', blockOnCritical: true },
   telemetry: { emitDecisionTrace: true, emitRuleBreakdown: true }
 });
 
@@ -3431,11 +3427,6 @@ const DEFAULT_EE_SPEC = {
     },
     telemetry: { emitDecisionTrace: true, emitStateSnapshot: true }
   },
-  fallbackPolicy: {
-    whenSameSymbolConflicts: 'strategy_overrides_asset',
-    whenRuleUnsupported: 'reject_spec',
-    emitAuditEvent: true
-  }
 };
 
 const DEFAULT_ORDER_SPEC = {
@@ -3628,8 +3619,8 @@ const mergeOrderSpecDefaults = (spec?: Record<string, unknown> | null): Record<s
   };
 };
 
-type RuntimeRulesRiskChoice = 'minimal_guardrails' | 'legacy_asset_default';
-type RuntimeRulesEeChoice = 'intraday_trend_atr_trailing' | 'layered_v2' | 'legacy_asset_default';
+type RuntimeRulesRiskChoice = 'minimal_guardrails';
+type RuntimeRulesEeChoice = 'intraday_trend_atr_trailing' | 'layered_v2';
 
 const DEFAULT_RUNTIME_RULES_RISK_CHOICE: RuntimeRulesRiskChoice = 'minimal_guardrails';
 const DEFAULT_RUNTIME_RULES_EE_CHOICE: RuntimeRulesEeChoice = 'intraday_trend_atr_trailing';
@@ -4028,6 +4019,8 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const [eeTemplates, setEeTemplates] = useState<StudioSpecTemplateListResponse['items']>([]);
   const [riskEeValidation, setRiskEeValidation] = useState<StudioRiskEEValidateResponse | null>(null);
   const [effectiveRuntimePreview, setEffectiveRuntimePreview] = useState<StudioEffectiveRuntimePreviewResponse | null>(null);
+  const [eeCalculationPreview, setEeCalculationPreview] = useState<StudioEECalculationPreviewResponse | null>(null);
+  const [recalculatingEePreview, setRecalculatingEePreview] = useState(false);
   const [validatingRuntimeRules, setValidatingRuntimeRules] = useState(false);
   const [agentDialogMode, setAgentDialogMode] = useState<AgentDialogMode | null>(null);
   const [agentResearchSource, setAgentResearchSource] = useState<StudioResearchSource | null>(null);
@@ -4480,6 +4473,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       }
       setSpecEditorKind(kind);
       setSpecEditorDraft({});
+      setEeCalculationPreview(null);
       setError(null);
       try {
         const response = await fetchWorkflowSpecEditorDraft(selectedWorkflowId, kind);
@@ -4505,7 +4499,26 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const closeSpecEditor = useCallback(() => {
     setSpecEditorKind(null);
     setSpecEditorDraft({});
+    setEeCalculationPreview(null);
   }, []);
+
+  const recalculateEePreview = useCallback(async () => {
+    if (specEditorKind !== 'ee' || !workflowDraft || !Object.keys(specEditorDraft).length) {
+      return;
+    }
+    setRecalculatingEePreview(true);
+    try {
+      setEeCalculationPreview(await previewEeCalculations({ workflowId: workflowDraft.workflowId, eeSpec: specEditorDraft }));
+    } catch (error) {
+      setEeCalculationPreview({
+        available: false,
+        runtime: {},
+        issues: [error instanceof Error ? error.message : 'Unable to recalculate EE values.']
+      });
+    } finally {
+      setRecalculatingEePreview(false);
+    }
+  }, [specEditorDraft, specEditorKind, workflowDraft]);
 
   const handleSelectWorkflow = useCallback(
     (workflowId: string) => {
@@ -8448,18 +8461,6 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
             <input
               type="radio"
               name="runtime-risk-choice"
-              checked={runtimeRulesRiskChoice === 'legacy_asset_default'}
-              onChange={() => handleRuntimeRulesRiskChoiceChange('legacy_asset_default')}
-            />
-            <span>
-              <strong>Legacy Asset Risk</strong>
-              <small>Use explicit `use_legacy_asset_risk` fallback with reviewable minimal guardrails.</small>
-            </span>
-          </label>
-          <label className={styles.runtimeChoiceCard}>
-            <input
-              type="radio"
-              name="runtime-risk-choice"
               checked={runtimeRulesRiskChoice === 'minimal_guardrails'}
               onChange={() => handleRuntimeRulesRiskChoiceChange('minimal_guardrails')}
             />
@@ -8504,6 +8505,47 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       </div>
     </div>
   ) : null;
+
+  const renderServerCalculatedDistance = (value: unknown): string => {
+    const distance = asRecord(value);
+    const parts: string[] = [];
+    const points = Number(distance.points);
+    const percent = Number(distance.percentOfEntry);
+    const atrMultiple = Number(distance.atrMultiple);
+    if (Number.isFinite(points)) parts.push(`${formatDecimalNumber(points)} points`);
+    if (Number.isFinite(percent)) parts.push(`${formatDecimalNumber(percent)}% of entry`);
+    if (Number.isFinite(atrMultiple)) parts.push(`${formatDecimalNumber(atrMultiple)} ATR`);
+    return parts.join(' · ') || 'Unavailable';
+  };
+  const renderEeRuleCalculation = (ruleId: string): ReactNode => {
+    if (!eeCalculationPreview) return null;
+    if (!eeCalculationPreview.available) {
+      return <p className={styles.mutedText}>Calculation unavailable: {eeCalculationPreview.issues.join(' ')}</p>;
+    }
+    if (isHardStopRuleId(ruleId)) {
+      const hardStop = asRecord(eeCalculationPreview.hardStop);
+      return <p className={styles.mutedText}>Server-calculated distance from entry: {renderServerCalculatedDistance(hardStop.distance)}</p>;
+    }
+    if (ruleId === 'take_profit.rr') {
+      const takeProfit = asRecord(eeCalculationPreview.takeProfitRR);
+      return Object.keys(takeProfit).length
+        ? <p className={styles.mutedText}>Server-calculated TP distance from entry: {renderServerCalculatedDistance(takeProfit.distance)}</p>
+        : null;
+    }
+    if (ruleId === 'trailing_stop.atr') {
+      const trailing = asRecord(eeCalculationPreview.trailingATR);
+      const activation = asRecord(trailing.activationFromEntry);
+      const fromLatest = asRecord(trailing.fromLatestPrice);
+      return Object.keys(trailing).length ? (
+        <p className={styles.mutedText}>
+          Server-calculated activation from entry: {renderServerCalculatedDistance(activation.distance)}<br />
+          Server-calculated trail stop distance from latest price: {renderServerCalculatedDistance(fromLatest.trailingStopDistance)}<br />
+          Server-calculated trail TP distance from latest price: {renderServerCalculatedDistance(fromLatest.trailingTakeProfitDistance)}
+        </p>
+      ) : null;
+    }
+    return null;
+  };
 
   const specEditorModal =
     specEditorKind === null ? null : (
@@ -8629,6 +8671,14 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
           {specEditorKind === 'ee' ? (
             <>
               <div className={styles.cardActions}>
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => void recalculateEePreview()}
+                  disabled={recalculatingEePreview || !Object.keys(specEditorDraft).length}
+                >
+                  {recalculatingEePreview ? 'Recalculating...' : 'Recalculate'}
+                </button>
                 {visibleEeTemplates.map((template) => {
                   const templateId = String(template.templateId);
                   const label = templateId.replace('ee_template.', '');
@@ -8742,25 +8792,28 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                                 </label>
                               </TemplateInfoWrap>
                               {enabled ? (
-                                <div className={styles.ruleParamGrid}>
-                                  {displayParamEntries.map(([paramKey, paramValue]) =>
-                                    renderRuleParamField(
-                                      paramKey,
-                                      paramValue,
-                                      (value) =>
-                                        setSpecEditorDraft((current) =>
-                                          updateRuntimeRuleParams(
-                                            current,
-                                            layer,
-                                            ruleConfig.ruleId,
-                                            isHardStopRuleId(displayRuleId) ? buildHardStopParamPatch(params, paramKey, value) : { [paramKey]: value }
-                                          )
-                                        ),
-                                      ruleConfig.ruleId,
-                                      Object.fromEntries(displayParamEntries)
-                                    )
-                                  )}
-                                </div>
+                                <>
+                                  <div className={styles.ruleParamGrid}>
+                                    {displayParamEntries.map(([paramKey, paramValue]) =>
+                                      renderRuleParamField(
+                                        paramKey,
+                                        paramValue,
+                                        (value) =>
+                                          setSpecEditorDraft((current) =>
+                                            updateRuntimeRuleParams(
+                                              current,
+                                              layer,
+                                              ruleConfig.ruleId,
+                                              isHardStopRuleId(displayRuleId) ? buildHardStopParamPatch(params, paramKey, value) : { [paramKey]: value }
+                                            )
+                                          ),
+                                        ruleConfig.ruleId,
+                                        Object.fromEntries(displayParamEntries)
+                                      )
+                                    )}
+                                  </div>
+                                  {renderEeRuleCalculation(ruleConfig.ruleId)}
+                                </>
                               ) : null}
                             </div>
                           );

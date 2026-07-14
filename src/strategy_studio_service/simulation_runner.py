@@ -4716,8 +4716,7 @@ class StudioSimulationRunner:
                     adjustment = result.get("adjustment")
                     if isinstance(adjustment, Mapping):
                         adjustments.update(adjustment)
-        fallback = risk_spec.get("fallbackPolicy") if isinstance(risk_spec.get("fallbackPolicy"), Mapping) else {}
-        if unsupported and str(fallback.get("whenRuleUnsupported") or "") == "reject_spec":
+        if unsupported:
             reason = f"unsupported strategy risk rules: {', '.join(unsupported)}"
             rule_results.append(
                 {

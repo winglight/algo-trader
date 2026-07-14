@@ -131,6 +131,30 @@ class StudioResearchCollectRunListResponse(BaseModel):
     total: int
 
 
+class StudioResearchRunHistoryItem(BaseModel):
+    """Safe, display-oriented projection of a research background task."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    run_id: str = Field(alias="runId")
+    status: str
+    started_at: str | None = Field(default=None, alias="startedAt")
+    finished_at: str | None = Field(default=None, alias="finishedAt")
+    task_type: str = Field(alias="taskType")
+    task_label: str = Field(alias="taskLabel")
+    target_summary: str = Field(alias="targetSummary")
+    target_count: int = Field(default=0, alias="targetCount")
+    progress_summary: str = Field(alias="progressSummary")
+    collect_run: StudioResearchCollectRunSummary | None = Field(default=None, alias="collectRun")
+
+
+class StudioResearchRunHistoryListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StudioResearchRunHistoryItem]
+    total: int
+
+
 class StudioResearchBatchRunSummary(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 

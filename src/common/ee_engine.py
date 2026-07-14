@@ -878,7 +878,18 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
             "multiplier",
             "value",
         )
-        if context.risk.current_rr >= activate and multiplier > 0:
+        # A trailing stop is armed by the best favourable excursion, not by
+        # the last price.  A bar can reach the activation RR and retrace
+        # before the next evaluation; using current_rr in that case silently
+        # leaves the initial hard stop in place despite a persisted watermark.
+        initial_risk = context.risk.initial_risk_points
+        mfe_rr = (
+            context.state_metrics.mfe_points / initial_risk
+            if initial_risk is not None and initial_risk > 0
+            else None
+        )
+        is_activated = activate <= 0 or (mfe_rr is not None and mfe_rr >= activate)
+        if is_activated and multiplier > 0:
             watermark = context.state_metrics.high_watermark if context.position.side == "long" else context.state_metrics.low_watermark
             if watermark is None:
                 return None
@@ -899,6 +910,8 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
                 "trail_take_profit",
                 {
                     "activateAtRR": activate,
+                    "activationRR": mfe_rr,
+                    "activationMetric": "mfe_rr",
                     "atr": market.atr,
                     "atrMultiplier": multiplier,
                     "watermark": watermark,

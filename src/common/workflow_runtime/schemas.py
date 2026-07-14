@@ -1027,8 +1027,8 @@ class StrategyStudioRuntimeDefaultsApplyRequest(BaseModel):
 
     workflow: StrategyStudioWorkflowDefinition
     workflow_id: str | None = Field(default=None, alias="workflowId")
-    risk_mode: Literal["minimal_guardrails", "legacy_asset_default"] = Field(alias="riskMode")
-    ee_mode: Literal["intraday_trend_atr_trailing", "layered_v2", "legacy_asset_default"] = Field(alias="eeMode")
+    risk_mode: Literal["minimal_guardrails"] = Field(alias="riskMode")
+    ee_mode: Literal["intraday_trend_atr_trailing", "layered_v2"] = Field(alias="eeMode")
 
 
 class StrategyStudioRuntimeDefaultsApplyResponse(BaseModel):
