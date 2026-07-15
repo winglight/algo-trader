@@ -1,11 +1,12 @@
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Any, ClassVar, Mapping, MutableMapping, Sequence, Optional
 
 from src.database import BaseModel
 from src.common.orders import OrderSide
+from algo_trader_broker_sdk.metadata import empty_adapter_metadata
 
 
 class OrderType(str, Enum):
@@ -19,7 +20,7 @@ class OrderType(str, Enum):
 
 
 class OrderStatus(str, Enum):
-    """Subset of IB order states tracked for persistence."""
+    """Normalized broker order states tracked for persistence."""
 
     PENDING_SUBMIT = "PendingSubmit"
     SUBMITTED = "Submitted"
@@ -145,8 +146,10 @@ class OrderRecord(BaseModel):
 
     command_id: str | None = None
     client_order_id: str | None = None
-    ib_order_id: str | None = None
-    ib_perm_id: str | None = None
+    adapter_id: str = ""
+    adapter_order_id: str | None = None
+    adapter_order_ref: str | None = None
+    adapter_metadata: Mapping[str, Any] = field(default_factory=empty_adapter_metadata)
     symbol: str = ""
     action: str | None = None
     side: OrderSide | None = None
@@ -166,7 +169,6 @@ class OrderRecord(BaseModel):
     strategy: str | None = None
     strategy_name: str | None = None
     rule_id: str | None = None
-    ib_open_close: str | None = None
     position_effect: PositionEffect | None = None
     parent_order_id: str | None = None
     exchange: str | None = None
@@ -220,8 +222,10 @@ class OrderRecord(BaseModel):
     _COLUMN_MAP: ClassVar[dict[str, str]] = {
         "command_id": "command_id",
         "client_order_id": "client_order_id",
-        "ib_order_id": "ib_order_id",
-        "ib_perm_id": "ib_perm_id",
+        "adapter_id": "adapter_id",
+        "adapter_order_id": "adapter_order_id",
+        "adapter_order_ref": "adapter_order_ref",
+        "adapter_metadata": "adapter_metadata",
         "symbol": "symbol",
         "action": "action",
         "side": "side",
@@ -241,7 +245,6 @@ class OrderRecord(BaseModel):
         "strategy": "strategy",
         "strategy_name": "strategy_name",
         "rule_id": "rule_id",
-        "ib_open_close": "ib_open_close",
         "position_effect": "position_effect",
         "parent_order_id": "parent_order_id",
         "exchange": "exchange",
@@ -294,6 +297,7 @@ class OrderRecord(BaseModel):
     }
     _JSON_FIELDS: ClassVar[set[str]] = {
         "raw_payload",
+        "adapter_metadata",
         "entry_order_links",
         "entry_strategy_ids",
         "entry_strategy_names",
@@ -401,7 +405,7 @@ class OrderRecord(BaseModel):
 
     def identifier_candidates(self) -> tuple[str, ...]:
         values: list[str] = []
-        for key in ("ib_order_id", "client_order_id", "parent_order_id"):
+        for key in ("adapter_order_id", "client_order_id", "parent_order_id"):
             val = getattr(self, key, None)
             if val is None:
                 continue
@@ -417,7 +421,9 @@ class OrderFillRecord(BaseModel):
     """Representation of a persisted execution fill row."""
 
     order_id: int | None = None
-    exec_id: str = ""
+    adapter_id: str = ""
+    adapter_execution_id: str = ""
+    adapter_metadata: Mapping[str, Any] = field(default_factory=empty_adapter_metadata)
     fill_time: datetime | None = None
     quantity: float | None = None
     price: float | None = None
@@ -432,7 +438,9 @@ class OrderFillRecord(BaseModel):
 
     _COLUMN_MAP: ClassVar[dict[str, str]] = {
         "order_id": "order_id",
-        "exec_id": "exec_id",
+        "adapter_id": "adapter_id",
+        "adapter_execution_id": "adapter_execution_id",
+        "adapter_metadata": "adapter_metadata",
         "fill_time": "fill_time",
         "quantity": "quantity",
         "price": "price",
@@ -454,6 +462,8 @@ class OrderFillRecord(BaseModel):
             value = row_map.get(column)
             if field_name in {"fill_time", "created_at"}:
                 data[field_name] = _parse_datetime(value)
+            elif field_name == "adapter_metadata":
+                data[field_name] = _load_json(value) or empty_adapter_metadata()
             else:
                 data[field_name] = value
         if "id" in row_map:
@@ -466,6 +476,8 @@ class OrderFillRecord(BaseModel):
             value = getattr(self, field_name)
             if isinstance(value, datetime):
                 payload[column] = _format_datetime(value)
+            elif field_name == "adapter_metadata":
+                payload[column] = json.loads(json.dumps(value))
             else:
                 payload[column] = value
         return payload
@@ -479,6 +491,8 @@ class OrderFillRecord(BaseModel):
                 continue
             if isinstance(value, datetime):
                 value = _format_datetime(value)
+            elif field_name == "adapter_metadata":
+                value = _dump_json(value)
             columns.append(column)
             values.append(value)
         return columns, values

@@ -31,7 +31,7 @@
 
 ## 2. 阶段总览
 
-当前执行状态：Phase 0 已通过人工验收，31 项 Broker Runner、35 项下游兼容和 31 项 watchdog/notification 测试通过，状态为 `ACCEPTED`。Phase 1 最终实施方案已生成，状态为 `WAITING_FOR_APPROVAL`，尚未开始生产源码开发。验收证据见 [phase-0-baseline-review.md](phase-0-baseline-review.md)，Phase 1 门禁见 [phase-1-orders-sdk-implementation-plan.md](phase-1-orders-sdk-implementation-plan.md)。
+当前执行状态：Phase 0 状态为 `ACCEPTED`。Phase 1 已于 2026-07-15 完成真实 schema reset、watchdog acquire/release 和服务恢复，状态为 `DEPLOYED_AWAITING_ACCEPTANCE`；IBKR Paper 单笔精确 cancel 的真实成功证据仍待补充。实施门禁、部署步骤和证据分别见 [phase-1-orders-sdk-implementation-plan.md](phase-1-orders-sdk-implementation-plan.md)、[phase-1-deployment-runbook.md](phase-1-deployment-runbook.md) 与 [phase-1-verification-report.md](phase-1-verification-report.md)。未验收前不得进入 Phase 2。
 
 | 阶段 | 目标 | 预计开发 | 对现有交易行为影响 | 是否可并行 |
 | --- | --- | ---: | --- | --- |

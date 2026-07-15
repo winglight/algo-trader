@@ -68,6 +68,7 @@ async def test_exit_fill_cancels_contract_specific_sibling_exits() -> None:
 
     service.cancel_matching_broker_exit_orders = fake_cancel_matching  # type: ignore[method-assign]
     previous = OrderRecord(
+        adapter_id="ibkr_paper",
         id=7671,
         symbol="MNQ",
         sec_type="FUT",
@@ -78,9 +79,9 @@ async def test_exit_fill_cancels_contract_specific_sibling_exits() -> None:
         local_symbol="MNQM6",
         contract_fingerprint="conid:770561201",
         position_effect=PositionEffect.CLOSE,
-        ib_open_close="C",
     )
     updated = OrderRecord(
+        adapter_id="ibkr_paper",
         id=7671,
         symbol="MNQ",
         sec_type="FUT",
@@ -92,7 +93,6 @@ async def test_exit_fill_cancels_contract_specific_sibling_exits() -> None:
         local_symbol="MNQM6",
         contract_fingerprint="conid:770561201",
         position_effect=PositionEffect.CLOSE,
-        ib_open_close="C",
     )
 
     await service._maybe_cancel_sibling_exit_orders_after_fill(  # noqa: SLF001
@@ -521,6 +521,7 @@ class _BackfillRepository:
     async def list_filled_orders_for_attribution(self, *, only_missing: bool, **kwargs):
         self.calls.append(only_missing)
         close_order = OrderRecord(
+            adapter_id="ibkr_paper",
             id=402,
             symbol="MNQ",
             side=OrderSide.BUY,
@@ -534,6 +535,7 @@ class _BackfillRepository:
             return [close_order]
         return [
             OrderRecord(
+                adapter_id="ibkr_paper",
                 id=401,
                 symbol="MNQ",
                 side=OrderSide.SELL,
@@ -580,6 +582,7 @@ async def test_create_pending_record_uses_metrics_owner_as_strategy_identity() -
 
     record = await service._create_pending_record(
         submission,
+        adapter_id="ibkr_paper",
         command_id="cmd-1",
         sec_type="FUT",
         exchange="CME",
@@ -600,6 +603,7 @@ async def test_refresh_trade_attribution_runs_for_filled_order_without_realized_
 ) -> None:
     service = _service()
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=99,
         symbol="MNQ",
         side=OrderSide.SELL,
@@ -623,6 +627,7 @@ async def test_refresh_trade_attribution_runs_for_filled_order_without_realized_
 def test_missing_trade_attribution_logs_audit_friendly_warning(caplog) -> None:
     service = _service()
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=101,
         symbol="MNQ",
         side=OrderSide.SELL,
@@ -651,6 +656,7 @@ async def test_persist_trade_attribution_backfills_exit_order_owner() -> None:
         settings=OrdersServiceSettings(),
     )
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=202,
         symbol="MNQ",
         side=OrderSide.BUY,
@@ -720,6 +726,7 @@ async def test_persist_trade_attribution_uses_latest_owner_for_mixed_strategy_ti
         settings=OrdersServiceSettings(),
     )
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=303,
         symbol="MNQ",
         side=OrderSide.SELL,
@@ -779,6 +786,7 @@ async def test_preview_exit_trade_attribution_uses_opening_strategy_before_fill(
         async def list_filled_orders_for_attribution(self, **kwargs):
             return [
                 OrderRecord(
+                    adapter_id="ibkr_paper",
                     id=6476,
                     symbol="MNQ",
                     side=OrderSide.SELL,
@@ -790,6 +798,7 @@ async def test_preview_exit_trade_attribution_uses_opening_strategy_before_fill(
                     account="DU9956252",
                 ),
                 OrderRecord(
+                    adapter_id="ibkr_paper",
                     id=6477,
                     symbol="MNQ",
                     side=OrderSide.SELL,
@@ -805,6 +814,7 @@ async def test_preview_exit_trade_attribution_uses_opening_strategy_before_fill(
     service._repository = _PreviewRepository()
 
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         symbol="MNQ",
         side=OrderSide.BUY,
         action="BUY",
@@ -939,7 +949,6 @@ async def test_submit_order_intent_rejects_future_without_contract_identity(
                 "account": "DU1",
                 "secType": "FUT",
                 "positionEffect": "OPEN",
-                "ibOpenClose": "O",
             },
         }
     )

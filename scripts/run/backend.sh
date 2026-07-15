@@ -102,6 +102,7 @@ USAGE
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd "${script_dir}/../.." && pwd)"
 cd "$project_root"
+export PYTHONPATH="${project_root}/packages/broker-sdk/src:${project_root}:${project_root}/src${PYTHONPATH:+:${PYTHONPATH}}"
 
 PYTHON_BIN="${BACKEND_PYTHON:-python}"
 DEFAULT_HOST="${BACKEND_HOST:-0.0.0.0}"

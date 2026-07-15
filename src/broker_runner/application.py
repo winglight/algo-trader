@@ -30,6 +30,7 @@ from src.common.broker.errors import (
     BrokerConnectionError,
     BrokerError,
     IBError,
+    BrokerContractError,
 )
 from src.ib.exceptions import IBConnectionError, IBMarketDataError, IBOrderError
 from src.common.service_config import (
@@ -72,7 +73,31 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             await publisher.publish(f"{settings.event_channel_prefix}.{channel_name}", payload)
 
     async def _handle_trade_update(update: Any) -> None:
+        if str(getattr(update, "adapter_id", "")) != adapter.adapter_id:
+            LOGGER.error(
+                "Rejected trade update with mismatched adapter identity",
+                extra={
+                    "broker.active_adapter_id": adapter.adapter_id,
+                    "broker.update_adapter_id": getattr(update, "adapter_id", None),
+                },
+            )
+            raise BrokerContractError("trade update adapter_id does not match active adapter")
         await _publish("trade_updates", trade_update_to_payload(update))
+
+    def _validated_order_payload(result: Any) -> dict[str, Any]:
+        if str(getattr(result, "adapter_id", "")) != adapter.adapter_id:
+            raise BrokerContractError("order result adapter_id does not match active adapter")
+        return dataclass_to_payload(result)
+
+    def _validated_trade_payloads(results: list[Any]) -> list[dict[str, Any]]:
+        payloads: list[dict[str, Any]] = []
+        for result in results:
+            if str(getattr(result, "adapter_id", "")) != adapter.adapter_id:
+                raise BrokerContractError(
+                    "trade update adapter_id does not match active adapter"
+                )
+            payloads.append(trade_update_to_payload(result))
+        return payloads
 
     async def _handle_positions(positions: list[Any]) -> None:
         await _publish("position_snapshots", {"positions": dataclass_to_payload(positions)})
@@ -272,17 +297,17 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     @app.post("/broker/orders/stock")
     async def stock_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(StockOrderRequest, payload)
-        return dataclass_to_payload(await adapter.place_stock_order(request))
+        return _validated_order_payload(await adapter.place_stock_order(request))
 
     @app.post("/broker/orders/future")
     async def future_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(FutureOrderRequest, payload)
-        return dataclass_to_payload(await adapter.place_future_order(request))
+        return _validated_order_payload(await adapter.place_future_order(request))
 
     @app.post("/broker/orders/option")
     async def option_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(OptionOrderRequest, payload)
-        return dataclass_to_payload(await adapter.place_option_order(request))
+        return _validated_order_payload(await adapter.place_option_order(request))
 
     @app.post("/broker/orders/{order_id}/cancel")
     async def cancel_order(order_id: str) -> dict[str, Any]:
@@ -291,15 +316,15 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.get("/broker/orders/open")
     async def open_orders() -> list[dict[str, Any]]:
-        return dataclass_to_payload(await adapter.request_open_orders())
+        return _validated_trade_payloads(await adapter.request_open_orders())
 
     @app.get("/broker/orders/executions")
     async def executions(since: str | None = None) -> list[dict[str, Any]]:
-        return dataclass_to_payload(await adapter.request_executions(since))
+        return _validated_trade_payloads(await adapter.request_executions(since))
 
     @app.get("/broker/orders/completed")
     async def completed_orders() -> list[dict[str, Any]]:
-        return dataclass_to_payload(await adapter.request_completed_orders())
+        return _validated_trade_payloads(await adapter.request_completed_orders())
 
     @app.post("/broker/contracts/qualify")
     async def qualify_contract(payload: Mapping[str, Any]) -> dict[str, Any]:

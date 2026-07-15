@@ -1,0 +1,70 @@
+"""Adapter manifest and capability declarations."""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Literal
+
+from .errors import BrokerContractError
+
+
+@dataclass(slots=True)
+class BrokerCapabilities:
+    adapter_name: str
+    environment: Literal["SIMULATED", "PAPER", "LIVE"]
+    asset_classes: set[str] = field(default_factory=set)
+    order_types: set[str] = field(default_factory=set)
+    time_in_force: set[str] = field(default_factory=set)
+    market_data_streams: set[str] = field(default_factory=set)
+    account_features: set[str] = field(default_factory=set)
+    supports_fractional: bool = False
+    supports_shorting: bool = False
+    supports_replace: bool = False
+    supports_partial_fills: bool = False
+    supports_scanner: bool = False
+    supports_options: bool = False
+    supports_futures: bool = False
+    native: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class BrokerAdapterManifest:
+    adapter_id: str
+    display_name: str
+    adapter_version: str
+    protocol_version: str
+    environment: Literal["SIMULATED", "PAPER", "LIVE"]
+    entrypoint: str
+    capabilities: BrokerCapabilities
+
+    def __post_init__(self) -> None:
+        self.adapter_id = str(self.adapter_id or "").strip()
+        self.display_name = str(self.display_name or "").strip()
+        self.adapter_version = str(self.adapter_version or "").strip()
+        self.protocol_version = str(self.protocol_version or "").strip()
+        self.entrypoint = str(self.entrypoint or "").strip()
+        if not all(
+            (
+                self.adapter_id,
+                self.display_name,
+                self.adapter_version,
+                self.protocol_version,
+                self.entrypoint,
+            )
+        ):
+            raise BrokerContractError("broker adapter manifest identity fields are required")
+        if self.environment not in {"SIMULATED", "PAPER", "LIVE"}:
+            raise BrokerContractError("broker adapter manifest environment is invalid")
+        if self.capabilities.environment != self.environment:
+            raise BrokerContractError("manifest and capabilities environments must match")
+
+
+@dataclass(slots=True)
+class BrokerConnectionState:
+    connected: bool
+    adapter: str
+    state: str | None = None
+    connected_since: datetime | None = None
+    reconnect_reason: str | None = None
+    host: str | None = None
+    port: int | None = None
+    client_id: int | None = None

@@ -81,33 +81,41 @@ class CancelOrderRequest(BaseModel):
     """Payload accepted by the bulk cancel alias endpoint."""
 
     id: int | None = None
-    ib_order_id: str | None = None
+    adapter_id: str | None = None
+    adapter_order_id: str | None = None
     client_order_id: str | None = None
     reason: str | None = None
 
     @model_validator(mode="after")
-    def _ensure_identifier(cls, values: "CancelOrderRequest") -> "CancelOrderRequest":
-        if not any((values.id, values.ib_order_id, values.client_order_id)):
-            raise ValueError("at least one identifier must be provided")
-        return values
+    def _ensure_identifier(self) -> "CancelOrderRequest":
+        adapter_pair = bool(self.adapter_id and self.adapter_order_id)
+        if bool(self.adapter_id) != bool(self.adapter_order_id):
+            raise ValueError("adapter_id and adapter_order_id must be provided together")
+        if sum((self.id is not None, self.client_order_id is not None, adapter_pair)) != 1:
+            raise ValueError("exactly one identifier must be provided")
+        return self
 
 
 class ModifyStopOrderRequest(BaseModel):
     """Payload accepted when modifying an active stop order."""
 
     id: int | None = None
-    ib_order_id: str | None = None
+    adapter_id: str | None = None
+    adapter_order_id: str | None = None
     client_order_id: str | None = None
     stop_price: float
     reason: str | None = None
 
     @model_validator(mode="after")
     def _ensure_identifier(
-        cls, values: "ModifyStopOrderRequest"
+        self,
     ) -> "ModifyStopOrderRequest":
-        if not any((values.id, values.ib_order_id, values.client_order_id)):
-            raise ValueError("at least one identifier must be provided")
-        return values
+        adapter_pair = bool(self.adapter_id and self.adapter_order_id)
+        if bool(self.adapter_id) != bool(self.adapter_order_id):
+            raise ValueError("adapter_id and adapter_order_id must be provided together")
+        if sum((self.id is not None, self.client_order_id is not None, adapter_pair)) != 1:
+            raise ValueError("exactly one identifier must be provided")
+        return self
 
 
 class CancelAllRequest(BaseModel):
@@ -997,7 +1005,8 @@ async def cancel_order_alias(
     try:
         record = await client.cancel_order_by_identifier(
             id=payload.id,
-            ib_order_id=payload.ib_order_id,
+            adapter_id=payload.adapter_id,
+            adapter_order_id=payload.adapter_order_id,
             client_order_id=payload.client_order_id,
             reason=payload.reason,
         )
@@ -1035,7 +1044,8 @@ async def modify_stop_order(
     try:
         record = await client.modify_stop_order(
             id=payload.id,
-            ib_order_id=payload.ib_order_id,
+            adapter_id=payload.adapter_id,
+            adapter_order_id=payload.adapter_order_id,
             client_order_id=payload.client_order_id,
             stop_price=payload.stop_price,
             reason=payload.reason,

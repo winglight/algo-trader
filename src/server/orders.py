@@ -36,11 +36,15 @@ class OrderRecordPayload(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     id: int = Field(..., description="Internal identifier for the order record")
+    adapter_id: str = Field(..., description="Immutable adapter execution namespace")
+    adapter_order_id: str | None = None
+    adapter_order_ref: str | None = None
+    adapter_metadata: dict[str, Any] = Field(default_factory=dict)
     symbol: str = Field(..., description="Symbol the order targets")
     side: str | None = Field(
         None, description="Side of the order (BUY/SELL or similar enumerations)",
     )
-    status: str = Field(..., description="Current lifecycle status reported by IB")
+    status: str = Field(..., description="Current lifecycle status reported by the broker adapter")
     quantity: float | None = Field(None, description="Original order quantity")
     filled_quantity: float | None = Field(
         None, description="Total quantity filled so far",
@@ -55,7 +59,7 @@ class OrderRecordPayload(BaseModel):
     executed_at: datetime | None = Field(
         None, description="Timestamp when the order was first executed",
     )
-    commission: float | None = Field(None, description="Total commission reported by IB")
+    commission: float | None = Field(None, description="Total commission reported by the broker adapter")
     pnl: float | None = Field(None, description="Combined realized and unrealized PnL")
     realized_pnl: float | None = Field(None, description="Realized profit and loss")
     unrealized_pnl: float | None = Field(None, description="Unrealized profit and loss")
@@ -477,7 +481,8 @@ class OrderServiceClient:
         self,
         *,
         id: int | None = None,
-        ib_order_id: str | None = None,
+        adapter_id: str | None = None,
+        adapter_order_id: str | None = None,
         client_order_id: str | None = None,
         reason: str | None = None,
     ) -> OrderRecordPayload:
@@ -487,14 +492,18 @@ class OrderServiceClient:
             key: value
             for key, value in (
                 ("id", id),
-                ("ib_order_id", ib_order_id),
+                ("adapter_id", adapter_id),
+                ("adapter_order_id", adapter_order_id),
                 ("client_order_id", client_order_id),
                 ("reason", reason),
             )
             if value is not None
         }
-        if not any(key in body for key in ("id", "ib_order_id", "client_order_id")):
-            raise OrderServiceResponseError(400, "Missing order identifier")
+        adapter_pair = "adapter_id" in body and "adapter_order_id" in body
+        if ("adapter_id" in body) != ("adapter_order_id" in body):
+            raise OrderServiceResponseError(400, "adapter_id and adapter_order_id are required together")
+        if sum(("id" in body, "client_order_id" in body, adapter_pair)) != 1:
+            raise OrderServiceResponseError(400, "Exactly one order identifier is required")
         payload = await self._request("POST", "/orders/cancel", json=body)
         record = payload.get("order") if isinstance(payload, Mapping) else None
         if not isinstance(record, Mapping):
@@ -508,7 +517,8 @@ class OrderServiceClient:
         self,
         *,
         id: int | None = None,
-        ib_order_id: str | None = None,
+        adapter_id: str | None = None,
+        adapter_order_id: str | None = None,
         client_order_id: str | None = None,
         stop_price: float,
         reason: str | None = None,
@@ -519,15 +529,19 @@ class OrderServiceClient:
             key: value
             for key, value in (
                 ("id", id),
-                ("ib_order_id", ib_order_id),
+                ("adapter_id", adapter_id),
+                ("adapter_order_id", adapter_order_id),
                 ("client_order_id", client_order_id),
                 ("stop_price", stop_price),
                 ("reason", reason),
             )
             if value is not None
         }
-        if not any(key in body for key in ("id", "ib_order_id", "client_order_id")):
-            raise OrderServiceResponseError(400, "Missing order identifier")
+        adapter_pair = "adapter_id" in body and "adapter_order_id" in body
+        if ("adapter_id" in body) != ("adapter_order_id" in body):
+            raise OrderServiceResponseError(400, "adapter_id and adapter_order_id are required together")
+        if sum(("id" in body, "client_order_id" in body, adapter_pair)) != 1:
+            raise OrderServiceResponseError(400, "Exactly one order identifier is required")
         payload = await self._request("POST", "/orders/modify_stop", json=body)
         record = payload.get("order") if isinstance(payload, Mapping) else None
         if not isinstance(record, Mapping):

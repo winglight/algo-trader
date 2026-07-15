@@ -73,7 +73,6 @@ class OrderSubmissionPayload(BaseModel):
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
-    ib_open_close: str | None = None
     position_effect: PositionEffect | None = None
     invoker: str | None = None
     invoker_type: str | None = None
@@ -129,29 +128,37 @@ class OrderExecutionResponse(BaseModel):
 
 class CancelOrderPayload(BaseModel):
     id: int | None = None
-    ib_order_id: str | None = None
+    adapter_id: str | None = None
+    adapter_order_id: str | None = None
     client_order_id: str | None = None
     reason: str | None = None
 
     @model_validator(mode="after")
-    def _validate_identifier(cls, values: Any) -> Any:
-        if not any((values.id, values.ib_order_id, values.client_order_id)):
-            raise ValueError("at least one identifier must be provided")
-        return values
+    def _validate_identifier(self) -> "CancelOrderPayload":
+        adapter_pair = bool(self.adapter_id and self.adapter_order_id)
+        if bool(self.adapter_id) != bool(self.adapter_order_id):
+            raise ValueError("adapter_id and adapter_order_id must be provided together")
+        if sum((self.id is not None, self.client_order_id is not None, adapter_pair)) != 1:
+            raise ValueError("exactly one identifier must be provided")
+        return self
 
 
 class ModifyStopOrderPayload(BaseModel):
     id: int | None = None
-    ib_order_id: str | None = None
+    adapter_id: str | None = None
+    adapter_order_id: str | None = None
     client_order_id: str | None = None
     stop_price: float
     reason: str | None = None
 
     @model_validator(mode="after")
-    def _validate_identifier(cls, values: Any) -> Any:
-        if not any((values.id, values.ib_order_id, values.client_order_id)):
-            raise ValueError("at least one identifier must be provided")
-        return values
+    def _validate_identifier(self) -> "ModifyStopOrderPayload":
+        adapter_pair = bool(self.adapter_id and self.adapter_order_id)
+        if bool(self.adapter_id) != bool(self.adapter_order_id):
+            raise ValueError("adapter_id and adapter_order_id must be provided together")
+        if sum((self.id is not None, self.client_order_id is not None, adapter_pair)) != 1:
+            raise ValueError("exactly one identifier must be provided")
+        return self
 
 
 def _get_service(request: Request) -> OrderExecutionService:
@@ -193,6 +200,15 @@ def _strip_account_fields(value: Any) -> Any:
 
 def _record_payload(record: OrderRecord) -> dict[str, Any]:
     payload = _strip_account_fields(record.as_dict())
+    adapter_metadata = payload.get("adapter_metadata")
+    if isinstance(adapter_metadata, Mapping):
+        payload["adapter_metadata"] = {
+            key: adapter_metadata[key]
+            for key in ("schemaVersion", "diagnostics", "extensions")
+            if key in adapter_metadata
+        }
+    else:
+        payload["adapter_metadata"] = {}
     payload["pnl_estimated"] = False
     raw_payload = payload.get("raw_payload")
     metadata: Mapping[str, Any] | None = None
@@ -216,9 +232,14 @@ def _record_payload(record: OrderRecord) -> dict[str, Any]:
             exit_id = metadata.get("exit_id") or metadata.get("exitId")
         if exit_id is not None:
             payload["exit_id"] = str(exit_id)
-    if isinstance(record.position_opened_at, datetime):
-        payload["position_opened_at"] = _to_iso_string(record.position_opened_at)
-    exit_reason_semantic = resolve_exit_reason_semantic(record)
+    position_opened_at = getattr(record, "position_opened_at", None)
+    if isinstance(position_opened_at, datetime):
+        payload["position_opened_at"] = _to_iso_string(position_opened_at)
+    exit_reason_semantic = (
+        resolve_exit_reason_semantic(record)
+        if isinstance(record, OrderRecord)
+        else None
+    )
     if exit_reason_semantic is not None:
         payload["exit_reason_semantic"] = exit_reason_semantic
     return payload
@@ -232,7 +253,10 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
             "id",
             "order_id",
             "client_order_id",
-            "ib_order_id",
+            "adapter_id",
+            "adapter_order_id",
+            "adapter_order_ref",
+            "adapter_metadata",
             "symbol",
             "side",
             "status",
@@ -255,7 +279,6 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
             "strategy",
             "strategy_name",
             "rule_id",
-            "ib_open_close",
             "position_effect",
             "execution_kind",
             "exit_reason_semantic",
@@ -627,7 +650,6 @@ def _build_pnl_calendar_trade(record: OrderRecord) -> dict[str, Any]:
         "PositionSide": record.position_side,
         "AttributedStrategyIds": list(record.entry_strategy_ids or []),
         "AttributedStrategyNames": list(record.entry_strategy_names or []),
-        "IBOpenClose": record.ib_open_close,
         "PositionEffect": (
             record.position_effect.value
             if isinstance(record.position_effect, PositionEffect)
@@ -2075,51 +2097,10 @@ async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dic
     except OrderExecutionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except Exception as exc:
-        repository = None
-        try:
-            repository = _get_repository(request)
-        except Exception:
-            repository = None
-        data = payload.model_dump()
-        side = data.get("side")
-        record = OrderRecord(
-            symbol=payload.symbol,
-            action=getattr(side, "value", str(side)) if side is not None else None,
-            side=payload.side,
-            quantity=payload.quantity,
-            order_type=payload.order_type,
-            limit_price=payload.limit_price,
-            stop_price=payload.stop_price,
-            status=OrderStatus.REJECTED,
-            ib_open_close=payload.ib_open_close,
-            position_effect=payload.position_effect,
-            order_source=payload.order_source,
-            strategy=payload.strategy,
-            strategy_name=payload.strategy_name,
-            rule_id=payload.rule_id,
-            parent_order_id=payload.parent_order_id,
-            exchange=payload.exchange,
-            sec_type=payload.sec_type,
-            notes=payload.notes,
-            account=payload.account,
-            raw_payload=payload.raw_payload,
-            workflow_id=payload.workflow_id,
-            spec_hash=payload.spec_hash,
-            decision_trace_id=payload.decision_trace_id,
-            sim_run_id=payload.sim_run_id,
-            exec_plan_id=payload.exec_plan_id,
-            rejection_reason=str(exc) or None,
-        )
-        try:
-            if repository is not None:
-                created = await repository.create(record)
-                if created is not None:
-                    if getattr(created, "rejection_reason", None) in (None, "") and getattr(record, "rejection_reason", None):
-                        created.rejection_reason = record.rejection_reason
-                    record = created
-        except Exception:
-            pass
-        return {"order": _record_payload(record)}
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="order submission failed",
+        ) from exc
     return {"order": _record_payload(record)}
 
 
@@ -2210,7 +2191,8 @@ async def cancel_order_with_payload(
     try:
         record = await service.cancel_order_by_identifier(
             id=payload.id,
-            ib_order_id=payload.ib_order_id,
+            adapter_id=payload.adapter_id,
+            adapter_order_id=payload.adapter_order_id,
             client_order_id=payload.client_order_id,
             reason=payload.reason,
         )
@@ -2235,7 +2217,8 @@ async def modify_stop_order(
     try:
         record = await service.modify_stop_order(
             id=payload.id,
-            ib_order_id=payload.ib_order_id,
+            adapter_id=payload.adapter_id,
+            adapter_order_id=payload.adapter_order_id,
             client_order_id=payload.client_order_id,
             stop_price=payload.stop_price,
             reason=payload.reason,
@@ -2290,8 +2273,8 @@ async def cancel_matching_exit_orders(
     return {
         "cancelled": result.cancelled,
         "failed": [
-            {"ib_order_id": ib_order_id, "reason": reason}
-            for ib_order_id, reason in result.failed
+            {"adapter_order_id": adapter_order_id, "reason": reason}
+            for adapter_order_id, reason in result.failed
         ],
     }
 

@@ -58,7 +58,7 @@ class _FakeSession:
                         "order_id": 1178,
                         "action": "BUY",
                         "status": "FILLED",
-                        "ib_order_id": None,
+                        "adapter_order_id": None,
                         "order_qty": 1,
                         "order_filled_qty": 1,
                         "order_realized_pnl": None,
@@ -89,7 +89,7 @@ class _FakeEngine:
         return None
 
 
-def test_query_order_consistency_db_loads_env_and_flags_missing_ib_order_id(monkeypatch) -> None:
+def test_query_order_consistency_db_loads_env_and_flags_missing_adapter_order_id(monkeypatch) -> None:
     monkeypatch.delenv("MARIADB_URL", raising=False)
     calls = {"load_env": 0}
 
@@ -109,8 +109,8 @@ def test_query_order_consistency_db_loads_env_and_flags_missing_ib_order_id(monk
 
     assert calls["load_env"] == 1
     assert result["available"] is True
-    assert result["missing_ib_order_id_order_ids"] == [1178]
-    assert any("missing_ib_order_id=1" in line for line in output)
+    assert result["missing_adapter_order_id_order_ids"] == [1178]
+    assert any("missing_adapter_order_id=1" in line for line in output)
 
 
 def test_orders_sync_reconcile_returns_sync_impact_and_check(monkeypatch) -> None:
@@ -127,9 +127,9 @@ def test_orders_sync_reconcile_returns_sync_impact_and_check(monkeypatch) -> Non
                 "updated_orders": 4,
                 "updated_filled_orders": 2,
                 "new_fills": 2,
-                "missing_ib_order_id_orders": 0,
+                "missing_adapter_order_id_orders": 0,
             },
-            ["[sync-impact] updated_orders=4 updated_filled_orders=2 new_fills=2 missing_ib_order_id_orders=0"],
+            ["[sync-impact] updated_orders=4 updated_filled_orders=2 new_fills=2 missing_adapter_order_id_orders=0"],
         )
 
     async def _fake_run_orders_consistency_check(_request, params):

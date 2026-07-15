@@ -22,16 +22,16 @@ class _LocateRepository:
             self.records[existing.id] = existing
         self.update_calls: list[tuple[int, dict[str, object]]] = []
 
-    async def get_by_ib_order_id(self, _ib_order_id: str) -> OrderRecord | None:
+    async def get_by_adapter_order_id(self, _adapter_id: str, _adapter_order_id: str) -> OrderRecord | None:
         return self.existing
 
-    async def get_by_ib_perm_id(self, _ib_perm_id: str) -> OrderRecord | None:
+    async def get_by_adapter_order_ref(self, _adapter_id: str, _adapter_order_ref: str) -> OrderRecord | None:
         return None
 
     async def get_by_client_order_id(self, _client_order_id: str) -> OrderRecord | None:
         return None
 
-    async def get_fill_by_exec_id(self, _exec_id: str):
+    async def get_fill_by_adapter_execution_id(self, _adapter_id: str, _exec_id: str):
         return None
 
     async def update_fields(self, order_id: int, fields: dict[str, object]):
@@ -66,14 +66,14 @@ def test_reuse_reason_rejects_terminal_owner_with_perm_mismatch_outside_reuse_wi
     now = datetime.now(timezone.utc)
     existing = _order(
         id=11,
-        ib_order_id="14",
-        ib_perm_id="old-perm",
+        adapter_order_id="14",
+        adapter_order_ref="old-perm",
         status=OrderStatus.FILLED,
         order_timestamp=now - timedelta(minutes=3),
     )
     target = _order(
         id=72,
-        ib_perm_id="new-perm",
+        adapter_order_ref="new-perm",
         status=OrderStatus.SUBMITTED,
         order_timestamp=now,
     )
@@ -93,7 +93,7 @@ def test_reuse_reason_rejects_terminal_owner_with_symbol_mismatch_outside_reuse_
     existing = _order(
         id=20,
         symbol="M2K",
-        ib_order_id="99",
+        adapter_order_id="99",
         status=OrderStatus.FILLED,
         order_timestamp=now - timedelta(minutes=2),
     )
@@ -118,14 +118,14 @@ def test_reuse_reason_allows_terminal_owner_with_perm_mismatch_inside_reuse_wind
     now = datetime.now(timezone.utc)
     existing = _order(
         id=22,
-        ib_order_id="15",
-        ib_perm_id="old-perm",
+        adapter_order_id="15",
+        adapter_order_ref="old-perm",
         status=OrderStatus.FILLED,
         order_timestamp=now - timedelta(seconds=10),
     )
     target = _order(
         id=23,
-        ib_perm_id="new-perm",
+        adapter_order_ref="new-perm",
         status=OrderStatus.SUBMITTED,
         order_timestamp=now,
     )
@@ -144,7 +144,7 @@ def test_reuse_reason_rejects_non_terminal_existing_owner() -> None:
     now = datetime.now(timezone.utc)
     existing = _order(
         id=30,
-        ib_order_id="77",
+        adapter_order_id="77",
         status=OrderStatus.SUBMITTED,
         order_timestamp=now - timedelta(minutes=1),
     )
@@ -168,7 +168,7 @@ def test_reuse_reason_rejects_when_target_is_older_than_existing() -> None:
     now = datetime.now(timezone.utc)
     existing = _order(
         id=40,
-        ib_order_id="88",
+        adapter_order_id="88",
         status=OrderStatus.FILLED,
         order_timestamp=now,
     )
@@ -194,8 +194,8 @@ def test_reuse_reason_rejects_stale_terminal_recycle_for_active_target_with_exec
         id=85,
         symbol="MES",
         side=OrderSide.BUY,
-        ib_order_id="10",
-        ib_perm_id="old-perm",
+        adapter_order_id="10",
+        adapter_order_ref="old-perm",
         status=OrderStatus.FILLED,
         order_timestamp=now - timedelta(hours=12),
     )
@@ -223,7 +223,7 @@ def test_reuse_reason_rejects_terminal_recycle_for_medium_stale_active_target_wi
         id=301,
         symbol="MES",
         side=OrderSide.BUY,
-        ib_order_id="20",
+        adapter_order_id="20",
         status=OrderStatus.FILLED,
         order_timestamp=now - timedelta(minutes=19),
     )
@@ -231,7 +231,7 @@ def test_reuse_reason_rejects_terminal_recycle_for_medium_stale_active_target_wi
         id=302,
         symbol="MES",
         side=OrderSide.SELL,
-        ib_perm_id="new-perm-302",
+        adapter_order_ref="new-perm-302",
         status=OrderStatus.SUBMITTED,
         order_timestamp=now,
     )
@@ -252,8 +252,8 @@ def test_reuse_reason_allows_old_same_symbol_terminal_owner_when_new_perm_confir
         id=7347,
         symbol="MNQ",
         side=OrderSide.BUY,
-        ib_order_id="5544",
-        ib_perm_id="old-perm-7347",
+        adapter_order_id="5544",
+        adapter_order_ref="old-perm-7347",
         status=OrderStatus.FILLED,
         order_timestamp=now - timedelta(hours=9),
         executed_at=now - timedelta(hours=9),
@@ -264,7 +264,7 @@ def test_reuse_reason_allows_old_same_symbol_terminal_owner_when_new_perm_confir
         id=7376,
         symbol="MNQ",
         side=OrderSide.BUY,
-        ib_perm_id="new-perm-7376",
+        adapter_order_ref="new-perm-7376",
         status=OrderStatus.SUBMITTED,
         order_timestamp=now,
     )
@@ -285,8 +285,8 @@ def test_reuse_reason_allows_old_same_symbol_terminal_owner_when_client_ref_conf
         id=7569,
         symbol="MNQ",
         side=OrderSide.SELL,
-        ib_order_id="5837",
-        ib_perm_id="907764332",
+        adapter_order_id="5837",
+        adapter_order_ref="907764332",
         status=OrderStatus.FILLED,
         order_timestamp=now - timedelta(days=3),
         executed_at=now - timedelta(days=3),
@@ -322,8 +322,8 @@ async def test_can_reassign_recycled_same_symbol_terminal_owner_to_new_active_or
         id=7632,
         symbol="MNQ",
         side=OrderSide.SELL,
-        ib_order_id="5975",
-        ib_perm_id="907765361",
+        adapter_order_id="5975",
+        adapter_order_ref="907765361",
         status=OrderStatus.FILLED,
         order_timestamp=now - timedelta(days=4),
         executed_at=now - timedelta(days=4),
@@ -338,7 +338,7 @@ async def test_can_reassign_recycled_same_symbol_terminal_owner_to_new_active_or
         order_timestamp=now,
     )
 
-    allowed = await service._can_reassign_ib_order_id(  # noqa: SLF001
+    allowed = await service._can_reassign_adapter_order_id(  # noqa: SLF001
         existing=existing,
         target=target,
         identifier="5975",
@@ -354,7 +354,7 @@ def test_reuse_reason_allows_old_empty_inactive_same_symbol_owner_for_active_tar
         id=7509,
         symbol="MNQ",
         side=OrderSide.SELL,
-        ib_order_id="5832",
+        adapter_order_id="5832",
         status=OrderStatus.INACTIVE,
         order_timestamp=now - timedelta(hours=20),
         filled_quantity=0.0,
@@ -389,7 +389,7 @@ def test_reuse_reason_allows_cross_symbol_recycle_for_stale_unfilled_terminal_ow
     existing = _order(
         id=117,
         symbol="MNQ",
-        ib_order_id="504",
+        adapter_order_id="504",
         status=OrderStatus.INACTIVE,
         order_timestamp=now - timedelta(days=8),
         filled_quantity=0,
@@ -398,7 +398,7 @@ def test_reuse_reason_allows_cross_symbol_recycle_for_stale_unfilled_terminal_ow
     target = _order(
         id=118,
         symbol="MES",
-        ib_perm_id="perm-118",
+        adapter_order_ref="perm-118",
         status=OrderStatus.FILLED,
         order_timestamp=now,
         filled_quantity=1,
@@ -419,8 +419,8 @@ def test_reuse_reason_allows_cross_symbol_recycle_for_stale_filled_active_target
     existing = _order(
         id=211,
         symbol="M2K",
-        ib_order_id="5134",
-        ib_perm_id="old-perm-211",
+        adapter_order_id="5134",
+        adapter_order_ref="old-perm-211",
         status=OrderStatus.FILLED,
         order_timestamp=now - timedelta(hours=2),
         executed_at=now - timedelta(hours=2),
@@ -430,7 +430,7 @@ def test_reuse_reason_allows_cross_symbol_recycle_for_stale_filled_active_target
     target = _order(
         id=212,
         symbol="MNQ",
-        ib_perm_id="new-perm-212",
+        adapter_order_ref="new-perm-212",
         status=OrderStatus.SUBMITTED,
         order_timestamp=now,
     )
@@ -445,8 +445,8 @@ def test_reuse_reason_allows_cross_symbol_recycle_for_stale_filled_active_target
 
 
 @pytest.mark.asyncio
-async def test_locate_order_does_not_reassign_ib_order_id_after_symbol_mismatch() -> None:
-    existing = _order(id=42, symbol="M2K", ib_order_id="7", status=OrderStatus.FILLED)
+async def test_locate_order_does_not_reassign_adapter_order_id_after_symbol_mismatch() -> None:
+    existing = _order(id=42, symbol="M2K", adapter_order_id="7", status=OrderStatus.FILLED)
     alternate = _order(id=165, symbol="MES", status=OrderStatus.SUBMITTED)
     repository = _LocateRepository(existing)
     repository.records[165] = alternate
@@ -461,7 +461,8 @@ async def test_locate_order_does_not_reassign_ib_order_id_after_symbol_mismatch(
     service._match_order_by_context = _context_match  # type: ignore[method-assign]
 
     update = TradeUpdate(
-        ib_order_id="7",
+        adapter_id="ibkr_paper",
+        adapter_order_id="7",
         event_time=datetime.now(timezone.utc),
         message={
             "contract": {"symbol": "MES"},
@@ -477,13 +478,13 @@ async def test_locate_order_does_not_reassign_ib_order_id_after_symbol_mismatch(
 
 
 @pytest.mark.asyncio
-async def test_locate_order_reassigns_recycled_ib_order_id_after_symbol_mismatch_for_new_active_order() -> None:
+async def test_locate_order_reassigns_recycled_adapter_order_id_after_symbol_mismatch_for_new_active_order() -> None:
     now = datetime.now(timezone.utc)
     existing = _order(
         id=7279,
         symbol="M2K",
-        ib_order_id="5476",
-        ib_perm_id="1424867364",
+        adapter_order_id="5476",
+        adapter_order_ref="1424867364",
         status=OrderStatus.FILLED,
         order_timestamp=now - timedelta(hours=10),
         executed_at=now - timedelta(hours=10),
@@ -509,7 +510,8 @@ async def test_locate_order_reassigns_recycled_ib_order_id_after_symbol_mismatch
     service._match_order_by_context = _context_match  # type: ignore[method-assign]
 
     update = TradeUpdate(
-        ib_order_id="5476",
+        adapter_id="ibkr_paper",
+        adapter_order_id="5476",
         event_time=now,
         message={
             "contract": {"symbol": "MNQ"},
@@ -522,18 +524,18 @@ async def test_locate_order_reassigns_recycled_ib_order_id_after_symbol_mismatch
     assert matched is not None
     assert matched.id == 7290
     assert repository.update_calls == [
-        (7279, {"ib_order_id": None}),
-        (7290, {"ib_order_id": "5476"}),
+        (7279, {"adapter_order_id": None}),
+        (7290, {"adapter_order_id": "5476"}),
     ]
 
 
 @pytest.mark.asyncio
-async def test_locate_order_does_not_context_override_stale_ib_order_id_for_filled_record() -> None:
+async def test_locate_order_does_not_context_override_stale_adapter_order_id_for_filled_record() -> None:
     now = datetime.now(timezone.utc)
     existing = _order(
         id=7031,
         symbol="MNQ",
-        ib_order_id="5256",
+        adapter_order_id="5256",
         status=OrderStatus.FILLED,
         order_timestamp=now - timedelta(hours=14),
         executed_at=now - timedelta(hours=14),
@@ -543,7 +545,7 @@ async def test_locate_order_does_not_context_override_stale_ib_order_id_for_fill
     alternate = _order(
         id=7058,
         symbol="MNQ",
-        ib_perm_id="perm-7058",
+        adapter_order_ref="perm-7058",
         status=OrderStatus.SUBMITTED,
         order_timestamp=now - timedelta(seconds=30),
     )
@@ -559,7 +561,8 @@ async def test_locate_order_does_not_context_override_stale_ib_order_id_for_fill
     service._match_order_by_context = _context_match  # type: ignore[method-assign]
 
     update = TradeUpdate(
-        ib_order_id="5256",
+        adapter_id="ibkr_paper",
+        adapter_order_id="5256",
         event_time=now,
         message={
             "contract": {"symbol": "MNQ"},

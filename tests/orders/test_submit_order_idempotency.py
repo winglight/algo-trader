@@ -8,7 +8,7 @@ from src.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderStatus, OrderType
 from src.orders.service import OrderExecutionService, OrderSubmission
-from src.ib.orders import FutureOrderRequest, OrderResult
+from src.common.broker import FutureOrderRequest, OrderResult
 
 
 class _Repository:
@@ -33,6 +33,7 @@ class _OpenOrdersRepository:
 
 def test_submit_order_returns_existing_record_for_duplicate_command_id() -> None:
     existing = OrderRecord(
+        adapter_id="ibkr_paper",
         id=77,
         command_id="req-duplicate-1",
         symbol="MNQ",
@@ -65,6 +66,7 @@ def test_submit_order_returns_existing_record_for_duplicate_command_id() -> None
 
 def test_find_pending_exit_order_filters_by_contract_metadata() -> None:
     other_contract = OrderRecord(
+        adapter_id="ibkr_paper",
         id=10,
         symbol="MNQ",
         side=OrderSide.SELL,
@@ -77,6 +79,7 @@ def test_find_pending_exit_order_filters_by_contract_metadata() -> None:
         },
     )
     matching_contract = OrderRecord(
+        adapter_id="ibkr_paper",
         id=11,
         symbol="MNQ",
         side=OrderSide.BUY,
@@ -108,6 +111,7 @@ def test_find_pending_exit_order_filters_by_contract_metadata() -> None:
 
 def test_submit_order_slots_payload_validation_does_not_require_dict() -> None:
     existing = OrderRecord(
+        adapter_id="ibkr_paper",
         id=88,
         command_id="req-duplicate-slots",
         symbol="MES",
@@ -140,6 +144,7 @@ def test_submit_order_slots_payload_validation_does_not_require_dict() -> None:
 
 def test_normalise_exchange_uses_index_future_default_venue() -> None:
     existing = OrderRecord(
+        adapter_id="ibkr_paper",
         id=99,
         command_id="req-exchange-1",
         symbol="YM",
@@ -171,7 +176,9 @@ async def test_submit_order_allows_index_future_root_without_explicit_contract(
         repository=_SubmitRepository(),  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),
     )
+    service._broker_manifest_cache = {"adapter_id": "ibkr_paper", "environment": "PAPER"}
     pending = OrderRecord(
+        adapter_id="ibkr_paper",
         id=101,
         command_id="req-index-future-root",
         symbol="MNQ",
@@ -194,7 +201,7 @@ async def test_submit_order_allows_index_future_root_without_explicit_contract(
         exchange: str,
         currency: str,
         tif: str,
-        ib_order_id: int | None = None,
+        adapter_order_id: str | None = None,
     ) -> OrderResult:
         captured["request"] = FutureOrderRequest(
             symbol=submission.symbol,
@@ -207,15 +214,17 @@ async def test_submit_order_allows_index_future_root_without_explicit_contract(
             last_trade_date=submission.last_trade_date or "",
             contract_id=service._contract_id_from_submission(submission),
             tif=tif,
-            order_id=ib_order_id,
+            adapter_order_id=adapter_order_id,
         )
         return OrderResult(
-            order_id=7001,
+            adapter_id="ibkr_paper",
+            adapter_order_id="7001",
             status="Submitted",
             filled=0,
             remaining=1,
             avg_fill_price=None,
             contract={},
+            adapter_metadata={"schemaVersion": 1, "native": {}, "diagnostics": {}, "extensions": {}},
         )
 
     async def fake_finalise_submission(

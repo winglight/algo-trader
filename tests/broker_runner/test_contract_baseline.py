@@ -112,13 +112,15 @@ class _RecordingClient(BrokerRunnerClient):
         self.calls.append(("POST", path, body, timeout))
         if path == "/broker/orders/stock":
             return {
-                "order_id": 101,
+                "adapter_id": "sim",
+                "adapter_order_id": "101",
+                "adapter_order_ref": "101",
+                "adapter_metadata": {"schemaVersion": 1, "native": {}},
                 "status": "Filled",
                 "filled": 1.0,
                 "remaining": 0.0,
                 "avg_fill_price": 100.0,
                 "contract": {"symbol": "AAPL", "secType": "STK"},
-                "perm_id": "101",
             }
         if path == "/broker/market/historical-bars":
             return [
@@ -151,7 +153,8 @@ async def test_account_orders_and_market_data_use_stable_runner_contracts() -> N
     )
 
     assert positions[0].symbol == "AAPL"
-    assert order.order_id == 101
+    assert order.adapter_id == "sim"
+    assert order.adapter_order_id == "101"
     assert bars[0].close == 100.5
     assert [(method, path) for method, path, _, _ in client.calls] == [
         ("GET", "/broker/account/positions"),

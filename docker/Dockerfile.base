@@ -14,4 +14,9 @@ RUN apt-get update && apt-get install -y \
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --timeout 300 -r requirements.txt
 
+# Broker protocol is a standalone package shared by core and adapter images.
+COPY packages/broker-sdk /tmp/algo-trader-broker-sdk
+RUN pip install --no-cache-dir /tmp/algo-trader-broker-sdk \
+    && rm -rf /tmp/algo-trader-broker-sdk
+
 # This base image will be extended by specific service images

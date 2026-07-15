@@ -80,6 +80,7 @@ redis_url_with_db() {
 }
 
 cd /app
+export PYTHONPATH="/app/packages/broker-sdk/src:/app:/app/src${PYTHONPATH:+:${PYTHONPATH}}"
 
 if [[ -n "${CLOUD_REDIS_URL:-}" ]]; then
   export REDIS_URL="${CLOUD_REDIS_URL}"

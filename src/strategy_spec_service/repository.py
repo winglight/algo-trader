@@ -1603,16 +1603,11 @@ class StrategySpecRepository(BaseRepository):
         exit_matches: list[str] = []
         if "position_effect" in available:
             exit_matches.append("UPPER(COALESCE(position_effect, '')) IN ('CLOSE', 'REDUCE', 'REVERSE')")
-        if "ib_open_close" in available:
-            exit_matches.append("UPPER(COALESCE(ib_open_close, '')) IN ('C', 'CLOSE', 'CLOSED')")
         if "raw_payload" in available:
             exit_matches.extend(
                 [
                     "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.position_effect')), '')) IN ('CLOSE', 'REDUCE', 'REVERSE')",
                     "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.positionEffect')), '')) IN ('CLOSE', 'REDUCE', 'REVERSE')",
-                    "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.ib_open_close')), '')) IN ('C', 'CLOSE', 'CLOSED')",
-                    "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.ibOpenClose')), '')) IN ('C', 'CLOSE', 'CLOSED')",
-                    "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.openClose')), '')) IN ('C', 'CLOSE', 'CLOSED')",
                     "LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.execution_kind')), '')) = 'exit'",
                     "LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.metadata.execution_kind')), '')) = 'exit'",
                     "LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.reduce_only')), '')) IN ('1', 'true', 'yes')",

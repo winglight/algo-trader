@@ -6,7 +6,7 @@ import pytest
 
 from src.common.trade_update import TradeUpdate
 from src.common.orders import OrderSide
-from src.ib.orders import OrderResult
+from src.common.broker import OrderResult
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderFillRecord, OrderRecord, OrderStatus, OrderType
 from src.orders.service import OrderExecutionService, OrderSubmission
@@ -16,12 +16,12 @@ class _FillRepository:
     def __init__(self, fill: OrderFillRecord) -> None:
         self._fill = fill
 
-    async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
-        if exec_id == self._fill.exec_id:
+    async def get_fill_by_adapter_execution_id(self, _adapter_id: str, adapter_execution_id: str) -> OrderFillRecord | None:
+        if adapter_execution_id == self._fill.adapter_execution_id:
             return self._fill
         return None
 
-    async def move_fill_to_order(self, exec_id: str, new_order_id: int):  # pragma: no cover - guard
+    async def move_fill_to_order(self, _adapter_id: str, adapter_execution_id: str, new_order_id: int):  # pragma: no cover - guard
         raise AssertionError("move_fill_to_order should not be called")
 
 
@@ -30,7 +30,7 @@ class _EmptyRepository:
 
 
 class _MinimalApplyRepository:
-    async def get_by_ib_order_id(self, ib_order_id: str):
+    async def get_by_adapter_order_id(self, _adapter_id: str, adapter_order_id: str):
         return None
 
 
@@ -48,21 +48,22 @@ class _FillReassignRepository:
         self._orders = {existing.id: existing, target.id: target}
         self.move_calls: list[tuple[str, int]] = []
 
-    async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
-        if exec_id == self._fill.exec_id:
+    async def get_fill_by_adapter_execution_id(self, _adapter_id: str, adapter_execution_id: str) -> OrderFillRecord | None:
+        if adapter_execution_id == self._fill.adapter_execution_id:
             return self._fill
         return None
 
     async def get_by_id(self, order_id: int):
         return self._orders.get(order_id)
 
-    async def move_fill_to_order(self, exec_id: str, new_order_id: int):
-        if exec_id != self._fill.exec_id:
+    async def move_fill_to_order(self, _adapter_id: str, adapter_execution_id: str, new_order_id: int):
+        if adapter_execution_id != self._fill.adapter_execution_id:
             return None, None
         previous = OrderFillRecord(
+            adapter_id="ibkr_paper",
             id=self._fill.id,
             order_id=self._fill.order_id,
-            exec_id=self._fill.exec_id,
+            adapter_execution_id=self._fill.adapter_execution_id,
             fill_time=self._fill.fill_time,
             quantity=self._fill.quantity,
             price=self._fill.price,
@@ -76,11 +77,11 @@ class _FillReassignRepository:
             created_at=self._fill.created_at,
         )
         self._fill.order_id = new_order_id
-        self.move_calls.append((exec_id, new_order_id))
+        self.move_calls.append((adapter_execution_id, new_order_id))
         return previous, self._fill
 
-    async def update_fill_fields(self, exec_id: str, **_: object):
-        if exec_id == self._fill.exec_id:
+    async def update_fill_fields(self, _adapter_id: str, adapter_execution_id: str, **_: object):
+        if adapter_execution_id == self._fill.adapter_execution_id:
             return self._fill
         return None
 
@@ -94,13 +95,13 @@ class _CancelRepository:
             return self.record
         return None
 
-    async def get_by_ib_order_id(self, _ib_order_id: str) -> OrderRecord | None:
+    async def get_by_adapter_order_id(self, _adapter_id: str, _adapter_order_id: str) -> OrderRecord | None:
         return None
 
     async def get_by_client_order_id(self, _client_order_id: str) -> OrderRecord | None:
         return None
 
-    async def get_by_ib_perm_id(self, _perm_id: str) -> OrderRecord | None:
+    async def get_by_adapter_order_ref(self, _adapter_id: str, _perm_id: str) -> OrderRecord | None:
         return None
 
     async def update_fields(self, order_id: int, fields: dict[str, object]) -> OrderRecord | None:
@@ -163,13 +164,13 @@ class _FlushRepository:
             return self.record
         return None
 
-    async def get_by_ib_order_id(self, _ib_order_id: str) -> OrderRecord | None:
+    async def get_by_adapter_order_id(self, _adapter_id: str, _adapter_order_id: str) -> OrderRecord | None:
         return None
 
     async def get_by_client_order_id(self, _client_order_id: str) -> OrderRecord | None:
         return None
 
-    async def get_by_ib_perm_id(self, _perm_id: str) -> OrderRecord | None:
+    async def get_by_adapter_order_ref(self, _adapter_id: str, _perm_id: str) -> OrderRecord | None:
         return None
 
 
@@ -197,13 +198,13 @@ class _ExistingFillRefreshRepository(_RefreshMetricsRepository):
         super().__init__(record, aggregated)
         self._fill = fill
 
-    async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
-        if exec_id == self._fill.exec_id:
+    async def get_fill_by_adapter_execution_id(self, _adapter_id: str, adapter_execution_id: str) -> OrderFillRecord | None:
+        if adapter_execution_id == self._fill.adapter_execution_id:
             return self._fill
         return None
 
-    async def update_fill_fields(self, exec_id: str, **fields: object):
-        if exec_id != self._fill.exec_id:
+    async def update_fill_fields(self, _adapter_id: str, adapter_execution_id: str, **fields: object):
+        if adapter_execution_id != self._fill.adapter_execution_id:
             return None
         for key, value in fields.items():
             setattr(self._fill, key, value)
@@ -221,16 +222,16 @@ class _ExistingCommissionBackfillRepository(_RefreshMetricsRepository):
         self._fill = fill
         self.updated_fill_payloads: list[dict[str, object]] = []
 
-    async def get_by_ib_order_id(self, _ib_order_id: str):
+    async def get_by_adapter_order_id(self, _adapter_id: str, _adapter_order_id: str):
         return None
 
-    async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
-        if exec_id == self._fill.exec_id:
+    async def get_fill_by_adapter_execution_id(self, _adapter_id: str, adapter_execution_id: str) -> OrderFillRecord | None:
+        if adapter_execution_id == self._fill.adapter_execution_id:
             return self._fill
         return None
 
-    async def update_fill_fields(self, exec_id: str, **fields: object):
-        if exec_id != self._fill.exec_id:
+    async def update_fill_fields(self, _adapter_id: str, adapter_execution_id: str, **fields: object):
+        if adapter_execution_id != self._fill.adapter_execution_id:
             return None
         self.updated_fill_payloads.append(dict(fields))
         for key, value in fields.items():
@@ -250,8 +251,9 @@ class _Publisher:
 @pytest.mark.asyncio
 async def test_record_order_fill_does_not_move_existing_exec_between_orders() -> None:
     existing_fill = OrderFillRecord(
+        adapter_id="ibkr_paper",
         order_id=101,
-        exec_id="exec-1",
+        adapter_execution_id="exec-1",
         fill_time=datetime.now(timezone.utc),
         quantity=1.0,
         price=100.0,
@@ -262,7 +264,8 @@ async def test_record_order_fill_does_not_move_existing_exec_between_orders() ->
     )
     order = OrderRecord(id=202, symbol="MNQ")
     update = TradeUpdate(
-        ib_order_id="200",
+        adapter_id="ibkr_paper",
+        adapter_order_id="200",
         message={
             "fill": {
                 "execution": {
@@ -284,7 +287,7 @@ async def test_record_order_fill_does_not_move_existing_exec_between_orders() ->
 
 
 class _ApplyRepository(_FillRepository):
-    async def get_by_ib_order_id(self, ib_order_id: str):
+    async def get_by_adapter_order_id(self, _adapter_id: str, adapter_order_id: str):
         return None
 
     async def aggregate_fill_metrics(self, order_id: int):  # pragma: no cover - not used in this scenario
@@ -312,8 +315,8 @@ class _CachedCommissionAfterFillRepository:
         self.fills: dict[str, OrderFillRecord] = {}
         self.updated_fill_payloads: list[dict[str, object]] = []
 
-    async def get_by_ib_order_id(self, ib_order_id: str):
-        if str(self.record.ib_order_id) == str(ib_order_id):
+    async def get_by_adapter_order_id(self, _adapter_id: str, adapter_order_id: str):
+        if str(self.record.adapter_order_id) == str(adapter_order_id):
             return self.record
         return None
 
@@ -325,18 +328,18 @@ class _CachedCommissionAfterFillRepository:
     async def get_by_client_order_id(self, _client_order_id: str):
         return None
 
-    async def get_by_ib_perm_id(self, _perm_id: str):
+    async def get_by_adapter_order_ref(self, _adapter_id: str, _perm_id: str):
         return None
 
-    async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
-        return self.fills.get(exec_id)
+    async def get_fill_by_adapter_execution_id(self, _adapter_id: str, adapter_execution_id: str) -> OrderFillRecord | None:
+        return self.fills.get(adapter_execution_id)
 
     async def insert_fill(self, record: OrderFillRecord):
-        self.fills[record.exec_id] = record
+        self.fills[record.adapter_execution_id] = record
         return record, True
 
-    async def update_fill_fields(self, exec_id: str, **fields: object):
-        fill = self.fills.get(exec_id)
+    async def update_fill_fields(self, _adapter_id: str, adapter_execution_id: str, **fields: object):
+        fill = self.fills.get(adapter_execution_id)
         if fill is None:
             return None
         self.updated_fill_payloads.append(dict(fields))
@@ -369,8 +372,9 @@ class _CachedCommissionAfterFillRepository:
 @pytest.mark.asyncio
 async def test_cached_exec_commission_replays_after_fill_is_inserted() -> None:
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=9404,
-        ib_order_id="404",
+        adapter_order_id="404",
         symbol="MNQ",
         sec_type="FUT",
         side=OrderSide.SELL,
@@ -386,7 +390,9 @@ async def test_cached_exec_commission_replays_after_fill_is_inserted() -> None:
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
 
     commission_first = TradeUpdate(
-        ib_order_id=None,
+        adapter_id="ibkr_paper",
+        adapter_order_id=None,
+        adapter_execution_id="exec-late-fill",
         event_time=datetime.now(timezone.utc),
         message={
             "source": "commissionReportEvent",
@@ -398,7 +404,9 @@ async def test_cached_exec_commission_replays_after_fill_is_inserted() -> None:
         },
     )
     fill_second = TradeUpdate(
-        ib_order_id="404",
+        adapter_id="ibkr_paper",
+        adapter_order_id="404",
+        adapter_execution_id="exec-late-fill",
         status="Filled",
         filled=1.0,
         remaining=0.0,
@@ -439,8 +447,9 @@ async def test_cached_exec_commission_replays_after_fill_is_inserted() -> None:
 @pytest.mark.asyncio
 async def test_apply_trade_update_ignores_state_when_fill_exec_belongs_to_other_order() -> None:
     existing_fill = OrderFillRecord(
+        adapter_id="ibkr_paper",
         order_id=101,
-        exec_id="exec-1",
+        adapter_execution_id="exec-1",
         fill_time=datetime.now(timezone.utc),
         quantity=1.0,
         price=100.0,
@@ -454,7 +463,8 @@ async def test_apply_trade_update_ignores_state_when_fill_exec_belongs_to_other_
 
     order = OrderRecord(id=202, symbol="MNQ", status=OrderStatus.SUBMITTED, quantity=1.0)
     update = TradeUpdate(
-        ib_order_id="202",
+        adapter_id="ibkr_paper",
+        adapter_order_id="202",
         status="Filled",
         filled=1.0,
         remaining=0.0,
@@ -480,8 +490,9 @@ async def test_apply_trade_update_ignores_state_when_fill_exec_belongs_to_other_
 @pytest.mark.asyncio
 async def test_apply_trade_update_ignores_new_exec_for_stale_terminal_order() -> None:
     existing_fill = OrderFillRecord(
+        adapter_id="ibkr_paper",
         order_id=999,
-        exec_id="other-exec",
+        adapter_execution_id="other-exec",
         fill_time=datetime.now(timezone.utc),
         quantity=1.0,
         price=100.0,
@@ -493,6 +504,7 @@ async def test_apply_trade_update_ignores_new_exec_for_stale_terminal_order() ->
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
 
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=303,
         symbol="MNQ",
         status=OrderStatus.FILLED,
@@ -502,7 +514,8 @@ async def test_apply_trade_update_ignores_new_exec_for_stale_terminal_order() ->
         updated_at=datetime.now(timezone.utc) - timedelta(minutes=10),
     )
     update = TradeUpdate(
-        ib_order_id="303",
+        adapter_id="ibkr_paper",
+        adapter_order_id="303",
         status="Filled",
         filled=1.0,
         remaining=0.0,
@@ -528,8 +541,9 @@ async def test_apply_trade_update_ignores_new_exec_for_stale_terminal_order() ->
 @pytest.mark.asyncio
 async def test_apply_trade_update_allows_stale_terminal_fill_when_identifiers_match() -> None:
     existing_fill = OrderFillRecord(
+        adapter_id="ibkr_paper",
         order_id=999,
-        exec_id="other-exec",
+        adapter_execution_id="other-exec",
         fill_time=datetime.now(timezone.utc),
         quantity=1.0,
         price=100.0,
@@ -543,9 +557,10 @@ async def test_apply_trade_update_allows_stale_terminal_fill_when_identifiers_ma
 
     reference = datetime.now(timezone.utc) - timedelta(minutes=10)
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=305,
         symbol="MNQ",
-        ib_order_id="305",
+        adapter_order_id="305",
         status=OrderStatus.FILLED,
         quantity=1.0,
         filled_quantity=1.0,
@@ -556,7 +571,8 @@ async def test_apply_trade_update_allows_stale_terminal_fill_when_identifiers_ma
         updated_at=reference,
     )
     update = TradeUpdate(
-        ib_order_id="305",
+        adapter_id="ibkr_paper",
+        adapter_order_id="305",
         status="Filled",
         filled=1.0,
         remaining=0.0,
@@ -577,14 +593,15 @@ async def test_apply_trade_update_allows_stale_terminal_fill_when_identifiers_ma
 
     assert updated.status == OrderStatus.FILLED
     assert len(repository.inserted) == 1
-    assert repository.inserted[0].exec_id == "terminal-near-exec"
+    assert repository.inserted[0].adapter_execution_id == "terminal-near-exec"
 
 
 @pytest.mark.asyncio
 async def test_apply_trade_update_ignores_far_backfill_for_stale_terminal_order_even_without_trade_metrics() -> None:
     existing_fill = OrderFillRecord(
+        adapter_id="ibkr_paper",
         order_id=999,
-        exec_id="other-exec",
+        adapter_execution_id="other-exec",
         fill_time=datetime.now(timezone.utc),
         quantity=1.0,
         price=100.0,
@@ -596,6 +613,7 @@ async def test_apply_trade_update_ignores_far_backfill_for_stale_terminal_order_
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
 
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=304,
         symbol="MNQ",
         status=OrderStatus.FILLED,
@@ -608,7 +626,8 @@ async def test_apply_trade_update_ignores_far_backfill_for_stale_terminal_order_
         pnl=None,
     )
     update = TradeUpdate(
-        ib_order_id="304",
+        adapter_id="ibkr_paper",
+        adapter_order_id="304",
         status="Filled",
         filled=1.0,
         remaining=0.0,
@@ -639,7 +658,8 @@ def test_contextual_match_window_is_capped_to_hours() -> None:
     service._contextual_match_window = timedelta(days=2)  # type: ignore[attr-defined]
     context = service._extract_trade_match_context(
         TradeUpdate(
-            ib_order_id=None,
+            adapter_id="ibkr_paper",
+            adapter_order_id=None,
             message={"contract": {"symbol": "MNQ"}},
             event_time=datetime.now(timezone.utc),
         )
@@ -658,7 +678,9 @@ def test_extract_execution_identifiers_only_uses_exec_id() -> None:
         settings=OrdersServiceSettings(),
     )
     update = TradeUpdate(
-        ib_order_id="29",
+        adapter_id="ibkr_paper",
+        adapter_order_id="29",
+        adapter_execution_id="top-exec",
         message={
             "execId": "top-exec",
             "execution": {"execId": "exec-1", "permId": "749055353", "order_identifier": "29"},
@@ -673,7 +695,7 @@ def test_extract_execution_identifiers_only_uses_exec_id() -> None:
 
     identifiers = service._extract_execution_identifiers(update)
 
-    assert identifiers == ("top-exec", "exec-1", "exec-2")
+    assert identifiers == ("top-exec",)
 
 
 def test_empty_inactive_market_submission_result_is_unconfirmed() -> None:
@@ -704,6 +726,7 @@ def test_existing_empty_inactive_submission_ack_is_dropped() -> None:
         settings=OrdersServiceSettings(),
     )
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=161,
         symbol="MNQ",
         side=OrderSide.SELL,
@@ -736,6 +759,7 @@ def test_empty_inactive_trade_update_without_commission_is_unconfirmed() -> None
         settings=OrdersServiceSettings(),
     )
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=125,
         symbol="MNQ",
         side=OrderSide.BUY,
@@ -744,7 +768,8 @@ def test_empty_inactive_trade_update_without_commission_is_unconfirmed() -> None
         status=OrderStatus.SUBMITTED,
     )
     update = TradeUpdate(
-        ib_order_id="22",
+        adapter_id="ibkr_paper",
+        adapter_order_id="22",
         status=OrderStatus.INACTIVE.value,
         filled=0.0,
         remaining=0.0,
@@ -761,6 +786,7 @@ def test_empty_inactive_trade_update_with_commission_is_not_unconfirmed() -> Non
         settings=OrdersServiceSettings(),
     )
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=126,
         symbol="MNQ",
         side=OrderSide.BUY,
@@ -769,7 +795,8 @@ def test_empty_inactive_trade_update_with_commission_is_not_unconfirmed() -> Non
         status=OrderStatus.SUBMITTED,
     )
     update = TradeUpdate(
-        ib_order_id="25",
+        adapter_id="ibkr_paper",
+        adapter_order_id="25",
         status=OrderStatus.INACTIVE.value,
         filled=0.0,
         remaining=0.0,
@@ -789,7 +816,8 @@ def test_score_trade_match_candidate_prefers_newer_order_id_on_tie() -> None:
     event_time = datetime(2026, 2, 20, 0, 49, 0, tzinfo=timezone.utc)
     context = service._extract_trade_match_context(
         TradeUpdate(
-            ib_order_id=None,
+            adapter_id="ibkr_paper",
+            adapter_order_id=None,
             event_time=event_time,
             avg_fill_price=6662.0,
             message={
@@ -802,6 +830,7 @@ def test_score_trade_match_candidate_prefers_newer_order_id_on_tie() -> None:
     assert context is not None
 
     older = OrderRecord(
+        adapter_id="ibkr_paper",
         id=2394,
         symbol="MES",
         side=OrderSide.SELL,
@@ -811,6 +840,7 @@ def test_score_trade_match_candidate_prefers_newer_order_id_on_tie() -> None:
         avg_fill_price=6662.0,
     )
     newer = OrderRecord(
+        adapter_id="ibkr_paper",
         id=2398,
         symbol="MES",
         side=OrderSide.SELL,
@@ -843,28 +873,31 @@ def test_score_trade_match_candidate_prefers_newer_order_id_on_tie() -> None:
 @pytest.mark.asyncio
 async def test_record_order_fill_does_not_reassign_existing_exec_only_by_target_broker_ids() -> None:
     fill = OrderFillRecord(
+        adapter_id="ibkr_paper",
         order_id=448,
-        exec_id="exec-reassign",
+        adapter_execution_id="exec-reassign",
         fill_time=datetime(2026, 2, 18, 12, 15, 18, tzinfo=timezone.utc),
         quantity=1.0,
         price=6897.5,
         commission=None,
     )
     existing = OrderRecord(
+        adapter_id="ibkr_paper",
         id=448,
         symbol="MES",
         status=OrderStatus.FILLED,
-        ib_order_id=None,
-        ib_perm_id=None,
+        adapter_order_id=None,
+        adapter_order_ref=None,
         created_at=datetime(2026, 2, 17, 14, 29, 9, tzinfo=timezone.utc),
         executed_at=datetime(2026, 2, 18, 12, 15, 18, tzinfo=timezone.utc),
     )
     target = OrderRecord(
+        adapter_id="ibkr_paper",
         id=455,
         symbol="MES",
         status=OrderStatus.FILLED,
-        ib_order_id="13",
-        ib_perm_id="749055308",
+        adapter_order_id="13",
+        adapter_order_ref="749055308",
         created_at=datetime(2026, 2, 18, 12, 15, 17, tzinfo=timezone.utc),
         executed_at=datetime(2026, 2, 18, 12, 15, 18, tzinfo=timezone.utc),
     )
@@ -880,7 +913,8 @@ async def test_record_order_fill_does_not_reassign_existing_exec_only_by_target_
     service._refresh_order_metrics = _noop_refresh  # type: ignore[method-assign]
 
     update = TradeUpdate(
-        ib_order_id="13",
+        adapter_id="ibkr_paper",
+        adapter_order_id="13",
         message={"fill": {"execution": {"execId": "exec-reassign", "time": "20260218 12:15:18", "symbol": "MES"}}},
     )
 
@@ -900,6 +934,7 @@ async def test_empty_inactive_market_update_without_commission_is_ignored() -> N
     )
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=7210,
         symbol="MNQ",
         side=OrderSide.BUY,
@@ -911,7 +946,8 @@ async def test_empty_inactive_market_update_without_commission_is_ignored() -> N
         order_timestamp=datetime(2026, 6, 2, 0, 20, 10, tzinfo=timezone.utc),
     )
     update = TradeUpdate(
-        ib_order_id="5414",
+        adapter_id="ibkr_paper",
+        adapter_order_id="5414",
         status="Inactive",
         filled=0.0,
         remaining=0.0,
@@ -933,6 +969,7 @@ async def test_empty_inactive_market_update_without_commission_is_ignored() -> N
 @pytest.mark.asyncio
 async def test_finalise_submission_drops_empty_inactive_ack() -> None:
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=7211,
         symbol="MNQ",
         side=OrderSide.SELL,
@@ -961,12 +998,14 @@ async def test_finalise_submission_drops_empty_inactive_ack() -> None:
             exchange="CME",
         ),
         OrderResult(
-            order_id=29,
+            adapter_id="ibkr_paper",
+            adapter_order_id="29",
             status="Inactive",
             filled=0.0,
             remaining=0.0,
             avg_fill_price=None,
             contract={},
+            adapter_metadata={"schemaVersion": 1, "native": {}, "diagnostics": {}, "extensions": {}},
         ),
         "FUT",
         "CME",
@@ -990,7 +1029,8 @@ async def test_empty_inactive_update_does_not_include_inactive_context_matches()
         settings=OrdersServiceSettings(),
     )
     update = TradeUpdate(
-        ib_order_id="5752",
+        adapter_id="ibkr_paper",
+        adapter_order_id="5752",
         status="Inactive",
         filled=0.0,
         remaining=0.0,
@@ -1012,30 +1052,33 @@ async def test_empty_inactive_update_does_not_include_inactive_context_matches()
 @pytest.mark.asyncio
 async def test_record_order_fill_does_not_reassign_existing_exec_with_side_mismatch() -> None:
     fill = OrderFillRecord(
+        adapter_id="ibkr_paper",
         order_id=880,
-        exec_id="exec-reassign-mismatch",
+        adapter_execution_id="exec-reassign-mismatch",
         fill_time=datetime(2026, 2, 20, 0, 49, 0, tzinfo=timezone.utc),
         quantity=2.0,
         price=6886.5,
         commission=1.24,
     )
     existing = OrderRecord(
+        adapter_id="ibkr_paper",
         id=880,
         symbol="MES",
         side=OrderSide.SELL,
         status=OrderStatus.FILLED,
-        ib_order_id=None,
-        ib_perm_id=None,
+        adapter_order_id=None,
+        adapter_order_ref=None,
         created_at=datetime(2026, 2, 17, 5, 40, 58, tzinfo=timezone.utc),
         executed_at=datetime(2026, 2, 20, 0, 49, 0, tzinfo=timezone.utc),
     )
     target = OrderRecord(
+        adapter_id="ibkr_paper",
         id=901,
         symbol="MES",
         side=OrderSide.BUY,
         status=OrderStatus.FILLED,
-        ib_order_id="22",
-        ib_perm_id="1366840675",
+        adapter_order_id="22",
+        adapter_order_ref="1366840675",
         created_at=datetime(2026, 2, 20, 0, 48, 59, tzinfo=timezone.utc),
         executed_at=datetime(2026, 2, 20, 0, 49, 1, tzinfo=timezone.utc),
     )
@@ -1051,7 +1094,8 @@ async def test_record_order_fill_does_not_reassign_existing_exec_with_side_misma
     service._refresh_order_metrics = _noop_refresh  # type: ignore[method-assign]
 
     update = TradeUpdate(
-        ib_order_id="22",
+        adapter_id="ibkr_paper",
+        adapter_order_id="22",
         message={"fill": {"execution": {"execId": "exec-reassign-mismatch", "time": "20260220 00:49:00", "symbol": "MES"}}},
     )
 
@@ -1072,6 +1116,7 @@ async def test_apply_trade_update_does_not_estimate_metrics_without_ib_payload()
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
 
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=9001,
         symbol="MNQ",
         sec_type="FUT",
@@ -1082,7 +1127,8 @@ async def test_apply_trade_update_does_not_estimate_metrics_without_ib_payload()
         raw_payload={"metadata": {"close_position": True, "entry_price": 25017.81}},
     )
     update = TradeUpdate(
-        ib_order_id="64",
+        adapter_id="ibkr_paper",
+        adapter_order_id="64",
         status="Filled",
         filled=1.0,
         remaining=0.0,
@@ -1108,6 +1154,7 @@ async def test_apply_trade_update_accumulates_partial_commission_reports_by_exec
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
 
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=9011,
         symbol="MNQ",
         sec_type="FUT",
@@ -1119,7 +1166,8 @@ async def test_apply_trade_update_accumulates_partial_commission_reports_by_exec
         remaining_quantity=0.0,
     )
     first = TradeUpdate(
-        ib_order_id="9011",
+        adapter_id="ibkr_paper",
+        adapter_order_id="9011",
         status="Filled",
         event_time=datetime.now(timezone.utc),
         message={
@@ -1131,7 +1179,8 @@ async def test_apply_trade_update_accumulates_partial_commission_reports_by_exec
         },
     )
     second = TradeUpdate(
-        ib_order_id="9011",
+        adapter_id="ibkr_paper",
+        adapter_order_id="9011",
         status="Filled",
         event_time=datetime.now(timezone.utc) + timedelta(seconds=1),
         message={
@@ -1143,7 +1192,8 @@ async def test_apply_trade_update_accumulates_partial_commission_reports_by_exec
         },
     )
     duplicate_second = TradeUpdate(
-        ib_order_id="9011",
+        adapter_id="ibkr_paper",
+        adapter_order_id="9011",
         status="Filled",
         event_time=datetime.now(timezone.utc) + timedelta(seconds=2),
         message={
@@ -1172,6 +1222,7 @@ async def test_apply_trade_update_accumulates_partial_commission_reports_by_exec
 @pytest.mark.asyncio
 async def test_apply_trade_update_backfills_existing_fill_metrics_from_commission_report() -> None:
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=9022,
         symbol="MNQ",
         sec_type="FUT",
@@ -1184,9 +1235,10 @@ async def test_apply_trade_update_backfills_existing_fill_metrics_from_commissio
         avg_fill_price=29244.0,
     )
     fill = OrderFillRecord(
+        adapter_id="ibkr_paper",
         id=77,
         order_id=9022,
-        exec_id="exec-commission-1",
+        adapter_execution_id="exec-commission-1",
         fill_time=datetime.now(timezone.utc),
         quantity=1.0,
         price=29244.0,
@@ -1217,7 +1269,9 @@ async def test_apply_trade_update_backfills_existing_fill_metrics_from_commissio
     service._refresh_order_display_labels = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
 
     update = TradeUpdate(
-        ib_order_id="9022",
+        adapter_id="ibkr_paper",
+        adapter_order_id="9022",
+        adapter_execution_id="exec-commission-1",
         status="Filled",
         event_time=datetime.now(timezone.utc),
         commission=0.62,
@@ -1245,6 +1299,7 @@ async def test_apply_trade_update_backfills_existing_fill_metrics_from_commissio
 @pytest.mark.asyncio
 async def test_exit_order_zero_realized_report_does_not_overwrite_existing_pnl() -> None:
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=9023,
         symbol="MNQ",
         sec_type="FUT",
@@ -1259,12 +1314,12 @@ async def test_exit_order_zero_realized_report_does_not_overwrite_existing_pnl()
         pnl=-109.24,
         commission=None,
         position_effect="CLOSE",
-        ib_open_close="C",
     )
     fill = OrderFillRecord(
+        adapter_id="ibkr_paper",
         id=78,
         order_id=9023,
-        exec_id="exec-zero-realized-close",
+        adapter_execution_id="exec-zero-realized-close",
         fill_time=datetime.now(timezone.utc),
         quantity=1.0,
         price=30800.75,
@@ -1295,7 +1350,8 @@ async def test_exit_order_zero_realized_report_does_not_overwrite_existing_pnl()
     service._refresh_order_display_labels = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
 
     update = TradeUpdate(
-        ib_order_id="9023",
+        adapter_id="ibkr_paper",
+        adapter_order_id="9023",
         status="Filled",
         event_time=datetime.now(timezone.utc),
         realized_pnl=0.0,
@@ -1325,7 +1381,8 @@ def test_extract_execution_fill_ignores_zero_commission_report_values() -> None:
         settings=OrdersServiceSettings(),
     )
     update = TradeUpdate(
-        ib_order_id="5837",
+        adapter_id="ibkr_paper",
+        adapter_order_id="5837",
         status="Filled",
         message={
             "fill": {
@@ -1350,7 +1407,7 @@ def test_extract_execution_fill_ignores_zero_commission_report_values() -> None:
     fill = service._extract_execution_fill(update)  # noqa: SLF001
 
     assert fill is not None
-    assert fill.exec_id == "0000e1a7.6a434733.01.01"
+    assert fill.adapter_execution_id == "0000e1a7.6a434733.01.01"
     assert fill.commission is None
     assert fill.realized_pnl is None
     assert fill.currency is None
@@ -1362,7 +1419,8 @@ def test_extract_execution_fill_ignores_zero_commission_when_bound_to_execution(
         settings=OrdersServiceSettings(),
     )
     update = TradeUpdate(
-        ib_order_id="211",
+        adapter_id="ibkr_paper",
+        adapter_order_id="211",
         status="Filled",
         message={
             "execution": {
@@ -1385,7 +1443,7 @@ def test_extract_execution_fill_ignores_zero_commission_when_bound_to_execution(
     fill = service._extract_execution_fill(update)  # noqa: SLF001
 
     assert fill is not None
-    assert fill.exec_id == "0000e1a7.6a4b927b.01.01"
+    assert fill.adapter_execution_id == "0000e1a7.6a4b927b.01.01"
     assert fill.commission is None
     assert fill.realized_pnl is None
 
@@ -1396,7 +1454,8 @@ def test_extract_execution_fill_keeps_commission_but_ignores_zero_realized_value
         settings=OrdersServiceSettings(),
     )
     update = TradeUpdate(
-        ib_order_id="5837",
+        adapter_id="ibkr_paper",
+        adapter_order_id="5837",
         status="Filled",
         message={
             "fill": {
@@ -1435,6 +1494,7 @@ async def test_apply_trade_update_recovers_from_inactive_when_fill_signal_presen
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
 
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=2399,
         symbol="MES",
         sec_type="FUT",
@@ -1444,7 +1504,8 @@ async def test_apply_trade_update_recovers_from_inactive_when_fill_signal_presen
         quantity=1.0,
     )
     update = TradeUpdate(
-        ib_order_id="2399",
+        adapter_id="ibkr_paper",
+        adapter_order_id="2399",
         status="Inactive",
         filled=1.0,
         remaining=0.0,
@@ -1470,6 +1531,7 @@ async def test_apply_trade_update_does_not_resurrect_auto_inactive_zombie_order(
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
 
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=2400,
         symbol="M2K",
         sec_type="FUT",
@@ -1480,7 +1542,8 @@ async def test_apply_trade_update_does_not_resurrect_auto_inactive_zombie_order(
         rejection_reason="Auto-inactive: zombie order (no broker ID)",
     )
     update = TradeUpdate(
-        ib_order_id="2400",
+        adapter_id="ibkr_paper",
+        adapter_order_id="2400",
         status="Submitted",
         filled=0.0,
         remaining=1.0,
@@ -1503,6 +1566,7 @@ async def test_apply_trade_update_recovers_from_cancelled_when_fill_signal_prese
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
 
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=2400,
         symbol="MES",
         sec_type="FUT",
@@ -1512,7 +1576,8 @@ async def test_apply_trade_update_recovers_from_cancelled_when_fill_signal_prese
         quantity=1.0,
     )
     update = TradeUpdate(
-        ib_order_id="2400",
+        adapter_id="ibkr_paper",
+        adapter_order_id="2400",
         status="Cancelled",
         filled=1.0,
         remaining=0.0,
@@ -1548,6 +1613,7 @@ async def test_apply_trade_update_recovers_from_inactive_using_persisted_fill_me
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
 
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=2401,
         symbol="MES",
         sec_type="FUT",
@@ -1559,7 +1625,8 @@ async def test_apply_trade_update_recovers_from_inactive_using_persisted_fill_me
         remaining_quantity=0.0,
     )
     update = TradeUpdate(
-        ib_order_id="2401",
+        adapter_id="ibkr_paper",
+        adapter_order_id="2401",
         status="Inactive",
         filled=0.0,
         remaining=0.0,
@@ -1579,6 +1646,7 @@ async def test_apply_trade_update_recovers_from_inactive_using_persisted_fill_me
 @pytest.mark.asyncio
 async def test_flush_defers_transient_inactive_until_grace_window() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=3001,
         symbol="MES",
         sec_type="FUT",
@@ -1598,7 +1666,8 @@ async def test_flush_defers_transient_inactive_until_grace_window() -> None:
     service._schedule_deferred_terminal_flush = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
 
     inactive_update = TradeUpdate(
-        ib_order_id="3001",
+        adapter_id="ibkr_paper",
+        adapter_order_id="3001",
         status="Inactive",
         event_time=datetime.now(timezone.utc),
         message={"source": "orderStatusEvent"},
@@ -1618,11 +1687,12 @@ async def test_flush_defers_transient_inactive_until_grace_window() -> None:
 
 
 @pytest.mark.asyncio
-async def test_ib_rejected_order_status_publishes_notification_alert() -> None:
+async def test_adapter_rejected_order_status_publishes_notification_alert() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=3021,
         command_id="intent-3021",
-        ib_order_id="8812",
+        adapter_order_id="8812",
         symbol="MNQ",
         sec_type="FUT",
         side=OrderSide.BUY,
@@ -1654,7 +1724,8 @@ async def test_ib_rejected_order_status_publishes_notification_alert() -> None:
         },
         event_time,
         TradeUpdate(
-            ib_order_id="8812",
+            adapter_id="ibkr_paper",
+            adapter_order_id="8812",
             status="Rejected",
             rejection_reason="IB error 201: Order rejected",
             event_time=event_time,
@@ -1668,12 +1739,12 @@ async def test_ib_rejected_order_status_publishes_notification_alert() -> None:
     notification = next(payload for channel, payload in publisher.messages if channel == "notifications")
     assert notification["level"] == "error"
     assert notification["category"] == "orders"
-    assert notification["metadata"]["event"] == "orders.ib_rejected"
+    assert notification["metadata"]["event"] == "orders.adapter_rejected"
     assert notification["metadata"]["orderId"] == 3021
     assert notification["metadata"]["decisionTraceId"] == "spec-corr-8-signal-abc"
-    assert "rejected by IB" in notification["message"]
+    assert "rejected by adapter ibkr_paper" in notification["message"]
     risk_alert = next(payload for channel, payload in publisher.messages if channel == "risk.alert")
-    assert risk_alert["rule_id"] == "orders.ib.rejected"
+    assert risk_alert["rule_id"] == "orders.adapter.rejected"
     assert risk_alert["created_at"] == risk_alert["timestamp"]
     assert risk_alert["created_at"] == notification["created_at"]
     assert risk_alert["metrics"]["intentId"] == "intent-3021"
@@ -1682,6 +1753,7 @@ async def test_ib_rejected_order_status_publishes_notification_alert() -> None:
 @pytest.mark.asyncio
 async def test_flush_drops_expired_empty_inactive_market_update_without_commission() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=3011,
         symbol="MNQ",
         sec_type="FUT",
@@ -1692,7 +1764,7 @@ async def test_flush_drops_expired_empty_inactive_market_update_without_commissi
         quantity=1.0,
         filled_quantity=0.0,
         remaining_quantity=0.0,
-        ib_order_id="5752",
+        adapter_order_id="5752",
     )
     repository = _FlushRepository(record)
     service = OrderExecutionService(
@@ -1702,7 +1774,8 @@ async def test_flush_drops_expired_empty_inactive_market_update_without_commissi
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
     event_time = datetime.now(timezone.utc) - timedelta(minutes=10)
     inactive_update = TradeUpdate(
-        ib_order_id="5752",
+        adapter_id="ibkr_paper",
+        adapter_order_id="5752",
         status="Inactive",
         filled=0.0,
         remaining=0.0,
@@ -1732,6 +1805,7 @@ async def test_flush_drops_expired_empty_inactive_market_update_without_commissi
 @pytest.mark.asyncio
 async def test_flush_drops_expired_empty_inactive_market_update_with_string_order_type_without_commission() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=3012,
         symbol="MNQ",
         sec_type="FUT",
@@ -1742,7 +1816,7 @@ async def test_flush_drops_expired_empty_inactive_market_update_with_string_orde
         quantity=1.0,
         filled_quantity=0.0,
         remaining_quantity=0.0,
-        ib_order_id="5963",
+        adapter_order_id="5963",
     )
     repository = _FlushRepository(record)
     service = OrderExecutionService(
@@ -1752,7 +1826,8 @@ async def test_flush_drops_expired_empty_inactive_market_update_with_string_orde
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
     event_time = datetime.now(timezone.utc) - timedelta(minutes=10)
     inactive_update = TradeUpdate(
-        ib_order_id="5963",
+        adapter_id="ibkr_paper",
+        adapter_order_id="5963",
         status="Inactive",
         filled=0.0,
         remaining=0.0,
@@ -1782,6 +1857,7 @@ async def test_flush_drops_expired_empty_inactive_market_update_with_string_orde
 @pytest.mark.asyncio
 async def test_flush_drops_expired_empty_inactive_market_update_when_commission_exists() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=3013,
         symbol="MNQ",
         sec_type="FUT",
@@ -1793,7 +1869,7 @@ async def test_flush_drops_expired_empty_inactive_market_update_when_commission_
         filled_quantity=0.0,
         remaining_quantity=0.0,
         commission=0.62,
-        ib_order_id="5753",
+        adapter_order_id="5753",
     )
     repository = _FlushRepository(record)
     service = OrderExecutionService(
@@ -1803,7 +1879,8 @@ async def test_flush_drops_expired_empty_inactive_market_update_when_commission_
     service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
     event_time = datetime.now(timezone.utc) - timedelta(minutes=10)
     inactive_update = TradeUpdate(
-        ib_order_id="5753",
+        adapter_id="ibkr_paper",
+        adapter_order_id="5753",
         status="Inactive",
         filled=0.0,
         remaining=0.0,
@@ -1833,6 +1910,7 @@ async def test_flush_drops_expired_empty_inactive_market_update_when_commission_
 @pytest.mark.asyncio
 async def test_flush_merges_inactive_then_fill_into_single_filled_publication() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=3002,
         symbol="MES",
         sec_type="FUT",
@@ -1857,7 +1935,8 @@ async def test_flush_merges_inactive_then_fill_into_single_filled_publication() 
         {"status": OrderStatus.INACTIVE},
         inactive_time,
         TradeUpdate(
-            ib_order_id="3002",
+            adapter_id="ibkr_paper",
+            adapter_order_id="3002",
             status="Inactive",
             event_time=inactive_time,
             message={"source": "orderStatusEvent"},
@@ -1875,7 +1954,8 @@ async def test_flush_merges_inactive_then_fill_into_single_filled_publication() 
         },
         fill_time,
         TradeUpdate(
-            ib_order_id="3002",
+            adapter_id="ibkr_paper",
+            adapter_order_id="3002",
             filled=1.0,
             remaining=0.0,
             last_fill_quantity=1.0,
@@ -1895,6 +1975,7 @@ async def test_flush_merges_inactive_then_fill_into_single_filled_publication() 
 @pytest.mark.asyncio
 async def test_flush_keeps_market_inactive_deferred_long_enough_for_fill_recovery() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=3003,
         symbol="MES",
         sec_type="FUT",
@@ -1920,7 +2001,8 @@ async def test_flush_keeps_market_inactive_deferred_long_enough_for_fill_recover
         {"status": OrderStatus.INACTIVE},
         inactive_time,
         TradeUpdate(
-            ib_order_id="3003",
+            adapter_id="ibkr_paper",
+            adapter_order_id="3003",
             status="Inactive",
             event_time=inactive_time,
             message={"source": "orderStatusEvent"},
@@ -1941,7 +2023,8 @@ async def test_flush_keeps_market_inactive_deferred_long_enough_for_fill_recover
         },
         fill_time,
         TradeUpdate(
-            ib_order_id="3003",
+            adapter_id="ibkr_paper",
+            adapter_order_id="3003",
             filled=1.0,
             remaining=0.0,
             last_fill_quantity=1.0,
@@ -1962,6 +2045,7 @@ async def test_flush_keeps_market_inactive_deferred_long_enough_for_fill_recover
 async def test_refresh_order_metrics_promotes_inactive_filled_order_to_filled() -> None:
     fill_time = datetime.now(timezone.utc)
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=5358,
         symbol="MNQ",
         sec_type="FUT",
@@ -2002,6 +2086,7 @@ async def test_refresh_order_metrics_promotes_inactive_filled_order_to_filled() 
 async def test_duplicate_fill_replay_refreshes_stale_inactive_parent_order() -> None:
     fill_time = datetime.now(timezone.utc)
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=6085,
         symbol="MES",
         sec_type="FUT",
@@ -2011,15 +2096,16 @@ async def test_duplicate_fill_replay_refreshes_stale_inactive_parent_order() -> 
         quantity=1.0,
         filled_quantity=0.0,
         remaining_quantity=0.0,
-        ib_order_id="4466",
-        ib_perm_id="1424749794",
+        adapter_order_id="4466",
+        adapter_order_ref="1424749794",
         order_timestamp=fill_time,
         executed_at=fill_time,
     )
     fill = OrderFillRecord(
+        adapter_id="ibkr_paper",
         id=19864,
         order_id=6085,
-        exec_id="0000e1a7.69fe3fa1.01.01",
+        adapter_execution_id="0000e1a7.69fe3fa1.01.01",
         fill_time=fill_time,
         quantity=1.0,
         price=7396.75,
@@ -2041,7 +2127,9 @@ async def test_duplicate_fill_replay_refreshes_stale_inactive_parent_order() -> 
         settings=OrdersServiceSettings(),
     )
     update = TradeUpdate(
-        ib_order_id="4466",
+        adapter_id="ibkr_paper",
+        adapter_order_id="4466",
+        adapter_execution_id="0000e1a7.69fe3fa1.01.01",
         status="Inactive",
         message={
             "fill": {
@@ -2073,6 +2161,7 @@ async def test_duplicate_fill_replay_refreshes_stale_inactive_parent_order() -> 
 @pytest.mark.asyncio
 async def test_cancel_record_without_identifier_persists_rejection_reason() -> None:
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         id=3001,
         symbol="MNQ",
         status=OrderStatus.SUBMITTED,
@@ -2115,7 +2204,8 @@ async def test_match_order_by_context_includes_inactive_for_fill_signal() -> Non
     now = datetime.now(timezone.utc)
     exec_time = now.strftime("%Y%m%d %H:%M:%S")
     update = TradeUpdate(
-        ib_order_id="278",
+        adapter_id="ibkr_paper",
+        adapter_order_id="278",
         status="Submitted",
         event_time=now,
         message={
@@ -2135,6 +2225,7 @@ async def test_match_order_by_context_includes_inactive_for_fill_signal() -> Non
 async def test_match_order_by_context_skips_filled_candidates_for_realtime_fill_updates() -> None:
     base_time = datetime.now(timezone.utc) - timedelta(minutes=10)
     filled = OrderRecord(
+        adapter_id="ibkr_paper",
         id=4101,
         symbol="MNQ",
         sec_type="FUT",
@@ -2149,6 +2240,7 @@ async def test_match_order_by_context_skips_filled_candidates_for_realtime_fill_
         avg_fill_price=29355.0,
     )
     inactive = OrderRecord(
+        adapter_id="ibkr_paper",
         id=4102,
         symbol="MNQ",
         sec_type="FUT",
@@ -2167,7 +2259,8 @@ async def test_match_order_by_context_skips_filled_candidates_for_realtime_fill_
         settings=OrdersServiceSettings(),
     )
     update = TradeUpdate(
-        ib_order_id="5104",
+        adapter_id="ibkr_paper",
+        adapter_order_id="5104",
         filled=1.0,
         last_fill_quantity=1.0,
         last_fill_price=29355.0,
@@ -2194,6 +2287,7 @@ async def test_match_order_by_context_skips_filled_candidates_for_realtime_fill_
 @pytest.mark.asyncio
 async def test_match_order_by_context_skips_stale_inactive_candidates_without_identifiers() -> None:
     stale_inactive = OrderRecord(
+        adapter_id="ibkr_paper",
         id=4201,
         symbol="MNQ",
         sec_type="FUT",
@@ -2212,7 +2306,8 @@ async def test_match_order_by_context_skips_stale_inactive_candidates_without_id
         settings=OrdersServiceSettings(),
     )
     update = TradeUpdate(
-        ib_order_id="5104",
+        adapter_id="ibkr_paper",
+        adapter_order_id="5104",
         filled=1.0,
         last_fill_quantity=1.0,
         last_fill_price=29355.0,

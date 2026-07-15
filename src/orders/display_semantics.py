@@ -18,7 +18,7 @@ def _to_float(value: Any) -> float | None:
 
 
 def _metadata(record: OrderRecord) -> Mapping[str, Any]:
-    raw_payload = record.raw_payload
+    raw_payload = getattr(record, "raw_payload", None)
     if not isinstance(raw_payload, Mapping):
         return {}
     metadata = raw_payload.get("metadata")
@@ -35,8 +35,6 @@ def _is_exit_order(record: OrderRecord, metadata: Mapping[str, Any]) -> bool:
     elif str(effect or "").strip().upper() in {"CLOSE", "REDUCE", "REVERSE", "EXIT"}:
         return True
 
-    if str(record.ib_open_close or "").strip().upper() in {"C", "CLOSE", "CLOSED"}:
-        return True
     for key in ("close_position", "closePosition", "reduce_only", "reduceOnly"):
         value = metadata.get(key)
         if value is True:

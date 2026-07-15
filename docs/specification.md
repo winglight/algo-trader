@@ -98,6 +98,11 @@
 - **Broker Runner 服务**：统一加载 broker adapter，默认使用 `SimBrokerAdapter`，对 Account、Orders、Market Data 暴露 REST 与 Redis pub/sub 接口。Runner 核心不得直接 import IBKR adapter；真实 broker adapter 通过 env entrypoint 动态加载。V1 不支持 DOM 与期权交易，必须返回 `dom_not_supported` / `options_trading_not_supported` 明确错误。
 - **Account 服务**：负责账户资产、持仓查询与订阅，按需将账户更新发布到消息总线；broker 能力通过 Broker Runner 获取。
 - **Orders 服务**：处理下单、撤单、订单持久化，记录订单来源、成交信息与盈亏，并将结果事件推送到消息总线；下单与订单查询通过 Broker Runner 获取。
+  - Broker 协议由独立包 `packages/broker-sdk` 定义，SDK package 版本为 `1.0.0`、protocol major 为 `1`。Runner 必须拒绝 protocol major 不兼容或 `adapter_id` 与 active adapter 不一致的结果/事件，不得改写或 fallback。
+  - `orders` 使用不可变 `adapter_id` 命名空间以及不透明字符串 `adapter_order_id/adapter_order_ref`；`order_fills` 使用 `(adapter_id, adapter_execution_id)` 去重。所有 repository 查询、内存 cache、取消/修改定位都必须带 adapter namespace。
+  - adapter 扩展数据只允许写入经过 SDK 校验的 `adapter_metadata` envelope；普通 API 不返回 `native` 内容，前端不得根据 adapter metadata 推导开仓/平仓等业务语义。
+  - 通用开平语义仅由 `position_effect` 表达。Adapter 原生 open/close 字段只存在于 adapter 边界，不能成为共享 DTO、Orders API 或前端字段。
+  - adapter manifest 不可达或 identity 无效时，新下单必须 fail-closed；Sim 不作为 live/paper 下单失败的 fallback。
 - **Market Data 服务**：管理行情订阅、推送逐笔/实时价格至 Redis 通道，并提供历史 K 线查询接口（详见《Market Data 服务订阅与数据处理实现说明》《Market Data 服务本地索引与补数协作实现说明》《Market Data 服务 API 与历史查询实现说明》《Market Data 服务主程序聚合与推送对接说明》《Market Data 服务前端集成与回退策略说明》）。
   - `GET /healthz` 的 `status` 字段用于服务间就绪探测，当前仅反映服务本地依赖（如 provider/indexer）是否完成初始化；上游 IB 连接状态以诊断字段返回，不得直接改变 `status` 的就绪语义，避免主程序/Risk/Strategy 客户端将暂时性的上游波动误判为服务整体不可用。
   - DOM 深度行情在 Broker Runner V1 下明确废弃且不兼容。Market Data 可保留旧 endpoint/配置字段以兼容前端或旧调用方，但任何通过 Broker Runner 的 DOM 订阅或快照请求必须返回 `dom_not_supported` / `deprecated_incompatible` 语义，不得生成假 DOM、不得写入 DOM placeholder、不得进入后台重试循环。旧策略中依赖 DOM 的路径必须标记为 deprecated / incompatible with broker runner v1。
@@ -165,7 +170,7 @@
 - Strategy Spec runtime 可以在 workflow 执行前把 market-data 订阅已经确定的合约身份作为 `contractIdentity` 注入策略运行上下文；`decision.signal_rule_engine` 等 signal 生成节点必须把该身份写入产出的 `signals[]` / `latestSignal`。这属于策略生成信号时明确交易对象，不属于 Risk/Orders 下游补齐。
 - 如果 signal 缺少衍生品合约身份，Strategy 服务必须拒绝提交订单并记录可审计的 `order.submit_skipped`，不得继续进入风控或订单服务；该类由策略生成不完整交易对象导致的下单前阻断也必须通过 `notifications` 与 `risk.alert` 推送可见告警。
 - 如果 signal 已通过 Strategy/Risk 风控并生成 OrderIntent，但 Orders 服务在提交、校验或执行入口返回业务拒绝、拦截或调用失败，Strategy 服务必须记录 `order.submit_failed`，并通过 `notifications` 与 `risk.alert` 推送可见告警；告警 payload 必须包含 `deploymentId`、`strategyId/strategyName`、`symbol`、`side`、`quantity`、`intentId`、`decisionTraceId` 与拒绝原因。
-- 如果订单已经提交到 IB，随后 IB order status / error callback 将订单置为 `Rejected`，或置为带明确 `rejection_reason` 的 `Inactive`，Orders 服务必须在发布 `orders.status` 的同时推送 `notifications` 与 `risk.alert` 告警；告警 payload 必须包含订单 ID、IB order ID、策略归因、`intentId/decisionTraceId`、交易对象字段与 IB 拒绝原因。无拒绝原因的临时 `Inactive` 不得触发告警。
+- 如果订单已经提交到 broker adapter，随后 adapter order status / error callback 将订单置为 `Rejected`，或置为带明确 `rejection_reason` 的 `Inactive`，Orders 服务必须在发布 `orders.status` 的同时推送 `notifications` 与 `risk.alert` 告警；告警 payload 必须包含订单 ID、`adapterId/adapterOrderId/adapterOrderRef`、策略归因、`intentId/decisionTraceId`、交易对象字段与 adapter 拒绝原因。无拒绝原因的临时 `Inactive` 不得触发告警。
 - 新增或修改 Spec 策略、signal node、Risk/Orders 链路时，必须在测试中覆盖：
   - signal 自带明确合约身份时，Risk 请求与 OrderIntent 原样携带该身份。
   - signal 缺少期货或期权合约身份时，不得由下游 market-data、Risk 或 Orders 补齐后继续下单。
@@ -180,7 +185,7 @@
 - 策略层退出默认基于确认 bar：`reverse_signal.reduce_then_close` 与 `trend_invalidation.close_confirmed` 使用 `triggerMode=bar_close_confirmed`；`time_stop.not_profitable` 使用 `triggerMode=bar_count` 或 `fixed_time`。
 - 非实时触发规则必须允许设置 `monitorTimeframe`；未设置时，生成/迁移 workflow 必须默认使用 workflow primary timeframe（`executionProfile.timeframe` / `strategyEESpec.runtime.timeframe`）。
 - Risk runtime、Cloud Studio backtest 和 Cloud Studio simulation 必须读取同一份 `runtimeSpecs.eeSpec`。backtest/simulation 每根 primary bar 评估时应作为该 timeframe 的 close confirmed；live runtime 只有收到明确的 confirmed timeframe 上下文时才执行非实时规则。
-  - IB 在下单后拒绝订单时，必须产生订单状态事件与通知告警；临时无原因 `Inactive` 不应误报。
+  - Broker adapter 在下单后拒绝订单时，必须产生订单状态事件与通知告警；临时无原因 `Inactive` 不应误报。
 
 ### 5.4 Strategy Studio Derived Feature 表达式约定
 

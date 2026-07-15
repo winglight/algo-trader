@@ -11,6 +11,7 @@ def _build_service() -> OrderExecutionService:
 def test_metadata_exit_is_treated_as_exit_order() -> None:
     service = _build_service()
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         order_source=OrderSource.RISK,
         rule_id="TP",
         notes="exit_signal:TP",
@@ -30,6 +31,7 @@ def test_metadata_exit_is_treated_as_exit_order() -> None:
 def test_position_effect_open_overrides_exit_like_metadata() -> None:
     service = _build_service()
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         order_source=OrderSource.RISK,
         position_effect=PositionEffect.OPEN,
         raw_payload={
@@ -49,6 +51,7 @@ def test_position_effect_open_overrides_exit_like_metadata() -> None:
 def test_reduce_position_effect_is_treated_as_exit_order() -> None:
     service = _build_service()
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         order_source=OrderSource.RISK,
         position_effect=PositionEffect.REDUCE,
         raw_payload={},
@@ -57,11 +60,12 @@ def test_reduce_position_effect_is_treated_as_exit_order() -> None:
     assert service._order_is_exit_submission(order) is True
 
 
-def test_ib_open_close_open_is_not_exit_order() -> None:
+def test_position_effect_open_is_not_exit_order() -> None:
     service = _build_service()
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         order_source=OrderSource.RISK,
-        ib_open_close="O",
+        position_effect=PositionEffect.OPEN,
         raw_payload={},
     )
 
@@ -77,6 +81,7 @@ def test_studio_runtime_orders_are_treated_as_strategy_orders() -> None:
 def test_position_effect_drives_exit_semantics_without_display_label() -> None:
     service = _build_service()
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         order_source=OrderSource.RISK,
         position_effect=PositionEffect.CLOSE,
         raw_payload={},
@@ -85,11 +90,12 @@ def test_position_effect_drives_exit_semantics_without_display_label() -> None:
     assert service._order_is_exit_submission(order) is True
 
 
-def test_ib_open_close_drives_exit_semantics_without_display_label() -> None:
+def test_position_effect_close_drives_exit_semantics_without_display_label() -> None:
     service = _build_service()
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         order_source=OrderSource.RISK,
-        ib_open_close="C",
+        position_effect=PositionEffect.CLOSE,
         raw_payload={},
     )
 
@@ -98,6 +104,7 @@ def test_ib_open_close_drives_exit_semantics_without_display_label() -> None:
 
 def test_profitable_stop_crossed_exit_is_displayed_as_take_profit() -> None:
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         order_source=OrderSource.RISK,
         side=OrderSide.SELL,
         position_effect=PositionEffect.CLOSE,

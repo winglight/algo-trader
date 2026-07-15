@@ -6,6 +6,7 @@ import importlib
 from typing import Any, Mapping
 
 from src.common.broker.adapter import BrokerAdapter
+from algo_trader_broker_sdk.contract_testing import assert_manifest_compatible
 
 DEFAULT_ADAPTER_ENTRYPOINT = "src.broker_adapters.sim:create_adapter"
 
@@ -25,5 +26,5 @@ def load_adapter(entrypoint: str | None, settings: Mapping[str, Any]) -> BrokerA
     for attr in ("start", "close", "capabilities", "manifest"):
         if not hasattr(adapter, attr):
             raise TypeError(f"Broker adapter loaded from {target} is missing {attr}()")
+    assert_manifest_compatible(adapter.manifest())
     return adapter
-

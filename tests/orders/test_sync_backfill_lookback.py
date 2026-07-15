@@ -119,7 +119,8 @@ async def test_sync_with_broker_temporarily_disables_unmatched_age_cutoff(monkey
     record = _build_record(datetime.now(timezone.utc) - timedelta(hours=2))
     repository = _Repo([record])
     update = TradeUpdate(
-        ib_order_id="123",
+        adapter_id="ibkr_paper",
+        adapter_order_id="123",
         event_time=datetime.now(timezone.utc) - timedelta(hours=2),
         message={"source": "poll.executions", "contract": {"symbol": "MES"}},
     )

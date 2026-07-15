@@ -6,6 +6,8 @@ import http.client as http_client
 import importlib
 import importlib.util
 import json
+import hmac
+import hashlib
 import os
 import shlex
 import socket
@@ -40,6 +42,7 @@ from tools.service_scheduler import (
 
 
 DEFAULT_STATE_PATH = "logs/service_watchdog.state.json"
+_STATE_FILE_LOCK = threading.RLock()
 DISABLED_SCHEDULED_JOB_NAMES = frozenset({"sync_market_data_to_vps"})
 DEFAULT_SERVICES = (
     "api|http://127.0.0.1:8000/healthz|./scripts/run/backend.sh restart api;"
@@ -136,12 +139,13 @@ def _collector_queue_path() -> Path:
 
 def _load_state() -> dict[str, Any]:
     path = _state_path()
-    if not path.exists():
-        return {}
-    try:
-        payload = json.loads(path.read_text())
-    except Exception:
-        return {}
+    with _STATE_FILE_LOCK:
+        if not path.exists():
+            return {}
+        try:
+            payload = json.loads(path.read_text())
+        except Exception:
+            return {}
     if not isinstance(payload, dict):
         return {}
     return payload
@@ -149,11 +153,68 @@ def _load_state() -> dict[str, Any]:
 
 def _save_state(payload: Mapping[str, Any]) -> None:
     path = _state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2))
-    except Exception:
-        pass
+    with _STATE_FILE_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            persisted = dict(payload)
+            if "maintenance" not in persisted and path.exists():
+                try:
+                    previous = json.loads(path.read_text())
+                except Exception:
+                    previous = None
+                if isinstance(previous, Mapping) and isinstance(previous.get("maintenance"), Mapping):
+                    persisted["maintenance"] = dict(previous["maintenance"])
+            temporary_path.write_text(json.dumps(persisted, ensure_ascii=False, indent=2))
+            os.replace(temporary_path, path)
+        except Exception:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+PHASE1_MAINTENANCE_SERVICES = (
+    "strategy",
+    "strategy-spec",
+    "risk",
+    "account",
+    "orders",
+    "broker-runner",
+)
+PHASE1_MAINTENANCE_RELEASE_ORDER = (
+    "broker-runner",
+    "orders",
+    "account",
+    "risk",
+    "strategy-spec",
+    "strategy",
+)
+
+
+def _maintenance_payload(*, now: datetime | None = None) -> dict[str, Any] | None:
+    raw = _load_state().get("maintenance")
+    if not isinstance(raw, Mapping):
+        return None
+    payload = dict(raw)
+    expires_at = _parse_timestamp(payload.get("expires_at"))
+    current = now or _utc_now()
+    if payload.get("status") == "active" and expires_at is not None and expires_at <= current:
+        payload["status"] = "expired_requires_operator"
+        payload["expired_at"] = current.isoformat()
+        state = _load_state()
+        state["maintenance"] = payload
+        state["updated_at"] = current.isoformat()
+        _save_state(state)
+    return payload
+
+
+def _maintenance_blocks_service(service_name: str) -> bool:
+    payload = _maintenance_payload()
+    if not payload or payload.get("status") in {None, "inactive", "released"}:
+        return False
+    services = payload.get("services")
+    return isinstance(services, list) and service_name in services
 
 
 def _log(message: str) -> None:
@@ -454,6 +515,10 @@ class EventCollector:
     def forward_timeout(self) -> float:
         return self._config.forward_timeout
 
+    @property
+    def maintenance_token(self) -> str:
+        return (os.getenv("SERVICE_WATCHDOG_MAINTENANCE_TOKEN") or "").strip()
+
     def start(self) -> None:
         if not self._config.enabled or self._server is not None:
             return
@@ -495,9 +560,33 @@ class EventCollector:
                 if self.path == "/watchdog/collect/stats":
                     self._send_json(200, collector.stats())
                     return
+                if self.path == "/watchdog/actions/maintenance/status":
+                    if not collector._maintenance_authorized(self.headers):
+                        self._send_json(401, {"detail": "invalid maintenance token"})
+                        return
+                    self._send_json(200, collector._maintenance_status())
+                    return
                 self._send_json(404, {"detail": "not found"})
 
             def do_POST(self) -> None:  # noqa: N802
+                if self.path in {
+                    "/watchdog/actions/maintenance/acquire",
+                    "/watchdog/actions/maintenance/release",
+                }:
+                    if not collector._maintenance_authorized(self.headers):
+                        self._send_json(401, {"detail": "invalid maintenance token"})
+                        return
+                    payload = self._read_json_body()
+                    if not isinstance(payload, Mapping):
+                        self._send_json(400, {"detail": "JSON object required"})
+                        return
+                    if self.path.endswith("/acquire"):
+                        result = collector._acquire_maintenance(payload)
+                    else:
+                        result = collector._release_maintenance(payload)
+                    status_code = 200 if result.get("succeeded") else 409 if result.get("blocked") else 400
+                    self._send_json(status_code, result)
+                    return
                 if self.path in {
                     "/watchdog/actions/ib-gateway/start",
                     "/watchdog/actions/ib-gateway/stop",
@@ -668,6 +757,387 @@ class EventCollector:
             return [dict(item) for item in payload if isinstance(item, Mapping)]
         return []
 
+    def _maintenance_authorized(self, headers: Mapping[str, Any]) -> bool:
+        expected = self.maintenance_token
+        if not expected:
+            return False
+        supplied = str(headers.get("X-Watchdog-Maintenance-Token") or "").strip()
+        if not supplied:
+            authorization = str(headers.get("Authorization") or "").strip()
+            if authorization.lower().startswith("bearer "):
+                supplied = authorization[7:].strip()
+        return bool(supplied) and hmac.compare_digest(expected, supplied)
+
+    def _maintenance_status(self) -> dict[str, Any]:
+        payload = _maintenance_payload()
+        if payload is None:
+            return {"status": "inactive", "active": False}
+        return {**payload, "active": payload.get("status") == "active"}
+
+    def _record_maintenance_event(self, event: str, payload: Mapping[str, Any]) -> None:
+        safe_payload = {
+            key: value
+            for key, value in payload.items()
+            if key not in {"schema_verification_token"}
+        }
+        self.enqueue_many(
+            [
+                {
+                    "event_type": "service_watchdog.maintenance",
+                    "event_name": event,
+                    "severity": "warning",
+                    "payload": safe_payload,
+                    "occurred_at": _utc_now().isoformat(),
+                }
+            ]
+        )
+        _publish_watchdog_notification(
+            title="交易服务维护窗口",
+            message=f"watchdog maintenance {event}: {safe_payload.get('reset_run_id', 'unknown')}",
+            level="warning",
+            metadata={"event": event, **safe_payload},
+        )
+
+    def _validated_maintenance_request(self, payload: Mapping[str, Any]) -> tuple[str, str, list[str], int]:
+        allowed_keys = {"reason", "reset_run_id", "services", "ttl_seconds"}
+        unexpected = sorted(set(payload) - allowed_keys)
+        if unexpected:
+            raise ValueError(f"unsupported fields: {', '.join(unexpected)}")
+        reason = str(payload.get("reason") or "").strip()
+        reset_run_id = str(payload.get("reset_run_id") or "").strip()
+        raw_services = payload.get("services")
+        if not reason or not reset_run_id:
+            raise ValueError("reason and reset_run_id are required")
+        if not isinstance(raw_services, list) or any(not isinstance(item, str) for item in raw_services):
+            raise ValueError("services must be a string list")
+        services = list(dict.fromkeys(item.strip() for item in raw_services if item.strip()))
+        if tuple(services) != PHASE1_MAINTENANCE_SERVICES:
+            raise ValueError("services must match the Phase 1 maintenance set and order")
+        missing = [name for name in services if name not in self._service_targets]
+        if missing:
+            raise ValueError(f"services are not configured in watchdog: {', '.join(missing)}")
+        try:
+            ttl_seconds = int(payload.get("ttl_seconds") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("ttl_seconds must be an integer") from exc
+        if ttl_seconds < 60 or ttl_seconds > 86400:
+            raise ValueError("ttl_seconds must be between 60 and 86400")
+        return reason, reset_run_id, services, ttl_seconds
+
+    def _acquire_maintenance(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            reason, reset_run_id, services, ttl_seconds = self._validated_maintenance_request(payload)
+        except ValueError as exc:
+            return {"succeeded": False, "blocked": False, "detail": str(exc)}
+        current = _maintenance_payload()
+        if current and current.get("status") in {"active", "expired_requires_operator"}:
+            return {"succeeded": False, "blocked": True, "detail": "maintenance lease already exists", **current}
+        non_docker = [name for name in services if not self._service_targets[name].docker_container]
+        if non_docker:
+            return {
+                "succeeded": False,
+                "blocked": True,
+                "detail": f"maintenance stop requires watchdog-managed containers: {', '.join(non_docker)}",
+            }
+        try:
+            preflight = self._maintenance_preflight()
+        except Exception as exc:
+            return {
+                "succeeded": False,
+                "blocked": True,
+                "detail": f"maintenance preflight failed closed: {exc}",
+            }
+        now = _utc_now()
+        lease = {
+            "status": "active",
+            "reason": reason,
+            "reset_run_id": reset_run_id,
+            "services": services,
+            "acquired_at": now.isoformat(),
+            "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(),
+            "stopped_services": [],
+            "preflight": preflight,
+        }
+        state = _load_state()
+        state["maintenance"] = lease
+        state["updated_at"] = now.isoformat()
+        _save_state(state)
+        stopped: list[str] = []
+        for name in services:
+            target = self._service_targets[name]
+            controller = DockerRuntimeController(host=target.docker_host or "", timeout=self._restart_timeout)
+            try:
+                result = asyncio.run(controller.container_action(target.docker_container or "", "stop"))
+            except Exception as exc:
+                result = {"succeeded": False, "detail": str(exc)}
+            if not result.get("succeeded"):
+                lease["status"] = "acquire_failed_requires_operator"
+                lease["failed_service"] = name
+                lease["detail"] = str(result.get("detail") or "stop failed")
+                lease["stopped_services"] = stopped
+                state = _load_state()
+                state["maintenance"] = lease
+                state["updated_at"] = _utc_now().isoformat()
+                _save_state(state)
+                self._record_maintenance_event("acquire_failed", lease)
+                return {"succeeded": False, "blocked": True, **lease}
+            stopped.append(name)
+            lease["stopped_services"] = list(stopped)
+            state = _load_state()
+            state["maintenance"] = lease
+            state["updated_at"] = _utc_now().isoformat()
+            _save_state(state)
+        self._record_maintenance_event("acquired", lease)
+        return {"succeeded": True, "blocked": False, **lease}
+
+    def _maintenance_get_json(self, service_name: str, path: str) -> Any:
+        target = self._service_targets[service_name]
+        health_url = target.health_url.rstrip("/")
+        base_url = health_url[: -len("/healthz")] if health_url.endswith("/healthz") else health_url
+        request = urllib_request.Request(f"{base_url}{path}", method="GET")
+        with urllib_request.urlopen(request, timeout=min(self._restart_timeout, 10.0)) as response:
+            status_code = int(getattr(response, "status", response.getcode()))
+            body = response.read()
+        if status_code != 200:
+            raise RuntimeError(f"{service_name}{path} returned HTTP {status_code}")
+        try:
+            return json.loads(body.decode("utf-8"))
+        except Exception as exc:
+            raise RuntimeError(f"{service_name}{path} returned invalid JSON") from exc
+
+    @staticmethod
+    def _payload_items(payload: Any, *keys: str) -> list[Any]:
+        if isinstance(payload, list):
+            return payload
+        if isinstance(payload, Mapping):
+            for key in keys:
+                value = payload.get(key)
+                if isinstance(value, list):
+                    return value
+        raise RuntimeError("preflight response does not contain an item list")
+
+    def _maintenance_preflight(self) -> dict[str, Any]:
+        open_orders = self._payload_items(
+            self._maintenance_get_json("broker-runner", "/broker/orders/open"),
+            "items",
+            "orders",
+        )
+        broker_positions = self._payload_items(
+            self._maintenance_get_json("broker-runner", "/broker/account/positions"),
+            "items",
+            "positions",
+        )
+        local_positions = self._payload_items(
+            self._maintenance_get_json("account", "/positions"),
+            "items",
+            "positions",
+        )
+        orders_evidence: dict[str, Any] = {"source": "orders_api"}
+        try:
+            local_orders_payload = self._maintenance_get_json(
+                "orders",
+                "/orders?status=PendingSubmit&status=Submitted&status=PreSubmitted&page_size=1",
+            )
+            local_order_count = (
+                int(local_orders_payload.get("total") or 0)
+                if isinstance(local_orders_payload, Mapping)
+                else -1
+            )
+        except Exception as exc:
+            if not _env_truthy(
+                os.getenv("SERVICE_WATCHDOG_PHASE1_OFFLINE_ORDERS_PREFLIGHT")
+            ):
+                raise
+            orders_evidence = self._maintenance_offline_orders_preflight(exc)
+            local_order_count = int(orders_evidence["active_orders"])
+        strategies = self._payload_items(
+            self._maintenance_get_json("strategy", "/strategies?compact=true"),
+            "strategies",
+            "items",
+        )
+        deployments = self._payload_items(
+            self._maintenance_get_json("strategy-spec", "/spec/deployments"),
+            "items",
+            "deployments",
+        )
+        active_strategies = [item for item in strategies if isinstance(item, Mapping) and item.get("enabled") is True]
+        running_deployments = [
+            item
+            for item in deployments
+            if isinstance(item, Mapping) and str(item.get("status") or "").strip().lower() == "running"
+        ]
+        nonzero_positions = [
+            item
+            for item in [*broker_positions, *local_positions]
+            if isinstance(item, Mapping)
+            and abs(float(item.get("position") or item.get("quantity") or 0)) > 1e-12
+        ]
+        blockers = {
+            "broker_open_orders": len(open_orders),
+            "local_active_orders": local_order_count,
+            "nonzero_positions": len(nonzero_positions),
+            "enabled_strategies": len(active_strategies),
+            "running_spec_deployments": len(running_deployments),
+        }
+        if any(value != 0 for value in blockers.values()):
+            raise RuntimeError("unsafe trading state: " + json.dumps(blockers, sort_keys=True))
+        return {
+            "verified_at": _utc_now().isoformat(),
+            **blockers,
+            "orders_evidence": orders_evidence,
+        }
+
+    def _maintenance_offline_orders_preflight(self, api_error: Exception) -> dict[str, Any]:
+        """Recover Phase 1 preflight after Orders was stopped before lease acquisition.
+
+        This path is deliberately narrower than a general fallback: an explicit
+        deployment flag is required, watchdog must stop/confirm the configured
+        Orders container, and the database must still be the complete Phase 0
+        legacy schema with zero active orders.
+        """
+
+        target = self._service_targets["orders"]
+        if not target.docker_container:
+            raise RuntimeError("offline Orders preflight requires a watchdog-managed container")
+        controller = DockerRuntimeController(
+            host=target.docker_host or "",
+            timeout=self._restart_timeout,
+        )
+        status_before = asyncio.run(controller.fetch_container_status(target.docker_container))
+        if not status_before.get("exists"):
+            raise RuntimeError("offline Orders preflight requires the configured container to exist")
+        if status_before.get("running") is True:
+            stop_result = asyncio.run(
+                controller.container_action(target.docker_container, "stop")
+            )
+            if not stop_result.get("succeeded"):
+                raise RuntimeError(
+                    "watchdog could not stop Orders for offline preflight: "
+                    + str(stop_result.get("detail") or "unknown error")
+                )
+        status_after = asyncio.run(controller.fetch_container_status(target.docker_container))
+        if status_after.get("running") is not False:
+            raise RuntimeError("Orders container is not confirmed stopped for offline preflight")
+
+        dsn = (os.getenv("MARIADB_URL") or "").strip()
+        if not dsn:
+            raise RuntimeError("MARIADB_URL is required for offline Orders preflight")
+
+        async def _query() -> tuple[int, set[str], set[str]]:
+            from src.database import DatabaseSettings, create_async_engine
+
+            engine = create_async_engine(DatabaseSettings(dsn=dsn))
+            try:
+                session_factory = engine.session_factory()
+                async with session_factory() as session:
+                    columns_result = await session.execute(
+                        "SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('orders', 'order_fills')"
+                    )
+                    order_columns: set[str] = set()
+                    fill_columns: set[str] = set()
+                    for table_name, column_name in columns_result.fetchall():
+                        if str(table_name) == "orders":
+                            order_columns.add(str(column_name))
+                        elif str(table_name) == "order_fills":
+                            fill_columns.add(str(column_name))
+                    count_result = await session.execute(
+                        "SELECT COUNT(*) FROM orders "
+                        "WHERE status IN ('PendingSubmit', 'Submitted', 'PreSubmitted')"
+                    )
+                    row = count_result.fetchone()
+                    if row is None:
+                        raise RuntimeError("active Orders count query returned no row")
+                    return int(row[0]), order_columns, fill_columns
+            finally:
+                await engine.dispose()
+
+        active_orders, order_columns, fill_columns = asyncio.run(_query())
+        required_old_orders = {"ib_order_id", "ib_perm_id", "ib_open_close"}
+        required_old_fills = {"exec_id"}
+        forbidden_new_orders = {
+            "adapter_id",
+            "adapter_order_id",
+            "adapter_order_ref",
+            "adapter_metadata",
+        }
+        forbidden_new_fills = {
+            "adapter_id",
+            "adapter_execution_id",
+            "adapter_metadata",
+        }
+        if not required_old_orders.issubset(order_columns) or not required_old_fills.issubset(
+            fill_columns
+        ):
+            raise RuntimeError("offline Orders preflight requires the complete Phase 0 schema")
+        if forbidden_new_orders.intersection(order_columns) or forbidden_new_fills.intersection(
+            fill_columns
+        ):
+            raise RuntimeError("offline Orders preflight rejects mixed or Phase 1 schema")
+        if active_orders != 0:
+            raise RuntimeError(f"unsafe trading state: local_active_orders={active_orders}")
+        return {
+            "source": "offline_mariadb_recovery",
+            "approved_scope": "phase1_orders_only",
+            "api_error_type": type(api_error).__name__,
+            "container": target.docker_container,
+            "container_status_before": status_before.get("status"),
+            "container_status_after": status_after.get("status"),
+            "schema_state": "phase0_legacy",
+            "active_orders": active_orders,
+            "verified_at": _utc_now().isoformat(),
+        }
+
+    def _release_maintenance(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        unexpected = sorted(set(payload) - {"reset_run_id", "schema_verification_token"})
+        if unexpected:
+            return {"succeeded": False, "blocked": False, "detail": f"unsupported fields: {', '.join(unexpected)}"}
+        current = _maintenance_payload()
+        if not current or current.get("status") not in {"active", "expired_requires_operator", "release_failed_requires_operator"}:
+            return {"succeeded": False, "blocked": True, "detail": "no releasable maintenance lease"}
+        reset_run_id = str(payload.get("reset_run_id") or "").strip()
+        verification_token = str(payload.get("schema_verification_token") or "").strip()
+        if reset_run_id != current.get("reset_run_id") or not verification_token:
+            return {"succeeded": False, "blocked": True, "detail": "matching reset_run_id and schema_verification_token are required"}
+        expected_token = hmac.new(
+            self.maintenance_token.encode("utf-8"),
+            f"phase1-schema-verified:{reset_run_id}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected_token, verification_token):
+            return {"succeeded": False, "blocked": True, "detail": "schema verification token mismatch"}
+        current["status"] = "releasing"
+        current["restored_services"] = []
+        state = _load_state()
+        state["maintenance"] = current
+        _save_state(state)
+        for name in PHASE1_MAINTENANCE_RELEASE_ORDER:
+            target = self._service_targets[name]
+            result = self._restart_service_target(
+                target,
+                reason=f"phase1_schema_verified:{reset_run_id}",
+                source="maintenance_release",
+                ignore_maintenance=True,
+            )
+            if not result.get("succeeded"):
+                current["status"] = "release_failed_requires_operator"
+                current["failed_service"] = name
+                current["detail"] = result.get("detail")
+                state = _load_state()
+                state["maintenance"] = current
+                _save_state(state)
+                self._record_maintenance_event("release_failed", current)
+                return {"succeeded": False, "blocked": True, **current}
+            current["restored_services"].append(name)
+        current["status"] = "released"
+        current["released_at"] = _utc_now().isoformat()
+        state = _load_state()
+        state["maintenance"] = current
+        state["updated_at"] = current["released_at"]
+        _save_state(state)
+        self._record_maintenance_event("released", current)
+        return {"succeeded": True, "blocked": False, **current}
+
     @staticmethod
     def _extract_reason_source(
         payload: Any,
@@ -716,13 +1186,18 @@ class EventCollector:
         *,
         reason: str,
         source: str,
+        ignore_maintenance: bool = False,
     ) -> dict[str, Any]:
         started = time.monotonic()
-        if not _license_allows_target_restart(target):
+        if not ignore_maintenance and _maintenance_blocks_service(target.name):
+            ok, error = False, "restart blocked: maintenance lease is active"
+            blocked = True
+        elif not _license_allows_target_restart(target):
             ok, error = False, "restart blocked: license binding is inactive"
             blocked = True
         else:
-            ok, error = _restart_service(target, timeout=self._restart_timeout)
+            restart_fn = _restart_service_unchecked if ignore_maintenance else _restart_service
+            ok, error = restart_fn(target, timeout=self._restart_timeout)
             blocked = False
         duration_ms = (time.monotonic() - started) * 1000
         mode = _normalize_restart_mode(target.restart_mode) or "auto"
@@ -1679,6 +2154,16 @@ async def _check_health(target: ServiceTarget, timeout: float) -> HealthResult:
 
 
 def _restart_service(
+    target: ServiceTarget,
+    *,
+    timeout: float,
+) -> tuple[bool, str | None]:
+    if _maintenance_blocks_service(target.name):
+        return False, "restart blocked: maintenance lease is active"
+    return _restart_service_unchecked(target, timeout=timeout)
+
+
+def _restart_service_unchecked(
     target: ServiceTarget,
     *,
     timeout: float,
