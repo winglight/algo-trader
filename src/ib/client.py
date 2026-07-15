@@ -3147,6 +3147,16 @@ class IBAsyncClient:
         )
         if update is None:
             return
+        # IB uses reqId=-1 for unsolicited/live executions.  Non-negative
+        # request ids are responses to reqExecutions and therefore replay
+        # historical broker state.  Preserve the event for normal matching,
+        # but tell consumers not to buffer or warn when that replay has no
+        # corresponding local order (for example after an intentional schema
+        # reset or for a broker-native order).
+        try:
+            update.suppress_retry = int(req_id) >= 0
+        except (TypeError, ValueError):
+            update.suppress_retry = False
         if update.adapter_order_id is None:
             update.adapter_order_id = order_id
         if update.filled is None:

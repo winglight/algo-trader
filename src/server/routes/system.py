@@ -131,26 +131,31 @@ def _extract_image_tag(image_ref: str) -> str | None:
 def _broker_adapter_info_from_source(
     *,
     adapter_id: str | None = None,
-    entrypoint: str | None = None,
+    display_name: str | None = None,
     environment: str | None = None,
-) -> dict[str, str]:
+    adapter_version: str | None = None,
+    protocol_version: str | None = None,
+) -> dict[str, str | None]:
     normalized_id = str(adapter_id or "").strip().lower()
-    normalized_entrypoint = str(entrypoint or "").strip().lower()
     normalized_environment = str(environment or "").strip().upper()
-    if (
-        normalized_id in {"ib", "ibkr", "ibkr_paper"}
-        or "ibkr_paper" in normalized_entrypoint
-        or normalized_environment in {"PAPER", "LIVE"}
-    ):
+    if not normalized_id:
         return {
-            "kind": "ib",
-            "label": "IB Adapter(Only for paper account)",
-            "description": "市场数据来自于IB,交易基于IB的paper账户,交易数据会保留在数据库",
+            "kind": "unknown",
+            "label": "Broker Adapter Unavailable",
+            "description": "Broker Runner manifest is unavailable; active adapter is unknown",
+            "environment": None,
+            "adapter_version": None,
+            "protocol_version": None,
+            "status": "unknown",
         }
     return {
-        "kind": "sim",
-        "label": "Sim Adapter(Random data)",
-        "description": "市场数据和交易都是模拟数据和操作,重启系统后会还原",
+        "kind": normalized_id,
+        "label": str(display_name or adapter_id or normalized_id).strip(),
+        "description": f"Active {normalized_environment or 'UNKNOWN'} broker adapter profile",
+        "environment": normalized_environment or None,
+        "adapter_version": str(adapter_version or "").strip() or None,
+        "protocol_version": str(protocol_version or "").strip() or None,
+        "status": "active",
     }
 
 
@@ -252,22 +257,17 @@ async def _fetch_broker_runner_manifest_from_url(base_url: str) -> Mapping[str, 
     return payload if isinstance(payload, Mapping) else None
 
 
-async def _build_broker_adapter_info(app) -> dict[str, str]:
+async def _build_broker_adapter_info(app) -> dict[str, str | None]:
     manifest = await _fetch_broker_runner_manifest(app)
     if manifest is not None:
         return _broker_adapter_info_from_source(
             adapter_id=str(manifest.get("adapter_id") or ""),
-            entrypoint=str(manifest.get("entrypoint") or ""),
+            display_name=str(manifest.get("display_name") or ""),
             environment=str(manifest.get("environment") or ""),
+            adapter_version=str(manifest.get("adapter_version") or ""),
+            protocol_version=str(manifest.get("protocol_version") or ""),
         )
-
-    env_map = _load_broker_runner_env()
-    entrypoint = (
-        os.environ.get("BROKER_RUNNER_ADAPTER_ENTRYPOINT")
-        or env_map.get("BROKER_RUNNER_ADAPTER_ENTRYPOINT")
-        or "src.broker_adapters.sim:create_adapter"
-    )
-    return _broker_adapter_info_from_source(entrypoint=entrypoint)
+    return _broker_adapter_info_from_source()
 
 
 def _project_root() -> Path:

@@ -450,6 +450,7 @@ class OrderExecutionService:
         self._max_unmatched_update_window = (
             timedelta(seconds=max_age_seconds) if max_age_seconds > 0 else None
         )
+        self._last_broker_sync_started_at: datetime | None = None
         self._transient_terminal_status_grace = timedelta(
             seconds=_TRANSIENT_TERMINAL_STATUS_GRACE_SECONDS
         )
@@ -2814,6 +2815,11 @@ class OrderExecutionService:
     ) -> list[OrderRecord]:
         """Poll IB for order status updates when realtime events are unavailable."""
 
+        # IB may publish reqExecutions results through execDetailsEvent in
+        # parallel with the HTTP poll response.  Retain this boundary so the
+        # event consumer can distinguish executions that predate the sync
+        # (replay) from executions created while/after the sync (live).
+        self._last_broker_sync_started_at = datetime.now(timezone.utc)
         client = await self._ensure_ib_client()
         updates: list[TradeUpdate] = []
 
@@ -2963,16 +2969,24 @@ class OrderExecutionService:
             )
 
         processed: dict[int, OrderRecord] = {}
+        unmatched_replay_updates = 0
         for update in updates:
+            # Broker polls replay snapshots and historical executions.  A
+            # missing local order is expected for broker-native orders and
+            # for records intentionally removed by a schema reset.  Keep the
+            # normal matching path, but do not treat an unmatched replay as a
+            # realtime race that needs warning-level logs or retry buffering.
+            update.suppress_retry = True
             try:
                 record = await self.handle_trade_update(update)
             except OrderExecutionError:
                 LOGGER.warning("Failed to process trade update from IB poll")
                 continue
             if record is None or record.id is None:
+                unmatched_replay_updates += 1
                 exec_keys = self._extract_execution_identifiers(update)
                 perm_key = self._extract_perm_identifier(update)
-                LOGGER.info(
+                LOGGER.debug(
                     "Broker sync skipped update; no matching order (adapter_order_id=%s client_order_id=%s)",
                     update.adapter_order_id,
                     update.client_order_id,
@@ -2991,6 +3005,15 @@ class OrderExecutionService:
                 )
                 continue
             processed[record.id] = record
+
+        if unmatched_replay_updates:
+            LOGGER.info(
+                "Broker synchronisation skipped %s replay updates without local orders",
+                unmatched_replay_updates,
+                extra={
+                    "orders.sync.unmatched_replay_updates": unmatched_replay_updates,
+                },
+            )
 
         try:
             if not processed:
@@ -3018,6 +3041,27 @@ class OrderExecutionService:
         self, update: TradeUpdate, *, _skip_cache: bool = False
     ) -> OrderRecord | None:
         """Apply trade updates coming from the IB gateway to persisted orders."""
+
+        # reqExecutions responses are also emitted by IB through the realtime
+        # execDetails callback and cross the Broker Runner Redis event stream.
+        # Classify them again at the consumer boundary so replay semantics do
+        # not depend on an in-process flag surviving transport.  Some ib_async
+        # callback signatures expose req_id and some expose only (trade, fill),
+        # so the sync start boundary is the authoritative fallback.
+        message = update.message if isinstance(update.message, Mapping) else {}
+        if message.get("source") in {"execDetailsEvent", "commissionReportEvent"}:
+            try:
+                if int(message.get("req_id")) >= 0:
+                    update.suppress_retry = True
+            except (TypeError, ValueError):
+                event_time = self._ensure_aware_datetime(update.event_time)
+                sync_started_at = self._last_broker_sync_started_at
+                if (
+                    event_time is not None
+                    and sync_started_at is not None
+                    and event_time <= sync_started_at
+                ):
+                    update.suppress_retry = True
 
         order = None
         _symbol_hint_cache: dict[str, str | None] = {"value": None}
@@ -4699,21 +4743,27 @@ class OrderExecutionService:
             should_warn = False
         if should_warn:
             LOGGER.warning(
-                "Failed contextual match for trade update (adapter_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
+                "Failed contextual match for trade update (adapter_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s source=%s)",
                 update.adapter_order_id,
                 update.client_order_id,
                 context.event_time.isoformat() if context.event_time else None,
                 symbol_candidates or "ANY",
                 account,
+                (update.message or {}).get("source")
+                if isinstance(update.message, Mapping)
+                else None,
             )
         else:
             LOGGER.debug(
-                "Failed contextual match for trade update (adapter_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
+                "Failed contextual match for trade update (adapter_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s source=%s)",
                 update.adapter_order_id,
                 update.client_order_id,
                 context.event_time.isoformat() if context.event_time else None,
                 symbol_candidates or "ANY",
                 account,
+                (update.message or {}).get("source")
+                if isinstance(update.message, Mapping)
+                else None,
             )
         return None
 

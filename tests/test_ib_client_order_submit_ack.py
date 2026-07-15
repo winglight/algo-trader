@@ -372,6 +372,39 @@ async def test_exec_details_event_preserves_execution_identity_fields() -> None:
     assert update.message["execution"]["price"] == pytest.approx(21123.5)
     assert update.message["execution"]["cumQty"] == 1
     assert update.message["execution"]["avgPrice"] == pytest.approx(21123.5)
+    assert update.suppress_retry is True
+
+
+@pytest.mark.asyncio
+async def test_live_exec_details_event_remains_retryable() -> None:
+    client = IBAsyncClient(IBGatewaySettings())
+    captured = asyncio.Future()
+
+    async def _handle(update):
+        if not captured.done():
+            captured.set_result(update)
+
+    client._loop = asyncio.get_running_loop()
+    client.set_trade_update_handler(_handle)
+    execution = SimpleNamespace(
+        orderId=6715,
+        execId="0000e1a7.6a149c97.01.02",
+        time="20260520 12:44:01",
+        price=21124.0,
+        shares=1,
+        cumQty=1,
+        avgPrice=21124.0,
+        permId=749055354,
+        clientId=101,
+        side="BOT",
+        lastLiquidity=1,
+    )
+    contract = SimpleNamespace(symbol="MNQ", exchange="CME", secType="FUT")
+
+    client._on_exec_details_event(-1, contract, execution)
+
+    update = await asyncio.wait_for(captured, timeout=0.2)
+    assert update.suppress_retry is False
 
 
 @pytest.mark.asyncio
