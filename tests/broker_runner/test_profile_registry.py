@@ -44,6 +44,62 @@ def test_registry_rejects_duplicate_builtin_entrypoint() -> None:
     assert exc_info.value.code == "broker_profile_plugin_duplicate"
 
 
+def test_ibkr_package_discovery_does_not_replace_default_core_provider() -> None:
+    registry = AdapterProfileRegistry(
+        ("ibkr_paper",),
+        {},
+        discovered={"ibkr_paper": "external:create_adapter"},
+    )
+
+    state = registry.state("ibkr_paper")
+    assert state.definition.source_kind == "builtin"
+    assert state.definition.entrypoint == "src.broker_adapters.ibkr_paper:create_adapter"
+
+
+def test_installed_ibkr_package_does_not_block_sim_only_registry() -> None:
+    registry = AdapterProfileRegistry(
+        ("sim",),
+        {},
+        discovered={"ibkr_paper": "external:create_adapter"},
+    )
+
+    assert registry.profile_ids == ("sim",)
+
+
+def test_ibkr_package_provider_must_be_explicitly_selected() -> None:
+    registry = AdapterProfileRegistry(
+        ("ibkr_paper",),
+        {"BROKER_RUNNER_IBKR_PAPER_PROVIDER": "package"},
+        discovered={"ibkr_paper": "external:create_adapter"},
+    )
+
+    state = registry.state("ibkr_paper")
+    assert state.definition.source_kind == "package"
+    assert state.definition.entrypoint == "external:create_adapter"
+
+
+def test_ibkr_package_provider_fails_closed_when_package_is_absent() -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        AdapterProfileRegistry(
+            ("ibkr_paper",),
+            {"BROKER_RUNNER_IBKR_PAPER_PROVIDER": "package"},
+            discovered={},
+        )
+
+    assert exc_info.value.code == "broker_profile_plugin_unavailable"
+
+
+def test_ibkr_provider_rejects_auto_and_other_implicit_modes() -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        AdapterProfileRegistry(
+            ("ibkr_paper",),
+            {"BROKER_RUNNER_IBKR_PAPER_PROVIDER": "auto"},
+            discovered={"ibkr_paper": "external:create_adapter"},
+        )
+
+    assert exc_info.value.code == "broker_profile_provider_invalid"
+
+
 def test_registry_rejects_manifest_profile_identity_mismatch(monkeypatch) -> None:
     registry = AdapterProfileRegistry(("sim",), {}, discovered={})
     adapter = SimpleNamespace(

@@ -17,6 +17,7 @@ from src.common.broker.errors import BrokerContractError
 
 
 ENTRY_POINT_GROUP = "algo_trader.broker_adapters"
+IBKR_PAPER_PROVIDER_ENV = "BROKER_RUNNER_IBKR_PAPER_PROVIDER"
 BUILTIN_PROFILES = {
     "sim": AdapterProfileDefinition(
         profile_id="sim",
@@ -48,8 +49,35 @@ class AdapterProfileRegistry:
         discovered: Mapping[str, str] | None = None,
     ) -> None:
         self._env = env
+        enabled_profile_ids = tuple(enabled_profile_ids)
         discovered = dict(discovered if discovered is not None else discover_entrypoints())
         definitions = dict(BUILTIN_PROFILES)
+        package_ibkr_entrypoint = discovered.pop("ibkr_paper", None)
+
+        if "ibkr_paper" in enabled_profile_ids:
+            provider = str(env.get(IBKR_PAPER_PROVIDER_ENV, "core")).strip().lower()
+            if provider not in {"core", "package"}:
+                raise AdapterProfileError(
+                    "broker_profile_provider_invalid",
+                    f"{IBKR_PAPER_PROVIDER_ENV} must be core or package",
+                )
+            if provider == "package":
+                if not package_ibkr_entrypoint:
+                    raise AdapterProfileError(
+                        "broker_profile_plugin_unavailable",
+                        "IBKR Paper package provider was selected but is not installed",
+                    )
+                builtin = BUILTIN_PROFILES["ibkr_paper"]
+                definitions["ibkr_paper"] = AdapterProfileDefinition(
+                    profile_id=builtin.profile_id,
+                    display_name=builtin.display_name,
+                    plugin_name=builtin.plugin_name,
+                    source_kind="package",
+                    entrypoint=package_ibkr_entrypoint,
+                    settings_namespace=builtin.settings_namespace,
+                    environment=builtin.environment,
+                )
+
         for profile_id, entrypoint in discovered.items():
             validate_profile_id(profile_id)
             if profile_id in definitions:
