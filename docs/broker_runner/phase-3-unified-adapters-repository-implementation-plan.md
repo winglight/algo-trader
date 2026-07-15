@@ -1,6 +1,6 @@
 # Phase 3 统一 Adapters 仓库与 IBKR Paper 渐进迁移最终实施方案
 
-> 状态：`IMPLEMENTED_AWAITING_DEPLOYMENT_AND_ACCEPTANCE`
+> 状态：`DEPLOYED_AWAITING_ACCEPTANCE`
 > 方案日期：2026-07-15
 > 核心仓库基线：`alpaca_adapter@ca87cc8e154687cd58f864be314072c61a350d10`
 > Adapter submodule 路径：`/Users/chenyu/work/opensource/algo-trader/adapters`
@@ -564,4 +564,4 @@ Phase 3 不满足删除条件，也不包含删除动作。
 
 审批记录：用户已明确回复“批准 Phase 3 开发，并确认 Phase 3 最终实施方案第 16 节的 10 项审核结论；允许在项目根目录的 adapters 路径从 git@github.com:winglight/algo-trader-broker-adapters 初始化 Git submodule，但向远程推送、package/release 发布和真实 Paper 订单仍需单独批准。”Phase 3 开发门禁已解除；远程推送、package/release 发布和真实 Paper 订单仍未授权。
 
-实施记录：本地实现与自动验证已于 2026-07-15 完成，外部仓库本地 commit 为 `d0bedef25c792ed948ecc414f30dd618e907fc03`。核心默认 provider 保持 `core`，尚未执行运行环境部署、远程 push、release、Gateway soak 或 Paper 下单。详见 [phase-3-verification-report.md](phase-3-verification-report.md) 与 [phase-3-deployment-runbook.md](phase-3-deployment-runbook.md)。
+实施记录：本地实现与自动验证已于 2026-07-15 完成，外部仓库 commit `d0bedef25c792ed948ecc414f30dd618e907fc03` 已由人工推送到远程 `main`，核心 gitlink 与远程一致。默认关闭部署已通过 watchdog 执行并验证，核心 provider 保持 `core`；尚未执行 release、Gateway soak、package provider 切换或 Paper 下单。详见 [phase-3-verification-report.md](phase-3-verification-report.md) 与 [phase-3-deployment-runbook.md](phase-3-deployment-runbook.md)。

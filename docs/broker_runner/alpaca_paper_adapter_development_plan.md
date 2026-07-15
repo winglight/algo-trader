@@ -1,6 +1,6 @@
 # Alpaca Paper Adapter 与 Broker 切换开发计划
 
-> 文档状态：Phase 3 本地实现完成，待部署与人工验收
+> 文档状态：Phase 3 默认关闭部署完成，待人工验收
 > 关联设计：[alpaca_paper_adapter_design.md](alpaca_paper_adapter_design.md)  
 > 基线：`alpaca_adapter`（从 `main@dc52e23f171ce51013426e818aa79763087f5788` 创建），2026-07-15  
 > 计划原则：渐进、可回退、小批次合并；任何阶段都不能跳过人工审核闸门。
@@ -31,7 +31,7 @@
 
 ## 2. 阶段总览
 
-当前执行状态：Phase 0、Phase 1、Phase 2 均为 `ACCEPTED`。Phase 3 已获批准并完成本地源码、submodule、独立 IBKR package、显式 provider 和自动验证，当前等待默认关闭部署与人工验收；外部 push、release、Gateway soak 与 Paper 下单仍未授权。实施门禁、部署步骤和证据见各阶段 implementation plan、deployment runbook 与 verification report。
+当前执行状态：Phase 0、Phase 1、Phase 2 均为 `ACCEPTED`。Phase 3 已完成源码、submodule、独立 IBKR package、显式 provider、自动验证和默认关闭部署，当前等待人工验收；adapters commit 已由人工推送，release、Gateway soak、package provider 切换与 Paper 下单仍未授权。实施门禁、部署步骤和证据见各阶段 implementation plan、deployment runbook 与 verification report。
 
 | 阶段 | 目标 | 预计开发 | 对现有交易行为影响 | 是否可并行 |
 | --- | --- | ---: | --- | --- |
@@ -190,7 +190,7 @@
 
 ## 6. Phase 3：统一 Adapters 仓库与 IBKR Paper 渐进迁移
 
-> 当前状态：`IMPLEMENTED_AWAITING_DEPLOYMENT_AND_ACCEPTANCE`。最终方案见 [phase-3-unified-adapters-repository-implementation-plan.md](phase-3-unified-adapters-repository-implementation-plan.md)。本地 adapters commit 已固定为 `d0bedef25c792ed948ecc414f30dd618e907fc03`；远程推送、package/release 发布、Gateway soak 和真实 Paper 订单仍需单独批准。
+> 当前状态：`DEPLOYED_AWAITING_ACCEPTANCE`。最终方案见 [phase-3-unified-adapters-repository-implementation-plan.md](phase-3-unified-adapters-repository-implementation-plan.md)。adapters commit 已固定并推送为 `d0bedef25c792ed948ecc414f30dd618e907fc03`；package/release 发布、Gateway soak、package provider 切换和真实 Paper 订单仍需单独批准。
 
 ### 开始前设计/修改方案与人工审核
 

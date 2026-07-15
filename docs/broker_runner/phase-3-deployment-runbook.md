@@ -1,6 +1,6 @@
 # Phase 3 统一 Adapters 仓库部署与运行手册
 
-> 状态：`READY_NOT_DEPLOYED`
+> 状态：`EXECUTED_VERIFIED`
 > 部署类型：默认关闭兼容部署；无数据库变更；不安装外部 wheel；不切换 provider
 
 ## 1. 部署门禁
@@ -72,3 +72,17 @@ cd /tmp
 5. package provider 失败时不得自动回退，必须由人工修改配置并记录操作。
 
 若 pinned adapters commit 尚未推送，停止部署，不得改用其他远程、浮动 branch 或复制目录绕过 gitlink。
+
+## 7. 2026-07-15 执行记录
+
+- 远程 `refs/heads/main`、核心 gitlink 和本地 submodule 均为 `d0bedef25c792ed948ecc414f30dd618e907fc03`；
+- 当前 `BROKER_RUNNER_PROFILE_REGISTRY_ENABLED=false`，legacy entrypoint 为核心 `src.broker_adapters.ibkr_paper:create_adapter`，未安装或选择外部 wheel；
+- 部署前 Broker open orders=0、Orders active orders=0、MNQ position=0；记录到 1 个运行中的 SPEC deployment；
+- 调用 `POST /watchdog/actions/services/broker-runner/restart`，HTTP 200，`succeeded=true`，duration `10377.931 ms`；
+- 重启后 `/healthz` 与 `/readyz` 正常，IBKR Paper connected，manifest identity/version/protocol/capabilities 与部署前一致；
+- 重启后 Broker open orders=0、Orders active orders=0、MNQ position=0；
+- 主 API `broker_adapter` 投影为 `ibkr_paper / IBKR Paper Adapter / PAPER / active`；
+- watchdog 后续检查 Broker Runner HTTP 200、failures=0，重启窗口日志未出现新增 warning/error/critical；
+- 运行中的 deployment 8 在下一根 5 分钟 K 线到达后，将 heartbeat 和 `MNQ|bar_5m` 已处理时间同步更新到 `2026-07-15T11:15:00Z`，确认策略运行未中断。
+
+本次未执行 package provider 切换、Gateway soak、release 或 Paper 验证订单。

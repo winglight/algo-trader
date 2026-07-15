@@ -1,16 +1,16 @@
 # Phase 3 统一 Adapters 仓库验证报告
 
-> 状态：`IMPLEMENTED_AWAITING_DEPLOYMENT_AND_ACCEPTANCE`
+> 状态：`DEPLOYED_AWAITING_ACCEPTANCE`
 > 验证日期：2026-07-15
 > 核心基线：`ca87cc8e154687cd58f864be314072c61a350d10`
-> adapters 本地 commit：`d0bedef25c792ed948ecc414f30dd618e907fc03`
-> 部署状态：未部署；核心默认行为仍为 provider=`core`
+> adapters commit：`d0bedef25c792ed948ecc414f30dd618e907fc03`
+> 部署状态：默认关闭部署已执行并验证；核心行为仍为 provider=`core`
 
 ## 1. 结论
 
 Phase 3 本地开发范围完成：统一 adapters 仓库已作为根目录 submodule 登记，IBKR Paper 已形成不导入核心 `src.*` 的独立 package，Alpaca 只保留不可执行目录，核心 registry 增加显式 `core|package` provider 且默认 core、无 fallback。
 
-未执行远程 push、package/release 发布、Gateway soak、运行环境重启或 Paper 下单。由于 adapters 远程当前尚无该本地 commit，其他机器暂时不能解析新 gitlink；必须先取得 push 授权并推送，才能执行默认关闭部署。
+adapters commit 已由人工推送，远程 `main`、核心 gitlink 与本地 submodule 完全一致。默认关闭部署已通过 watchdog 执行，运行环境继续使用核心 `ibkr_paper` entrypoint；未执行 package/release 发布、Gateway soak、package provider 切换或 Paper 下单。
 
 ## 2. 已完成范围
 
@@ -75,13 +75,24 @@ IB client、contract builder 与 Orders focused suite：`195 passed in 6.09s`。
 
 | 项目 | 状态 | 原因/后续门禁 |
 | --- | --- | --- |
-| adapters 远程 push | 未执行 | 用户要求单独批准 |
+| adapters 远程 push | 已由人工执行 | 远程 `main` 已验证为 pinned commit |
 | package/release 发布 | 未执行 | 用户要求单独批准 |
 | Gateway read-only soak | 未执行 | 需要单独批准和独占 client ID |
 | Paper 验证订单 | 未执行 | 用户要求单独批准 |
-| 默认关闭运行部署 | 未执行 | 需先推送 gitlink 目标并由人工批准部署 |
+| 默认关闭运行部署 | 已执行并验证 | watchdog 重启成功，核心 provider/交易状态无漂移 |
 | provider=`package` 生产切换 | 未执行 | 不属于 Phase 3 默认部署 |
 
 ## 5. 验收建议
 
-当前可验收“Phase 3 本地实现与自动验证”，但不能声明远程仓库可克隆或运行环境已部署。建议下一步先单独批准 adapters commit push；push 后按 deployment runbook 执行默认关闭部署，再做 Phase 3 最终人工验收。未验收前不得开始 Phase 4。
+Phase 3 的源码、远程 gitlink、自动验证和默认关闭部署均已完成，可以进入最终人工验收。package/release、Gateway soak、package provider 切换和 Paper 下单仍保留为后续独立门禁；未验收前不得开始 Phase 4。
+
+## 6. 默认关闭部署证据
+
+- 部署前：Broker open orders=0、Orders active orders=0、MNQ position=0；
+- watchdog restart：HTTP 200、`succeeded=true`、duration `10377.931 ms`；
+- 部署后：Broker Runner ready 且 connected，manifest 仍为核心 `src.broker_adapters.ibkr_paper:create_adapter`；
+- manifest identity=`ibkr_paper`、adapter version=`0.1.0`、protocol=`1.0`，capabilities 无变化；
+- 部署后 Broker open orders=0、Orders active orders=0、MNQ position=0；
+- 主 API `broker_adapter.status=active`，service discovery 中 Broker Runner/Orders/Account/Market Data/Strategy 均为 online；
+- watchdog 后续状态：HTTP 200、failures=0；重启窗口未出现新增 warning/error/critical；
+- 运行中的 SPEC deployment 8 在 `2026-07-15T11:15:00Z` 更新 heartbeat 和 `MNQ|bar_5m` processed timestamp，确认策略持续运行。
