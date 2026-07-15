@@ -423,6 +423,8 @@ def _validate_exit_engine_spec(spec: StrategySpecDocument, issues: list[SpecVali
 
 
 def _iter_ee_rules(ee: ExitEngineSpec) -> list[EERuleSpec]:
+    if ee.strategy_ee_spec is None:
+        return []
     layers = ee.strategy_ee_spec.layers
     return [*layers.risk, *layers.profit, *layers.state]
 

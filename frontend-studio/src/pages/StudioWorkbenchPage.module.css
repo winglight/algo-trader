@@ -1914,6 +1914,7 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: stretch;
+  height: min(25vh, 240px);
   gap: 14px;
   margin-top: 0;
 }
@@ -1921,6 +1922,7 @@
 .designerDebugSection {
   display: flex;
   flex-direction: column;
+  min-height: 0;
   min-width: 0;
 }
 
@@ -1947,13 +1949,16 @@
 }
 
 .designerDebugPreview {
+  box-sizing: border-box;
   flex: 1 1 auto;
   min-height: 0;
-  max-height: none;
+  max-height: 100%;
   margin-top: 8px;
 }
 
 .designerDebugSection > .chartPanel {
+  flex: 1 1 auto;
+  min-height: 0;
   margin-top: 8px;
   margin-bottom: 0;
 }
@@ -1992,10 +1997,6 @@
 .reactFlowPane :global(.react-flow__node.selected) {
   border: 2px solid #10b981 !important;
   box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
-}
-
-.miniMap {
-  background: rgba(255, 255, 255, 0.96);
 }
 
 .flowNodeLabel {
@@ -2049,19 +2050,6 @@
   border-color: rgba(248, 113, 113, 0.38);
   background: #ffffff;
   color: #dc2626;
-}
-
-.canvasHint {
-  position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: 16px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(214, 225, 237, 0.96);
-  color: var(--text-secondary);
-  font-size: 13px;
 }
 
 .configList {

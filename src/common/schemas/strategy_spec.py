@@ -231,7 +231,28 @@ class ExitEngineSpec(BaseModel):
     ee_spec_id: str | None = Field(default=None, alias="eeSpecId")
     enabled: bool = True
     mode: Literal["strategy_first"] = "strategy_first"
-    strategy_ee_spec: StrategyEESpec = Field(alias="strategyEESpec")
+    # A legacy asset EE can deliberately omit the strategy-level spec while it
+    # is being migrated.  Keep this nullable so old persisted packages remain
+    # readable; runtime code already treats a missing strategy EE as inactive.
+    strategy_ee_spec: StrategyEESpec | None = Field(default=None, alias="strategyEESpec")
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_strategy_ee_or_declared_legacy_compatibility(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or value.get("strategyEESpec") is not None:
+            return value
+        legacy_spec = value.get("legacyAssetEESpec")
+        fallback_policy = value.get("fallbackPolicy")
+        legacy_enabled = (
+            isinstance(legacy_spec, dict)
+            and isinstance(fallback_policy, dict)
+            and fallback_policy.get("whenStrategyEEMissing") == "use_legacy_asset_ee"
+        )
+        if not legacy_enabled:
+            raise ValueError(
+                "strategyEESpec is required unless declared legacy asset EE compatibility is enabled"
+            )
+        return value
 
 
 class OrderSpec(BaseModel):

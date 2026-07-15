@@ -193,9 +193,8 @@ def test_position_owner_uses_newest_orders_when_history_page_is_truncated() -> N
     assert quantity == 2
 
 
-def test_exit_v2_rejects_legacy_or_missing_strategy_ee_at_parse_time() -> None:
-    with pytest.raises(ValidationError, match="strategyEESpec"):
-        _record(
+def test_exit_v2_accepts_declared_legacy_asset_ee_compatibility() -> None:
+    record = _record(
         {
             "schemaVersion": "ee.v2",
             "eeSpecId": "ee.legacy",
@@ -211,7 +210,10 @@ def test_exit_v2_rejects_legacy_or_missing_strategy_ee_at_parse_time() -> None:
             },
             "fallbackPolicy": {"whenStrategyEEMissing": "use_legacy_asset_ee"},
         }
-        )
+    )
+
+    assert record.exit_engine_spec is not None
+    assert record.exit_engine_spec.strategy_ee_spec is None
 
 
 def test_exit_v2_reverse_signal_uses_common_ee_policy() -> None:

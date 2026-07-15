@@ -6373,9 +6373,13 @@ class StrategyStudioService:
         def slice_bars(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
             return rows[start : start + size], len(rows)
 
+        def timestamp_key(value: Any) -> str:
+            parsed = _parse_datetime(value)
+            return parsed.isoformat() if parsed is not None else ""
+
         def filter_markers(rows: list[dict[str, Any]], bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
             selected_times = {
-                str(item.get("timestamp") or item.get("time") or "")
+                timestamp_key(item.get("timestamp") or item.get("time"))
                 for item in bars
                 if item.get("timestamp") or item.get("time")
             }
@@ -6384,8 +6388,43 @@ class StrategyStudioService:
             return [
                 item
                 for item in rows
-                if str(item.get("timestamp") or item.get("time") or "") in selected_times
+                if timestamp_key(item.get("timestamp") or item.get("time")) in selected_times
             ]
+
+        def signal_marker(index: int, row: dict[str, Any]) -> dict[str, Any] | None:
+            action = str(row.get("action") or "").strip().upper()
+            raw_side = str(row.get("side") or "").strip().upper()
+            raw_effect = str(
+                row.get("positionEffect")
+                or row.get("position_effect")
+                or row.get("ibOpenClose")
+                or row.get("openClose")
+                or ""
+            ).strip().lower()
+            position_effect = "close" if raw_effect in {"close", "c", "exit"} or action in {
+                "CLOSE", "EXIT", "EXIT_LONG", "EXIT_SHORT", "PARTIAL_EXIT"
+            } else "open"
+
+            if raw_side in {"BUY", "LONG"} or action == "EXIT_SHORT":
+                side = "buy"
+            elif raw_side in {"SELL", "SHORT"} or action in {"SELL", "CLOSE", "EXIT", "EXIT_LONG", "PARTIAL_EXIT"}:
+                side = "sell"
+            elif action == "BUY":
+                side = "buy"
+            else:
+                return None
+
+            timestamp = row.get("timestamp") or row.get("time")
+            if not timestamp:
+                return None
+            return {
+                "id": f"{index}",
+                "timestamp": timestamp,
+                "side": side,
+                "price": row.get("price") or row.get("entryPrice") or row.get("entry_price"),
+                "positionEffect": position_effect,
+                "label": "C" if position_effect == "close" else "O",
+            }
 
         if artifact_type == "bars":
             rows = self._artifact_rows("bars", payload)
@@ -6408,14 +6447,9 @@ class StrategyStudioService:
                     bars = self._artifact_rows("bars", node_run.output)
                     break
             markers = [
-                {
-                    "id": f"{index}",
-                    "timestamp": row.get("timestamp") or row.get("time"),
-                    "side": "sell" if str(row.get("action") or "").upper() == "SELL" else "buy",
-                    "price": row.get("price") or row.get("entryPrice") or row.get("entry_price"),
-                }
+                marker
                 for index, row in enumerate(signal_rows)
-                if row.get("timestamp") or row.get("time")
+                if (marker := signal_marker(index, row)) is not None
             ]
             selected_bars, total = slice_bars(bars)
             return {

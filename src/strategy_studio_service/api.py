@@ -684,6 +684,7 @@ async def healthz() -> dict[str, str]:
 
 @router.api_route("/agents/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 async def proxy_agents(path: str, request: Request) -> Response:
+    _require_platform_admin(request)
     normalized = path.strip("/")
     upstream_path = f"/agents/{normalized}" if normalized else "/agents"
     return await _proxy_upstream_request(
@@ -695,6 +696,7 @@ async def proxy_agents(path: str, request: Request) -> Response:
 
 @router.api_route("/agents", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 async def proxy_agents_root(request: Request) -> Response:
+    _require_platform_admin(request)
     return await _proxy_upstream_request(
         request,
         service_names=("agents", "agents-service"),

@@ -7,7 +7,6 @@ import {
   ConnectionLineType,
   Controls,
   MarkerType,
-  MiniMap,
   Position,
   ReactFlow,
   type Connection,
@@ -191,6 +190,8 @@ type ArtifactChartMarker = {
   timestamp?: string | number | null;
   side?: string | null;
   price?: number | null;
+  positionEffect?: 'open' | 'close' | null;
+  label?: string | null;
 };
 type SpecEditorKind = 'risk' | 'ee' | 'order' | 'simulation';
 type AgentDialogMode = 'generate' | 'modify-workflow' | 'research-workflow';
@@ -3797,21 +3798,28 @@ function ArtifactCandlesChart({
 
   const markerDots = markers
     .map((marker, index) => {
-      const markerPrice = parseChartNumber(marker.price);
-      const targetIndex = normalizedBars.findIndex((bar) => (bar.timestamp ?? '') === (marker.timestamp ?? ''));
-      if (markerPrice === null || targetIndex < 0) {
+      const markerTimestamp = marker.timestamp == null ? null : new Date(marker.timestamp).getTime();
+      const targetIndex = normalizedBars.findIndex((bar) => {
+        const barTimestamp = bar.timestamp == null ? null : new Date(bar.timestamp).getTime();
+        return markerTimestamp !== null && Number.isFinite(markerTimestamp) && markerTimestamp === barTimestamp;
+      });
+      if (targetIndex < 0) {
         return null;
       }
+      const targetBar = normalizedBars[targetIndex];
+      const side = marker.side === 'sell' ? 'sell' : 'buy';
+      const markerPrice = parseChartNumber(marker.price) ?? (side === 'buy' ? targetBar.low : targetBar.high);
       const x = padding.left + targetIndex * candleGap + candleGap / 2;
       const y = mapY(markerPrice);
       return {
         id: marker.id ?? String(index),
         x,
         y,
-        side: marker.side === 'sell' ? 'sell' : 'buy'
+        side,
+        label: marker.label ?? (marker.positionEffect === 'close' ? 'C' : 'O')
       };
     })
-    .filter((item): item is { id: string; x: number; y: number; side: 'buy' | 'sell' } => item !== null);
+    .filter((item): item is { id: string; x: number; y: number; side: 'buy' | 'sell'; label: string } => item !== null);
 
   const yTicks = Array.from({ length: 5 }, (_, index) => minPrice + (priceSpan * index) / 4);
   const xTickIndexes = Array.from(new Set([0, Math.floor(normalizedBars.length / 3), Math.floor((normalizedBars.length * 2) / 3), normalizedBars.length - 1]))
@@ -3862,7 +3870,29 @@ function ArtifactCandlesChart({
         })}
         {markerDots.map((marker) => (
           <g key={marker.id}>
-            <circle cx={marker.x} cy={marker.y} r="5" fill={marker.side === 'buy' ? '#2563eb' : '#f97316'} stroke="#ffffff" strokeWidth="2" />
+            <polygon
+              points={
+                marker.side === 'buy'
+                  ? `${marker.x},${marker.y} ${marker.x - 6},${marker.y + 10} ${marker.x + 6},${marker.y + 10}`
+                  : `${marker.x},${marker.y} ${marker.x - 6},${marker.y - 10} ${marker.x + 6},${marker.y - 10}`
+              }
+              fill={marker.side === 'buy' ? '#16a34a' : '#dc2626'}
+              stroke={marker.side === 'buy' ? '#064e3b' : '#7f1d1d'}
+              strokeWidth="0.8"
+            />
+            <text
+              x={marker.x}
+              y={marker.side === 'buy' ? marker.y + 7 : marker.y - 3}
+              textAnchor="middle"
+              fontSize="8"
+              fontWeight="800"
+              fill="#ffffff"
+              stroke="rgba(15, 23, 42, 0.32)"
+              strokeWidth="0.6"
+              paintOrder="stroke fill"
+            >
+              {marker.label}
+            </text>
           </g>
         ))}
         {xTickIndexes.map((index) => {
@@ -3904,12 +3934,9 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
   const [systemInfo, setSystemInfo] = useState<StudioSystemInfo | null>(null);
   const [cloudOverview, setCloudOverview] = useState<CloudPrincipalOverview | null>(null);
-  // Free accounts may use their single welcome strategy creation, but do not
-  // receive the general AI workspace. Research and Pro both do.
-  const canAccessAgents = cloudOverview?.isAdmin === true || (
-    cloudOverview?.entitlements?.['agents.enabled'] === true
-    && cloudOverview?.entitlements?.['studio.ai.subscription_required'] !== true
-  );
+  // Agents is a Cloud Admin-only operational workspace. Membership plans never
+  // grant access, regardless of their Studio or AI entitlements.
+  const canAccessAgents = cloudOverview?.isAdmin === true;
   const [cloudSubscription, setCloudSubscription] = useState<CloudSubscriptionSummary | null>(null);
   const [cloudCredits, setCloudCredits] = useState<CloudCreditSummary | null>(null);
   const [creditLedger, setCreditLedger] = useState<CloudCreditLedgerEntry[]>([]);
@@ -5605,14 +5632,15 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     let cancelled = false;
     const loadDesignerSignalChart = async () => {
       const hasNodeError = runNodes.some((node) => node.status === 'failed' || Boolean(node.error?.trim()));
-      const outputNodeId = workflowRun?.outputNodeId;
+      const signalNodeId = runNodes.find((node) => node.nodeType === 'execution.trade_signal_batch')?.nodeId
+        ?? runNodes.find((node) => node.nodeType === 'signal.trade_plan')?.nodeId;
       if (
         activeView !== 'workflows' ||
         detailTab !== 'designer' ||
         workflowRun?.status !== 'completed' ||
         !runNodes.length ||
         hasNodeError ||
-        !outputNodeId
+        !signalNodeId
       ) {
         setDesignerSignalChart(null);
         setDesignerSignalChartLoading(false);
@@ -5621,7 +5649,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
       setDesignerSignalChartLoading(true);
       try {
-        const response = await fetchArtifactChart(`${workflowRun.runId}:${outputNodeId}:output`, {
+        const response = await fetchArtifactChart(`${workflowRun.runId}:${signalNodeId}:output`, {
           limit: ARTIFACT_CHART_WINDOW_SIZE
         });
         if (!cancelled) {
@@ -5641,7 +5669,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     return () => {
       cancelled = true;
     };
-  }, [activeView, detailTab, runNodes, workflowRun?.outputNodeId, workflowRun?.runId, workflowRun?.status]);
+  }, [activeView, detailTab, runNodes, workflowRun?.runId, workflowRun?.status]);
 
   const updateWorkflowDraft = useCallback(
     (updater: (current: StudioWorkflowDefinition) => StudioWorkflowDefinition) => {
@@ -10161,12 +10189,8 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
             className={styles.reactFlowPane}
           >
             <Background gap={24} size={1} />
-            <MiniMap pannable zoomable className={styles.miniMap} />
             <Controls />
           </ReactFlow>
-          <div className={styles.canvasHint}>
-            Drag node cards from the registry into the canvas, connect nodes directly on the board, and move nodes to persist layout.
-          </div>
         </div>
         <div className={clsx(styles.nodeDetailPanel, isNodeDetailCollapsed && styles.sidePanelCollapsed)}>
           <div className={styles.panelHeader}>
@@ -11711,20 +11735,16 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
 
         <div className={styles.topBarRight}>
           <nav className={styles.topNav} aria-label="Studio navigation">
-            {NAV_ITEMS.map((item) => {
-              const locked = item.key === 'agents' && !canAccessAgents;
-              return (
+            {NAV_ITEMS.filter((item) => item.key !== 'agents' || canAccessAgents).map((item) => (
               <button
                 key={item.key}
                 type="button"
-                className={clsx(styles.topNavButton, activeView === item.key && !locked && styles.topNavButtonActive, locked && styles.topNavButtonLocked)}
-                onClick={() => locked ? openUpgradeDialog({ feature: 'AI strategy assistance', requiredPlan: 'research' }) : switchRailView(item.key)}
-                title={locked ? 'Upgrade to Research to unlock AI strategy assistance' : undefined}
+                className={clsx(styles.topNavButton, activeView === item.key && styles.topNavButtonActive)}
+                onClick={() => switchRailView(item.key)}
               >
-                {item.label}{locked ? <svg className={styles.featureLock} viewBox="0 0 16 16" aria-label="Requires subscription" role="img"><path d="M4.5 7V5.2a3.5 3.5 0 0 1 7 0V7M3.2 7h9.6v7H3.2zM8 10v1.8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg> : null}
+                {item.label}
               </button>
-              );
-            })}
+            ))}
           </nav>
 
           <NotificationCenter />
