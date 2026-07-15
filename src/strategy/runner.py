@@ -26,6 +26,7 @@ RUNTIME_LOGGER = get_strategy_runtime_logger()
 
 StrategyEvent = Mapping[str, Any]
 OrderHandler = Callable[[BaseStrategy, list[Mapping[str, Any]]], Awaitable[None]]
+StrategyStartValidator = Callable[[BaseStrategy], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,9 +45,11 @@ class StrategyRunner:
         *,
         order_handler: OrderHandler | None = None,
         guardrails: StrategyGuardrails | None = None,
+        start_validator: StrategyStartValidator | None = None,
     ) -> None:
         self._manager = manager
         self._guardrails = guardrails
+        self._start_validator = start_validator
         self._order_handlers: List[OrderHandler] = []
         if order_handler is not None:
             self._order_handlers.append(order_handler)
@@ -72,6 +75,11 @@ class StrategyRunner:
 
         if handler not in self._order_handlers:
             self._order_handlers.append(handler)
+
+    def set_start_validator(
+        self, validator: StrategyStartValidator | None
+    ) -> None:
+        self._start_validator = validator
 
     # ------------------------------------------------------------------
     def remove_order_handler(self, handler: OrderHandler) -> None:
@@ -155,6 +163,8 @@ class StrategyRunner:
         if bool(getattr(strategy, "is_screener", False)) or getattr(strategy, "strategy_type", None) == "screener":
             strategy.logger.info("Skipping runner start for screener strategy")
             return
+        if self._start_validator is not None:
+            await self._start_validator(strategy)
         subscriptions = self._build_subscriptions(strategy)
         queue_map: Dict[_StreamSubscription, asyncio.Queue[StrategyEvent]] = {
             subscription: asyncio.Queue() for subscription in subscriptions

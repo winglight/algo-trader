@@ -24,7 +24,7 @@
 - 基础示例变量见根目录 `.env.example`，涵盖：
   - 应用环境：`APP_ENV`、`APP_NAME`、`APP_VERSION`、`APP_DEBUG`、`APP_DOCS_URL`、`APP_REDOC_URL`、`APP_OPENAPI_URL`、`APP_CORS_ENABLED`、`APP_CORS_ALLOW_ORIGINS`、`APP_CORS_ALLOW_METHODS`、`APP_CORS_ALLOW_HEADERS`、`LOG_LEVEL`、`LOG_DIR`、`DATA_DIR`。
   - 认证凭据：`ADMIN_USERNAME`、`ADMIN_PASSWORD`、`JWT_SECRET`、`TOKEN_EXPIRE_MINUTES`。
-  - Broker Runner：legacy 模式使用 `BROKER_RUNNER_ADAPTER_ENTRYPOINT`；Phase 2 可通过 `BROKER_RUNNER_PROFILE_REGISTRY_ENABLED`、`BROKER_RUNNER_ENABLED_ADAPTERS`、`BROKER_RUNNER_DEFAULT_ADAPTER_ID`、`BROKER_RUNNER_ACTIVE_ADAPTER_REDIS_KEY` 启用只读 profile registry；adapter 参数使用隔离的 `BROKER_RUNNER_SIM_*`、`BROKER_RUNNER_IB_*` 命名空间。IBKR profile 可通过 `BROKER_RUNNER_IBKR_PAPER_PROVIDER=core|package` 显式选择实现，默认 `core`；选择 `package` 时必须存在 `algo_trader.broker_adapters:ibkr_paper` entry point，缺失或非法值必须启动失败，禁止自动 fallback。
+  - Broker Runner：legacy 模式使用 `BROKER_RUNNER_ADAPTER_ENTRYPOINT`；Phase 2 可通过 `BROKER_RUNNER_PROFILE_REGISTRY_ENABLED`、`BROKER_RUNNER_ENABLED_ADAPTERS`、`BROKER_RUNNER_DEFAULT_ADAPTER_ID`、`BROKER_RUNNER_ACTIVE_ADAPTER_REDIS_KEY` 启用只读 profile registry；adapter 参数使用隔离的 `BROKER_RUNNER_SIM_*`、`BROKER_RUNNER_IB_*`、`BROKER_RUNNER_ALPACA_*` 命名空间。IBKR profile 可通过 `BROKER_RUNNER_IBKR_PAPER_PROVIDER=core|package` 显式选择实现，默认 `core`；选择 `package` 时必须存在 `algo_trader.broker_adapters:ibkr_paper` entry point，缺失或非法值必须启动失败，禁止自动 fallback。Alpaca Paper 仅允许审核过的 `alpaca_paper` entry point，支持美股/ETF，不支持期货、期权、crypto、零股、盘前盘后和改单；package 未安装、配置不完整、能力不匹配或连接失败时必须明确失败，不得切回 Sim/IB。
   - Redis 参数：`REDIS_URL`（示例：`redis://127.0.0.1:6379/0`，如需 TLS 使用 `rediss://`）。
   - MariaDB 访问：`MARIADB_URL`（示例：`mariadb://user:pass@127.0.0.1:3306/algo_trader`）、`MARIADB_POOL_SIZE`、`MARIADB_MAX_OVERFLOW`、`MARIADB_POOL_RECYCLE`、`MARIADB_RETRY_ATTEMPTS`、`MARIADB_RETRY_BASE_DELAY`。
   - 功能开关：`ENABLE_NOTIFICATIONS`、`ENABLE_WEBSOCKET_PUSH`。
@@ -95,7 +95,7 @@
 
 ## 5. 微服务职责与交互
 - **主程序**：统一对前端暴露 API、聚合下游服务数据、承担 WebSocket 推送、配置管理与文档汇总。
-- **Broker Runner 服务**：统一加载 broker adapter，默认使用 `SimBrokerAdapter`，对 Account、Orders、Market Data 暴露 REST 与 Redis pub/sub 接口。Runner 核心不得直接 import IBKR adapter；内建 adapter 通过只读 descriptor allowlist 登记，外部 adapter 只能通过 `algo_trader.broker_adapters` Python entry point group 发现。任一时刻只实例化一个 active profile；profile ID 必须与 manifest/订单事件的 `adapter_id` 一致。V1 不支持 DOM 与期权交易，必须返回 `dom_not_supported` / `options_trading_not_supported` 明确错误。
+- **Broker Runner 服务**：统一加载 broker adapter，默认使用 `SimBrokerAdapter`，对 Account、Orders、Market Data 暴露 REST 与 Redis pub/sub 接口。Runner 核心不得直接 import vendor adapter；内建 adapter 通过只读 descriptor allowlist 登记，外部 adapter 只能通过 `algo_trader.broker_adapters` Python entry point group 发现。任一时刻只实例化一个 active profile；profile ID 必须与 manifest/订单事件的 `adapter_id` 一致。`/healthz` 只表示 Runner 进程存活；`/readyz` 必须按 active adapter 的真实连接状态返回 200/503。Alpaca 能力门禁由 `BROKER_ASSET_CAPABILITY_GATE_ENABLED` 显式开启，默认关闭；开启且 active adapter 为 `alpaca_paper` 时，Orders 和策略启动必须在产生交易副作用前拒绝未声明或不支持的资产。V1 不支持 DOM 与期权交易，必须返回 `dom_not_supported` / `options_trading_not_supported` 明确错误。
 - **Account 服务**：负责账户资产、持仓查询与订阅，按需将账户更新发布到消息总线；broker 能力通过 Broker Runner 获取。
 - **Orders 服务**：处理下单、撤单、订单持久化，记录订单来源、成交信息与盈亏，并将结果事件推送到消息总线；下单与订单查询通过 Broker Runner 获取。
   - Broker 协议由独立包 `packages/broker-sdk` 定义，SDK package 版本为 `1.0.0`、protocol major 为 `1`。Runner 必须拒绝 protocol major 不兼容或 `adapter_id` 与 active adapter 不一致的结果/事件，不得改写或 fallback。

@@ -67,3 +67,53 @@ def test_registry_mode_rejects_invalid_ib_numeric_configuration() -> None:
         )
 
     assert exc_info.value.code == "broker_profile_configuration_invalid"
+
+
+def test_alpaca_profile_settings_are_strict_namespaced_and_complete() -> None:
+    settings = profile_settings(
+        "alpaca_paper",
+        {
+            "BROKER_RUNNER_ALPACA_API_KEY_ID": "paper-key",
+            "BROKER_RUNNER_ALPACA_SECRET_KEY": "paper-secret",
+            "BROKER_RUNNER_ALPACA_DATA_FEED": "SIP",
+            "BROKER_RUNNER_ALPACA_REQUEST_TIMEOUT_SECONDS": "10",
+            "BROKER_RUNNER_ALPACA_RECONCILE_LOOKBACK_HOURS": "24",
+            "BROKER_RUNNER_ALPACA_MAX_CONCURRENCY": "4",
+            "BROKER_RUNNER_ALPACA_STREAM_QUEUE_SIZE": "256",
+            "BROKER_RUNNER_IB_GATEWAY_HOST": "must-not-leak",
+        },
+    )
+
+    assert settings == {
+        "alpaca_api_key_id": "paper-key",
+        "alpaca_secret_key": "paper-secret",
+        "alpaca_data_feed": "sip",
+        "alpaca_request_timeout_seconds": 10.0,
+        "alpaca_reconcile_lookback_hours": 24,
+        "alpaca_max_concurrency": 4,
+        "alpaca_stream_queue_size": 256,
+    }
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {},
+        {"BROKER_RUNNER_ALPACA_API_KEY_ID": "key"},
+        {
+            "BROKER_RUNNER_ALPACA_API_KEY_ID": "key",
+            "BROKER_RUNNER_ALPACA_SECRET_KEY": "secret",
+            "BROKER_RUNNER_ALPACA_DATA_FEED": "auto",
+        },
+        {
+            "BROKER_RUNNER_ALPACA_API_KEY_ID": "key",
+            "BROKER_RUNNER_ALPACA_SECRET_KEY": "secret",
+            "BROKER_RUNNER_ALPACA_REQUEST_TIMEOUT_SECONDS": "0",
+        },
+    ],
+)
+def test_alpaca_profile_rejects_incomplete_or_fallback_configuration(env) -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        profile_settings("alpaca_paper", env)
+
+    assert exc_info.value.code == "broker_profile_configuration_invalid"

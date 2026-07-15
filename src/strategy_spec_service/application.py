@@ -31,6 +31,7 @@ from src.common.service_config import (
     resolve_service_base_url,
 )
 from src.common.stage_graph_runtime import StageGraphExecutionContext, StageGraphRuntime
+from src.common.broker import BrokerRunnerClient
 from src.common.workflow_storage_encryption import (
     CloudPlatformJsonStorageCodec,
     CloudPlatformWorkflowEncryptionProvider,
@@ -326,6 +327,7 @@ def create_app(
         risk_client: RiskServiceClient | None = None
         market_data_client: MarketDataServiceClient | None = None
         market_data_subscription_sync_on_bind_completed = False
+        broker_capability_client: BrokerRunnerClient | None = None
 
         def _orders_client_factory(resolver: ServiceConfigResolver) -> OrderServiceClient:
             client = OrderServiceClient(
@@ -447,6 +449,34 @@ def create_app(
         app.state.risk_client = None
         app.state.market_data_client = None
 
+        capability_gate_enabled = str(
+            os.environ.get("BROKER_ASSET_CAPABILITY_GATE_ENABLED", "false")
+        ).strip().lower() in _TRUTHY
+        broker_capability_provider = None
+        if capability_gate_enabled:
+            broker_config_resolver = ServiceConfigResolver(
+                "broker-runner",
+                discovery=client_bootstrap.discovery,
+                explicit_base_url=os.environ.get("BROKER_RUNNER_SERVICE_URL"),
+                metadata_keys=("broker_runner_base_url", "rest_base_url", "api_url", "url"),
+            )
+            broker_capability_client = BrokerRunnerClient(
+                broker_config_resolver,
+                timeout=5.0,
+            )
+
+            async def _broker_capability_provider() -> tuple[str, Mapping[str, object]]:
+                assert broker_capability_client is not None
+                manifest = await broker_capability_client.get_manifest()
+                adapter_id = str(manifest.get("adapter_id") or "").strip()
+                capabilities = manifest.get("capabilities")
+                if not adapter_id or not isinstance(capabilities, Mapping):
+                    raise RuntimeError("broker manifest capabilities are unavailable")
+                return adapter_id, capabilities
+
+            broker_capability_provider = _broker_capability_provider
+            app.state.broker_capability_client = broker_capability_client
+
         app.state.strategy_spec_service = StrategySpecService(
             repository=repository,
             cloud_base_url=settings.cloud_base_url,
@@ -460,6 +490,7 @@ def create_app(
             bundle_signature_key_id=settings.bundle_signature_key_id,
             bundle_signature_secret=settings.bundle_signature_secret,
             require_bundle_signature=settings.require_bundle_signature,
+            broker_capability_provider=broker_capability_provider,
         )
         await client_bootstrap.ensure_once()
         app.state.strategy_spec_discovery_client_bootstrap = client_bootstrap
@@ -567,6 +598,8 @@ def create_app(
         service = getattr(app.state, "strategy_spec_service", None)
         if isinstance(service, StrategySpecService):
             await service.shutdown()
+        if broker_capability_client is not None:
+            await broker_capability_client.close()
         if redis_manager is not None:
             await redis_manager.close()
         if database_engine is not None:

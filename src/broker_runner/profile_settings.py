@@ -108,6 +108,60 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
                 settings.setdefault(key.removeprefix("BROKER_RUNNER_").lower(), value)
         return settings
 
+    if profile_id == "alpaca_paper":
+        prefix = "BROKER_RUNNER_ALPACA_"
+        api_key_id = str(source.get(f"{prefix}API_KEY_ID") or "").strip()
+        secret_key = str(source.get(f"{prefix}SECRET_KEY") or "").strip()
+        if not api_key_id:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                f"{prefix}API_KEY_ID is required",
+            )
+        if not secret_key:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                f"{prefix}SECRET_KEY is required",
+            )
+        data_feed = str(source.get(f"{prefix}DATA_FEED") or "iex").strip().lower()
+        if data_feed not in {"iex", "sip"}:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                f"{prefix}DATA_FEED must be iex or sip",
+            )
+        return {
+            "alpaca_api_key_id": api_key_id,
+            "alpaca_secret_key": secret_key,
+            "alpaca_data_feed": data_feed,
+            "alpaca_request_timeout_seconds": _strict_float(
+                source.get(f"{prefix}REQUEST_TIMEOUT_SECONDS"),
+                name=f"{prefix}REQUEST_TIMEOUT_SECONDS",
+                default=15.0,
+                minimum=1.0,
+                maximum=60.0,
+            ),
+            "alpaca_reconcile_lookback_hours": _strict_int(
+                source.get(f"{prefix}RECONCILE_LOOKBACK_HOURS"),
+                name=f"{prefix}RECONCILE_LOOKBACK_HOURS",
+                default=72,
+                minimum=1,
+                maximum=720,
+            ),
+            "alpaca_max_concurrency": _strict_int(
+                source.get(f"{prefix}MAX_CONCURRENCY"),
+                name=f"{prefix}MAX_CONCURRENCY",
+                default=8,
+                minimum=1,
+                maximum=32,
+            ),
+            "alpaca_stream_queue_size": _strict_int(
+                source.get(f"{prefix}STREAM_QUEUE_SIZE"),
+                name=f"{prefix}STREAM_QUEUE_SIZE",
+                default=512,
+                minimum=32,
+                maximum=4096,
+            ),
+        }
+
     prefix = f"BROKER_RUNNER_{profile_id.upper()}_"
     return {
         key.removeprefix("BROKER_RUNNER_").lower(): value
@@ -147,6 +201,7 @@ def _strict_float(
     name: str,
     default: float,
     minimum: float | None = None,
+    maximum: float | None = None,
 ) -> float:
     if value is None or str(value).strip() == "":
         parsed = default
@@ -160,4 +215,6 @@ def _strict_float(
             ) from exc
     if minimum is not None and parsed < minimum:
         raise AdapterProfileError("broker_profile_configuration_invalid", f"{name} is too small")
+    if maximum is not None and parsed > maximum:
+        raise AdapterProfileError("broker_profile_configuration_invalid", f"{name} is too large")
     return parsed

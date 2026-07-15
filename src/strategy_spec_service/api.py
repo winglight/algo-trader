@@ -8,6 +8,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from src.common.broker.errors import BrokerCapabilityError
+
 from .schemas import (
     StrategySpecBundleSaveResponse,
     StrategySpecCloudWorkflowImportRequest,
@@ -570,6 +572,10 @@ async def start_deployment(
         return await _get_service(request).start_deployment(deployment_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except BrokerCapabilityError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.to_payload()) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except NotImplementedError as exc:
         raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc)) from exc
 

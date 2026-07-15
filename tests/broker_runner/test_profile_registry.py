@@ -30,9 +30,18 @@ def test_invalid_inactive_profile_is_reported_without_blocking_active_profile() 
     assert ib_view["diagnostic_codes"] == ["broker_profile_configuration_invalid"]
 
 
+def test_registry_knows_uninstalled_alpaca_profile_without_treating_it_as_unknown() -> None:
+    registry = AdapterProfileRegistry(("alpaca_paper",), {}, discovered={})
+
+    state = registry.state("alpaca_paper")
+    assert state.installed is False
+    assert state.configuration_status == "unavailable"
+    assert state.diagnostic_codes == ["broker_profile_plugin_unavailable"]
+
+
 def test_registry_rejects_unknown_enabled_profile() -> None:
     with pytest.raises(AdapterProfileError) as exc_info:
-        AdapterProfileRegistry(("alpaca_paper",), {}, discovered={})
+        AdapterProfileRegistry(("unknown_broker",), {}, discovered={})
 
     assert exc_info.value.code == "broker_profile_unknown"
 
@@ -42,6 +51,68 @@ def test_registry_rejects_duplicate_builtin_entrypoint() -> None:
         AdapterProfileRegistry(("sim",), {}, discovered={"sim": "example:create"})
 
     assert exc_info.value.code == "broker_profile_plugin_duplicate"
+
+
+def test_registry_ignores_unknown_installed_entrypoint() -> None:
+    registry = AdapterProfileRegistry(
+        ("sim",),
+        {},
+        discovered={"unreviewed_broker": "unreviewed:create_adapter"},
+    )
+
+    assert registry.profile_ids == ("sim",)
+
+
+def test_registry_accepts_only_exact_allowlisted_alpaca_entrypoint() -> None:
+    env = {
+        "BROKER_RUNNER_ALPACA_API_KEY_ID": "test-key",
+        "BROKER_RUNNER_ALPACA_SECRET_KEY": "test-secret",
+    }
+    registry = AdapterProfileRegistry(
+        ("alpaca_paper",),
+        env,
+        discovered={
+            "alpaca_paper": "algo_trader_broker_adapter_alpaca_paper:create_adapter"
+        },
+    )
+
+    state = registry.state("alpaca_paper")
+    assert state.installed is True
+    assert state.configuration_status == "valid"
+
+
+def test_registry_refuses_to_activate_alpaca_without_capability_gate(monkeypatch) -> None:
+    env = {
+        "BROKER_RUNNER_ALPACA_API_KEY_ID": "test-key",
+        "BROKER_RUNNER_ALPACA_SECRET_KEY": "test-secret",
+    }
+    registry = AdapterProfileRegistry(
+        ("alpaca_paper",),
+        env,
+        discovered={
+            "alpaca_paper": "algo_trader_broker_adapter_alpaca_paper:create_adapter"
+        },
+    )
+    monkeypatch.setattr(
+        "src.broker_runner.profile_registry.load_adapter",
+        lambda *_args, **_kwargs: SimpleNamespace(),
+    )
+
+    with pytest.raises(AdapterProfileError) as exc_info:
+        registry.load("alpaca_paper")
+
+    assert exc_info.value.code == "broker_asset_capability_gate_required"
+
+
+def test_registry_rejects_spoofed_alpaca_entrypoint() -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        AdapterProfileRegistry(
+            ("sim",),
+            {},
+            discovered={"alpaca_paper": "unreviewed:create_adapter"},
+        )
+
+    assert exc_info.value.code == "broker_profile_plugin_invalid"
 
 
 def test_ibkr_package_discovery_does_not_replace_default_core_provider() -> None:
@@ -118,13 +189,13 @@ def test_registry_rejects_manifest_profile_identity_mismatch(monkeypatch) -> Non
 
 def test_registry_maps_missing_package_to_stable_diagnostic() -> None:
     registry = AdapterProfileRegistry(
-        ("missing_package",),
+        ("alpaca_paper",),
         {},
-        discovered={"missing_package": "package_that_does_not_exist:create_adapter"},
+        discovered={},
     )
 
     with pytest.raises(AdapterProfileError) as exc_info:
-        registry.load("missing_package")
+        registry.load("alpaca_paper")
 
     assert exc_info.value.code == "broker_profile_plugin_unavailable"
 

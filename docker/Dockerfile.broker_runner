@@ -1,5 +1,5 @@
 ARG BASE_IMAGE=ghcr.io/winglight/algo-trader/algo-trader-base:latest
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS broker-runner-base
 
 WORKDIR /app
 
@@ -34,3 +34,19 @@ ENV PYTHONPATH=/app/src \
 EXPOSE 8115
 
 CMD ["./scripts/run/backend.sh", "broker_runner"]
+
+# Explicit Phase 4 validation target.  The default image remains the final
+# `runtime` target below and never installs Alpaca.  Build callers must first
+# create a reviewed local wheelhouse; Docker is not allowed to resolve a
+# moving package version from the network.
+FROM broker-runner-base AS alpaca-paper
+COPY dist/adapters/wheelhouse/ /tmp/algo-trader-adapter-wheelhouse/
+RUN python -m pip install \
+    --no-index \
+    --find-links=/tmp/algo-trader-adapter-wheelhouse \
+    "algo-trader-broker-sdk==1.0.0" \
+    "algo-trader-broker-adapter-alpaca-paper==0.1.0" \
+    "alpaca-py==0.43.5" \
+    && rm -rf /tmp/algo-trader-adapter-wheelhouse
+
+FROM broker-runner-base AS runtime

@@ -581,7 +581,11 @@ class BrokerRunnerClient:
         code = detail.get("code") if isinstance(detail, Mapping) else None
         details = {"status_code": response.status_code, "payload": payload}
         text = str(message or "Broker runner request failed")
-        if code in {"dom_not_supported", "options_trading_not_supported", "unsupported_broker_capability"}:
+        if code in {
+            "dom_not_supported",
+            "options_trading_not_supported",
+            "unsupported_broker_capability",
+        } or (isinstance(code, str) and code.endswith("_not_supported")):
             raise BrokerCapabilityError(text, code=str(code), details=details)
         # A broker-runner 503 means the runner is reachable but its upstream
         # broker session is not.  Preserve that distinction for callers so a

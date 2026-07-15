@@ -13,7 +13,7 @@ import time as time_module
 import uuid
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
@@ -53,6 +53,7 @@ from src.common.strategy_runtime_simulation import (
     evaluate_strategy_runtime_simulation,
 )
 from src.common.broker.contracts import ContractParams, IBContractFactory
+from src.common.broker.asset_capability import require_broker_capability
 from src.common.market_hours import is_market_open, next_market_open
 from src.common.market_data.api import MarketDataServiceClient
 from src.common.market_data.api import MarketDataHistoryCacheSyncRequest
@@ -192,6 +193,10 @@ class StrategySpecService:
         bundle_signature_key_id: str = "studio-default",
         bundle_signature_secret: str = "strategy-studio-dev-signing-secret",
         require_bundle_signature: bool = True,
+        broker_capability_provider: Callable[
+            [], Awaitable[tuple[str, Mapping[str, Any]]]
+        ]
+        | None = None,
     ) -> None:
         self._repository = repository
         self._request_timeout = request_timeout
@@ -214,6 +219,7 @@ class StrategySpecService:
         self._bundle_signature_key_id = str(bundle_signature_key_id or "").strip() or "studio-default"
         self._bundle_signature_secret = str(bundle_signature_secret or "").strip() or "strategy-studio-dev-signing-secret"
         self._require_bundle_signature = bool(require_bundle_signature)
+        self._broker_capability_provider = broker_capability_provider
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_startup_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_bar_wakeup_tasks: dict[int, asyncio.Task[None]] = {}
@@ -307,6 +313,7 @@ class StrategySpecService:
                 continue
             deployment_id = int(deployment["deployment_id"])
             try:
+                await self._validate_deployment_broker_capability(deployment)
                 if str(deployment.get("status") or "").strip().lower() != "running":
                     updated = await self.repository.update_deployment_status(
                         deployment_id,
@@ -8150,6 +8157,7 @@ class StrategySpecService:
         row = await self.repository.get_deployment(deployment_id)
         if row is None:
             raise KeyError("deployment not found")
+        await self._validate_deployment_broker_capability(row)
         if str(row["status"]) != "running":
             row = await self.repository.update_deployment_status(deployment_id, status="running")
             if row is None:
@@ -8180,6 +8188,65 @@ class StrategySpecService:
             raise KeyError("deployment not found")
         await self._publish_runtime_update(row, reason="deployment_started")
         return StrategySpecDeploymentSummary.model_validate(row)
+
+    @classmethod
+    def _collect_declared_asset_classes(cls, value: Any) -> set[str]:
+        result: set[str] = set()
+        keys = {"sectype", "sec_type", "assetclass", "asset_class"}
+
+        def visit(item: Any) -> None:
+            if hasattr(item, "model_dump"):
+                visit(item.model_dump(by_alias=True))
+                return
+            if isinstance(item, Mapping):
+                for raw_key, child in item.items():
+                    key = str(raw_key).strip().lower()
+                    if key in keys:
+                        if isinstance(child, Sequence) and not isinstance(
+                            child, (str, bytes, bytearray)
+                        ):
+                            result.update(
+                                str(token).strip().upper()
+                                for token in child
+                                if str(token).strip()
+                            )
+                        elif str(child or "").strip():
+                            result.add(str(child).strip().upper())
+                    else:
+                        visit(child)
+                return
+            if isinstance(item, Sequence) and not isinstance(
+                item, (str, bytes, bytearray)
+            ):
+                for child in item:
+                    visit(child)
+
+        visit(value)
+        return result
+
+    async def _validate_deployment_broker_capability(
+        self, deployment: Mapping[str, Any]
+    ) -> None:
+        provider = self._broker_capability_provider
+        if provider is None:
+            return
+        adapter_id, capabilities = await provider()
+        if adapter_id != "alpaca_paper":
+            return
+        version_id = int(deployment.get("version_id") or 0)
+        if version_id <= 0:
+            raise ValueError("deployment version is required for broker capability validation")
+        bundle = await self._get_version_bundle_or_raise(version_id)
+        assets: set[str] = set()
+        assets.update(self._collect_declared_asset_classes(bundle.normalized_spec))
+        assets.update(self._collect_declared_asset_classes(deployment.get("runtime_override")))
+        assets.update(self._collect_declared_asset_classes(deployment.get("subscription_bindings")))
+        if not assets:
+            raise ValueError(
+                "Strategy Spec asset class is required when Alpaca Paper is active"
+            )
+        for asset_class in sorted(assets):
+            require_broker_capability(capabilities, asset_class=asset_class)
 
     async def stop_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
         await self._cancel_startup_bootstrap_task(deployment_id)

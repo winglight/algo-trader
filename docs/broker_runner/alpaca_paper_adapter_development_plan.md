@@ -1,6 +1,6 @@
 # Alpaca Paper Adapter 与 Broker 切换开发计划
 
-> 文档状态：Phase 3 默认关闭部署完成，待人工验收
+> 文档状态：Phase 3 已验收；Phase 4 本地开发完成，等待审核
 > 关联设计：[alpaca_paper_adapter_design.md](alpaca_paper_adapter_design.md)  
 > 基线：`alpaca_adapter`（从 `main@dc52e23f171ce51013426e818aa79763087f5788` 创建），2026-07-15  
 > 计划原则：渐进、可回退、小批次合并；任何阶段都不能跳过人工审核闸门。
@@ -31,7 +31,7 @@
 
 ## 2. 阶段总览
 
-当前执行状态：Phase 0、Phase 1、Phase 2 均为 `ACCEPTED`。Phase 3 已完成源码、submodule、独立 IBKR package、显式 provider、自动验证和默认关闭部署，当前等待人工验收；adapters commit 已由人工推送，release、Gateway soak、package provider 切换与 Paper 下单仍未授权。实施门禁、部署步骤和证据见各阶段 implementation plan、deployment runbook 与 verification report。
+当前执行状态：Phase 0、Phase 1、Phase 2、Phase 3 均为 `ACCEPTED`。Phase 4 第 16 节 12 项审核结论已确认，获批的本地源码、自动测试、wheel/SBOM 和默认关闭集成已完成，状态为 `LOCAL_DEVELOPMENT_COMPLETE_PENDING_REVIEW`。adapters 远程推送、package/release 发布、真实凭据 probe、行情 shadow、Paper 订单、完整交易日 soak 和生产 package provider 激活仍未授权。
 
 | 阶段 | 目标 | 预计开发 | 对现有交易行为影响 | 是否可并行 |
 | --- | --- | ---: | --- | --- |
@@ -241,9 +241,11 @@
 
 ## 7. Phase 4：同仓新增 Alpaca 与 Runner Shadow 验证
 
+> 当前状态：`LOCAL_DEVELOPMENT_COMPLETE_PENDING_REVIEW`。最终方案见 [phase-4-alpaca-paper-adapter-implementation-plan.md](phase-4-alpaca-paper-adapter-implementation-plan.md)，验证证据见 [phase-4-verification-report.md](phase-4-verification-report.md)，运行说明见 [phase-4-deployment-runbook.md](phase-4-deployment-runbook.md)。外部动作仍受独立门禁约束。
+
 ### 开始前设计/修改方案与人工审核
 
-在统一 adapters 仓库输出 Alpaca package 详细设计，包括 SDK 版本、REST/WS 对应表、状态/错误映射、rate limit、重连/去重、IEX entitlement 和 secret handling；同时输出核心镜像 pin、profile 配置、shadow 方法。人工批准具体 wheel 版本和 hash 后开发。
+执行 [Phase 4 最终实施方案](phase-4-alpaca-paper-adapter-implementation-plan.md)，其中已经冻结 SDK 版本、REST/WS 对应表、状态/错误映射、rate limit、重连/去重、IEX entitlement、secret handling、核心 opt-in 构建、profile 配置和 shadow 方法。人工验收 Phase 3 并批准最终方案第 16 节后才能开发；wheel 发布、真实凭据和 Paper 操作仍有独立门禁。
 
 ### 阶段目标
 
@@ -254,7 +256,7 @@
 - 在 adapters 仓库实现 lifecycle、account、positions、stock orders、cancel/reconcile、historical data 和支持的 streams。
 - futures/options/DOM/scanner 返回明确 capability errors。
 - 构建 Alpaca wheel、SBOM、依赖锁定、CI 与脱敏日志测试。
-- broker-runner image 分别安装锁定的 IB 与 Alpaca wheels。
+- broker-runner 增加显式 opt-in image target，可从本地 checksum 已验证的 artifact 安装锁定 Alpaca wheel；默认 image target 不安装 Alpaca，IB 仍使用核心 provider。
 - 添加 `alpaca_paper` registry metadata 和配置校验。
 - 增加 Runner-to-adapter contract/integration test。
 - Account/Orders/Market Data 做 Alpaca DTO compatibility 验证。
