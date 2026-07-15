@@ -89,6 +89,7 @@ class StrategySpecVersionSummary(BaseModel):
     import_bundle_hash: str = Field(alias="importBundleHash")
     imported_at: str | None = Field(default=None, alias="importedAt")
     imported_by: str | None = Field(default=None, alias="importedBy")
+    remote_workflow_id: str | None = Field(default=None, alias="remoteWorkflowId")
     remote_package_key: str | None = Field(default=None, alias="remotePackageKey")
     remote_version_label: str | None = Field(default=None, alias="remoteVersionLabel")
     remote_published_at: str | None = Field(default=None, alias="remotePublishedAt")

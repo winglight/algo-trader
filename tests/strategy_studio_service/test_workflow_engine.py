@@ -1068,6 +1068,38 @@ async def test_workflow_versions_mark_active_version_as_latest_for_cloud_consume
 
 
 @pytest.mark.asyncio
+async def test_node_config_projection_reads_database_workflow_not_process_cache() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-database-only",
+        name="Database-only workflow",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="signal",
+                type="signal.rule",
+                title="Signal",
+                config={"threshold": 42},
+            )
+        ],
+        edges=[],
+    )
+
+    class _WorkflowStore:
+        async def get_workflow_from_repository(self, workflow_id: str):
+            assert workflow_id == "wf-database-only"
+            return workflow, "user_1", "tenant_1", "2026-07-15T00:00:00+00:00"
+
+    service = StrategyStudioService.__new__(StrategyStudioService)
+    service._workflow_store = _WorkflowStore()
+    service._get_workflow_draft = lambda _workflow_id: (_ for _ in ()).throw(AssertionError("cache read"))
+
+    projection = await service.get_workflow_node_config_projection("wf-database-only")
+
+    assert projection.workflow_id == "wf-database-only"
+    assert projection.nodes[0].node_id == "signal"
+    assert projection.nodes[0].config == {"threshold": 42}
+
+
+@pytest.mark.asyncio
 async def test_non_versioned_workflow_save_preserves_existing_change_note() -> None:
     workflow = StrategyStudioWorkflowDefinition(
         workflowId="wf-trendtracker",

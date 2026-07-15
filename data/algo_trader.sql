@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS strategy_package_versions (
     import_bundle_hash CHAR(64) NOT NULL,
     imported_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     imported_by VARCHAR(191) NULL,
+    remote_workflow_id VARCHAR(191) NULL,
     remote_package_key VARCHAR(191) NULL,
     remote_version_label VARCHAR(64) NULL,
     remote_published_at DATETIME NULL,

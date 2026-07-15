@@ -211,6 +211,7 @@ class StrategySpecRepository(BaseRepository):
                 import_bundle_hash CHAR(64) NOT NULL,
                 imported_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 imported_by VARCHAR(191) NULL,
+                remote_workflow_id VARCHAR(191) NULL,
                 remote_package_key VARCHAR(191) NULL,
                 remote_version_label VARCHAR(64) NULL,
                 remote_published_at DATETIME NULL,
@@ -497,6 +498,7 @@ class StrategySpecRepository(BaseRepository):
                 "bundle_ciphertext_hash": "VARCHAR(128) NULL",
                 "bundle_plaintext_hash": "VARCHAR(128) NULL",
                 "import_diagnostics_json": "LONGTEXT NULL",
+                "remote_workflow_id": "VARCHAR(191) NULL",
             },
         )
 
@@ -508,6 +510,7 @@ class StrategySpecRepository(BaseRepository):
         overwrite_existing: bool,
         installed_from_release_uri: str | None = None,
         update_channel: str | None = None,
+        remote_workflow_id: str | None = None,
         remote_package_key: str | None = None,
         remote_version_label: str | None = None,
         import_diagnostics: dict[str, Any] | None = None,
@@ -617,6 +620,7 @@ class StrategySpecRepository(BaseRepository):
             source,
             bundle_hash,
             bundle.release_metadata.exported_by,
+            remote_workflow_id,
             remote_package_key or bundle.release_metadata.package_key,
             remote_version_label or bundle.release_metadata.version_label,
             remote_published_at,
@@ -635,7 +639,7 @@ class StrategySpecRepository(BaseRepository):
                     bundle_storage_mode = ?, bundle_encryption_policy_id = ?, encrypted_bundle_json = ?,
                     encrypted_bundle_ref = ?, bundle_ciphertext_hash = ?, bundle_plaintext_hash = ?,
                     spec_hash = ?, compiler_version = ?, import_source = ?, import_bundle_hash = ?,
-                    imported_at = CURRENT_TIMESTAMP, imported_by = ?, remote_package_key = ?,
+                    imported_at = CURRENT_TIMESTAMP, imported_by = ?, remote_workflow_id = ?, remote_package_key = ?,
                     remote_version_label = ?, remote_published_at = ?, update_channel = ?,
                     installed_from_release_uri = ?, import_diagnostics_json = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
@@ -652,10 +656,10 @@ class StrategySpecRepository(BaseRepository):
                     release_metadata_json, ui_layout_json, bundle_storage_mode,
                     bundle_encryption_policy_id, encrypted_bundle_json, encrypted_bundle_ref,
                     bundle_ciphertext_hash, bundle_plaintext_hash, spec_hash, compiler_version,
-                    import_source, import_bundle_hash, imported_by, remote_package_key,
+                    import_source, import_bundle_hash, imported_by, remote_workflow_id, remote_package_key,
                     remote_version_label, remote_published_at, update_channel,
                     installed_from_release_uri, import_diagnostics_json
-                ) VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values,
             )
@@ -849,6 +853,7 @@ class StrategySpecRepository(BaseRepository):
                 v.import_bundle_hash,
                 v.imported_at,
                 v.imported_by,
+                v.remote_workflow_id,
                 v.remote_package_key,
                 v.remote_version_label,
                 v.remote_published_at,
@@ -884,6 +889,7 @@ class StrategySpecRepository(BaseRepository):
                 v.import_bundle_hash,
                 v.imported_at,
                 v.imported_by,
+                v.remote_workflow_id,
                 v.remote_package_key,
                 v.remote_version_label,
                 v.remote_published_at,
@@ -918,6 +924,7 @@ class StrategySpecRepository(BaseRepository):
                 v.import_bundle_hash,
                 v.imported_at,
                 v.imported_by,
+                v.remote_workflow_id,
                 v.remote_package_key,
                 v.remote_version_label,
                 v.remote_published_at,
@@ -1524,6 +1531,7 @@ class StrategySpecRepository(BaseRepository):
             "import_bundle_hash": str(row["import_bundle_hash"]),
             "imported_at": self._stringify_datetime(row.get("imported_at")),
             "imported_by": row.get("imported_by"),
+            "remote_workflow_id": row.get("remote_workflow_id"),
             "remote_package_key": row.get("remote_package_key"),
             "remote_version_label": row.get("remote_version_label"),
             "remote_published_at": self._stringify_datetime(row.get("remote_published_at")),

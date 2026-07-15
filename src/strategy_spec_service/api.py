@@ -187,6 +187,7 @@ async def list_cloud_workflows(
     try:
         return await _get_service(request).list_cloud_workflows(
             cloud_base_url=_cloud_base_url_from_request(request),
+            cloud_request_headers=request.headers,
         )
     except CloudAuthorizationRequiredError as exc:
         raise HTTPException(
@@ -217,6 +218,7 @@ async def import_cloud_workflow(
         return await _get_service(request).import_cloud_workflow(
             payload,
             cloud_base_url=_cloud_base_url_from_request(request),
+            cloud_request_headers=request.headers,
         )
     except CloudAuthorizationRequiredError as exc:
         raise HTTPException(
@@ -395,7 +397,10 @@ async def check_updates(
     payload: StrategySpecUpdateCheckRequest,
 ) -> StrategySpecUpdateCheckResponse:
     try:
-        return await _get_service(request).check_updates(payload)
+        return await _get_service(request).check_updates(
+            payload,
+            cloud_request_headers=request.headers,
+        )
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -419,7 +424,10 @@ async def get_updates_for_package(
         channel=channel,
     )
     try:
-        return await _get_service(request).check_updates(payload)
+        return await _get_service(request).check_updates(
+            payload,
+            cloud_request_headers=request.headers,
+        )
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -437,7 +445,11 @@ async def install_update(
     payload: StrategySpecInstallUpdateRequest,
 ) -> StrategySpecInstallUpdateResponse:
     try:
-        return await _get_service(request).install_update(package_id, payload)
+        return await _get_service(request).install_update(
+            package_id,
+            payload,
+            cloud_request_headers=request.headers,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Package not found") from exc
     except ValueError as exc:

@@ -6580,6 +6580,7 @@ class StrategySpecService:
         *,
         installed_from_release_uri: str | None = None,
         update_channel: str | None = None,
+        remote_workflow_id: str | None = None,
         remote_package_key: str | None = None,
         remote_version_label: str | None = None,
     ) -> StrategySpecImportResponse:
@@ -6706,6 +6707,7 @@ class StrategySpecService:
             overwrite_existing=request.overwrite_existing,
             installed_from_release_uri=installed_from_release_uri,
             update_channel=update_channel,
+            remote_workflow_id=remote_workflow_id,
             remote_package_key=remote_package_key,
             remote_version_label=remote_version_label,
             import_diagnostics=response.model_dump(by_alias=True, mode="json"),
@@ -6775,6 +6777,7 @@ class StrategySpecService:
     async def check_updates(
         self,
         request: StrategySpecUpdateCheckRequest,
+        cloud_request_headers: Mapping[str, str] | None = None,
     ) -> StrategySpecUpdateCheckResponse:
         packages = await self.repository.list_packages()
         package_ids = set(request.package_ids)
@@ -6783,7 +6786,7 @@ class StrategySpecService:
         items: list[StrategySpecUpdateCheckItem] = []
         async with httpx.AsyncClient(
             timeout=self._request_timeout,
-            headers=self._cloud_authorization_headers(),
+            headers=self._cloud_authorization_headers_for_request(cloud_request_headers),
         ) as client:
             for package in packages:
                 package_id = int(package["id"])
@@ -6947,6 +6950,7 @@ class StrategySpecService:
         self,
         package_id: int,
         request: StrategySpecInstallUpdateRequest,
+        cloud_request_headers: Mapping[str, str] | None = None,
     ) -> StrategySpecInstallUpdateResponse:
         package = await self.repository.get_package(package_id)
         if package is None:
@@ -6965,7 +6969,7 @@ class StrategySpecService:
         workflow_id, remote_package_key = workflow_identity
         async with httpx.AsyncClient(
             timeout=self._request_timeout,
-            headers=self._cloud_authorization_headers(),
+            headers=self._cloud_authorization_headers_for_request(cloud_request_headers),
         ) as client:
             target_version_number = self._parse_workflow_version_label(request.target_version_label)
             if target_version_number is None:
@@ -7049,6 +7053,7 @@ class StrategySpecService:
             import_request,
             installed_from_release_uri=remote_spec_uri,
             update_channel=request.channel,
+            remote_workflow_id=workflow_id,
             remote_package_key=remote_package_key,
             remote_version_label=remote_version_label,
         )
@@ -10409,11 +10414,12 @@ class StrategySpecService:
     async def list_cloud_workflows(
         self,
         cloud_base_url: str | None = None,
+        cloud_request_headers: Mapping[str, str] | None = None,
     ) -> StrategySpecCloudWorkflowListResponse:
         base_url = self._resolve_cloud_base_url(cloud_base_url)
         async with httpx.AsyncClient(
             timeout=self._request_timeout,
-            headers=self._cloud_authorization_headers(),
+            headers=self._cloud_authorization_headers_for_request(cloud_request_headers),
         ) as client:
             payload = await self._fetch_json(
                 client,
@@ -10437,6 +10443,7 @@ class StrategySpecService:
         self,
         request: StrategySpecCloudWorkflowImportRequest,
         cloud_base_url: str | None = None,
+        cloud_request_headers: Mapping[str, str] | None = None,
     ) -> StrategySpecBundleSaveResponse:
         base_url = self._resolve_cloud_base_url(cloud_base_url)
         workflow_id = request.workflow_id.strip()
@@ -10444,7 +10451,7 @@ class StrategySpecService:
             raise ValueError("workflowId is required")
         async with httpx.AsyncClient(
             timeout=self._request_timeout,
-            headers=self._cloud_authorization_headers(),
+            headers=self._cloud_authorization_headers_for_request(cloud_request_headers),
         ) as client:
             detail_payload = await self._fetch_json(
                 client,
@@ -10517,6 +10524,7 @@ class StrategySpecService:
         )
         import_result = await self.import_bundle(
             import_request,
+            remote_workflow_id=workflow_id,
             remote_package_key=remote_import_package_key,
             remote_version_label=version_label,
         )
@@ -10686,12 +10694,9 @@ class StrategySpecService:
         latest_version_id = self._coerce_int(package.get("latest_version_id"))
         if latest_version_id is None:
             return "local package has no installed version"
-        bundle = await self.repository.get_version_bundle(latest_version_id)
-        if bundle is None:
-            return "local package version bundle is missing"
-        workflow_id = str(bundle.normalized_spec.metadata.workflow_id or "").strip()
+        workflow_id = str((latest_version or {}).get("remote_workflow_id") or "").strip()
         if not workflow_id:
-            return "local package workflow metadata is missing workflowId"
+            return "local cloud workflow link is missing; re-import the workflow from Cloud Specs"
         remote_package_key = str(
             (latest_version or {}).get("remote_package_key")
             or package.get("package_key")
@@ -10898,6 +10903,27 @@ class StrategySpecService:
         context = LocalLicenseManager.default().cloud_authorization_context()
         headers = context.get("headers")
         return dict(headers) if isinstance(headers, Mapping) else {}
+
+    def _cloud_authorization_headers_for_request(
+        self,
+        request_headers: Mapping[str, str] | None,
+    ) -> dict[str, str]:
+        """Use the caller's bound Cloud session when this request carries one.
+
+        The local API gateway forwards the session in private headers.  Reading
+        only the service process's default license state loses that credential
+        when Strategy Spec runs as an independent service, producing a false
+        cloud_auth_required response immediately after a successful bind.
+        """
+        if request_headers:
+            session_token = str(request_headers.get("x-ati-cloud-session-token") or "").strip()
+            if session_token:
+                cookie_name = str(
+                    request_headers.get("x-ati-cloud-session-cookie-name")
+                    or "ati_cloud_session"
+                ).strip()
+                return {"cookie": f"{cookie_name}={session_token}"}
+        return self._cloud_authorization_headers()
 
     async def _fetch_json(
         self,
