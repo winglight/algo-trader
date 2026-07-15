@@ -1,6 +1,6 @@
 # Phase 2 Adapter Profile Registry 最终实施方案
 
-> 状态：`DESIGN_APPROVED_AWAITING_PHASE1_ACCEPTANCE`
+> 状态：`DEPLOYED_AWAITING_ACCEPTANCE`
 > 方案日期：2026-07-15  
 > 预计开发时间：5–8 个工作日  
 > 部署风险：低到中；默认关闭，不改变当前 IBKR Paper 启动路径
@@ -386,4 +386,4 @@ legacy entrypoint 是本阶段明确保留的兼容路径，不是运行失败�
 批准 Phase 2 开发，并确认 Phase 2 最终实施方案第 16 节的 10 项审核结论；Phase 2 代码仅在 Phase 1 最终验收后开始。
 ```
 
-审批记录：用户已明确回复“批准 Phase 2 开发，并确认 Phase 2 最终实施方案第 16 节的 10 项审核结论；Phase 2 代码仅在 Phase 1 最终验收后开始。”当前仅完成设计审批，Phase 1 最终验收前不得开始 Phase 2 源码开发。
+审批记录：用户已明确回复“批准 Phase 2 开发，并确认 Phase 2 最终实施方案第 16 节的 10 项审核结论；Phase 2 代码仅在 Phase 1 最终验收后开始。”随后明确回复“验收 Phase 1，通过并开始 Phase 2 开发。”Phase 2 前置门禁已满足。代码、自动化验证和默认关闭部署已完成；Docker Desktop 端口转发已恢复，部署期间发现的 Cloud watchdog 与 Orders 历史成交 replay 缺陷也已修复并完成在线复现，证据见 [phase-2-verification-report.md](phase-2-verification-report.md)。当前状态为 `DEPLOYED_AWAITING_ACCEPTANCE`，尚未通过人工验收。

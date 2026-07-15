@@ -977,7 +977,7 @@ async def activate_workflow_version(
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return _safe_workflow_detail(await _get_service(request).activate_workflow_version(workflow_id, version))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow version not found") from exc
@@ -992,7 +992,7 @@ async def get_workflow_binding(
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return _safe_workflow_detail(_get_service(request).get_workflow_binding(workflow_id))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
@@ -1025,7 +1025,7 @@ async def update_workflow_metadata(
     workflow = payload.workflow.model_copy(deep=True)
     workflow.workflow_id = workflow_id
     try:
-        owner_user_id, tenant_id = _require_workflow_owner(request, workflow_id)
+        owner_user_id, tenant_id = await _ensure_workflow_owner(request, workflow_id)
         return _safe_workflow_detail(await _get_service(request).update_workflow_metadata(
             workflow,
             owner_user_id=owner_user_id,
@@ -1044,7 +1044,7 @@ async def archive_workflow(
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        owner_user_id, tenant_id = _require_workflow_owner(request, workflow_id)
+        owner_user_id, tenant_id = await _ensure_workflow_owner(request, workflow_id)
         return _safe_workflow_detail(await _get_service(request).archive_workflow(
             workflow_id,
             owner_user_id=owner_user_id,
@@ -1081,11 +1081,11 @@ async def save_workflow(
                 "sourceDraftWorkflowId": workflow_id,
             }
         elif not is_new_transient_workflow:
-            _require_workflow_owner(request, workflow_id)
+            await _ensure_workflow_owner(request, workflow_id)
         service._validate_and_store_workflow_draft(target_workflow_id, workflow)
         research_source_id = _research_source_id_from_workflow_metadata(dict(workflow.metadata or {}))
     else:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         research_source_id = None
     try:
         response = await service.save_workflow_draft(
@@ -1119,7 +1119,7 @@ async def save_workflow_source(
     payload: StrategyStudioWorkflowSourceRequest,
 ) -> StrategyStudioWorkflowValidateResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return _get_service(request).save_workflow_source(
             workflow_id,
             source_text=payload.source_text,
@@ -1146,7 +1146,7 @@ async def get_workflow_spec_editor_draft(
     request: Request,
 ) -> StrategyStudioWorkflowSpecEditorResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return StrategyStudioWorkflowSpecEditorResponse(
             workflowId=workflow_id,
             kind=kind,
@@ -1169,7 +1169,7 @@ async def apply_workflow_spec_editor_draft(
     payload: StrategyStudioWorkflowSpecEditorApplyRequest,
 ) -> StrategyStudioWorkflowValidateResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return _get_service(request).apply_workflow_spec_editor_draft(
             workflow_id,
             kind,
@@ -1194,7 +1194,7 @@ async def apply_workflow_node_config_patch(
     payload: StrategyStudioNodeConfigPatchRequest,
 ) -> StrategyStudioWorkflowValidateResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return _get_service(request).apply_workflow_node_config_patch(
             workflow_id,
             node_id,
@@ -1221,7 +1221,7 @@ async def apply_workflow_designer_patch(
     payload: StrategyStudioWorkflowDesignerPatchRequest,
 ) -> StrategyStudioWorkflowValidateResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return _get_service(request).apply_workflow_designer_patch(
             workflow_id,
             operation=payload.operation,
@@ -1253,7 +1253,7 @@ async def update_workflow_binding(
     payload: StrategyStudioBindingUpdateRequest,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return _safe_workflow_detail(await _get_service(request).update_workflow_binding(workflow_id, payload.binding))
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
@@ -1270,7 +1270,7 @@ async def validate_workflow_by_id(
     request: Request,
     payload: StrategyStudioWorkflowValidateRequest | None = None,
 ) -> StrategyStudioWorkflowValidateResponse:
-    _require_workflow_owner(request, workflow_id)
+    await _ensure_workflow_owner(request, workflow_id)
     scoped_payload = (payload or StrategyStudioWorkflowValidateRequest()).model_copy(deep=True)
     scoped_payload.workflow_id = workflow_id
     return _get_service(request).validate_workflow(scoped_payload)
@@ -1366,7 +1366,7 @@ async def preview_ee_calculations(
     payload: StrategyStudioEECalculationPreviewRequest,
 ) -> StrategyStudioEECalculationPreviewResponse:
     try:
-        _require_workflow_owner(request, payload.workflow_id)
+        await _ensure_workflow_owner(request, payload.workflow_id)
         return _get_service(request).preview_ee_calculations(payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
@@ -1485,7 +1485,7 @@ async def run_workflow_by_id(
     request: Request,
     payload: StrategyStudioWorkflowRunRequest,
 ) -> StrategyStudioWorkflowRunResponse:
-    _require_workflow_owner(request, workflow_id)
+    await _ensure_workflow_owner(request, workflow_id)
     scoped_payload = payload.model_copy(deep=True)
     scoped_payload.workflow_id = workflow_id
     return await _get_service(request).run_workflow(_with_worker_context(scoped_payload, request))
@@ -1500,7 +1500,7 @@ async def run_workflow_by_id_async(
     request: Request,
     payload: StrategyStudioWorkflowRunRequest,
 ) -> StrategyStudioWorkflowRunResponse:
-    _require_workflow_owner(request, workflow_id)
+    await _ensure_workflow_owner(request, workflow_id)
     scoped_payload = payload.model_copy(deep=True)
     scoped_payload.workflow_id = workflow_id
     scoped_payload.async_mode = True
@@ -1512,7 +1512,7 @@ async def delete_workflow(
     workflow_id: str,
     request: Request,
 ) -> dict[str, bool]:
-    _require_workflow_owner(request, workflow_id)
+    await _ensure_workflow_owner(request, workflow_id)
     deleted = await _get_service(request).delete_workflow(workflow_id)
     return {"deleted": deleted}
 
@@ -1638,7 +1638,7 @@ async def validate_workflow(
     payload: StrategyStudioWorkflowValidateRequest,
 ) -> StrategyStudioWorkflowValidateResponse:
     if payload.workflow_id:
-        _require_workflow_owner(request, payload.workflow_id)
+        await _ensure_workflow_owner(request, payload.workflow_id)
     return _get_service(request).validate_workflow(payload)
 
 
@@ -1651,7 +1651,7 @@ async def run_workflow(
     payload: StrategyStudioWorkflowRunRequest,
 ) -> StrategyStudioWorkflowRunResponse:
     if payload.workflow_id:
-        _require_workflow_owner(request, payload.workflow_id)
+        await _ensure_workflow_owner(request, payload.workflow_id)
     return await _get_service(request).run_workflow(_with_worker_context(payload, request))
 
 
@@ -1664,7 +1664,7 @@ async def run_workflow_async(
     payload: StrategyStudioWorkflowRunRequest,
 ) -> StrategyStudioWorkflowRunResponse:
     if payload.workflow_id:
-        _require_workflow_owner(request, payload.workflow_id)
+        await _ensure_workflow_owner(request, payload.workflow_id)
     scoped_payload = payload.model_copy(deep=True)
     scoped_payload.async_mode = True
     return await _get_service(request).run_workflow(_with_worker_context(scoped_payload, request))
@@ -1695,7 +1695,7 @@ async def resolve_workflow_bindings(
     payload: StrategyStudioWorkflowUpdateRequest | None = None,
 ) -> StrategyStudioWorkflowBindingResolutionResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return _get_service(request).resolve_workflow_bindings(
             workflow_id,
             inline_workflow=payload.workflow if payload else None,
@@ -1714,13 +1714,13 @@ async def list_workflow_runs(
 ) -> StrategyStudioWorkflowRunListResponse:
     owner_user_id, tenant_id = _cloud_owner_scope(request)
     if workflow_id:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return _get_service(request).list_workflow_runs(workflow_id=workflow_id)
     response = _get_service(request).list_workflow_runs(workflow_id=None)
     scoped_items = []
     for item in response.items:
         try:
-            workflow_owner_user_id, workflow_tenant_id = _get_service(request).workflow_owner_scope(item.workflow_id)
+            workflow_owner_user_id, workflow_tenant_id = await _get_service(request).workflow_owner_scope_async(item.workflow_id)
         except KeyError:
             continue
         if workflow_owner_user_id == owner_user_id and workflow_tenant_id == tenant_id:
@@ -1738,7 +1738,7 @@ async def get_workflow_run(
 ) -> StrategyStudioWorkflowRunState:
     try:
         run = _get_service(request).get_workflow_run(run_id)
-        _require_workflow_owner(request, run.workflow_id)
+        await _ensure_workflow_owner(request, run.workflow_id)
         return run
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run not found") from exc
@@ -1754,7 +1754,7 @@ async def list_workflow_run_nodes(
 ) -> StrategyStudioWorkflowNodeRunListResponse:
     try:
         run = _get_service(request).get_workflow_run(run_id)
-        _require_workflow_owner(request, run.workflow_id)
+        await _ensure_workflow_owner(request, run.workflow_id)
         return _get_service(request).list_workflow_run_nodes(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run not found") from exc
@@ -1771,7 +1771,7 @@ async def get_workflow_run_node(
 ) -> StrategyStudioWorkflowNodeRun:
     try:
         run = _get_service(request).get_workflow_run(run_id)
-        _require_workflow_owner(request, run.workflow_id)
+        await _ensure_workflow_owner(request, run.workflow_id)
         return _get_service(request).get_workflow_run_node(run_id, node_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run node not found") from exc
@@ -1784,7 +1784,7 @@ async def list_workflow_run_events(
 ) -> dict[str, Any]:
     try:
         run = _get_service(request).get_workflow_run(run_id)
-        _require_workflow_owner(request, run.workflow_id)
+        await _ensure_workflow_owner(request, run.workflow_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run not found") from exc
     return _get_service(request).list_workflow_run_events(run_id)

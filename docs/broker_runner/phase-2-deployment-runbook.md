@@ -1,6 +1,6 @@
 # Phase 2 部署与运行手册
 
-> 状态：`DESIGN_APPROVED_AWAITING_PHASE1_ACCEPTANCE`
+> 状态：`DEPLOYED_AWAITING_ACCEPTANCE`
 > 适用范围：Adapter Profile Registry  
 > 部署类型：兼容部署；无数据库变更；默认 feature flag 关闭
 

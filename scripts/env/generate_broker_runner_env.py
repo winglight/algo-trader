@@ -13,6 +13,9 @@ from urllib.parse import urlparse
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
+BROKER_SDK_SRC = ROOT_DIR / "packages" / "broker-sdk" / "src"
+if BROKER_SDK_SRC.exists() and str(BROKER_SDK_SRC) not in sys.path:
+    sys.path.insert(0, str(BROKER_SDK_SRC))
 
 from scripts.env._env_shared import (  # noqa: E402
     apply_overrides,
@@ -45,6 +48,8 @@ def _default_content() -> str:
         "BROKER_RUNNER_OPENAPI_URL": settings.openapi_url or "",
         "BROKER_RUNNER_HOST": settings.host,
         "BROKER_RUNNER_PORT": settings.port,
+        "BROKER_RUNNER_PROFILE_REGISTRY_ENABLED": settings.profile_registry_enabled,
+        "BROKER_RUNNER_ACTIVE_ADAPTER_REDIS_KEY": settings.active_adapter_redis_key,
         "BROKER_RUNNER_ADAPTER_ENTRYPOINT": settings.adapter_entrypoint,
         "BROKER_RUNNER_EVENT_CHANNEL_PREFIX": settings.event_channel_prefix,
         "BROKER_RUNNER_REQUEST_TIMEOUT_SECONDS": settings.request_timeout_seconds,
@@ -65,6 +70,11 @@ def _default_content() -> str:
         "BROKER_RUNNER_SERVICE_REGISTRY_DOCKER_CONTAINER": settings.service_registry_docker_container or "",
         "BROKER_RUNNER_SERVICE_REGISTRY_DOCKER_HOST": settings.service_registry_docker_host or "",
     }
+    if settings.profile_registry_enabled:
+        computed["BROKER_RUNNER_ENABLED_ADAPTERS"] = ",".join(
+            settings.enabled_adapter_ids
+        )
+        computed["BROKER_RUNNER_DEFAULT_ADAPTER_ID"] = settings.default_adapter_id or ""
     for key, value in computed.items():
         set_value_from_template(config, template_values, key, value)
 

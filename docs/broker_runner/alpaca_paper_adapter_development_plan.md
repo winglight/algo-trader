@@ -31,7 +31,7 @@
 
 ## 2. 阶段总览
 
-当前执行状态：Phase 0 状态为 `ACCEPTED`。Phase 1 已于 2026-07-15 完成真实 schema reset、watchdog acquire/release、服务恢复与 IBKR Paper 单笔精确 cancel 真实验证，状态为 `READY_FOR_FINAL_ACCEPTANCE`。Phase 2 最终实施方案的 10 项审核结论已获人工批准，状态仍为 `DESIGN_APPROVED_AWAITING_PHASE1_ACCEPTANCE`；严格按批准条件，Phase 1 最终人工验收前不得修改 Phase 2 运行代码。实施门禁、部署步骤和证据分别见 [phase-1-orders-sdk-implementation-plan.md](phase-1-orders-sdk-implementation-plan.md)、[phase-1-deployment-runbook.md](phase-1-deployment-runbook.md)、[phase-1-verification-report.md](phase-1-verification-report.md)、[phase-2-adapter-profile-registry-implementation-plan.md](phase-2-adapter-profile-registry-implementation-plan.md) 与 [phase-2-deployment-runbook.md](phase-2-deployment-runbook.md)。
+当前执行状态：Phase 0、Phase 1 均为 `ACCEPTED`。Phase 1 已于 2026-07-15 完成真实 schema reset、watchdog acquire/release、服务恢复与 IBKR Paper 单笔精确 cancel 真实验证，并获人工最终验收。Phase 2 最终实施方案的 10 项审核结论已获人工批准，前置门禁已满足；代码、自动化验证和默认关闭部署已完成，Docker Desktop 端口转发已恢复，部署期间发现的 Cloud watchdog 与 Orders 历史成交 replay 缺陷也已修复并在线验证。当前状态为 `DEPLOYED_AWAITING_ACCEPTANCE`，尚未完成人工验收。实施门禁、部署步骤和证据分别见 [phase-1-orders-sdk-implementation-plan.md](phase-1-orders-sdk-implementation-plan.md)、[phase-1-deployment-runbook.md](phase-1-deployment-runbook.md)、[phase-1-verification-report.md](phase-1-verification-report.md)、[phase-2-adapter-profile-registry-implementation-plan.md](phase-2-adapter-profile-registry-implementation-plan.md)、[phase-2-deployment-runbook.md](phase-2-deployment-runbook.md) 与 [phase-2-verification-report.md](phase-2-verification-report.md)。
 
 | 阶段 | 目标 | 预计开发 | 对现有交易行为影响 | 是否可并行 |
 | --- | --- | ---: | --- | --- |

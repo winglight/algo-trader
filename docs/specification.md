@@ -24,13 +24,13 @@
 - 基础示例变量见根目录 `.env.example`，涵盖：
   - 应用环境：`APP_ENV`、`APP_NAME`、`APP_VERSION`、`APP_DEBUG`、`APP_DOCS_URL`、`APP_REDOC_URL`、`APP_OPENAPI_URL`、`APP_CORS_ENABLED`、`APP_CORS_ALLOW_ORIGINS`、`APP_CORS_ALLOW_METHODS`、`APP_CORS_ALLOW_HEADERS`、`LOG_LEVEL`、`LOG_DIR`、`DATA_DIR`。
   - 认证凭据：`ADMIN_USERNAME`、`ADMIN_PASSWORD`、`JWT_SECRET`、`TOKEN_EXPIRE_MINUTES`。
-  - Broker Runner：`BROKER_RUNNER_ADAPTER_ENTRYPOINT`、`BROKER_RUNNER_EVENT_CHANNEL_PREFIX` 以及可选 IBKR 插件变量 `BROKER_RUNNER_IB_*`。
+  - Broker Runner：legacy 模式使用 `BROKER_RUNNER_ADAPTER_ENTRYPOINT`；Phase 2 可通过 `BROKER_RUNNER_PROFILE_REGISTRY_ENABLED`、`BROKER_RUNNER_ENABLED_ADAPTERS`、`BROKER_RUNNER_DEFAULT_ADAPTER_ID`、`BROKER_RUNNER_ACTIVE_ADAPTER_REDIS_KEY` 启用只读 profile registry；adapter 参数使用隔离的 `BROKER_RUNNER_SIM_*`、`BROKER_RUNNER_IB_*` 命名空间。
   - Redis 参数：`REDIS_URL`（示例：`redis://127.0.0.1:6379/0`，如需 TLS 使用 `rediss://`）。
   - MariaDB 访问：`MARIADB_URL`（示例：`mariadb://user:pass@127.0.0.1:3306/algo_trader`）、`MARIADB_POOL_SIZE`、`MARIADB_MAX_OVERFLOW`、`MARIADB_POOL_RECYCLE`、`MARIADB_RETRY_ATTEMPTS`、`MARIADB_RETRY_BASE_DELAY`。
   - 功能开关：`ENABLE_NOTIFICATIONS`、`ENABLE_WEBSOCKET_PUSH`。
   - 队列管理：`QUEUE_VISIBILITY_TIMEOUT`（秒）、`QUEUE_MAX_ATTEMPTS`、`QUEUE_BASE_DELAY`、`QUEUE_BACKOFF_MULTIPLIER`、`QUEUE_MAX_DELAY`，用于统一调整任务重试与可见性超时策略。
 - 后续新增服务需同步在规范中登记新的环境变量含义与默认值建议。
-- Broker Runner 服务提供 `src.broker_runner.application:create_app`，默认端口 `8115`，服务发现注册名为 `broker-runner`。Account、Orders、Market Data 不再直接创建 IB 客户端；默认通过服务发现访问 Broker Runner，并通过 `BrokerRunnerClient` 使用统一 broker 协议。`BROKER_RUNNER_ADAPTER_ENTRYPOINT` 默认值为 `src.broker_adapters.sim:create_adapter`；IBKR Paper 等真实 broker adapter 必须作为可选插件入口配置在 Broker Runner 环境中，不得放回 Account、Orders、Market Data 的 env。
+- Broker Runner 服务提供 `src.broker_runner.application:create_app`，默认端口 `8115`，服务发现注册名为 `broker-runner`。Account、Orders、Market Data 不再直接创建 IB 客户端；默认通过服务发现访问 Broker Runner，并通过 `BrokerRunnerClient` 使用统一 broker 协议。Profile registry 默认关闭，旧安装继续使用 `BROKER_RUNNER_ADAPTER_ENTRYPOINT`；显式启用后 Runner 只允许已登记且 enabled 的 profile，并在启动时读取唯一 active profile。Redis selection key 不存在才使用 default；key 无效、配置错误、插件/SDK 不可用或 selection store 故障时启动失败，不得回退到 Sim。Phase 2 的 `GET /broker/profiles` 仅返回脱敏只读投影，不提供切换或 Redis 写入。IBKR Paper 等真实 broker adapter 配置不得放回 Account、Orders、Market Data 的 env。
 - Strategy Studio 服务提供 `scripts/env/generate_strategy_studio_service_env.py` 与 `config/strategy_studio_service.env.example`，用于生成独立工作台服务环境；运行时不得加载根目录 `.env`，必须在 `config/strategy_studio_service.env` 或进程环境中显式提供 `REDIS_URL` 与 `MARIADB_URL`。工作区、workflow、binding 与 run 数据均存储在 MariaDB，不再读取 `STRATEGY_STUDIO_WORKSPACE_PATH` 或 `STRATEGY_STUDIO_TEMPLATE_PATH`。市场数据地址通过 Redis 服务发现解析，关键变量包括 `STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT`、`STRATEGY_STUDIO_SIGNAL_CHANNEL` 与服务注册/发现配置。
 - Strategy Spec 服务的 `/spec-runtime` 云端 workflow 导入必须通过 `STRATEGY_SPEC_STUDIO_BASE_URL` 显式配置云端 Studio 地址；不得通过 Redis 服务发现或本地 compose 服务注册自动推断 Studio 地址。旧 `STRATEGY_SPEC_CLOUD_BASE_URL` 仅保留为兼容读取，不再写入 env 模板。
 - Orders 服务提供 `scripts/env/generate_orders_env.py` 脚本与 `config/orders_service.env.example` 模板，涵盖 `ORDERS_*`、`REDIS_URL`、`ORDERS_DATABASE_DSN` 及 Broker Runner 地址/发现变量，部署前应基于模板复制并调整。旧 `IB_*` 变量不得作为 Orders 运行时 broker 连接配置。
@@ -95,7 +95,7 @@
 
 ## 5. 微服务职责与交互
 - **主程序**：统一对前端暴露 API、聚合下游服务数据、承担 WebSocket 推送、配置管理与文档汇总。
-- **Broker Runner 服务**：统一加载 broker adapter，默认使用 `SimBrokerAdapter`，对 Account、Orders、Market Data 暴露 REST 与 Redis pub/sub 接口。Runner 核心不得直接 import IBKR adapter；真实 broker adapter 通过 env entrypoint 动态加载。V1 不支持 DOM 与期权交易，必须返回 `dom_not_supported` / `options_trading_not_supported` 明确错误。
+- **Broker Runner 服务**：统一加载 broker adapter，默认使用 `SimBrokerAdapter`，对 Account、Orders、Market Data 暴露 REST 与 Redis pub/sub 接口。Runner 核心不得直接 import IBKR adapter；内建 adapter 通过只读 descriptor allowlist 登记，外部 adapter 只能通过 `algo_trader.broker_adapters` Python entry point group 发现。任一时刻只实例化一个 active profile；profile ID 必须与 manifest/订单事件的 `adapter_id` 一致。V1 不支持 DOM 与期权交易，必须返回 `dom_not_supported` / `options_trading_not_supported` 明确错误。
 - **Account 服务**：负责账户资产、持仓查询与订阅，按需将账户更新发布到消息总线；broker 能力通过 Broker Runner 获取。
 - **Orders 服务**：处理下单、撤单、订单持久化，记录订单来源、成交信息与盈亏，并将结果事件推送到消息总线；下单与订单查询通过 Broker Runner 获取。
   - Broker 协议由独立包 `packages/broker-sdk` 定义，SDK package 版本为 `1.0.0`、protocol major 为 `1`。Runner 必须拒绝 protocol major 不兼容或 `adapter_id` 与 active adapter 不一致的结果/事件，不得改写或 fallback。

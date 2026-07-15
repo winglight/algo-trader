@@ -25,6 +25,15 @@ def create_adapter(settings: Mapping[str, Any]) -> BrokerAdapter:
 BROKER_RUNNER_ADAPTER_ENTRYPOINT="src.broker_adapters.sim:create_adapter"
 ```
 
+Phase 2 起，外部 package 必须注册标准 Python entry point，不允许由 API/UI 提交任意 `module:function`：
+
+```toml
+[project.entry-points."algo_trader.broker_adapters"]
+example_paper = "algo_trader_adapter_example:create_adapter"
+```
+
+entry point name、profile ID、manifest `adapter_id` 和订单/事件 `adapter_id` 必须完全一致。插件只有同时位于 `BROKER_RUNNER_ENABLED_ADAPTERS` 且通过 SDK/manifest/config 校验时才能成为启动目标。Phase 2 仍只在进程启动时选择一个 active profile，不支持进程内热替换或切换 API。
+
 Runner 通过 `src.broker_runner.plugin_loader.load_adapter()` 动态加载 entrypoint。核心服务不得直接 import 可选 broker adapter。
 
 ## 必须实现的接口

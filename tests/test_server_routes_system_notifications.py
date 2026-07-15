@@ -56,20 +56,23 @@ async def test_broker_adapter_info_uses_running_broker_runner_manifest(monkeypat
     async def _fake_manifest(_app):  # noqa: ANN001
         return {
             "adapter_id": "ibkr_paper",
-            "entrypoint": "src.broker_adapters.ibkr_paper:create_adapter",
+            "display_name": "IBKR Paper Adapter",
             "environment": "PAPER",
+            "adapter_version": "0.1.0",
+            "protocol_version": "1.0",
         }
 
     monkeypatch.setattr(system_routes, "_fetch_broker_runner_manifest", _fake_manifest)
 
     info = await system_routes._build_broker_adapter_info(SimpleNamespace(state=SimpleNamespace()))
 
-    assert info["kind"] == "ib"
-    assert info["label"] == "IB Adapter(Only for paper account)"
+    assert info["kind"] == "ibkr_paper"
+    assert info["label"] == "IBKR Paper Adapter"
+    assert info["environment"] == "PAPER"
 
 
 @pytest.mark.asyncio
-async def test_broker_adapter_info_reads_broker_runner_env_file(monkeypatch, tmp_path: Path) -> None:
+async def test_broker_adapter_info_does_not_guess_from_env_file(monkeypatch, tmp_path: Path) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     (config_dir / "broker_runner_service.env").write_text(
@@ -86,8 +89,19 @@ async def test_broker_adapter_info_reads_broker_runner_env_file(monkeypatch, tmp
 
     info = await system_routes._build_broker_adapter_info(SimpleNamespace(state=SimpleNamespace()))
 
-    assert info["kind"] == "ib"
-    assert info["label"] == "IB Adapter(Only for paper account)"
+    assert info["kind"] == "unknown"
+    assert info["status"] == "unknown"
+
+
+def test_paper_environment_does_not_imply_ib_adapter() -> None:
+    info = system_routes._broker_adapter_info_from_source(
+        adapter_id="alpaca_paper",
+        display_name="Alpaca Paper",
+        environment="PAPER",
+    )
+
+    assert info["kind"] == "alpaca_paper"
+    assert info["label"] == "Alpaca Paper"
 
 
 def test_restart_ib_gateway_notification_uses_request_reason_and_source(monkeypatch) -> None:

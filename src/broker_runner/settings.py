@@ -8,6 +8,12 @@ from typing import Mapping
 from urllib.parse import parse_qs, urlparse
 
 from src.broker_runner.plugin_loader import DEFAULT_ADAPTER_ENTRYPOINT
+from src.broker_runner.profile_models import AdapterProfileError, validate_profile_id
+from src.broker_runner.profile_settings import (
+    parse_enabled_profiles,
+    parse_strict_bool,
+    profile_settings,
+)
 from src.redis_client.settings import RedisSettings
 
 
@@ -29,6 +35,10 @@ class BrokerRunnerSettings:
     redis_url: str | None = None
     event_channel_prefix: str = "broker_runner"
     adapter_entrypoint: str = DEFAULT_ADAPTER_ENTRYPOINT
+    profile_registry_enabled: bool = False
+    enabled_adapter_ids: tuple[str, ...] = ()
+    default_adapter_id: str | None = None
+    active_adapter_redis_key: str = "broker_runner:active_adapter_id"
     service_registry_enabled: bool = True
     service_registry_name: str = "broker-runner"
     service_registry_scheme: str = "http"
@@ -46,7 +56,28 @@ class BrokerRunnerSettings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "BrokerRunnerSettings":
-        source = env or os.environ
+        source = env if env is not None else os.environ
+        registry_enabled = parse_strict_bool(
+            source.get("BROKER_RUNNER_PROFILE_REGISTRY_ENABLED"),
+            name="BROKER_RUNNER_PROFILE_REGISTRY_ENABLED",
+            default=False,
+        )
+        enabled_adapter_ids: tuple[str, ...] = ()
+        default_adapter_id: str | None = None
+        if registry_enabled:
+            enabled_adapter_ids = parse_enabled_profiles(
+                source.get("BROKER_RUNNER_ENABLED_ADAPTERS")
+            )
+            for profile_id in enabled_adapter_ids:
+                validate_profile_id(profile_id)
+            default_adapter_id = validate_profile_id(
+                str(source.get("BROKER_RUNNER_DEFAULT_ADAPTER_ID") or "")
+            )
+            if default_adapter_id not in enabled_adapter_ids:
+                raise AdapterProfileError(
+                    "broker_default_profile_not_enabled",
+                    "BROKER_RUNNER_DEFAULT_ADAPTER_ID must be enabled",
+                )
         return cls(
             app_name=source.get("BROKER_RUNNER_APP_NAME", DEFAULT_APP_NAME),
             version=source.get("BROKER_RUNNER_APP_VERSION", DEFAULT_VERSION),
@@ -60,6 +91,18 @@ class BrokerRunnerSettings:
             event_channel_prefix=source.get("BROKER_RUNNER_EVENT_CHANNEL_PREFIX", "broker_runner"),
             adapter_entrypoint=source.get(
                 "BROKER_RUNNER_ADAPTER_ENTRYPOINT", DEFAULT_ADAPTER_ENTRYPOINT
+            ),
+            profile_registry_enabled=registry_enabled,
+            enabled_adapter_ids=enabled_adapter_ids,
+            default_adapter_id=default_adapter_id,
+            active_adapter_redis_key=(
+                str(
+                    source.get(
+                        "BROKER_RUNNER_ACTIVE_ADAPTER_REDIS_KEY",
+                        "broker_runner:active_adapter_id",
+                    )
+                ).strip()
+                or "broker_runner:active_adapter_id"
             ),
             service_registry_enabled=_bool(
                 source.get("BROKER_RUNNER_SERVICE_REGISTRY_ENABLED"), True
@@ -107,7 +150,7 @@ class BrokerRunnerSettings:
         return _redis_settings_from_url(self.redis_url)
 
     def adapter_settings(self, env: Mapping[str, str] | None = None) -> dict[str, object]:
-        source = env or os.environ
+        source = env if env is not None else os.environ
         prefix = "BROKER_RUNNER_SIM_"
         settings: dict[str, object] = {
             "account": source.get(f"{prefix}ACCOUNT", "SIM-001"),
@@ -121,6 +164,11 @@ class BrokerRunnerSettings:
             if key.startswith("BROKER_RUNNER_IB_"):
                 settings[key.removeprefix("BROKER_RUNNER_").lower()] = value
         return settings
+
+    def profile_settings(
+        self, profile_id: str, env: Mapping[str, str] | None = None
+    ) -> dict[str, object]:
+        return profile_settings(profile_id, env if env is not None else os.environ)
 
 
 def _optional(value: str | None, default: str | None = None) -> str | None:

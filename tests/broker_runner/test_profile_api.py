@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from src.broker_runner.application import create_app
+from src.broker_runner.settings import BrokerRunnerSettings
+
+
+def test_legacy_profile_api_projects_only_active_manifest() -> None:
+    settings = BrokerRunnerSettings(
+        service_registry_enabled=False,
+        redis_url=None,
+    )
+
+    with TestClient(create_app(settings)) as client:
+        response = client.get("/broker/profiles")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["registry_mode"] is False
+    assert payload["active_profile_id"] == "sim"
+    assert [item["profile_id"] for item in payload["profiles"]] == ["sim"]
+    assert "entrypoint" not in payload["profiles"][0]
+    assert "native" not in payload["profiles"][0]["capabilities"]
+
+
+def test_registry_profile_api_keeps_single_active_adapter(monkeypatch) -> None:
+    monkeypatch.delenv("BROKER_RUNNER_ADAPTER_ENTRYPOINT", raising=False)
+    settings = BrokerRunnerSettings(
+        service_registry_enabled=False,
+        redis_url=None,
+        profile_registry_enabled=True,
+        enabled_adapter_ids=("sim", "ibkr_paper"),
+        default_adapter_id="sim",
+    )
+
+    with TestClient(create_app(settings)) as client:
+        response = client.get("/broker/profiles")
+
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["registry_mode"] is True
+    assert payload["active_profile_id"] == "sim"
+    assert sum(bool(item["active"]) for item in payload["profiles"]) == 1
+    assert {item["profile_id"] for item in payload["profiles"]} == {
+        "sim",
+        "ibkr_paper",
+    }

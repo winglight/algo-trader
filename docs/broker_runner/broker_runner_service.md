@@ -25,6 +25,23 @@ conda run -n py311 python scripts/env/generate_broker_runner_env.py --overwrite
 BROKER_RUNNER_ADAPTER_ENTRYPOINT="src.broker_adapters.sim:create_adapter"
 ```
 
+Phase 2 增加可选的 Adapter Profile Registry。默认保持关闭，旧安装行为不变：
+
+```env
+BROKER_RUNNER_PROFILE_REGISTRY_ENABLED=false
+```
+
+经人工审核后启用时，必须显式配置：
+
+```env
+BROKER_RUNNER_PROFILE_REGISTRY_ENABLED=true
+BROKER_RUNNER_ENABLED_ADAPTERS="sim,ibkr_paper"
+BROKER_RUNNER_DEFAULT_ADAPTER_ID="sim"
+BROKER_RUNNER_ACTIVE_ADAPTER_REDIS_KEY="broker_runner:active_adapter_id"
+```
+
+Runner 启动时只读取 active selection：Redis key 不存在才使用 default，本阶段不写 key；key 存在但目标无效、未启用、配置错误或 Redis 不可达时启动失败，不回退到 Sim。`GET /broker/profiles` 返回脱敏 profile 状态，不返回 entrypoint、secret 或配置值。Phase 2 不提供切换 API。
+
 切换到 IBKR Paper 插件：
 
 ```env

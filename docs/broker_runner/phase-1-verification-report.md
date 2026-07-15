@@ -1,6 +1,6 @@
 # Phase 1 验证报告
 
-> 状态：`READY_FOR_FINAL_ACCEPTANCE`
+> 状态：`ACCEPTED`
 > 验证日期：2026-07-15  
 > 分支：`alpaca_adapter`
 
@@ -88,4 +88,4 @@ IB vendor wrapper 内允许保留 IB SDK 自身的 `orderId/permId/openClose/exe
 
 ## 7. 实施偏差
 
-真实开发库部署已执行，但因为用户在 acquire 前关闭了业务容器，采用了人工明确批准的离线 Orders 恢复预检。该路径只接受完整 Phase 0 schema、停止的 Orders 容器和 active orders `0`；部署后已禁用。IBKR Paper 单笔精确取消证据现已补齐，当前为“可供最终人工验收”；只有人工明确验收 Phase 1 后才能进入 Phase 2。
+真实开发库部署已执行，但因为用户在 acquire 前关闭了业务容器，采用了人工明确批准的离线 Orders 恢复预检。该路径只接受完整 Phase 0 schema、停止的 Orders 容器和 active orders `0`；部署后已禁用。IBKR Paper 单笔精确取消证据现已补齐。用户已明确回复“验收 Phase 1，通过并开始 Phase 2 开发。”Phase 1 最终状态为 `ACCEPTED`。

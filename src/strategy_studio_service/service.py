@@ -1264,6 +1264,10 @@ class StrategyStudioService:
                 }
             )
         workflow, updated_at = await self._workflow_store.activate_workflow_version(workflow_id, version)
+        # Spec-editor and designer patch endpoints read from this draft cache.
+        # Once a historical version is activated, retaining the previous draft
+        # makes those endpoints return the old version's runtime specs.
+        self._workflow_drafts[workflow_id] = workflow.model_copy(deep=True)
         current_detail = self.get_workflow(workflow_id)
         self._emit_audit_event(
             "strategy_studio.workflow_version.activated",

@@ -6648,10 +6648,20 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setLoadingWorkflowVersionNumber(version);
       setError(null);
       try {
-        const response = await activateWorkflowVersion(selectedWorkflowId, version);
+        const activation = await activateWorkflowVersion(selectedWorkflowId, version);
+        // Reload the canonical active definition after activation.  The
+        // activation response is enough to update the version badge, but the
+        // designer also needs the active node-config projection and every
+        // runtime spec from the newly persisted definition.
+        const [response, nextSpecSummary] = await Promise.all([
+          fetchWorkflowDetailWithNodeConfigs(activation.workflow.workflowId),
+          fetchSpecSummary({ workflowId: activation.workflow.workflowId })
+        ]);
         setWorkflowDetail(response);
         setWorkflowDraft(response.workflow);
         setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
+        setSpecSummary(nextSpecSummary);
+        closeSpecEditor();
         setSelectedEditorNodeId((previous) =>
           response.workflow.nodes.some((item) => item.nodeId === previous)
             ? previous
@@ -6675,7 +6685,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         setLoadingWorkflowVersionNumber(null);
       }
     },
-    [refreshBase, selectedWorkflowId]
+    [closeSpecEditor, refreshBase, selectedWorkflowId]
   );
 
   const handleRefreshWorkflowSource = useCallback(async () => {

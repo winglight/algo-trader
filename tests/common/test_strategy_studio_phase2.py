@@ -281,6 +281,49 @@ async def test_workflow_detail_uses_active_version_updated_at(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_activating_version_replaces_cached_spec_editor_draft(tmp_path) -> None:
+    v1 = _legacy_workflow()
+    v1.runtime_specs.ee_spec = {"eeSpecId": "version-1"}
+    v2 = v1.model_copy(deep=True)
+    v2.runtime_specs.ee_spec = {"eeSpecId": "version-2"}
+
+    class _VersionStore:
+        def __init__(self) -> None:
+            self.current = v2.model_copy(deep=True)
+
+        @property
+        def updated_at(self) -> str:
+            return "2026-06-03T08:22:50+00:00"
+
+        def get_workflow(self, workflow_id: str | None = None) -> StrategyStudioWorkflowDefinition:
+            assert workflow_id in (None, v1.workflow_id)
+            return self.current.model_copy(deep=True)
+
+        def workflow_owner_scope(self, workflow_id: str) -> tuple[str, str]:
+            assert workflow_id == v1.workflow_id
+            return "user_admin", "tenant_admin"
+
+        async def activate_workflow_version(self, workflow_id: str, version: int):  # type: ignore[no-untyped-def]
+            assert workflow_id == v1.workflow_id
+            assert version == 1
+            self.current = v1.model_copy(deep=True)
+            return self.current.model_copy(deep=True), self.updated_at
+
+    store = _VersionStore()
+    service = StrategyStudioService(
+        workflow_store=store,  # type: ignore[arg-type]
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+    service._workflow_drafts[v1.workflow_id] = v2.model_copy(deep=True)
+
+    await service.activate_workflow_version(v1.workflow_id, 1)
+
+    assert service.get_workflow_spec_editor_draft(v1.workflow_id, "ee") == {"eeSpecId": "version-1"}
+
+
+@pytest.mark.asyncio
 async def test_workflow_runtime_config_change_records_new_version(tmp_path) -> None:
     workflow = _legacy_workflow()
     workflow = StrategyStudioService(

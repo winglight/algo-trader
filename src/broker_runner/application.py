@@ -15,6 +15,9 @@ from fastapi.responses import JSONResponse
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
 from src.broker_runner.plugin_loader import load_adapter
+from src.broker_runner.active_selection import RedisActiveAdapterSelectionStore
+from src.broker_runner.profile_models import AdapterProfileError
+from src.broker_runner.profile_registry import AdapterProfileRegistry
 from src.broker_runner.settings import BrokerRunnerSettings
 from src.broker_runner.stream_manager import BrokerStreamManager
 from src.common.broker.dto import (
@@ -58,10 +61,20 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         fallback_module_name="broker_runner",
     )
 
-    adapter = load_adapter(settings.adapter_entrypoint, settings.adapter_settings(env_map))
+    profile_registry = (
+        AdapterProfileRegistry(settings.enabled_adapter_ids, env_map)
+        if settings.profile_registry_enabled
+        else None
+    )
+    adapter: Any | None = None
     redis_manager: RedisClientManager | None = None
     publisher: PubSubChannel | None = None
     stream_manager: BrokerStreamManager | None = None
+
+    def _active_adapter() -> Any:
+        if adapter is None:
+            raise HTTPException(status_code=503, detail="Broker adapter is not initialized")
+        return adapter
 
     redis_settings = settings.redis_settings()
     if redis_settings is not None:
@@ -73,11 +86,12 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             await publisher.publish(f"{settings.event_channel_prefix}.{channel_name}", payload)
 
     async def _handle_trade_update(update: Any) -> None:
-        if str(getattr(update, "adapter_id", "")) != adapter.adapter_id:
+        active = _active_adapter()
+        if str(getattr(update, "adapter_id", "")) != active.adapter_id:
             LOGGER.error(
                 "Rejected trade update with mismatched adapter identity",
                 extra={
-                    "broker.active_adapter_id": adapter.adapter_id,
+                    "broker.active_adapter_id": active.adapter_id,
                     "broker.update_adapter_id": getattr(update, "adapter_id", None),
                 },
             )
@@ -85,14 +99,16 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         await _publish("trade_updates", trade_update_to_payload(update))
 
     def _validated_order_payload(result: Any) -> dict[str, Any]:
-        if str(getattr(result, "adapter_id", "")) != adapter.adapter_id:
+        active = _active_adapter()
+        if str(getattr(result, "adapter_id", "")) != active.adapter_id:
             raise BrokerContractError("order result adapter_id does not match active adapter")
         return dataclass_to_payload(result)
 
     def _validated_trade_payloads(results: list[Any]) -> list[dict[str, Any]]:
+        active = _active_adapter()
         payloads: list[dict[str, Any]] = []
         for result in results:
-            if str(getattr(result, "adapter_id", "")) != adapter.adapter_id:
+            if str(getattr(result, "adapter_id", "")) != active.adapter_id:
                 raise BrokerContractError(
                     "trade update adapter_id does not match active adapter"
                 )
@@ -118,44 +134,81 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         logger_handle = setup_logging(logging_config)
         app.state.logger = logger_handle
         registrar: ServiceRegistrar | None = None
-        nonlocal stream_manager
+        nonlocal adapter, stream_manager
         if redis_manager is not None:
             await redis_manager.init_pool()
-            if settings.service_registry_enabled:
-                registration = ServiceRegistrationConfig(
-                    name=settings.service_registry_name,
-                    registry_key=settings.service_registry_key,
-                    url=settings.service_registry_url,
-                    scheme=settings.service_registry_scheme,
-                    host=settings.service_registry_host,
-                    port=settings.service_registry_port,
-                    heartbeat_interval=settings.service_registry_heartbeat,
-                    metadata=_registration_metadata(settings),
+        if profile_registry is None:
+            adapter = load_adapter(
+                settings.adapter_entrypoint,
+                settings.adapter_settings(env_map),
+            )
+            active_profile_id = str(adapter.adapter_id)
+        else:
+            try:
+                active_profile_id = str(settings.default_adapter_id or "")
+                if redis_manager is not None:
+                    store = RedisActiveAdapterSelectionStore(
+                        redis_manager,
+                        settings.active_adapter_redis_key,
+                    )
+                    selected = await store.read_active_profile_id()
+                    if selected is not None:
+                        active_profile_id = selected
+                adapter = profile_registry.load(active_profile_id)
+            except AdapterProfileError as exc:
+                LOGGER.error(
+                    "Broker adapter profile startup failed",
+                    extra={
+                        "event": "broker.profile.startup_failed",
+                        "broker.profile_error_code": exc.code,
+                    },
                 )
-                registrar = ServiceRegistrar(
-                    redis_manager,
-                    registration,
-                    retry_attempts=settings.service_registry_registration_attempts,
+                if redis_manager is not None:
+                    await redis_manager.close()
+                raise
+            if "BROKER_RUNNER_ADAPTER_ENTRYPOINT" in env_map:
+                LOGGER.warning(
+                    "BROKER_RUNNER_ADAPTER_ENTRYPOINT is ignored in profile registry mode",
+                    extra={"event": "broker.profile.legacy_entrypoint_ignored"},
                 )
-                await registrar.start()
-        adapter.set_trade_update_handler(_handle_trade_update)
-        adapter.set_position_update_handler(_handle_positions)
-        account_setter = getattr(adapter, "set_account_update_handler", None)
+        app.state.active_profile_id = active_profile_id
+        active_adapter = _active_adapter()
+        if redis_manager is not None and settings.service_registry_enabled:
+            registration = ServiceRegistrationConfig(
+                name=settings.service_registry_name,
+                registry_key=settings.service_registry_key,
+                url=settings.service_registry_url,
+                scheme=settings.service_registry_scheme,
+                host=settings.service_registry_host,
+                port=settings.service_registry_port,
+                heartbeat_interval=settings.service_registry_heartbeat,
+                metadata=_registration_metadata(settings),
+            )
+            registrar = ServiceRegistrar(
+                redis_manager,
+                registration,
+                retry_attempts=settings.service_registry_registration_attempts,
+            )
+            await registrar.start()
+        active_adapter.set_trade_update_handler(_handle_trade_update)
+        active_adapter.set_position_update_handler(_handle_positions)
+        account_setter = getattr(active_adapter, "set_account_update_handler", None)
         if callable(account_setter):
             account_setter(_handle_account_summary)
-        adapter.add_connection_listener(_handle_connection)
+        active_adapter.add_connection_listener(_handle_connection)
         stream_manager = BrokerStreamManager(
-            adapter_id=adapter.adapter_id,
+            adapter_id=active_adapter.adapter_id,
             channel_prefix=settings.event_channel_prefix,
             publisher=publisher,
         )
-        app.state.adapter = adapter
+        app.state.adapter = active_adapter
+        app.state.profile_registry = profile_registry
         app.state.stream_manager = stream_manager
         # A broker gateway can be temporarily unavailable at process start.
         # Keep the HTTP service alive so health checks and callers can receive
         # an explicit connection error instead of a restart loop or 500.
         adapter_start_task = asyncio.create_task(
-            adapter.start(), name="broker-runner.adapter-start"
+            active_adapter.start(), name="broker-runner.adapter-start"
         )
         app.state.adapter_start_task = adapter_start_task
 
@@ -175,16 +228,17 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         finally:
             if stream_manager is not None:
                 await stream_manager.stop_all()
-            adapter.remove_connection_listener(_handle_connection)
-            adapter.set_trade_update_handler(None)
-            adapter.set_position_update_handler(None)
-            account_setter = getattr(adapter, "set_account_update_handler", None)
+            active_adapter.remove_connection_listener(_handle_connection)
+            active_adapter.set_trade_update_handler(None)
+            active_adapter.set_position_update_handler(None)
+            account_setter = getattr(active_adapter, "set_account_update_handler", None)
             if callable(account_setter):
                 account_setter(None)
             adapter_start_task.cancel()
             with suppress(asyncio.CancelledError):
                 await adapter_start_task
-            await adapter.close()
+            await active_adapter.close()
+            adapter = None
             if registrar is not None:
                 await registrar.stop()
             if redis_manager is not None:
@@ -248,39 +302,74 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.get("/readyz")
     async def readyz() -> dict[str, Any]:
-        state = adapter.connection_state_snapshot()
+        state = _active_adapter().connection_state_snapshot()
         return {"status": "ready", "connection": dataclass_to_payload(state)}
 
     @app.get("/broker/manifest")
     async def manifest() -> dict[str, Any]:
-        return dataclass_to_payload(adapter.manifest())
+        return dataclass_to_payload(_active_adapter().manifest())
+
+    @app.get("/broker/profiles")
+    async def profiles() -> dict[str, Any]:
+        active = _active_adapter()
+        manifest_payload = dataclass_to_payload(active.manifest())
+        active_profile_id = str(getattr(app.state, "active_profile_id", active.adapter_id))
+        if profile_registry is None:
+            profile_views = [
+                {
+                    "profile_id": active_profile_id,
+                    "display_name": manifest_payload.get("display_name"),
+                    "environment": manifest_payload.get("environment"),
+                    "enabled": True,
+                    "installed": True,
+                    "configured": True,
+                    "configuration_status": "valid",
+                    "active": True,
+                    "adapter_version": manifest_payload.get("adapter_version"),
+                    "protocol_version": manifest_payload.get("protocol_version"),
+                    "capabilities": _public_capabilities(
+                        manifest_payload.get("capabilities")
+                    ),
+                    "diagnostic_codes": [],
+                }
+            ]
+        else:
+            profile_views = profile_registry.views(active_profile_id, manifest_payload)
+        return {
+            "registry_mode": settings.profile_registry_enabled,
+            "active_profile_id": active_profile_id,
+            "profiles": profile_views,
+        }
 
     @app.get("/broker/capabilities")
     async def capabilities() -> dict[str, Any]:
-        return dataclass_to_payload(adapter.capabilities())
+        return dataclass_to_payload(_active_adapter().capabilities())
 
     @app.get("/broker/connection")
     async def connection() -> dict[str, Any]:
-        return dataclass_to_payload(adapter.connection_state_snapshot())
+        return dataclass_to_payload(_active_adapter().connection_state_snapshot())
 
     @app.post("/broker/connect")
     async def connect() -> dict[str, Any]:
-        await adapter.connect()
-        return dataclass_to_payload(adapter.connection_state_snapshot())
+        active = _active_adapter()
+        await active.connect()
+        return dataclass_to_payload(active.connection_state_snapshot())
 
     @app.post("/broker/disconnect")
     async def disconnect(payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        await adapter.disconnect(reason=(payload or {}).get("reason"))
-        return dataclass_to_payload(adapter.connection_state_snapshot())
+        active = _active_adapter()
+        await active.disconnect(reason=(payload or {}).get("reason"))
+        return dataclass_to_payload(active.connection_state_snapshot())
 
     @app.post("/broker/reconnect")
     async def reconnect(payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        await adapter.reconnect(reason=(payload or {}).get("reason"))
-        return dataclass_to_payload(adapter.connection_state_snapshot())
+        active = _active_adapter()
+        await active.reconnect(reason=(payload or {}).get("reason"))
+        return dataclass_to_payload(active.connection_state_snapshot())
 
     @app.get("/broker/account/summary")
     async def account_summary(account: str | None = None) -> list[dict[str, Any]]:
-        return dataclass_to_payload(await adapter.get_account_summary(account))
+        return dataclass_to_payload(await _active_adapter().get_account_summary(account))
 
     @app.get("/broker/account/pnl")
     async def account_pnl(
@@ -288,59 +377,61 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         model_code: str | None = None,
         timeout: float = 5.0,
     ) -> dict[str, Any] | None:
-        return await adapter.get_account_pnl(account, model_code=model_code, timeout=timeout)
+        return await _active_adapter().get_account_pnl(
+            account, model_code=model_code, timeout=timeout
+        )
 
     @app.get("/broker/account/positions")
     async def positions() -> list[dict[str, Any]]:
-        return dataclass_to_payload(await adapter.get_positions())
+        return dataclass_to_payload(await _active_adapter().get_positions())
 
     @app.post("/broker/orders/stock")
     async def stock_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(StockOrderRequest, payload)
-        return _validated_order_payload(await adapter.place_stock_order(request))
+        return _validated_order_payload(await _active_adapter().place_stock_order(request))
 
     @app.post("/broker/orders/future")
     async def future_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(FutureOrderRequest, payload)
-        return _validated_order_payload(await adapter.place_future_order(request))
+        return _validated_order_payload(await _active_adapter().place_future_order(request))
 
     @app.post("/broker/orders/option")
     async def option_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(OptionOrderRequest, payload)
-        return _validated_order_payload(await adapter.place_option_order(request))
+        return _validated_order_payload(await _active_adapter().place_option_order(request))
 
     @app.post("/broker/orders/{order_id}/cancel")
     async def cancel_order(order_id: str) -> dict[str, Any]:
-        await adapter.cancel_order(order_id)
+        await _active_adapter().cancel_order(order_id)
         return {"status": "ok"}
 
     @app.get("/broker/orders/open")
     async def open_orders() -> list[dict[str, Any]]:
-        return _validated_trade_payloads(await adapter.request_open_orders())
+        return _validated_trade_payloads(await _active_adapter().request_open_orders())
 
     @app.get("/broker/orders/executions")
     async def executions(since: str | None = None) -> list[dict[str, Any]]:
-        return _validated_trade_payloads(await adapter.request_executions(since))
+        return _validated_trade_payloads(await _active_adapter().request_executions(since))
 
     @app.get("/broker/orders/completed")
     async def completed_orders() -> list[dict[str, Any]]:
-        return _validated_trade_payloads(await adapter.request_completed_orders())
+        return _validated_trade_payloads(await _active_adapter().request_completed_orders())
 
     @app.post("/broker/contracts/qualify")
     async def qualify_contract(payload: Mapping[str, Any]) -> dict[str, Any]:
-        return await adapter.qualify_contract(payload)
+        return await _active_adapter().qualify_contract(payload)
 
     @app.post("/broker/contracts/details")
     async def contract_details(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
-        return await adapter.request_contract_details(payload)
+        return await _active_adapter().request_contract_details(payload)
 
     @app.get("/broker/scanner/parameters")
     async def scanner_parameters() -> dict[str, Any]:
-        return {"xml": await adapter.request_scanner_parameters()}
+        return {"xml": await _active_adapter().request_scanner_parameters()}
 
     @app.post("/broker/scanner/data")
     async def scanner_data(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
-        return await adapter.request_scanner_data(
+        return await _active_adapter().request_scanner_data(
             payload.get("payload", payload),
             tag_filters=payload.get("tag_filters"),
             stream_seconds=payload.get("stream_seconds"),
@@ -348,7 +439,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.post("/broker/market/snapshot")
     async def market_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
-        return await adapter.request_market_snapshot(
+        return await _active_adapter().request_market_snapshot(
             payload.get("contract", payload),
             generic_tick_list=str(payload.get("generic_tick_list") or ""),
             snapshot_timeout=payload.get("snapshot_timeout"),
@@ -356,11 +447,15 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.post("/broker/market/historical-bars")
     async def historical_bars(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
-        return dataclass_to_payload(await adapter.get_historical_data(**_market_kwargs(payload)))
+        return dataclass_to_payload(
+            await _active_adapter().get_historical_data(**_market_kwargs(payload))
+        )
 
     @app.post("/broker/market/historical-ticks")
     async def historical_ticks(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
-        return dataclass_to_payload(await adapter.get_historical_ticks(**_market_kwargs(payload)))
+        return dataclass_to_payload(
+            await _active_adapter().get_historical_ticks(**_market_kwargs(payload))
+        )
 
     @app.post("/broker/streams/historical-bars")
     async def historical_bar_stream(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -368,7 +463,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         market_kwargs = _market_kwargs(payload)
 
         async def stream_factory() -> Any:
-            return await adapter.stream_historical_bars(**market_kwargs)
+            return await _active_adapter().stream_historical_bars(**market_kwargs)
 
         stream = await stream_factory()
         handle = await manager.start_stream(
@@ -386,7 +481,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         snapshot = bool(payload.get("snapshot", False))
 
         async def stream_factory() -> Any:
-            return await adapter.stream_real_time_price(contract, snapshot=snapshot)
+            return await _active_adapter().stream_real_time_price(
+                contract, snapshot=snapshot
+            )
 
         stream = await stream_factory()
         handle = await manager.start_stream(
@@ -406,7 +503,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         ignore_size = bool(payload.get("ignore_size", False))
 
         async def stream_factory() -> Any:
-            return await adapter.stream_tick_by_tick_data(
+            return await _active_adapter().stream_tick_by_tick_data(
                 contract,
                 tick_type=tick_type,
                 number_of_ticks=number_of_ticks,
@@ -424,7 +521,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.post("/broker/streams/dom")
     async def dom_stream(payload: Mapping[str, Any]) -> dict[str, Any]:
-        stream = await adapter.stream_market_depth(
+        stream = await _active_adapter().stream_market_depth(
             payload.get("contract", payload),
             depth=payload.get("depth"),
         )
@@ -445,6 +542,16 @@ def _stream_manager(app: FastAPI) -> BrokerStreamManager:
     if manager is None:
         raise HTTPException(status_code=503, detail="stream manager is not ready")
     return manager
+
+
+def _public_capabilities(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping):
+        return None
+    return {
+        str(key): item
+        for key, item in value.items()
+        if str(key).strip().lower() != "native"
+    }
 
 
 def _market_kwargs(payload: Mapping[str, Any]) -> dict[str, Any]:

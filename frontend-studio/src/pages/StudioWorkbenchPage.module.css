@@ -3335,6 +3335,21 @@
   width: min(960px, 100%);
 }
 
+.workflowVersionsModalCard .workflowItemActive {
+  border-color: rgba(16, 185, 129, 0.72);
+  box-shadow: inset 4px 0 0 #10b981;
+  background: #ffffff;
+  color: #111827;
+}
+
+.workflowVersionsModalCard .workflowItemActive :where(strong, span, small) {
+  color: inherit;
+}
+
+.workflowVersionsModalCard .workflowItemActive :where(span, small) {
+  color: #64748b;
+}
+
 .confirmModalCard {
   width: min(520px, 100%);
 }
