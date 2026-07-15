@@ -7,3 +7,6 @@
 [submodule "public"]
 	path = public
 	url = git@github.com:winglight/algo-trader-ib.git
+[submodule "adapters"]
+	path = adapters
+	url = git@github.com:winglight/algo-trader-broker-adapters

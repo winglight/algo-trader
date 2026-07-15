@@ -1,6 +1,6 @@
 # Alpaca Paper Adapter 与 Broker 切换开发计划
 
-> 文档状态：待人工审核  
+> 文档状态：Phase 3 本地实现完成，待部署与人工验收
 > 关联设计：[alpaca_paper_adapter_design.md](alpaca_paper_adapter_design.md)  
 > 基线：`alpaca_adapter`（从 `main@dc52e23f171ce51013426e818aa79763087f5788` 创建），2026-07-15  
 > 计划原则：渐进、可回退、小批次合并；任何阶段都不能跳过人工审核闸门。
@@ -26,12 +26,12 @@
 - 每个 PR 可独立部署或保持 feature flag 关闭。Phase 1 的 schema/API 硬切换是唯一例外：它可以独立发布，但必须按其维护窗口一次性部署，不能滚动运行新旧版本。
 - 不删除旧 entrypoint、旧 Sim/IB 行为，直到兼容观测期结束且另有审核。
 - 不引入 fallback。需要兼容期时采用明确 adapter/profile 配置和可观测错误。
-- IBKR 与 Alpaca 均在统一 `algo-trader-broker-adapters` 仓库开发；每个 adapter 使用独立 package、wheel、版本和 release tag。涉及集成的阶段分别提交 core PR 与 adapters-repo PR，并锁定兼容版本。
+- IBKR 与 Alpaca 均在核心仓库 `adapters/` Git submodule 对应的统一 `algo-trader-broker-adapters` 仓库开发，远程固定为 `git@github.com:winglight/algo-trader-broker-adapters`；每个 adapter 使用独立 package、wheel、版本和 release tag。涉及集成的阶段分别提交 core PR 与 adapters-repo PR，并锁定 adapters commit pointer 和兼容版本。
 - 预计总工期为 9–15 周，取决于 Orders 破坏性 schema 切换、IB 迁移 parity/soak、外部仓库发布、真实 Alpaca Paper 验证和人工审核时长；人工等待不计开发工时。
 
 ## 2. 阶段总览
 
-当前执行状态：Phase 0、Phase 1 均为 `ACCEPTED`。Phase 1 已于 2026-07-15 完成真实 schema reset、watchdog acquire/release、服务恢复与 IBKR Paper 单笔精确 cancel 真实验证，并获人工最终验收。Phase 2 最终实施方案的 10 项审核结论已获人工批准，前置门禁已满足；代码、自动化验证和默认关闭部署已完成，Docker Desktop 端口转发已恢复，部署期间发现的 Cloud watchdog 与 Orders 历史成交 replay 缺陷也已修复并在线验证。当前状态为 `DEPLOYED_AWAITING_ACCEPTANCE`，尚未完成人工验收。实施门禁、部署步骤和证据分别见 [phase-1-orders-sdk-implementation-plan.md](phase-1-orders-sdk-implementation-plan.md)、[phase-1-deployment-runbook.md](phase-1-deployment-runbook.md)、[phase-1-verification-report.md](phase-1-verification-report.md)、[phase-2-adapter-profile-registry-implementation-plan.md](phase-2-adapter-profile-registry-implementation-plan.md)、[phase-2-deployment-runbook.md](phase-2-deployment-runbook.md) 与 [phase-2-verification-report.md](phase-2-verification-report.md)。
+当前执行状态：Phase 0、Phase 1、Phase 2 均为 `ACCEPTED`。Phase 3 已获批准并完成本地源码、submodule、独立 IBKR package、显式 provider 和自动验证，当前等待默认关闭部署与人工验收；外部 push、release、Gateway soak 与 Paper 下单仍未授权。实施门禁、部署步骤和证据见各阶段 implementation plan、deployment runbook 与 verification report。
 
 | 阶段 | 目标 | 预计开发 | 对现有交易行为影响 | 是否可并行 |
 | --- | --- | ---: | --- | --- |
@@ -190,6 +190,8 @@
 
 ## 6. Phase 3：统一 Adapters 仓库与 IBKR Paper 渐进迁移
 
+> 当前状态：`IMPLEMENTED_AWAITING_DEPLOYMENT_AND_ACCEPTANCE`。最终方案见 [phase-3-unified-adapters-repository-implementation-plan.md](phase-3-unified-adapters-repository-implementation-plan.md)。本地 adapters commit 已固定为 `d0bedef25c792ed948ecc414f30dd618e907fc03`；远程推送、package/release 发布、Gateway soak 和真实 Paper 订单仍需单独批准。
+
 ### 开始前设计/修改方案与人工审核
 
 输出 monorepo workspace、package 命名、依赖隔离、CI/release matrix、IB 迁移 parity、双实现观察期和旧实现删除条件。人工批准仓库、许可证和迁移顺序后开发；该批准不授权删除核心内旧 IB。
@@ -200,7 +202,7 @@
 
 ### 修改范围
 
-- 创建 `algo-trader-broker-adapters` workspace 和 `packages/ibkr-paper/`。
+- 在项目根目录 `adapters/` 初始化 `git@github.com:winglight/algo-trader-broker-adapters` submodule，并在其中创建 workspace 和 `packages/ibkr-paper/`。
 - 新增 `templates/adapter-package/`、`docs/adding-an-adapter.md` 和 package 命名/发布检查，为后续 adapter 固化扩展方式。
 - IB package 只依赖公开 Broker SDK 和 IB client library，不依赖核心 `src.*`。
 - 复制并适配现有 IB 实现，保留行为、error/event source 和 capability。
