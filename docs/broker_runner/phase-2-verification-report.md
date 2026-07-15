@@ -1,6 +1,6 @@
 # Phase 2 Adapter Profile Registry 验证报告
 
-> 状态：`DEPLOYED_AWAITING_ACCEPTANCE`  
+> 状态：`ACCEPTED`  
 > 验证日期：2026-07-15  
 > 部署状态：默认关闭兼容部署已执行；未启用 registry mode；未修改实际 active adapter selection
 
@@ -8,7 +8,7 @@
 
 Phase 2 开发范围已完成并通过静态、单元、contract 和前端构建验证。当前实现满足“默认关闭、单 active profile、启动时只读选择、无效目标 fail-closed、无运行时切换 API、无自动 fallback”的批准边界。
 
-默认关闭部署已执行。Docker Desktop 重启后的宿主机端口转发已恢复，Broker Runner、Orders、主 API 和主前端均已完成最终运行核对。部署期间发现的 Cloud watchdog 配置缺陷和 Orders 历史成交回放告警缺陷均已修复、测试并在线复现验证。Phase 2 当前等待人工验收；在人工明确验收前不标记为 `ACCEPTED`，也不得进入 Phase 3 开发。
+默认关闭部署已执行。Docker Desktop 重启后的宿主机端口转发已恢复，Broker Runner、Orders、主 API 和主前端均已完成最终运行核对。部署期间发现的 Cloud watchdog 配置缺陷和 Orders 历史成交回放告警缺陷均已修复、测试并在线复现验证。用户已于 2026-07-15 明确回复“Phase 2 验收通过，开发phase3”，Phase 2 正式验收为 `ACCEPTED`。
 
 ## 2. 已完成范围
 
@@ -180,8 +180,8 @@ Broker Runner 重启后曾成功验证：
 
 Phase 2 功能范围没有扩大。部署中发现的运行缺陷按用户“发现 bug 即修改”的授权完成修复；这些修改不启用 registry mode、不改变 active adapter、不增加运行时切换能力。
 
-当前仅剩人工验收 Phase 2。主页面 HTTP 200 和 system projection 已验证；adapter badge 的最终视觉确认可作为人工验收操作完成。
+Phase 2 已完成人工验收。主页面 HTTP 200 和 system projection 已验证；后续不得在未审核的 Phase 3 中改变 active adapter 或删除 legacy IBKR 实现。
 
 ## 7. 后续处理建议
 
-人工验收前仍不得启用 registry mode，也不得写 Redis active selection key。验收应确认主页面显示 IBKR Paper、当前无预期外订单/持仓，并明确给出“Phase 2 验收通过”；之后才可生成下一阶段最终实施方案。
+Phase 3 可进入最终实施方案审核，但在 Phase 3 方案获批前仍不得启用 registry mode、写 Redis active selection key、切换 IBKR entrypoint 或删除 legacy 实现。

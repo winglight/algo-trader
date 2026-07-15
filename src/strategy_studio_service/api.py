@@ -1150,7 +1150,7 @@ async def get_workflow_spec_editor_draft(
         return StrategyStudioWorkflowSpecEditorResponse(
             workflowId=workflow_id,
             kind=kind,
-            draft=_get_service(request).get_workflow_spec_editor_draft(workflow_id, kind),
+            draft=await _get_service(request).get_workflow_spec_editor_draft(workflow_id, kind),
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc

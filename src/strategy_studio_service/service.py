@@ -1264,10 +1264,10 @@ class StrategyStudioService:
                 }
             )
         workflow, updated_at = await self._workflow_store.activate_workflow_version(workflow_id, version)
-        # Spec-editor and designer patch endpoints read from this draft cache.
-        # Once a historical version is activated, retaining the previous draft
-        # makes those endpoints return the old version's runtime specs.
-        self._workflow_drafts[workflow_id] = workflow.model_copy(deep=True)
+        # An unsaved draft belongs to the definition it was created from.  It
+        # must not survive a version activation and be applied to another
+        # historical version later in this process.
+        self._workflow_drafts.pop(workflow_id, None)
         current_detail = self.get_workflow(workflow_id)
         self._emit_audit_event(
             "strategy_studio.workflow_version.activated",
@@ -1810,12 +1810,21 @@ class StrategyStudioService:
             raise ValueError(f"Unsupported spec editor kind: {kind}")
         return self._validate_and_store_workflow_draft(workflow_id, next_workflow)
 
-    def get_workflow_spec_editor_draft(
+    async def get_workflow_spec_editor_draft(
         self,
         workflow_id: str,
         kind: str,
     ) -> dict[str, Any]:
-        workflow = self._get_workflow_draft(workflow_id)
+        # Version activation changes the persisted definition.  Never resolve
+        # a spec-editor read from the process-local unsaved-draft cache: in a
+        # multi-worker deployment that cache can contain a different active
+        # version and make one version appear to overwrite another.
+        if self._workflow_store is not None:
+            workflow, _owner_user_id, _tenant_id, _updated_at = (
+                await self._workflow_store.get_workflow_from_repository(workflow_id)
+            )
+        else:
+            workflow = self._get_workflow_draft(workflow_id)
         if kind == "risk":
             spec = self._normalize_workflow_risk_position_limits(workflow, workflow.runtime_specs.risk_spec or {})
             return {key: spec[key] for key in ("schemaVersion", "riskSpecId", "mode", "rules") if key in spec}

@@ -6645,6 +6645,11 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       if (!selectedWorkflowId) {
         return;
       }
+      if (isWorkflowDesignerDirty && workflowDetail?.versionNumber !== version) {
+        if (!window.confirm('Workflow Designer has unsaved changes. Switch versions and discard these changes?')) {
+          return;
+        }
+      }
       setLoadingWorkflowVersionNumber(version);
       setError(null);
       try {
@@ -6685,7 +6690,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         setLoadingWorkflowVersionNumber(null);
       }
     },
-    [closeSpecEditor, refreshBase, selectedWorkflowId]
+    [closeSpecEditor, isWorkflowDesignerDirty, refreshBase, selectedWorkflowId, workflowDetail?.versionNumber]
   );
 
   const handleRefreshWorkflowSource = useCallback(async () => {
