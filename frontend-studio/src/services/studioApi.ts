@@ -1280,6 +1280,8 @@ export function fetchCloudBillingHistory(params: { page?: number; pageSize?: num
 export interface CloudLocalEnvironment {
   id: string;
   name?: string | null;
+  fingerprint?: string | null;
+  metadata?: { installId?: string | null } | null;
   status?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;

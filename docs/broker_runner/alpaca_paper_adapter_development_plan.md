@@ -31,7 +31,7 @@
 
 ## 2. 阶段总览
 
-当前执行状态：Phase 0 状态为 `ACCEPTED`。Phase 1 已于 2026-07-15 完成真实 schema reset、watchdog acquire/release 和服务恢复，状态为 `DEPLOYED_AWAITING_ACCEPTANCE`；IBKR Paper 单笔精确 cancel 的真实成功证据仍待补充。实施门禁、部署步骤和证据分别见 [phase-1-orders-sdk-implementation-plan.md](phase-1-orders-sdk-implementation-plan.md)、[phase-1-deployment-runbook.md](phase-1-deployment-runbook.md) 与 [phase-1-verification-report.md](phase-1-verification-report.md)。未验收前不得进入 Phase 2。
+当前执行状态：Phase 0 状态为 `ACCEPTED`。Phase 1 已于 2026-07-15 完成真实 schema reset、watchdog acquire/release 和服务恢复，状态为 `DEPLOYED_AWAITING_ACCEPTANCE`；IBKR Paper 单笔精确 cancel 的真实成功证据仍待补充。Phase 2 最终实施方案与部署手册已生成，状态为 `DESIGN_AWAITING_APPROVAL_AND_PHASE1_ACCEPTANCE`，在 Phase 1 最终验收且人工确认 Phase 2 审核结论前不得修改 Phase 2 运行代码。实施门禁、部署步骤和证据分别见 [phase-1-orders-sdk-implementation-plan.md](phase-1-orders-sdk-implementation-plan.md)、[phase-1-deployment-runbook.md](phase-1-deployment-runbook.md)、[phase-1-verification-report.md](phase-1-verification-report.md)、[phase-2-adapter-profile-registry-implementation-plan.md](phase-2-adapter-profile-registry-implementation-plan.md) 与 [phase-2-deployment-runbook.md](phase-2-deployment-runbook.md)。
 
 | 阶段 | 目标 | 预计开发 | 对现有交易行为影响 | 是否可并行 |
 | --- | --- | ---: | --- | --- |

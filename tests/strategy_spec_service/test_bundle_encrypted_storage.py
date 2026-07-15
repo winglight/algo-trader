@@ -17,6 +17,7 @@ from src.common.workflow_storage_encryption import (
     StaticWorkflowEncryptionSettingsProvider,
     WorkflowEncryptionSettings,
 )
+from src.database.engine import _prepare_sqlalchemy_statement
 from src.strategy_spec_service.repository import StrategySpecRepository
 
 
@@ -152,11 +153,13 @@ async def test_import_bundle_encrypts_full_bundle_storage_without_plaintext_work
         overwrite_existing=False,
     )
 
-    version_insert = next(
-        (params for statement, params in repository.executed if "INSERT INTO strategy_package_versions" in statement),
+    version_insert_entry = next(
+        ((statement, params) for statement, params in repository.executed if "INSERT INTO strategy_package_versions" in statement),
         None,
     )
-    assert version_insert is not None
+    assert version_insert_entry is not None
+    version_insert_statement, version_insert = version_insert_entry
+    _prepare_sqlalchemy_statement(version_insert_statement, version_insert)
     joined_params = "\n".join(str(item) for item in version_insert if item is not None)
     assert "do-not-store-as-plaintext" not in joined_params
     assert "compiled-secret" not in joined_params

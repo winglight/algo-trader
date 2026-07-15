@@ -1007,8 +1007,8 @@ async def get_workflow_node_config_projection(
     request: Request,
 ) -> StrategyStudioWorkflowNodeConfigProjectionResponse:
     try:
-        _require_workflow_owner(request, workflow_id)
-        return _get_service(request).get_workflow_node_config_projection(workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
+        return await _get_service(request).get_workflow_node_config_projection(workflow_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
@@ -1390,13 +1390,13 @@ async def get_strategy_spec_document(
         if version is not None:
             if not workflow_id:
                 raise ValueError("workflow_id is required when version is provided")
-            _require_workflow_owner(request, workflow_id)
+            await _ensure_workflow_owner(request, workflow_id)
             return await _get_service(request).get_strategy_spec_document_for_version(
                 workflow_id=workflow_id,
                 version=version,
             )
         if workflow_id:
-            _require_workflow_owner(request, workflow_id)
+            await _ensure_workflow_owner(request, workflow_id)
         return _get_service(request).get_strategy_spec_document(
             workflow_id=workflow_id,
         )
@@ -1417,7 +1417,7 @@ async def get_strategy_spec_runtime_baseline(
 ) -> StrategyStudioRuntimeBaselineResponse:
     _reject_removed_scope_query_params(request)
     try:
-        _require_workflow_owner(request, workflow_id)
+        await _ensure_workflow_owner(request, workflow_id)
         return await _get_service(request).get_workflow_runtime_baseline(
             workflow_id=workflow_id,
             version=version,
@@ -1437,7 +1437,7 @@ async def list_strategy_spec_deployments(
     _reject_removed_scope_query_params(request)
     try:
         if workflow_id:
-            _require_workflow_owner(request, workflow_id)
+            await _ensure_workflow_owner(request, workflow_id)
         return _get_service(request).list_spec_deployments(
             workflow_id=workflow_id,
         )

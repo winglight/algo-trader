@@ -22,11 +22,21 @@ export function StudioRuntimeAuthorizationDialog({ bindToken, onClose }: StudioR
   const [error, setError] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState<CloudLocalEnvironment | null>(null);
 
-  const refresh = useCallback(() => {
+  const displayedEnvironments = environments.reduce<CloudLocalEnvironment[]>((items, environment) => {
+    const installId = String(environment.metadata?.installId || '').trim();
+    const identity = installId || String(environment.fingerprint || '').trim() || environment.id;
+    if (items.some((item) => (String(item.metadata?.installId || '').trim() || String(item.fingerprint || '').trim() || item.id) === identity)) {
+      return items;
+    }
+    items.push(environment);
+    return items;
+  }, []);
+
+  const refresh = useCallback((includeBindRequest = true) => {
     setLoading(true);
     setError(null);
     const work: Promise<unknown>[] = [fetchCloudLocalEnvironments().then((response) => setEnvironments(response.items))];
-    if (bindToken) work.push(fetchCloudLocalBindRequest(bindToken).then((response) => setRequest(response.request)));
+    if (includeBindRequest && bindToken) work.push(fetchCloudLocalBindRequest(bindToken).then((response) => setRequest(response.request)));
     void Promise.all(work)
       .catch((loadError) => setError(loadError instanceof Error ? loadError.message : 'Unable to load local authorization.'))
       .finally(() => setLoading(false));
@@ -51,18 +61,28 @@ export function StudioRuntimeAuthorizationDialog({ bindToken, onClose }: StudioR
             gatewayUrl: response.gatewayUrl,
           }, response.localOrigin);
         }
-        refresh();
+        refresh(false);
       })
       .catch((confirmError) => setError(confirmError instanceof Error ? confirmError.message : 'Unable to confirm binding.'))
       .finally(() => setConfirming(false));
   };
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !confirming) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirming, onClose]);
+
   return (
-    <div className={styles.backdrop} role="presentation">
+    <div className={styles.backdrop} role="presentation" onMouseDown={(event) => {
+      if (event.target === event.currentTarget && !confirming) onClose();
+    }}>
       <section className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby="runtime-authorization-title">
         <header className={styles.header}>
           <div><p>Account</p><h2 id="runtime-authorization-title">Local authorization</h2></div>
-          <button type="button" className={styles.close} onClick={onClose}>Close</button>
+          <button type="button" className={styles.close} onClick={onClose} disabled={confirming} aria-label="Close local authorization dialog">×</button>
         </header>
         {loading ? <p className={styles.muted}>Loading local authorization…</p> : null}
         {error ? <div className={styles.error}><strong>Binding unavailable</strong><p>{error}</p></div> : null}
@@ -76,7 +96,7 @@ export function StudioRuntimeAuthorizationDialog({ bindToken, onClose }: StudioR
           </section>
         ) : null}
         {confirmed ? <section className={styles.success}><strong>Binding confirmed</strong><p>{confirmed.name || 'Local environment'} is now authorized. Return to the local app to finish sync.</p></section> : null}
-        <section className={styles.environments}><h3>Bound environments</h3>{environments.length ? <ul>{environments.map((environment) => <li key={environment.id}><strong>{environment.name || 'Local environment'}</strong><span>{environment.status || 'active'}</span></li>)}</ul> : <p className={styles.muted}>No environment is bound to this account.</p>}</section>
+        <section className={styles.environments}><h3>Bound environments</h3>{displayedEnvironments.length ? <ul>{displayedEnvironments.map((environment) => <li key={environment.id}><strong>{environment.name || 'Local environment'}</strong><span>{environment.status || 'active'}</span></li>)}</ul> : <p className={styles.muted}>No environment is bound to this account.</p>}</section>
       </section>
     </div>
   );

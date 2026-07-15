@@ -1192,8 +1192,23 @@ class StrategyStudioService:
         detail = self.get_workflow(workflow_id, include_runs=include_runs)
         return detail
 
-    def get_workflow_node_config_projection(self, workflow_id: str) -> StrategyStudioWorkflowNodeConfigProjectionResponse:
-        workflow = self._get_workflow_draft(workflow_id)
+    async def get_workflow_node_config_projection(
+        self,
+        workflow_id: str,
+    ) -> StrategyStudioWorkflowNodeConfigProjectionResponse:
+        """Build the node-config projection from the authoritative workflow store.
+
+        Workflow list/detail endpoints already resolve database records
+        asynchronously. Reading this projection from the process-local draft
+        cache made one page load issue a contradictory 404 for a workflow that
+        had just been listed.
+        """
+        if self._workflow_store is not None:
+            workflow, _owner_user_id, _tenant_id, _updated_at = (
+                await self._workflow_store.get_workflow_from_repository(workflow_id)
+            )
+        else:
+            workflow = self._get_workflow_draft(workflow_id)
         return StrategyStudioWorkflowNodeConfigProjectionResponse(
             workflowId=workflow.workflow_id,
             nodes=[

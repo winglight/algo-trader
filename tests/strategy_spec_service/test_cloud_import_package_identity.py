@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Mapping
 
 import httpx
 import pytest
@@ -100,16 +101,46 @@ class _InstallUpdateRepository:
         }
 
 
+@pytest.mark.asyncio
+async def test_remote_workflow_identity_uses_persisted_cloud_workflow_id() -> None:
+    service = StrategySpecService(repository=_InstallUpdateRepository())  # type: ignore[arg-type]
+
+    identity = await service._resolve_remote_workflow_identity(
+        package={"latest_version_id": 15, "package_key": "local-workflow-a"},
+        latest_version={
+            "remote_workflow_id": "workflow-a",
+            "remote_package_key": "cloud-workflow-a",
+        },
+    )
+
+    assert identity == ("workflow-a", "cloud-workflow-a")
+
+
+@pytest.mark.asyncio
+async def test_remote_workflow_identity_does_not_use_spec_metadata_as_cloud_id() -> None:
+    service = StrategySpecService(repository=_InstallUpdateRepository())  # type: ignore[arg-type]
+
+    identity = await service._resolve_remote_workflow_identity(
+        package={"latest_version_id": 15, "package_key": "local-workflow-a"},
+        latest_version={"remote_package_key": "cloud-workflow-a"},
+    )
+
+    assert identity == "local cloud workflow link is missing; re-import the workflow from Cloud Specs"
+
+
 class _CloudWorkflowListService(StrategySpecService):
     def __init__(self) -> None:
         super().__init__()
         self.cloud_base_url: str | None = None
+        self.cloud_request_headers: dict[str, str] | None = None
 
     async def list_cloud_workflows(
         self,
         cloud_base_url: str | None = None,
+        cloud_request_headers: Mapping[str, str] | None = None,
     ) -> StrategySpecCloudWorkflowListResponse:
         self.cloud_base_url = cloud_base_url
+        self.cloud_request_headers = dict(cloud_request_headers or {})
         return StrategySpecCloudWorkflowListResponse(items=[])
 
 
@@ -219,6 +250,30 @@ def test_cloud_workflow_list_route_uses_gateway_header() -> None:
     assert response.status_code == 200
     assert response.json() == {"items": []}
     assert service.cloud_base_url == "http://127.0.0.1:8200"
+    assert service.cloud_request_headers is not None
+    assert service.cloud_request_headers["x-ati-cloud-gateway-url"] == "http://127.0.0.1:8200"
+
+
+@pytest.mark.asyncio
+async def test_cloud_workflow_list_uses_the_request_bound_session() -> None:
+    service = StrategySpecService()
+    captured_cookie: list[str | None] = []
+
+    async def _fetch_json(client, url, *, error_prefix):  # type: ignore[no-untyped-def]
+        captured_cookie.append(client.headers.get("cookie"))
+        return {"items": []}
+
+    service._fetch_json = _fetch_json  # type: ignore[method-assign]
+
+    await service.list_cloud_workflows(
+        cloud_base_url="http://localhost:8200",
+        cloud_request_headers={
+            "x-ati-cloud-session-token": "bound-session-token",
+            "x-ati-cloud-session-cookie-name": "ati_cloud_session",
+        },
+    )
+
+    assert captured_cookie == ["ati_cloud_session=bound-session-token"]
 
 
 def test_version_bundle_plaintext_routes_are_not_public() -> None:
