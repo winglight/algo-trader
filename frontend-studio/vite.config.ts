@@ -169,7 +169,11 @@ export default defineConfig({
     proxy: {
       '/agents': {
         target: gatewayProxyTarget,
-        changeOrigin: true
+        changeOrigin: true,
+        // Agent dialogs receive LLM completion and run-state updates through
+        // /agents/ws/events.  Without WebSocket proxying, HTTP mutations work
+        // but the dialog cannot receive those server-pushed updates.
+        ws: true
       },
       '/ws/events': {
         target: gatewayProxyTarget,

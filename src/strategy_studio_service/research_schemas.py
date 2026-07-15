@@ -107,6 +107,7 @@ class StudioResearchCollectRunSummary(BaseModel):
 
     run_id: str = Field(alias="runId")
     status: str
+    task_type: str | None = Field(default=None, alias="taskType")
     started_at: str | None = Field(default=None, alias="startedAt")
     finished_at: str | None = Field(default=None, alias="finishedAt")
     sources_requested: list[str] = Field(default_factory=list, alias="sourcesRequested")

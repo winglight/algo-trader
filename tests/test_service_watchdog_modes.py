@@ -632,6 +632,7 @@ def test_run_once_restarts_after_service_seen_healthy(monkeypatch) -> None:
 
     monkeypatch.setattr(service_watchdog, "_check_health", _fake_check)
     monkeypatch.setattr(service_watchdog, "_restart_service", _fake_restart)
+    monkeypatch.setattr(service_watchdog, "_license_allows_target_restart", lambda _target: True)
 
     for _ in range(4):
         asyncio.run(
@@ -778,6 +779,7 @@ def test_run_once_restarts_only_one_service_per_cycle(monkeypatch) -> None:
 
     monkeypatch.setattr(service_watchdog, "_check_health", _fake_check)
     monkeypatch.setattr(service_watchdog, "_restart_service", _fake_restart)
+    monkeypatch.setattr(service_watchdog, "_license_allows_target_restart", lambda _target: True)
 
     asyncio.run(
         service_watchdog._run_once(

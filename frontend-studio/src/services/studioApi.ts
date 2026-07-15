@@ -2110,6 +2110,7 @@ export interface StudioResearchCollectRunItem {
 export interface StudioResearchCollectRun {
   runId: string;
   status: string;
+  taskType?: string | null;
   startedAt?: string | null;
   finishedAt?: string | null;
   sourcesRequested: string[];

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from src.strategy_studio_service.research_schemas import (
     StudioResearchActionRequest,
+    StudioResearchCollectRunSummary,
     StudioResearchGenerateWorkflowRequest,
     StudioResearchInputRequest,
     StudioResearchSettings,
@@ -182,6 +183,7 @@ def test_research_vectorization_guard_accepts_machine_executable_dsl() -> None:
 def test_collect_run_response_payload_strips_legacy_scope_fields() -> None:
     payload = _collect_run_response_payload({
         "runId": "collect_test",
+        "taskType": "subtitles",
         "tenantId": "tenant_admin",
         "contextId": "guest-default-context",
         "workspaceId": "guest-default-workspace",
@@ -195,11 +197,22 @@ def test_collect_run_response_payload_strips_legacy_scope_fields() -> None:
 
     assert payload == {
         "runId": "collect_test",
+        "taskType": "subtitles",
         "status": "completed",
         "sourcesRequested": ["github"],
         "items": [],
         "logs": [],
     }
+
+
+def test_collect_run_summary_accepts_task_type_for_display() -> None:
+    summary = StudioResearchCollectRunSummary.model_validate({
+        "runId": "subtitles_test",
+        "status": "completed",
+        "taskType": "subtitles",
+    })
+
+    assert summary.task_type == "subtitles"
 
 
 def test_batch_run_summary_payload_strips_legacy_workspace_fields() -> None:

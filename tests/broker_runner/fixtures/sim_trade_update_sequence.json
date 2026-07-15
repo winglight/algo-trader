@@ -1,0 +1,30 @@
+[
+  {
+    "client_order_id": "baseline-client-1",
+    "filled": 0.0,
+    "remaining": 2.0,
+    "source": "trade.placeOrder",
+    "status": "Submitted"
+  },
+  {
+    "client_order_id": "baseline-client-1",
+    "filled": 2.0,
+    "remaining": 0.0,
+    "source": "orderStatusEvent",
+    "status": "Filled"
+  },
+  {
+    "client_order_id": "baseline-client-1",
+    "filled": 2.0,
+    "remaining": 0.0,
+    "source": "execDetailsEvent",
+    "status": "Filled"
+  },
+  {
+    "client_order_id": "baseline-client-1",
+    "filled": 2.0,
+    "remaining": 0.0,
+    "source": "commissionReportEvent",
+    "status": "Filled"
+  }
+]
