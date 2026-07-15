@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
-from src.broker_adapters.ibkr_paper.adapter import IBKRPaperAdapter
+from src.broker_adapters.ibkr_paper.adapter import IBKRPaperAdapter, _map_ib_order_result
 from src.common.broker.dto import OptionOrderRequest
 from src.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
 
@@ -137,6 +138,46 @@ class _FakeStream:
 
     async def __anext__(self):
         raise StopAsyncIteration
+
+
+def test_ib_initial_empty_inactive_ack_remains_non_terminal_until_update() -> None:
+    result = _map_ib_order_result(
+        SimpleNamespace(
+            order_id=17617,
+            perm_id=None,
+            status="Inactive",
+            filled=0,
+            remaining=0,
+            avg_fill_price=None,
+            contract={"symbol": "MNQ"},
+            rejection_reason=None,
+        ),
+        open_close="O",
+    )
+
+    assert result.status == "PendingSubmit"
+    assert result.adapter_metadata["diagnostics"] == {
+        "initialNativeStatus": "Inactive"
+    }
+
+
+def test_ib_initial_blank_ack_remains_non_terminal_until_update() -> None:
+    result = _map_ib_order_result(
+        SimpleNamespace(
+            order_id=17624,
+            perm_id=None,
+            status="",
+            filled=0,
+            remaining=0,
+            avg_fill_price=None,
+            contract={"symbol": "MNQ"},
+            rejection_reason=None,
+        ),
+        open_close="O",
+    )
+
+    assert result.status == "PendingSubmit"
+    assert result.adapter_metadata["diagnostics"] == {"initialNativeStatus": ""}
 
 
 @pytest.mark.asyncio

@@ -186,6 +186,7 @@ def _is_invalid_historical_datetime_error(code: int | None, message: Any) -> boo
 
 _MARKET_DEPTH_PERMISSION_ERROR_CODES = {10089, 10092, 309}
 _ORDER_REJECTION_ERROR_CODES = {201}
+IBKR_ADAPTER_ID = "ibkr_paper"
 
 
 class IBAsyncClient:
@@ -1315,7 +1316,7 @@ class IBAsyncClient:
         """Cancel an existing order using its IB identifier."""
 
         try:
-            ib_order_id = int(str(order_id))
+            adapter_order_id = int(str(order_id))
         except (TypeError, ValueError) as exc:
             raise IBOrderError("Invalid order identifier for cancellation") from exc
 
@@ -1338,12 +1339,100 @@ class IBAsyncClient:
             try:
                 cancel_by_id = getattr(ib, "cancelOrderById", None)
                 if callable(cancel_by_id):
-                    cancel_by_id(ib_order_id)
+                    cancel_by_id(adapter_order_id)
                 else:
-                    order = Order()
-                    order.orderId = ib_order_id  # type: ignore[attr-defined]
-                    ib.cancelOrder(order)
+                    trades: list[Any] = []
+                    open_trades = getattr(ib, "openTrades", None)
+                    if callable(open_trades):
+                        trades = list(open_trades() or [])
+                    matching_order = next(
+                        (
+                            getattr(trade, "order", None)
+                            for trade in trades
+                            if str(getattr(getattr(trade, "order", None), "orderId", ""))
+                            == str(adapter_order_id)
+                        ),
+                        None,
+                    )
+                    if matching_order is None:
+                        request_open_orders = getattr(ib, "reqOpenOrdersAsync", None)
+                        if callable(request_open_orders):
+                            trades = list(await request_open_orders() or [])
+                            matching_order = next(
+                                (
+                                    getattr(trade, "order", None)
+                                    for trade in trades
+                                    if str(
+                                        getattr(
+                                            getattr(trade, "order", None),
+                                            "orderId",
+                                            "",
+                                        )
+                                    )
+                                    == str(adapter_order_id)
+                                ),
+                                None,
+                            )
+                    if matching_order is None:
+                        raise IBOrderError(
+                            f"Open IB order {adapter_order_id} was not found for cancellation"
+                        )
+                    ib.cancelOrder(matching_order)
+                request_open_orders = getattr(ib, "reqOpenOrdersAsync", None)
+                deadline = time.monotonic() + 8.0
+                absent_since: float | None = None
+                last_status = ""
+                while True:
+                    await asyncio.sleep(0.2)
+                    if callable(request_open_orders):
+                        open_trades = list(await request_open_orders() or [])
+                    else:
+                        current_open_trades = getattr(ib, "openTrades", None)
+                        if not callable(current_open_trades):
+                            raise IBOrderError(
+                                "IB client cannot verify cancellation because open orders are unavailable"
+                            )
+                        open_trades = list(current_open_trades() or [])
+                    matching_trade = next(
+                        (
+                            trade
+                            for trade in open_trades
+                            if str(getattr(getattr(trade, "order", None), "orderId", ""))
+                            == str(adapter_order_id)
+                        ),
+                        None,
+                    )
+                    if matching_trade is None:
+                        if absent_since is None:
+                            absent_since = time.monotonic()
+                        if time.monotonic() - absent_since >= 2.0:
+                            return
+                        if time.monotonic() >= deadline:
+                            raise IBOrderError(
+                                f"IB order {adapter_order_id} cancellation did not remain absent"
+                            )
+                        continue
+                    absent_since = None
+                    last_status = str(
+                        getattr(getattr(matching_trade, "orderStatus", None), "status", "")
+                        or ""
+                    )
+                    if last_status.strip().lower() == "filled":
+                        raise IBOrderError(
+                            f"IB order {adapter_order_id} filled before cancellation was confirmed"
+                        )
+                    if time.monotonic() >= deadline:
+                        error_summary = "; ".join(
+                            f"{code or 'unknown'}:{message}" for code, message in captured
+                        )
+                        detail = f"; IB errors: {error_summary}" if error_summary else ""
+                        raise IBOrderError(
+                            f"IB order {adapter_order_id} cancellation was not confirmed "
+                            f"(last_status={last_status or 'unknown'}){detail}"
+                        )
             except Exception as exc:  # pragma: no cover - runtime failure
+                if isinstance(exc, IBOrderError):
+                    raise
                 raise IBOrderError("Failed to cancel order") from exc
             finally:
                 if handler is not None and error_event is not None:
@@ -1358,7 +1447,7 @@ class IBAsyncClient:
                             extra={
                                 "event": "ib.cancel.error",
                                 "payload": {
-                                    "order_id": ib_order_id,
+                                    "order_id": adapter_order_id,
                                     "errors": [{"code": code, "message": msg} for code, msg in captured],
                                 },
                             },
@@ -1407,7 +1496,10 @@ class IBAsyncClient:
                             _effective_report_pnl_value(commission_report, "unrealized"),
                         )
                     update = TradeUpdate(
-                        ib_order_id=_safe_get(order, "orderId") or _safe_get(status, "orderId"),
+                        adapter_id=IBKR_ADAPTER_ID,
+                        adapter_order_id=_safe_get(order, "orderId") or _safe_get(status, "orderId"),
+                        adapter_order_ref=(str(_safe_get(order, "permId")) if _safe_get(order, "permId") not in (None, "") else None),
+                        adapter_metadata={"schemaVersion": 1, "native": {"openClose": str(_safe_get(order, "openClose") or "")}},
                         status=getattr(status, "status", None),
                         filled=_optional_float(getattr(status, "filled", None)),
                         remaining=_optional_float(getattr(status, "remaining", None)),
@@ -1516,7 +1608,11 @@ class IBAsyncClient:
 
                 updates.append(
                     TradeUpdate(
-                        ib_order_id=order_id,
+                        adapter_id=IBKR_ADAPTER_ID,
+                        adapter_order_id=order_id,
+                        adapter_order_ref=(str(_safe_get(execution, "permId")) if _safe_get(execution, "permId") not in (None, "") else None),
+                        adapter_execution_id=(str(_safe_get(execution, "execId")) if _safe_get(execution, "execId") not in (None, "") else None),
+                        adapter_metadata={"schemaVersion": 1, "native": {}},
                         filled=cum_quantity,
                         avg_fill_price=avg_price,
                         last_fill_price=last_price,
@@ -2537,7 +2633,9 @@ class IBAsyncClient:
                     if misc not in (None, "", {}):
                         reason = f"{reason} ({misc})" if reason else str(misc).strip()
                     update = TradeUpdate(
-                        ib_order_id=order_id,
+                        adapter_id=IBKR_ADAPTER_ID,
+                        adapter_order_id=order_id,
+                        adapter_metadata={"schemaVersion": 1, "native": {}},
                         status="Rejected",
                         rejection_reason=reason or None,
                         event_time=datetime.now(timezone.utc),
@@ -2846,7 +2944,10 @@ class IBAsyncClient:
             if status is None and order is None:
                 return
             update = TradeUpdate(
-                ib_order_id=_safe_get(order, "orderId") or _safe_get(status, "orderId"),
+                adapter_id=IBKR_ADAPTER_ID,
+                adapter_order_id=_safe_get(order, "orderId") or _safe_get(status, "orderId"),
+                adapter_order_ref=(str(_safe_get(order, "permId")) if _safe_get(order, "permId") not in (None, "") else None),
+                adapter_metadata={"schemaVersion": 1, "native": {"openClose": str(_safe_get(order, "openClose") or "")}},
                 status=getattr(status, "status", None),
                 filled=_optional_float(getattr(status, "filled", None)),
                 remaining=_optional_float(getattr(status, "remaining", None)),
@@ -2901,7 +3002,9 @@ class IBAsyncClient:
         }
 
         update = TradeUpdate(
-            ib_order_id=order_id,
+            adapter_id=IBKR_ADAPTER_ID,
+            adapter_order_id=order_id,
+            adapter_metadata={"schemaVersion": 1, "native": {}},
             status=str(status) if status is not None else None,
             filled=_optional_float(filled),
             remaining=_optional_float(remaining),
@@ -3044,8 +3147,8 @@ class IBAsyncClient:
         )
         if update is None:
             return
-        if update.ib_order_id is None:
-            update.ib_order_id = order_id
+        if update.adapter_order_id is None:
+            update.adapter_order_id = order_id
         if update.filled is None:
             update.filled = cum_quantity
         if update.avg_fill_price is None:
@@ -3526,9 +3629,9 @@ def _trade_to_update(
         commission_report if commission_report is not None else getattr(trade, "commissionReport", None)
     )
 
-    ib_order_id_raw = _safe_get(order, "orderId") or _safe_get(status, "orderId")
-    ib_order_id_int = _optional_int(ib_order_id_raw)
-    ib_order_id = ib_order_id_int if ib_order_id_int is not None else ib_order_id_raw
+    adapter_order_id_raw = _safe_get(order, "orderId") or _safe_get(status, "orderId")
+    adapter_order_id_int = _optional_int(adapter_order_id_raw)
+    adapter_order_id = adapter_order_id_int if adapter_order_id_int is not None else adapter_order_id_raw
 
     client_order_id: str | None = None
     client_ref = _safe_get(order, "orderRef") or _safe_get(order, "clientOrderId")
@@ -3536,7 +3639,14 @@ def _trade_to_update(
         client_order_id = str(client_ref)
 
     update = TradeUpdate(
-        ib_order_id=ib_order_id,
+        adapter_id=IBKR_ADAPTER_ID,
+        adapter_order_id=adapter_order_id,
+        adapter_order_ref=(str(_safe_get(order, "permId")) if _safe_get(order, "permId") not in (None, "") else None),
+        adapter_execution_id=(str(_safe_get(getattr(fill, "execution", None), "execId")) if fill is not None and _safe_get(getattr(fill, "execution", None), "execId") not in (None, "") else None),
+        adapter_metadata={
+            "schemaVersion": 1,
+            "native": {"openClose": str(_safe_get(order, "openClose") or "")},
+        },
         status=_safe_get(status, "status"),
         filled=_optional_float(_safe_get(status, "filled")),
         remaining=_optional_float(_safe_get(status, "remaining")),
@@ -3624,6 +3734,23 @@ def _trade_to_update(
             deduped.append(text)
         if deduped:
             update.rejection_reason = "; ".join(deduped)
+
+    status_text = str(update.status or "").strip().lower()
+    if (
+        source in {"trade.placeOrder", "trade.orderStatusEvent", "orderStatusEvent"}
+        and status_text in {"", "inactive"}
+        and update.rejection_reason is None
+        and abs(float(update.filled or 0.0)) <= 1e-12
+        and abs(float(update.remaining or 0.0)) <= 1e-12
+        and fill is None
+    ):
+        update.status = "PendingSubmit"
+        metadata = dict(update.adapter_metadata or {})
+        diagnostics = dict(metadata.get("diagnostics") or {})
+        diagnostics["initialNativeStatus"] = str(_safe_get(status, "status") or "")
+        metadata["diagnostics"] = diagnostics
+        metadata.setdefault("extensions", {})
+        update.adapter_metadata = metadata
 
     if _commission_report_has_effective_values(commission_report_data):
         update.commission = _add_optional_numbers(
@@ -3778,7 +3905,11 @@ def _build_execution_update(
         }
 
     return TradeUpdate(
-        ib_order_id=order_id,
+        adapter_id=IBKR_ADAPTER_ID,
+        adapter_order_id=order_id,
+        adapter_order_ref=(str(_safe_get(execution, "permId")) if _safe_get(execution, "permId") not in (None, "") else None),
+        adapter_execution_id=(str(_safe_get(execution, "execId")) if _safe_get(execution, "execId") not in (None, "") else None),
+        adapter_metadata={"schemaVersion": 1, "native": {}},
         filled=cum_quantity,
         avg_fill_price=avg_price,
         last_fill_price=last_price,

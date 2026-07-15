@@ -14,6 +14,7 @@ from src.orders.routes.orders import (
 
 def test_build_pnl_calendar_trade_sets_buy_sell_from_order_side() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=123,
         symbol="MNQ",
         side=OrderSide.SELL,
@@ -29,6 +30,7 @@ def test_build_pnl_calendar_trade_sets_buy_sell_from_order_side() -> None:
 
 def test_build_pnl_calendar_trade_exposes_backend_net_roi() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=123,
         symbol="MNQ",
         side=OrderSide.SELL,
@@ -48,6 +50,7 @@ def test_build_pnl_calendar_overview_populates_group_roi_from_backend() -> None:
     executed_at = datetime(2026, 4, 24, 14, 30, tzinfo=timezone.utc)
     records = [
         OrderRecord(
+            adapter_id="ibkr_paper",
             id=1,
             symbol="MNQ",
             side=OrderSide.BUY,
@@ -58,6 +61,7 @@ def test_build_pnl_calendar_overview_populates_group_roi_from_backend() -> None:
             executed_at=executed_at,
         ),
         OrderRecord(
+            adapter_id="ibkr_paper",
             id=2,
             symbol="MNQ",
             side=OrderSide.SELL,

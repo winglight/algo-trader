@@ -121,6 +121,7 @@ async def test_manual_sync_does_not_schedule_timed_followup_when_metrics_missing
         calls.append(dict(kwargs))
         return [
             OrderRecord(
+                adapter_id="ibkr_paper",
                 id=7295,
                 symbol="MNQ",
                 status=OrderStatus.FILLED,
@@ -145,6 +146,7 @@ async def test_manual_sync_does_not_schedule_timed_followup_when_metrics_missing
 @pytest.mark.asyncio
 async def test_filled_flush_does_not_call_manual_sync_when_trade_metrics_missing(monkeypatch):
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=91,
         symbol="MNQ",
         side=OrderSide.SELL,
@@ -178,7 +180,8 @@ async def test_filled_flush_does_not_call_manual_sync_when_trade_metrics_missing
         },
         datetime.now(timezone.utc),
         TradeUpdate(
-            ib_order_id="206",
+            adapter_id="ibkr_paper",
+            adapter_order_id="206",
             status="Filled",
             filled=1.0,
             remaining=0.0,

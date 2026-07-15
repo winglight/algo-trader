@@ -2501,7 +2501,6 @@ class StrategySpecService:
                 "exitOrderId": order.get("id"),
                 "exitExecutedAt": executed_at.isoformat(),
                 "positionEffect": order.get("position_effect"),
-                "ibOpenClose": order.get("ib_open_close"),
             },
         )
 
@@ -10007,7 +10006,6 @@ class StrategySpecService:
             "commission": self._coerce_float(pick("commission")),
             "intentType": self._string_or_none(pick("intent_type")),
             "positionEffect": self._string_or_none(pick("position_effect", "positionEffect")),
-            "ibOpenClose": self._string_or_none(pick("ib_open_close", "ibOpenClose", "openClose")),
             "intentId": self._string_or_none(pick("intent_id", "intentId")),
             "signalNodeId": self._string_or_none(pick("signal_node_id", "signalNodeId")),
             "eeRuleId": self._string_or_none(pick("ee_rule_id", "rule_id", "ruleId")),

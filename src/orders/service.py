@@ -18,6 +18,10 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
 
 import httpx
+from algo_trader_broker_sdk.metadata import (
+    empty_adapter_metadata,
+    validate_adapter_metadata,
+)
 
 from src.common.runtime_control import invoke_runtime_action
 from src.common.broker import (
@@ -243,7 +247,6 @@ class OrderSubmission:
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
-    ib_open_close: str | None = None
     position_effect: PositionEffect | str | None = None
     package_id: int | None = None
     package_version_id: int | None = None
@@ -318,7 +321,9 @@ class _TradeMatchContext:
 
 @dataclass(slots=True)
 class _ExecutionFill:
-    exec_id: str
+    adapter_id: str
+    adapter_execution_id: str
+    adapter_metadata: Mapping[str, Any]
     fill_time: datetime
     quantity: float | None = None
     price: float | None = None
@@ -365,7 +370,7 @@ class OrderExecutionService:
         self._last_trade_event: dict[int, datetime] = {}
         self._fill_marker_cache: dict[int, OrderedDict[str, None]] = {}
         self._fill_marker_capacity = 32
-        self._exec_match_cache: OrderedDict[str, int] = OrderedDict()
+        self._exec_match_cache: OrderedDict[tuple[str, str], int] = OrderedDict()
         self._exec_match_capacity = 512
         self._contextual_match_window = timedelta(minutes=20)
         self._contextual_match_window_cap = timedelta(hours=2)
@@ -632,7 +637,7 @@ class OrderExecutionService:
             return False
         return True
 
-    async def _can_reassign_ib_order_id(
+    async def _can_reassign_adapter_order_id(
         self,
         *,
         existing: OrderRecord,
@@ -642,7 +647,7 @@ class OrderExecutionService:
         if existing.id is None or target.id is None:
             return False
 
-        existing_identifier = self._normalise_identifier(existing.ib_order_id)
+        existing_identifier = self._normalise_identifier(existing.adapter_order_id)
         if existing_identifier is None or existing_identifier != identifier:
             return False
 
@@ -672,7 +677,7 @@ class OrderExecutionService:
                 OrderStatus.UNKNOWN,
                 OrderStatus.FILLED,
             }
-            and self._normalise_identifier(target.ib_perm_id) is None
+            and self._normalise_identifier(target.adapter_order_ref) is None
             and existing_time is not None
             and target_time is not None
             and (target_time - existing_time).total_seconds() >= 1800
@@ -717,12 +722,12 @@ class OrderExecutionService:
         identifier: str,
         target_perm_id: str | None = None,
     ) -> str | None:
-        """Return a reason when a conflicting IB order id can be safely reused."""
+        """Return a reason when a conflicting adapter order id can be safely reused."""
 
         if existing.id is None or target.id is None or existing.id == target.id:
             return None
 
-        existing_identifier = self._normalise_identifier(existing.ib_order_id)
+        existing_identifier = self._normalise_identifier(existing.adapter_order_id)
         if existing_identifier is None or existing_identifier != identifier:
             return None
 
@@ -731,8 +736,8 @@ class OrderExecutionService:
         if existing_account and target_account and existing_account != target_account:
             return None
 
-        existing_perm = self._normalise_identifier(existing.ib_perm_id)
-        target_perm = self._normalise_identifier(target_perm_id or target.ib_perm_id)
+        existing_perm = self._normalise_identifier(existing.adapter_order_ref)
+        target_perm = self._normalise_identifier(target_perm_id or target.adapter_order_ref)
         target_client = self._normalise_identifier(target.client_order_id)
         active_target_statuses = {
             OrderStatus.SUBMITTED,
@@ -748,7 +753,7 @@ class OrderExecutionService:
             OrderStatus.INACTIVE,
         }
         if target.status not in active_target_statuses:
-            # Filled updates can arrive before ib_order_id has been rebound to
+            # Filled updates can arrive before adapter_order_id has been rebound to
             # the new order; allow reassignment when permId confirms identity.
             if not (target_perm is not None and target.status in terminal_statuses):
                 return None
@@ -916,8 +921,8 @@ class OrderExecutionService:
                 threshold = timedelta(seconds=self._zombie_age_threshold)
 
                 for order in open_orders:
-                    # Skip if we have a broker ID - it's being managed by IB
-                    if order.ib_order_id:
+                    # Skip if we have a native ID; the active adapter owns its lifecycle.
+                    if order.adapter_order_id:
                         continue
 
                     # Skip if not in a submitted/pending state
@@ -1068,18 +1073,23 @@ class OrderExecutionService:
         return event_time < cutoff, event_time, cutoff
 
     def _release_exec_match(
-        self, exec_id: str | None, *, expected_order_id: int | None = None
+        self,
+        adapter_id: str,
+        adapter_execution_id: str | None,
+        *,
+        expected_order_id: int | None = None,
     ) -> None:
-        if not exec_id:
+        if not adapter_execution_id:
             return
-        current = self._exec_match_cache.get(exec_id)
+        cache_key = (adapter_id, adapter_execution_id)
+        current = self._exec_match_cache.get(cache_key)
         if (
             expected_order_id is not None
             and current is not None
             and current != expected_order_id
         ):
             return
-        self._exec_match_cache.pop(exec_id, None)
+        self._exec_match_cache.pop(cache_key, None)
 
     @staticmethod
     def _boolish(value: Any) -> bool | None:
@@ -1179,14 +1189,14 @@ class OrderExecutionService:
             commission_report: Mapping[str, Any] | None,
         ) -> str | None:
             if isinstance(commission_report, Mapping):
-                exec_id = _stringify(commission_report.get("execId"))
-                if exec_id:
-                    return f"commission:{exec_id}"
+                adapter_execution_id = _stringify(commission_report.get("execId"))
+                if adapter_execution_id:
+                    return f"commission:{adapter_execution_id}"
 
             if isinstance(execution, Mapping):
-                exec_id = _stringify(execution.get("execId"))
-                if exec_id:
-                    return f"execution:{exec_id}"
+                adapter_execution_id = _stringify(execution.get("execId"))
+                if adapter_execution_id:
+                    return f"execution:{adapter_execution_id}"
 
                 perm_id = _stringify(execution.get("permId"))
                 if perm_id:
@@ -1290,37 +1300,6 @@ class OrderExecutionService:
         }
         return aliases.get(text)
 
-    def _normalise_ib_open_close(self, value: Any) -> str | None:
-        text = str(value or "").strip().upper()
-        if not text:
-            return None
-        if text in {"O", "OPEN"}:
-            return "O"
-        if text in {"C", "CLOSE", "CLOSED"}:
-            return "C"
-        return text[:16]
-
-    def _position_effect_from_ib_open_close(self, value: Any) -> PositionEffect | None:
-        token = self._normalise_ib_open_close(value)
-        if token == "O":
-            return PositionEffect.OPEN
-        if token == "C":
-            return PositionEffect.CLOSE
-        return None
-
-    def _ib_open_close_from_position_effect(
-        self, effect: PositionEffect | None
-    ) -> str | None:
-        if effect is PositionEffect.OPEN:
-            return "O"
-        if effect in {
-            PositionEffect.CLOSE,
-            PositionEffect.REDUCE,
-            PositionEffect.REVERSE,
-        }:
-            return "C"
-        return None
-
     def _infer_position_effect_from_order_payload(
         self,
         order: OrderRecord,
@@ -1330,9 +1309,6 @@ class OrderExecutionService:
         explicit = self._normalise_position_effect(order.position_effect)
         if explicit is not None:
             return explicit
-        from_ib = self._position_effect_from_ib_open_close(order.ib_open_close)
-        if from_ib is not None:
-            return from_ib
         for container in self._iter_order_payload_mappings(order):
             from_payload = self._normalise_position_effect(
                 self._metadata_text(
@@ -1347,13 +1323,6 @@ class OrderExecutionService:
             )
             if from_payload is not None:
                 return from_payload
-            from_ib_payload = self._position_effect_from_ib_open_close(
-                self._metadata_text(
-                    container, "ib_open_close", "ibOpenClose", "openClose"
-                )
-            )
-            if from_ib_payload is not None:
-                return from_ib_payload
             execution_kind = self._metadata_text(
                 container, "execution_kind", "executionKind"
             )
@@ -1732,9 +1701,6 @@ class OrderExecutionService:
         metadata_position_effect = self._metadata_text(
             metadata, "position_effect", "positionEffect"
         )
-        metadata_ib_open_close = self._metadata_text(
-            metadata, "ib_open_close", "ibOpenClose", "openClose"
-        )
         metadata_account = self._metadata_text(metadata, "account")
         metadata_exchange = self._metadata_text(metadata, "exchange")
         metadata_currency = self._metadata_text(metadata, "currency")
@@ -1886,8 +1852,6 @@ class OrderExecutionService:
                 "last_trade_date": last_trade_date,
                 "position_effect": metadata_position_effect,
                 "positionEffect": metadata_position_effect,
-                "ib_open_close": metadata_ib_open_close,
-                "ibOpenClose": metadata_ib_open_close,
                 "package_id": package_id,
                 "package_version_id": package_version_id,
                 "deployment_id": deployment_id,
@@ -1909,7 +1873,6 @@ class OrderExecutionService:
             decision_trace_id=intent.trace.decision_trace_id,
             sim_run_id=metadata_sim_run_id,
             exec_plan_id=metadata_exec_plan_id,
-            ib_open_close=metadata_ib_open_close,
             position_effect=metadata_position_effect,
             package_id=package_id,
             package_version_id=package_version_id,
@@ -2128,15 +2091,6 @@ class OrderExecutionService:
         submission.exchange = normalized_payload.get("exchange")
         submission.currency = normalized_payload.get("currency")
 
-        if await self._broker_adapter_is_simulated():
-            raise OrderExecutionError(
-                "Sim broker adapter orders are not persisted to the live orders database; "
-                "switch broker_runner to an IB adapter before submitting orders."
-            )
-
-        # Global risk gate check from Redis
-        await self._enforce_global_risk_gate(submission)
-
         command_id = _truncate_varchar(
             self._normalise_identifier(submission.command_id)
         )
@@ -2153,6 +2107,16 @@ class OrderExecutionService:
                     },
                 )
                 return existing
+
+        active_adapter_id, adapter_environment = await self._active_adapter_identity()
+        if active_adapter_id == "sim" or adapter_environment == "SIMULATED":
+            raise OrderExecutionError(
+                "Sim broker adapter orders are not persisted to the live orders database; "
+                "switch broker_runner to a configured paper/live adapter before submitting orders."
+            )
+
+        # Global risk gate check from Redis
+        await self._enforce_global_risk_gate(submission)
 
         try:
             quantity = float(submission.quantity)
@@ -2179,20 +2143,10 @@ class OrderExecutionService:
         raw_effect = raw_payload_for_effect.get(
             "position_effect"
         ) or raw_payload_for_effect.get("positionEffect")
-        raw_ib_open_close = (
-            submission.ib_open_close
-            or raw_payload_for_effect.get("ib_open_close")
-            or raw_payload_for_effect.get("ibOpenClose")
-            or raw_payload_for_effect.get("openClose")
-        )
         submission.position_effect = (
             self._normalise_position_effect(submission.position_effect)
             or self._normalise_position_effect(raw_effect)
-            or self._position_effect_from_ib_open_close(raw_ib_open_close)
         )
-        submission.ib_open_close = self._normalise_ib_open_close(
-            raw_ib_open_close
-        ) or self._ib_open_close_from_position_effect(submission.position_effect)
 
         if order_type not in {
             OrderType.MARKET,
@@ -2260,6 +2214,7 @@ class OrderExecutionService:
                 exchange,
                 tif,
                 now,
+                active_adapter_id,
             )
         except Exception as exc:
             LOGGER.exception(
@@ -2334,7 +2289,7 @@ class OrderExecutionService:
         exchange: str,
         currency: str,
         tif: str,
-        ib_order_id: int | None = None,
+        adapter_order_id: str | None = None,
     ) -> OrderResult:
         client = await self._ensure_ib_client()
         if sec_type == "FUT":
@@ -2356,8 +2311,8 @@ class OrderExecutionService:
                 tif=tif,
                 account=submission.account,
                 client_order_id=submission.client_order_id,
-                open_close=submission.ib_open_close,
-                order_id=ib_order_id,
+                position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
+                adapter_order_id=adapter_order_id,
             )
             return await client.place_future_order(request)
         if sec_type == "OPT":
@@ -2381,8 +2336,8 @@ class OrderExecutionService:
                 account=submission.account,
                 client_order_id=submission.client_order_id,
                 outside_rth=submission.outside_rth,
-                open_close=submission.ib_open_close,
-                order_id=ib_order_id,
+                position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
+                adapter_order_id=adapter_order_id,
             )
             return await client.place_option_order(request)
         request = StockOrderRequest(
@@ -2399,8 +2354,8 @@ class OrderExecutionService:
             account=submission.account,
             client_order_id=submission.client_order_id,
             outside_rth=submission.outside_rth,
-            open_close=submission.ib_open_close,
-            order_id=ib_order_id,
+            position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
+            adapter_order_id=adapter_order_id,
         )
         return await client.place_stock_order(request)
 
@@ -2408,7 +2363,8 @@ class OrderExecutionService:
         self,
         *,
         id: int | None = None,
-        ib_order_id: str | None = None,
+        adapter_id: str | None = None,
+        adapter_order_id: str | None = None,
         client_order_id: str | None = None,
         stop_price: float,
         reason: str | None = None,
@@ -2417,11 +2373,15 @@ class OrderExecutionService:
 
         if stop_price is None or not math.isfinite(float(stop_price)):
             raise OrderExecutionError("stop_price must be a finite number")
-        if not any((id, ib_order_id, client_order_id)):
-            raise OrderExecutionError("at least one order identifier must be provided")
+        adapter_pair = bool(adapter_id and adapter_order_id)
+        if bool(adapter_id) != bool(adapter_order_id):
+            raise OrderExecutionError("adapter_id and adapter_order_id must be provided together")
+        if sum((id is not None, client_order_id is not None, adapter_pair)) != 1:
+            raise OrderExecutionError("exactly one order identifier must be provided")
         order = await self._repository.get_by_identifiers(
             id=id,
-            ib_order_id=ib_order_id,
+            adapter_id=adapter_id,
+            adapter_order_id=adapter_order_id,
             client_order_id=client_order_id,
         )
         if order is None:
@@ -2454,10 +2414,7 @@ class OrderExecutionService:
             raise OrderIdentifierUnavailableError(
                 f"order {order.id} has no broker identifier for stop modification"
             )
-        try:
-            broker_order_id = int(str(identifier))
-        except (TypeError, ValueError) as exc:
-            raise OrderExecutionError("invalid broker order identifier") from exc
+        broker_order_id = str(identifier)
 
         side = self._normalise_side(order.side or order.action)
         sec_type = (order.sec_type or "STK").strip().upper() or "STK"
@@ -2511,7 +2468,6 @@ class OrderExecutionService:
             decision_trace_id=order.decision_trace_id,
             sim_run_id=order.sim_run_id,
             exec_plan_id=order.exec_plan_id,
-            ib_open_close=order.ib_open_close,
             position_effect=order.position_effect,
             package_id=order.package_id,
             package_version_id=order.package_version_id,
@@ -2537,7 +2493,7 @@ class OrderExecutionService:
                 exchange=exchange,
                 currency=currency,
                 tif=tif,
-                ib_order_id=broker_order_id,
+                adapter_order_id=broker_order_id,
             )
         except IBOrderError as exc:
             await self._handle_ib_gateway_failure(exc, context="modify_stop_order")
@@ -2576,7 +2532,8 @@ class OrderExecutionService:
         self,
         *,
         id: int | None = None,
-        ib_order_id: str | int | None = None,
+        adapter_id: str | None = None,
+        adapter_order_id: str | int | None = None,
         client_order_id: str | None = None,
         reason: str | None = None,
         wait_for_identifier: bool = True,
@@ -2590,12 +2547,19 @@ class OrderExecutionService:
                 raise OrderExecutionError("invalid order identifier: id") from exc
         else:
             normalised_id = None
-        normalised_ib = self._normalise_identifier(ib_order_id)
+        normalised_ib = self._normalise_identifier(adapter_order_id)
+        normalised_adapter = self._normalise_identifier(adapter_id)
         normalised_client = self._normalise_identifier(client_order_id)
+        adapter_pair = bool(normalised_adapter and normalised_ib)
+        if bool(normalised_adapter) != bool(normalised_ib):
+            raise OrderExecutionError("adapter_id and adapter_order_id must be provided together")
+        if sum((normalised_id is not None, normalised_client is not None, adapter_pair)) != 1:
+            raise OrderExecutionError("exactly one order identifier must be provided")
 
         record = await self._repository.get_by_identifiers(
             id=normalised_id,
-            ib_order_id=normalised_ib,
+            adapter_id=normalised_adapter,
+            adapter_order_id=normalised_ib,
             client_order_id=normalised_client,
         )
         if record is None or record.is_deleted:
@@ -2603,7 +2567,8 @@ class OrderExecutionService:
                 key: value
                 for key, value in (
                     ("id", normalised_id),
-                    ("ib_order_id", normalised_ib),
+                    ("adapter_id", normalised_adapter),
+                    ("adapter_order_id", normalised_ib),
                     ("client_order_id", normalised_client),
                 )
                 if value is not None
@@ -2698,18 +2663,30 @@ class OrderExecutionService:
                 if not symbol_matches:
                     continue
 
-            open_close = str(order_payload.get("openClose") or "").strip().upper()
             order_ref = str(order_payload.get("orderRef") or "").strip()
-            is_exit_order = open_close == "C" or order_ref.startswith(("risk-", "risk:"))
+            native_identifier = update.adapter_order_id or order_payload.get("orderId")
+            persisted = None
+            if native_identifier not in (None, ""):
+                persisted = await self._repository.get_by_adapter_order_id(
+                    update.adapter_id, str(native_identifier)
+                )
+            effect = self._normalise_position_effect(
+                persisted.position_effect if persisted is not None else None
+            )
+            is_exit_order = effect in {
+                PositionEffect.CLOSE,
+                PositionEffect.REDUCE,
+                PositionEffect.REVERSE,
+            } or order_ref.startswith(("risk-", "risk:"))
             if not is_exit_order:
                 continue
 
-            ib_identifier = update.ib_order_id or order_payload.get("orderId")
+            ib_identifier = update.adapter_order_id or order_payload.get("orderId")
             if ib_identifier in (None, ""):
                 continue
             identifier_text = str(ib_identifier)
             try:
-                await client.cancel_order(int(identifier_text))
+                await client.cancel_order(identifier_text)
             except Exception as exc:
                 failures.append((identifier_text, str(exc) or exc.__class__.__name__))
                 continue
@@ -2717,7 +2694,8 @@ class OrderExecutionService:
             try:
                 await self.handle_trade_update(
                     TradeUpdate(
-                        ib_order_id=ib_identifier,
+                        adapter_id=update.adapter_id,
+                        adapter_order_id=ib_identifier,
                         status=OrderStatus.CANCELLED.value,
                         filled=update.filled,
                         remaining=update.remaining,
@@ -2734,7 +2712,7 @@ class OrderExecutionService:
             except Exception:
                 LOGGER.warning(
                     "Cancelled broker exit order but failed to persist cleanup update",
-                    extra={"ib_order_id": identifier_text},
+                    extra={"adapter_order_id": identifier_text},
                     exc_info=True,
                 )
 
@@ -2995,8 +2973,8 @@ class OrderExecutionService:
                 exec_keys = self._extract_execution_identifiers(update)
                 perm_key = self._extract_perm_identifier(update)
                 LOGGER.info(
-                    "Broker sync skipped update; no matching order (ib_order_id=%s client_order_id=%s)",
-                    update.ib_order_id,
+                    "Broker sync skipped update; no matching order (adapter_order_id=%s client_order_id=%s)",
+                    update.adapter_order_id,
                     update.client_order_id,
                     extra={
                         "orders.update.source": (update.message or {}).get("source")
@@ -3061,7 +3039,7 @@ class OrderExecutionService:
 
         exec_keys = self._extract_execution_identifiers(update)
         for key in exec_keys:
-            cached_id = self._exec_match_cache.get(key)
+            cached_id = self._exec_match_cache.get((update.adapter_id, key))
             if cached_id is None:
                 continue
             candidate = await self._repository.get_by_id(cached_id)
@@ -3078,8 +3056,8 @@ class OrderExecutionService:
                 or (update.unrealized_pnl not in (None, 0))
             ):
                 LOGGER.info(
-                    "Trade update with metrics queued due to missing order match (ib_order_id=%s client_order_id=%s commission=%s realized=%s unrealized=%s)",
-                    update.ib_order_id,
+                    "Trade update with metrics queued due to missing order match (adapter_order_id=%s client_order_id=%s commission=%s realized=%s unrealized=%s)",
+                    update.adapter_order_id,
                     update.client_order_id,
                     update.commission,
                     update.realized_pnl,
@@ -3087,23 +3065,23 @@ class OrderExecutionService:
                 )
             if getattr(update, "suppress_retry", False):
                 LOGGER.debug(
-                    "Discarding suppressed trade update (ib_order_id=%s client_order_id=%s)",
-                    update.ib_order_id,
+                    "Discarding suppressed trade update (adapter_order_id=%s client_order_id=%s)",
+                    update.adapter_order_id,
                     update.client_order_id,
                 )
                 return None
             if _skip_cache:
                 LOGGER.debug(
-                    "Discarding unmatched trade update during replay: ib_order_id=%s client_order_id=%s",
-                    update.ib_order_id,
+                    "Discarding unmatched trade update during replay: adapter_order_id=%s client_order_id=%s",
+                    update.adapter_order_id,
                     update.client_order_id,
                 )
                 return None
 
             cached = await self._cache_trade_update(update)
             LOGGER.debug(
-                "Buffered trade update awaiting matching order: ib_order_id=%s client_order_id=%s cached=%s",
-                update.ib_order_id,
+                "Buffered trade update awaiting matching order: adapter_order_id=%s client_order_id=%s cached=%s",
+                update.adapter_order_id,
                 update.client_order_id,
                 cached,
             )
@@ -3118,7 +3096,9 @@ class OrderExecutionService:
             normalized_perm = self._normalise_identifier(perm_identifier)
             if normalized_perm:
                 assign_to_current = False
-                existing = await self._repository.get_by_ib_perm_id(normalized_perm)
+                existing = await self._repository.get_by_adapter_order_ref(
+                    update.adapter_id, normalized_perm
+                )
                 if existing is not None and existing.id is not None:
                     if order is None or existing.id == order.id:
                         LOGGER.debug(
@@ -3171,11 +3151,11 @@ class OrderExecutionService:
                     try:
                         await self._repository.update_fields(
                             order.id,
-                            {"ib_perm_id": normalized_perm},
+                            {"adapter_order_ref": normalized_perm},
                         )
                     except IntegrityError:
-                        conflict = await self._repository.get_by_ib_perm_id(
-                            normalized_perm
+                        conflict = await self._repository.get_by_adapter_order_ref(
+                            update.adapter_id, normalized_perm
                         )
                         if (
                             conflict is not None
@@ -3198,19 +3178,19 @@ class OrderExecutionService:
                             )
                             if base_update is None:
                                 await self._repository.update_fields(
-                                    conflict.id, {"ib_perm_id": None}
+                                    conflict.id, {"adapter_order_ref": None}
                                 )
                                 await self._repository.update_fields(
-                                    order.id, {"ib_perm_id": normalized_perm}
+                                    order.id, {"adapter_order_ref": normalized_perm}
                                 )
                             else:
                                 await base_update(
-                                    self._repository, conflict.id, {"ib_perm_id": None}
+                                    self._repository, conflict.id, {"adapter_order_ref": None}
                                 )
                                 await base_update(
                                     self._repository,
                                     order.id,
-                                    {"ib_perm_id": normalized_perm},
+                                    {"adapter_order_ref": normalized_perm},
                                 )
                         else:
                             raise
@@ -3223,7 +3203,7 @@ class OrderExecutionService:
         order = await self._replay_cached_updates(
             order,
             (
-                update.ib_order_id,
+                update.adapter_order_id,
                 update.client_order_id,
                 self._extract_perm_identifier(update),
             ),
@@ -3301,6 +3281,7 @@ class OrderExecutionService:
         exchange: str,
         tif: str,
         now: datetime,
+        adapter_id: str,
     ) -> OrderRecord:
         metrics_owner_id = self._resolve_submission_metrics_owner(submission)
         submission.metrics_owner_id = metrics_owner_id
@@ -3367,9 +3348,6 @@ class OrderExecutionService:
         local_symbol_value = _truncate_varchar(submission.local_symbol)
         trading_class_value = _truncate_varchar(submission.trading_class)
         contract_fingerprint_value = _truncate_varchar(submission.contract_fingerprint)
-        ib_open_close_value = _truncate_varchar(
-            self._normalise_ib_open_close(submission.ib_open_close)
-        )
         position_effect_value = self._normalise_position_effect(
             submission.position_effect
         )
@@ -3377,6 +3355,8 @@ class OrderExecutionService:
         record = OrderRecord(
             command_id=command_id_value,
             client_order_id=client_order_id_value,
+            adapter_id=adapter_id,
+            adapter_metadata=empty_adapter_metadata(),
             symbol=submission.symbol,
             action=submission.side.value,
             side=submission.side,
@@ -3391,7 +3371,6 @@ class OrderExecutionService:
             strategy=strategy_value,
             strategy_name=strategy_name_value,
             rule_id=rule_id_value,
-            ib_open_close=ib_open_close_value,
             position_effect=position_effect_value,
             parent_order_id=parent_order_id_value,
             exchange=exchange,
@@ -3504,8 +3483,13 @@ class OrderExecutionService:
             order = current
 
         event_time = datetime.now(timezone.utc)
-        ib_order_id = str(result.order_id) if result.order_id else None
-        ib_perm_id = self._normalise_identifier(getattr(result, "perm_id", None))
+        if result.adapter_id != order.adapter_id:
+            raise OrderExecutionError(
+                f"broker result adapter mismatch: expected {order.adapter_id}, got {result.adapter_id}"
+            )
+        adapter_order_id = self._normalise_identifier(result.adapter_order_id)
+        adapter_order_ref = self._normalise_identifier(result.adapter_order_ref)
+        adapter_metadata = validate_adapter_metadata(result.adapter_metadata)
         original_status = order.status
         result_status = self._coerce_status(result.status)
         status = result_status or OrderStatus.SUBMITTED
@@ -3555,7 +3539,7 @@ class OrderExecutionService:
                 order.id,
                 extra={
                     "orders.id": order.id,
-                    "orders.ib_order_id": ib_order_id,
+                    "orders.adapter_order_id": adapter_order_id,
                     "orders.status": status.value
                     if isinstance(status, OrderStatus)
                     else status,
@@ -3577,9 +3561,10 @@ class OrderExecutionService:
             "price": submission.limit_price,
             "limit_price": submission.limit_price,
             "stop_price": submission.stop_price,
+            "adapter_metadata": adapter_metadata,
         }
-        if ib_perm_id:
-            updates["ib_perm_id"] = ib_perm_id
+        if adapter_order_ref:
+            updates["adapter_order_ref"] = adapter_order_ref
 
         reassigned_snapshot: OrderRecord | None = None
         reassigned_include_metrics = False
@@ -3627,19 +3612,21 @@ class OrderExecutionService:
                     "contract_fingerprint"
                 ] = f"local:{local_symbol_value.strip().upper()}"
 
-        if ib_order_id:
-            # Check if this ib_order_id already exists for a different order
-            existing_order = await self._repository.get_by_ib_order_id(ib_order_id)
+        if adapter_order_id:
+            # Check if this adapter_order_id already exists for a different order
+            existing_order = await self._repository.get_by_adapter_order_id(
+                order.adapter_id, adapter_order_id
+            )
             if existing_order is None or existing_order.id == order.id:
                 # Safe to update: either no existing order or it's the same order
-                updates["ib_order_id"] = ib_order_id
+                updates["adapter_order_id"] = adapter_order_id
             else:
                 if existing_order.id is None:
                     LOGGER.warning(
-                        "Encountered conflict on ib_order_id %s with order lacking primary key; skipping reassignment",
-                        ib_order_id,
+                        "Encountered conflict on adapter_order_id %s with order lacking primary key; skipping reassignment",
+                        adapter_order_id,
                         extra={
-                            "orders.ib_order_id": ib_order_id,
+                            "orders.adapter_order_id": adapter_order_id,
                             "orders.existing_order_id": None,
                             "orders.current_order_id": order.id,
                         },
@@ -3647,7 +3634,7 @@ class OrderExecutionService:
                 else:
                     snapshot = existing_order
                     should_migrate_metrics = False
-                    reset_fields: dict[str, Any] = {"ib_order_id": None}
+                    reset_fields: dict[str, Any] = {"adapter_order_id": None}
                     if should_migrate_metrics:
                         reset_fields.update(
                             {
@@ -3658,25 +3645,25 @@ class OrderExecutionService:
                                 "unrealized_pnl": None,
                             }
                         )
-                    can_reassign = await self._can_reassign_ib_order_id(
+                    can_reassign = await self._can_reassign_adapter_order_id(
                         existing=existing_order,
                         target=order,
-                        identifier=ib_order_id,
+                        identifier=adapter_order_id,
                     )
                     reuse_reason: str | None = None
                     if not can_reassign:
                         reuse_reason = self._reuse_reassignment_reason(
                             existing=existing_order,
                             target=order,
-                            identifier=ib_order_id,
-                            target_perm_id=ib_perm_id,
+                            identifier=adapter_order_id,
+                            target_perm_id=adapter_order_ref,
                         )
                         can_reassign = reuse_reason is not None
                     if can_reassign:
                         if reuse_reason:
                             LOGGER.info(
-                                "Allowing ib_order_id reuse during submit reconciliation (ib_order_id=%s from=%s to=%s reason=%s)",
-                                ib_order_id,
+                                "Allowing adapter_order_id reuse during submit reconciliation (adapter_order_id=%s from=%s to=%s reason=%s)",
+                                adapter_order_id,
                                 existing_order.id,
                                 order.id,
                                 reuse_reason,
@@ -3688,23 +3675,23 @@ class OrderExecutionService:
                             )
                         except Exception:  # pragma: no cover - defensive logging
                             LOGGER.exception(
-                                "Failed to release ib_order_id %s from order %s during reassignment",
-                                ib_order_id,
+                                "Failed to release adapter_order_id %s from order %s during reassignment",
+                                adapter_order_id,
                                 existing_order.id,
                                 extra={
-                                    "orders.ib_order_id": ib_order_id,
+                                    "orders.adapter_order_id": adapter_order_id,
                                     "orders.existing_order_id": existing_order.id,
                                     "orders.current_order_id": order.id,
                                 },
                             )
                         else:
                             LOGGER.info(
-                                "Reassigned ib_order_id %s from order %s to order %s",
-                                ib_order_id,
+                                "Reassigned adapter_order_id %s from order %s to order %s",
+                                adapter_order_id,
                                 existing_order.id,
                                 order.id,
                                 extra={
-                                    "orders.ib_order_id": ib_order_id,
+                                    "orders.adapter_order_id": adapter_order_id,
                                     "orders.reassigned_from": existing_order.id,
                                     "orders.reassigned_to": order.id,
                                 },
@@ -3719,20 +3706,20 @@ class OrderExecutionService:
                                 ):
                                     updates.pop(metric, None)
                             reassigned_snapshot = snapshot
-                            updates["ib_order_id"] = ib_order_id
+                            updates["adapter_order_id"] = adapter_order_id
                     else:
                         LOGGER.warning(
-                            "Skipped ib_order_id reassignment during submit reconciliation (ib_order_id=%s from=%s to=%s)",
-                            ib_order_id,
+                            "Skipped adapter_order_id reassignment during submit reconciliation (adapter_order_id=%s from=%s to=%s)",
+                            adapter_order_id,
                             existing_order.id,
                             order.id,
                             extra={
-                                "orders.ib_order_id": ib_order_id,
+                                "orders.adapter_order_id": adapter_order_id,
                                 "orders.reassigned_from": existing_order.id,
                                 "orders.reassigned_to": order.id,
                             },
                         )
-        if not ib_order_id and not ib_perm_id:
+        if not adapter_order_id and not adapter_order_ref:
             LOGGER.warning(
                 "Submission missing broker identifiers (order_id=%s command_id=%s)",
                 order.id,
@@ -3858,9 +3845,9 @@ class OrderExecutionService:
             self._clear_fill_markers(order.id)
 
         identifiers = [
-            self._normalise_identifier(updated.ib_order_id),
+            self._normalise_identifier(updated.adapter_order_id),
             self._normalise_identifier(updated.client_order_id),
-            self._normalise_identifier(getattr(updated, "ib_perm_id", None)),
+            self._normalise_identifier(getattr(updated, "adapter_order_ref", None)),
         ]
         # Always replay cached updates so metrics arriving before finalization
         # still apply even when the order is already terminal.
@@ -4024,7 +4011,7 @@ class OrderExecutionService:
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception(
                 "Failed to persist rejection state after order submission error",
-                extra={"order_id": order.id, "ib_order_id": order.ib_order_id},
+                extra={"order_id": order.id, "adapter_order_id": order.adapter_order_id},
             )
             return
 
@@ -4052,14 +4039,18 @@ class OrderExecutionService:
         perm_identifier = self._extract_perm_identifier(update)
         perm_record: OrderRecord | None = None
         if perm_identifier:
-            perm_record = await self._repository.get_by_ib_perm_id(perm_identifier)
+            perm_record = await self._repository.get_by_adapter_order_ref(
+                update.adapter_id, perm_identifier
+            )
             if perm_record is not None:
                 record = perm_record
         ib_identifier: str | None = None
-        if update.ib_order_id is not None:
-            identifier = str(update.ib_order_id)
+        if update.adapter_order_id is not None:
+            identifier = str(update.adapter_order_id)
             ib_identifier = identifier
-            record = await self._repository.get_by_ib_order_id(identifier)
+            record = await self._repository.get_by_adapter_order_id(
+                update.adapter_id, identifier
+            )
             if record is not None:
                 update_client = self._normalise_identifier(update.client_order_id)
                 record_client = self._normalise_identifier(record.client_order_id)
@@ -4067,8 +4058,12 @@ class OrderExecutionService:
                     candidate = await self._repository.get_by_client_order_id(
                         update_client
                     )
-                    if candidate is not None and candidate.id != record.id:
-                        can_reassign = await self._can_reassign_ib_order_id(
+                    if (
+                        candidate is not None
+                        and candidate.adapter_id == update.adapter_id
+                        and candidate.id != record.id
+                    ):
+                        can_reassign = await self._can_reassign_adapter_order_id(
                             existing=record,
                             target=candidate,
                             identifier=identifier,
@@ -4084,12 +4079,12 @@ class OrderExecutionService:
                             can_reassign = reuse_reason is not None
                         if not can_reassign:
                             LOGGER.warning(
-                                "Skipped ib_order_id reassignment during locate (ib_order_id=%s from=%s to=%s)",
+                                "Skipped adapter_order_id reassignment during locate (adapter_order_id=%s from=%s to=%s)",
                                 identifier,
                                 record.id,
                                 candidate.id,
                                 extra={
-                                    "orders.ib_order_id": identifier,
+                                    "orders.adapter_order_id": identifier,
                                     "orders.reassigned_from": record.id,
                                     "orders.reassigned_to": candidate.id,
                                 },
@@ -4098,7 +4093,7 @@ class OrderExecutionService:
                         else:
                             if reuse_reason:
                                 LOGGER.info(
-                                    "Allowing ib_order_id reuse during locate (ib_order_id=%s from=%s to=%s reason=%s)",
+                                    "Allowing adapter_order_id reuse during locate (adapter_order_id=%s from=%s to=%s reason=%s)",
                                     identifier,
                                     record.id,
                                     candidate.id,
@@ -4108,49 +4103,49 @@ class OrderExecutionService:
                                 try:
                                     await self._repository.update_fields(
                                         record.id,
-                                        {"ib_order_id": None},
+                                        {"adapter_order_id": None},
                                     )
                                 except (
                                     Exception
                                 ):  # pragma: no cover - defensive logging
                                     LOGGER.exception(
-                                        "Failed to release conflicting ib_order_id %s from order %s during locate",
+                                        "Failed to release conflicting adapter_order_id %s from order %s during locate",
                                         identifier,
                                         record.id,
                                         extra={
-                                            "orders.ib_order_id": identifier,
+                                            "orders.adapter_order_id": identifier,
                                             "orders.existing_order_id": record.id,
                                         },
                                     )
                                 else:
                                     LOGGER.info(
-                                        "Released conflicting ib_order_id %s from order %s while locating order update",
+                                        "Released conflicting adapter_order_id %s from order %s while locating order update",
                                         identifier,
                                         record.id,
                                         extra={
-                                            "orders.ib_order_id": identifier,
+                                            "orders.adapter_order_id": identifier,
                                             "orders.released_from": record.id,
                                         },
                                     )
                             if (
                                 candidate.id is not None
-                                and self._normalise_identifier(candidate.ib_order_id)
+                                and self._normalise_identifier(candidate.adapter_order_id)
                                 != identifier
                             ):
                                 try:
                                     await self._repository.update_fields(
                                         candidate.id,
-                                        {"ib_order_id": identifier},
+                                        {"adapter_order_id": identifier},
                                     )
                                 except (
                                     Exception
                                 ):  # pragma: no cover - defensive logging
                                     LOGGER.exception(
-                                        "Failed assigning ib_order_id %s to order %s during locate",
+                                        "Failed assigning adapter_order_id %s to order %s during locate",
                                         identifier,
                                         candidate.id,
                                         extra={
-                                            "orders.ib_order_id": identifier,
+                                            "orders.adapter_order_id": identifier,
                                             "orders.reassigned_to": candidate.id,
                                         },
                                     )
@@ -4183,7 +4178,7 @@ class OrderExecutionService:
                             or alternate_symbol not in symbol_candidates
                         ):
                             LOGGER.warning(
-                                "Skipped ib_order_id reassignment due to symbol mismatch (ib_order_id=%s from=%s to=%s symbols=%s alternate_symbol=%s)",
+                                "Skipped adapter_order_id reassignment due to symbol mismatch (adapter_order_id=%s from=%s to=%s symbols=%s alternate_symbol=%s)",
                                 identifier,
                                 record.id,
                                 alternate.id,
@@ -4192,14 +4187,14 @@ class OrderExecutionService:
                                 else None,
                                 alternate_symbol,
                                 extra={
-                                    "orders.ib_order_id": identifier,
+                                    "orders.adapter_order_id": identifier,
                                     "orders.reassigned_from": record.id,
                                     "orders.reassigned_to": alternate.id,
                                 },
                             )
                             record = None
                         else:
-                            can_reassign = await self._can_reassign_ib_order_id(
+                            can_reassign = await self._can_reassign_adapter_order_id(
                                 existing=record,
                                 target=alternate,
                                 identifier=identifier,
@@ -4220,7 +4215,7 @@ class OrderExecutionService:
                             ):
                                 if reuse_reason:
                                     LOGGER.info(
-                                        "Allowing ib_order_id reuse after symbol mismatch (ib_order_id=%s from=%s to=%s reason=%s symbols=%s)",
+                                        "Allowing adapter_order_id reuse after symbol mismatch (adapter_order_id=%s from=%s to=%s reason=%s symbols=%s)",
                                         identifier,
                                         record.id,
                                         alternate.id,
@@ -4232,17 +4227,17 @@ class OrderExecutionService:
                                 try:
                                     await self._repository.update_fields(
                                         record.id,
-                                        {"ib_order_id": None},
+                                        {"adapter_order_id": None},
                                     )
                                 except (
                                     Exception
                                 ):  # pragma: no cover - defensive logging
                                     LOGGER.exception(
-                                        "Failed to release conflicting ib_order_id %s from order %s after symbol mismatch",
+                                        "Failed to release conflicting adapter_order_id %s from order %s after symbol mismatch",
                                         identifier,
                                         record.id,
                                         extra={
-                                            "orders.ib_order_id": identifier,
+                                            "orders.adapter_order_id": identifier,
                                             "orders.existing_order_id": record.id,
                                             "orders.target_id": alternate.id,
                                         },
@@ -4252,29 +4247,29 @@ class OrderExecutionService:
                                     try:
                                         await self._repository.update_fields(
                                             alternate.id,
-                                            {"ib_order_id": identifier},
+                                            {"adapter_order_id": identifier},
                                         )
                                     except (
                                         Exception
                                     ):  # pragma: no cover - defensive logging
                                         LOGGER.exception(
-                                            "Failed assigning ib_order_id %s to order %s after symbol mismatch",
+                                            "Failed assigning adapter_order_id %s to order %s after symbol mismatch",
                                             identifier,
                                             alternate.id,
                                             extra={
-                                                "orders.ib_order_id": identifier,
+                                                "orders.adapter_order_id": identifier,
                                                 "orders.reassigned_to": alternate.id,
                                             },
                                         )
                                         record = None
                                     else:
                                         LOGGER.info(
-                                            "Reassigned recycled ib_order_id after symbol mismatch (ib_order_id=%s from=%s to=%s)",
+                                            "Reassigned recycled adapter_order_id after symbol mismatch (adapter_order_id=%s from=%s to=%s)",
                                             identifier,
                                             record.id,
                                             alternate.id,
                                             extra={
-                                                "orders.ib_order_id": identifier,
+                                                "orders.adapter_order_id": identifier,
                                                 "orders.reassigned_from": record.id,
                                                 "orders.reassigned_to": alternate.id,
                                             },
@@ -4288,7 +4283,7 @@ class OrderExecutionService:
                                         record = alternate
                             else:
                                 LOGGER.warning(
-                                    "Skipped ib_order_id reassignment after symbol mismatch to prevent cross-order fill contamination (ib_order_id=%s from=%s to=%s symbols=%s)",
+                                    "Skipped adapter_order_id reassignment after symbol mismatch to prevent cross-order fill contamination (adapter_order_id=%s from=%s to=%s symbols=%s)",
                                     identifier,
                                     record.id,
                                     alternate.id,
@@ -4296,7 +4291,7 @@ class OrderExecutionService:
                                     if symbol_candidates
                                     else None,
                                     extra={
-                                        "orders.ib_order_id": identifier,
+                                        "orders.adapter_order_id": identifier,
                                         "orders.reassigned_from": record.id,
                                         "orders.reassigned_to": alternate.id,
                                     },
@@ -4323,7 +4318,7 @@ class OrderExecutionService:
                     and alternate.id is not None
                     and alternate.id != record.id
                 ):
-                    can_reassign = await self._can_reassign_ib_order_id(
+                    can_reassign = await self._can_reassign_adapter_order_id(
                         existing=record,
                         target=alternate,
                         identifier=ib_identifier,
@@ -4343,9 +4338,9 @@ class OrderExecutionService:
                             or alternate.order_timestamp
                             or alternate.created_at
                         )
-                        record_perm = self._normalise_identifier(record.ib_perm_id)
+                        record_perm = self._normalise_identifier(record.adapter_order_ref)
                         alternate_perm = self._normalise_identifier(
-                            alternate.ib_perm_id
+                            alternate.adapter_order_ref
                         )
                         force_reassign = (
                             alternate_ts is not None
@@ -4359,10 +4354,10 @@ class OrderExecutionService:
                         )
                         if force_reassign:
                             can_reassign = True
-                            reuse_reason = "stale_ib_order_id_context_override"
+                            reuse_reason = "stale_adapter_order_id_context_override"
                     if can_reassign:
                         LOGGER.warning(
-                            "Reassigned stale ib_order_id match to contextual order (ib_order_id=%s from=%s to=%s event_time=%s matched_time=%s)",
+                            "Reassigned stale adapter_order_id match to contextual order (adapter_order_id=%s from=%s to=%s event_time=%s matched_time=%s)",
                             ib_identifier,
                             record.id,
                             alternate.id,
@@ -4372,11 +4367,11 @@ class OrderExecutionService:
                         try:
                             await self._repository.update_fields(
                                 record.id,
-                                {"ib_order_id": None},
+                                {"adapter_order_id": None},
                             )
                         except Exception:  # pragma: no cover - defensive logging
                             LOGGER.exception(
-                                "Failed to release stale ib_order_id %s from order %s",
+                                "Failed to release stale adapter_order_id %s from order %s",
                                 ib_identifier,
                                 record.id,
                             )
@@ -4384,11 +4379,11 @@ class OrderExecutionService:
                             try:
                                 await self._repository.update_fields(
                                     alternate.id,
-                                    {"ib_order_id": ib_identifier},
+                                    {"adapter_order_id": ib_identifier},
                                 )
                             except Exception:  # pragma: no cover - defensive logging
                                 LOGGER.exception(
-                                    "Failed assigning ib_order_id %s to contextual order %s",
+                                    "Failed assigning adapter_order_id %s to contextual order %s",
                                     ib_identifier,
                                     alternate.id,
                                 )
@@ -4408,20 +4403,20 @@ class OrderExecutionService:
             and perm_record.id != record.id
         ):
             LOGGER.warning(
-                "Prefer permId match over ib_order_id match (perm_id=%s ib_order_id=%s from=%s to=%s)",
+                "Prefer permId match over adapter_order_id match (perm_id=%s adapter_order_id=%s from=%s to=%s)",
                 perm_identifier,
                 ib_identifier,
                 record.id,
                 perm_record.id,
                 extra={
                     "orders.perm_id": perm_identifier,
-                    "orders.ib_order_id": ib_identifier,
+                    "orders.adapter_order_id": ib_identifier,
                     "orders.reassigned_from": record.id,
                     "orders.reassigned_to": perm_record.id,
                 },
             )
             if ib_identifier:
-                can_reassign = await self._can_reassign_ib_order_id(
+                can_reassign = await self._can_reassign_adapter_order_id(
                     existing=record,
                     target=perm_record,
                     identifier=ib_identifier,
@@ -4438,11 +4433,11 @@ class OrderExecutionService:
                 if can_reassign:
                     try:
                         await self._repository.update_fields(
-                            record.id, {"ib_order_id": None}
+                            record.id, {"adapter_order_id": None}
                         )
                     except Exception:  # pragma: no cover - defensive logging
                         LOGGER.exception(
-                            "Failed releasing conflicting ib_order_id %s from order %s while preferring permId %s",
+                            "Failed releasing conflicting adapter_order_id %s from order %s while preferring permId %s",
                             ib_identifier,
                             record.id,
                             perm_identifier,
@@ -4450,11 +4445,11 @@ class OrderExecutionService:
                     else:
                         try:
                             await self._repository.update_fields(
-                                perm_record.id, {"ib_order_id": ib_identifier}
+                                perm_record.id, {"adapter_order_id": ib_identifier}
                             )
                         except Exception:  # pragma: no cover - defensive logging
                             LOGGER.exception(
-                                "Failed assigning ib_order_id %s to permId-matched order %s",
+                                "Failed assigning adapter_order_id %s to permId-matched order %s",
                                 ib_identifier,
                                 perm_record.id,
                             )
@@ -4471,7 +4466,9 @@ class OrderExecutionService:
                 for exec_key in exec_candidates:
                     if not exec_key:
                         continue
-                    fill = await self._repository.get_fill_by_exec_id(exec_key)
+                    fill = await self._repository.get_fill_by_adapter_execution_id(
+                        update.adapter_id, exec_key
+                    )
                     if fill is None or fill.order_id is None:
                         continue
                     record = await self._repository.get_by_id(fill.order_id)
@@ -4492,15 +4489,15 @@ class OrderExecutionService:
         context = self._extract_trade_match_context(update)
         if context is None:
             LOGGER.warning(
-                "Contextual match unavailable for trade update (ib_order_id=%s client_order_id=%s)",
-                update.ib_order_id,
+                "Contextual match unavailable for trade update (adapter_order_id=%s client_order_id=%s)",
+                update.adapter_order_id,
                 update.client_order_id,
             )
             return None
         if self._is_unconfirmed_empty_inactive_payload(update):
             LOGGER.info(
-                "Skipping contextual match for empty Inactive trade update (ib_order_id=%s client_order_id=%s)",
-                update.ib_order_id,
+                "Skipping contextual match for empty Inactive trade update (adapter_order_id=%s client_order_id=%s)",
+                update.adapter_order_id,
                 update.client_order_id,
             )
             return None
@@ -4522,8 +4519,8 @@ class OrderExecutionService:
                 should_log_stale = self._register_unmatched_warning(stale_key)
             if should_log_stale:
                 LOGGER.info(
-                    "Ignoring stale trade update outside retention window (ib_order_id=%s client_order_id=%s event_time=%s cutoff=%s)",
-                    update.ib_order_id,
+                    "Ignoring stale trade update outside retention window (adapter_order_id=%s client_order_id=%s event_time=%s cutoff=%s)",
+                    update.adapter_order_id,
                     update.client_order_id,
                     event_timestamp.isoformat() if event_timestamp else None,
                     cutoff_ts.isoformat() if cutoff_ts else None,
@@ -4678,7 +4675,7 @@ class OrderExecutionService:
         warn_key: str | None = None
         keys: list[str] = []
         for identifier in (
-            update.ib_order_id,
+            update.adapter_order_id,
             update.client_order_id,
             self._extract_perm_identifier(update),
         ):
@@ -4702,8 +4699,8 @@ class OrderExecutionService:
             should_warn = False
         if should_warn:
             LOGGER.warning(
-                "Failed contextual match for trade update (ib_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
-                update.ib_order_id,
+                "Failed contextual match for trade update (adapter_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
+                update.adapter_order_id,
                 update.client_order_id,
                 context.event_time.isoformat() if context.event_time else None,
                 symbol_candidates or "ANY",
@@ -4711,8 +4708,8 @@ class OrderExecutionService:
             )
         else:
             LOGGER.debug(
-                "Failed contextual match for trade update (ib_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
-                update.ib_order_id,
+                "Failed contextual match for trade update (adapter_order_id=%s client_order_id=%s event_time=%s symbols=%s account=%s)",
+                update.adapter_order_id,
                 update.client_order_id,
                 context.event_time.isoformat() if context.event_time else None,
                 symbol_candidates or "ANY",
@@ -4741,9 +4738,9 @@ class OrderExecutionService:
         }:
             return False
 
-        candidate_ib = self._normalise_identifier(candidate.ib_order_id)
-        update_ib = self._normalise_identifier(update.ib_order_id)
-        candidate_perm = self._normalise_identifier(candidate.ib_perm_id)
+        candidate_ib = self._normalise_identifier(candidate.adapter_order_id)
+        update_ib = self._normalise_identifier(update.adapter_order_id)
+        candidate_perm = self._normalise_identifier(candidate.adapter_order_ref)
         update_perm = self._normalise_identifier(self._extract_perm_identifier(update))
         candidate_client = self._normalise_identifier(candidate.client_order_id)
         update_client = self._normalise_identifier(update.client_order_id)
@@ -4799,55 +4796,7 @@ class OrderExecutionService:
         )
 
     def _extract_perm_identifier(self, update: TradeUpdate) -> str | None:
-        message = update.message if isinstance(update.message, Mapping) else None
-        if not isinstance(message, Mapping):
-            return None
-        candidates: list[Any] = []
-        top_level_perm = message.get("permId") or message.get("perm_id")
-        if top_level_perm not in (None, ""):
-            candidates.append({"permId": top_level_perm})
-        fill_section = message.get("fill")
-        if isinstance(fill_section, Mapping):
-            exec_section = fill_section.get("execution")
-            if isinstance(exec_section, Mapping):
-                candidates.append(exec_section)
-        for key in ("execution", "order", "status"):
-            section = message.get(key)
-            if isinstance(section, Mapping):
-                candidates.append(section)
-        identifier = message.get("order_identifier")
-        if identifier not in (None, ""):
-            candidates.insert(0, {"permId": identifier})
-        for container in candidates:
-            perm_candidate = container.get("permId") or container.get("perm_id")
-            normalized = self._normalise_identifier(perm_candidate)
-            if normalized:
-                return normalized
-        return None
-
-    def _extract_ib_open_close(self, update: TradeUpdate) -> str | None:
-        message = update.message if isinstance(update.message, Mapping) else None
-        if not isinstance(message, Mapping):
-            return None
-        candidates: list[Any] = [
-            message.get("ib_open_close"),
-            message.get("ibOpenClose"),
-            message.get("openClose"),
-        ]
-        order_section = message.get("order")
-        if isinstance(order_section, Mapping):
-            candidates.extend(
-                [
-                    order_section.get("openClose"),
-                    order_section.get("open_close"),
-                    order_section.get("ib_open_close"),
-                ]
-            )
-        for candidate in candidates:
-            token = self._normalise_ib_open_close(candidate)
-            if token:
-                return token
-        return None
+        return self._normalise_identifier(update.adapter_order_ref)
 
     def _extract_execution_fill(self, update: TradeUpdate) -> _ExecutionFill | None:
         message = update.message if isinstance(update.message, Mapping) else None
@@ -4876,12 +4825,14 @@ class OrderExecutionService:
             commission_section = message.get("commissionReport")
             if isinstance(commission_section, Mapping):
                 commission_sources.append(commission_section)
-        exec_id: str | None = None
+        adapter_execution_id: str | None = self._normalise_identifier(
+            update.adapter_execution_id
+        )
         fill_time: datetime | None = None
         quantity: float | None = None
         price: float | None = None
         for execution in execution_sources:
-            exec_id = exec_id or self._normalise_identifier(execution.get("execId"))
+            adapter_execution_id = adapter_execution_id or self._normalise_identifier(execution.get("execId"))
             if not fill_time:
                 fill_time = self._ensure_aware_datetime(
                     self._parse_datetime_hint(execution.get("time"))
@@ -4894,34 +4845,18 @@ class OrderExecutionService:
                 )
             if symbol_hint is None:
                 symbol_hint = execution.get("symbol") or execution.get("tradingClass")
-        if exec_id is None:
+        if adapter_execution_id is None:
             # Fall back to commission report execId
             for commission in commission_sources:
-                exec_id = self._normalise_identifier(commission.get("execId"))
-                if exec_id:
+                adapter_execution_id = self._normalise_identifier(commission.get("execId"))
+                if adapter_execution_id:
                     break
-        if exec_id is None:
-            for execution in execution_sources:
-                perm_candidate = execution.get("permId") or execution.get("perm_id")
-                perm_id = self._normalise_identifier(perm_candidate)
-                if perm_id:
-                    exec_id = perm_id
-                    break
-            if exec_id is None:
-                for commission in commission_sources:
-                    perm_candidate = commission.get("permId") or commission.get(
-                        "perm_id"
-                    )
-                    perm_id = self._normalise_identifier(perm_candidate)
-                    if perm_id:
-                        exec_id = perm_id
-                        break
-        if exec_id is None:
+        if adapter_execution_id is None:
             return None
 
         def _commission_report_is_effective(report: Mapping[str, Any]) -> bool:
             report_exec_id = self._normalise_identifier(
-                report.get("execId") or report.get("exec_id")
+                report.get("execId") or report.get("adapter_execution_id")
             )
             if report_exec_id:
                 return True
@@ -5010,7 +4945,9 @@ class OrderExecutionService:
         if fill_time.tzinfo is None:
             fill_time = fill_time.replace(tzinfo=timezone.utc)
         return _ExecutionFill(
-            exec_id=exec_id,
+            adapter_id=update.adapter_id,
+            adapter_execution_id=adapter_execution_id,
+            adapter_metadata=validate_adapter_metadata(update.adapter_metadata),
             fill_time=fill_time,
             quantity=quantity,
             price=price,
@@ -5056,7 +4993,9 @@ class OrderExecutionService:
         if fill is None:
             return False, None, False, False
         fill_tracked = True
-        existing = await self._repository.get_fill_by_exec_id(fill.exec_id)
+        existing = await self._repository.get_fill_by_adapter_execution_id(
+            fill.adapter_id, fill.adapter_execution_id
+        )
         if existing is not None:
             stored_timestamp = self._ensure_aware_datetime(existing.fill_time)
             if (
@@ -5079,14 +5018,14 @@ class OrderExecutionService:
                 )
                 if reassignment_reason is None:
                     LOGGER.warning(
-                        "Skipped cross-order fill reassignment for exec_id=%s (existing_order=%s incoming_order=%s)",
-                        fill.exec_id,
+                        "Skipped cross-order fill reassignment for adapter_execution_id=%s (existing_order=%s incoming_order=%s)",
+                        fill.adapter_execution_id,
                         existing.order_id,
                         order.id,
                         extra={
                             "orders.previous_order_id": existing.order_id,
                             "orders.new_order_id": order.id,
-                            "orders.exec_id": fill.exec_id,
+                            "orders.adapter_execution_id": fill.adapter_execution_id,
                         },
                     )
                     return False, stored_timestamp, fill_tracked, True
@@ -5094,25 +5033,26 @@ class OrderExecutionService:
                 move_fill = getattr(self._repository, "move_fill_to_order", None)
                 if not callable(move_fill):
                     LOGGER.warning(
-                        "Repository does not support fill reassignment; keeping existing owner (exec_id=%s existing_order=%s incoming_order=%s)",
-                        fill.exec_id,
+                        "Repository does not support fill reassignment; keeping existing owner (adapter_execution_id=%s existing_order=%s incoming_order=%s)",
+                        fill.adapter_execution_id,
                         existing.order_id,
                         order.id,
                     )
                     return False, stored_timestamp, fill_tracked, True
 
                 previous, moved = await move_fill(
-                    fill.exec_id,
+                    fill.adapter_id,
+                    fill.adapter_execution_id,
                     order.id,
                 )
                 LOGGER.warning(
-                    "Reassigned existing fill to matched order (exec_id=%s from=%s to=%s reason=%s)",
-                    fill.exec_id,
+                    "Reassigned existing fill to matched order (adapter_execution_id=%s from=%s to=%s reason=%s)",
+                    fill.adapter_execution_id,
                     previous.order_id if previous is not None else existing.order_id,
                     order.id,
                     reassignment_reason,
                     extra={
-                        "orders.exec_id": fill.exec_id,
+                        "orders.adapter_execution_id": fill.adapter_execution_id,
                         "orders.previous_order_id": previous.order_id
                         if previous is not None
                         else existing.order_id,
@@ -5182,7 +5122,7 @@ class OrderExecutionService:
 
             if updates:
                 refreshed = await self._repository.update_fill_fields(
-                    fill.exec_id, **updates
+                    fill.adapter_id, fill.adapter_execution_id, **updates
                 )
                 if refreshed is not None:
                     stored_timestamp = self._ensure_aware_datetime(refreshed.fill_time)
@@ -5191,7 +5131,7 @@ class OrderExecutionService:
                     except Exception:
                         LOGGER.warning(
                             "Failed to refresh order metrics after fill replay",
-                            extra={"orders.id": order.id, "exec_id": fill.exec_id},
+                            extra={"orders.id": order.id, "adapter_execution_id": fill.adapter_execution_id},
                         )
                     return True, stored_timestamp, fill_tracked, False
             try:
@@ -5199,7 +5139,7 @@ class OrderExecutionService:
             except Exception:
                 LOGGER.warning(
                     "Failed to refresh order metrics after duplicate fill replay",
-                    extra={"orders.id": order.id, "exec_id": fill.exec_id},
+                    extra={"orders.id": order.id, "adapter_execution_id": fill.adapter_execution_id},
                 )
             return False, stored_timestamp, fill_tracked, False
 
@@ -5222,9 +5162,9 @@ class OrderExecutionService:
                 or self._ensure_aware_datetime(order.order_timestamp)
                 or self._ensure_aware_datetime(order.created_at)
             )
-            order_ib_id = self._normalise_identifier(order.ib_order_id)
-            update_ib_id = self._normalise_identifier(update.ib_order_id)
-            order_perm_id = self._normalise_identifier(order.ib_perm_id)
+            order_ib_id = self._normalise_identifier(order.adapter_order_id)
+            update_ib_id = self._normalise_identifier(update.adapter_order_id)
+            order_perm_id = self._normalise_identifier(order.adapter_order_ref)
             update_perm_id = self._normalise_identifier(
                 self._extract_perm_identifier(update)
             )
@@ -5269,15 +5209,15 @@ class OrderExecutionService:
                     allow_backfill = near_reference_time
                 if not allow_backfill:
                     LOGGER.warning(
-                        "Skipped fill attachment on stale terminal order (order_id=%s status=%s exec_id=%s)",
+                        "Skipped fill attachment on stale terminal order (order_id=%s status=%s adapter_execution_id=%s)",
                         order.id,
                         order.status.value
                         if isinstance(order.status, OrderStatus)
                         else order.status,
-                        fill.exec_id,
+                        fill.adapter_execution_id,
                         extra={
                             "orders.id": order.id,
-                            "orders.exec_id": fill.exec_id,
+                            "orders.adapter_execution_id": fill.adapter_execution_id,
                             "orders.status": order.status.value
                             if isinstance(order.status, OrderStatus)
                             else order.status,
@@ -5296,13 +5236,17 @@ class OrderExecutionService:
             alternate = await self._resolve_symbol_mismatch(order, fill_symbol, update)
             if alternate is None:
                 LOGGER.warning(
-                    "Skipping fill due to symbol mismatch (order_id=%s order_symbol=%s fill_symbol=%s exec_id=%s)",
+                    "Skipping fill due to symbol mismatch (order_id=%s order_symbol=%s fill_symbol=%s adapter_execution_id=%s)",
                     order.id,
                     order_symbol,
                     fill_symbol,
-                    fill.exec_id,
+                    fill.adapter_execution_id,
                 )
-                self._release_exec_match(fill.exec_id, expected_order_id=order.id)
+                self._release_exec_match(
+                    fill.adapter_id,
+                    fill.adapter_execution_id,
+                    expected_order_id=order.id,
+                )
                 try:
                     await self._schedule_unmatched_retry(update)
                 except Exception:
@@ -5352,7 +5296,7 @@ class OrderExecutionService:
         source_basis = "|".join(
             [
                 "exec",
-                fill.exec_id,
+                fill.adapter_execution_id,
                 "t",
                 _format_dt(fill.fill_time),
                 "q",
@@ -5369,7 +5313,9 @@ class OrderExecutionService:
 
         record = OrderFillRecord(
             order_id=order.id,
-            exec_id=fill.exec_id,
+            adapter_id=fill.adapter_id,
+            adapter_execution_id=fill.adapter_execution_id,
+            adapter_metadata=fill.adapter_metadata,
             fill_time=fill.fill_time,
             quantity=fill.quantity,
             price=fill.price,
@@ -5384,7 +5330,9 @@ class OrderExecutionService:
         try:
             stored, created = await self._repository.insert_fill(record)
         except IntegrityError:
-            stored = await self._repository.get_fill_by_exec_id(record.exec_id)
+            stored = await self._repository.get_fill_by_adapter_execution_id(
+                record.adapter_id, record.adapter_execution_id
+            )
             if stored is None:
                 raise
             stored_timestamp = self._ensure_aware_datetime(stored.fill_time)
@@ -5394,14 +5342,14 @@ class OrderExecutionService:
                 and stored.order_id != order.id
             ):
                 LOGGER.warning(
-                    "Skipped cross-order fill reassignment after duplicate insert for exec_id=%s (existing_order=%s incoming_order=%s)",
-                    record.exec_id,
+                    "Skipped cross-order fill reassignment after duplicate insert for adapter_execution_id=%s (existing_order=%s incoming_order=%s)",
+                    record.adapter_execution_id,
                     stored.order_id,
                     order.id,
                     extra={
                         "orders.previous_order_id": stored.order_id,
                         "orders.new_order_id": order.id,
-                        "orders.exec_id": record.exec_id,
+                        "orders.adapter_execution_id": record.adapter_execution_id,
                     },
                 )
                 return False, stored_timestamp, fill_tracked, True
@@ -5409,7 +5357,7 @@ class OrderExecutionService:
                 "orders.fill.duplicate",
                 extra={
                     "orders.id": order.id,
-                    "orders.exec_id": fill.exec_id,
+                    "orders.adapter_execution_id": fill.adapter_execution_id,
                 },
             )
             return False, stored_timestamp, fill_tracked, False
@@ -5419,7 +5367,7 @@ class OrderExecutionService:
                 "orders.fill.duplicate",
                 extra={
                     "orders.id": order.id,
-                    "orders.exec_id": fill.exec_id,
+                    "orders.adapter_execution_id": fill.adapter_execution_id,
                 },
             )
             return False, stored_timestamp, fill_tracked, False
@@ -5427,7 +5375,7 @@ class OrderExecutionService:
             "orders.fill.persisted",
             extra={
                 "orders.id": order.id,
-                "orders.exec_id": fill.exec_id,
+                "orders.adapter_execution_id": fill.adapter_execution_id,
                 "orders.fill.qty": fill.quantity,
                 "orders.fill.price": fill.price,
                 "orders.fill.commission": fill.commission,
@@ -5445,7 +5393,7 @@ class OrderExecutionService:
                     exc_info=True,
                     extra={
                         "orders.id": order.id,
-                        "orders.exec_id": fill.exec_id,
+                        "orders.adapter_execution_id": fill.adapter_execution_id,
                     },
                 )
         # Immediately refresh aggregated metrics to update commission/PnL promptly
@@ -5455,7 +5403,7 @@ class OrderExecutionService:
             except Exception:
                 LOGGER.warning(
                     "Failed to refresh order metrics after fill",
-                    extra={"orders.id": order.id, "exec_id": fill.exec_id},
+                    extra={"orders.id": order.id, "adapter_execution_id": fill.adapter_execution_id},
                 )
         return True, stored_timestamp, fill_tracked, False
 
@@ -5473,7 +5421,9 @@ class OrderExecutionService:
         if fill.commission is None and fill.realized_pnl is None and not fill.currency:
             return False, self._ensure_aware_datetime(fill.fill_time)
 
-        existing = await self._repository.get_fill_by_exec_id(fill.exec_id)
+        existing = await self._repository.get_fill_by_adapter_execution_id(
+            fill.adapter_id, fill.adapter_execution_id
+        )
         if existing is None or existing.order_id != order.id:
             return False, self._ensure_aware_datetime(fill.fill_time)
 
@@ -5505,7 +5455,9 @@ class OrderExecutionService:
         if not updates:
             return False, self._ensure_aware_datetime(existing.fill_time)
 
-        refreshed = await self._repository.update_fill_fields(fill.exec_id, **updates)
+        refreshed = await self._repository.update_fill_fields(
+            fill.adapter_id, fill.adapter_execution_id, **updates
+        )
         if refreshed is None:
             return False, self._ensure_aware_datetime(existing.fill_time)
         return True, self._ensure_aware_datetime(refreshed.fill_time)
@@ -5531,9 +5483,11 @@ class OrderExecutionService:
             timezone.utc
         )
         child = OrderRecord(
-            command_id=f"fill:{parent.id}:{fill.exec_id}",
-            ib_order_id=None,
-            ib_perm_id=None,
+            command_id=f"fill:{parent.id}:{fill.adapter_execution_id}",
+            adapter_id=parent.adapter_id,
+            adapter_order_id=None,
+            adapter_order_ref=None,
+            adapter_metadata=parent.adapter_metadata,
             symbol=parent.symbol,
             action=parent.action or (parent.side.value if parent.side else None),
             side=parent.side,
@@ -5572,12 +5526,14 @@ class OrderExecutionService:
         created = await self._repository.create(child)
         moved_to_child = False
         try:
-            await self._repository.move_fill_to_order(fill.exec_id, created.id)
+            await self._repository.move_fill_to_order(
+                fill.adapter_id, fill.adapter_execution_id, created.id
+            )
             moved_to_child = True
         except Exception:
             LOGGER.warning(
                 "Failed to reassign fill %s to child order %s",
-                fill.exec_id,
+                fill.adapter_execution_id,
                 created.id if created else None,
                 exc_info=True,
             )
@@ -5606,7 +5562,7 @@ class OrderExecutionService:
             extra={
                 "orders.parent_id": parent.id,
                 "orders.child_id": created.id,
-                "orders.exec_id": fill.exec_id,
+                "orders.adapter_execution_id": fill.adapter_execution_id,
             },
         )
 
@@ -6049,7 +6005,7 @@ class OrderExecutionService:
                 "account": order.account,
                 "command_id": order.command_id,
                 "client_order_id": order.client_order_id,
-                "ib_order_id": order.ib_order_id,
+                "adapter_order_id": order.adapter_order_id,
                 "strategy": order.strategy,
                 "strategy_name": order.strategy_name,
                 "decision_trace_id": order.decision_trace_id,
@@ -6127,8 +6083,8 @@ class OrderExecutionService:
     ) -> OrderRecord | None:
         lookup_ids: list[str] = []
         ib_id = self._normalise_identifier(
-            order.ib_order_id
-        ) or self._normalise_identifier(update.ib_order_id)
+            order.adapter_order_id
+        ) or self._normalise_identifier(update.adapter_order_id)
         if ib_id:
             lookup_ids.append(ib_id)
         perm_id = self._extract_perm_identifier(update)
@@ -6138,9 +6094,13 @@ class OrderExecutionService:
         for identifier in lookup_ids:
             alternate: OrderRecord | None = None
             if identifier == perm_id:
-                alternate = await self._repository.get_by_ib_perm_id(identifier)
+                alternate = await self._repository.get_by_adapter_order_ref(
+                    update.adapter_id, identifier
+                )
             else:
-                alternate = await self._repository.get_by_ib_order_id(identifier)
+                alternate = await self._repository.get_by_adapter_order_id(
+                    update.adapter_id, identifier
+                )
             if alternate is None or alternate.id == order.id:
                 continue
             alt_symbol = self._normalize_symbol_for_match(alternate.symbol)
@@ -6326,7 +6286,7 @@ class OrderExecutionService:
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.warning(
                 "Failed to aggregate persisted fills while reconciling terminal order status",
-                extra={"orders.id": order.id, "ib_order_id": order.ib_order_id},
+                extra={"orders.id": order.id, "adapter_order_id": order.adapter_order_id},
             )
             return last_fill_time
 
@@ -6812,11 +6772,6 @@ class OrderExecutionService:
         effect = self._infer_position_effect_from_order_payload(order)
         if effect is PositionEffect.OPEN:
             return False
-        ib_open_close = self._normalise_ib_open_close(
-            getattr(order, "ib_open_close", None)
-        )
-        if ib_open_close == "O":
-            return False
         return True
 
     def _is_unconfirmed_empty_inactive_result(
@@ -7093,49 +7048,13 @@ class OrderExecutionService:
         Intentionally excludes ``permId``/``order_identifier`` to avoid cache
         collisions across reused broker order ids.
         """
-        keys: list[str] = []
-        message = update.message if isinstance(update.message, Mapping) else None
-        candidates: list[Any] = []
-        if message:
-            top_exec_id = message.get("execId")
-            if top_exec_id not in (None, "", 0):
-                text = str(top_exec_id).strip()
-                if text and text not in keys:
-                    keys.append(text)
-        if message:
-            execution = message.get("execution")
-            if isinstance(execution, Mapping):
-                candidates.append(execution)
-            fill = message.get("fill")
-            if isinstance(fill, Mapping):
-                exec_details = fill.get("execution")
-                if isinstance(exec_details, Mapping):
-                    candidates.append(exec_details)
-                commission_details = fill.get("commissionReport")
-                if isinstance(commission_details, Mapping):
-                    candidates.append(commission_details)
-            status = message.get("status")
-            if isinstance(status, Mapping):
-                candidates.append(status)
-            commission_report = message.get("commissionReport")
-            if isinstance(commission_report, Mapping):
-                candidates.append(commission_report)
-        for container in candidates:
-            for field in ("execId",):
-                value = container.get(field)
-                if value in (None, "", 0):
-                    continue
-                text = str(value).strip()
-                if not text:
-                    continue
-                if text not in keys:
-                    keys.append(text)
-        return tuple(keys)
+        direct = self._normalise_identifier(update.adapter_execution_id)
+        return (direct,) if direct else ()
 
     async def _cache_trade_update(self, update: TradeUpdate) -> bool:
         identifiers: list[str] = []
         for identifier in (
-            update.ib_order_id,
+            update.adapter_order_id,
             update.client_order_id,
             self._extract_perm_identifier(update),
         ):
@@ -7152,7 +7071,8 @@ class OrderExecutionService:
             return False
         async with self._pending_updates_lock:
             for identifier in identifiers:
-                bucket = self._pending_updates.setdefault(identifier, [])
+                cache_key = f"{update.adapter_id}:{identifier}"
+                bucket = self._pending_updates.setdefault(cache_key, [])
                 bucket.append(update)
         return True
 
@@ -7161,7 +7081,7 @@ class OrderExecutionService:
             return
         keys: list[str] = []
         for identifier in (
-            update.ib_order_id,
+            update.adapter_order_id,
             update.client_order_id,
             self._extract_perm_identifier(update),
         ):
@@ -7174,7 +7094,7 @@ class OrderExecutionService:
                 keys.append(normalised)
         if not keys:
             return
-        retry_key = f"retry:{keys[0]}"
+        retry_key = f"retry:{update.adapter_id}:{keys[0]}"
         if retry_key in self._unmatched_retry_exhausted:
             return
         task = self._unmatched_retry_tasks.get(retry_key)
@@ -7214,14 +7134,14 @@ class OrderExecutionService:
     async def _replay_cached_updates(
         self, order: OrderRecord, identifiers: Iterable[str | None]
     ) -> OrderRecord:
-        pending = await self._drain_cached_updates(identifiers)
+        pending = await self._drain_cached_updates(order.adapter_id, identifiers)
         record = order
         for cached in pending:
             record = await self._apply_trade_update(record, cached)
         return record
 
     async def _drain_cached_updates(
-        self, identifiers: Iterable[str | None]
+        self, adapter_id: str, identifiers: Iterable[str | None]
     ) -> list[TradeUpdate]:
         keys: list[str] = []
         for identifier in identifiers:
@@ -7233,7 +7153,7 @@ class OrderExecutionService:
         async with self._pending_updates_lock:
             drained: list[TradeUpdate] = []
             for key in keys:
-                drained.extend(self._pending_updates.pop(key, []))
+                drained.extend(self._pending_updates.pop(f"{adapter_id}:{key}", []))
         unique: list[TradeUpdate] = []
         seen: set[int] = set()
         for item in drained:
@@ -7724,12 +7644,12 @@ class OrderExecutionService:
             current[key] = value
 
     @staticmethod
-    def _is_duplicate_ib_order_id_error(exc: Exception) -> bool:
+    def _is_duplicate_adapter_order_id_error(exc: Exception) -> bool:
         origin = getattr(exc, "orig", None) or exc
         message = str(origin).lower()
-        if "uq_orders_ib_order_id" in message:
+        if "uq_orders_adapter_order_id" in message:
             return True
-        return "ib_order_id" in message and (
+        return "adapter_order_id" in message and (
             "duplicate" in message or "unique" in message
         )
 
@@ -7831,7 +7751,7 @@ class OrderExecutionService:
                     order_id,
                     extra={
                         "orders.id": order_id,
-                        "orders.ib_order_id": base_order.ib_order_id,
+                        "orders.adapter_order_id": base_order.adapter_order_id,
                     },
                 )
                 for key in (
@@ -7850,11 +7770,11 @@ class OrderExecutionService:
                 updated = await self._repository.update_fields(order_id, merged)
             except Exception as exc:
                 retried = False
-                if "ib_order_id" in merged and self._is_duplicate_ib_order_id_error(
+                if "adapter_order_id" in merged and self._is_duplicate_adapter_order_id_error(
                     exc
                 ):
                     retry_payload = dict(merged)
-                    retry_payload.pop("ib_order_id", None)
+                    retry_payload.pop("adapter_order_id", None)
                     if retry_payload:
                         try:
                             updated = await self._repository.update_fields(
@@ -7862,9 +7782,9 @@ class OrderExecutionService:
                             )
                             retried = True
                             LOGGER.warning(
-                                "Dropped conflicting ib_order_id during flush for order %s",
+                                "Dropped conflicting adapter_order_id during flush for order %s",
                                 order_id,
-                                extra={"orders.ib_order_id": merged.get("ib_order_id")},
+                                extra={"orders.adapter_order_id": merged.get("adapter_order_id")},
                             )
                         except Exception:
                             retried = False
@@ -7986,8 +7906,8 @@ class OrderExecutionService:
                         order.id,
                         extra={
                             "orders.id": order.id,
-                            "orders.ib_order_id": order.ib_order_id,
-                            "orders.update_ib_order_id": update.ib_order_id,
+                            "orders.adapter_order_id": order.adapter_order_id,
+                            "orders.update_adapter_order_id": update.adapter_order_id,
                         },
                     )
                     new_status = None
@@ -8020,14 +7940,16 @@ class OrderExecutionService:
         else:
             event_time = event_time_raw.astimezone(timezone.utc)
         perm_identifier = self._extract_perm_identifier(update)
-        incoming_ib = self._normalise_identifier(update.ib_order_id)
-        current_ib = self._normalise_identifier(order.ib_order_id)
+        incoming_ib = self._normalise_identifier(update.adapter_order_id)
+        current_ib = self._normalise_identifier(order.adapter_order_id)
         if incoming_ib and incoming_ib != current_ib:
-            existing_order = await self._repository.get_by_ib_order_id(incoming_ib)
+            existing_order = await self._repository.get_by_adapter_order_id(
+                update.adapter_id, incoming_ib
+            )
             if existing_order is None or existing_order.id == order.id:
-                updates["ib_order_id"] = incoming_ib
+                updates["adapter_order_id"] = incoming_ib
             else:
-                can_reassign = await self._can_reassign_ib_order_id(
+                can_reassign = await self._can_reassign_adapter_order_id(
                     existing=existing_order,
                     target=order,
                     identifier=incoming_ib,
@@ -8044,7 +7966,7 @@ class OrderExecutionService:
                 if can_reassign and existing_order.id is not None:
                     if reuse_reason:
                         LOGGER.info(
-                            "Allowing ib_order_id reuse during update (ib_order_id=%s from=%s to=%s reason=%s)",
+                            "Allowing adapter_order_id reuse during update (adapter_order_id=%s from=%s to=%s reason=%s)",
                             incoming_ib,
                             existing_order.id,
                             order.id,
@@ -8052,40 +7974,40 @@ class OrderExecutionService:
                         )
                     try:
                         await self._repository.update_fields(
-                            existing_order.id, {"ib_order_id": None}
+                            existing_order.id, {"adapter_order_id": None}
                         )
                     except Exception:
                         LOGGER.exception(
-                            "Failed to release conflicting ib_order_id %s from order %s during update",
+                            "Failed to release conflicting adapter_order_id %s from order %s during update",
                             incoming_ib,
                             existing_order.id,
                             extra={
-                                "orders.ib_order_id": incoming_ib,
+                                "orders.adapter_order_id": incoming_ib,
                                 "orders.existing_order_id": existing_order.id,
                                 "orders.current_order_id": order.id,
                             },
                         )
                     else:
                         LOGGER.info(
-                            "Reassigned ib_order_id %s from order %s to order %s",
+                            "Reassigned adapter_order_id %s from order %s to order %s",
                             incoming_ib,
                             existing_order.id,
                             order.id,
                             extra={
-                                "orders.ib_order_id": incoming_ib,
+                                "orders.adapter_order_id": incoming_ib,
                                 "orders.reassigned_from": existing_order.id,
                                 "orders.reassigned_to": order.id,
                             },
                         )
-                        updates["ib_order_id"] = incoming_ib
+                        updates["adapter_order_id"] = incoming_ib
                 else:
                     LOGGER.warning(
-                        "Skipped ib_order_id reassignment during update (ib_order_id=%s from=%s to=%s)",
+                        "Skipped adapter_order_id reassignment during update (adapter_order_id=%s from=%s to=%s)",
                         incoming_ib,
                         existing_order.id,
                         order.id,
                         extra={
-                            "orders.ib_order_id": incoming_ib,
+                            "orders.adapter_order_id": incoming_ib,
                             "orders.reassigned_from": existing_order.id,
                             "orders.reassigned_to": order.id,
                         },
@@ -8149,21 +8071,6 @@ class OrderExecutionService:
                     updates[
                         "contract_fingerprint"
                     ] = f"local:{local_symbol_value.strip().upper()}"
-
-        update_ib_open_close = self._extract_ib_open_close(update)
-        if (
-            update_ib_open_close
-            and update_ib_open_close
-            != self._normalise_ib_open_close(order.ib_open_close)
-        ):
-            updates["ib_open_close"] = update_ib_open_close
-        update_effect = self._position_effect_from_ib_open_close(update_ib_open_close)
-        current_effect = self._normalise_position_effect(order.position_effect)
-        if update_effect is not None and current_effect in {
-            None,
-            PositionEffect.UNKNOWN,
-        }:
-            updates["position_effect"] = update_effect
 
         order_pk = order.id
         last_marker = (
@@ -8348,7 +8255,7 @@ class OrderExecutionService:
             except Exception:
                 LOGGER.exception(
                     "Failed to record execution fill",
-                    extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
+                    extra={"orders.id": order_pk, "adapter_order_id": order.adapter_order_id},
                 )
             if fill_belongs_to_other_order:
                 return order
@@ -8360,7 +8267,7 @@ class OrderExecutionService:
                 aggregated_metrics = None
                 LOGGER.warning(
                     "Failed to aggregate fills for order",
-                    extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
+                    extra={"orders.id": order_pk, "adapter_order_id": order.adapter_order_id},
                 )
         elif order_pk is not None:
             try:
@@ -8375,7 +8282,7 @@ class OrderExecutionService:
                 fill_metrics_updated = False
                 LOGGER.exception(
                     "Failed to backfill existing fill metrics",
-                    extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
+                    extra={"orders.id": order_pk, "adapter_order_id": order.adapter_order_id},
                 )
             if fill_metrics_updated:
                 try:
@@ -8386,7 +8293,7 @@ class OrderExecutionService:
                     aggregated_metrics = None
                     LOGGER.warning(
                         "Failed to aggregate fills for order after fill metric backfill",
-                        extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
+                        extra={"orders.id": order_pk, "adapter_order_id": order.adapter_order_id},
                     )
 
         empty_inactive_update = (
@@ -8407,7 +8314,7 @@ class OrderExecutionService:
                 aggregated_metrics = None
                 LOGGER.warning(
                     "Failed to aggregate fills for empty Inactive recovery",
-                    extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
+                    extra={"orders.id": order_pk, "adapter_order_id": order.adapter_order_id},
                 )
 
         if aggregated_metrics and not metrics_only:
@@ -8997,7 +8904,7 @@ class OrderExecutionService:
                     final_aggregated = None
                     LOGGER.warning(
                         "Failed to aggregate fills for order during final metric application",
-                        extra={"orders.id": order.id, "ib_order_id": order.ib_order_id},
+                        extra={"orders.id": order.id, "adapter_order_id": order.adapter_order_id},
                     )
             if final_aggregated:
                 final_metric_updates, last_fill_time = self._build_fill_metric_updates(
@@ -9071,7 +8978,7 @@ class OrderExecutionService:
             for key in self._extract_execution_identifiers(update):
                 if not key:
                     continue
-                self._exec_match_cache[key] = order.id
+                self._exec_match_cache[(update.adapter_id, key)] = order.id
                 while len(self._exec_match_cache) > self._exec_match_capacity:
                     self._exec_match_cache.popitem(last=False)
 
@@ -9303,24 +9210,30 @@ class OrderExecutionService:
             self._ib_client = client
         return self._ib_client
 
-    async def _broker_adapter_is_simulated(self) -> bool:
+    async def _active_adapter_identity(self) -> tuple[str, str]:
         manifest = self._broker_manifest_cache
         if manifest is None:
             try:
                 client = await self._ensure_ib_client()
-            except Exception:
-                return False
+            except Exception as exc:
+                raise OrderExecutionError("broker manifest is unavailable") from exc
             getter = getattr(client, "get_manifest", None)
             if not callable(getter):
-                return False
+                raise OrderExecutionError("broker client does not expose a manifest")
             try:
                 manifest = await getter()
-            except Exception:
-                return False
+            except Exception as exc:
+                raise OrderExecutionError("broker manifest is unavailable") from exc
             self._broker_manifest_cache = manifest
-        adapter_id = str(manifest.get("adapter_id") or "").strip().lower()
+        adapter_id = str(manifest.get("adapter_id") or "").strip()
         environment = str(manifest.get("environment") or "").strip().upper()
-        return adapter_id == "sim" or environment == "SIMULATED"
+        if not adapter_id or environment not in {"SIMULATED", "PAPER", "LIVE"}:
+            raise OrderExecutionError("broker manifest identity is invalid")
+        return adapter_id, environment
+
+    async def _broker_adapter_is_simulated(self) -> bool:
+        adapter_id, environment = await self._active_adapter_identity()
+        return adapter_id.lower() == "sim" or environment == "SIMULATED"
 
     async def _warmup_ib_client(self) -> None:
         try:
@@ -9553,13 +9466,14 @@ class OrderExecutionService:
         ).strip()
         side = record.side.value if record.side else (record.action or "")
         message = (
-            f"{strategy_name} {record.symbol} {str(side).upper()} order was rejected by IB: "
+            f"{strategy_name} {record.symbol} {str(side).upper()} order was rejected by "
+            f"adapter {record.adapter_id}: "
             f"{reason}"
         )
         metadata = self._broker_rejection_metadata(record, reason=reason, source=source)
         notification_payload = {
-            "id": f"orders-broker-rejected:{record.id or record.command_id or record.ib_order_id}",
-            "title": "IB order rejected",
+            "id": f"orders-broker-rejected:{record.id or record.command_id or record.adapter_order_id}",
+            "title": "Broker adapter order rejected",
             "message": message,
             "level": "error",
             "category": "orders",
@@ -9569,7 +9483,7 @@ class OrderExecutionService:
         }
         alert_payload = {
             "id": notification_payload["id"],
-            "rule_id": "orders.ib.rejected",
+            "rule_id": "orders.adapter.rejected",
             "symbol": record.symbol,
             "level": "critical",
             "message": message,
@@ -9582,9 +9496,9 @@ class OrderExecutionService:
             await self._publisher.publish(self._channel(_RISK_ALERT_CHANNEL), alert_payload)
         except Exception:
             LOGGER.exception(
-                "Failed to publish IB rejection alert for order_id=%s ib_order_id=%s",
+                "Failed to publish adapter rejection alert for order_id=%s adapter_order_id=%s",
                 record.id,
-                record.ib_order_id,
+                record.adapter_order_id,
             )
 
     def _broker_rejection_metadata(
@@ -9595,12 +9509,13 @@ class OrderExecutionService:
         source: str,
     ) -> dict[str, Any]:
         metadata: dict[str, Any] = {
-            "event": "orders.ib_rejected",
+            "event": "orders.adapter_rejected",
             "orderId": record.id,
             "commandId": record.command_id,
             "clientOrderId": record.client_order_id,
-            "ibOrderId": record.ib_order_id,
-            "ibPermId": record.ib_perm_id,
+            "adapterId": record.adapter_id,
+            "adapterOrderId": record.adapter_order_id,
+            "adapterOrderRef": record.adapter_order_ref,
             "symbol": record.symbol,
             "side": record.side.value if record.side else record.action,
             "quantity": record.quantity,
@@ -9647,7 +9562,7 @@ class OrderExecutionService:
             return
         payload = {
             "id": record.id,
-            "ib_order_id": record.ib_order_id,
+            "adapter_order_id": record.adapter_order_id,
             "symbol": record.symbol,
             "fill_delta": fill_delta,
             "filled_quantity": record.filled_quantity,
@@ -9712,7 +9627,7 @@ class OrderExecutionService:
             "id": record.id,
             "command_id": record.command_id,
             "client_order_id": record.client_order_id,
-            "ib_order_id": record.ib_order_id,
+            "adapter_order_id": record.adapter_order_id,
             "symbol": record.symbol,
             "side": record.side.value if record.side else None,
             "order_type": record.order_type.value if record.order_type else None,

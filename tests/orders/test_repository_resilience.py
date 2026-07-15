@@ -34,6 +34,7 @@ async def test_create_retry_success(repository, mock_session):
 
     # Setup
     order = OrderRecord(
+        adapter_id="ibkr_paper",
         symbol="AAPL",
         side=OrderSide.BUY,
         quantity=10,
@@ -98,7 +99,7 @@ async def test_insert_fill_merges_late_commission_on_duplicate_exec_id():
             self.row = {
                 "id": 9,
                 "order_id": 101,
-                "exec_id": "exec-late-commission",
+                "adapter_execution_id": "exec-late-commission",
                 "fill_time": "2026-06-09 02:24:42",
                 "quantity": 1.0,
                 "price": 29480.25,
@@ -117,7 +118,7 @@ async def test_insert_fill_merges_late_commission_on_duplicate_exec_id():
 
         async def execute(self, sql, params=None):
             if str(sql).startswith("INSERT"):
-                raise Exception("Duplicate entry for key exec_id")
+                raise Exception("Duplicate entry for key adapter_execution_id")
             if str(sql).startswith("UPDATE order_fills"):
                 assignments = str(sql).split(" SET ", 1)[1].split(" WHERE ", 1)[0].split(", ")
                 for assignment, value in zip(assignments, params or []):
@@ -131,8 +132,9 @@ async def test_insert_fill_merges_late_commission_on_duplicate_exec_id():
 
     repository = _Repository()
     fill = OrderFillRecord(
+        adapter_id="ibkr_paper",
         order_id=101,
-        exec_id="exec-late-commission",
+        adapter_execution_id="exec-late-commission",
         fill_time=datetime(2026, 6, 9, 2, 24, 42, tzinfo=timezone.utc),
         quantity=1.0,
         price=29480.25,
@@ -163,7 +165,7 @@ async def test_aggregate_fill_metrics_does_not_apply_price_multiplier_to_realize
                 {
                     "id": 1,
                     "order_id": 101,
-                    "exec_id": "exec-mnq-close",
+                    "adapter_execution_id": "exec-mnq-close",
                     "fill_time": "2026-06-09 14:15:00",
                     "quantity": 1.0,
                     "price": 29240.0,
@@ -196,7 +198,7 @@ async def test_aggregate_fill_metrics_ignores_zero_trade_metric_placeholders():
                 {
                     "id": 1,
                     "order_id": 101,
-                    "exec_id": "exec-zero-commission",
+                    "adapter_execution_id": "exec-zero-commission",
                     "fill_time": "2026-06-22 13:05:08",
                     "quantity": 1.0,
                     "price": 30854.75,

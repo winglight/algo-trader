@@ -132,7 +132,7 @@ class OrdersClient(Protocol):  # pragma: no cover - typing protocol
         self,
         *,
         id: int | None = None,
-        ib_order_id: str | None = None,
+        adapter_order_id: str | None = None,
         client_order_id: str | None = None,
         reason: str | None = None,
     ) -> Mapping[str, object]:  # noqa: D401
@@ -142,7 +142,7 @@ class OrdersClient(Protocol):  # pragma: no cover - typing protocol
         self,
         *,
         id: int | None = None,
-        ib_order_id: str | None = None,
+        adapter_order_id: str | None = None,
         client_order_id: str | None = None,
         stop_price: float,
         reason: str | None = None,
@@ -2418,7 +2418,6 @@ class RiskService:
             decision_trace_id=decision_trace_id,
             sim_run_id=sim_run_id,
             exec_plan_id=exec_plan_id,
-            ib_open_close="C",
             position_effect="CLOSE",
             notes=self._to_text(payload.get("reason")) or "simulation_execution",
             raw_payload=raw_payload,
@@ -6893,7 +6892,6 @@ class RiskService:
             client_order_id=client_order_id,
             rule_id=f"spec-ee:{strategy_id}:{ee_rule_id}" if strategy_id else ee_rule_id,
             notes=notes,
-            ib_open_close="C",
             position_effect="CLOSE",
             raw_payload=raw_payload,
             **extra_kwargs,
@@ -6983,7 +6981,6 @@ class RiskService:
             client_order_id=client_order_id,
             rule_id=f"spec-ee:{strategy_id}:{ee_rule_id}" if strategy_id else ee_rule_id,
             notes=notes,
-            ib_open_close="C",
             position_effect="CLOSE",
             raw_payload=raw_payload,
             **extra_kwargs,
@@ -8151,11 +8148,6 @@ class RiskService:
             client_order_id=None,
             rule_id=rule_label or event.rule_id or rule_code,
             notes=notes,
-            ib_open_close=(
-                "C"
-                if action.action in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}
-                else None
-            ),
             position_effect=(
                 "CLOSE"
                 if action.action is RiskActionType.CLOSE_POSITION

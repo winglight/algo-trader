@@ -302,7 +302,6 @@ class OrderSubmissionRequest:
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
-    ib_open_close: str | None = None
     position_effect: str | None = None
     package_id: int | None = None
     package_version_id: int | None = None
@@ -457,7 +456,7 @@ class AsyncOrdersClient:
         self,
         *,
         id: int | None = None,
-        ib_order_id: str | None = None,
+        adapter_order_id: str | None = None,
         client_order_id: str | None = None,
         reason: str | None = None,
     ) -> Mapping[str, Any]:
@@ -466,13 +465,13 @@ class AsyncOrdersClient:
         payload: dict[str, Any] = {}
         if id is not None:
             payload["id"] = id
-        if ib_order_id:
-            payload["ib_order_id"] = ib_order_id
+        if adapter_order_id:
+            payload["adapter_order_id"] = adapter_order_id
         if client_order_id:
             payload["client_order_id"] = client_order_id
         if reason:
             payload["reason"] = reason
-        if not any(key in payload for key in ("id", "ib_order_id", "client_order_id")):
+        if not any(key in payload for key in ("id", "adapter_order_id", "client_order_id")):
             raise OrdersClientResponseError(400, "order identifier is required")
         response = await self._request("POST", "/orders/cancel", json=payload)
         record = response.get("order") if isinstance(response, Mapping) else None
@@ -514,7 +513,7 @@ class AsyncOrdersClient:
         self,
         *,
         id: int | None = None,
-        ib_order_id: str | None = None,
+        adapter_order_id: str | None = None,
         client_order_id: str | None = None,
         stop_price: float,
         reason: str | None = None,
@@ -524,13 +523,13 @@ class AsyncOrdersClient:
         payload: dict[str, Any] = {"stop_price": stop_price}
         if id is not None:
             payload["id"] = id
-        if ib_order_id:
-            payload["ib_order_id"] = ib_order_id
+        if adapter_order_id:
+            payload["adapter_order_id"] = adapter_order_id
         if client_order_id:
             payload["client_order_id"] = client_order_id
         if reason:
             payload["reason"] = reason
-        if not any(key in payload for key in ("id", "ib_order_id", "client_order_id")):
+        if not any(key in payload for key in ("id", "adapter_order_id", "client_order_id")):
             raise OrdersClientResponseError(400, "order identifier is required")
         response = await self._request("POST", "/orders/modify_stop", json=payload)
         record = response.get("order") if isinstance(response, Mapping) else None
@@ -3257,7 +3256,7 @@ class OrdersEventBridge:
             signal_id = _extract_signal_id(metadata)
         if signal_id is not None:
             info["signal_id"] = signal_id
-        ib_id = _normalise_key(payload.get("ib_order_id"))
+        ib_id = _normalise_key(payload.get("adapter_order_id"))
         if ib_id:
             self._orders_by_ib[ib_id] = info
 
@@ -3300,7 +3299,7 @@ class OrdersEventBridge:
                     "symbol": payload.get("symbol"),
                     "side": payload.get("side"),
                     "order_id": payload.get("id"),
-                    "ib_order_id": payload.get("ib_order_id"),
+                    "adapter_order_id": payload.get("adapter_order_id"),
                     "signal_id": signal_id,
                     "status": payload.get("status"),
                     "rejection_reason": rejection_reason,
@@ -3326,7 +3325,7 @@ class OrdersEventBridge:
         if payload is None:
             return
         order_id = _normalise_key(payload.get("id"))
-        ib_id = _normalise_key(payload.get("ib_order_id"))
+        ib_id = _normalise_key(payload.get("adapter_order_id"))
         info = None
         info_source: str | None = None
         if order_id and order_id in self._orders_by_id:
@@ -3334,13 +3333,13 @@ class OrdersEventBridge:
             info_source = "order_id"
         elif ib_id and ib_id in self._orders_by_ib:
             info = self._orders_by_ib[ib_id]
-            info_source = "ib_order_id"
+            info_source = "adapter_order_id"
 
         is_manual_fill = self._is_manual_fill(payload)
         info_order_id = _normalise_key(info.get("order_id")) if info is not None else None
         ib_mapping_mismatch = (
             info is not None
-            and info_source == "ib_order_id"
+            and info_source == "adapter_order_id"
             and order_id is not None
             and info_order_id is not None
             and info_order_id != order_id
@@ -3353,7 +3352,7 @@ class OrdersEventBridge:
                 extra={
                     "orders.fill.order_id": order_id,
                     "orders.fill.info_order_id": info_order_id,
-                    "orders.fill.ib_order_id": ib_id,
+                    "orders.fill.adapter_order_id": ib_id,
                 },
             )
         quantity = _coerce_float(payload.get("fill_delta"))
@@ -3396,7 +3395,7 @@ class OrdersEventBridge:
         )
         metadata: dict[str, Any] = {
             "order_id": payload.get("id"),
-            "ib_order_id": payload.get("ib_order_id"),
+            "adapter_order_id": payload.get("adapter_order_id"),
             "status": payload.get("status"),
         }
         if symbol:

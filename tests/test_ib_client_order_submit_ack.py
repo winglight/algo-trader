@@ -180,7 +180,7 @@ def test_trade_update_does_not_treat_order_id_as_perm_id_identifier() -> None:
 
     update = _trade_to_update(trade, "orderStatusEvent")
 
-    assert update.ib_order_id == 290
+    assert update.adapter_order_id == "290"
     assert isinstance(update.message, dict)
     assert "order_identifier" not in update.message
 
@@ -207,7 +207,7 @@ def test_execution_update_extracts_dict_commission_report_metrics() -> None:
     )
 
     assert update is not None
-    assert update.ib_order_id == 5837
+    assert update.adapter_order_id == "5837"
     assert update.commission == pytest.approx(0.62)
     assert update.realized_pnl == pytest.approx(129.88)
     assert update.message["execution"]["execId"] == "0000e1a7.6a434733.01.01"
@@ -303,6 +303,35 @@ def test_trade_update_ignores_empty_zero_commission_report_placeholder() -> None
     assert update.message["commissionReport"]["realizedPNL"] == pytest.approx(0.0)
 
 
+def test_trade_place_order_empty_inactive_update_is_non_terminal() -> None:
+    trade = SimpleNamespace(
+        order=SimpleNamespace(orderId=17624, permId=None, openClose="O"),
+        orderStatus=SimpleNamespace(
+            status="Inactive",
+            filled=0.0,
+            remaining=0.0,
+            avgFillPrice=0.0,
+            lastFillPrice=0.0,
+            lastFillQty=0.0,
+            commission=None,
+            whyHeld=None,
+            warningText=None,
+        ),
+        contract=SimpleNamespace(symbol="MNQ", exchange="CME", secType="FUT"),
+        commissionReport=None,
+        advancedError=None,
+        warningText=None,
+        log=[],
+    )
+
+    update = _trade_to_update(trade, "trade.placeOrder")
+
+    assert update.status == "PendingSubmit"
+    assert update.adapter_metadata["diagnostics"] == {
+        "initialNativeStatus": "Inactive"
+    }
+
+
 @pytest.mark.asyncio
 async def test_exec_details_event_preserves_execution_identity_fields() -> None:
     client = IBAsyncClient(IBGatewaySettings())
@@ -334,7 +363,7 @@ async def test_exec_details_event_preserves_execution_identity_fields() -> None:
 
     update = await asyncio.wait_for(captured, timeout=0.2)
 
-    assert update.ib_order_id == 6714
+    assert update.adapter_order_id == "6714"
     assert update.last_fill_quantity == 1
     assert update.last_fill_price == pytest.approx(21123.5)
     assert update.message["execution"]["execId"] == "0000e1a7.6a149c97.01.01"
@@ -383,7 +412,7 @@ async def test_commission_report_event_without_trade_still_dispatches_update() -
 
     update = await asyncio.wait_for(captured, timeout=0.2)
 
-    assert update.ib_order_id == 6714
+    assert update.adapter_order_id == "6714"
     assert update.commission == pytest.approx(1.24)
     assert update.realized_pnl == pytest.approx(83.75)
     assert update.unrealized_pnl == pytest.approx(0.0)
@@ -495,8 +524,75 @@ async def test_request_completed_orders_converts_completed_trades() -> None:
     updates = await client.request_completed_orders()
 
     assert len(updates) == 1
-    assert updates[0].ib_order_id == 6714
+    assert updates[0].adapter_order_id == "6714"
     assert updates[0].status == "Filled"
     assert updates[0].commission == pytest.approx(1.24)
     assert updates[0].realized_pnl == pytest.approx(83.75)
     assert updates[0].message["source"] == "poll.completed_orders"
+
+
+@pytest.mark.asyncio
+async def test_cancel_order_uses_real_open_order_when_cancel_by_id_is_unavailable() -> None:
+    client = IBAsyncClient(IBGatewaySettings())
+    real_order = SimpleNamespace(orderId=17617)
+
+    class _IB:
+        errorEvent = None
+
+        def __init__(self) -> None:
+            self.cancelled = None
+            self.trades = [SimpleNamespace(order=real_order)]
+
+        def openTrades(self):
+            return self.trades
+
+        def cancelOrder(self, order):
+            self.cancelled = order
+            self.trades = []
+
+    ib = _IB()
+
+    async def _run(operation):
+        return await operation(ib)
+
+    client._run_with_ib = _run  # type: ignore[method-assign]
+
+    await client.cancel_order("17617")
+
+    assert ib.cancelled is real_order
+
+
+@pytest.mark.asyncio
+async def test_cancel_order_refreshes_open_orders_before_failing() -> None:
+    client = IBAsyncClient(IBGatewaySettings())
+    real_order = SimpleNamespace(orderId=17615)
+
+    class _IB:
+        errorEvent = None
+
+        def __init__(self) -> None:
+            self.cancelled = None
+            self.refresh_count = 0
+
+        def openTrades(self):
+            return []
+
+        async def reqOpenOrdersAsync(self):
+            self.refresh_count += 1
+            if self.cancelled is None:
+                return [SimpleNamespace(order=real_order)]
+            return []
+
+        def cancelOrder(self, order):
+            self.cancelled = order
+
+    ib = _IB()
+
+    async def _run(operation):
+        return await operation(ib)
+
+    client._run_with_ib = _run  # type: ignore[method-assign]
+
+    await client.cancel_order(17615)
+
+    assert ib.cancelled is real_order

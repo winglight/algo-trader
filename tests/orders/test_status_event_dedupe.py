@@ -22,6 +22,7 @@ class _Publisher:
 
 def _build_record() -> OrderRecord:
     return OrderRecord(
+        adapter_id="ibkr_paper",
         id=101,
         symbol="MES",
         sec_type="FUT",
@@ -47,7 +48,8 @@ async def test_duplicate_replay_status_event_is_not_republished() -> None:
     previous = _build_record()
     current = service._snapshot_order(previous)  # noqa: SLF001
     update = TradeUpdate(
-        ib_order_id="101",
+        adapter_id="ibkr_paper",
+        adapter_order_id="101",
         status="Submitted",
         event_time=datetime.now(timezone.utc),
         message={"source": "poll.completed_orders"},
@@ -76,7 +78,8 @@ async def test_meaningful_status_payload_change_is_still_published() -> None:
     current = service._snapshot_order(previous)  # noqa: SLF001
     current.commission = -1.25
     update = TradeUpdate(
-        ib_order_id="101",
+        adapter_id="ibkr_paper",
+        adapter_order_id="101",
         status="Submitted",
         event_time=datetime.now(timezone.utc),
         message={"source": "poll.executions"},

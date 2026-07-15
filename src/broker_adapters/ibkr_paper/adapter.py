@@ -35,10 +35,42 @@ from src.common.broker.dto import (
 )
 from src.common.broker.errors import (
     BrokerConnectionError,
+    BrokerOrderError,
     dom_not_supported,
     options_trading_not_supported,
 )
 from src.common.trade_update import TradeUpdate
+
+
+def _map_ib_order_result(result: Any, *, open_close: str | None) -> OrderResult:
+    native_status = str(result.status or "")
+    status = (
+        "PendingSubmit"
+        if native_status in {"", "Inactive"}
+        and float(result.filled or 0.0) == 0.0
+        and not getattr(result, "rejection_reason", None)
+        else native_status
+    )
+    return OrderResult(
+        adapter_id="ibkr_paper",
+        adapter_order_id=str(result.order_id),
+        adapter_order_ref=(str(result.perm_id) if result.perm_id not in (None, "") else None),
+        status=status,
+        filled=float(result.filled or 0.0),
+        remaining=float(result.remaining or 0.0),
+        avg_fill_price=result.avg_fill_price,
+        contract=dict(result.contract or {}),
+        adapter_metadata={
+            "schemaVersion": 1,
+            "native": {"openClose": open_close or ""},
+            "diagnostics": (
+                {"initialNativeStatus": native_status}
+                if status != native_status
+                else {}
+            ),
+            "extensions": {},
+        },
+    )
 
 
 def _ib_datetime_payload(value: Any) -> Any:
@@ -232,7 +264,8 @@ class IBKRPaperAdapter:
         return BrokerAdapterManifest(
             adapter_id=self.adapter_id,
             display_name="IBKR Paper Adapter",
-            version="0.1.0",
+            adapter_version="0.1.0",
+            protocol_version="1.0",
             environment="PAPER",
             entrypoint="src.broker_adapters.ibkr_paper:create_adapter",
             capabilities=self.capabilities(),
@@ -317,12 +350,46 @@ class IBKRPaperAdapter:
     async def place_stock_order(self, request: StockOrderRequest) -> OrderResult:
         from src.ib.orders import StockOrderRequest as IBStockOrderRequest
 
-        return await self._client.place_stock_order(IBStockOrderRequest(**asdict(request)))  # type: ignore[return-value]
+        payload = asdict(request)
+        adapter_parameters = payload.pop("adapter_parameters", {})
+        if adapter_parameters:
+            raise BrokerOrderError(
+                "IBKR Paper does not accept unrecognized adapter_parameters",
+                code="invalid_adapter_parameters",
+                details={"keys": sorted(adapter_parameters)},
+            )
+        effect = payload.pop("position_effect", None)
+        native_order_id = payload.pop("adapter_order_id", None)
+        payload["open_close"] = "O" if effect == "OPEN" else "C" if effect == "CLOSE" else None
+        if native_order_id is not None:
+            try:
+                payload["order_id"] = int(native_order_id)
+            except (TypeError, ValueError) as exc:
+                raise BrokerOrderError("IBKR order identifier must be numeric") from exc
+        result = await self._client.place_stock_order(IBStockOrderRequest(**payload))
+        return _map_ib_order_result(result, open_close=payload.get("open_close"))
 
     async def place_future_order(self, request: FutureOrderRequest) -> OrderResult:
         from src.ib.orders import FutureOrderRequest as IBFutureOrderRequest
 
-        return await self._client.place_future_order(IBFutureOrderRequest(**asdict(request)))  # type: ignore[return-value]
+        payload = asdict(request)
+        adapter_parameters = payload.pop("adapter_parameters", {})
+        if adapter_parameters:
+            raise BrokerOrderError(
+                "IBKR Paper does not accept unrecognized adapter_parameters",
+                code="invalid_adapter_parameters",
+                details={"keys": sorted(adapter_parameters)},
+            )
+        effect = payload.pop("position_effect", None)
+        native_order_id = payload.pop("adapter_order_id", None)
+        payload["open_close"] = "O" if effect == "OPEN" else "C" if effect == "CLOSE" else None
+        if native_order_id is not None:
+            try:
+                payload["order_id"] = int(native_order_id)
+            except (TypeError, ValueError) as exc:
+                raise BrokerOrderError("IBKR order identifier must be numeric") from exc
+        result = await self._client.place_future_order(IBFutureOrderRequest(**payload))
+        return _map_ib_order_result(result, open_close=payload.get("open_close"))
 
     async def place_option_order(self, request: OptionOrderRequest) -> OrderResult:
         raise options_trading_not_supported()

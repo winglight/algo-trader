@@ -5,6 +5,7 @@ from src.orders.models import OrderRecord
 
 def test_order_record_serializes_pricing_trace_for_insert() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         symbol="MNQ",
         pricing_trace_json={
             "planId": "plan-1",

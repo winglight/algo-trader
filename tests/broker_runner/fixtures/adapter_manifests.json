@@ -41,7 +41,8 @@
     "display_name": "IBKR Paper Adapter",
     "entrypoint": "src.broker_adapters.ibkr_paper:create_adapter",
     "environment": "PAPER",
-    "version": "0.1.0"
+    "adapter_version": "0.1.0",
+    "protocol_version": "1.0"
   },
   "sim": {
     "adapter_id": "sim",
@@ -106,6 +107,7 @@
     "display_name": "Simulated Broker Adapter",
     "entrypoint": "src.broker_adapters.sim:create_adapter",
     "environment": "SIMULATED",
-    "version": "0.1.0"
+    "adapter_version": "0.1.0",
+    "protocol_version": "1.0"
   }
 }

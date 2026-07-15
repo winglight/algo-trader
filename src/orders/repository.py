@@ -10,6 +10,7 @@ from src.common.accounting.rounding import MoneyRoundingPolicy
 from enum import Enum
 
 from sqlalchemy.exc import IntegrityError
+from algo_trader_broker_sdk.metadata import validate_adapter_metadata
 
 from src.common.orders import OrderSide
 from src.database import BaseRepository
@@ -32,6 +33,7 @@ class OrderRepository(BaseRepository):
     _DEFAULT_SORT = "ORDER BY created_at DESC, id DESC"
     _LOGGER = logging.getLogger(__name__)
     _JSON_ORDER_COLUMNS = {
+        "adapter_metadata",
         "raw_payload",
         "entry_order_links",
         "entry_strategy_ids",
@@ -44,8 +46,10 @@ class OrderRepository(BaseRepository):
         "command_id",
         "order_id",
         "client_order_id",
-        "ib_order_id",
-        "ib_perm_id",
+        "adapter_id",
+        "adapter_order_id",
+        "adapter_order_ref",
+        "adapter_metadata",
         "parent_order_id",
         "account",
         "symbol",
@@ -72,7 +76,6 @@ class OrderRepository(BaseRepository):
         "strategy",
         "strategy_name",
         "rule_id",
-        "ib_open_close",
         "position_effect",
         "decision_trace_id",
         "sim_run_id",
@@ -124,7 +127,6 @@ class OrderRepository(BaseRepository):
         "order_timestamp",
         "strategy",
         "strategy_name",
-        "ib_open_close",
         "position_effect",
         "exchange",
         "sec_type",
@@ -140,6 +142,36 @@ class OrderRepository(BaseRepository):
         "raw_payload",
         "is_deleted",
     )
+
+    async def validate_adapter_schema(self) -> None:
+        """Fail startup when the destructive Phase 1 schema reset was not applied."""
+
+        order_columns = await self._get_available_columns()
+        fill_columns = await self._get_fill_table_columns()
+        required_orders = {
+            "adapter_id",
+            "adapter_order_id",
+            "adapter_order_ref",
+            "adapter_metadata",
+            "position_effect",
+        }
+        required_fills = {
+            "adapter_id",
+            "adapter_execution_id",
+            "adapter_metadata",
+        }
+        forbidden_orders = {"ib_order_id", "ib_perm_id", "ib_open_close"}
+        forbidden_fills = {"exec_id"}
+        missing_orders = sorted(required_orders.difference(order_columns))
+        missing_fills = sorted(required_fills.difference(fill_columns))
+        legacy_orders = sorted(forbidden_orders.intersection(order_columns))
+        legacy_fills = sorted(forbidden_fills.intersection(fill_columns))
+        if missing_orders or missing_fills or legacy_orders or legacy_fills:
+            raise RuntimeError(
+                "orders adapter schema mismatch; run the approved reset tool "
+                f"(missing_orders={missing_orders}, missing_fills={missing_fills}, "
+                f"legacy_orders={legacy_orders}, legacy_fills={legacy_fills})"
+            )
 
     async def get_spec_deployment_daily_metrics(
         self, deployment_id: int, *, start_at: datetime, end_at: datetime
@@ -247,6 +279,10 @@ class OrderRepository(BaseRepository):
         self._columns_lock = asyncio.Lock()
 
     async def create(self, order: OrderRecord) -> OrderRecord:
+        order.adapter_id = self._normalise_identifier(order.adapter_id) or ""
+        if not order.adapter_id:
+            raise ValueError("adapter_id is required for order persistence")
+        order.adapter_metadata = validate_adapter_metadata(order.adapter_metadata)
         columns, values = self._build_order_insert_columns(order)
         available = await self._get_available_columns()
 
@@ -353,20 +389,30 @@ class OrderRepository(BaseRepository):
             return None
         return OrderRecord.from_row(row)
 
-    async def get_by_ib_order_id(self, ib_order_id: str) -> OrderRecord | None:
+    async def get_by_adapter_order_id(
+        self, adapter_id: str, adapter_order_id: str
+    ) -> OrderRecord | None:
         columns = await self._get_available_columns()
-        if "ib_order_id" not in columns:
+        if "adapter_order_id" not in columns:
             return None
-        row = await self.fetch_one("SELECT * FROM orders WHERE ib_order_id = ?", (ib_order_id,))
+        row = await self.fetch_one(
+            "SELECT * FROM orders WHERE adapter_id = ? AND adapter_order_id = ?",
+            (adapter_id, adapter_order_id),
+        )
         if row is None:
             return None
         return OrderRecord.from_row(row)
 
-    async def get_by_ib_perm_id(self, ib_perm_id: str) -> OrderRecord | None:
+    async def get_by_adapter_order_ref(
+        self, adapter_id: str, adapter_order_ref: str
+    ) -> OrderRecord | None:
         columns = await self._get_available_columns()
-        if "ib_perm_id" not in columns:
+        if "adapter_order_ref" not in columns:
             return None
-        row = await self.fetch_one("SELECT * FROM orders WHERE ib_perm_id = ?", (ib_perm_id,))
+        row = await self.fetch_one(
+            "SELECT * FROM orders WHERE adapter_id = ? AND adapter_order_ref = ?",
+            (adapter_id, adapter_order_ref),
+        )
         if row is None:
             return None
         return OrderRecord.from_row(row)
@@ -387,20 +433,25 @@ class OrderRepository(BaseRepository):
         self,
         *,
         id: int | None = None,
-        ib_order_id: str | None = None,
-        ib_perm_id: str | None = None,
+        adapter_id: str | None = None,
+        adapter_order_id: str | None = None,
+        adapter_order_ref: str | None = None,
         client_order_id: str | None = None,
     ) -> OrderRecord | None:
         if id is not None:
             record = await self.get_by_id(id)
             if record is not None:
                 return record
-        if ib_order_id:
-            record = await self.get_by_ib_order_id(ib_order_id)
+        if adapter_order_id:
+            if not adapter_id:
+                raise ValueError("adapter_id is required with adapter_order_id")
+            record = await self.get_by_adapter_order_id(adapter_id, adapter_order_id)
             if record is not None:
                 return record
-        if ib_perm_id:
-            record = await self.get_by_ib_perm_id(ib_perm_id)
+        if adapter_order_ref:
+            if not adapter_id:
+                raise ValueError("adapter_id is required with adapter_order_ref")
+            record = await self.get_by_adapter_order_ref(adapter_id, adapter_order_ref)
             if record is not None:
                 return record
         if client_order_id:
@@ -487,26 +538,41 @@ class OrderRepository(BaseRepository):
     def _is_duplicate_fill_error(exc: IntegrityError) -> bool:
         origin = getattr(exc, "orig", None) or exc
         message = str(origin).lower()
-        if "uq_order_fills_exec" in message:
+        if "uq_order_fills_adapter_exec" in message:
             return True
-        return "exec_id" in message and ("duplicate" in message or "unique" in message)
+        return "adapter_execution_id" in message and ("duplicate" in message or "unique" in message)
 
     @staticmethod
-    def _is_duplicate_perm_id_error(exc: IntegrityError) -> bool:
+    def _is_duplicate_adapter_ref_error(exc: IntegrityError) -> bool:
         origin = getattr(exc, "orig", None) or exc
         message = str(origin).lower()
-        if "uq_orders_ib_perm_id" in message:
+        if "uq_orders_adapter_ref" in message:
             return True
-        return "ib_perm_id" in message and ("duplicate" in message or "unique" in message)
+        return "adapter_order_ref" in message and ("duplicate" in message or "unique" in message)
 
     async def update_fields(self, order_id: int, fields: Mapping[str, Any]) -> OrderRecord | None:
         fields = dict(fields)
+        if "adapter_id" in fields:
+            current = await self.get_by_id(order_id)
+            incoming_adapter = self._normalise_identifier(fields.get("adapter_id"))
+            if current is None or incoming_adapter != current.adapter_id:
+                raise ValueError("adapter_id is immutable for persisted orders")
+            fields.pop("adapter_id", None)
+        if "adapter_metadata" in fields:
+            fields["adapter_metadata"] = validate_adapter_metadata(
+                fields.get("adapter_metadata")
+            )
         perm_value = None
-        if "ib_perm_id" in fields:
-            perm_value = self._normalise_identifier(fields.get("ib_perm_id"))
-            fields["ib_perm_id"] = perm_value
+        if "adapter_order_ref" in fields:
+            perm_value = self._normalise_identifier(fields.get("adapter_order_ref"))
+            fields["adapter_order_ref"] = perm_value
             if perm_value:
-                await self._release_conflicting_perm_id(order_id, perm_value)
+                existing = await self.get_by_id(order_id)
+                if existing is None or not existing.adapter_id:
+                    raise ValueError("adapter_id is required before assigning adapter_order_ref")
+                await self._release_conflicting_adapter_ref(
+                    order_id, existing.adapter_id, perm_value
+                )
         available = await self._get_available_columns()
         assignments: List[str] = []
         values: List[Any] = []
@@ -556,9 +622,9 @@ class OrderRepository(BaseRepository):
                         return None
                     return OrderRecord.from_row(rows[0])
             except IntegrityError as exc:
-                if perm_value and not perm_conflict_cleared and self._is_duplicate_perm_id_error(exc):
+                if perm_value and not perm_conflict_cleared and self._is_duplicate_adapter_ref_error(exc):
                     perm_conflict_cleared = True
-                    await self._release_conflicting_perm_id(order_id, perm_value)
+                    await self._release_conflicting_adapter_ref(order_id, perm_value)
                     continue
                 delay = delays[min(attempt, len(delays) - 1)]
                 attempt += 1
@@ -640,7 +706,7 @@ class OrderRepository(BaseRepository):
         if "is_deleted" in available:
             conditions.append("is_deleted = 0")
         identifier_clauses: List[str] = []
-        for identifier_column in ("ib_order_id", "ib_perm_id", "client_order_id", "command_id"):
+        for identifier_column in ("adapter_order_id", "adapter_order_ref", "client_order_id", "command_id"):
             if identifier_column in available:
                 identifier_clauses.append(
                     f"({identifier_column} IS NOT NULL AND {identifier_column} <> '')"
@@ -690,14 +756,24 @@ class OrderRepository(BaseRepository):
         rows = await self.fetch_all(sql, params_with_status)
         return [OrderRecord.from_row(row) for row in rows]
 
-    async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
-        row = await self.fetch_one("SELECT * FROM order_fills WHERE exec_id = ?", (exec_id,))
+    async def get_fill_by_adapter_execution_id(
+        self, adapter_id: str, adapter_execution_id: str
+    ) -> OrderFillRecord | None:
+        row = await self.fetch_one(
+            "SELECT * FROM order_fills WHERE adapter_id = ? AND adapter_execution_id = ?",
+            (adapter_id, adapter_execution_id),
+        )
         if row is None:
             return None
         return OrderFillRecord.from_row(row)
 
-    async def get_fill_by_source_hash(self, source_hash: str) -> OrderFillRecord | None:
-        row = await self.fetch_one("SELECT * FROM order_fills WHERE source_hash = ?", (source_hash,))
+    async def get_fill_by_source_hash(
+        self, adapter_id: str, source_hash: str
+    ) -> OrderFillRecord | None:
+        row = await self.fetch_one(
+            "SELECT * FROM order_fills WHERE adapter_id = ? AND source_hash = ?",
+            (adapter_id, source_hash),
+        )
         if row is None:
             return None
         return OrderFillRecord.from_row(row)
@@ -735,8 +811,11 @@ class OrderRepository(BaseRepository):
         return [OrderFillRecord.from_row(row) for row in rows]
 
     async def insert_fill(self, fill: OrderFillRecord) -> tuple[OrderFillRecord, bool]:
-        if not fill.exec_id:
-            raise ValueError("exec_id is required for order fill persistence")
+        if not fill.adapter_execution_id:
+            raise ValueError("adapter_execution_id is required for order fill persistence")
+        if not fill.adapter_id:
+            raise ValueError("adapter_id is required for order fill persistence")
+        fill.adapter_metadata = validate_adapter_metadata(fill.adapter_metadata)
 
         if fill.order_id is None:
             raise ValueError("order_id is required for order fill persistence")
@@ -744,12 +823,16 @@ class OrderRepository(BaseRepository):
         values: List[Any] = []
         available_fill_columns = await self._get_fill_table_columns()
         if getattr(fill, "source_hash", None) and "source_hash" in available_fill_columns:
-            existing = await self.get_fill_by_source_hash(fill.source_hash)  # type: ignore[arg-type]
+            existing = await self.get_fill_by_source_hash(  # type: ignore[arg-type]
+                fill.adapter_id, fill.source_hash
+            )
             if existing is not None:
                 return existing, False
         for field_name in (
             "order_id",
-            "exec_id",
+            "adapter_id",
+            "adapter_execution_id",
+            "adapter_metadata",
             "fill_time",
             "quantity",
             "price",
@@ -766,6 +849,8 @@ class OrderRepository(BaseRepository):
                 continue
             if isinstance(value, datetime):
                 value = self._format_datetime(value)
+            elif field_name == "adapter_metadata":
+                value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
             elif field_name in {"commission", "realized_pnl"}:
                 value = self._round_currency(value)
             if field_name in available_fill_columns:
@@ -782,7 +867,10 @@ class OrderRepository(BaseRepository):
         except Exception as exc:
             if not self._is_duplicate_fill_error(exc):
                 raise
-        row = await self.fetch_one("SELECT * FROM order_fills WHERE exec_id = ?", (fill.exec_id,))
+        row = await self.fetch_one(
+            "SELECT * FROM order_fills WHERE adapter_id = ? AND adapter_execution_id = ?",
+            (fill.adapter_id, fill.adapter_execution_id),
+        )
         if row is None:
             raise RuntimeError("Failed to fetch persisted order fill")
         stored = OrderFillRecord.from_row(row)
@@ -816,7 +904,9 @@ class OrderRepository(BaseRepository):
                     if str(current).strip().upper() != str(incoming).strip().upper():
                         merge_updates[field_name] = incoming
             if merge_updates:
-                refreshed = await self.update_fill_fields(fill.exec_id, **merge_updates)
+                refreshed = await self.update_fill_fields(
+                    fill.adapter_id, fill.adapter_execution_id, **merge_updates
+                )
                 if refreshed is not None:
                     stored = refreshed
         return stored, inserted
@@ -975,23 +1065,26 @@ class OrderRepository(BaseRepository):
             dt = value.astimezone(timezone.utc).replace(tzinfo=None)
         return dt.strftime("%Y-%m-%d %H:%M:%S")
 
-    async def _release_conflicting_perm_id(self, order_id: int, perm_id: str) -> None:
+    async def _release_conflicting_adapter_ref(
+        self, order_id: int, adapter_id: str, adapter_order_ref: str
+    ) -> None:
         row = await self.fetch_one(
-            "SELECT id FROM orders WHERE ib_perm_id = ? AND id <> ? LIMIT 1",
-            (perm_id, order_id),
+            "SELECT id FROM orders WHERE adapter_id = ? AND adapter_order_ref = ? AND id <> ? LIMIT 1",
+            (adapter_id, adapter_order_ref, order_id),
         )
         if row is None:
             return
         conflict_id = row.get("id") if isinstance(row, Mapping) else row[0]
         if conflict_id is None:
             return
-        await self.execute("UPDATE orders SET ib_perm_id = NULL WHERE id = ?", (conflict_id,))
+        await self.execute("UPDATE orders SET adapter_order_ref = NULL WHERE id = ?", (conflict_id,))
         self._LOGGER.info(
             "Released permId %s from prior order %s before reassignment",
-            perm_id,
+            adapter_order_ref,
             conflict_id,
             extra={
-                "orders.perm_id": perm_id,
+                "orders.adapter_id": adapter_id,
+                "orders.adapter_order_ref": adapter_order_ref,
                 "orders.conflict_id": conflict_id,
                 "orders.target_id": order_id,
             },
@@ -1388,8 +1481,6 @@ class OrderRepository(BaseRepository):
             alter_sql.append("ALTER TABLE orders ADD COLUMN entry_strategy_ids LONGTEXT NULL")
         if "entry_strategy_names" not in available:
             alter_sql.append("ALTER TABLE orders ADD COLUMN entry_strategy_names LONGTEXT NULL")
-        if "ib_open_close" not in available:
-            alter_sql.append("ALTER TABLE orders ADD COLUMN ib_open_close VARCHAR(16) NULL")
         if "position_effect" not in available:
             alter_sql.append("ALTER TABLE orders ADD COLUMN position_effect VARCHAR(16) NULL")
         for sql in alter_sql:
@@ -1530,11 +1621,15 @@ class OrderRepository(BaseRepository):
                     columns.add(field)
         return columns or {col for col in OrderFillRecord._COLUMN_MAP.values()}
 
-    async def update_fill_fields(self, exec_id: str, **fields: Any) -> OrderFillRecord | None:
-        """Update mutable fields on an existing fill identified by ``exec_id``."""
+    async def update_fill_fields(
+        self, adapter_id: str, adapter_execution_id: str, **fields: Any
+    ) -> OrderFillRecord | None:
+        """Update mutable fields on an existing fill identified by ``adapter_execution_id``."""
 
-        if not exec_id:
-            raise ValueError("exec_id is required for updating fill details")
+        if not adapter_execution_id:
+            raise ValueError("adapter_execution_id is required for updating fill details")
+        if not adapter_id:
+            raise ValueError("adapter_id is required for updating fill details")
 
         assignments: List[str] = []
         values: List[Any] = []
@@ -1565,16 +1660,19 @@ class OrderRepository(BaseRepository):
             values.append(value)
 
         if not assignments:
-            return await self.get_fill_by_exec_id(exec_id)
+            return await self.get_fill_by_adapter_execution_id(
+                adapter_id, adapter_execution_id
+            )
 
-        values.append(exec_id)
-        sql = f"UPDATE order_fills SET {', '.join(assignments)} WHERE exec_id = ?"
+        values.extend((adapter_id, adapter_execution_id))
+        sql = f"UPDATE order_fills SET {', '.join(assignments)} WHERE adapter_id = ? AND adapter_execution_id = ?"
         await self.execute(sql, values)
-        return await self.get_fill_by_exec_id(exec_id)
+        return await self.get_fill_by_adapter_execution_id(adapter_id, adapter_execution_id)
 
     async def move_fill_to_order(
         self,
-        exec_id: str,
+        adapter_id: str,
+        adapter_execution_id: str,
         new_order_id: int,
     ) -> tuple[OrderFillRecord | None, OrderFillRecord | None]:
         """Reassign an existing fill to a different order.
@@ -1582,16 +1680,20 @@ class OrderRepository(BaseRepository):
         Returns a tuple of the previous fill snapshot and the updated record.
         """
 
-        current = await self.get_fill_by_exec_id(exec_id)
+        current = await self.get_fill_by_adapter_execution_id(
+            adapter_id, adapter_execution_id
+        )
         if current is None:
             return None, None
         if current.order_id == new_order_id:
             return current, current
         await self.execute(
-            "UPDATE order_fills SET order_id = ? WHERE exec_id = ?",
-            (new_order_id, exec_id),
+            "UPDATE order_fills SET order_id = ? WHERE adapter_id = ? AND adapter_execution_id = ?",
+            (new_order_id, adapter_id, adapter_execution_id),
         )
-        updated = await self.get_fill_by_exec_id(exec_id)
+        updated = await self.get_fill_by_adapter_execution_id(
+            adapter_id, adapter_execution_id
+        )
         return current, updated
 
     @staticmethod

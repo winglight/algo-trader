@@ -21,6 +21,7 @@ class _Repo:
 @pytest.mark.asyncio
 async def test_market_order_timeout_cancels_without_waiting_for_broker_identifier() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         id=1,
         symbol="M2K",
         side=OrderSide.SELL,

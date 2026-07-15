@@ -189,7 +189,6 @@ class _ExitCooldownRepository(_FakeRepository):
             "id": 101,
             "symbol": "MNQ",
             "position_effect": "CLOSE",
-            "ib_open_close": "C",
             "executed_at": "2026-06-11T02:39:21+00:00",
         }
 

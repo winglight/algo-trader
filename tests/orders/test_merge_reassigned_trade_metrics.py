@@ -81,7 +81,6 @@ def test_merge_reassigned_trade_metrics_does_not_copy_pnl_to_open_order():
         status=OrderStatus.FILLED,
         side=OrderSide.BUY,
         position_effect=PositionEffect.OPEN,
-        ib_open_close="O",
     )
     updates: dict[str, object] = {}
 
@@ -109,7 +108,6 @@ def test_fill_metric_updates_do_not_apply_pnl_to_open_order():
         side=OrderSide.BUY,
         quantity=1.0,
         position_effect=PositionEffect.OPEN,
-        ib_open_close="O",
     )
 
     updates, _ = service._build_fill_metric_updates(

@@ -22,7 +22,7 @@ class _CaptureRepository:
         return record
 
 
-def test_submit_order_fallback_keeps_source_and_simulation_metadata(monkeypatch) -> None:
+def test_submit_order_unexpected_failure_does_not_persist_fallback_record(monkeypatch) -> None:
     app = FastAPI()
     app.include_router(orders_routes.router)
 
@@ -54,24 +54,13 @@ def test_submit_order_fallback_keeps_source_and_simulation_metadata(monkeypatch)
         },
     )
 
-    assert response.status_code == 201
-    payload = response.json()["order"]
-    assert payload["id"] == 9001
-    assert payload["status"] == "Rejected"
-    assert payload["order_source"] == "risk"
-    assert payload["strategy"] == "sim-runner"
-    assert payload["strategy_name"] == "Simulation Runner"
-    assert payload["rule_id"] == "sim-signal"
-    assert payload["parent_order_id"] == "p-1"
-    assert payload["workflow_id"] == "wf_1"
-    assert payload["spec_hash"] == "hash_1"
-    assert payload["sim_run_id"] == "sr_1"
-    assert payload["decision_trace_id"] == "dt_1"
-    assert payload["raw_payload"] == {"sim_run_id": "sr_1", "source": "simulation"}
+    assert response.status_code == 500
+    assert repository.created is None
 
 
 def test_record_payload_disables_pnl_estimated_flag() -> None:
     record = OrderRecord(
+        adapter_id="ibkr_paper",
         symbol="MNQ",
         raw_payload={"metadata": {"pnl_estimated": True, "pnl_source": "local_estimate"}},
     )

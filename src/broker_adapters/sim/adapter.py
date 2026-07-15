@@ -174,7 +174,8 @@ class SimBrokerAdapter:
         return BrokerAdapterManifest(
             adapter_id=self.adapter_id,
             display_name="Simulated Broker Adapter",
-            version="0.1.0",
+            adapter_version="0.1.0",
+            protocol_version="1.0",
             environment="SIMULATED",
             entrypoint="src.broker_adapters.sim:create_adapter",
             capabilities=self.capabilities(),
@@ -275,7 +276,7 @@ class SimBrokerAdapter:
             currency=request.currency,
             client_order_id=request.client_order_id,
             account=request.account,
-            order_id=request.order_id,
+            order_id=(int(request.adapter_order_id) if request.adapter_order_id else None),
         )
 
     async def place_future_order(self, request: FutureOrderRequest) -> OrderResult:
@@ -291,7 +292,7 @@ class SimBrokerAdapter:
             currency=request.currency,
             client_order_id=request.client_order_id,
             account=request.account,
-            order_id=request.order_id,
+            order_id=(int(request.adapter_order_id) if request.adapter_order_id else None),
             local_symbol=request.local_symbol,
             trading_class=request.trading_class,
             contract_id=request.contract_id,
@@ -588,13 +589,15 @@ class SimBrokerAdapter:
             else:
                 await self._emit_trade_update(self._order_update(order, "orderStatusEvent"))
             return OrderResult(
-                order_id=order.order_id,
+                adapter_id=self.adapter_id,
+                adapter_order_id=str(order.order_id),
                 status=order.status,
                 filled=order.filled,
                 remaining=order.remaining,
                 avg_fill_price=order.avg_fill_price,
                 contract=dict(order.contract or {}),
-                perm_id=str(order.order_id),
+                adapter_order_ref=str(order.order_id),
+                adapter_metadata={"schemaVersion": 1, "native": {}},
             )
 
     async def _fill_order(self, order: SimOrder, instrument: SimInstrument) -> None:
@@ -706,7 +709,13 @@ class SimBrokerAdapter:
             "clientOrderId": order.client_order_id,
         }
         return TradeUpdate(
-            ib_order_id=order.order_id,
+            adapter_id=self.adapter_id,
+            adapter_order_id=order.order_id,
+            adapter_order_ref=str(order.order_id),
+            adapter_execution_id=(
+                f"sim-{order.order_id}" if source in {"execDetailsEvent", "commissionReportEvent"} else None
+            ),
+            adapter_metadata={"schemaVersion": 1, "native": {}},
             status=order.status,
             filled=order.filled,
             remaining=order.remaining,

@@ -456,6 +456,7 @@ def create_app(
             await repository_obj.ensure_option_contract_columns()
         except Exception:
             LOGGER.exception("Failed to ensure option contract columns on orders table")
+        await repository_obj.validate_adapter_schema()
 
         service = OrderExecutionService(
             repository_obj,

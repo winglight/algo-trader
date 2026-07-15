@@ -1456,7 +1456,7 @@ async def _query_order_consistency_db(
                     o.id AS order_id,
                     o.action AS action,
                     o.status AS status,
-                    o.ib_order_id AS ib_order_id,
+                    o.adapter_order_id AS adapter_order_id,
                     o.quantity AS order_qty,
                     o.filled_quantity AS order_filled_qty,
                     o.realized_pnl AS order_realized_pnl,
@@ -1471,7 +1471,7 @@ async def _query_order_consistency_db(
                 WHERE UPPER(o.symbol) = ?
                   AND UPPER(o.status) = 'FILLED'{start_filter}
                 GROUP BY
-                    o.id, o.action, o.status, o.ib_order_id, o.quantity, o.filled_quantity,
+                    o.id, o.action, o.status, o.adapter_order_id, o.quantity, o.filled_quantity,
                     o.realized_pnl, o.commission, o.created_at
                 ORDER BY o.id DESC
                 LIMIT 2000
@@ -1505,17 +1505,17 @@ async def _query_order_consistency_db(
         await engine.dispose()
 
     missing_fill_ids: list[int] = []
-    missing_ib_order_id_ids: list[int] = []
+    missing_adapter_order_id_ids: list[int] = []
     pnl_mismatch_ids: list[int] = []
     stale_metric_ids: list[int] = []
     for row in rows:
         order_id = int(row.get("order_id") or 0)
         fill_count = int(row.get("fill_count") or 0)
-        ib_order_id = str(row.get("ib_order_id") or "").strip()
+        adapter_order_id = str(row.get("adapter_order_id") or "").strip()
         order_realized = row.get("order_realized_pnl")
         fill_realized = row.get("fill_realized_pnl")
-        if not ib_order_id:
-            missing_ib_order_id_ids.append(order_id)
+        if not adapter_order_id:
+            missing_adapter_order_id_ids.append(order_id)
         if fill_count <= 0:
             missing_fill_ids.append(order_id)
             continue
@@ -1532,13 +1532,13 @@ async def _query_order_consistency_db(
 
     output.append(
         f"[db] filled_orders={len(rows)} missing_fills={len(missing_fill_ids)} "
-        f"missing_ib_order_id={len(missing_ib_order_id_ids)} pnl_mismatch={len(pnl_mismatch_ids)}"
+        f"missing_adapter_order_id={len(missing_adapter_order_id_ids)} pnl_mismatch={len(pnl_mismatch_ids)}"
     )
     output.append(f"[db] stale_metric_orders={len(stale_metric_ids)}")
     if missing_fill_ids:
         output.append(f"[db] missing_fill_ids={missing_fill_ids[:20]}")
-    if missing_ib_order_id_ids:
-        output.append(f"[db] missing_ib_order_id_ids={missing_ib_order_id_ids[:20]}")
+    if missing_adapter_order_id_ids:
+        output.append(f"[db] missing_adapter_order_id_ids={missing_adapter_order_id_ids[:20]}")
     if pnl_mismatch_ids:
         output.append(f"[db] pnl_mismatch_ids={pnl_mismatch_ids[:20]}")
     if stale_metric_ids:
@@ -1549,7 +1549,7 @@ async def _query_order_consistency_db(
         "symbol": normalized_symbol,
         "filled_orders": len(rows),
         "missing_fill_order_ids": missing_fill_ids,
-        "missing_ib_order_id_order_ids": missing_ib_order_id_ids,
+        "missing_adapter_order_id_order_ids": missing_adapter_order_id_ids,
         "pnl_mismatch_order_ids": pnl_mismatch_ids,
         "stale_metric_order_ids": stale_metric_ids,
         "net_fill_position": float(net_row.get("net_fill_position") or 0.0),
@@ -1587,10 +1587,10 @@ async def _query_orders_sync_impact_db(
                     SUM(CASE WHEN UPPER(status) = 'FILLED' THEN 1 ELSE 0 END) AS updated_filled_orders,
                     SUM(
                         CASE
-                            WHEN UPPER(status) = 'FILLED' AND (ib_order_id IS NULL OR TRIM(ib_order_id) = '') THEN 1
+                            WHEN UPPER(status) = 'FILLED' AND (adapter_order_id IS NULL OR TRIM(adapter_order_id) = '') THEN 1
                             ELSE 0
                         END
-                    ) AS missing_ib_order_id_orders
+                    ) AS missing_adapter_order_id_orders
                 FROM orders
                 WHERE UPPER(symbol) = ?
                   AND updated_at >= ?
@@ -1617,12 +1617,12 @@ async def _query_orders_sync_impact_db(
 
     updated_orders = int(orders_row.get("updated_orders") or 0)
     updated_filled_orders = int(orders_row.get("updated_filled_orders") or 0)
-    missing_ib_order_id_orders = int(orders_row.get("missing_ib_order_id_orders") or 0)
+    missing_adapter_order_id_orders = int(orders_row.get("missing_adapter_order_id_orders") or 0)
     new_fills = int(fills_row.get("new_fills") or 0)
     output.append(
         f"[sync-impact] updated_orders={updated_orders} "
         f"updated_filled_orders={updated_filled_orders} new_fills={new_fills} "
-        f"missing_ib_order_id_orders={missing_ib_order_id_orders}"
+        f"missing_adapter_order_id_orders={missing_adapter_order_id_orders}"
     )
     return {
         "available": True,
@@ -1630,7 +1630,7 @@ async def _query_orders_sync_impact_db(
         "updated_orders": updated_orders,
         "updated_filled_orders": updated_filled_orders,
         "new_fills": new_fills,
-        "missing_ib_order_id_orders": missing_ib_order_id_orders,
+        "missing_adapter_order_id_orders": missing_adapter_order_id_orders,
     }, output
 
 
@@ -1665,8 +1665,8 @@ async def _run_orders_consistency_check(
     else:
         if db_result.get("missing_fill_order_ids"):
             findings.append("存在 Filled 订单缺少 fill 明细")
-        if db_result.get("missing_ib_order_id_order_ids"):
-            findings.append("存在 Filled 订单缺少 ib_order_id（疑似旧订单占用已回收的 IB order id）")
+        if db_result.get("missing_adapter_order_id_order_ids"):
+            findings.append("存在 Filled 订单缺少 adapter_order_id（疑似旧订单占用已回收的 IB order id）")
         if db_result.get("pnl_mismatch_order_ids"):
             findings.append("存在订单级 realized_pnl 与 fill 聚合不一致")
     if account_position is not None and db_result.get("available"):

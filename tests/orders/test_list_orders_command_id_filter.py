@@ -69,6 +69,7 @@ def test_list_orders_omits_raw_payload(monkeypatch) -> None:
             self.last_query = query
             return [
                 OrderRecord(
+                    adapter_id="ibkr_paper",
                     id=12,
                     command_id=query.command_id,
                     symbol="MNQ",
@@ -104,6 +105,7 @@ def test_list_orders_omits_large_notes(monkeypatch) -> None:
             self.last_query = query
             return [
                 OrderRecord(
+                    adapter_id="ibkr_paper",
                     id=13,
                     symbol="MNQ",
                     notes="strategy_entry | " + ("x" * 1000),
@@ -129,6 +131,7 @@ def test_list_orders_removes_embedded_exit_config_from_notes(monkeypatch) -> Non
             self.last_query = query
             return [
                 OrderRecord(
+                    adapter_id="ibkr_paper",
                     id=14,
                     symbol="MNQ",
                     notes='Exit Rule: Trail Atr | exit_config: {"template_id": "1388"} | strategy_exit_take_profit',
@@ -152,6 +155,7 @@ def test_get_order_returns_detail_payload(monkeypatch) -> None:
     class _RepositoryWithDetail(_CaptureRepository):
         async def get_by_id(self, order_id: int):
             return OrderRecord(
+                adapter_id="ibkr_paper",
                 id=order_id,
                 symbol="MNQ",
                 notes="detail notes",

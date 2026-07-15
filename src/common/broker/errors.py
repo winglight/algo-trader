@@ -1,67 +1,16 @@
-"""Broker runner exception hierarchy."""
+"""Core Broker SDK errors plus the isolated legacy IB compatibility error."""
 
-from __future__ import annotations
-
-from typing import Any, Mapping
-
-
-class BrokerError(RuntimeError):
-    """Base error raised by broker runner components."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        code: str = "broker_error",
-        details: Mapping[str, Any] | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        self.details = dict(details or {})
-
-    def to_payload(self) -> dict[str, Any]:
-        return {
-            "code": self.code,
-            "message": str(self),
-            "details": self.details,
-        }
-
-
-class BrokerCapabilityError(BrokerError):
-    """Raised when the selected adapter does not support an operation."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        code: str = "unsupported_broker_capability",
-        details: Mapping[str, Any] | None = None,
-    ) -> None:
-        super().__init__(message, code=code, details=details)
-
-
-class BrokerConnectionError(BrokerError):
-    """Raised when broker connectivity is unavailable."""
-
-    def __init__(self, message: str, *, details: Mapping[str, Any] | None = None) -> None:
-        super().__init__(message, code="broker_connection_error", details=details)
+from algo_trader_broker_sdk.errors import (
+    BrokerCapabilityError,
+    BrokerConnectionError,
+    BrokerContractError,
+    BrokerError,
+    BrokerOrderError,
+)
 
 
 class IBError(RuntimeError):
-    """Base error for Interactive Brokers compatibility callers."""
-
-
-class BrokerOrderError(BrokerError):
-    """Raised for invalid or failed broker order operations."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        code: str = "broker_order_error",
-        details: Mapping[str, Any] | None = None,
-    ) -> None:
-        super().__init__(message, code=code, details=details)
+    """Vendor error retained only for legacy IB contract-builder callers."""
 
 
 def dom_not_supported() -> BrokerCapabilityError:
@@ -76,3 +25,15 @@ def options_trading_not_supported() -> BrokerCapabilityError:
         "Options trading is not supported by broker runner v1",
         code="options_trading_not_supported",
     )
+
+
+__all__ = [
+    "BrokerCapabilityError",
+    "BrokerConnectionError",
+    "BrokerContractError",
+    "BrokerError",
+    "BrokerOrderError",
+    "IBError",
+    "dom_not_supported",
+    "options_trading_not_supported",
+]
