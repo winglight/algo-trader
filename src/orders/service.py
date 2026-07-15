@@ -34,6 +34,8 @@ from src.common.broker import (
     StockOrderRequest,
 )
 from src.common.broker.contracts import normalize_index_future_exchange
+from src.common.broker.asset_capability import require_broker_capability
+from src.common.broker.errors import BrokerCapabilityError
 from src.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
 from src.common.orders import OrderSide
@@ -223,7 +225,7 @@ class OrderSubmission:
     exchange: str | None = None
     currency: str | None = None
     account: str | None = None
-    sec_type: str = "STK"
+    sec_type: str | None = None
     last_trade_date: str | None = None
     strike: float | None = None
     right: str | None = None
@@ -2068,6 +2070,8 @@ class OrderExecutionService:
     async def submit_order(self, submission: OrderSubmission) -> OrderRecord:
         """Submit an order to IBKR and persist the initial record."""
 
+        declared_sec_type = str(submission.sec_type or "").strip()
+
         try:
             normalized_payload = normalize_order_submission_payload(
                 {
@@ -2114,6 +2118,10 @@ class OrderExecutionService:
             raise OrderExecutionError(
                 "Sim broker adapter orders are not persisted to the live orders database; "
                 "switch broker_runner to a configured paper/live adapter before submitting orders."
+            )
+        if active_adapter_id == "alpaca_paper" and not declared_sec_type:
+            raise OrderExecutionError(
+                "asset class is required when Alpaca Paper is active"
             )
 
         # Global risk gate check from Redis
@@ -2205,7 +2213,29 @@ class OrderExecutionService:
             )
         submission.currency = currency
 
+        if active_adapter_id == "alpaca_paper":
+            manifest = self._broker_manifest_cache or {}
+            capabilities = manifest.get("capabilities")
+            if not isinstance(capabilities, Mapping):
+                raise OrderExecutionError(
+                    "Alpaca broker capabilities are unavailable; order submission is blocked"
+                )
+            try:
+                require_broker_capability(
+                    capabilities,
+                    asset_class=normalized_sec_type,
+                    order_type=order_type.value,
+                    time_in_force=tif,
+                )
+            except BrokerCapabilityError as exc:
+                raise OrderExecutionError(str(exc)) from exc
+
         command_id = submission.command_id or str(uuid4())
+        if not self._normalise_identifier(submission.client_order_id):
+            # Persist a stable idempotency key before the adapter call.  UUID
+            # length is within Alpaca's client_order_id limit and remains safe
+            # for all current adapters.
+            submission.client_order_id = str(uuid4())
         now = datetime.now(timezone.utc)
         try:
             pending_record = await self._create_pending_record(
@@ -2244,6 +2274,17 @@ class OrderExecutionService:
                 tif=tif,
             )
         except IBOrderError as exc:
+            if getattr(exc, "code", None) == "broker_order_outcome_unknown":
+                LOGGER.error(
+                    "Broker order submission outcome is unknown; automatic retry is blocked",
+                    extra={
+                        "event": "orders.submit.outcome_unknown",
+                        "orders.adapter_id": active_adapter_id,
+                        "orders.order_id": pending_record.id,
+                        "orders.client_order_id": pending_record.client_order_id,
+                    },
+                )
+                return pending_record
             await self._handle_ib_gateway_failure(exc, context="submit_order")
             await self._mark_submission_failed(
                 pending_record,

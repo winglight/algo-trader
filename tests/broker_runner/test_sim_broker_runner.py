@@ -70,6 +70,33 @@ def test_client_preserves_dom_capability_error_code() -> None:
     assert exc_info.value.code == "dom_not_supported"
 
 
+def test_client_preserves_generic_capability_error_code() -> None:
+    response = httpx.Response(
+        409,
+        json={
+            "code": "broker_asset_class_not_supported",
+            "message": "FUT is not supported",
+            "details": {},
+        },
+    )
+
+    with pytest.raises(BrokerCapabilityError) as exc_info:
+        BrokerRunnerClient._handle_response(response)
+
+    assert exc_info.value.code == "broker_asset_class_not_supported"
+
+
+def test_readyz_reports_disconnected_adapter_as_not_ready() -> None:
+    with TestClient(create_app()) as client:
+        adapter = client.app.state.adapter
+        adapter._connected = False
+        response = client.get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "not_ready"
+    assert response.json()["connection"]["connected"] is False
+
+
 def test_client_preserves_broker_runner_service_unavailable() -> None:
     response = httpx.Response(
         503,

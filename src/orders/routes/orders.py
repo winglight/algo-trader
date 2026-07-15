@@ -49,7 +49,7 @@ class OrderSubmissionPayload(BaseModel):
     exchange: str | None = None
     currency: str | None = None
     account: str | None = None
-    sec_type: str = "STK"
+    sec_type: str | None = None
     last_trade_date: str | None = None
     strike: float | None = None
     right: str | None = None

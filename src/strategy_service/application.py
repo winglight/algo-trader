@@ -34,6 +34,7 @@ from src.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
+from src.common.broker import BrokerRunnerClient, require_broker_capability
 from src.database.engine import AsyncEngine, create_async_engine
 from src.database.settings import DatabaseSettings
 from src.server.docs_ui import configure_redoc_docs
@@ -718,6 +719,7 @@ def create_app(
         orders_config_resolver: ServiceConfigResolver | None = None
         market_data_config_resolver: ServiceConfigResolver | None = None
         stream_supervisor: StrategyStreamSupervisor | None = None
+        broker_capability_client: BrokerRunnerClient | None = None
 
         def _set_runner_status(ready: bool, reason: str | None) -> None:
             app.state.strategy_runner_status = {"ready": ready, "reason": reason}
@@ -954,6 +956,55 @@ def create_app(
             explicit_channel_prefix=settings.market_data_channel_prefix,
             explicit_channels=market_data_channels,
         )
+        capability_gate_enabled = str(
+            os.environ.get("BROKER_ASSET_CAPABILITY_GATE_ENABLED", "false")
+        ).strip().lower() in _TRUTHY
+        if capability_gate_enabled:
+            broker_config_resolver = ServiceConfigResolver(
+                "broker-runner",
+                discovery=discovery_for_resolvers,
+                metadata_keys=("broker_runner_base_url", "rest_base_url", "api_url", "url"),
+                explicit_base_url=os.environ.get("BROKER_RUNNER_SERVICE_URL"),
+            )
+            broker_capability_client = BrokerRunnerClient(
+                broker_config_resolver,
+                timeout=5.0,
+            )
+            app.state.broker_capability_client = broker_capability_client
+
+        async def _validate_strategy_broker_capability(strategy: Any) -> None:
+            client = broker_capability_client
+            if client is None:
+                return
+            try:
+                manifest = await client.get_manifest()
+            except Exception as exc:
+                raise StrategyRegistrationError(
+                    "Broker manifest is unavailable; strategy start is blocked"
+                ) from exc
+            if str(manifest.get("adapter_id") or "").strip() != "alpaca_paper":
+                return
+            capabilities = manifest.get("capabilities")
+            if not isinstance(capabilities, Mapping):
+                raise StrategyRegistrationError(
+                    "Alpaca broker capabilities are unavailable; strategy start is blocked"
+                )
+            runtime_config = getattr(strategy, "runtime_config", None)
+            sec_type = getattr(strategy, "sec_type", None) or getattr(
+                runtime_config, "primary_sec_type", None
+            )
+            if not str(sec_type or "").strip():
+                raise StrategyRegistrationError(
+                    "Strategy asset class is required when Alpaca Paper is active"
+                )
+            try:
+                require_broker_capability(capabilities, asset_class=str(sec_type))
+            except Exception as exc:
+                raise StrategyRegistrationError(str(exc)) from exc
+
+        def _attach_broker_capability_gate(active_runner: StrategyRunner | None) -> None:
+            if active_runner is not None and capability_gate_enabled:
+                active_runner.set_start_validator(_validate_strategy_broker_capability)
 
         if repository is not None and screener_repository is not None:
             market_data_client = None
@@ -1211,6 +1262,7 @@ def create_app(
 
         if init_error is None and resources.order_executor is not None:
             runner = resources.create_runner()
+            _attach_broker_capability_gate(runner)
             _set_runner_status(True, None)
         else:
             last_reason = _describe_order_executor_gap(
@@ -1276,6 +1328,7 @@ def create_app(
                     resources.initialise(settings)
                     if resources.order_executor is not None:
                         runner = resources.create_runner()
+                        _attach_broker_capability_gate(runner)
                         _set_runner_status(True, None)
                 except Exception as exc:  # pragma: no cover - defensive logging
                     last_reason = _describe_order_executor_gap(
@@ -2407,6 +2460,8 @@ def create_app(
                 await resources.risk_client.aclose()
             if resources.orders_client is not None:
                 await resources.orders_client.aclose()
+            if broker_capability_client is not None:
+                await broker_capability_client.close()
             if audit_reporter is not None:
                 await audit_reporter.aclose()
             app.state.audit_reporter = None

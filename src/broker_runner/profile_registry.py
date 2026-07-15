@@ -18,6 +18,7 @@ from src.common.broker.errors import BrokerContractError
 
 ENTRY_POINT_GROUP = "algo_trader.broker_adapters"
 IBKR_PAPER_PROVIDER_ENV = "BROKER_RUNNER_IBKR_PAPER_PROVIDER"
+ASSET_CAPABILITY_GATE_ENV = "BROKER_ASSET_CAPABILITY_GATE_ENABLED"
 BUILTIN_PROFILES = {
     "sim": AdapterProfileDefinition(
         profile_id="sim",
@@ -38,6 +39,17 @@ BUILTIN_PROFILES = {
         environment="PAPER",
     ),
 }
+EXTERNAL_PROFILES = {
+    "alpaca_paper": AdapterProfileDefinition(
+        profile_id="alpaca_paper",
+        display_name="Alpaca Paper Adapter",
+        plugin_name="alpaca_paper",
+        source_kind="package",
+        entrypoint="algo_trader_broker_adapter_alpaca_paper:create_adapter",
+        settings_namespace="BROKER_RUNNER_ALPACA_",
+        environment="PAPER",
+    ),
+}
 
 
 class AdapterProfileRegistry:
@@ -53,6 +65,7 @@ class AdapterProfileRegistry:
         discovered = dict(discovered if discovered is not None else discover_entrypoints())
         definitions = dict(BUILTIN_PROFILES)
         package_ibkr_entrypoint = discovered.pop("ibkr_paper", None)
+        package_alpaca_entrypoint = discovered.pop("alpaca_paper", None)
 
         if "ibkr_paper" in enabled_profile_ids:
             provider = str(env.get(IBKR_PAPER_PROVIDER_ENV, "core")).strip().lower()
@@ -78,21 +91,25 @@ class AdapterProfileRegistry:
                     environment=builtin.environment,
                 )
 
-        for profile_id, entrypoint in discovered.items():
-            validate_profile_id(profile_id)
+        alpaca_definition = EXTERNAL_PROFILES["alpaca_paper"]
+        if package_alpaca_entrypoint:
+            if package_alpaca_entrypoint != alpaca_definition.entrypoint:
+                raise AdapterProfileError(
+                    "broker_profile_plugin_invalid",
+                    "Alpaca Paper package entry point does not match the allowlist",
+                )
+            definitions["alpaca_paper"] = alpaca_definition
+        elif "alpaca_paper" in enabled_profile_ids:
+            definitions["alpaca_paper"] = alpaca_definition
+
+        for profile_id in discovered:
             if profile_id in definitions:
                 raise AdapterProfileError(
                     "broker_profile_plugin_duplicate",
                     f"Broker adapter profile {profile_id} is registered more than once",
                 )
-            definitions[profile_id] = AdapterProfileDefinition(
-                profile_id=profile_id,
-                display_name=profile_id.replace("_", " ").title(),
-                plugin_name=profile_id,
-                source_kind="package",
-                entrypoint=entrypoint,
-                settings_namespace=f"BROKER_RUNNER_{profile_id.upper()}_",
-            )
+            # Unknown installed entry points are intentionally ignored.  A new
+            # adapter must first be added to the reviewed allowlist.
 
         self._states: dict[str, AdapterProfileState] = {}
         for raw_id in enabled_profile_ids:
@@ -104,6 +121,12 @@ class AdapterProfileRegistry:
                     f"Unknown enabled broker adapter profile: {profile_id}",
                 )
             state = AdapterProfileState(definition=definition)
+            if profile_id == "alpaca_paper" and not package_alpaca_entrypoint:
+                state.installed = False
+                state.configuration_status = "unavailable"
+                state.diagnostic_codes.append("broker_profile_plugin_unavailable")
+                self._states[profile_id] = state
+                continue
             try:
                 profile_settings(profile_id, env)
             except AdapterProfileError as exc:
@@ -135,6 +158,13 @@ class AdapterProfileRegistry:
             raise AdapterProfileError(
                 "broker_profile_configuration_invalid",
                 f"Broker adapter profile {profile_id} configuration is invalid",
+            )
+        if profile_id == "alpaca_paper" and str(
+            self._env.get(ASSET_CAPABILITY_GATE_ENV, "false")
+        ).strip().lower() not in {"1", "true", "yes", "on"}:
+            raise AdapterProfileError(
+                "broker_asset_capability_gate_required",
+                f"{ASSET_CAPABILITY_GATE_ENV} must be enabled when Alpaca Paper is active",
             )
         try:
             adapter = load_adapter(

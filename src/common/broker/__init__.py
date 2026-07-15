@@ -3,6 +3,7 @@
 from .adapter import BrokerAdapter, BrokerAdapterManifest, BrokerCapabilities, BrokerConnectionState
 from .client import BrokerRunnerClient
 from .supervisor import BrokerClientSupervisor
+from .asset_capability import normalize_asset_class, require_broker_capability
 from .dto import (
     AccountSummaryItem,
     DOMLevel,
@@ -35,6 +36,8 @@ __all__ = [
     "BrokerOrderError",
     "BrokerRunnerClient",
     "BrokerClientSupervisor",
+    "normalize_asset_class",
+    "require_broker_capability",
     "BrokerStreamEnvelope",
     "DOMLevel",
     "DOMSnapshot",

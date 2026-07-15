@@ -301,9 +301,21 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         return {"status": "ok", "service": "broker-runner"}
 
     @app.get("/readyz")
-    async def readyz() -> dict[str, Any]:
+    async def readyz() -> JSONResponse:
         state = _active_adapter().connection_state_snapshot()
-        return {"status": "ready", "connection": dataclass_to_payload(state)}
+        connection = dataclass_to_payload(state)
+        connected = bool(
+            connection.get("connected")
+            if isinstance(connection, Mapping)
+            else getattr(state, "connected", False)
+        )
+        return JSONResponse(
+            status_code=200 if connected else 503,
+            content={
+                "status": "ready" if connected else "not_ready",
+                "connection": connection,
+            },
+        )
 
     @app.get("/broker/manifest")
     async def manifest() -> dict[str, Any]:
