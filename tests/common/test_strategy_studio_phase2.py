@@ -303,6 +303,10 @@ async def test_activating_version_replaces_cached_spec_editor_draft(tmp_path) ->
             assert workflow_id == v1.workflow_id
             return "user_admin", "tenant_admin"
 
+        async def get_workflow_from_repository(self, workflow_id: str):  # type: ignore[no-untyped-def]
+            assert workflow_id == v1.workflow_id
+            return self.current.model_copy(deep=True), "user_admin", "tenant_admin", self.updated_at
+
         async def activate_workflow_version(self, workflow_id: str, version: int):  # type: ignore[no-untyped-def]
             assert workflow_id == v1.workflow_id
             assert version == 1
@@ -320,7 +324,7 @@ async def test_activating_version_replaces_cached_spec_editor_draft(tmp_path) ->
 
     await service.activate_workflow_version(v1.workflow_id, 1)
 
-    assert service.get_workflow_spec_editor_draft(v1.workflow_id, "ee") == {"eeSpecId": "version-1"}
+    assert await service.get_workflow_spec_editor_draft(v1.workflow_id, "ee") == {"eeSpecId": "version-1"}
 
 
 @pytest.mark.asyncio
