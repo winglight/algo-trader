@@ -1,6 +1,6 @@
 # Phase 1 验证报告
 
-> 状态：`DEPLOYED_AWAITING_ACCEPTANCE`  
+> 状态：`READY_FOR_FINAL_ACCEPTANCE`
 > 验证日期：2026-07-15  
 > 分支：`alpaca_adapter`
 
@@ -58,15 +58,25 @@ IB vendor wrapper 内允许保留 IB SDK 自身的 `orderId/permId/openClose/exe
 2. IB 初始空/`Inactive` ACK 和事件被过早当作终态；
 3. 当前 `ib_async` 没有 `cancelOrderById`，取消必须定位真实 open-trade Order 对象，并在返回成功前持续确认订单消失。
 
-上述修复已通过新增及相关 focused tests；最后一次 Broker Runner 重启已加载修复。由于安全清理使用 global cancel，仍需在下一次人工 Paper 验收中补一条“单笔精确取消成功且不影响其他订单”的真实证据，才能把 Phase 1 标记为最终验收通过。
+上述第一轮修复已通过新增及相关 focused tests，但 2026-07-15 第二次真实 Paper 验收再次复现“接口返回 `ok`、订单仍存在”。根因是 `IBAsyncClient.cancel_order()` 把 async cancellation operation 错误交给同步 `_run_with_ib()`：同步 executor 返回 coroutine 对象但未执行取消；原测试也错误 mock 同步入口，因而掩盖缺陷。实现已改为 `_run_with_ib_async()`，两条取消测试同步改为 mock async runner，相关 IB client/adapter focused suite为 `29 passed`。
+
+修复通过 watchdog HTTP action 重启 Broker Runner 后，真实验收结果如下：
+
+1. 提交两笔 MNQU6 BUY DAY LMT：adapter order `17786`（perm ref `2141796223`）与 `17788`（perm ref `2141796224`），均确认 `Submitted`、remaining `1`；
+2. 精确取消 `17786`，接口耗时 `2.488s`，随后 Broker open orders 只剩 `17788` 且仍为 `Submitted`；
+3. 精确取消 `17788`，接口耗时 `2.463s`；
+4. 最终 Broker open orders `[]`，MNQU6 position `0`；
+5. 全部 Strategy Spec deployments 为 `stopped`，传统 strategies 均 disabled。
+
+第二轮开始前还发现 deployment `8` 曾被重新启动，并在 `2026-07-15T05:35:01Z` 产生 SELL execution `17769`，导致 Broker Runner 重启后刷新出 MNQU6 `-1`。该持仓与两笔 BUY 限价测试单无关，已用安全清仓单 `17780` BUY 1 MKT 归零；deployment `8` 随后通过 Strategy Spec 业务 API 停止。该事件作为验收环境偏差保留，不计入精确取消成功证据。
 
 ## 5. 未执行或仍待补充的验证
 
-以下项目仍待补充：
+以下非阻塞项目仍可在后续独立维护窗口补充：
 
 - 对已完成新 schema 再运行一次工具，验证 checkpoint 可检测重入；
 - reset 后结构与全新 `data/algo_trader.sql` 初始化结构对比；
-- IBKR Paper 单笔精确 cancel 及一笔 fill/reconnect 场景。
+- IBKR Paper fill/reconnect 场景（本次已包含真实 fill 状态刷新和 Broker Runner restart，但未把它作为独立 reconnect 专项测试）。
 
 这些动作会删除数据或改变正在运行的服务状态，因此未在没有额外运行窗口确认时擅自执行。
 
@@ -78,4 +88,4 @@ IB vendor wrapper 内允许保留 IB SDK 自身的 `orderId/permId/openClose/exe
 
 ## 7. 实施偏差
 
-真实开发库部署已执行，但因为用户在 acquire 前关闭了业务容器，采用了人工明确批准的离线 Orders 恢复预检。该路径只接受完整 Phase 0 schema、停止的 Orders 容器和 active orders `0`；部署后已禁用。另有 IBKR Paper 单笔精确取消真实证据待补，因此当前是“已部署、等待最终验收”，不能进入 Phase 2。
+真实开发库部署已执行，但因为用户在 acquire 前关闭了业务容器，采用了人工明确批准的离线 Orders 恢复预检。该路径只接受完整 Phase 0 schema、停止的 Orders 容器和 active orders `0`；部署后已禁用。IBKR Paper 单笔精确取消证据现已补齐，当前为“可供最终人工验收”；只有人工明确验收 Phase 1 后才能进入 Phase 2。

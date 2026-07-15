@@ -555,7 +555,7 @@ async def test_cancel_order_uses_real_open_order_when_cancel_by_id_is_unavailabl
     async def _run(operation):
         return await operation(ib)
 
-    client._run_with_ib = _run  # type: ignore[method-assign]
+    client._run_with_ib_async = _run  # type: ignore[method-assign]
 
     await client.cancel_order("17617")
 
@@ -591,7 +591,7 @@ async def test_cancel_order_refreshes_open_orders_before_failing() -> None:
     async def _run(operation):
         return await operation(ib)
 
-    client._run_with_ib = _run  # type: ignore[method-assign]
+    client._run_with_ib_async = _run  # type: ignore[method-assign]
 
     await client.cancel_order(17615)
 

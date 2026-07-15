@@ -1455,7 +1455,7 @@ class IBAsyncClient:
                     except Exception:
                         pass
 
-        await self._run_with_ib(cancel)
+        await self._run_with_ib_async(cancel)
 
     async def request_open_orders(self) -> list[TradeUpdate]:
         """Retrieve open orders from IB and convert them into trade updates."""

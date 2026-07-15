@@ -1,6 +1,6 @@
 # Phase 2 Adapter Profile Registry 最终实施方案
 
-> 状态：`DESIGN_AWAITING_APPROVAL_AND_PHASE1_ACCEPTANCE`  
+> 状态：`DESIGN_APPROVED_AWAITING_PHASE1_ACCEPTANCE`
 > 方案日期：2026-07-15  
 > 预计开发时间：5–8 个工作日  
 > 部署风险：低到中；默认关闭，不改变当前 IBKR Paper 启动路径
@@ -386,4 +386,4 @@ legacy entrypoint 是本阶段明确保留的兼容路径，不是运行失败�
 批准 Phase 2 开发，并确认 Phase 2 最终实施方案第 16 节的 10 项审核结论；Phase 2 代码仅在 Phase 1 最终验收后开始。
 ```
 
-审批记录：等待人工确认。
+审批记录：用户已明确回复“批准 Phase 2 开发，并确认 Phase 2 最终实施方案第 16 节的 10 项审核结论；Phase 2 代码仅在 Phase 1 最终验收后开始。”当前仅完成设计审批，Phase 1 最终验收前不得开始 Phase 2 源码开发。

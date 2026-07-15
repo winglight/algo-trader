@@ -1,6 +1,6 @@
 # Phase 1 最终实施方案：Orders 通用字段硬切换与 Broker SDK
 
-> 阶段状态：`DEPLOYED_AWAITING_ACCEPTANCE`
+> 阶段状态：`READY_FOR_FINAL_ACCEPTANCE`
 > 生成时间：`2026-07-15T01:27:30Z`  
 > 当前分支：`alpaca_adapter`  
 > 代码基线：`main@dc52e23f171ce51013426e818aa79763087f5788`  
@@ -558,7 +558,7 @@ rg -n "ib_order_id|ib_perm_id|ib_open_close|IBOpenClose" \
 
 审批记录：用户已明确回复“批准 Phase 1 开发，并确认 Phase 1 最终实施方案第 16 节的 9 项审核结论。”
 
-当前状态：`DEPLOYED_AWAITING_ACCEPTANCE`。2026-07-15 已完成真实 MariaDB reset 与 watchdog acquire/release；IBKR Paper submit 和安全清理已验证，单笔精确 cancel 的真实成功证据仍待补充。
+当前状态：`READY_FOR_FINAL_ACCEPTANCE`。2026-07-15 已完成真实 MariaDB reset、watchdog acquire/release、服务恢复与 IBKR Paper 单笔精确 cancel 验证；目标订单取消后另一笔保持挂单，最终两笔均精确清理、Broker open orders 为空且 position 为零。详细根因、验收订单和环境偏差见 [phase-1-verification-report.md](phase-1-verification-report.md)。等待人工最终验收，未验收前不进入 Phase 2。
 
 ## 附录 A：旧字段 `rg` 文件清单（2026-07-15）
 
