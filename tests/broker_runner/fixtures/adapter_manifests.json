@@ -1,0 +1,111 @@
+{
+  "ibkr_paper": {
+    "adapter_id": "ibkr_paper",
+    "capabilities": {
+      "account_features": [
+        "pnl",
+        "position_updates",
+        "positions",
+        "summary"
+      ],
+      "adapter_name": "ibkr_paper",
+      "asset_classes": [
+        "FUT",
+        "STK"
+      ],
+      "environment": "PAPER",
+      "market_data_streams": [
+        "historical_bars",
+        "realtime_price",
+        "tick_by_tick"
+      ],
+      "native": {},
+      "order_types": [
+        "LMT",
+        "MKT",
+        "STP",
+        "STP LMT"
+      ],
+      "supports_fractional": false,
+      "supports_futures": true,
+      "supports_options": false,
+      "supports_partial_fills": true,
+      "supports_replace": false,
+      "supports_scanner": true,
+      "supports_shorting": true,
+      "time_in_force": [
+        "DAY",
+        "GTC"
+      ]
+    },
+    "display_name": "IBKR Paper Adapter",
+    "entrypoint": "src.broker_adapters.ibkr_paper:create_adapter",
+    "environment": "PAPER",
+    "version": "0.1.0"
+  },
+  "sim": {
+    "adapter_id": "sim",
+    "capabilities": {
+      "account_features": [
+        "pnl",
+        "position_updates",
+        "positions",
+        "summary"
+      ],
+      "adapter_name": "sim",
+      "asset_classes": [
+        "FUT",
+        "STK"
+      ],
+      "environment": "SIMULATED",
+      "market_data_streams": [
+        "historical_bars",
+        "realtime_price",
+        "tick_by_tick"
+      ],
+      "native": {
+        "symbols": [
+          "AAPL",
+          "AMD",
+          "AMZN",
+          "ES",
+          "GOOGL",
+          "JPM",
+          "M2K",
+          "MES",
+          "META",
+          "MNQ",
+          "MSFT",
+          "MYM",
+          "NQ",
+          "NVDA",
+          "RTY",
+          "SPY",
+          "TSLA",
+          "YM"
+        ]
+      },
+      "order_types": [
+        "LMT",
+        "MKT",
+        "STP",
+        "STP LMT"
+      ],
+      "supports_fractional": false,
+      "supports_futures": true,
+      "supports_options": false,
+      "supports_partial_fills": false,
+      "supports_replace": false,
+      "supports_scanner": false,
+      "supports_shorting": true,
+      "time_in_force": [
+        "DAY",
+        "GTC"
+      ]
+    },
+    "display_name": "Simulated Broker Adapter",
+    "entrypoint": "src.broker_adapters.sim:create_adapter",
+    "environment": "SIMULATED",
+    "version": "0.1.0"
+  }
+}

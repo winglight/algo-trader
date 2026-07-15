@@ -137,3 +137,41 @@ def test_restart_service_notification_dedupes_identical_events(monkeypatch) -> N
     ]
     assert len(app.state.notifications.calls) == 1
     assert len(app.state.websocket_hub.events) == 1
+
+
+def test_broker_runner_restart_uses_watchdog_http_action_without_fallback(monkeypatch) -> None:
+    calls: list[tuple[str, dict[str, object] | None]] = []
+
+    async def _fake_watchdog_action(request, path: str, *, payload=None):  # noqa: ANN001
+        calls.append((path, payload))
+        return {
+            "service": "broker-runner",
+            "succeeded": True,
+            "status": "completed",
+            "mode": "watchdog",
+            "detail": "restart accepted",
+            "return_code": 0,
+        }
+
+    monkeypatch.setattr(services_routes, "_post_watchdog_action", _fake_watchdog_action)
+    app = _create_app()
+
+    response = TestClient(app).post(
+        "/services/broker-runner/restart",
+        json={
+            "reason": "adapter_switch_requested",
+            "source": "broker-adapter-switch:test",
+        },
+    )
+
+    assert response.status_code == 202
+    assert calls == [
+        (
+            "/watchdog/actions/services/broker-runner/restart",
+            {
+                "reason": "adapter_switch_requested",
+                "source": "broker-adapter-switch:test",
+            },
+        )
+    ]
+    assert response.json()["mode"] == "watchdog"
