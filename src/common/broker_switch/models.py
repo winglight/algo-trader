@@ -64,6 +64,8 @@ class BrokerSwitchOperation:
     error_code: str | None = None
     error_message: str | None = None
     recovery: dict[str, Any] = field(default_factory=dict)
+    authorized_overrides: list[str] = field(default_factory=list)
+    override_reason: str | None = None
 
     @classmethod
     def create(
@@ -75,6 +77,8 @@ class BrokerSwitchOperation:
         actor: str,
         correlation_id: str,
         idempotency_key: str,
+        authorized_overrides: list[str] | None = None,
+        override_reason: str | None = None,
     ) -> "BrokerSwitchOperation":
         now = datetime.now(timezone.utc).isoformat()
         return cls(
@@ -87,6 +91,8 @@ class BrokerSwitchOperation:
             idempotency_key=idempotency_key,
             created_at=now,
             updated_at=now,
+            authorized_overrides=list(authorized_overrides or []),
+            override_reason=override_reason,
         )
 
     def transition(
@@ -124,6 +130,8 @@ class BrokerSwitchOperation:
             "error_code": self.error_code,
             "error_message": self.error_message,
             "recovery": dict(self.recovery),
+            "authorized_overrides": list(self.authorized_overrides),
+            "override_reason": self.override_reason,
         }
 
     @classmethod
@@ -152,4 +160,12 @@ class BrokerSwitchOperation:
             error_code=(str(payload["error_code"]) if payload.get("error_code") else None),
             error_message=(str(payload["error_message"]) if payload.get("error_message") else None),
             recovery=dict(payload.get("recovery") or {}),
+            authorized_overrides=[
+                str(item) for item in payload.get("authorized_overrides") or []
+            ],
+            override_reason=(
+                str(payload["override_reason"])
+                if payload.get("override_reason")
+                else None
+            ),
         )

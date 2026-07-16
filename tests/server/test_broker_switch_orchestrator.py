@@ -5,7 +5,10 @@ import asyncio
 import pytest
 
 from src.common.broker_switch import BrokerSwitchBlocker, BrokerSwitchStatus
-from src.server.broker_switch import BrokerAdapterSwitchOrchestrator
+from src.server.broker_switch import (
+    BrokerAdapterSwitchOrchestrator,
+    HttpBrokerSwitchControl,
+)
 
 
 class _Store:
@@ -154,6 +157,100 @@ async def test_first_switch_initializes_missing_selection_from_active_profile() 
     assert operation.previous_adapter_id == "sim"
     assert terminal.status is BrokerSwitchStatus.COMPLETED
     assert store.selection == "alpaca_paper"
+
+
+@pytest.mark.asyncio
+async def test_authorized_current_position_override_keeps_other_blockers() -> None:
+    current_position = BrokerSwitchBlocker(
+        code="broker_switch_positions_present",
+        source="current-broker",
+        message="position",
+    )
+    account_position = BrokerSwitchBlocker(
+        code="broker_switch_positions_present",
+        source="account",
+        message="position",
+    )
+    store, control = _Store(), _Control(
+        blockers=[current_position, account_position]
+    )
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    operation, _ = await orchestrator.activate(
+        target="alpaca_paper",
+        idempotency_key="idem-position-override",
+        actor="test",
+        correlation_id="corr-position-override",
+        authorized_overrides=("current_positions",),
+        override_reason="market closed; approved switch test",
+    )
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+
+    assert terminal.status is BrokerSwitchStatus.COMPLETED
+    assert terminal.authorized_overrides == ["current_positions"]
+    assert terminal.override_reason == "market closed; approved switch test"
+
+
+@pytest.mark.asyncio
+async def test_dependent_refresh_waits_for_service_startup() -> None:
+    control = HttpBrokerSwitchControl(
+        broker_runner_url="http://runner",
+        watchdog_url="http://watchdog",
+        service_urls={service: f"http://{service}" for service in (
+            "account", "orders", "market-data", "risk", "strategy", "strategy-spec"
+        )},
+    )
+    restarts: list[str] = []
+    attempts: dict[str, int] = {}
+
+    async def restart(service: str) -> None:
+        restarts.append(service)
+
+    async def health(service: str):
+        attempts[service] = attempts.get(service, 0) + 1
+        if attempts[service] == 1:
+            raise ConnectionError("service is still starting")
+        return []
+
+    control.restart = restart  # type: ignore[method-assign]
+    control._health_blockers = health  # type: ignore[method-assign]
+
+    await control.refresh_dependents()
+
+    assert restarts == [
+        "account", "orders", "market-data", "risk", "strategy", "strategy-spec"
+    ]
+    assert all(value == 2 for value in attempts.values())
+
+
+@pytest.mark.asyncio
+async def test_market_data_degraded_is_accepted_only_when_idle_and_core_dependencies_are_healthy() -> None:
+    control = HttpBrokerSwitchControl(
+        broker_runner_url="http://runner",
+        watchdog_url="http://watchdog",
+        service_urls={"market-data": "http://market-data"},
+    )
+
+    async def idle_degraded(_url: str, **_kwargs):
+        return {
+            "status": "degraded",
+            "dependencies": {"provider": True, "indexer": True, "streams": True, "ib": False},
+            "upstream": {"active_subscription_count": 0},
+        }
+
+    control._get = idle_degraded  # type: ignore[method-assign]
+    assert await control._health_blockers("market-data") == []
+
+    async def active_degraded(_url: str, **_kwargs):
+        return {
+            "status": "degraded",
+            "dependencies": {"provider": True, "indexer": True, "streams": True, "ib": False},
+            "upstream": {"active_subscription_count": 1},
+        }
+
+    control._get = active_degraded  # type: ignore[method-assign]
+    blockers = await control._health_blockers("market-data")
+    assert [item.code for item in blockers] == ["broker_switch_preflight_unavailable"]
 
 
 @pytest.mark.asyncio

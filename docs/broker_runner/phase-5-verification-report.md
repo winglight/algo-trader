@@ -89,6 +89,18 @@ service-watchdog 重启 Orders、Strategy、Strategy Spec 和主 API。目标为
 - current broker：TSLA 非零持仓 1 股；
 - Account：同一 TSLA 非零持仓 1 股。
 
-最终 active profile 和 Runner identity 均为 `alpaca_paper`，gate 已释放，未重启
-Broker Runner、未修改为 `ibkr_paper`、未撤单或自动平仓。控制面和业务 gate 保持启用，
-等待人工处理持仓后使用新 idempotency key 重新发起切换。
+随后获得人工批准，在市场休市期间保留 Alpaca Paper 的 TSLA 1 股持仓完成切换测试。
+实现了默认关闭、请求级且可审计的 `current_positions` 维护例外；目标持仓和其他 blocker
+仍保持强制检查。测试过程中进一步修复：
+
+- watchdog 完成容器重启后，dependent health verification 缺少服务启动等待窗口；
+- Market Data 在无活动订阅、provider/indexer/streams 正常、仅 IB 连接因休市不可用时，
+  HTTP 200 degraded 被错误视为进程启动失败。
+
+最终定向测试为 `15 passed`。operation
+`bsw_c3526c0fb733449db961474180742107` 于 2026-07-16 完成：active profile、Redis
+selection 与 Runner identity 均为 `ibkr_paper`，Runner 连接 `ib-gateway:4004`，API、
+Account、Orders、Market Data、Risk、Strategy、Strategy Spec 均返回 HTTP 200，gate=false。
+临时 `BROKER_ADAPTER_SWITCH_POSITION_OVERRIDE_ENABLED` 已恢复为 `false` 并通过 watchdog
+重启 API 生效。Alpaca Paper 的 TSLA 1 股仍留在 previous broker，系统不会在 IBKR active
+期间管理该仓位，必须在市场恢复后人工切回 Alpaca 或直接在 Alpaca 平仓。

@@ -104,7 +104,14 @@ gating → validating → staging → restarting_target → verifying_target
 
 ## 8. Blocked
 
-`blocked` 不修改 selection、不重启服务。operation 保存稳定 blocker code，随后释放 gate 和 lock。必须处理 blocker 后使用新的 idempotency key 发起新 operation；不存在 force switch。
+`blocked` 不修改 selection、不重启服务。operation 保存稳定 blocker code，随后释放 gate 和 lock。必须处理 blocker 后使用新的 idempotency key 发起新 operation；不存在通用 force switch。
+
+人工明确批准在休市等维护窗口保留 previous broker 持仓时，只允许临时设置
+`BROKER_ADAPTER_SWITCH_POSITION_OVERRIDE_ENABLED=true`，并在 activate body 同时提交
+`allow_current_positions=true` 与非空 `override_reason`。该例外只过滤 previous/current
+broker 和 Account 的持仓 blocker，不过滤挂单、partial fill、目标持仓、运行策略或健康
+检查；operation 必须持久化授权项与原因。操作结束后必须立即把维护开关恢复为 `false`
+并通过 watchdog 重启 API。
 
 ## 9. failed_rolled_back
 
@@ -151,4 +158,4 @@ recover 仍使用 lock/CAS/watchdog/verify，不提供清 gate 或 force switch 
 - 禁止直接删除 gate；
 - 禁止把 selection 改成 Sim 作为 fallback；
 - 禁止真实 credential probe 或 switch 未经单独批准；
-- 禁止在运行策略、有持仓或挂单时尝试切换。
+- 禁止在运行策略或有挂单时尝试切换；previous broker 持仓仅可使用上一节的显式、可审计、默认关闭维护例外。
