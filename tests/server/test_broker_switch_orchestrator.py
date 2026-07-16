@@ -137,6 +137,26 @@ async def test_preflight_blocker_never_writes_selection_or_restarts() -> None:
 
 
 @pytest.mark.asyncio
+async def test_first_switch_initializes_missing_selection_from_active_profile() -> None:
+    store, control = _Store(), _Control()
+    store.selection = None
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    operation, started = await orchestrator.activate(
+        target="alpaca_paper",
+        idempotency_key="idem-first-switch",
+        actor="test",
+        correlation_id="corr-first-switch",
+    )
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+
+    assert started is True
+    assert operation.previous_adapter_id == "sim"
+    assert terminal.status is BrokerSwitchStatus.COMPLETED
+    assert store.selection == "alpaca_paper"
+
+
+@pytest.mark.asyncio
 async def test_target_failure_rolls_back_only_to_previous_adapter() -> None:
     store, control = _Store(), _Control(fail_target=True)
     orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)

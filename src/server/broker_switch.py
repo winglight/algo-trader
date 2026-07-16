@@ -82,7 +82,9 @@ class HttpBrokerSwitchControl:
             ready = await self._get(f"{self.broker_runner_url}/readyz")
             manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
             open_orders = await self._get(f"{self.broker_runner_url}/broker/orders/open")
-            positions = await self._get(f"{self.broker_runner_url}/broker/positions")
+            positions = await self._get(
+                f"{self.broker_runner_url}/broker/account/positions"
+            )
             if str(manifest.get("adapter_id") or "") != expected_adapter:
                 blockers.append(_blocker("broker_switch_manifest_mismatch", "broker-runner", "Current broker manifest does not match selection"))
             if str(ready.get("status") or "") != "ready":
@@ -292,7 +294,8 @@ class BrokerAdapterSwitchOrchestrator:
     async def activate(self, *, target: str, idempotency_key: str, actor: str, correlation_id: str) -> tuple[BrokerSwitchOperation, bool]:
         if not idempotency_key.strip():
             raise BrokerSwitchConflict("broker_switch_idempotency_required", "Idempotency-Key is required")
-        previous = await self.store.read_selection()
+        persisted_previous = await self.store.read_selection()
+        previous = persisted_previous
         if not previous:
             profiles = await self.control.profiles()
             previous = str(profiles.get("active_profile_id") or "")
@@ -318,6 +321,26 @@ class BrokerAdapterSwitchOrchestrator:
                 idempotency_key, target, operation.operation_id
             )
             raise BrokerSwitchConflict("broker_switch_in_progress", "Another broker adapter switch is in progress")
+        if persisted_previous is None:
+            try:
+                profiles = await self.control.profiles()
+                active_profile_id = str(profiles.get("active_profile_id") or "")
+                if not previous or active_profile_id != previous:
+                    raise BrokerSwitchConflict(
+                        "broker_switch_selection_changed",
+                        "Active adapter identity changed while initializing selection",
+                    )
+                if not await self.store.compare_and_set_selection(None, previous):
+                    raise BrokerSwitchConflict(
+                        "broker_switch_selection_changed",
+                        "Active adapter selection was initialized concurrently",
+                    )
+            except Exception:
+                await self.store.release_lock(token)
+                await self.store.release_idempotency(
+                    idempotency_key, target, operation.operation_id
+                )
+                raise
         gate = {
             "operation_id": operation.operation_id,
             "previous_adapter_id": previous,
