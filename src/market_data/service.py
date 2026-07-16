@@ -724,6 +724,20 @@ def _detect_dom_unsupported(exc: BaseException) -> str | None:
     return None
 
 
+def _is_non_retryable_broker_capability(exc: BaseException) -> bool:
+    """Return true for stable adapter capability rejections.
+
+    These errors describe the selected adapter contract, not a temporary
+    connection failure. Retrying them creates an error loop and can exhaust
+    upstream websocket/session limits.
+    """
+
+    if not isinstance(exc, BrokerCapabilityError):
+        return False
+    code = str(getattr(exc, "code", "") or "").strip().lower()
+    return code == "unsupported_broker_capability" or code.endswith("_not_supported")
+
+
 def _derive_latest_price_from_ticker_payload(
     payload: Mapping[str, Any],
 ) -> tuple[float | None, str | None]:
@@ -1752,6 +1766,7 @@ class _SubscriptionHandle:
     bar_request_id: int | None = field(default=None, init=False, repr=False)
     dom_request_id: int | None = field(default=None, init=False, repr=False)
     ticker_request_id: int | None = field(default=None, init=False, repr=False)
+    unsupported_streams: dict[str, str] = field(default_factory=dict, init=False, repr=False)
 
     def _enabled_features(self) -> list[str]:
         features: list[str] = []
@@ -1802,7 +1817,11 @@ class _SubscriptionHandle:
         return self.started_at
 
     def ensure_bar_stream_started(self) -> None:
-        if self.config.enable_bars and self.bar_task is None:
+        if (
+            self.config.enable_bars
+            and self.bar_task is None
+            and "bars" not in self.unsupported_streams
+        ):
             self._mark_stream_started("bars")
             self.bar_task = asyncio.create_task(
                 self._run_bar_stream(), name=f"md-bar-{self.config.subscription_id}"
@@ -1819,6 +1838,8 @@ class _SubscriptionHandle:
         if (
             (self.config.enable_ticker or getattr(self.config, "enable_latest_price", False))
             and self.ticker_task is None
+            and "ticker" not in self.unsupported_streams
+            and "latest_price" not in self.unsupported_streams
         ):
             self._mark_stream_started("ticker")
             self.ticker_task = asyncio.create_task(
@@ -2052,6 +2073,23 @@ class _SubscriptionHandle:
                 except IBMarketDataError as exc:
                     error_text = str(exc)
                     default_delay = max(0.1, self.config.restart_delay(self.service.settings))
+                    if _is_non_retryable_broker_capability(exc):
+                        competing_session_failures = 0
+                        self.unsupported_streams["bars"] = str(
+                            getattr(exc, "code", None) or "unsupported_broker_capability"
+                        )
+                        LOGGER.warning(
+                            "Bar stream is unsupported by the active broker adapter for %s: %s",
+                            self.config.subscription_id,
+                            error_text,
+                            extra={
+                                "event": "market.subscription.bar_stream.unsupported",
+                                "subscription_id": self.config.subscription_id,
+                                "symbol": self.config.symbol,
+                                "broker_error_code": getattr(exc, "code", None),
+                            },
+                        )
+                        break
                     if _is_bar_stream_reset_error(error_text):
                         LOGGER.warning(
                             "Bar stream reset for %s: %s",
@@ -2380,8 +2418,13 @@ class _SubscriptionHandle:
                     latest_price_from_bars = bool(
                         getattr(self.config, "enable_latest_price", False)
                         and not self.config.enable_ticker
+                        and not await self.service._broker_uses_realtime_latest_price()
                     )
-                    stream_name = "latest_price" if latest_price_from_bars else "ticker"
+                    stream_name = (
+                        "latest_price"
+                        if getattr(self.config, "enable_latest_price", False)
+                        else "ticker"
+                    )
                     async with self.service._claim_live_request(
                         stream=stream_name,
                         symbol=self.config.symbol,
@@ -2456,6 +2499,24 @@ class _SubscriptionHandle:
                 except IBMarketDataError as exc:
                     error_text = str(exc)
                     lowered_error_text = error_text.lower()
+
+                    if _is_non_retryable_broker_capability(exc):
+                        competing_session_failures = 0
+                        self.unsupported_streams[stream_name] = str(
+                            getattr(exc, "code", None) or "unsupported_broker_capability"
+                        )
+                        LOGGER.warning(
+                            "Price stream is unsupported by the active broker adapter for %s: %s",
+                            self.config.subscription_id,
+                            error_text,
+                            extra={
+                                "event": "market.subscription.price_stream.unsupported",
+                                "subscription_id": self.config.subscription_id,
+                                "symbol": self.config.symbol,
+                                "broker_error_code": getattr(exc, "code", None),
+                            },
+                        )
+                        break
 
                     if _is_competing_live_session_error(error_text):
                         competing_session_failures += 1
@@ -5066,6 +5127,20 @@ class MarketDataService:
                     )
                     bootstrap_blocked = True
                     fetched = []
+                except BrokerCapabilityError as exc:
+                    LOGGER.warning(
+                        "Historical bootstrap is unsupported by the active broker adapter for %s: %s",
+                        handle.config.subscription_id,
+                        exc,
+                        extra={
+                            "event": "market.subscription.bootstrap_unsupported",
+                            "subscription_id": handle.config.subscription_id,
+                            "symbol": handle.config.symbol,
+                            "broker_error_code": getattr(exc, "code", None),
+                        },
+                    )
+                    bootstrap_blocked = False
+                    fetched = []
                 except Exception:
                     LOGGER.exception(
                         "Failed to fetch historical bars for %s",
@@ -5247,6 +5322,30 @@ class MarketDataService:
         environment = str(manifest.get("environment") or "").strip().upper()
         return adapter_id == "sim" or environment == "SIMULATED"
 
+    async def _broker_uses_realtime_latest_price(self) -> bool:
+        """Select the manifest-declared latest-price transport."""
+
+        manifest = self._broker_manifest_cache
+        if manifest is None:
+            client = self._ib_client
+            if client is None:
+                client = await self._ensure_ib_client()
+            getter = getattr(client, "get_manifest", None)
+            if not callable(getter):
+                return False
+            manifest = await getter()
+            self._broker_manifest_cache = manifest
+        capabilities = manifest.get("capabilities")
+        if not isinstance(capabilities, Mapping):
+            return False
+        native = capabilities.get("native")
+        if not isinstance(native, Mapping):
+            return False
+        return (
+            str(native.get("latestPriceStream") or "").strip().lower()
+            == "realtime_price"
+        )
+
     async def _resubscribe_active_streams(self) -> None:
         """Restart all live subscriptions after an IB reconnect."""
 
@@ -5394,6 +5493,19 @@ class MarketDataService:
                             qualified_payload = await qualifier(candidate)
                         except Exception as exc:
                             last_exc = exc
+                            if _is_non_retryable_broker_capability(exc):
+                                LOGGER.warning(
+                                    "Contract is unsupported by the active broker adapter for %s: %s",
+                                    config.subscription_id,
+                                    exc,
+                                    extra={
+                                        "event": "market_data.contract.unsupported",
+                                        "subscription_id": config.subscription_id,
+                                        "symbol": config.symbol,
+                                        "broker_error_code": getattr(exc, "code", None),
+                                    },
+                                )
+                                raise
                             service_unavailable = _is_contract_qualification_service_unavailable(exc)
                             LOGGER.warning(
                                 "Contract qualification attempt failed for %s: %s",
@@ -5479,6 +5591,8 @@ class MarketDataService:
                                 raise ContractQualificationError(message) from last_exc
                             raise ContractQualificationError(message)
             except ContractQualificationServiceUnavailableError:
+                raise
+            except BrokerCapabilityError:
                 raise
             except Exception as exc:
                 if _is_contract_qualification_service_unavailable(exc):

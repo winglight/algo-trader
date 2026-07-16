@@ -4891,6 +4891,9 @@ class OrderExecutionService:
 
     def _extract_execution_fill(self, update: TradeUpdate) -> _ExecutionFill | None:
         message = update.message if isinstance(update.message, Mapping) else None
+        authoritative_zero_commission = self._has_authoritative_zero_commission(
+            update.adapter_metadata
+        )
         execution_sources: list[Mapping[str, Any]] = []
         commission_sources: list[Mapping[str, Any]] = []
         symbol_hint: str | None = None
@@ -4946,6 +4949,8 @@ class OrderExecutionService:
             return None
 
         def _commission_report_is_effective(report: Mapping[str, Any]) -> bool:
+            if self._boolish(report.get("authoritativeZero")) is True:
+                return True
             report_exec_id = self._normalise_identifier(
                 report.get("execId") or report.get("adapter_execution_id")
             )
@@ -4983,6 +4988,8 @@ class OrderExecutionService:
                 if (
                     commission_value is not None
                     and abs(commission_value) <= 1e-9
+                    and not authoritative_zero_commission
+                    and self._boolish(commission.get("authoritativeZero")) is not True
                 ):
                     commission_value = None
             if realized_value is None:
@@ -5011,6 +5018,7 @@ class OrderExecutionService:
                 if (
                     commission_value is not None
                     and abs(commission_value) <= 1e-9
+                    and not authoritative_zero_commission
                 ):
                     commission_value = None
             exec_map = message.get("execution")
@@ -5021,6 +5029,7 @@ class OrderExecutionService:
                 if (
                     commission_value is not None
                     and abs(commission_value) <= 1e-9
+                    and not authoritative_zero_commission
                 ):
                     commission_value = None
         if update.last_fill_quantity is not None and quantity is None:
@@ -5174,7 +5183,12 @@ class OrderExecutionService:
                 existing.commission is None
                 or abs(existing.commission - fill.commission) > 1e-9
             ):
-                commission_update = self._normalise_commission_value(fill.commission)
+                commission_update = self._normalise_commission_value(
+                    fill.commission,
+                    allow_zero=self._has_authoritative_zero_commission(
+                        fill.adapter_metadata
+                    ),
+                )
                 if commission_update is not None:
                     updates["commission"] = commission_update
             if fill.realized_pnl is not None and (
@@ -5410,7 +5424,12 @@ class OrderExecutionService:
             fill_time=fill.fill_time,
             quantity=fill.quantity,
             price=fill.price,
-            commission=self._normalise_commission_value(fill.commission),
+            commission=self._normalise_commission_value(
+                fill.commission,
+                allow_zero=self._has_authoritative_zero_commission(
+                    fill.adapter_metadata
+                ),
+            ),
             realized_pnl=fill_realized_pnl,
             currency=fill.currency,
             commission_currency=fill.currency,
@@ -5772,6 +5791,99 @@ class OrderExecutionService:
         if attribution is None and self._order_is_exit_submission(order):
             self._log_missing_trade_attribution(order, records, executed_to=executed_to)
         await self._persist_trade_attribution(order, attribution)
+        current_order = next(
+            (record for record in records if record.id == order.id),
+            order,
+        )
+        await self._persist_declared_realized_pnl(
+            current_order,
+            attribution,
+            records,
+        )
+
+    @staticmethod
+    def _declared_realized_pnl_policy(
+        order: OrderRecord,
+    ) -> Mapping[str, Any] | None:
+        metadata = order.adapter_metadata
+        if not isinstance(metadata, Mapping):
+            return None
+        extensions = metadata.get("extensions")
+        if not isinstance(extensions, Mapping):
+            return None
+        accounting = extensions.get("accounting")
+        if not isinstance(accounting, Mapping):
+            return None
+        policy = accounting.get("realizedPnl")
+        return policy if isinstance(policy, Mapping) else None
+
+    async def _persist_declared_realized_pnl(
+        self,
+        order: OrderRecord,
+        attribution: CloseOrderAttribution | None,
+        records: Sequence[OrderRecord],
+    ) -> bool:
+        """Calculate PnL only when the adapter explicitly selects a ledger model."""
+
+        if (
+            order.id is None
+            or attribution is None
+            or order.realized_pnl is not None
+        ):
+            return False
+        policy = self._declared_realized_pnl_policy(order)
+        if policy is None or policy.get("model") != "matched_fill_ledger_v1":
+            return False
+        multiplier = self._safe_float(policy.get("priceMultiplier"))
+        if multiplier is None or multiplier <= 0:
+            return False
+        close_price = self._safe_float(order.avg_fill_price)
+        if close_price is None:
+            close_price = self._safe_float(order.fill_price)
+        if close_price is None:
+            return False
+
+        records_by_id = {
+            str(record.id): record for record in records if record.id is not None
+        }
+        realized = 0.0
+        matched_quantity = 0.0
+        for link in attribution.entry_links:
+            entry_id = self._normalise_identifier(link.order_id)
+            entry = records_by_id.get(entry_id or "")
+            quantity = self._safe_float(link.quantity)
+            if entry is None or quantity is None or quantity <= 0:
+                return False
+            entry_price = self._safe_float(entry.avg_fill_price)
+            if entry_price is None:
+                entry_price = self._safe_float(entry.fill_price)
+            entry_side = self._normalise_identifier(
+                getattr(entry.side, "value", entry.side) or entry.action
+            )
+            if entry_price is None or entry_side not in {"BUY", "SELL"}:
+                return False
+            price_delta = (
+                close_price - entry_price
+                if entry_side == "BUY"
+                else entry_price - close_price
+            )
+            realized += price_delta * quantity * multiplier
+            matched_quantity += quantity
+
+        if matched_quantity <= 1e-9:
+            return False
+        rounded = self._round_currency(realized)
+        if rounded is None:
+            return False
+        updated = await self._repository.update_fields(
+            order.id,
+            {"realized_pnl": rounded, "pnl": rounded},
+        )
+        if updated is None:
+            return False
+        order.realized_pnl = updated.realized_pnl
+        order.pnl = updated.pnl
+        return True
 
     async def _preview_exit_trade_attribution(
         self, order: OrderRecord
@@ -5924,11 +6036,17 @@ class OrderExecutionService:
             payload.update(
                 self._resolve_trade_attribution_owner_payload(order, attribution)
             )
+            inferred_effect = self._infer_attributed_position_effect(
+                order,
+                attribution,
+            )
+            if inferred_effect is not None:
+                payload["position_effect"] = inferred_effect
             current_effect = self._normalise_position_effect(order.position_effect)
             if current_effect in {
                 None,
                 PositionEffect.UNKNOWN,
-            } and self._order_is_exit_submission(order):
+            } and self._order_is_exit_submission(order) and inferred_effect is None:
                 payload["position_effect"] = PositionEffect.CLOSE
         current_links = list(order.entry_order_links or [])
         current_strategy_ids = list(order.entry_strategy_ids or [])
@@ -5968,6 +6086,30 @@ class OrderExecutionService:
             order.metrics_owner_id = updated.metrics_owner_id
             order.position_effect = updated.position_effect
         return True
+
+    def _infer_attributed_position_effect(
+        self,
+        order: OrderRecord,
+        attribution: CloseOrderAttribution,
+    ) -> PositionEffect | None:
+        matched_quantity = sum(
+            max(self._safe_float(link.quantity) or 0.0, 0.0)
+            for link in attribution.entry_links
+        )
+        if matched_quantity <= 1e-9:
+            return None
+        filled_quantity = self._safe_float(order.filled_quantity)
+        if filled_quantity is None:
+            filled_quantity = self._safe_float(order.quantity)
+        if (
+            filled_quantity is not None
+            and filled_quantity > matched_quantity + 1e-9
+        ):
+            return PositionEffect.REVERSE
+        current_effect = self._normalise_position_effect(order.position_effect)
+        if current_effect is PositionEffect.REDUCE:
+            return PositionEffect.REDUCE
+        return PositionEffect.CLOSE
 
     def _apply_trade_attribution_owner(
         self,
@@ -6140,7 +6282,12 @@ class OrderExecutionService:
             if value is None:
                 continue
             if key == "commission":
-                normalised = self._normalise_commission_value(value)
+                numeric = self._safe_float(value)
+                normalised = (
+                    0.0
+                    if numeric is not None and abs(numeric) <= 1e-9
+                    else self._normalise_commission_value(value)
+                )
                 if normalised is None:
                     continue
                 payload[key] = normalised
@@ -6308,7 +6455,12 @@ class OrderExecutionService:
 
         commission_total = aggregated_metrics.get("costs_total")
         if allow_trade_metrics and commission_total is not None:
-            rounded_commission = self._normalise_commission_value(commission_total)
+            rounded_commission = self._normalise_commission_value(
+                commission_total,
+                allow_zero=bool(
+                    aggregated_metrics.get("commission_authoritative_zero")
+                ),
+            )
             if _should_apply_metric(rounded_commission, order.commission):
                 updates["commission"] = rounded_commission
 
@@ -6817,7 +6969,32 @@ class OrderExecutionService:
             return None
         return result
 
-    def _normalise_commission_value(self, value: Any) -> float | None:
+    @staticmethod
+    def _has_authoritative_zero_commission(metadata: Any) -> bool:
+        if not isinstance(metadata, Mapping):
+            return False
+        extensions = metadata.get("extensions")
+        if not isinstance(extensions, Mapping):
+            return False
+        accounting = extensions.get("accounting")
+        if not isinstance(accounting, Mapping):
+            return False
+        commission = accounting.get("commission")
+        if not isinstance(commission, Mapping):
+            return False
+        value = commission.get("authoritativeZero")
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return value == 1
+
+    def _normalise_commission_value(
+        self,
+        value: Any,
+        *,
+        allow_zero: bool = False,
+    ) -> float | None:
         amount = self._safe_float(value)
         if amount is None:
             return None
@@ -6825,7 +7002,7 @@ class OrderExecutionService:
         if rounded is None:
             return None
         if abs(rounded) <= 1e-9:
-            return None
+            return 0.0 if allow_zero else None
         return rounded
 
     def _allow_trade_metric_updates(
@@ -7897,6 +8074,15 @@ class OrderExecutionService:
 
             self._buffered_order_state.pop(order_id, None)
 
+            if updated.status is OrderStatus.FILLED:
+                await self._refresh_trade_attribution_for_order(updated)
+                refreshed = await self._repository.get_by_id(order_id)
+                if refreshed is None:
+                    raise OrderExecutionError(
+                        f"Unable to reload filled order {order_id} after accounting"
+                    )
+                updated = refreshed
+
             status_after = updated.status
             status_changed = status_after != status_before
 
@@ -7980,6 +8166,21 @@ class OrderExecutionService:
         self, order: OrderRecord, update: TradeUpdate
     ) -> OrderRecord:
         updates: dict[str, Any] = {}
+        incoming_metadata = validate_adapter_metadata(update.adapter_metadata)
+        incoming_extensions = incoming_metadata.get("extensions")
+        if isinstance(incoming_extensions, Mapping) and incoming_extensions:
+            current_metadata = validate_adapter_metadata(order.adapter_metadata)
+            current_extensions = current_metadata.get("extensions")
+            merged_extensions = dict(
+                current_extensions if isinstance(current_extensions, Mapping) else {}
+            )
+            merged_extensions.update(incoming_extensions)
+            merged_metadata = dict(current_metadata)
+            merged_metadata["extensions"] = merged_extensions
+            merged_metadata = validate_adapter_metadata(merged_metadata)
+            if merged_metadata != current_metadata:
+                updates["adapter_metadata"] = merged_metadata
+                order.adapter_metadata = merged_metadata
         trade_metric_fields = {"commission", "pnl", "realized_pnl", "unrealized_pnl"}
         trade_metrics_applied = False
         metrics_only = bool(getattr(update, "metrics_only", False))
@@ -8692,6 +8893,9 @@ class OrderExecutionService:
                 if not out_of_order:
                     commission_float = _coerce_float(commission_value)
                     details_present = _has_commission_details(update.message)
+                    authoritative_zero = self._has_authoritative_zero_commission(
+                        update.adapter_metadata
+                    )
                     allow_update = commission_float is not None
                     if allow_update and commission_float is not None:
                         incoming_magnitude = abs(commission_float)
@@ -8700,10 +8904,16 @@ class OrderExecutionService:
                             if existing_commission is not None
                             else None
                         )
-                        if incoming_magnitude <= tolerance and order.commission is None:
+                        if (
+                            incoming_magnitude <= tolerance
+                            and order.commission is None
+                            and not authoritative_zero
+                        ):
                             allow_update = False
                         if incoming_magnitude < tolerance:
-                            if not details_present:
+                            if authoritative_zero:
+                                allow_update = True
+                            elif not details_present:
                                 allow_update = False
                             elif (
                                 existing_magnitude is not None
@@ -8723,7 +8933,8 @@ class OrderExecutionService:
                             else commission_value
                         )
                         normalised_incoming = self._normalise_commission_value(
-                            incoming_value
+                            incoming_value,
+                            allow_zero=authoritative_zero,
                         )
                         if normalised_incoming is not None:
                             if accumulate_metrics:
@@ -8733,9 +8944,12 @@ class OrderExecutionService:
                                     else 0.0
                                 )
                                 total = base + normalised_incoming
-                                combined = (
-                                    self._normalise_commission_value(total) or total
+                                combined = self._normalise_commission_value(
+                                    total,
+                                    allow_zero=authoritative_zero,
                                 )
+                                if combined is None:
+                                    combined = total
                                 updates["commission"] = combined
                             else:
                                 updates["commission"] = normalised_incoming
@@ -9091,16 +9305,14 @@ class OrderExecutionService:
             return None
         return text
 
-    def _resolve_broker_identifier(self, order: OrderRecord | None) -> int | None:
+    def _resolve_broker_identifier(self, order: OrderRecord | None) -> str | None:
         if order is None:
             return None
-        for candidate in order.identifier_candidates():
-            try:
-                identifier = int(candidate)
-            except (TypeError, ValueError):
-                continue
-            return identifier
-        return None
+        # adapter_order_id is the only identifier guaranteed to belong to the
+        # active broker. It is numeric for IBKR and a UUID for Alpaca. Never
+        # substitute client_order_id/parent_order_id here: those identifiers
+        # live in different namespaces and could cancel the wrong order.
+        return self._normalise_identifier(order.adapter_order_id)
 
     async def _await_broker_identifier(
         self,
@@ -9735,6 +9947,20 @@ class OrderExecutionService:
             "exchange": record.exchange,
             "sec_type": record.sec_type,
             "order_source": record.order_source.value if record.order_source else None,
+            "position_effect": (
+                record.position_effect.value
+                if isinstance(record.position_effect, PositionEffect)
+                else record.position_effect
+            ),
+            "position_side": record.position_side,
+            "position_opened_at": (
+                record.position_opened_at.isoformat()
+                if record.position_opened_at is not None
+                else None
+            ),
+            "entry_order_links": record.entry_order_links,
+            "entry_strategy_ids": record.entry_strategy_ids,
+            "entry_strategy_names": record.entry_strategy_names,
             "strategy": record.strategy,
             "strategy_name": record.strategy_name,
             "rule_id": record.rule_id,

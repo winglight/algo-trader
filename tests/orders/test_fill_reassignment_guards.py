@@ -8,7 +8,13 @@ from src.common.trade_update import TradeUpdate
 from src.common.orders import OrderSide
 from src.common.broker import OrderResult
 from src.orders.config import OrdersServiceSettings
-from src.orders.models import OrderFillRecord, OrderRecord, OrderStatus, OrderType
+from src.orders.models import (
+    OrderFillRecord,
+    OrderRecord,
+    OrderStatus,
+    OrderType,
+    PositionEffect,
+)
 from src.orders.service import OrderExecutionService, OrderSubmission
 
 
@@ -172,6 +178,9 @@ class _FlushRepository:
 
     async def get_by_adapter_order_ref(self, _adapter_id: str, _perm_id: str) -> OrderRecord | None:
         return None
+
+    async def list_filled_orders_for_attribution(self, **_: object):
+        return [self.record] if self.record.status is OrderStatus.FILLED else []
 
 
 class _RefreshMetricsRepository(_FlushRepository):
@@ -1220,6 +1229,60 @@ async def test_apply_trade_update_accumulates_partial_commission_reports_by_exec
 
 
 @pytest.mark.asyncio
+async def test_apply_trade_update_accepts_adapter_declared_zero_commission() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+    metadata = {
+        "schemaVersion": 1,
+        "native": {"event": "fill"},
+        "diagnostics": {},
+        "extensions": {
+            "accounting": {
+                "commission": {"authoritativeZero": True},
+            }
+        },
+    }
+    order = OrderRecord(
+        adapter_id="alpaca_paper",
+        id=9012,
+        symbol="AAPL",
+        sec_type="STK",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.FILLED,
+        quantity=1.0,
+        filled_quantity=1.0,
+    )
+    update = TradeUpdate(
+        adapter_id="alpaca_paper",
+        adapter_order_id="order-uuid",
+        adapter_execution_id="execution-uuid",
+        adapter_metadata=metadata,
+        status="Filled",
+        commission=0.0,
+        event_time=datetime.now(timezone.utc),
+        message={
+            "commissionReport": {
+                "execId": "execution-uuid",
+                "commission": 0.0,
+                "currency": "USD",
+                "authoritativeZero": True,
+            }
+        },
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.commission == 0.0
+    assert updated.adapter_metadata["extensions"]["accounting"]["commission"] == {
+        "authoritativeZero": True
+    }
+
+
+@pytest.mark.asyncio
 async def test_apply_trade_update_backfills_existing_fill_metrics_from_commission_report() -> None:
     order = OrderRecord(
         adapter_id="ibkr_paper",
@@ -1446,6 +1509,52 @@ def test_extract_execution_fill_ignores_zero_commission_when_bound_to_execution(
     assert fill.adapter_execution_id == "0000e1a7.6a4b927b.01.01"
     assert fill.commission is None
     assert fill.realized_pnl is None
+
+
+def test_extract_execution_fill_keeps_adapter_declared_zero_commission() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    metadata = {
+        "schemaVersion": 1,
+        "native": {"event": "fill"},
+        "diagnostics": {},
+        "extensions": {
+            "accounting": {
+                "commission": {"authoritativeZero": True},
+            }
+        },
+    }
+    update = TradeUpdate(
+        adapter_id="alpaca_paper",
+        adapter_order_id="order-uuid",
+        adapter_execution_id="execution-uuid",
+        adapter_metadata=metadata,
+        status="Filled",
+        last_fill_quantity=1,
+        last_fill_price=210.5,
+        commission=0.0,
+        message={
+            "symbol": "AAPL",
+            "commissionReport": {
+                "execId": "execution-uuid",
+                "commission": 0.0,
+                "currency": "USD",
+                "authoritativeZero": True,
+            },
+        },
+    )
+
+    fill = service._extract_execution_fill(update)  # noqa: SLF001
+
+    assert fill is not None
+    assert fill.commission == 0.0
+    assert fill.currency == "USD"
+    assert service._normalise_commission_value(  # noqa: SLF001
+        fill.commission,
+        allow_zero=service._has_authoritative_zero_commission(fill.adapter_metadata),  # noqa: SLF001
+    ) == 0.0
 
 
 def test_extract_execution_fill_keeps_commission_but_ignores_zero_realized_value() -> None:
@@ -1973,6 +2082,80 @@ async def test_flush_merges_inactive_then_fill_into_single_filled_publication() 
 
 
 @pytest.mark.asyncio
+async def test_filled_flush_publishes_accounting_and_close_attribution_without_sync(
+    monkeypatch,
+) -> None:
+    record = OrderRecord(
+        adapter_id="alpaca_paper",
+        id=3004,
+        symbol="AAPL",
+        sec_type="STK",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+        adapter_order_id="alpaca-order-3004",
+    )
+    repository = _FlushRepository(record)
+    publisher = _Publisher()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+    refresh_calls: list[int] = []
+
+    async def fake_refresh(updated: OrderRecord) -> None:
+        refresh_calls.append(updated.id or 0)
+        await repository.update_fields(
+            updated.id or 0,
+            {
+                "commission": 0.0,
+                "pnl": -0.07,
+                "realized_pnl": -0.07,
+                "position_effect": PositionEffect.CLOSE,
+            },
+        )
+
+    monkeypatch.setattr(service, "_refresh_trade_attribution_for_order", fake_refresh)
+    fill_time = datetime.now(timezone.utc)
+    await service._buffer_order_update(  # noqa: SLF001
+        record,
+        {
+            "status": OrderStatus.FILLED,
+            "filled_quantity": 1.0,
+            "remaining_quantity": 0.0,
+            "avg_fill_price": 212.25,
+        },
+        fill_time,
+        TradeUpdate(
+            adapter_id="alpaca_paper",
+            adapter_order_id="alpaca-order-3004",
+            status="Filled",
+            filled=1.0,
+            remaining=0.0,
+            last_fill_quantity=1.0,
+            last_fill_price=212.25,
+            event_time=fill_time,
+            message={"source": "trade_updates", "event": "fill"},
+        ),
+    )
+
+    await service._flush_order_updates()  # noqa: SLF001
+
+    assert refresh_calls == [3004]
+    status_event = next(
+        message for channel, message in publisher.messages if channel == "orders.status"
+    )
+    assert status_event["status"] == OrderStatus.FILLED.value
+    assert status_event["commission"] == 0.0
+    assert status_event["pnl"] == pytest.approx(-0.07)
+    assert status_event["realized_pnl"] == pytest.approx(-0.07)
+    assert status_event["position_effect"] == PositionEffect.CLOSE.value
+
+
+@pytest.mark.asyncio
 async def test_flush_keeps_market_inactive_deferred_long_enough_for_fill_recovery() -> None:
     record = OrderRecord(
         adapter_id="ibkr_paper",
@@ -2187,6 +2370,24 @@ async def test_cancel_record_without_identifier_persists_rejection_reason() -> N
 
     assert updated.status == OrderStatus.API_CANCELLED
     assert updated.rejection_reason == "market_auto_timeout"
+
+
+def test_broker_identifier_accepts_uuid_adapter_order_id_only() -> None:
+    service = OrderExecutionService(
+        repository=object(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    order = OrderRecord(
+        adapter_id="alpaca_paper",
+        adapter_order_id="c98f9471-bd3e-4f2c-b6d8-5cd4c6174860",
+        client_order_id="client-id-must-not-be-used",
+        id=3002,
+        symbol="AAPL",
+    )
+
+    assert service._resolve_broker_identifier(order) == order.adapter_order_id
+    order.adapter_order_id = None
+    assert service._resolve_broker_identifier(order) is None
 
 
 def test_normalize_symbol_maps_mk_aliases_to_m2k() -> None:
