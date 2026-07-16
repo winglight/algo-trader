@@ -135,7 +135,26 @@ class HttpBrokerSwitchControl:
 
     async def _health_blockers(self, service: str) -> list[BrokerSwitchBlocker]:
         payload = await self._get(f"{self.service_urls[service]}/healthz")
-        return [] if str(payload.get("status") or "").lower() in {"ok", "healthy"} else [_blocker("broker_switch_preflight_unavailable", service, f"{service} is not healthy")]
+        health_status = str(payload.get("status") or "").lower()
+        if health_status in {"ok", "healthy"}:
+            return []
+        if service == "market-data" and health_status == "degraded":
+            dependencies = payload.get("dependencies") or {}
+            upstream = payload.get("upstream") or {}
+            required_dependencies = ("provider", "indexer", "streams")
+            if (
+                isinstance(dependencies, Mapping)
+                and all(bool(dependencies.get(name)) for name in required_dependencies)
+                and int(upstream.get("active_subscription_count") or 0) == 0
+            ):
+                return []
+        return [
+            _blocker(
+                "broker_switch_preflight_unavailable",
+                service,
+                f"{service} is not healthy",
+            )
+        ]
 
     async def restart(self, service: str) -> None:
         async with httpx.AsyncClient(timeout=max(self.timeout, 120.0)) as client:
@@ -164,9 +183,23 @@ class HttpBrokerSwitchControl:
     async def refresh_dependents(self) -> None:
         for service in DEPENDENT_SERVICES:
             await self.restart(service)
-            blockers = await self._health_blockers(service)
-            if blockers:
-                raise RuntimeError(f"dependent service {service} did not become healthy")
+            await self._wait_for_healthy(service)
+
+    async def _wait_for_healthy(self, service: str) -> None:
+        deadline = asyncio.get_running_loop().time() + 60.0
+        last_error: Exception | None = None
+        while asyncio.get_running_loop().time() < deadline:
+            try:
+                blockers = await self._health_blockers(service)
+                if not blockers:
+                    return
+                last_error = RuntimeError(blockers[0].message)
+            except Exception as exc:
+                last_error = exc
+            await asyncio.sleep(1.0)
+        raise RuntimeError(
+            f"dependent service {service} did not become healthy"
+        ) from last_error
 
 
 class BrokerAdapterSwitchOrchestrator:
@@ -291,7 +324,16 @@ class BrokerAdapterSwitchOrchestrator:
         await self.store.save_operation(operation)
         return operation
 
-    async def activate(self, *, target: str, idempotency_key: str, actor: str, correlation_id: str) -> tuple[BrokerSwitchOperation, bool]:
+    async def activate(
+        self,
+        *,
+        target: str,
+        idempotency_key: str,
+        actor: str,
+        correlation_id: str,
+        authorized_overrides: Sequence[str] = (),
+        override_reason: str | None = None,
+    ) -> tuple[BrokerSwitchOperation, bool]:
         if not idempotency_key.strip():
             raise BrokerSwitchConflict("broker_switch_idempotency_required", "Idempotency-Key is required")
         persisted_previous = await self.store.read_selection()
@@ -306,6 +348,8 @@ class BrokerAdapterSwitchOrchestrator:
             actor=actor,
             correlation_id=correlation_id,
             idempotency_key=idempotency_key,
+            authorized_overrides=list(authorized_overrides),
+            override_reason=override_reason,
         )
         created, existing_id, existing_target = await self.store.claim_idempotency(idempotency_key, target, operation.operation_id)
         if not created:
@@ -374,7 +418,19 @@ class BrokerAdapterSwitchOrchestrator:
             blockers = _profile_blockers(_profile_state(profiles, operation.target_adapter_id), operation.target_adapter_id)
             if operation.previous_adapter_id == operation.target_adapter_id:
                 blockers.append(_blocker("broker_switch_target_not_available", "profile", "Target adapter is already active"))
-            blockers.extend(await self.control.current_preflight(operation.previous_adapter_id))
+            current_blockers = await self.control.current_preflight(
+                operation.previous_adapter_id
+            )
+            if "current_positions" in operation.authorized_overrides:
+                current_blockers = [
+                    blocker
+                    for blocker in current_blockers
+                    if not (
+                        blocker.code == "broker_switch_positions_present"
+                        and blocker.source in {"current-broker", "account"}
+                    )
+                ]
+            blockers.extend(current_blockers)
             probe = await self.control.validate_target(operation.target_adapter_id) if not blockers else None
             if probe is not None:
                 blockers.extend(_target_probe_blockers(probe))
