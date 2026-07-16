@@ -96,6 +96,12 @@ def test_derived_feature_expression_supports_market_time_bar_prefix_and_history(
         series=series,
         index=2,
     ) == 12.0
+    assert _evaluate_derived_feature_expression(
+        "time >= '09:30:00' && time < '16:00:00' && close[-1] <= high && close < high",
+        values,
+        series=series,
+        index=1,
+    ) is True
 
 
 @pytest.mark.asyncio
