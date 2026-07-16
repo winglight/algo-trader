@@ -327,6 +327,52 @@ def test_save_workflow_route_creates_from_agent_draft_and_links_research_source(
     assert research_service.calls[0]["request"].linked_workflow_id == saved_workflow_id
 
 
+def test_save_manual_agent_draft_creates_even_if_a_stale_draft_id_exists(tmp_path) -> None:
+    draft_id = "agent-draft-stale1234"
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json")
+    asyncio.run(
+        workflow_store.save_workflow(
+            StrategyStudioWorkflowDefinition(workflowId=draft_id, name="Stale draft"),
+            owner_user_id="another_user",
+            tenant_id="another_tenant",
+        )
+    )
+    app = FastAPI()
+    app.include_router(strategy_studio_api.router)
+    app.state.strategy_studio_service = StrategyStudioService(
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+
+    response = TestClient(app).put(
+        f"/strategy-studio/workflows/{draft_id}",
+        headers={
+            "X-Cloud-User-Id": "user_cloud",
+            "X-Cloud-Tenant-Id": "tenant_cloud",
+            "X-Cloud-Session-Id": "session_cloud",
+            "X-Cloud-Entitlements": "studio.workflow.max_count=3",
+        },
+        json={
+            "workflow": {
+                "workflowId": draft_id,
+                "name": "Manual workflow",
+                "nodes": [],
+                "edges": [],
+                "origin": {"sourceType": "manual"},
+                "metadata": {"generatedFrom": "manual_user_input"},
+            }
+        },
+    )
+
+    assert response.status_code == 200
+    saved = response.json()["workflow"]
+    assert saved["workflowId"].startswith("wf-")
+    assert saved["workflowId"] != draft_id
+    assert saved["metadata"]["sourceDraftWorkflowId"] == draft_id
+
+
 def test_default_trendtracker_workflow_provisioning_is_user_scoped_and_idempotent(tmp_path) -> None:
     workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json")
     service = StrategyStudioService(
