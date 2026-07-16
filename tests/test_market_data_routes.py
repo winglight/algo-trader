@@ -24,6 +24,7 @@ from src.market_data.service import (
     RealTimeDataUnavailableError,
     SubscriptionUpsertResult,
 )
+from src.common.broker import BrokerCapabilityError
 
 
 class _FakeSubscriptionService:
@@ -353,6 +354,33 @@ def test_subscription_start_maps_contract_qualification_service_unavailable_to_5
 
     assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
     assert "broker runner unavailable" in response.text
+
+
+def test_subscription_start_maps_adapter_capability_rejection_to_409() -> None:
+    class _Service(_FakeSubscriptionService):
+        async def upsert_subscription(self, config, **kwargs):
+            _ = (config, kwargs)
+            raise BrokerCapabilityError(
+                "Alpaca Paper adapter does not support asset_class",
+                code="alpaca_asset_class_not_supported",
+            )
+
+    app = _build_subscription_app(_Service())
+    with TestClient(app) as client:
+        response = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "MNQ",
+                "sec_type": "FUT",
+                "owner_id": "risk-service",
+                "source": "risk-service",
+                "enable_bars": True,
+                "bar_timeframe": "bar_5m",
+            },
+        )
+
+    assert response.status_code == HTTPStatus.CONFLICT
+    assert response.json()["detail"]["code"] == "alpaca_asset_class_not_supported"
 
 
 def test_subscription_start_prefers_exact_subscription_id_over_symbol_match() -> None:

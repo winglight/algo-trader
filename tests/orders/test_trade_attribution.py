@@ -561,6 +561,69 @@ def _service() -> OrderExecutionService:
 
 
 @pytest.mark.asyncio
+async def test_declared_fill_ledger_calculates_alpaca_close_order_pnl() -> None:
+    repository = _UpdatingRepository()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    accounting_metadata = {
+        "schemaVersion": 1,
+        "native": {"event": "fill"},
+        "diagnostics": {},
+        "extensions": {
+            "accounting": {
+                "realizedPnl": {
+                    "model": "matched_fill_ledger_v1",
+                    "currency": "USD",
+                    "priceMultiplier": 1.0,
+                }
+            }
+        },
+    }
+    entry = OrderRecord(
+        adapter_id="alpaca_paper",
+        id=801,
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=2.0,
+        filled_quantity=2.0,
+        avg_fill_price=210.0,
+        status=OrderStatus.FILLED,
+        executed_at=_dt(9, 30),
+    )
+    close = OrderRecord(
+        adapter_id="alpaca_paper",
+        adapter_metadata=accounting_metadata,
+        id=802,
+        symbol="AAPL",
+        side=OrderSide.SELL,
+        quantity=2.0,
+        filled_quantity=2.0,
+        avg_fill_price=212.25,
+        status=OrderStatus.FILLED,
+        executed_at=_dt(9, 35),
+    )
+    attribution = build_close_order_attributions(
+        [
+            service._to_filled_order_snapshot(entry),  # noqa: SLF001
+            service._to_filled_order_snapshot(close),  # noqa: SLF001
+        ]
+    )["802"]
+
+    changed = await service._persist_declared_realized_pnl(  # noqa: SLF001
+        close,
+        attribution,
+        [entry, close],
+    )
+
+    assert changed is True
+    assert repository.updated_fields == {"realized_pnl": 4.5, "pnl": 4.5}
+    assert close.realized_pnl == 4.5
+    assert close.pnl == 4.5
+
+
+@pytest.mark.asyncio
 async def test_create_pending_record_uses_metrics_owner_as_strategy_identity() -> None:
     repository = _CreateRepository()
     service = OrderExecutionService(
@@ -699,6 +762,72 @@ async def test_persist_trade_attribution_backfills_exit_order_owner() -> None:
     assert order.strategy == "spec-deployment:8"
     assert order.metrics_owner_id == "spec-deployment:8"
     assert order.strategy_name == "TrendTracker 2.1 Pro v2"
+    assert repository.updated_fields["position_effect"] == PositionEffect.CLOSE
+
+
+@pytest.mark.asyncio
+async def test_trade_attribution_identifies_manual_close_and_reversal() -> None:
+    service = _service()
+    entry = FilledOrderSnapshot(
+        order_id=401,
+        symbol="AAPL",
+        account=None,
+        side="BUY",
+        quantity=1.0,
+        executed_at=_dt(9, 0),
+    )
+    close_snapshot = FilledOrderSnapshot(
+        order_id=402,
+        symbol="AAPL",
+        account=None,
+        side="SELL",
+        quantity=1.0,
+        executed_at=_dt(9, 5),
+    )
+    close_attribution = build_close_order_attributions([entry, close_snapshot])["402"]
+    close = OrderRecord(
+        adapter_id="alpaca_paper",
+        id=402,
+        symbol="AAPL",
+        side=OrderSide.SELL,
+        status=OrderStatus.FILLED,
+        quantity=1.0,
+        filled_quantity=1.0,
+    )
+
+    assert (
+        service._infer_attributed_position_effect(close, close_attribution)  # noqa: SLF001
+        is PositionEffect.CLOSE
+    )
+
+    reversal_snapshot = FilledOrderSnapshot(
+        order_id=403,
+        symbol="AAPL",
+        account=None,
+        side="SELL",
+        quantity=2.0,
+        executed_at=_dt(9, 10),
+    )
+    reversal_attribution = build_close_order_attributions(
+        [entry, reversal_snapshot]
+    )["403"]
+    reversal = OrderRecord(
+        adapter_id="alpaca_paper",
+        id=403,
+        symbol="AAPL",
+        side=OrderSide.SELL,
+        status=OrderStatus.FILLED,
+        quantity=2.0,
+        filled_quantity=2.0,
+    )
+
+    assert (
+        service._infer_attributed_position_effect(  # noqa: SLF001
+            reversal,
+            reversal_attribution,
+        )
+        is PositionEffect.REVERSE
+    )
 
 
 @pytest.mark.asyncio

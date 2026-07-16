@@ -33,6 +33,9 @@ class _FlushRepository:
             return None
         return self.record
 
+    async def list_filled_orders_for_attribution(self, **_: object):
+        return [self.record] if self.record.status is OrderStatus.FILLED else []
+
 
 class _CapturePublisher:
     def __init__(self) -> None:

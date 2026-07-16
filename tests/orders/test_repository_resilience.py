@@ -219,3 +219,109 @@ async def test_aggregate_fill_metrics_ignores_zero_trade_metric_placeholders():
     assert metrics["commission"] is None
     assert metrics["costs_total"] is None
     assert metrics["realized_pnl"] is None
+
+
+@pytest.mark.asyncio
+async def test_aggregate_fill_metrics_keeps_authoritative_zero_commission():
+    class _Repository(OrderRepository):
+        def __init__(self):
+            super().__init__(session_factory=lambda: None)
+
+        async def fetch_all(self, sql, params=None):
+            return [
+                {
+                    "id": 2,
+                    "order_id": 102,
+                    "adapter_id": "alpaca_paper",
+                    "adapter_execution_id": "alpaca-exec-zero",
+                    "adapter_metadata": {
+                        "schemaVersion": 1,
+                        "native": {"event": "fill"},
+                        "diagnostics": {},
+                        "extensions": {
+                            "accounting": {
+                                "commission": {"authoritativeZero": True}
+                            }
+                        },
+                    },
+                    "fill_time": "2026-07-15 14:31:00",
+                    "quantity": 1.0,
+                    "price": 210.5,
+                    "commission": 0.0,
+                    "realized_pnl": None,
+                    "currency": "USD",
+                    "commission_currency": "USD",
+                    "pnl_currency": None,
+                    "price_multiplier": 1.0,
+                    "source_hash": "hash-alpaca-zero-commission",
+                    "created_at": "2026-07-15 14:31:01",
+                }
+            ]
+
+    metrics = await _Repository().aggregate_fill_metrics(102)
+
+    assert metrics is not None
+    assert metrics["commission"] == 0.0
+    assert metrics["costs_total"] == 0.0
+    assert metrics["commission_authoritative_zero"] is True
+
+
+@pytest.mark.asyncio
+async def test_aggregate_fill_metrics_deduplicates_alpaca_composite_activity_id():
+    class _Repository(OrderRepository):
+        def __init__(self):
+            super().__init__(session_factory=lambda: None)
+
+        async def fetch_all(self, sql, params=None):
+            base = {
+                "order_id": 103,
+                "adapter_id": "alpaca_paper",
+                "fill_time": "2026-07-15 16:22:04",
+                "quantity": 1.0,
+                "price": 327.66,
+                "realized_pnl": None,
+                "currency": "USD",
+                "commission_currency": "USD",
+                "pnl_currency": None,
+                "price_multiplier": 1.0,
+                "created_at": "2026-07-15 16:22:05",
+            }
+            return [
+                {
+                    **base,
+                    "id": 3,
+                    "adapter_execution_id": "execution-uuid",
+                    "adapter_metadata": {
+                        "schemaVersion": 1,
+                        "native": {"event": "fill"},
+                        "diagnostics": {},
+                        "extensions": {},
+                    },
+                    "commission": None,
+                    "source_hash": "live-hash",
+                },
+                {
+                    **base,
+                    "id": 4,
+                    "adapter_execution_id": "20260715122204835::execution-uuid",
+                    "adapter_metadata": {
+                        "schemaVersion": 1,
+                        "native": {"event": "fill"},
+                        "diagnostics": {},
+                        "extensions": {
+                            "accounting": {
+                                "commission": {"authoritativeZero": True}
+                            }
+                        },
+                    },
+                    "commission": 0.0,
+                    "source_hash": "activity-hash",
+                },
+            ]
+
+    metrics = await _Repository().aggregate_fill_metrics(103)
+
+    assert metrics is not None
+    assert metrics["filled_quantity"] == 1.0
+    assert metrics["avg_price"] == 327.66
+    assert metrics["commission"] == 0.0

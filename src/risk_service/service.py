@@ -39,7 +39,10 @@ from src.common.market_data.bootstrap import (
     SubscriptionReleaseResult,
 )
 from src.common.market_data.metrics import SubscriptionHealthMetrics
-from src.common.market_data.api import MarketDataServiceUnavailable
+from src.common.market_data.api import (
+    MarketDataServiceResponseError,
+    MarketDataServiceUnavailable,
+)
 from src.common.order_runner import (
     ExecutionQuote,
     ExitExecutionIntent,
@@ -465,6 +468,9 @@ class RiskService:
         ) = None
         self._active_rule_subscriptions: dict[
             tuple[str, str | None], _SubscriptionCacheEntry
+        ] = {}
+        self._unsupported_rule_subscriptions: dict[
+            tuple[str, str | None], str
         ] = {}
         self._subscription_metrics = SubscriptionHealthMetrics()
         self._subscription_refresh_task: asyncio.Task[None] | None = None
@@ -4514,9 +4520,14 @@ class RiskService:
 
         current_keys = set(self._active_rule_subscriptions.keys())
         desired_keys = set(open_desired.keys())
+        self._unsupported_rule_subscriptions = {
+            key: reason
+            for key, reason in self._unsupported_rule_subscriptions.items()
+            if key in desired_keys
+        }
 
         to_release = (current_keys - desired_keys) | closed_desired
-        to_ensure = desired_keys
+        to_ensure = desired_keys - set(self._unsupported_rule_subscriptions)
 
         for symbol, timeframe in to_release:
             key = (symbol, timeframe)
@@ -4638,6 +4649,40 @@ class RiskService:
                         "timeframe": timeframe or "",
                         "owner": owner_id,
                         "reason": "unavailable",
+                    },
+                )
+                pending.add(key)
+                continue
+            except MarketDataServiceResponseError as exc:
+                self.record_subscription_failure()
+                if exc.status_code == 409:
+                    reason = exc.detail or "unsupported_by_active_broker_adapter"
+                    self._unsupported_rule_subscriptions[key] = reason
+                    LOGGER.warning(
+                        "Skipping incompatible risk market data subscription for %s (%s): %s",
+                        symbol,
+                        timeframe,
+                        reason,
+                        extra={
+                            "event": "risk.market_data.subscription_unsupported",
+                            "symbol": symbol,
+                            "timeframe": timeframe or "",
+                            "owner": owner_id,
+                            "reason": reason,
+                        },
+                    )
+                    continue
+                LOGGER.exception(
+                    "Failed to ensure market data subscription for %s (%s)",
+                    symbol,
+                    timeframe,
+                    extra={
+                        "event": "risk.market_data.subscription_failure",
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "owner": owner_id,
+                        "reason": "response_error",
+                        "status_code": exc.status_code,
                     },
                 )
                 pending.add(key)

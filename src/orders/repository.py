@@ -926,37 +926,101 @@ class OrderRepository(BaseRepository):
                 return 0.0
 
         fills = [OrderFillRecord.from_row(r) for r in rows]
+        fill_groups: dict[tuple[str, str], list[OrderFillRecord]] = {}
+        for fill in fills:
+            raw_execution_id = str(fill.adapter_execution_id or "").strip()
+            canonical_execution_id = raw_execution_id
+            if "::" in raw_execution_id:
+                suffix = raw_execution_id.rsplit("::", 1)[-1].strip()
+                if suffix:
+                    canonical_execution_id = suffix
+            key = (str(fill.adapter_id or ""), canonical_execution_id)
+            fill_groups.setdefault(key, []).append(fill)
         filled_qty = 0.0
         notional = 0.0
         commission_total = 0.0
+        commission_authoritative_zero = False
         realized_total = 0.0
         has_commission = False
         has_realized_pnl = False
         last_fill: datetime | None = None
         last_fill_price: float | None = None
 
-        for f in fills:
+        for group in fill_groups.values():
+            f = group[0]
             qty = _f(f.quantity)
             price = _f(f.price)
             mul = _f(f.price_multiplier) if getattr(f, "price_multiplier", None) is not None else 1.0
             filled_qty += qty
             notional += qty * price * (mul or 1.0)
-            if f.commission is not None:
+            commission_candidates = [
+                candidate for candidate in group if candidate.commission is not None
+            ]
+            if commission_candidates:
                 has_commission = True
-                commission_total += _f(f.commission)
-            if f.realized_pnl is not None:
+                commission_total += _f(commission_candidates[-1].commission)
+            for candidate in group:
+                metadata = candidate.adapter_metadata
+                if isinstance(metadata, Mapping):
+                    extensions = metadata.get("extensions")
+                    accounting = (
+                        extensions.get("accounting")
+                        if isinstance(extensions, Mapping)
+                        else None
+                    )
+                    commission_policy = (
+                        accounting.get("commission")
+                        if isinstance(accounting, Mapping)
+                        else None
+                    )
+                    authoritative = (
+                        commission_policy.get("authoritativeZero")
+                        if isinstance(commission_policy, Mapping)
+                        else None
+                    )
+                    if authoritative is True or authoritative == 1 or (
+                        isinstance(authoritative, str)
+                        and authoritative.strip().lower()
+                        in {"1", "true", "yes", "on"}
+                    ):
+                        commission_authoritative_zero = True
+            realized_candidates = [
+                candidate
+                for candidate in group
+                if candidate.realized_pnl is not None
+            ]
+            if realized_candidates:
                 has_realized_pnl = True
-                realized_total += _f(f.realized_pnl)
-            if f.fill_time is not None:
-                last_fill = f.fill_time
-                if price > 0:
-                    last_fill_price = price
-            elif price > 0:
+                realized_total += _f(realized_candidates[-1].realized_pnl)
+            group_times = [
+                candidate.fill_time
+                for candidate in group
+                if candidate.fill_time is not None
+            ]
+            if group_times:
+                group_last_fill = max(group_times)
+                if last_fill is None or group_last_fill > last_fill:
+                    last_fill = group_last_fill
+                    priced = next(
+                        (
+                            candidate
+                            for candidate in reversed(group)
+                            if _f(candidate.price) > 0
+                        ),
+                        None,
+                    )
+                    if priced is not None:
+                        last_fill_price = _f(priced.price)
+            elif price > 0 and last_fill_price is None:
                 last_fill_price = price
 
         avg_price = (notional / filled_qty) if filled_qty else None
         commission_total_value = self._round_currency(commission_total) if has_commission else None
-        if commission_total_value is not None and abs(float(commission_total_value)) <= 1e-9:
+        if (
+            commission_total_value is not None
+            and abs(float(commission_total_value)) <= 1e-9
+            and not commission_authoritative_zero
+        ):
             commission_total_value = None
         realized_total_value = self._round_currency(realized_total) if has_realized_pnl else None
         if realized_total_value is not None and abs(float(realized_total_value)) <= 1e-9:
@@ -967,6 +1031,7 @@ class OrderRepository(BaseRepository):
             "avg_price": avg_price,
             "commission": commission_total_value,
             "costs_total": commission_total_value,
+            "commission_authoritative_zero": commission_authoritative_zero,
             "realized_pnl": realized_total_value,
             "last_fill_time": last_fill,
             "last_fill_price": last_fill_price,

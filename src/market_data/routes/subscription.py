@@ -25,6 +25,7 @@ from src.market_data.service import (
     SymbolSubscriptionNotFoundError,
 )
 from src.common.broker.contracts import ContractParams
+from src.common.broker import BrokerCapabilityError
 
 __all__ = ["router"]
 
@@ -952,6 +953,27 @@ async def start_subscription(
                 )
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+                ) from exc
+            except BrokerCapabilityError as exc:
+                LOGGER.warning(
+                    "Subscription is unsupported by the active broker adapter: %s",
+                    exc,
+                    extra={
+                        "subscription_id": payload.subscription_id,
+                        "symbol": symbol_key,
+                        "sec_type": sec_type_value,
+                        "owner_id": payload.owner_id,
+                        "source": payload.source,
+                        "stream": stream,
+                        "broker_error_code": getattr(exc, "code", None),
+                    },
+                )
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    detail={
+                        "message": str(exc),
+                        "code": getattr(exc, "code", "unsupported_broker_capability"),
+                    },
                 ) from exc
             except (MarketDataServiceError, RealTimeDataUnavailableError) as exc:
                 LOGGER.warning(

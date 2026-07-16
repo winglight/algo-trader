@@ -12,6 +12,7 @@ from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
 from src.server.account import AccountPositionsResponse
+from src.common.market_data.api import MarketDataServiceResponseError
 
 
 def test_downstream_subscription_owner_matches_canonical_bar_id_for_short_timeframe() -> None:
@@ -514,6 +515,39 @@ async def test_refresh_does_not_list_downstream_subscriptions_by_default() -> No
 
     assert await service.refresh_market_data_subscriptions() is True
     assert helper.ensure_calls == [("MNQ", None)]
+
+
+@pytest.mark.asyncio
+async def test_capability_rejection_is_not_retried_until_risk_service_restarts() -> None:
+    class _MarketDataHelper:
+        def __init__(self) -> None:
+            self.ensure_calls = 0
+
+        async def ensure_subscription(self, *_args, **_kwargs):
+            self.ensure_calls += 1
+            raise MarketDataServiceResponseError(
+                409,
+                "Alpaca Paper adapter does not support asset_class",
+            )
+
+        async def release_subscription(self, *_args, **_kwargs):
+            return SimpleNamespace(success=True, error=None)
+
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {"positions": [{"symbol": "MNQ", "position": 1, "avg_cost": 24400.0}]}
+    )
+    service = RiskService(RiskServiceSettings(), state_store=store)
+    helper = _MarketDataHelper()
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
+
+    assert await service.refresh_market_data_subscriptions() is True
+    assert await service.refresh_market_data_subscriptions() is True
+    assert helper.ensure_calls == 1
+    assert service._unsupported_rule_subscriptions == {
+        ("MNQ", None): "Alpaca Paper adapter does not support asset_class"
+    }
 
 
 @pytest.mark.asyncio
