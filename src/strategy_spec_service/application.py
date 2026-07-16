@@ -39,6 +39,7 @@ from src.common.workflow_storage_encryption import (
 from src.database.engine import AsyncEngine, create_async_engine
 from src.database.settings import DatabaseSettings
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
+from src.common.broker_switch import BrokerSwitchGateReader
 from src.redis_client.pubsub import PubSubChannel
 from src.redis_client.service_registry import (
     ServiceRegistrar,
@@ -491,6 +492,13 @@ def create_app(
             bundle_signature_secret=settings.bundle_signature_secret,
             require_bundle_signature=settings.require_bundle_signature,
             broker_capability_provider=broker_capability_provider,
+            broker_switch_gate_reader=BrokerSwitchGateReader(
+                redis_manager,
+                enabled=str(
+                    os.environ.get("BROKER_ADAPTER_SWITCH_GATE_ENABLED", "false")
+                ).strip().lower()
+                in {"1", "true", "yes", "on"},
+            ),
         )
         await client_bootstrap.ensure_once()
         app.state.strategy_spec_discovery_client_bootstrap = client_bootstrap

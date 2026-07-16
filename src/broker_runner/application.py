@@ -353,6 +353,51 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             "profiles": profile_views,
         }
 
+    @app.post("/broker/profiles/{profile_id}/validate")
+    async def validate_profile(profile_id: str) -> dict[str, Any]:
+        """Run a bounded read-only probe without changing the active adapter."""
+
+        if profile_registry is None:
+            raise HTTPException(status_code=409, detail="Broker profile registry is disabled")
+        active_profile_id = str(getattr(app.state, "active_profile_id", ""))
+        candidate = _active_adapter() if profile_id == active_profile_id else None
+        owns_candidate = candidate is None
+        try:
+            if candidate is None:
+                candidate = profile_registry.load(profile_id)
+                await candidate.start()
+            manifest_payload = dataclass_to_payload(candidate.manifest())
+            if str(manifest_payload.get("adapter_id") or "") != profile_id:
+                raise AdapterProfileError(
+                    "broker_profile_identity_mismatch",
+                    "Broker adapter profile identity does not match the requested profile",
+                )
+            connection_payload = dataclass_to_payload(
+                candidate.connection_state_snapshot()
+            )
+            open_orders = await candidate.request_open_orders()
+            positions = await candidate.get_positions()
+            return {
+                "profile_id": profile_id,
+                "valid": True,
+                "manifest": {
+                    "adapter_id": manifest_payload.get("adapter_id"),
+                    "protocol_version": manifest_payload.get("protocol_version"),
+                    "environment": manifest_payload.get("environment"),
+                },
+                "connection": connection_payload,
+                "open_orders": dataclass_to_payload(open_orders),
+                "positions": dataclass_to_payload(positions),
+            }
+        except AdapterProfileError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": exc.code, "message": str(exc)},
+            ) from exc
+        finally:
+            if owns_candidate and candidate is not None:
+                await candidate.close()
+
     @app.get("/broker/capabilities")
     async def capabilities() -> dict[str, Any]:
         return dataclass_to_payload(_active_adapter().capabilities())

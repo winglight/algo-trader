@@ -16,6 +16,7 @@ from src.common.schemas import ExitSignal as RuntimeExitSignal
 from src.common.schemas import OrderExecutionResult as RuntimeOrderExecutionResult
 from src.common.schemas import OrderIntent as RuntimeOrderIntent
 from src.common.orders import OrderSide
+from src.common.broker_switch import BrokerSwitchGateError
 from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, OrderRecord, PositionEffect
 from src.orders.display_semantics import resolve_exit_reason_semantic
 from src.orders.repository import OrderRepository
@@ -2094,6 +2095,8 @@ async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dic
     service = _get_service(request)
     try:
         record = await service.submit_order(payload.to_submission())
+    except BrokerSwitchGateError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=exc.to_payload()) from exc
     except OrderExecutionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except Exception as exc:
@@ -2117,6 +2120,8 @@ async def submit_order_intent(
     service = _get_service(request)
     try:
         record = await service.submit_order_intent(payload)
+    except BrokerSwitchGateError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=exc.to_payload()) from exc
     except OrderExecutionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return {
@@ -2141,6 +2146,8 @@ async def submit_exit_signal(
     service = _get_service(request)
     try:
         record = await service.submit_exit_signal(payload)
+    except BrokerSwitchGateError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=exc.to_payload()) from exc
     except OrderExecutionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return {

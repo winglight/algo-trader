@@ -27,6 +27,7 @@ from src.database.engine import AsyncEngine, create_async_engine
 from src.database.settings import DatabaseSettings
 from src.redis_client.manager import RedisDependencyError
 from src.redis_client.manager import RedisClientManager
+from src.common.broker_switch import BrokerSwitchGateReader
 from src.redis_client.settings import RedisSettings
 from src.redis_client.service_registry import (
     ServiceRegistrar,
@@ -465,6 +466,13 @@ def create_app(
             publisher=publisher_obj,
             ib_client_supervisor=resources.ib_client_supervisor,
             redis_manager=resources.redis_manager,
+            broker_switch_gate_reader=BrokerSwitchGateReader(
+                resources.redis_manager,
+                enabled=str(
+                    env_map.get("BROKER_ADAPTER_SWITCH_GATE_ENABLED", "false")
+                ).strip().lower()
+                in {"1", "true", "yes", "on"},
+            ),
             market_auto_cancel_delay=settings.market_auto_cancel_delay_seconds,
         )
 
