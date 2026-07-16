@@ -1782,10 +1782,18 @@ function StudioResearchInboxPage({
     try {
       await fetchWorkflowDetail(workflowId);
       onOpenWorkflow(workflowId);
-    } catch {
-      setMissingWorkflowIds((current) => new Set(current).add(workflowId));
-      setFeedback(null);
-      setError('Linked workflow no longer exists. Use Generate Workflow to create a new one.');
+    } catch (nextError) {
+      if (nextError instanceof StudioApiError && nextError.status === 404) {
+        setMissingWorkflowIds((current) => new Set(current).add(workflowId));
+        setFeedback(null);
+        dispatch(addToast({
+          message: 'Linked workflow has been deleted.',
+          variant: 'warning',
+          duration: 5000
+        }));
+        return;
+      }
+      setError(nextError instanceof Error ? nextError.message : 'Failed to open linked workflow.');
     }
   };
 

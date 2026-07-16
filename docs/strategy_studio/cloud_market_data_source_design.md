@@ -584,6 +584,321 @@ symbol override
 
 这里没有运行时 silent fallback。可以配置多个候选 provider 供管理员比较或切换，但 active dataset 只能绑定一个明确的 provider connection 和 policy version。
 
+### 5.6 Stock Corporate Action 与复权策略
+
+#### 5.6.1 设计决策
+
+股票数据采用：
+
+> **Raw bars 作为唯一事实源，前复权作为默认分析视图，后复权作为可选研究视图，成交与账户始终使用 raw 价格。**
+
+不直接把前复权价格写回或覆盖原始 Parquet。
+
+权衡理由：
+
+| 方案 | 优点 | 问题 | 决策 |
+| --- | --- | --- | --- |
+| 只保存前复权 | 当前价格直观、指标连续 | 每次新拆股或合股都会改变生效日前的全部历史；无法还原真实成交 | 不采用 |
+| 只保存后复权 | 早期价格稳定，新事件较少改写旧历史 | 当前价格会被不断放大，不适合用户理解和订单价格 | 不采用 |
+| Raw + 动态前/后复权视图 | 保留真实价格；支持不同用途；可版本化 | Query Service 需要 factor projection | 采用 |
+| 同时物化 raw/qfq/hfq 三套 Parquet | 查询快 | 存储、发布、修订和一致性成本高 | 第一阶段不采用 |
+
+前复权（QFQ）作为 Studio 默认分析视图，因为：
+
+- 最新价格与市场当前价格一致；
+- 图表、均线、波动率和用户输入的当前价格区间更直观；
+- 五年窗口内按 factor 做列式乘法成本较低；
+- Redis Arrow chunk 可缓存投影结果，避免每个任务重复计算；
+- 新拆股或合股导致历史变化时，只发布新的 factor version，不重写 raw 月文件。
+
+后复权（HFQ）保留为显式可选视图，适合以早期价格为固定基准的长期收益研究，但不作为默认图表、策略参数或成交价格。
+
+#### 5.6.2 Corporate Action 数据模型
+
+新增 `stock_corporate_actions` dataset kind，至少支持：
+
+```text
+split
+reverse_split
+stock_dividend
+cash_dividend
+merger_exchange
+spinoff
+symbol_change
+delisting
+```
+
+事件字段建议：
+
+```json
+{
+  "actionId": "ca_AAPL_20260801_split_01",
+  "instrumentId": "equity.us.AAPL",
+  "actionType": "split",
+  "status": "confirmed",
+  "announcedAt": "2026-06-01T12:00:00Z",
+  "exDate": "2026-08-01",
+  "effectiveAt": "2026-08-01T04:00:00Z",
+  "newShares": 4,
+  "oldShares": 1,
+  "shareRatio": 4.0,
+  "cashAmount": null,
+  "currency": "USD",
+  "source": "provider-id",
+  "sourceEventId": "provider-event-id",
+  "sourceRevision": "3",
+  "observedAt": "2026-07-30T02:00:00Z",
+  "version": 7
+}
+```
+
+状态：
+
+```text
+announced -> confirmed -> effective
+          \-> corrected
+          \-> cancelled
+```
+
+只有 `confirmed/effective` 且已通过校验的事件可以进入正式复权 factor。预告事件可以展示，但不能提前改变生产查询结果。
+
+#### 5.6.3 Split 复权公式
+
+拆股和合股使用同一个 share ratio：
+
+```text
+r = newShares / oldShares
+```
+
+例如：
+
+```text
+2-for-1 split: r = 2
+1-for-10 reverse split: r = 0.1
+```
+
+因此同一套公式天然覆盖：
+
+- 拆股：`r > 1`，历史价格向下调整、历史 volume/share count 向上调整；
+- 合股：`0 < r < 1`，历史价格向上调整、历史 volume/share count 向下调整；
+- ratio 不变事件：`r = 1`，不产生价格复权。
+
+文档和 API 中的 `qfq_split/hfq_split` 是“share-ratio adjustment”的兼容名称，语义同时包含 `split` 与 `reverse_split`，不能理解为只处理拆股。
+
+前复权以查询锚点 `A` 为基准。对时间 `t` 的 bar：
+
+```text
+qfqPriceFactor(t, A) = product(1 / r_e), for t < effectiveAt_e <= A
+qfqVolumeFactor(t, A) = product(r_e),     for t < effectiveAt_e <= A
+
+adjustedOHLC = rawOHLC * qfqPriceFactor
+adjustedVolume = rawVolume * qfqVolumeFactor
+```
+
+后复权以基准起点 `B` 为锚点：
+
+```text
+hfqPriceFactor(t, B) = product(r_e),     for B < effectiveAt_e <= t
+hfqVolumeFactor(t, B) = product(1 / r_e), for B < effectiveAt_e <= t
+```
+
+所有价格字段必须使用同一 price factor：
+
+- open/high/low/close；
+- WAP/VWAP（未来加入时）；
+- bid/ask 或其他价格型字段（对应 dataset 支持时）。
+
+volume、share count 和 liquidity threshold 使用 inverse share factor。交易笔数 `count` 不复权。
+
+#### 5.6.4 Adjustment View
+
+Query API 支持：
+
+```text
+raw
+qfq_split
+hfq_split
+qfq_total_return
+point_in_time_raw
+```
+
+第一阶段正式支持：
+
+- `raw`；
+- `qfq_split`；
+- `hfq_split`。
+
+`qfq_total_return` 涉及现金分红再投资、税费和除息参考价，暂不与 split adjustment 混合实现。现金分红事件先完整保存，待 total-return policy 明确后再开放。
+
+默认规则：
+
+| 场景 | 默认视图 |
+| --- | --- |
+| Studio 图表和技术指标 | `qfq_split` |
+| 筛选、训练和横截面研究 | 请求显式指定，默认 `qfq_split` |
+| 模拟成交、订单价格、PnL | `raw` |
+| 严格历史事件回放 | `point_in_time_raw` |
+| 长期基准收益研究 | 显式 `hfq_split` 或未来 `qfq_total_return` |
+
+#### 5.6.5 前复权锚点与避免未来信息
+
+前复权必须声明锚点，不能使用含义不明的“当前最新复权”。
+
+```json
+{
+  "adjustmentView": "qfq_split",
+  "adjustmentAnchor": {
+    "type": "query_end",
+    "timestamp": "2026-07-01T00:00:00Z"
+  }
+}
+```
+
+支持：
+
+```text
+query_end
+dataset_latest
+explicit_timestamp
+```
+
+回测默认使用 `query_end`：只应用 `effectiveAt <= query.end` 的 corporate action，不使用回测窗口结束后的拆股或合股。这样可以避免今天新增的拆股/合股事件改变一个截止在更早日期的历史回测输入。
+
+`dataset_latest` 只适合当前图表和研究，不适合要求 point-in-time 的回测比较。
+
+对于绝对价格阈值高度敏感、不能接受任何后见复权的策略，使用 `point_in_time_raw`：Query Service 返回 raw bars 和 corporate action event，runner 在事件生效时调整状态。
+
+#### 5.6.6 分析价格与执行价格分离
+
+回测/模拟需要同时保留：
+
+```text
+analysis series = qfq_split（默认）
+execution series = raw
+corporate action events
+adjustment factor segments
+```
+
+每个 chunk 返回或关联：
+
+```json
+{
+  "priceView": "qfq_split",
+  "executionPriceView": "raw",
+  "adjustmentVersion": "adjv_01...",
+  "factorSegments": [
+    {
+      "effectiveFrom": "2021-01-01T00:00:00Z",
+      "effectiveTo": "2024-06-10T04:00:00Z",
+      "priceFactor": 0.25,
+      "volumeFactor": 4.0
+    }
+  ]
+}
+```
+
+策略产生的价格型输出必须标记 price view：
+
+```json
+{
+  "stopPrice": 42.5,
+  "priceView": "qfq_split"
+}
+```
+
+执行模拟前通过对应 timestamp 的 factor 转换为 raw：
+
+```text
+rawPrice = adjustedPrice / priceFactor
+```
+
+不得把前复权 stop/target 直接与 raw bar 比较。
+
+拆股或合股生效时，模拟账户先按统一 ratio 执行：
+
+```text
+newQuantity = oldQuantity * r
+newAverageCost = oldAverageCost / r
+cash unchanged
+position market value continuous, subject to market movement
+```
+
+未成交的股数型订单、止损价、目标价也必须按 share ratio 调整，并记录 corporate-action audit event。
+
+合股还需要处理零碎股。建议模拟和回测默认使用与实际经纪商更接近的
+`cash_in_lieu` policy：
+
+```text
+exactNewQuantity = oldQuantity * r
+wholeQuantity = floor(exactNewQuantity / lotSize) * lotSize
+fractionalQuantity = exactNewQuantity - wholeQuantity
+cashInLieu = fractionalQuantity * firstEligibleRawPrice
+```
+
+其中：
+
+- 支持零碎股的账户可以使用 `preserve_fractional`；
+- 不支持零碎股的账户使用 `cash_in_lieu`；
+- `firstEligibleRawPrice` 的定义必须由执行模型配置，例如生效日首个可成交 raw open；
+- 不允许直接四舍五入股数导致资产凭空增加或减少；
+- cash-in-lieu、股数变化和成本变化都写入独立 corporate-action ledger；
+- short position、未成交订单和 position limit 同样按新股数单位重算。
+
+#### 5.6.7 拆股与合股更新流程
+
+每日增量任务同时同步 corporate action：
+
+1. 获取过去 30 天至未来 90 天的事件窗口。
+2. 按 provider event id 和 instrument id 幂等合并。
+3. 比较 announced/confirmed/corrected/cancelled 状态。
+4. 对 confirmed 事件执行 ratio、日期和价格连续性校验。
+5. 发布新的 `corporateActionVersion`。
+6. 重新生成受影响 symbol 的 factor segment sidecar。
+7. 发布新的 `adjustmentVersion` 和 logical dataset view version。
+8. 通过版本化 cache key 让旧 Redis adjusted chunk 自然失效。
+9. 标记依赖旧 adjustment version 的新查询不可再创建；已运行 query 继续使用冻结版本。
+10. 推送更新结果和受影响 dataset/run 范围到管理后台。
+
+拆股或合股发生后，前复权影响范围：
+
+```text
+所有 timestamp < corporate action effectiveAt 的历史 bar
+```
+
+后复权影响范围：
+
+```text
+所有 timestamp >= corporate action effectiveAt 的 bar
+```
+
+第一阶段不重写 raw Parquet，也不批量删除 Redis key。Redis key identity 包含 `adjustmentVersion`，旧 key 等待 TTL 清理；新 query 只使用新版本。
+
+如未来为了性能物化 adjusted Parquet：
+
+- 写入独立 immutable dataset version；
+- QFQ 只重建 effectiveAt 之前的月份；
+- HFQ 只重建 effectiveAt 及之后的月份；
+- 完成校验后原子切换 view pointer；
+- raw dataset 永不被替换。
+
+#### 5.6.8 校验规则
+
+拆股/合股更新至少检查：
+
+- ratio 为正且在允许范围；
+- effectiveAt 对应正确交易日边界；
+- provider 多来源事件是否冲突；
+- 拆股/合股前后 raw close 的比例是否与 ratio 大致一致；
+- QFQ 前后价格连续性；
+- volume inverse factor 是否正确；
+- 日线和 intraday 使用相同 action version；
+- factor segment 无重叠、无缺口；
+- 合股后价格精度没有异常截断；
+- 合股后的零碎股 policy、lot size 和 cash-in-lieu 定价规则已冻结；
+- corrected/cancelled 事件会产生新版本，不原地静默修改。
+
+自动连续性校验只能作为异常检测，不能因为市场波动导致比值不精确就拒绝合法事件。超出容差时进入人工审核，不允许自动猜测 ratio。
+
 ## 6. Provider Adapter 设计
 
 ### 6.1 接口
@@ -1573,6 +1888,109 @@ Create Backtest
 - 不同到期合约重叠区间如何处理；
 - provider contract identifier。
 
+### 13.1 历史回填的到期合约选择
+
+Cloud 端 futures ingestion 必须与主程序
+`scripts/data/run_backfill.py` 和
+`src/common/market_data/history_chunks.py` 的历史回填语义保持一致：
+
+1. 先按 provider 限制、最大 bars 和最大时间跨度生成历史请求 chunk；
+2. 对指数期货，再以季度到期边界切分，单个 chunk 不跨越季度到期日；
+3. 以每个 chunk 的 `end`（UTC）作为 `referenceAt`；
+4. 选择满足 `expiration >= referenceAt` 的最近到期合约；
+5. 把选中的合约用于该 chunk 的请求，并把选择依据写入 manifest。
+
+对当前主程序已识别的指数期货 root：
+
+```text
+ES, MES, NQ, MNQ, YM, MYM, RTY, M2K
+```
+
+沿用现有 backfill 算法：
+
+- 合约月为 `3 / 6 / 9 / 12`；
+- 理论到期日为相应月份的第三个周五；
+- 从 `referenceAt` 所在年份开始，选择第一个
+  `referenceAt <= thirdFriday(year, contractMonth)` 的季度合约；
+- 请求 provider 时使用 `YYYYMM` 作为
+  `lastTradeDateOrContractMonth`，随后以 provider qualification 返回的实际合约身份补全元数据。
+
+伪代码：
+
+```python
+def resolve_index_future_contract(reference_at):
+    for year in years_from(reference_at.year):
+        for month in (3, 6, 9, 12):
+            expiry = third_friday(year, month)
+            if reference_at <= expiry:
+                return ContractMonth(f"{year}{month:02d}")
+```
+
+这套规则是**历史回填合约定位规则**，不等同于实盘运行时可能采用的
+“到期前若干天提前 rollover”规则。Cloud Studio 五年历史回填应以 chunk
+结束时间选择最近到期合约，不应额外提前四天换月，否则会与现有 backfill
+结果产生不可解释的差异。
+
+到期边界必须定义为 UTC。若 provider 的真实 last trade time 使用交易所
+时区，adapter 负责转换为 UTC；catalog 中同时保存交易所原始日期、时区和
+归一化后的 `expirationAt`。
+
+### 13.2 非指数期货
+
+`MGC`、`MCL` 等金属、能源期货不能套用“季度月第三个周五”公式。它们仍遵循
+“以 chunk.end 为参考，选择最近到期时间”的原则，但到期列表必须来自：
+
+- provider contract details / contract chain；
+- 或平台中经过审核、带版本号的 exchange contract calendar。
+
+选择规则为：
+
+```text
+selectedContract =
+  min(contracts where expirationAt >= chunk.end)
+```
+
+如果管理员为一次修复任务显式指定了 contract/expiry override，则该 override
+优先，并记录操作者和原因。除此以外，provider 未返回可验证到期日、合约日历
+缺失或所有合约均早于 chunk.end 时，ingestion job 必须进入 `blocked`，不得：
+
+- 静默使用当前活跃合约；
+- 静默套用季度指数期货公式；
+- 使用无到期日的 root symbol 拉取并标记为已验证历史数据。
+
+### 13.3 合约解析记录
+
+每个 futures chunk 至少保存：
+
+```yaml
+rootSymbol: MNQ
+referenceAt: 2025-02-28T23:59:59Z
+resolutionPolicy: index_quarterly_nearest_expiry_v1
+contractMonth: "202503"
+expirationDate: 2025-03-21
+expirationAt: 2025-03-21T00:00:00Z
+providerContractId: "..."
+providerLocalSymbol: "MNQH5"
+providerTradingClass: "MNQ"
+providerExchange: "CME"
+calendarVersion: "..."
+resolutionSource: calculated_and_provider_qualified
+```
+
+`expirationDate`、`expirationAt`、`providerContractId` 和 `resolutionPolicy`
+属于合约属性，不要求第一阶段写入七字段 bar Parquet；它们写入 contract
+sidecar、chunk manifest 和 catalog。以后扩展物理 schema 时，可通过 logical
+schema projection 暴露给消费者。
+
+同一个 chunk 只能绑定一个明确的 provider contract identity。写入前必须验证：
+
+- provider qualification 的 root、exchange、currency 与 catalog route 一致；
+- 返回 bars 的时间不超出已确认的合约有效区间；
+- chunk 不跨越该 policy 的合约边界；
+- 重试时解析结果与原 job manifest 相同，除非创建了新的修复版本。
+
+### 13.4 连续合约数据集
+
 建议 Cloud Studio 的长期研究数据使用独立的 continuous dataset policy，例如：
 
 ```yaml
@@ -1588,6 +2006,19 @@ adjustment: backward_ratio
 - Studio 历史研究使用 continuous dataset；
 - 策略信号和订单仍必须携带明确的当前合约身份；
 - Risk/Orders 不得从 `MNQ` 历史数据集反推可交易合约。
+
+continuous dataset 的每个 segment 必须引用上述已经解析的真实合约，并保存：
+
+- `segmentStart / segmentEnd`
+- `sourceContractId`
+- `sourceExpirationAt`
+- `rollAt`
+- `rollReason`
+- `adjustmentMethod / adjustmentFactor`
+
+因此，“最近到期合约选择”解决的是源合约历史数据获取问题；continuous
+roll policy 解决的是研究序列如何切换和复权。两者必须分层，不能把 provider
+根合约返回的数据直接当作可审计的连续合约结果。
 
 ## 14. Crypto 和 Options 扩展
 
@@ -2083,7 +2514,282 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 
 全局 date range 仅适合 UI 默认值，不能代替 run 创建时的精确 coverage 校验。
 
-## 19. 实施阶段
+## 19. Cloud Studio 修改计划
+
+本节描述对当前仓库的具体修改范围。新数据服务负责市场数据业务，
+Cloud Platform 负责管理员入口和网关边界，Strategy Studio 只作为数据消费者。
+三者禁止通过代码目录互相直接依赖，跨服务只使用版本化协议。
+
+### 19.1 新增 Studio Market Data 服务
+
+新增独立目录：
+
+```text
+src/studio_market_data_service/
+├── application.py
+├── config.py
+├── schemas.py
+├── repository.py
+├── admin_api.py
+├── internal_api.py
+├── query_api.py
+├── catalog/
+├── providers/
+├── ingestion/
+├── storage/
+├── query/
+├── redis_delivery/
+├── corporate_actions/
+├── futures_contracts/
+└── events/
+```
+
+主要职责：
+
+- `catalog`：instrument、timeframe、dataset、provider route 和版本管理；
+- `providers`：统一 adapter interface、连接测试、限流和 provider 错误分类；
+- `ingestion`：五年 bootstrap、每日增量、gap repair 和发布工作流；
+- `storage`：兼容当前月度 Parquet、manifest、sidecar 和对象存储提交；
+- `query`：coverage、query session、cursor、chunk projection 和有界读取；
+- `redis_delivery`：Arrow/MessagePack 编码、Redis key/stream、lease 和清理；
+- `corporate_actions`：拆股、合股、现金股息、factor set 和复权 view；
+- `futures_contracts`：合约日历、最近到期合约解析、连续合约 segment；
+- `events`：向 Cloud Gateway/管理页面主动推送 job、coverage 和 cache 状态变化。
+
+服务初始端口建议使用 `8116`，并完成：
+
+- `scripts/run/backend.sh` 的服务名、端口、health/ready 和 restart 映射；
+- `config/studio_market_data_service.env.example`；
+- 对应的 env 生成脚本；
+- `cloud/docker/docker-compose.cloud-platform.yml` 服务定义；
+- Cloud Gateway 内部服务发现和健康检查；
+- watchdog 可调用的固定 internal action allowlist。
+
+服务代码不得直接依赖 `src/strategy_studio_service` 或 Cloud Platform 实现。
+共享 DTO、签名 cursor、Redis envelope 和 Arrow schema 放在 `src/common` 的
+独立协议模块中。
+
+### 19.2 Cloud 数据库修改
+
+在云平台唯一初始化 schema
+`cloud/data/cloud_platform.sql` 中增加 Studio Market Data 所属表，至少包括：
+
+```text
+studio_md_instruments
+studio_md_timeframes
+studio_md_provider_connections
+studio_md_provider_routes
+studio_md_datasets
+studio_md_dataset_versions
+studio_md_dataset_files
+studio_md_dataset_coverage
+studio_md_ingestion_jobs
+studio_md_ingestion_chunks
+studio_md_gaps
+studio_md_schedules
+studio_md_schedule_revisions
+studio_md_corporate_actions
+studio_md_adjustment_factor_sets
+studio_md_future_contracts
+studio_md_future_segments
+studio_md_audit_events
+```
+
+其中：
+
+- provider secret 只保存 encrypted reference/secret-store reference；
+- dataset identity 包含 provider、feed、session、adjustment、calendar 和
+  futures policy；
+- futures contract 表保存 root、真实合约、expiration、provider identity 和
+  calendar version；
+- ingestion chunk 保存 `referenceAt` 和解析出的最近到期合约；
+- corporate action 与 factor set 分离，复权重算创建新 version；
+- schedule 使用 revision + published revision，支持审核和回滚；
+- 删除 symbol/dataset 使用 `retired_at`，不物理删除旧 run 依赖记录。
+
+该变更不写入已废弃的 MariaDB 初始化文件，也不写入本地主程序
+`data/algo_trader.sql`。
+
+### 19.3 Cloud Platform 与 Gateway 修改
+
+当前 Cloud Platform 中扫描 `data/market-data` Parquet 文件推导 Studio
+约束的逻辑需要移除。修改计划：
+
+- 将 `cloud/backend/src/cloud_platform/state.py` 中基于目录和文件名扫描的
+  Studio asset/dateRange 计算改为调用 Dataset Catalog 摘要接口；
+- `allowedAssets` 只包含至少一个 ready dataset 的启用 instrument；
+- run 创建时仍由 Strategy Studio 对每个 `symbol + timeframe + range`
+  执行精确 coverage 校验，不能只相信全局摘要；
+- 在 Cloud Gateway 增加 `/cloud/admin/studio-market-data/*` 管理代理；
+- 在 Cloud Gateway 增加 Strategy Studio 到 Data Query API 的内部路由；
+- 管理接口校验 `platform_admin/platform_super_admin`；
+- 内部 query、watchdog action 和事件订阅使用 service identity，不暴露
+  `8116` 给浏览器或外部系统；
+- provider 凭证、完整连接参数和内部 Redis key 不进入普通业务 API。
+
+管理动作必须写审计日志，并携带 `correlation_id`、操作者、变更前后摘要和
+目标资源版本。
+
+### 19.4 Cloud 管理前端修改
+
+管理页面位于 `cloud/frontend`，新增路由：
+
+```text
+/admin/operations/market-data
+```
+
+新增页面、API client 和以下标签页组件：
+
+- Symbols
+- Provider Routes
+- Connections
+- Cache
+- Schedules
+
+Cache 标签页参考主程序 LTB 弹窗缓存管理标签页的布局和交互，但不得直接复制
+其本地文件业务逻辑。页面只展示后端返回的 catalog、coverage、gap、Redis
+和 job projection。
+
+前端职责限制为展示、表单收集和轻量格式化：
+
+- symbol/timeframe 增删、provider route 和复权/合约 policy 的业务校验由后端完成；
+- 表格排序参数传给后端，由后端在全量结果上排序后分页；
+- job 和 cache 状态由后端 WebSocket/SSE 主动推送，不使用轮询；
+- 保存、测试连接、触发任务、发布计划等短操作使用右上角 5 秒 toast；
+- 可解释的 validation issue 使用 warning/info toast；
+- 网络、5xx 或程序异常才使用 error toast；
+- secret 编辑使用只写字段，页面永不回显明文。
+
+### 19.5 Strategy Studio 后端修改
+
+Strategy Studio 当前在
+`src/strategy_studio_service/backtest_runner.py` 和
+`src/strategy_studio_service/simulation_runner.py` 中直接创建
+`HistoricalDataProvider` 读取 Parquet。改造后：
+
+1. 新增内部 `StudioMarketDataClient`；
+2. run 创建时先解析 dataset dependency 并验证 coverage；
+3. 创建 Data Query Session；
+4. 逐 chunk 消费 `inline`、`redis_ref` 或 `redis_stream_ref`；
+5. 每次只把执行当前窗口、warmup 和跨 chunk 状态所需数据放入内存；
+6. 消费完成后 ack/release Redis lease；
+7. run artifact 固化 dataset version、manifest hash、query fingerprint、
+   contract/factor version 和实际 coverage。
+
+具体修改点：
+
+- `backtest_schemas.py`：将 `rootPath` 从正式执行协议中移除，新增
+  dataset/query/delivery 相关字段；
+- `backtest_runner.py`：替换 `HistoricalDataProvider`，保留一个逻辑 run、
+  一个连续 replay state 和多个数据 chunk；
+- `simulation_runner.py`：替换直接文件读取，模拟任务也按相同 query session
+  分批消费，不一次载入完整区间；
+- `application.py/config.py`：增加数据服务 URL、service credential、
+  Redis consumer 限制、chunk rows/bytes 和 timeout；
+- backtest/simulation repository：保存数据版本、复权 policy、futures
+  contract resolution summary 和 query diagnostics；
+- 错误映射：coverage 不足、dataset blocked、Redis lease 过期和 schema
+  不兼容返回明确业务错误，不允许自动退回本地 Parquet。
+
+兼容迁移期间，可以保留一个仅供离线迁移/测试命令使用的 legacy reader，
+但生产 run 路径不设置 fallback 开关，不允许 Data Query API 失败后自行读盘。
+
+### 19.6 Futures 接入修改
+
+新增 futures contract resolver，并把主程序 backfill 规则提取为可复用、
+有单元测试的公共 domain helper，避免 Cloud 端复制后逐渐漂移：
+
+- 指数期货：季度月第三个周五，按 `chunk.end` 选择最近到期合约；
+- `iter_future_chunk_ranges`：到期边界切分语义保持一致；
+- 非指数期货：从 provider/exchange contract calendar 选择最近真实到期日；
+- explicit expiry override：仅管理员修复任务可用，必须审计；
+- provider qualification：把 `YYYYMM` 解析为实际 contract id/local symbol；
+- contract sidecar：记录 expiration 和每个 chunk 的 source contract；
+- continuous builder：在已解析真实合约之上生成 roll segment 和调整因子。
+
+需要覆盖的关键测试：
+
+- 第三个周五之前、当天和之后；
+- 12 月到下一年 3 月；
+- chunk 正好结束在到期边界；
+- 一个请求区间跨多个季度到期日；
+- explicit override；
+- provider qualification 与 catalog route 不一致；
+- `MGC/MCL` 使用 provider 合约日历且不走指数公式；
+- 找不到可验证到期合约时 job 进入 `blocked`。
+
+### 19.7 Watchdog 修改
+
+`service-watchdog` 增加动态 schedule store 和 reconciliation API，但职责保持为
+“按已发布计划触发固定 HTTP action”：
+
+- schedule create/update/pause/publish/trigger；
+- revision、时区、next fire time、last fire time 和结果状态；
+- 服务重启后从持久化 state 恢复；
+- 防重复触发的 execution id 和 idempotency key；
+- 只允许调用预注册的 `studio-market-data` internal endpoints；
+- 不接受页面提交 shell command、容器名或任意 URL；
+- watchdog 不执行 provider 拉取和 Parquet 写入业务逻辑。
+
+数据服务接到触发后创建 ingestion job 并立即返回；实际进度通过事件推送更新
+管理页面。watchdog 只记录触发是否成功，不等待五年 backfill 完成。
+
+### 19.8 Redis 与共享协议修改
+
+在 `src/common` 新增版本化协议：
+
+```text
+market_data_query/
+├── models.py
+├── cursor.py
+├── envelope.py
+├── arrow_schema.py
+└── redis_keys.py
+```
+
+协议必须覆盖：
+
+- query request/session/chunk/cursor；
+- dataset/factor/contract version；
+- `inline / redis_ref / redis_stream_ref`；
+- content type、compression、row count、byte size 和 checksum；
+- lease、ack、expiresAt 和 consumer scope；
+- bars、corporate action attributes、futures contract attributes 和未来
+  option dataset kind。
+
+Strategy Studio 和 Studio Market Data 分别依赖共享协议，不互相导入业务代码。
+
+### 19.9 测试、迁移与上线顺序
+
+建议按以下顺序实施：
+
+| 步骤 | 修改 | 上线门槛 |
+|---|---|---|
+| 1 | 新服务、catalog、schema、兼容 Parquet writer | 现有 60 个 dataset 可登记并校验 |
+| 2 | futures resolver、stock action/factor 和 sidecar | 到期/拆股/合股专项测试通过 |
+| 3 | Query API、Redis delivery、共享 consumer | 有界内存、checksum、lease 测试通过 |
+| 4 | Strategy Studio backtest 迁移 | 同一 bars 的交易结果 parity 通过 |
+| 5 | Strategy Studio simulation 迁移 | 连续 replay、跨 chunk 状态 parity 通过 |
+| 6 | Cloud Gateway、管理后台、事件推送 | 权限、分页排序、toast、无轮询验收通过 |
+| 7 | Watchdog 动态计划 | 重启恢复、幂等触发和审计通过 |
+| 8 | 五年 bootstrap 和每日增量 | 60 个 dataset ready，gap 阈值达标 |
+| 9 | 禁用生产 direct-Parquet 路径 | 监控期内无 fallback 依赖 |
+
+测试范围至少包括：
+
+- repository/schema migration；
+- provider adapter contract；
+- 时间边界、market calendar 和 UTC；
+- chunk rows/bytes 双限额；
+- Redis inline/ref/stream、TTL、lease、并发和 checksum；
+- 五年数据下 worker 峰值内存；
+- stock split/reverse split 的 qfq/hfq 重算；
+- futures 最近到期合约与 continuous segment；
+- provider correction 后的不可变版本和复现；
+- Cloud 管理权限、secret 不回显、后端排序分页和主动推送；
+- watchdog 重复触发、错过触发和服务重启恢复。
+
+## 20. 实施阶段
 
 ### Phase 1：Catalog 和兼容写入
 
@@ -2149,9 +2855,9 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 - 设计并实现 options chain/Greeks 专用 schema 和 provider。
 - 增加 stock adjustment view、corporate action 和 contract attribute projection。
 
-## 20. 验收标准
+## 21. 验收标准
 
-### 20.1 服务边界
+### 21.1 服务边界
 
 - 存在独立 `studio-market-data` 后端服务；
 - Strategy Studio Service 和 Cloud Platform 不实现 provider adapter、采集或 Parquet 写入；
@@ -2160,7 +2866,7 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 - 管理接口、内部 watchdog 接口和 Studio 只读接口权限隔离；
 - provider 不可达时已有缓存仍可读取，但 ingestion 状态明确 degraded/failed。
 
-### 20.2 管理后台
+### 21.2 管理后台
 
 - 页面位于 `cloud/frontend` 的 `/admin/operations/market-data`；
 - 支持 symbol 和 timeframe 的新增、编辑、停用和 retire；
@@ -2171,14 +2877,14 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 - 支持 schedule 保存、发布、暂停、立即运行和 watchdog 同步状态查看；
 - 运行状态由后端主动推送，前端没有轮询。
 
-### 20.3 数据范围
+### 21.3 数据范围
 
 - catalog 中存在 20 个初始 symbol；
 - 每个启用 symbol 有 `5m/1h/1d` 三个 dataset；
 - ready dataset 覆盖目标五年范围或明确记录 provider 可用起点；
 - Studio 不展示未 ready 的组合。
 
-### 20.4 格式兼容
+### 21.4 格式兼容
 
 - 文件位于 `data/market-data/bar_<timeframe>/<symbol>`；
 - 文件名为月度命名；
@@ -2186,9 +2892,10 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 - logical schema registry 已建立；
 - corporate action、adjustment、contract expiry 等属性有明确 sidecar/schema 扩展位置；
 - raw 与 adjusted 数据不会相互覆盖；
+- 拆股和合股使用同一 share-ratio factor 模型，并分别通过 `r > 1`、`0 < r < 1` 验证；
 - 多 timeframe workflow 能分别加载 `5m/1h/1d`。
 
-### 20.5 统一查询与分批
+### 21.5 统一查询与分批
 
 - backtest 和 simulation 通过 Data Query API 获取数据；
 - 单个 query 冻结 dataset/schema/attribute version；
@@ -2199,7 +2906,7 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 - 一个逻辑 run 跨 chunk 保留 replay/position/indicator 状态；
 - 五年数据不会在一次接口调用中全部返回或一次加载到 worker 内存。
 
-### 20.6 Redis 缓存与引用
+### 21.6 Redis 缓存与引用
 
 - 支持 `inline/redis_ref/auto` delivery mode；
 - Redis 默认使用 Arrow IPC 或 MessagePack，不以 JSON 作为大块默认格式；
@@ -2210,7 +2917,7 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 - Redis 不可用或数据校验失败时返回明确状态，不伪造成功；
 - Redis 不是持久化 source of truth。
 
-### 20.7 增量与 Watchdog
+### 21.7 增量与 Watchdog
 
 - 每日任务能补入最近完整交易日；
 - 重跑同一窗口不产生重复 bar；
@@ -2223,7 +2930,7 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 - watchdog 不同步时显示 `out_of_sync`；
 - schedule 只能生成固定内部 HTTP action，不能执行管理员输入的命令。
 
-### 20.8 审计与复现
+### 21.8 审计与复现
 
 - 每个 run 能查询其 dataset id/version；
 - manifest 能定位当时使用的文件及 hash；
@@ -2231,8 +2938,9 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 - provider 切换不会污染原 dataset；
 - 旧 run 在 retention 周期内可重新读取相同数据版本。
 - query fingerprint、logical schema、adjustment 和 attribute version 可追踪。
+- 合股产生的零碎股、cash-in-lieu、订单调整和成本调整有独立 ledger/audit 记录。
 
-### 20.9 扩展性
+### 21.9 扩展性
 
 - 新增 symbol 只修改 catalog 并运行 bootstrap；
 - 删除 symbol 使用 retire，不破坏旧 run；
@@ -2240,7 +2948,18 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 - 新增 provider 通过 adapter 注册；
 - crypto 和 options 使用明确的 asset class/dataset kind，不与现有 bars 数据混写。
 
-## 21. 最终决策摘要
+### 21.10 Futures 合约到期
+
+- 指数期货历史 chunk 以 `chunk.end` 为参考选择不早于该时间的最近季度合约；
+- 第三个周五之前、当天、之后及跨年用例与主程序 backfill 结果一致；
+- 历史回填不混用实盘“到期前提前 rollover”语义；
+- `MGC/MCL` 等非指数期货从 provider/exchange contract calendar 选择最近真实到期日；
+- 单个 chunk 不跨越适用的合约到期边界；
+- 每个 chunk manifest 可定位 `referenceAt`、contract month、实际 expiration 和 provider contract id；
+- 无法解析或验证合约时 dataset/job 为 `blocked`，不会静默使用当前合约或错误公式；
+- continuous dataset 的每个 segment 可追溯到明确的源合约、rollAt 和 adjustment factor。
+
+## 22. 最终决策摘要
 
 1. 使用独立的 `studio-market-data` 后端服务实现全部配置、采集、校验、缓存和任务管理。
 2. 管理页面位于 Cloud Platform 管理后台，不放在 Strategy Studio 前端。
@@ -2257,7 +2976,7 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 13. 大数据块支持返回 Redis key reference，默认使用 Arrow IPC/MessagePack，减少 JSON 开销。
 14. Redis 只作为可重建热缓存和内部数据交换层，具有 TTL、lease、ACL、容量限制和 single-flight。
 15. 当前月度目录、文件名和七字段 physical schema 第一阶段保持兼容。
-16. 同时建立 logical schema registry、attribute sidecar 和 query projection，为股票复权、corporate action、合约过期及连续合约 segment 做准备。
+16. 同时建立 logical schema registry、attribute sidecar 和 query projection，为股票拆股、合股、其他 corporate action、合约过期及连续合约 segment 做准备。
 17. raw 和 adjusted 数据使用不同 dataset/view/version，不允许覆盖或混写。
 18. Parquet 不再依赖人工提前准备，而由独立服务的 ingestion jobs 自动生成和维护。
 19. 初期只维护 20 个规划资产和 `5m/1h/1d`，共 60 个目标数据集。
@@ -2267,3 +2986,7 @@ Provider credential 可以由管理员页面写入加密字段或 secret store�
 23. Studio 查询路径只读已发布数据，不直接访问外部 provider，也不做静默 fallback。
 24. 每个 run 固化 dataset、manifest、query fingerprint、schema 和 attribute version。
 25. Crypto、Options 和未来其他 dataset kind 复用 query session/cursor/delivery 协议。
+26. 股票前/后复权统一覆盖拆股与合股；合股零碎股使用可审计的 `cash_in_lieu` 或 `preserve_fractional` policy。
+27. 指数期货历史回填沿用主程序 backfill 语义：以每个 `chunk.end` 为参考，选择不早于该时间的最近季度到期合约。
+28. 非指数期货使用 provider/exchange 合约日历选择最近真实到期日，禁止套用指数期货第三个周五公式。
+29. Cloud Studio 按新数据服务、Cloud 数据库、Gateway、管理前端、Strategy Studio runner、watchdog 和共享 Redis/query 协议分阶段改造。
