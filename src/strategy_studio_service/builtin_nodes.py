@@ -217,7 +217,32 @@ class FeatureIndicatorPackNode(_RunnerBackedNode):
                         },
                     },
                 },
-                "features": {"type": "array"},
+                "features": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "type": {
+                                "type": "string",
+                                "enum": [
+                                    "rsi",
+                                    "cci",
+                                    "adx",
+                                    "wavetrend",
+                                    "lorentzian_classification",
+                                    "confirmed_pivot_pools",
+                                    "liquidity_sweep",
+                                    "online_draw_on_liquidity_feature_set",
+                                    "ucb_threshold_by_trend_strength_regime",
+                                ],
+                            },
+                            "inputs": {"type": "object"},
+                            "params": {"type": "object"},
+                            "outputs": {"type": "array", "items": {"type": "string"}},
+                        },
+                    },
+                },
                 "derivedFeatures": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},

@@ -105,6 +105,8 @@ from .schemas import (
     StrategyStudioSpecNodeSummary,
     StrategyStudioSpecSubscriptionSummary,
     StrategyStudioSpecSummaryResponse,
+    StrategyStudioRuntimeSpecCardSummary,
+    StrategyStudioRuntimeSpecCardSummaries,
     StrategyStudioRuntimeBaselineResponse,
     StrategyStudioStrategySpecValidateRequest,
     StrategyStudioStrategySpecValidateResponse,
@@ -3773,6 +3775,139 @@ class StrategyStudioService:
                 ],
             ),
             executionWiring=spec.execution_wiring_spec.model_dump(by_alias=True, mode="json"),
+            runtimeSpecs=self._build_runtime_spec_card_summaries(workflow),
+        )
+
+    @staticmethod
+    def _runtime_card(configured: bool, lines: list[str]) -> StrategyStudioRuntimeSpecCardSummary:
+        return StrategyStudioRuntimeSpecCardSummary(
+            configured=configured,
+            summary=lines if configured else ["Not configured"],
+        )
+
+    @staticmethod
+    def _mapping(value: Any) -> Mapping[str, Any]:
+        return value if isinstance(value, Mapping) else {}
+
+    @classmethod
+    def _ee_rule(cls, ee_spec: Mapping[str, Any], layer: str, rule_id: str) -> Mapping[str, Any]:
+        strategy = cls._mapping(ee_spec.get("strategyEESpec"))
+        layers = cls._mapping(strategy.get("layers"))
+        rules = layers.get(layer)
+        if not isinstance(rules, list):
+            return {}
+        for candidate in rules:
+            rule = cls._mapping(candidate)
+            if str(rule.get("ruleId") or rule.get("id") or "") == rule_id:
+                return rule
+        return {}
+
+    @staticmethod
+    def _format_runtime_value(value: Any, *, suffix: str = "") -> str:
+        if value is None or value == "":
+            return "—"
+        return f"{value}{suffix}"
+
+    @classmethod
+    def _build_runtime_spec_card_summaries(
+        cls,
+        workflow: StrategyStudioWorkflowDefinition,
+    ) -> StrategyStudioRuntimeSpecCardSummaries:
+        runtime_specs = workflow.runtime_specs
+        risk = dict(runtime_specs.risk_spec or {})
+        ee = dict(runtime_specs.ee_spec or {})
+        order = dict(runtime_specs.order_spec or {})
+        simulation = dict(workflow.simulation_spec or {})
+
+        raw_risk_rules = risk.get("rules")
+        if isinstance(raw_risk_rules, list):
+            risk_rules = raw_risk_rules
+        elif isinstance(raw_risk_rules, Mapping):
+            risk_rules = [
+                rule
+                for scoped_rules in raw_risk_rules.values()
+                if isinstance(scoped_rules, list)
+                for rule in scoped_rules
+            ]
+        else:
+            risk_rules = []
+        risk_rule_count = len(risk_rules)
+        risk_enabled_count = sum(
+            1
+            for rule in risk_rules
+            if isinstance(rule, Mapping) and rule.get("enabled", True) is not False
+        )
+
+        strategy = cls._mapping(ee.get("strategyEESpec"))
+        ee_runtime = cls._mapping(strategy.get("runtime"))
+        hard_stop_rule = next(
+            (
+                cls._ee_rule(ee, "risk", rule_id)
+                for rule_id in ("hard_stop.fixed_points", "hard_stop.percent", "hard_stop.atr_multiple")
+                if cls._ee_rule(ee, "risk", rule_id)
+            ),
+            {},
+        )
+        hard_stop = cls._mapping(hard_stop_rule.get("params"))
+        hard_stop_mode = str(hard_stop.get("mode") or "")
+        hard_stop_unit = str(hard_stop.get("unit") or "")
+        hard_stop_value = hard_stop.get("value", hard_stop.get("atrMultiple", hard_stop.get("atr_multiple")))
+        if hard_stop_mode == "atr_multiple" or hard_stop_unit == "atr":
+            hard_stop_text = f"{cls._format_runtime_value(hard_stop_value)} ATR"
+        elif hard_stop_mode == "percent" or hard_stop_unit in {"percent", "pct"}:
+            hard_stop_text = f"{cls._format_runtime_value(hard_stop_value)} percent"
+        else:
+            hard_stop_text = f"{cls._format_runtime_value(hard_stop_value)} {hard_stop_unit or 'points'}"
+        trigger = str(hard_stop.get("triggerMode") or "realtime_price")
+        hard_stop_trigger = "real-time" if trigger in {"realtime_price", "realtime", "real_time_price"} else trigger
+        take_profit = cls._mapping(cls._ee_rule(ee, "profit", "take_profit.rr").get("params"))
+        trailing = cls._mapping(cls._ee_rule(ee, "profit", "trailing_stop.atr").get("params"))
+
+        entry = cls._mapping(order.get("entry"))
+        exit_config = cls._mapping(order.get("exit"))
+        exit_protection = cls._mapping(order.get("exitProtection"))
+        profiles = simulation.get("profiles")
+        first_profile = next((cls._mapping(item) for item in profiles or [] if isinstance(item, Mapping)), {})
+
+        return StrategyStudioRuntimeSpecCardSummaries(
+            risk=cls._runtime_card(
+                bool(risk),
+                [
+                    f"Schema: {cls._format_runtime_value(risk.get('schemaVersion'))}",
+                    f"Mode: {cls._format_runtime_value(risk.get('mode'))}",
+                    f"Enabled rules: {risk_enabled_count}/{risk_rule_count}",
+                    f"Template: {cls._format_runtime_value(risk.get('riskSpecId', risk.get('templateId')))}",
+                ],
+            ),
+            ee=cls._runtime_card(
+                bool(ee),
+                [
+                    f"Schema: {cls._format_runtime_value(ee.get('schemaVersion'))}",
+                    f"Mode: {cls._format_runtime_value(ee.get('mode'))}",
+                    f"Hard stop: {hard_stop_text} · {hard_stop_trigger}",
+                    f"Take profit RR: {cls._format_runtime_value(take_profit.get('rr'))}",
+                    f"Trailing ATR: {cls._format_runtime_value(trailing.get('atrMultiple', trailing.get('atr_multiple')))}",
+                    f"Timeframe: {cls._format_runtime_value(ee_runtime.get('timeframe'))}",
+                ],
+            ),
+            order=cls._runtime_card(
+                bool(order),
+                [
+                    f"Spec id: {cls._format_runtime_value(order.get('id'))}",
+                    f"Entry mode: {cls._format_runtime_value(entry.get('mode'))}",
+                    f"Exit mode: {cls._format_runtime_value(exit_config.get('mode'))}",
+                    f"Exit protection: {cls._format_runtime_value(exit_protection.get('enabled'))}",
+                ],
+            ),
+            simulation=cls._runtime_card(
+                bool(simulation),
+                [
+                    f"Schema: {cls._format_runtime_value(simulation.get('schemaVersion'))}",
+                    f"Enabled: {cls._format_runtime_value(simulation.get('enabled'))}",
+                    f"Default profile: {cls._format_runtime_value(simulation.get('defaultProfileId'))}",
+                    f"Profile name: {cls._format_runtime_value(first_profile.get('name'))}",
+                ],
+            ),
         )
 
     def _validate_strategy_spec_document(

@@ -1,100 +1,108 @@
 # Phase 6 顶部栏 Broker Adapter Selector 验证报告
 
-> 状态：`DEFAULT_OFF_DEPLOYED_FULL_FRONTEND_BASELINE_REPAIR_IN_PROGRESS`
+> 状态：`UI_ENABLED_BLOCKED_SWITCH_PATH_VERIFIED`
 > 日期：2026-07-16
-> 未执行：首次 UI 功能启用、UI 真实 adapter switch、Public 安装器、远程 push、package/release、生产 provider 激活
+> 当前 adapter：`ibkr_paper`
 
-## 1. 实现结论
+## 1. 验证结论
 
-已完成主程序顶部栏通用 adapter selector、确认弹窗、Broker Runtime API、独立 Redux slice/thunk、主 WebSocket 事件投影、i18n、响应式样式和默认关闭配置。实现保持 Phase 5 后端为唯一安全决策方与 selection writer：
+首次 UI 功能启用已完成。首次真实 UI 切换请求也已从页面提交，但被后端安全预检阻断，没有发生 adapter 变更：
 
-- profile 不在前端排序；
-- activate body 固定 `{}`，只携带稳定 `Idempotency-Key`；
-- 前端映射主动丢弃 credential、account、maintenance override 与 Docker metadata；
-- 不计算挂单、持仓、策略或 deployment blocker；
-- 不提供 override、recover、clear gate 或 force switch；
-- 首次连接/真实重连单次 REST reconciliation，进度仅由 WebSocket 推送；
-- 409/blocked 为普通业务提示，网络/5xx/协议异常为系统提示；
-- terminal operation 按 operation ID、createdAt 与 transition sequence 防止乱序覆盖；
-- manual intervention 保持 selector 禁用并通过 `role="alert"` 宣告；
-- 确认框具备初始焦点、Tab 约束和关闭后焦点回归。
+- operation：`bsw_241565e5abce4a4cbab6b047b3ff3835`；
+- request：`ibkr_paper → sim`；
+- terminal status：`blocked`；
+- blocker：`broker_switch_deployment_running`，source=`strategy-spec`，count=1；
+- `authorized_overrides=[]`，没有使用 position override 或其他绕过；
+- active profile、Redis selection 与 Runner identity 均保持 `ibkr_paper`；
+- gate=false。
 
-## 2. 自动验证
+因此，本轮已经验证“真实 UI 请求、业务阻断、终态推送和状态保持”链路。成功切换路径尚未执行；在停止当前运行中的 Strategy Spec deployment 前，系统按设计禁止切换。本轮没有获得停止该 deployment 的授权，也没有擅自停止。
+
+## 2. 本轮修复
+
+首次启用和浏览器联调发现并修复了四个 Phase 6 问题：
+
+1. frontend 容器 restart 不会重新注入 Compose 创建时的环境变量。`scripts/run/frontend.sh serve` 现在从根 `.env` 读取并严格校验 `VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=true|false`，构建时加载开关；
+2. TopBar 曾要求旧只读 adapter 信息先到达才挂载 selector，导致已启用 UI 仍不可见。现改为非 binding-only 模式直接挂载，由 selector 自己完成 runtime reconciliation；
+3. 主 API WebSocket allowlist 缺少 8 个 switch lifecycle topics 和 `broker.adapter.changed`。补齐后 blocked terminal 可实时结束“切换中”，无需轮询；
+4. 启用 selector 后 1024px 顶栏出现横向溢出。移动 action breakpoint 调整为 1100px 后，1024px 与 1440px 均无溢出。
+
+## 3. 自动验证
 
 | 范围 | 结果 |
 | --- | --- |
 | Phase 6 API/event/slice/component 定向脚本 | PASS，4 个脚本、36 个断言 |
-| `./scripts/run/frontend.sh lint` | PASS，0 warning |
-| `./scripts/run/frontend.sh build` | PASS，413 modules transformed |
-| Phase 5 store/orchestrator/orders gate 回归（py311） | 13 passed |
-| 静态 polling/override 扫描 | PASS；仅菜单焦点调度使用一次 `setTimeout(0)`，无 fetch/polling |
+| frontend production build | PASS，413 modules transformed |
+| Broker switch store/orchestrator/orders gate + WebSocket 基础回归 | PASS，14 passed |
+| Shell syntax、Python compile、root/frontend diff check | PASS |
+| 静态 polling/override 扫描 | PASS |
 
-定向 API 覆盖 profile 顺序、空 profile、字段脱敏、activate 空 body、幂等键、409、404、500、无效 JSON 与网络错误。Slice 覆盖乱序、completed、rollback、manual intervention 与旧 operation。事件测试锁定全部 9 个 Phase 5 topic。组件行为测试覆盖 active/configured/installed/enabled 可选规则。
+定向测试覆盖 profile 顺序、字段脱敏、activate 空 body、幂等键、blocked/404/500/网络错误、事件乱序、rollback/manual intervention、可选规则和全部 switch topics。普通 UI 不发送 override，也不推导 blocker。
 
-第一次 Phase 5 回归命令误用了宿主 Python 3.9，因 `enum.StrEnum` 不存在而在 collection 阶段中止；切换到仓库规定的 `conda py311` 后同一测试集合 13 项全部通过。
+根据本轮人工指令，与 Phase 6 无关的全量前端既有测试基线错误不纳入本次阻断条件，也未继续扩大修复范围。
 
-## 3. 全量前端测试基线修复状态
+## 4. UI、响应式与可访问性验证
 
-最初发现的 6 个 `OrderItem` fixture 缺少必填 `adapterId` 问题已经修复：
+| 项目 | 结果 |
+| --- | --- |
+| 顶栏 selector | 显示 `IBKR Paper Adapter / PAPER / 已连接` |
+| profile 顺序 | 与后端一致：Sim、IBKR Paper、Alpaca Paper；前端未排序 |
+| 确认框 | 安全文案、确认/取消正常；取消后焦点回到 trigger |
+| 键盘 | ArrowDown 打开并移动 option 焦点；Escape 关闭并恢复 trigger 焦点 |
+| 390×844 | selector 可见且可操作；页面仍有既有 77px 总体横向溢出 |
+| 1024×900 | selector 可见，无 body/header 横向溢出 |
+| 1440×900 | selector 可见，无 body/header 横向溢出 |
+| WebSocket | blocked terminal 后约 1.2 秒从“切换中”恢复为“已连接”，未轮询 operation |
 
-- `OrderSummaryCard.test.tsx`；
-- `MarketMonitorPanel.test.tsx`；
-- `OrdersPanel.test.tsx`；
-- `pnlCalendarApi.test.ts`；
-- `ordersSlice.test.ts`；
-- `initializeDashboard.test.ts`。
+390px 的总体顶栏溢出在 selector 默认关闭验证时已经存在，不由本次 selector 启用引入；按人工指令，本轮不继续处理该无关基线问题。
 
-同时已修复旧 test script 只运行硬编码文件列表的问题；当前 runner 会递归发现全部编译后的 `*.test.js`，并为每个测试文件提供隔离 JSDOM 进程。继续执行全量用例后又暴露出若干既有 UI fixture、异步测试并发与当前交互契约不一致的问题，修复工作尚未结束。因此本报告仍不把全量 `npm test` 记为 PASS，也不会在该基线通过前申请 Phase 6 最终验收。
+## 5. 首次真实 UI 请求证据
 
-## 4. 默认关闭浏览器验证
+页面从 `ibkr_paper` 选择 `sim` 并确认后，UI 发送正常 activate 请求：
 
-使用本地主程序 `http://127.0.0.1:5173/` 验证：
+- 使用新的 `Idempotency-Key`；
+- body 固定为空对象；
+- 不包含 credential、account、maintenance override 或 Docker metadata；
+- UI 不提供 force、recover、clear gate 或停止策略入口。
 
-| 视口 | Adapter 结果 | Switch control | 控制台 |
-| ---: | --- | --- | --- |
-| 390×844 | `IBKR Paper Adapter / PAPER` 可见；顶部栏存在 63px 横向溢出，待修复 | 0 | 无 warning/error |
-| 1024×900 | 同上 | 0 | 无 warning/error |
-| 1440×900 | 同上 | 0 | 无 warning/error |
-
-UI flag 始终为 false。验证未输入 credential、未点击切换、未调用 activate；浏览器默认关闭状态只暴露脱敏 adapter 描述。
-
-## 5. 运行状态与部署证据
-
-- watchdog collector health：HTTP 200；
-- Broker Runtime：registry mode=true、active=`ibkr_paper`、最近 operation=`completed`、gate=false；
-- `.env`：`VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=false`；
-- `.env.example`：同样默认 false；
-- compose 已把该变量传入 frontend；
-- watchdog 实际配置文件与 example 已加入固定 frontend target。
-
-首次调用仍使用创建容器时的旧环境：
+后端 operation 进入 terminal `blocked`。最终只读快照为：
 
 ```text
-POST http://127.0.0.1:8110/watchdog/actions/services/frontend/restart
-→ 404 service 'frontend' is not configured
+active_profile_id=ibkr_paper
+switch.status=blocked
+switch.target_adapter_id=sim
+switch.error_code=broker_switch_deployment_running
+switch.blockers[0].source=strategy-spec
+switch.blockers[0].details.count=1
+switch.authorized_overrides=[]
+gate_active=false
 ```
 
-人工执行一次普通 container restart 后仍为 404。只读检查确认：Docker restart 不会重新注入 Compose `env_file`，容器中的 `SERVICE_WATCHDOG_SERVICES` 仍是创建时的旧值。随后仅以 Compose `--no-deps --force-recreate` 重建 `service-watchdog` 控制面容器，没有直接重启任何业务容器；重建后的环境已确认只把 `frontend` 绑定到固定 `algo-trader-frontend`。
+最终页面显示 `IBKR Paper Adapter / PAPER / 已连接`，没有停留在“切换中”。
 
-之后由 watchdog 执行默认关闭部署：
+## 6. 服务健康与一致性
 
-```text
-POST http://127.0.0.1:8110/watchdog/actions/services/frontend/restart
-→ 200 status=completed, succeeded=true, mode=docker
-→ command=[watchdog, docker, restart, algo-trader-frontend]
-```
+2026-07-16T05:37Z 采集结果：
 
-部署后 collector、主 API 和 frontend 均可达；Broker Runtime 保持 active=`ibkr_paper`、最近 operation=`completed`、gate=false。浏览器确认 badge 是不可交互的 `SPAN`，adapter switch button 数量为 0，控制台无 warning/error。
+- API、Account、Orders、Market Data、Risk、Strategy、Simulation、Strategy Spec：HTTP 200 / status ok；
+- Market Data：provider/indexer/IB/streams 均为 true，stale stream=0；
+- Broker Runner `/healthz`：ok；`/readyz`：ready、adapter=`ibkr_paper`、connected=true；
+- Runner manifest：adapter_id=`ibkr_paper`，environment=`PAPER`；
+- API Redis、database、queues、Redis pub/sub forwarder 均健康；
+- UI WebSocket 显示已连接；
+- active profile、selector 与 Runner manifest 一致。
 
-## 6. 审批边界结论
+所有 frontend/API 重启均通过 service-watchdog HTTP action 完成，没有由业务容器直接调用 Docker API/CLI。
 
-- UI 功能启用：未执行；
-- UI 真实 switch：未执行；
+## 7. 审批边界
+
+- 首次 UI 功能启用：已执行；
+- 首次 UI 真实 switch 请求：已执行，安全 blocked，未发生 adapter 变更；
+- 强制停止运行中的 Strategy Spec deployment：未授权、未执行；
+- override/recover/clear gate：未执行；
 - Public 安装器：未修改；
-- adapters 仓库：未修改、未 push、未发布；
-- package/release：未执行；
-- production provider activation：未执行；
-- selection：仍为 `ibkr_paper`；
-- position override：保持 false。
+- adapters 远程 push、package/release、生产 provider 激活：未执行；
+- UI 开关当前保持 true；
+- active adapter 当前保持 `ibkr_paper`。
 
-Phase 6 默认关闭部署已完成。全量前端测试基线和 390px 顶部栏横向溢出仍需修复；完成前不申请 Phase 6 最终人工验收，也不进入首次 UI 启用。
+若需要验证 `completed` 成功路径，必须先由人工停止当前运行中的 Strategy Spec deployment，再重新执行一次新的 UI 操作；不得复用本次 idempotency key，也不得绕过 preflight。

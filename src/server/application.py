@@ -1862,6 +1862,19 @@ def create_app(
         allowed_topics.add("notifications")
         allowed_topics.add("license.snapshot")
         allowed_topics.add("system.info")
+        allowed_topics.update(
+            {
+                "broker.adapter.switch.started",
+                "broker.adapter.switch.validating",
+                "broker.adapter.switch.blocked",
+                "broker.adapter.switch.restarting",
+                "broker.adapter.switch.verifying",
+                "broker.adapter.switch.rolling_back",
+                "broker.adapter.switch.completed",
+                "broker.adapter.switch.failed",
+                "broker.adapter.changed",
+            }
+        )
         hub.set_allowed_topics(allowed_topics or None)
 
     def _configure_auth_state() -> None:

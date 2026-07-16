@@ -1,6 +1,6 @@
 # Phase 6 顶部栏 Broker Adapter Selector 部署与运行手册
 
-> 状态：`DEFAULT_OFF_DEPLOYED`
+> 状态：`UI_ENABLED_BLOCKED_SWITCH_PATH_VERIFIED`
 > 日期：2026-07-16
 > UI 源码与默认关闭配置已完成；watchdog 已加载固定 frontend allowlist，并完成默认关闭 restart
 
@@ -164,10 +164,15 @@ docs/broker_runner/phase-6-verification-report.md
 
 ## 13. 2026-07-16 实际执行记录
 
-- `.env` 与 `.env.example` 均为 `VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=false`；
+- `.env.example` 保持默认 `VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=false`；本地 `.env` 已获批准设置为 true；
 - `config/service_watchdog.env` 与 example 已加入固定 `frontend → algo-trader-frontend` target；
 - `POST /watchdog/actions/services/frontend/restart` 首次返回 404，普通 Docker restart 后仍为 404；原因是 restart 不会重新注入 Compose `env_file`；
 - 仅使用 `docker compose ... up -d --no-deps --force-recreate service-watchdog` 重建控制面容器，没有直接重启业务容器，也未使用 restart-all；
 - 重建后确认 allowlist 为固定 `frontend → algo-trader-frontend`，watchdog frontend restart 返回 HTTP 200、`completed`；
-- 当前浏览器 390/1024/1440px 默认关闭验证均显示只读 `IBKR Paper Adapter / PAPER`，不存在 switch button；1024/1440 无顶部栏溢出，390px 存在 63px 横向溢出，需在最终验收前修复；
-- 未启用 UI、未提交 activate、selection 仍为 `ibkr_paper`、gate=false。
+- frontend serve 会在构建前从根 `.env` 加载并校验 UI flag，解决普通 restart 不重新注入 Compose 环境的问题；
+- 当前浏览器 390/1024/1440px 均显示可交互 selector；1024/1440 无顶部栏溢出，390px selector 可操作但仍有既有页面横向溢出；
+- 菜单顺序、确认/取消、键盘 ArrowDown/Escape、焦点恢复均通过；
+- 主 API 已加入完整 broker switch WebSocket allowlist；blocked terminal 能实时结束“切换中”，没有 operation polling；
+- 已从 UI 提交 `ibkr_paper → sim` 真实请求，operation `bsw_241565e5abce4a4cbab6b047b3ff3835` 被 `broker_switch_deployment_running` 安全阻断；
+- 未使用 override，selection 仍为 `ibkr_paper`、Runner identity 一致、gate=false；
+- 若要验证 completed 路径，必须另行人工停止当前 Strategy Spec deployment 后使用新的 UI 操作和 idempotency key。

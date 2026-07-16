@@ -4510,14 +4510,13 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     }
   }, [currentWorkflowDesignerSignature, workflowDraft]);
   const currentRuntimeSpecs = runtimeSpecsForWorkflow(workflowDraft);
-  const currentRiskSpec = Object.keys(asRecord(currentRuntimeSpecs.riskSpec)).length
-    ? asRecord(currentRuntimeSpecs.riskSpec)
-    : buildDefaultRiskSpec(workflowDraft);
-  const currentEeSpec = Object.keys(asRecord(currentRuntimeSpecs.eeSpec)).length
-    ? asRecord(currentRuntimeSpecs.eeSpec)
-    : DEFAULT_EE_SPEC;
-  const currentOrderSpec = mergeOrderSpecDefaults(currentRuntimeSpecs.orderSpec as Record<string, unknown> | undefined);
-  const currentSimulationSpec = normalizeSimulationSpec(simulationSpecForWorkflow(workflowDraft));
+  // The workflow detail endpoint is intentionally redacted.  These values are
+  // only a last-resort editor fallback; they must never be populated with a
+  // client-side default because that would misrepresent persisted runtime rules.
+  const currentRiskSpec = asRecord(currentRuntimeSpecs.riskSpec);
+  const currentEeSpec = asRecord(currentRuntimeSpecs.eeSpec);
+  const currentOrderSpec = asRecord(currentRuntimeSpecs.orderSpec);
+  const currentSimulationSpec = asRecord(simulationSpecForWorkflow(workflowDraft));
   const openSpecEditor = useCallback(
     async (kind: SpecEditorKind) => {
       if (!selectedWorkflowId) {
@@ -7837,30 +7836,32 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     </div>
   );
 
+  const runtimeSpecCards = specSummary?.runtimeSpecs;
+  const unavailableRuntimeSummary = ['Not loaded'];
   const runtimeConfigCards: Array<{ kind: SpecEditorKind; title: string; eyebrow: string; summary: string[] }> = [
     {
       kind: 'risk',
       title: 'Risk Policy',
       eyebrow: 'Runtime Rules',
-      summary: summarizeRiskPolicy(currentRiskSpec, visibleRiskTemplates.length)
+      summary: runtimeSpecCards?.risk.summary ?? unavailableRuntimeSummary
     },
     {
       kind: 'ee',
       title: 'Exit Engine',
       eyebrow: 'Runtime Rules',
-      summary: summarizeExitEngine(currentEeSpec, visibleEeTemplates.length)
+      summary: runtimeSpecCards?.ee.summary ?? unavailableRuntimeSummary
     },
     {
       kind: 'order',
       title: 'Order Spec',
       eyebrow: 'Config Block',
-      summary: summarizeOrderSpec(currentOrderSpec)
+      summary: runtimeSpecCards?.order.summary ?? unavailableRuntimeSummary
     },
     {
       kind: 'simulation',
       title: 'Simulation',
       eyebrow: 'Config Block',
-      summary: summarizeSimulationSpec(currentSimulationSpec, visibleSimulationTemplates.length)
+      summary: runtimeSpecCards?.simulation.summary ?? unavailableRuntimeSummary
     }
   ];
 

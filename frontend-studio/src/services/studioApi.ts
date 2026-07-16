@@ -453,6 +453,18 @@ export interface StudioMountedRiskSummary {
   globalRuleCount: number;
 }
 
+export interface StudioRuntimeSpecCardSummary {
+  configured: boolean;
+  summary: string[];
+}
+
+export interface StudioRuntimeSpecCardSummaries {
+  risk: StudioRuntimeSpecCardSummary;
+  ee: StudioRuntimeSpecCardSummary;
+  order: StudioRuntimeSpecCardSummary;
+  simulation: StudioRuntimeSpecCardSummary;
+}
+
 export interface StudioSpecSummaryResponse {
   workflowId: string;
   workflowName: string;
@@ -464,6 +476,7 @@ export interface StudioSpecSummaryResponse {
   nodes: StudioSpecNodeSummary[];
   mountedRisk: StudioMountedRiskSummary;
   executionWiring: Record<string, unknown>;
+  runtimeSpecs: StudioRuntimeSpecCardSummaries;
 }
 
 export interface StudioRiskSpecRulePayload {

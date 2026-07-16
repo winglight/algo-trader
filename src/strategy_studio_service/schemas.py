@@ -1772,6 +1772,26 @@ class StrategyStudioMountedRiskSummary(BaseModel):
     global_rules: list[dict[str, Any]] = Field(default_factory=list, alias="globalRules")
 
 
+class StrategyStudioRuntimeSpecCardSummary(BaseModel):
+    """Safe, display-only projection of one runtime configuration block."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    configured: bool
+    summary: list[str] = Field(default_factory=list)
+
+
+class StrategyStudioRuntimeSpecCardSummaries(BaseModel):
+    """Runtime-card projections intentionally excluding workflow/spec source."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    risk: StrategyStudioRuntimeSpecCardSummary
+    ee: StrategyStudioRuntimeSpecCardSummary
+    order: StrategyStudioRuntimeSpecCardSummary
+    simulation: StrategyStudioRuntimeSpecCardSummary
+
+
 class StrategyStudioSpecSummaryResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -1789,6 +1809,7 @@ class StrategyStudioSpecSummaryResponse(BaseModel):
         alias="mountedRisk",
     )
     execution_wiring: dict[str, Any] = Field(default_factory=dict, alias="executionWiring")
+    runtime_specs: StrategyStudioRuntimeSpecCardSummaries = Field(alias="runtimeSpecs")
 
 
 class StrategyStudioRuntimeBaselineResponse(BaseModel):
