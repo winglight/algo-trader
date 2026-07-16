@@ -750,46 +750,13 @@ _DERIVED_EXPRESSION_RAW_BAR_FIELDS = frozenset(
 _DERIVED_EXPRESSION_FUNCTIONS = frozenset({"min", "max", "abs", "clamp", "highest", "lowest"})
 
 
-def _normalize_derived_feature_expression(expression: str) -> str:
-    """Normalize the supported portable boolean operators outside string literals."""
-    normalized: list[str] = []
-    quote: str | None = None
-    escaped = False
-    index = 0
-    while index < len(expression):
-        character = expression[index]
-        if quote is not None:
-            normalized.append(character)
-            if escaped:
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == quote:
-                quote = None
-            index += 1
-            continue
-        if character in {"'", '"'}:
-            quote = character
-            normalized.append(character)
-        elif expression.startswith("&&", index):
-            normalized.append(" and ")
-            index += 1
-        elif expression.startswith("||", index):
-            normalized.append(" or ")
-            index += 1
-        else:
-            normalized.append(character)
-        index += 1
-    return "".join(normalized)
-
-
 def _derived_expression_market_time(value: Any) -> str | None:
     timestamp = _parse_timestamp(value)
     return timestamp.astimezone(_DERIVED_EXPRESSION_MARKET_TZ).strftime("%H:%M:%S") if timestamp else None
 
 
 def _validate_derived_feature_expression(expression: str, available_names: set[str]) -> None:
-    tree = ast.parse(_normalize_derived_feature_expression(expression), mode="eval")
+    tree = ast.parse(expression, mode="eval")
     allowed_names = available_names | set(_DERIVED_EXPRESSION_RAW_BAR_FIELDS) | set(_DERIVED_EXPRESSION_FUNCTIONS) | {"bar"}
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id not in allowed_names:
@@ -833,7 +800,7 @@ def _evaluate_derived_feature_expression(
     series: Mapping[str, Sequence[Any]] | None = None,
     index: int | None = None,
 ) -> Any:
-    tree = ast.parse(_normalize_derived_feature_expression(expression), mode="eval")
+    tree = ast.parse(expression, mode="eval")
 
     def value_for_name(name: str, at_index: int | None) -> Any:
         if at_index is not None and series is not None:

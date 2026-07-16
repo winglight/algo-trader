@@ -1229,6 +1229,89 @@ def test_virtual_backtest_replaces_wall_clock_estimate_with_replayed_bar_count()
     assert summary.total_bars == 3
 
 
+def test_final_virtual_chunk_flatten_clears_session_position_after_closing() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    start = datetime(2026, 1, 2, tzinfo=UTC)
+    request = _request(start)
+    state = SimpleNamespace(
+        request=request,
+        trades=[],
+        markers=[],
+        equity_curve=[],
+        drawdown_curve=[],
+        buy_and_hold_curve=[],
+        daily_pnl=[],
+        daily_equity={},
+        max_drawdown=0.0,
+        max_drawdown_pct=0.0,
+        persisted_trade_count=0,
+        summary=SimpleNamespace(
+            processed_bars=0,
+            total_bars=1,
+            current_bar_time=None,
+            progress=0.0,
+            live_trade_count=0,
+            status_message="",
+            updated_at=None,
+        ),
+    )
+    position = _OpenPosition("MNQ", "LONG", 1.0, start, 100.0)
+    session = _ReplaySession(cash=100_000.0, point_value=1.0, equity_peak=100_000.0, position=position)
+    closed: list[_OpenPosition] = []
+
+    async def noop(*_args, **_kwargs):
+        return None
+
+    async def heartbeat(_run_id, done, *_args, **_kwargs):
+        await done.wait()
+
+    def close_position(*, position: _OpenPosition, cash: float, **_kwargs):
+        closed.append(position)
+        return None, cash
+
+    runner._runs = {"sbt_final_flatten": state}
+    runner._repository = None
+    runner._signal_cache = {}
+    runner._signal_locks = {}
+    runner._state = lambda _run_id: state  # type: ignore[method-assign]
+    runner._estimate_atr_series = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
+    runner._resolve_order_spec = lambda _workflow: {}  # type: ignore[method-assign]
+    runner._resolve_risk_spec = lambda _workflow: {}  # type: ignore[method-assign]
+    runner._market_close_protection_rule = lambda _risk_spec: None  # type: ignore[method-assign]
+    runner._report_series_interval = lambda _total: 1  # type: ignore[method-assign]
+    runner._signal_cache_key = lambda _workflow, _request: "signals"  # type: ignore[method-assign]
+    runner._try_compute_fast_signals = lambda *_args, **_kwargs: [None]  # type: ignore[method-assign]
+    runner._signal_log_context = lambda _signals: {}  # type: ignore[method-assign]
+    runner._heartbeat_status = heartbeat  # type: ignore[method-assign]
+    runner._append_log = noop  # type: ignore[method-assign]
+    runner._update_excursion = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
+    runner._market_close_force_close_due = lambda *_args, **_kwargs: False  # type: ignore[method-assign]
+    runner._close_if_stop_or_target_hit = lambda *, position, cash, **_kwargs: (position, cash)  # type: ignore[method-assign]
+    runner._close_position = close_position  # type: ignore[method-assign]
+    runner._virtual_chunk_status_prefix = lambda _state: ""  # type: ignore[method-assign]
+    runner._persist_pending_trades = noop  # type: ignore[method-assign]
+    runner._persist_run_now = noop  # type: ignore[method-assign]
+    runner._notify = noop  # type: ignore[method-assign]
+
+    result = asyncio.run(
+        runner._replay(
+            "sbt_final_flatten",
+            SimpleNamespace(),
+            _BacktestMarketData(
+                primary_symbol="MNQ",
+                primary_timeframe="5m",
+                primary_bars=[{"timestamp": start, "close": 100.0}],
+            ),
+            None,
+            session,
+            final_chunk=True,
+        )
+    )
+
+    assert closed == [position]
+    assert result.position is None
+
+
 def test_full_workflow_keeps_same_bar_entry_and_exit_candidates() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(2)
