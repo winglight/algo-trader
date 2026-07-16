@@ -305,9 +305,27 @@ def test_save_workflow_route_creates_from_agent_draft_and_links_research_source(
                         "title": "Bars",
                         "enabled": True,
                         "config": {"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 120},
+                    },
+                    {
+                        "nodeId": "features",
+                        "type": "feature.indicator_pack",
+                        "title": "Features",
+                        "enabled": True,
+                        "config": {
+                            "derivedFeatures": {
+                                "inSession": "time >= '09:30:00' && time < '16:00:00'"
+                            }
+                        },
+                    },
+                ],
+                "edges": [
+                    {
+                        "fromNodeId": "bars",
+                        "toNodeId": "features",
+                        "toInputKey": "bars",
+                        "fromPath": "$.data.bars",
                     }
                 ],
-                "edges": [],
                 "outputNodeId": "bars",
                 "metadata": {"researchSourceId": "src_idea_123"},
                 "origin": {"sourceType": "agent_generated"},
@@ -315,11 +333,22 @@ def test_save_workflow_route_creates_from_agent_draft_and_links_research_source(
         },
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     payload = response.json()
     saved_workflow_id = payload["workflow"]["workflowId"]
     assert saved_workflow_id.startswith("wf-")
     assert saved_workflow_id != "agent-draft-17d80ff6c8"
+    node_configs = client.get(
+        f"/strategy-studio/workflows/{saved_workflow_id}/node-configs",
+        headers={
+            "X-Cloud-User-Id": "user_cloud",
+            "X-Cloud-Tenant-Id": "tenant_cloud",
+            "X-Cloud-Session-Id": "session_cloud",
+        },
+    )
+    assert node_configs.status_code == 200, node_configs.text
+    saved_features = next(node for node in node_configs.json()["nodes"] if node["nodeId"] == "features")
+    assert saved_features["config"]["derivedFeatures"]["inSession"] == "time >= '09:30:00' and time < '16:00:00'"
     assert payload["workflow"]["metadata"]["researchSourceId"] == "src_idea_123"
     assert payload["workflow"]["metadata"]["sourceDraftWorkflowId"] == "agent-draft-17d80ff6c8"
     assert len(research_service.calls) == 1
@@ -453,6 +482,74 @@ def test_workflow_node_config_projection_returns_real_config_while_detail_is_saf
     assert projection.json()["nodes"] == [
         {"nodeId": "features_5m", "config": {"hmaLen": 55, "rsiLen": 14}}
     ]
+
+
+def test_workflow_source_save_endpoint_awaits_async_service_call(tmp_path) -> None:
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json")
+    service = StrategyStudioService(
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+    workflow = StrategyStudioWorkflowDefinition(workflowId="wf-source-save", name="Before source save")
+    asyncio.run(workflow_store.save_workflow(workflow, owner_user_id="user_cloud", tenant_id="tenant_cloud"))
+    app = FastAPI()
+    app.include_router(strategy_studio_api.router)
+    app.state.strategy_studio_service = service
+    client = TestClient(app)
+
+    response = client.put(
+        "/strategy-studio/workflows/wf-source-save/source",
+        headers={"X-Cloud-User-Id": "user_cloud", "X-Cloud-Tenant-Id": "tenant_cloud", "X-Cloud-Session-Id": "session_cloud"},
+        json={"sourceText": '{"patch":{"name":"After source save"}}'},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["normalizedWorkflow"]["name"] == "After source save"
+
+
+def test_market_bars_node_config_patch_regenerates_subscription_id(tmp_path) -> None:
+    workflow_store = StrategyStudioWorkflowDefinitionStore(tmp_path / "workflows.json")
+    service = StrategyStudioService(
+        workflow_store=workflow_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-market-bars-config-patch",
+        name="Market Bars Config Patch",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "SPY", "timeframe": "1d", "subscriptionId": "SPY|bar_1d"},
+            )
+        ],
+    )
+    asyncio.run(workflow_store.save_workflow(workflow, owner_user_id="user_cloud", tenant_id="tenant_cloud"))
+
+    symbol_response = service.apply_workflow_node_config_patch(
+        workflow.workflow_id,
+        "bars",
+        operation="set",
+        path=["symbol"],
+        value="MNQ",
+    )
+    symbol_config = symbol_response.normalized_workflow.nodes[0].config
+    assert symbol_config["subscriptionId"] == "MNQ|bar_1d"
+
+    timeframe_response = service.apply_workflow_node_config_patch(
+        workflow.workflow_id,
+        "bars",
+        operation="set",
+        path=["timeframe"],
+        value="5m",
+    )
+    timeframe_config = timeframe_response.normalized_workflow.nodes[0].config
+    assert timeframe_config["subscriptionId"] == "MNQ|bar_5m"
 
 
 def test_internal_default_workflow_route_requires_service_secret(tmp_path) -> None:

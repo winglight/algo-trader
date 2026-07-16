@@ -1127,7 +1127,7 @@ async def save_workflow_source(
 ) -> StrategyStudioWorkflowValidateResponse:
     try:
         await _ensure_workflow_owner(request, workflow_id)
-        return _get_service(request).save_workflow_source(
+        return await _get_service(request).save_workflow_source(
             workflow_id,
             source_text=payload.source_text,
             change_note=payload.change_note,

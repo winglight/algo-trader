@@ -55,6 +55,7 @@ from src.common.workflow_timeframes import (
     normalize_workflow_timeframe_token,
     select_smallest_workflow_timeframe,
 )
+from src.common.workflow_expressions import normalize_workflow_derived_feature_expressions
 from src.common.strategy_semantics import (
     DSL_VERSION,
     SIGNAL_RULE_ENGINE_DSL_OPERATORS,
@@ -1940,7 +1941,34 @@ class StrategyStudioService:
             target_node.config = self._delete_path_value(config, path)
         else:
             raise ValueError(f"Unsupported node config operation: {operation}")
+        self._sync_market_bars_node_subscription_id(target_node, operation=operation, path=path)
         return self._validate_and_store_workflow_draft(workflow_id, next_workflow, allow_validation_errors=True)
+
+    @staticmethod
+    def _sync_market_bars_node_subscription_id(
+        node: StrategyStudioWorkflowNode,
+        *,
+        operation: str,
+        path: Sequence[str | int],
+    ) -> None:
+        """Keep a market-bars node's derived subscription identifier canonical.
+
+        ``subscriptionId`` is derived from the node's symbol and timeframe, so a
+        direct config edit must not leave it pointing at the previous stream.
+        This runs at the write boundary rather than relying on the Studio client.
+        """
+        if operation not in {"set", "add"} or node.type not in {"source.market_bars", "input.market_bars"}:
+            return
+        root_key = str(path[0]) if path else None
+        if path and root_key not in {"symbol", "timeframe"}:
+            return
+        config = node.config
+        if not isinstance(config, dict):
+            return
+        symbol = str(config.get("symbol") or "").strip()
+        timeframe = str(config.get("timeframe") or "").strip()
+        if symbol and timeframe:
+            config["subscriptionId"] = build_subscription_item_id("bars", symbol, timeframe)
 
     def apply_workflow_designer_patch(
         self,
@@ -3245,6 +3273,7 @@ class StrategyStudioService:
         if primary_symbol:
             StrategyStudioService._sync_workflow_symbol_payload(payload, primary_symbol)
         normalize_workflow_payload_timeframes(payload)
+        normalize_workflow_derived_feature_expressions(payload)
         StrategyStudioService._normalize_signal_rule_engine_feature_edges(payload)
         normalized = StrategyStudioWorkflowDefinition.model_validate(
             payload

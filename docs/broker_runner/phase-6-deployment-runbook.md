@@ -1,8 +1,8 @@
 # Phase 6 顶部栏 Broker Adapter Selector 部署与运行手册
 
-> 状态：`DESIGN_FINAL_AWAITING_PHASE_6_DEVELOPMENT`
+> 状态：`DEFAULT_OFF_DEPLOYED`
 > 日期：2026-07-16
-> 本文是开发前最终运行设计；开发完成后必须补充实际命令、测试结果和部署证据
+> UI 源码与默认关闭配置已完成；watchdog 已加载固定 frontend allowlist，并完成默认关闭 restart
 
 ## 1. 默认关闭配置
 
@@ -161,3 +161,13 @@ docs/broker_runner/phase-6-verification-report.md
 ```
 
 报告必须列出真实测试数量、已知失败、部署开关、watchdog 证据、是否启用 UI、是否执行真实 UI switch，以及所有未授权操作。
+
+## 13. 2026-07-16 实际执行记录
+
+- `.env` 与 `.env.example` 均为 `VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=false`；
+- `config/service_watchdog.env` 与 example 已加入固定 `frontend → algo-trader-frontend` target；
+- `POST /watchdog/actions/services/frontend/restart` 首次返回 404，普通 Docker restart 后仍为 404；原因是 restart 不会重新注入 Compose `env_file`；
+- 仅使用 `docker compose ... up -d --no-deps --force-recreate service-watchdog` 重建控制面容器，没有直接重启业务容器，也未使用 restart-all；
+- 重建后确认 allowlist 为固定 `frontend → algo-trader-frontend`，watchdog frontend restart 返回 HTTP 200、`completed`；
+- 当前浏览器 390/1024/1440px 默认关闭验证均显示只读 `IBKR Paper Adapter / PAPER`，不存在 switch button；1024/1440 无顶部栏溢出，390px 存在 63px 横向溢出，需在最终验收前修复；
+- 未启用 UI、未提交 activate、selection 仍为 `ibkr_paper`、gate=false。

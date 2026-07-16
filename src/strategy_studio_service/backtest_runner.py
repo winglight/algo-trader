@@ -1807,7 +1807,7 @@ class StudioBacktestRunner:
                 await self._persist_run_now(run_id)
                 await self._notify(run_id)
         if position is not None and request.execution.flatten_at_end and final_chunk:
-            _, cash = self._close_position(
+            position, cash = self._close_position(
                 state=state,
                 position=position,
                 bar=bars[-1],

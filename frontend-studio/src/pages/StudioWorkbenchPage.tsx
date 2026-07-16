@@ -6049,6 +6049,15 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
         return false;
       }
       setWorkflowDraft(response.normalizedWorkflow);
+      // Node-config patches are normalized by the backend (for example, a
+      // market-bars symbol/timeframe edit derives a new subscriptionId). Keep
+      // the detail snapshot in lockstep with the editable draft so a later
+      // page action cannot reintroduce the stale config it was loaded with.
+      setWorkflowDetail((current) => (
+        current?.workflow.workflowId === response.normalizedWorkflow.workflowId
+          ? { ...current, workflow: response.normalizedWorkflow }
+          : current
+      ));
       setWorkflowDesignerDirtyFromBackend(Boolean(response.isDirty));
       setError(null);
       if (blockingIssue && options.notifyValidationIssues) {
@@ -7548,7 +7557,9 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
     const controlOptions = isTimeframeField ? TIMEFRAME_OPTIONS : options;
     // Symbols are free-form market identifiers; a registry/default value must not turn
     // their inline editor into a closed select control.
-    const hasOptions = leafKey !== 'symbol' && controlOptions.length > 0;
+    // Lookback is a free-form duration (for example, 30d or 180d), not a
+    // protocol enum. Keep it editable even when a registry supplies examples.
+    const hasOptions = leafKey !== 'symbol' && leafKey !== 'historyLookback' && controlOptions.length > 0;
     const isSignalRuleFeatureRef = selectedEditorNode?.type === 'decision.signal_rule_engine' && leafKey === 'ref';
     const editValue = configEditorDraft?.value ?? '';
     const datalistId = `config-value-options-${path.join('-')}`;

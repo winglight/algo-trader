@@ -1,9 +1,10 @@
 # Phase 6 顶部栏 Broker Adapter Selector 最终实施方案
 
-> 状态：`AWAITING_MANUAL_APPROVAL`
+> 状态：`IMPLEMENTED_AWAITING_DEFAULT_OFF_WATCHDOG_RESTART`
 > 日期：2026-07-16
 > 前置条件：Phase 5 控制面已完成首次 `alpaca_paper → ibkr_paper` 真实切换验证
 > 开发门禁：第 16 节审核结论全部人工确认后才允许修改生产代码
+> 审批记录：2026-07-16，Phase 5 验收通过；第 16 节 12 项结论全部确认。授权本地源码开发、自动测试、accessibility/browser 联调、watchdog frontend allowlist 和默认关闭部署；首次 UI 启用、首次 UI 真实切换、Public 安装器、远程 push、package/release 与生产 provider 激活仍未授权。
 
 ## 1. 背景与当前代码结论
 
