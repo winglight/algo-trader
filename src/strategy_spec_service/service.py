@@ -10533,22 +10533,23 @@ class StrategySpecService:
             workflow_payload = detail_payload.get("workflow")
             if not isinstance(workflow_payload, dict):
                 raise RuntimeError("cloud workflow detail payload is invalid")
+            remote_workflow_version = (
+                self._coerce_int(detail_payload.get("activeVersionNumber"))
+                or self._coerce_int(detail_payload.get("versionNumber"))
+                or self._coerce_int(detail_payload.get("latestVersionNumber"))
+            )
+            if remote_workflow_version is None or remote_workflow_version < 1:
+                raise RuntimeError("cloud workflow detail payload is missing active version")
             spec_payload = await self._fetch_json(
                 client,
-                f"{base_url}/strategy-studio/spec?{urlencode({'workflow_id': workflow_id})}",
+                f"{base_url}/strategy-studio/spec?{urlencode({'workflow_id': workflow_id, 'version': remote_workflow_version})}",
                 error_prefix="cloud workflow spec request failed",
-            )
-            deployment_payload = await self._fetch_optional_json(
-                client,
-                f"{base_url}/strategy-studio/spec/deployments?{urlencode({'workflow_id': workflow_id})}",
-                error_prefix="cloud workflow deployment request failed",
-                allowed_status_codes={404},
             )
             runtime_baseline = await self._fetch_remote_workflow_runtime_baseline(
                 client=client,
                 cloud_base_url=base_url,
                 workflow_id=workflow_id,
-                version=None,
+                version=remote_workflow_version,
             )
 
         normalized_spec = StrategySpecDocument.model_validate(spec_payload)
@@ -10558,25 +10559,17 @@ class StrategySpecService:
                 "workflowId": workflow_id,
             }
         )
-        deployments = deployment_payload.get("items") if deployment_payload is not None else None
-        remote_package_key = None
-        remote_version_label = None
-        release_notes = None
-        if isinstance(deployments, list) and deployments:
-            first_item = deployments[0]
-            if isinstance(first_item, dict):
-                remote_package_key = str(first_item.get("packageKey") or "").strip() or None
-                remote_version_label = str(first_item.get("versionLabel") or "").strip() or None
-                release_notes = str(first_item.get("changeNote") or "").strip() or None
-
-        remote_import_package_key = remote_package_key or workflow_id
+        # Cloud workflow publish/deployment records are retired.  The imported
+        # package's provenance must instead be the authoritative workflow id
+        # plus the exact active workflow version used to fetch the SPEC.
+        remote_import_package_key = workflow_id
+        remote_version_label = self._workflow_version_label(remote_workflow_version)
+        release_notes = self._string_or_none(detail_payload.get("changeNote"))
         package_key = self._normalize_package_key(remote_import_package_key, workflow_id)
         if not request.overwrite_existing:
-            package_key = await self._allocate_unique_import_package_key(
-                f"{package_key}-{remote_version_label or 'v1'}"
-            )
+            package_key = await self._allocate_unique_import_package_key(f"{package_key}-{remote_version_label}")
 
-        version_label = remote_version_label or "v1"
+        version_label = remote_version_label
         create_request = StrategySpecCreateFromSpecRequest(
             packageKey=package_key,
             versionLabel=version_label,

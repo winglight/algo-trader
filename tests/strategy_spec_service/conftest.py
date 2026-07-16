@@ -1,0 +1,21 @@
+"""Isolated local-license state for Strategy Spec service unit tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from src.common.license_state import LocalLicenseManager
+
+
+@pytest.fixture(autouse=True)
+def isolated_local_license_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep unit tests independent from the production Redis license store."""
+
+    state_path = tmp_path / "license_state.json"
+    monkeypatch.setattr(
+        LocalLicenseManager,
+        "default",
+        classmethod(lambda cls: cls(state_path)),
+    )

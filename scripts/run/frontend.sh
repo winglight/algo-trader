@@ -28,6 +28,25 @@ ensure_npm() {
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 frontend_dir="${project_root}/frontend"
 
+load_runtime_feature_flags() {
+  local env_file="${project_root}/.env"
+  local configured_value=""
+  if [ -f "$env_file" ]; then
+    configured_value="$(sed -n 's/^VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=//p' "$env_file" | tail -n 1 | tr -d '\r' | xargs)"
+  fi
+  case "$configured_value" in
+    true|false)
+      export VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED="$configured_value"
+      ;;
+    "")
+      ;;
+    *)
+      echo "VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED must be true or false" >&2
+      exit 1
+      ;;
+  esac
+}
+
 run_install() {
   ensure_npm
   if [ ! -f "${frontend_dir}/package.json" ]; then
@@ -77,6 +96,7 @@ case "$command" in
     ensure_npm
     cd "$frontend_dir"
     run_install
+    load_runtime_feature_flags
     npm run build
     npm run preview -- --host 0.0.0.0 --port "$port" "$@"
     ;;
