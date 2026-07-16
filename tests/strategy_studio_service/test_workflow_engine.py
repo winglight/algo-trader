@@ -11,7 +11,11 @@ from src.common.market_data.api import MarketDataServiceClient
 from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS, WORKFLOW_NODE_TYPES
 from src.common.schemas import StrategySpecDocument
 from src.common.strategy_semantics import emit_trendtracker_state_machine_signals
-from src.common.workflow_runtime.workflow_engine import _evaluate_derived_feature_expression, _timestamp_to_iso
+from src.common.workflow_runtime.workflow_engine import (
+    _compile_derived_features,
+    _evaluate_derived_feature_expression,
+    _timestamp_to_iso,
+)
 from src.strategy_studio_service.repository import (
     StrategyStudioBindingStore,
     StrategyStudioWorkflowDefinitionRepository,
@@ -131,6 +135,112 @@ async def test_indicator_pack_materializes_market_time_for_derived_features() ->
     feature_run = next(item for item in run.node_runs if item.node_id == "features")
     assert feature_run.output["data"]["featureRows"][-1]["opening_reversal_window"] is True
     assert feature_run.output["data"]["featureRows"][-1]["time"]
+
+
+@pytest.mark.asyncio
+async def test_indicator_pack_topologically_orders_forward_derived_feature_references() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-derived-forward-reference",
+        name="Derived Forward Reference",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MES", "timeframe": "1m", "bars": _build_bars(4)},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features",
+                type="feature.indicator_pack",
+                title="Features",
+                config={
+                    "derivedFeatures": {
+                        "resistanceRetestLower": "resistanceLevel - resistanceTolerance",
+                        "resistanceRetestUpper": "resistanceLevel + resistanceTolerance",
+                        "resistanceTolerance": "max(close * 0.001, 0.01)",
+                        "resistanceLevel": "close + 1",
+                    }
+                },
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="bars", toNodeId="features", toInputKey="bars", fromPath="$.data.bars"
+            )
+        ],
+        outputNodeId="features",
+    )
+
+    compiled = _compile_derived_features(workflow.nodes[1].config)
+    assert [item.name for item in compiled] == [
+        "resistanceTolerance",
+        "resistanceLevel",
+        "resistanceRetestLower",
+        "resistanceRetestUpper",
+    ]
+
+    run = await StrategyStudioWorkflowEngine().run(workflow)
+
+    assert run.status == "completed"
+    feature_run = next(item for item in run.node_runs if item.node_id == "features")
+    latest = feature_run.output["data"]["latest"]
+    assert latest["resistanceRetestLower"] == pytest.approx(
+        latest["resistanceLevel"] - latest["resistanceTolerance"]
+    )
+    assert latest["resistanceRetestUpper"] == pytest.approx(
+        latest["resistanceLevel"] + latest["resistanceTolerance"]
+    )
+
+
+def test_validate_workflow_rejects_circular_derived_feature_dependencies() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-derived-cycle",
+        name="Derived Cycle",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="features",
+                type="feature.indicator_pack",
+                title="Features",
+                config={"derivedFeatures": {"a": "b + 1", "b": "a + 1"}},
+            ),
+        ],
+        edges=[],
+        outputNodeId="features",
+    )
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    cycle_issue = next(item for item in issues if item.code == "derived_feature_dependency_cycle")
+    assert cycle_issue.path == "nodes[0].config.derivedFeatures.a"
+    assert "a -> b -> a" in cycle_issue.message
+
+
+def test_validate_workflow_rejects_unknown_derived_feature_dependency() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-derived-unknown-dependency",
+        name="Derived Unknown Dependency",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="features",
+                type="feature.indicator_pack",
+                title="Features",
+                config={
+                    "derivedFeatures": {
+                        "retestLower": "resistanceLevel - missingTolerance",
+                        "resistanceLevel": "close",
+                    }
+                },
+            ),
+        ],
+        edges=[],
+        outputNodeId="features",
+    )
+
+    issues = StrategyStudioWorkflowEngine().validate(workflow)
+
+    issue = next(item for item in issues if item.code == "derived_feature_expression_invalid")
+    assert issue.path == "nodes[0].config.derivedFeatures.retestLower"
+    assert "Unknown feature `missingTolerance`" in issue.message
 
 
 def test_normalize_workflow_definition_rewrites_signal_rule_engine_bars_edge() -> None:

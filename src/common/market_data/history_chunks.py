@@ -16,6 +16,12 @@ from src.common.market_data.history import (
     HistoryReplayConfig,
 )
 from src.data_layer import DataSourceError, DataSourceManagerProtocol, DataSubscriptionRequest
+from .futures_contracts import (
+    INDEX_FUTURE_ROOTS,
+    QUARTERLY_CONTRACT_MONTHS,
+    is_index_future_root,
+    third_friday,
+)
 
 __all__ = [
     "DEFAULT_HISTORY_MAX_BARS_PER_REQUEST",
@@ -29,16 +35,6 @@ __all__ = [
     "load_history_with_backoff",
     "is_index_future_symbol",
 ]
-
-QUARTERLY_CONTRACT_MONTHS: tuple[int, ...] = (3, 6, 9, 12)
-
-
-def _third_friday(year: int, month: int) -> date:
-    first_day = date(year, month, 1)
-    days_until_friday = (4 - first_day.weekday()) % 7
-    first_friday = first_day + timedelta(days=days_until_friday)
-    return first_friday + timedelta(days=14)
-
 
 def iter_chunk_ranges(
     start: datetime,
@@ -81,7 +77,7 @@ def _get_expiry_dates(start_dt: datetime, end_dt: datetime) -> list[datetime]:
     current_year = start_dt.year
     while current_year <= end_dt.year:
         for month in QUARTERLY_CONTRACT_MONTHS:
-            expiry_date = _third_friday(current_year, month)
+            expiry_date = third_friday(current_year, month)
             dt = datetime(current_year, month, expiry_date.day, tzinfo=timezone.utc)
             if start_dt < dt < end_dt:
                 expiries.append(dt)
@@ -90,26 +86,11 @@ def _get_expiry_dates(start_dt: datetime, end_dt: datetime) -> list[datetime]:
     return expiries
 
 
-_INDEX_FUTURE_ROOTS: tuple[str, ...] = (
-    "ES",
-    "MES",
-    "NQ",
-    "MNQ",
-    "YM",
-    "MYM",
-    "RTY",
-    "M2K",
-)
+_INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(sorted(INDEX_FUTURE_ROOTS))
 
 
 def is_index_future_symbol(symbol: str) -> bool:
-    token = (symbol or "").strip().upper()
-    if not token:
-        return False
-    if token.startswith("FUT:"):
-        token = token[4:]
-    root = re.sub(r"\d+.*", "", token)
-    return root in _INDEX_FUTURE_ROOTS
+    return is_index_future_root(symbol)
 
 
 def iter_future_chunk_ranges(
