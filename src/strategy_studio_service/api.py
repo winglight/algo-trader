@@ -1067,22 +1067,29 @@ async def save_workflow(
     service = _get_service(request)
     owner_user_id, tenant_id = _cloud_owner_scope(request)
     target_workflow_id = workflow_id
-    is_new_transient_workflow = False
     if payload.workflow is not None:
         workflow = payload.workflow.model_copy(deep=True)
         workflow.workflow_id = workflow_id
-        if not service.has_workflow(workflow_id) and _is_transient_workflow_id(workflow_id):
+        # Agent draft ids are client-side, transient identifiers.  Saving one is
+        # always a create operation; it must never be treated as an update just
+        # because a stale draft with the same id happens to exist.
+        if _is_transient_workflow_id(workflow_id):
             _require_workflow_capacity(request, owner_user_id, tenant_id)
-            is_new_transient_workflow = True
             target_workflow_id = f"wf-{uuid4().hex[:10]}"
             workflow.workflow_id = target_workflow_id
             workflow.metadata = {
                 **dict(workflow.metadata or {}),
                 "sourceDraftWorkflowId": workflow_id,
             }
-        elif not is_new_transient_workflow:
+        else:
             await _ensure_workflow_owner(request, workflow_id)
-        service._validate_and_store_workflow_draft(target_workflow_id, workflow)
+        validation = service._validate_and_store_workflow_draft(target_workflow_id, workflow)
+        if not validation.ok:
+            issues = "; ".join(issue.message for issue in validation.issues if issue.severity == "error")
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=issues or "Workflow validation failed",
+            )
         research_source_id = _research_source_id_from_workflow_metadata(dict(workflow.metadata or {}))
     else:
         await _ensure_workflow_owner(request, workflow_id)
