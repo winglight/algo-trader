@@ -17,6 +17,7 @@
 ## 推送基础镜像（支持版本号）
 - 先用 GitHub CLI 登录并确保具有 `write:packages` 权限：
   - `gh auth login`
+  - `gh auth refresh -h github.com -s delete:packages,write:packages,read:org,repo`
 - 构建并推送基础镜像到 GHCR：
   - 指定下一个版本：`./scripts/deploy/build_and_push_base.sh --version 0.0.1`
   - 根据当前最新版本自动递增补丁位：`./scripts/deploy/build_and_push_base.sh --current-version 0.0.1`

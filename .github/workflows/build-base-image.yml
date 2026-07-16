@@ -8,6 +8,7 @@ on:
     paths:
       - 'docker/Dockerfile.base'
       - 'requirements.txt'
+      - 'packages/broker-sdk/**'
       - '.github/workflows/build-base-image.yml'
   pull_request:
     branches:
@@ -16,6 +17,7 @@ on:
     paths:
       - 'docker/Dockerfile.base'
       - 'requirements.txt'
+      - 'packages/broker-sdk/**'
   workflow_dispatch:
     inputs:
       tag:
