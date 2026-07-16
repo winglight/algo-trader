@@ -1,8 +1,8 @@
 # Phase 5 受控 Broker Adapter 切换验证报告
 
-> 状态：`DEVELOPMENT_VERIFIED_DEFAULT_OFF_DEPLOYED`  
-> 日期：2026-07-16  
-> 未执行：首次真实 adapter switch、真实 credential probe、生产 provider 激活、远程 push、package/release
+> 状态：`CONTROL_PLANE_ENABLED_FIRST_SWITCH_BLOCKED_SAFELY`
+> 日期：2026-07-16
+> 未执行：selection 切换、真实订单、生产 provider 激活、远程 push、package/release
 
 ## 1. 实现范围
 
@@ -70,3 +70,25 @@ Strategy Spec 大型 runtime 测试文件全量执行存在 28 个与 Phase 5 st
 - 没有调用 profile validate、activate、recover，没有执行 credential probe 或真实 switch。
 
 `.env.example` 和三项业务服务 env example 均保持 switch/gate flag 为 `false`。本阶段未执行真实 adapter switch，符合审批边界。
+
+## 6. 首次真实切换演练
+
+2026-07-16 获得单独批准后，在本地 `.env` 启用 switch 与 gate，并通过
+service-watchdog 重启 Orders、Strategy、Strategy Spec 和主 API。目标为
+`ibkr_paper`，只读 target validation 通过。
+
+首次 operation `bsw_827b2321a8b94eb999c862586c392662` 暴露并安全阻断了两个实现问题：
+
+- current broker positions 使用了错误路由；
+- 首次控制面操作时，缺失的 Redis selection 没有从 Runner active profile 初始化。
+
+修复后新增首次 selection 初始化测试，Broker Switch store/orchestrator 定向测试为
+`9 passed`，API 通过 watchdog 重启加载修复。第二次 operation
+`bsw_cb43378231db4805b38bdcc926a03712` 以 `blocked` 终止，唯一业务原因是：
+
+- current broker：TSLA 非零持仓 1 股；
+- Account：同一 TSLA 非零持仓 1 股。
+
+最终 active profile 和 Runner identity 均为 `alpaca_paper`，gate 已释放，未重启
+Broker Runner、未修改为 `ibkr_paper`、未撤单或自动平仓。控制面和业务 gate 保持启用，
+等待人工处理持仓后使用新 idempotency key 重新发起切换。
