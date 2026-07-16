@@ -64,6 +64,7 @@ from src.common.market_data.api import MarketDataSubscriptionStartRequest
 from src.common.market_data.api import MarketDataSubscriptionStopRequest
 from src.common.market_data.history_cache import RedisHistoryBarCache
 from src.redis_client.manager import RedisClientManager
+from src.common.broker_switch import BrokerSwitchGateReader
 from src.redis_client.pubsub import PubSubChannel
 from src.server.orders import OrderServiceClient, OrderServiceError
 from src.server.risk import OrderEvaluationRequest, RiskServiceClient
@@ -197,6 +198,7 @@ class StrategySpecService:
             [], Awaitable[tuple[str, Mapping[str, Any]]]
         ]
         | None = None,
+        broker_switch_gate_reader: BrokerSwitchGateReader | None = None,
     ) -> None:
         self._repository = repository
         self._request_timeout = request_timeout
@@ -220,6 +222,7 @@ class StrategySpecService:
         self._bundle_signature_secret = str(bundle_signature_secret or "").strip() or "strategy-studio-dev-signing-secret"
         self._require_bundle_signature = bool(require_bundle_signature)
         self._broker_capability_provider = broker_capability_provider
+        self._broker_switch_gate_reader = broker_switch_gate_reader
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_startup_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_bar_wakeup_tasks: dict[int, asyncio.Task[None]] = {}
@@ -8154,6 +8157,8 @@ class StrategySpecService:
         )
 
     async def start_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
+        if self._broker_switch_gate_reader is not None:
+            await self._broker_switch_gate_reader.ensure_side_effect_allowed()
         row = await self.repository.get_deployment(deployment_id)
         if row is None:
             raise KeyError("deployment not found")

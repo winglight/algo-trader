@@ -35,6 +35,7 @@ from src.common.service_config import (
     resolve_service_base_url,
 )
 from src.common.broker import BrokerRunnerClient, require_broker_capability
+from src.common.broker_switch import BrokerSwitchGateReader
 from src.database.engine import AsyncEngine, create_async_engine
 from src.database.settings import DatabaseSettings
 from src.server.docs_ui import configure_redoc_docs
@@ -1002,9 +1003,23 @@ def create_app(
             except Exception as exc:
                 raise StrategyRegistrationError(str(exc)) from exc
 
+        broker_switch_gate_reader = BrokerSwitchGateReader(
+            resources.redis_manager,
+            enabled=str(
+                os.environ.get("BROKER_ADAPTER_SWITCH_GATE_ENABLED", "false")
+            ).strip().lower()
+            in {"1", "true", "yes", "on"},
+        )
+        app.state.broker_switch_gate_reader = broker_switch_gate_reader
+
+        async def _validate_strategy_start(strategy: Any) -> None:
+            await broker_switch_gate_reader.ensure_side_effect_allowed()
+            if capability_gate_enabled:
+                await _validate_strategy_broker_capability(strategy)
+
         def _attach_broker_capability_gate(active_runner: StrategyRunner | None) -> None:
-            if active_runner is not None and capability_gate_enabled:
-                active_runner.set_start_validator(_validate_strategy_broker_capability)
+            if active_runner is not None:
+                active_runner.set_start_validator(_validate_strategy_start)
 
         if repository is not None and screener_repository is not None:
             market_data_client = None

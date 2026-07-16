@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from src.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
+from src.common.broker_switch import BrokerSwitchGateError
 
 from .schemas import (
     StrategySpecBundleSaveResponse,
@@ -570,6 +571,11 @@ async def start_deployment(
 ) -> StrategySpecDeploymentSummary:
     try:
         return await _get_service(request).start_deployment(deployment_id)
+    except BrokerSwitchGateError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.to_payload(),
+        ) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
     except BrokerCapabilityError as exc:

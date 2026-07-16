@@ -24,6 +24,7 @@ from algo_trader_broker_sdk.metadata import (
 )
 
 from src.common.runtime_control import invoke_runtime_action
+from src.common.broker_switch import BrokerSwitchGateReader
 from src.common.broker import (
     BrokerClientSupervisor,
     BrokerOrderError as IBOrderError,
@@ -348,6 +349,7 @@ class OrderExecutionService:
         flush_interval: float = 2.5,
         ib_client_supervisor: BrokerClientSupervisor | None = None,
         redis_manager: object | None = None,
+        broker_switch_gate_reader: BrokerSwitchGateReader | None = None,
         market_auto_cancel_delay: float = 1.0,
     ) -> None:
         self._repository = repository
@@ -377,6 +379,7 @@ class OrderExecutionService:
         self._contextual_match_window = timedelta(minutes=20)
         self._contextual_match_window_cap = timedelta(hours=2)
         self._redis_manager = redis_manager  # type: ignore[assignment]
+        self._broker_switch_gate_reader = broker_switch_gate_reader
         self._unmatched_retry_tasks: dict[str, asyncio.Task] = {}
         self._unmatched_retry_delay = 5.0
         self._unmatched_retry_attempts = 10
@@ -1693,8 +1696,15 @@ class OrderExecutionService:
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Failed to disconnect IB client during shutdown")
 
+    async def _ensure_broker_switch_allows_submission(self) -> None:
+        reader = self._broker_switch_gate_reader
+        if reader is not None:
+            await reader.ensure_side_effect_allowed()
+
     async def submit_order_intent(self, intent: RuntimeOrderIntent) -> OrderRecord:
         """Submit a standardized OrderIntent through the normal order path."""
+
+        await self._ensure_broker_switch_allows_submission()
 
         metadata = dict(intent.metadata or {})
         metadata_exec_plan_id = self._metadata_text(
@@ -1907,6 +1917,7 @@ class OrderExecutionService:
     async def submit_exit_signal(self, signal: RuntimeExitSignal) -> OrderRecord:
         """Submit a standardized ExitSignal using the dedicated close/reduce path."""
 
+        await self._ensure_broker_switch_allows_submission()
         metadata = dict(signal.metadata or {})
         account = self._metadata_text(metadata, "account")
         existing = await self._repository.get_by_command_id(signal.exit_id)
@@ -2069,6 +2080,8 @@ class OrderExecutionService:
 
     async def submit_order(self, submission: OrderSubmission) -> OrderRecord:
         """Submit an order to IBKR and persist the initial record."""
+
+        await self._ensure_broker_switch_allows_submission()
 
         declared_sec_type = str(submission.sec_type or "").strip()
 

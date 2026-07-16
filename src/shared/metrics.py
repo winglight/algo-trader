@@ -158,6 +158,8 @@ class ObservabilityMetrics:
     queue_depth: Gauge = field(init=False)
     queue_inflight: Gauge = field(init=False)
     matching_latency: Histogram = field(init=False)
+    broker_switch_duration: Histogram = field(init=False)
+    broker_switch_operations: Gauge = field(init=False)
     _queue_snapshot: dict[str, Mapping[str, float]] = field(
         default_factory=dict, init=False
     )
@@ -167,6 +169,7 @@ class ObservabilityMetrics:
         default_factory=dict, init=False
     )
     _active_runs_value: float = field(default=0.0, init=False)
+    _broker_switch_snapshot: dict[str, float] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
         self.run_latency = Histogram(
@@ -205,6 +208,19 @@ class ObservabilityMetrics:
             labelnames=("symbol",),
             registry=self.registry,
             buckets=_DEFAULT_MATCH_LATENCY_BUCKETS,
+        )
+        self.broker_switch_duration = Histogram(
+            "broker_adapter_switch_duration_seconds",
+            "Duration of controlled broker adapter switch operations.",
+            labelnames=("status",),
+            registry=self.registry,
+            buckets=_DEFAULT_RUN_LATENCY_BUCKETS,
+        )
+        self.broker_switch_operations = Gauge(
+            "broker_adapter_switch_operations_total",
+            "Controlled broker adapter switch operations by terminal status and blocker.",
+            labelnames=("status", "reason"),
+            registry=self.registry,
         )
 
     @property
@@ -269,6 +285,25 @@ class ObservabilityMetrics:
         self.matching_latency.labels(symbol=label).observe(seconds)
         self._last_matching_latency[label] = seconds
 
+    def record_broker_switch(
+        self,
+        *,
+        status: str,
+        duration_seconds: float,
+        reason: str = "none",
+    ) -> None:
+        normalized_status = str(status or "unknown")
+        normalized_reason = str(reason or "none")
+        duration = max(float(duration_seconds), 0.0)
+        self.broker_switch_duration.labels(status=normalized_status).observe(duration)
+        key = f"{normalized_status}:{normalized_reason}"
+        count = self._broker_switch_snapshot.get(key, 0.0) + 1.0
+        self._broker_switch_snapshot[key] = count
+        self.broker_switch_operations.labels(
+            status=normalized_status,
+            reason=normalized_reason,
+        ).set(count)
+
     def snapshot(self) -> Mapping[str, object]:
         """Return the latest observed metrics for health reporting."""
 
@@ -278,6 +313,7 @@ class ObservabilityMetrics:
             "last_dispatch_latency": self._last_dispatch_latency,
             "matching_latency": dict(self._last_matching_latency),
             "active_runs": self._active_runs_value,
+            "broker_switches": dict(self._broker_switch_snapshot),
         }
 
 

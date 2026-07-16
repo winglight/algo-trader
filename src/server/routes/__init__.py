@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from . import (
     account,
+    broker_runtime,
     agents,
     audit,
     llm,
@@ -77,6 +78,7 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(websocket.router)
     app.include_router(account.router)
     app.include_router(account.compat_router)
+    app.include_router(broker_runtime.router)
     app.include_router(reports.router)
     app.include_router(ai_model_ops.router)
     app.include_router(ai_model_ops.compat_router)

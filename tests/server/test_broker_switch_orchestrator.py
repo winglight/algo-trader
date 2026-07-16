@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from src.common.broker_switch import BrokerSwitchBlocker, BrokerSwitchStatus
+from src.server.broker_switch import BrokerAdapterSwitchOrchestrator
+
+
+class _Store:
+    def __init__(self) -> None:
+        self.selection = "sim"
+        self.gate = None
+        self.operations = {}
+        self.current = None
+        self.lock = None
+        self.idempotency = {}
+
+    async def read_selection(self): return self.selection
+    async def acquire_lock(self, token):
+        if self.lock is not None: return False
+        self.lock = token; return True
+    async def release_lock(self, token):
+        if self.lock != token: return False
+        self.lock = None; return True
+    async def create_gate(self, gate):
+        if self.gate is not None: return False
+        self.gate = dict(gate); return True
+    async def read_gate(self): return self.gate
+    async def clear_gate(self, operation_id):
+        if self.gate and self.gate["operation_id"] != operation_id: return False
+        self.gate = None; return True
+    async def save_operation(self, operation):
+        self.operations[operation.operation_id] = operation
+        self.current = operation.operation_id
+    async def get_operation(self, operation_id): return self.operations.get(operation_id)
+    async def get_current_operation(self): return self.operations.get(self.current)
+    async def compare_and_set_selection(self, previous, target):
+        if self.selection != previous: return False
+        self.selection = target; return True
+    async def claim_idempotency(self, key, target, operation_id):
+        if key not in self.idempotency:
+            self.idempotency[key] = (operation_id, target)
+            return True, operation_id, target
+        existing = self.idempotency[key]
+        return False, existing[0], existing[1]
+    async def release_idempotency(self, key, target, operation_id):
+        if self.idempotency.get(key) != (operation_id, target): return False
+        self.idempotency.pop(key, None); return True
+
+
+class _Control:
+    def __init__(self, *, blockers=None, fail_target=False, fail_rollback=False) -> None:
+        self.blockers = list(blockers or [])
+        self.fail_target = fail_target
+        self.fail_rollback = fail_rollback
+        self.restarts = []
+        self.verified = []
+        self.refreshes = 0
+
+    async def profiles(self):
+        return {
+            "active_profile_id": "sim",
+            "profiles": [
+                {"profile_id": "sim", "enabled": True, "installed": True, "configured": True},
+                {"profile_id": "alpaca_paper", "enabled": True, "installed": True, "configured": True},
+            ],
+        }
+    async def current_preflight(self, expected): return list(self.blockers)
+    async def validate_target(self, target):
+        return {
+            "valid": True,
+            "manifest": {"adapter_id": target, "protocol_version": "1.0"},
+            "connection": {"connected": True},
+            "open_orders": [],
+            "positions": [],
+        }
+    async def restart(self, service): self.restarts.append(service)
+    async def verify_adapter(self, expected):
+        self.verified.append(expected)
+        if expected == "alpaca_paper" and self.fail_target:
+            raise RuntimeError("target failed")
+        if expected == "sim" and self.fail_rollback:
+            raise RuntimeError("rollback failed")
+    async def refresh_dependents(self): self.refreshes += 1
+
+
+async def _wait_terminal(store: _Store, operation_id: str, orchestrator=None):
+    for _ in range(100):
+        operation = store.operations[operation_id]
+        if operation.status.terminal:
+            task = orchestrator._tasks.get(operation_id) if orchestrator else None  # noqa: SLF001
+            if task is not None:
+                await task
+            return operation
+        await asyncio.sleep(0)
+    raise AssertionError("operation did not reach terminal state")
+
+
+@pytest.mark.asyncio
+async def test_switch_success_is_serialized_and_releases_gate() -> None:
+    store, control, events = _Store(), _Control(), []
+    orchestrator = BrokerAdapterSwitchOrchestrator(
+        store=store,
+        control=control,
+        publish=lambda event, payload: _capture(events, event, payload),
+    )
+    operation, started = await orchestrator.activate(
+        target="alpaca_paper", idempotency_key="idem-1", actor="test", correlation_id="corr-1"
+    )
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+    assert started is True
+    assert terminal.status is BrokerSwitchStatus.COMPLETED
+    assert store.selection == "alpaca_paper"
+    assert store.gate is None
+    assert control.restarts == ["broker-runner"]
+    assert control.verified == ["alpaca_paper"]
+    assert [item[0] for item in events][-1] == "broker.adapter.changed"
+
+
+@pytest.mark.asyncio
+async def test_preflight_blocker_never_writes_selection_or_restarts() -> None:
+    blocker = BrokerSwitchBlocker(
+        code="broker_switch_positions_present", source="account", message="position"
+    )
+    store, control = _Store(), _Control(blockers=[blocker])
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+    operation, _ = await orchestrator.activate(
+        target="alpaca_paper", idempotency_key="idem-2", actor="test", correlation_id="corr-2"
+    )
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+    assert terminal.status is BrokerSwitchStatus.BLOCKED
+    assert store.selection == "sim"
+    assert store.gate is None
+    assert control.restarts == []
+
+
+@pytest.mark.asyncio
+async def test_target_failure_rolls_back_only_to_previous_adapter() -> None:
+    store, control = _Store(), _Control(fail_target=True)
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+    operation, _ = await orchestrator.activate(
+        target="alpaca_paper", idempotency_key="idem-3", actor="test", correlation_id="corr-3"
+    )
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+    assert terminal.status is BrokerSwitchStatus.FAILED_ROLLED_BACK
+    assert store.selection == "sim"
+    assert control.verified == ["alpaca_paper", "sim"]
+    assert store.gate is None
+
+
+@pytest.mark.asyncio
+async def test_rollback_failure_keeps_gate_for_manual_intervention() -> None:
+    store, control = _Store(), _Control(fail_target=True, fail_rollback=True)
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+    operation, _ = await orchestrator.activate(
+        target="alpaca_paper", idempotency_key="idem-4", actor="test", correlation_id="corr-4"
+    )
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+    assert terminal.status is BrokerSwitchStatus.FAILED_MANUAL_INTERVENTION
+    assert store.selection == "sim"
+    assert store.gate["operation_id"] == operation.operation_id
+    assert terminal.error_code == "broker_switch_rollback_failed"
+
+
+@pytest.mark.asyncio
+async def test_same_idempotency_key_returns_original_operation() -> None:
+    store, control = _Store(), _Control(
+        blockers=[
+            BrokerSwitchBlocker(
+                code="broker_switch_strategy_running",
+                source="strategy",
+                message="running",
+            )
+        ]
+    )
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+    original, _ = await orchestrator.activate(
+        target="alpaca_paper",
+        idempotency_key="idem-repeat",
+        actor="test",
+        correlation_id="corr-repeat",
+    )
+    await _wait_terminal(store, original.operation_id, orchestrator)
+
+    repeated, started = await orchestrator.activate(
+        target="alpaca_paper",
+        idempotency_key="idem-repeat",
+        actor="test",
+        correlation_id="corr-repeat-2",
+    )
+
+    assert started is False
+    assert repeated.operation_id == original.operation_id
+
+
+async def _capture(events, event, payload):
+    events.append((event, dict(payload)))

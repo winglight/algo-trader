@@ -1,10 +1,12 @@
 # Phase 5 受控 Broker Adapter 切换后端最终实施方案
 
-> 状态：`PENDING_HUMAN_REVIEW`  
+> 状态：`APPROVED_IN_DEVELOPMENT`
 > 方案日期：2026-07-15  
 > 前置阶段：Phase 4 在线功能验证通过，完整交易日 soak 尚未完成  
 > 预计开发时间：8–12 个工作日（不含人工审核与 soak）  
 > 本阶段默认影响：控制面 feature flag 关闭；不实现顶部栏 UI 和 Public 安装器
+
+> 审批记录：2026-07-16，Phase 4 验收通过；第 16 节 12 项结论全部确认。授权本地源码、自动测试、隔离 Redis/fake-watchdog 集成和默认关闭部署；首次真实 adapter switch、远程 push、package/release 与生产 provider 激活仍未授权。
 
 ## 1. 开始门禁与人工审核
 
@@ -434,4 +436,3 @@ runbook 必须包含：
 建议审批文本：
 
 > 验收 Phase 4，通过；批准 Phase 5 开发，并确认 Phase 5 最终实施方案第 16 节的 12 项审核结论；允许本地源码开发、自动测试、隔离 Redis/fake-watchdog 集成和默认关闭部署，但首次真实 adapter switch、远程 push、package/release 发布和生产 provider 激活仍需分别单独批准。
-

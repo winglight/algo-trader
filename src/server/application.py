@@ -109,6 +109,7 @@ from .market_subscriptions import (
 )
 from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_logging import install_audit_log_handler
+from src.common.broker_switch import BrokerSwitchStore
 from src.common.audit_middleware import install_audit_http_middleware
 from src.common.license_state import (
     LocalLicenseManager,
@@ -150,6 +151,7 @@ from .websocket import (
     MARKET_DATA_BACKFILL_TOPIC_PREFIX,
 )
 from .audit_signal_monitor import AuditSignalMonitor
+from .broker_switch import BrokerAdapterSwitchOrchestrator, HttpBrokerSwitchControl
 from .orders_stream import OrdersSnapshotBroadcaster
 from .telemetry import track_server_start
 from .routes import include_routes
@@ -1086,6 +1088,17 @@ def create_app(
                     "Failed to initialise Redis client; will continue retrying"
                 )
                 app.state.redis_client = None
+            if str(
+                os.environ.get("BROKER_ADAPTER_SWITCH_ENABLED", "false")
+            ).strip().lower() in _TRUTHY:
+                orchestrator = getattr(app.state, "broker_switch_orchestrator", None)
+                if orchestrator is not None:
+                    try:
+                        await orchestrator.recover_incomplete_on_startup()
+                    except Exception:
+                        LOGGER.exception(
+                            "Failed to recover incomplete broker adapter switch on startup"
+                        )
             async def _await_redis_ready() -> None:
                 await _wait_for_redis_manager_ready(resources.redis_manager)
                 app.state.redis_client = await resources.redis_manager.get_client()
@@ -1861,6 +1874,67 @@ def create_app(
     app.state.websocket_hub = hub
     resources.websocket_hub = hub
     app.state.audit_signal_monitor = AuditSignalMonitor(app, hub)
+    app.state.broker_switch_orchestrator = None
+    if resources.redis_manager is not None:
+        async def _publish_broker_switch(event: str, payload: Mapping[str, Any]) -> None:
+            await hub.broadcast(event, dict(payload))
+            if audit_reporter is not None:
+                audit_reporter.emit_nowait(
+                    event_id=(
+                        f"{payload.get('operation_id')}:{payload.get('transition_sequence')}"
+                    ),
+                    event_name=event,
+                    stage=str(payload.get("status") or "broker-switch"),
+                    level=(
+                        "error"
+                        if payload.get("status") == "failed_manual_intervention"
+                        else "warning"
+                        if payload.get("status") in {"blocked", "failed_rolled_back"}
+                        else "info"
+                    ),
+                    correlation_id=str(payload.get("correlation_id") or "") or None,
+                    params={
+                        "operation_id": payload.get("operation_id"),
+                        "previous_adapter_id": payload.get("previous_adapter_id"),
+                        "target_adapter_id": payload.get("target_adapter_id"),
+                        "status": payload.get("status"),
+                        "transition_sequence": payload.get("transition_sequence"),
+                        "blocker_codes": [
+                            item.get("code")
+                            for item in payload.get("blockers") or []
+                            if isinstance(item, Mapping)
+                        ],
+                    },
+                )
+
+        broker_runner_url = str(
+            os.environ.get("BROKER_RUNNER_SERVICE_URL")
+            or "http://broker-runner-service:8115"
+        )
+        service_urls = {
+            "account": settings.account_service_url or "http://account-service:8100",
+            "orders": settings.orders_service_url or "http://orders-service:8101",
+            "market-data": settings.market_data_service_url or "http://market-data-service:8102",
+            "risk": settings.risk_service_url or "http://risk-service:8103",
+            "strategy": settings.strategy_service_url or "http://strategy-service:8104",
+            "strategy-spec": settings.strategy_spec_service_url or "http://strategy-spec-service:8114",
+        }
+        app.state.broker_switch_orchestrator = BrokerAdapterSwitchOrchestrator(
+            store=BrokerSwitchStore(resources.redis_manager),
+            control=HttpBrokerSwitchControl(
+                broker_runner_url=broker_runner_url,
+                watchdog_url=settings.service_watchdog_url
+                or "http://service-watchdog:8110",
+                service_urls=service_urls,
+                timeout=max(
+                    settings.orders_request_timeout,
+                    settings.account_request_timeout,
+                    settings.strategy_spec_request_timeout,
+                ),
+            ),
+            publish=_publish_broker_switch,
+            metrics=metrics,
+        )
 
     app.state.notification_settings = notification_settings_manager
     notification_dispatcher = resources.notification_dispatcher or NotificationDispatcher(

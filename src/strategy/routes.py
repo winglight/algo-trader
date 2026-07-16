@@ -53,6 +53,7 @@ from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .guardrails import StrategyGuardrailsConfig
 from .orders_client import resolve_strategy_risk_log_path
+from src.common.broker_switch import BrokerSwitchGateError
 from .resources import (
     StrategyServiceResources,
     _is_spec_strategy_config,
@@ -3545,6 +3546,15 @@ async def get_screener_result(
 async def start_strategy(
     strategy_id: int, request: Request, ignore_schedule: bool = False
 ) -> dict[str, Any]:
+    switch_gate = getattr(request.app.state, "broker_switch_gate_reader", None)
+    if switch_gate is not None:
+        try:
+            await switch_gate.ensure_side_effect_allowed()
+        except BrokerSwitchGateError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=exc.to_payload(),
+            ) from exc
     _invalidate_strategy_list_cache()
     manager = _get_manager(request)
     repository = _get_repository(request)
@@ -3581,6 +3591,11 @@ async def start_strategy(
     strategy = manager.get(runtime_name)
     try:
         await runner.start_strategy(runtime_name, ignore_schedule=ignore_schedule)
+    except BrokerSwitchGateError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.to_payload(),
+        ) from exc
     except StrategyError as exc:
         detail = str(exc)
         is_screener = bool(getattr(strategy, "is_screener", False)) or (
