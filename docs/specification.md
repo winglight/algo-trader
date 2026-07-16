@@ -195,6 +195,7 @@
 - 当前 bar 的原始字段 `symbol`、`timestamp`、`time`、`timeframe`、`open`、`high`、`low`、`close`、`volume` 可直接按名称使用，也可写为 `bar.<field>`。自定义/已计算特征也以其已声明的输出名访问；原始 bar 字段不得被同名 derived feature 覆盖。
 - `timestamp` 保留原始 UTC instant；`time` 是由该 timestamp 计算出的 `America/New_York` 交易时钟字符串 `HH:MM:SS`，用于如 `bar.time >= '09:30:00'` 的时段条件。
 - 支持 `min`、`max`、`abs`、`clamp`、`highest(field, lookback)`、`lowest(field, lookback)`；`[-N]` 表示前 N 根 bar（例如 `bar.high[-1]`）。不得使用未来索引或未声明的函数/名称。
+- `derivedFeatures` 允许特征之间互相引用，后端必须使用校验与运行共用的依赖编译器执行稳定拓扑排序；被引用特征先计算，无依赖关系的特征保持配置中的原始相对顺序。配置字段顺序不得影响计算结果；自引用或循环引用必须在校验阶段返回明确的依赖环错误。
 - 节点、schema、Agent workflow generation 附件和 prompt 必须使用这一相同契约。表达式错误必须带输出 feature 名；Designer 必须将对应 `config.derivedFeatures.<featureName>` 以红框标出。
 
 ## 6. 数据与存储策略

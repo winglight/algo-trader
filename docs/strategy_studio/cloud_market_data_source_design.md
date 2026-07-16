@@ -10,7 +10,8 @@
 2. 每个 symbol 只维护 `5m / 1h / 1d` 三个真实周期。
 3. 首次上线前批量准备最近 5 年数据。
 4. 上线后每天补齐前一交易日和近期发现的缺口。
-5. 保持当前 `data/market-data` Parquet 目录、字段和 Studio 读取方式兼容。
+5. Cloud 数据使用独立的 `cloud/data/studio-market-data` 根目录；保留七字段
+   Parquet schema 和月度文件名，但不读取或迁移主程序旧数据。
 6. symbol、timeframe 和数据源均可配置，不写死在 Studio 业务代码中。
 7. 为 crypto、option 和新的 provider 预留扩展边界。
 8. 使用单独的后端服务负责配置、采集、校验、缓存和任务状态，不把这些职责放入 Strategy Studio Service 或 Cloud Platform。
@@ -95,6 +96,10 @@ data/market-data/bar_1d/MNQ/202607_MNQ_1d.parquet
 ```
 
 Studio 当前已经按 workflow 的实际订阅分别读取各 timeframe，不需要把 `5m` 映射为 `1m` 后再聚合。新方案必须继续保持这一约定。
+
+上述路径是主程序现状，不再作为新 Cloud 数据服务的目标目录。主程序仍可在
+自身生命周期内维持 `timeframe/symbol`；Cloud 数据服务使用独立 storage root，
+采用 instrument/symbol-first 布局，避免两套服务对同一目录做不同结构的写入。
 
 ### 3.2 当前兼容 schema 与演进准备
 
@@ -186,10 +191,10 @@ Segment/Corporate Action Sidecar Dataset
 示例：
 
 ```text
-data/market-data/_catalog/manifests/<datasetVersion>.json
-data/market-data/_attributes/corporate_actions/<symbol>/*.parquet
-data/market-data/_attributes/contracts/<rootSymbol>/*.parquet
-data/market-data/_attributes/continuous_segments/<datasetId>/*.parquet
+cloud/data/studio-market-data/catalog/manifests/<datasetVersion>.json
+cloud/data/studio-market-data/attributes/<instrumentId>/corporate_actions/*.parquet
+cloud/data/studio-market-data/attributes/<instrumentId>/contracts/*.parquet
+cloud/data/studio-market-data/attributes/<instrumentId>/continuous_segments/*.parquet
 ```
 
 sidecar 使用稳定的 `instrumentId / contractId / effectiveFrom / effectiveTo` 关联，不能依赖文件名猜测。
@@ -207,19 +212,22 @@ sidecar 使用稳定的 `instrumentId / contractId / effectiveFrom / effectiveTo
 
 ### 3.3 需要修正的现状
 
-当前目录中同时存在：
+主程序旧目录中同时存在：
 
 - 月度文件：`YYYYMM_SYMBOL_timeframe.parquet`
 - 旧时间范围文件：`start-end.parquet`
 - 实时 persistence 产生的日分区文件
 
-正式 Cloud Studio 数据集统一发布为月度文件：
+这些数据可能存在 schema、provider、复权和 futures 拼接口径差异，因此不作为
+Cloud 数据源。正式 Cloud Studio 数据集从 provider 重新执行五年 bootstrap，
+统一发布为月度文件：
 
 ```text
 YYYYMM_<SYMBOL>_<timeframe>.parquet
 ```
 
-`HistoricalDataProvider` 已兼容扫描旧文件，因此迁移期可以读旧格式；但 ingestion job 不再生成新的旧格式文件。旧文件在校验和合并完成后逐步迁移，不能在未验证内容一致前直接删除。
+`studio-market-data` 不扫描、不导入、不迁移 `data/market-data`。旧目录继续由
+主程序自行管理；Cloud 数据服务没有 legacy reader，也没有旧目录 fallback。
 
 ### 3.4 独立后端服务边界
 
@@ -232,11 +240,10 @@ studio-market-data
 建议代码和部署位置：
 
 ```text
-src/studio_market_data_service/
+cloud/backend/src/cloud_market_data/
 cloud/docker/docker-compose.cloud-platform.yml
-config/studio_market_data_service.env.example
-scripts/env/generate_studio_market_data_service_env.py
-scripts/run/backend.sh studio_market_data
+cloud/.env
+cloud/scripts/run/market_data.sh
 ```
 
 建议内部端口：
@@ -477,11 +484,17 @@ dataset identity 必须包含会影响结果的数据口径，例如：
 
 仅使用 `symbol + timeframe` 作为缓存身份会导致切换 provider 或复权方式后读取旧数据，因此不允许。
 
-为了兼容当前目录，物理路径仍然使用：
+Cloud 数据服务的物理路径改为 instrument/symbol-first：
 
 ```text
-data/market-data/bar_<timeframe>/<symbol>/
+cloud/data/studio-market-data/bars/<instrumentId>/bar_<timeframe>/
 ```
+
+初期 `instrumentId` 可以使用不冲突的 canonical symbol，例如
+`MNQ`、`AAPL`；增加跨市场同名 symbol、crypto 和 option 后，使用包含
+asset class/exchange 的稳定 instrument id，例如 `equity.us.AAPL`、
+`crypto.binance.BTCUSDT`。目录名只是可读投影，正式身份仍以 Dataset Catalog
+中的 `instrumentId/datasetId` 为准。
 
 但同一环境中，一个 `symbol + timeframe` 只能有一个 `activeDatasetId`。切换数据口径必须先生成新版本、验证，再原子发布；不能把不同口径的数据混写到同一组月度文件。
 
@@ -993,31 +1006,58 @@ providerRoutes:
 
 ### 7.1 目录与文件
 
-保持当前格式：
+Cloud 管理数据使用独立根目录并采用 symbol-first：
 
 ```text
-data/market-data/
-  bar_5m/
+cloud/data/studio-market-data/
+  bars/
     MNQ/
+      bar_5m/
+        202107_MNQ_5m.parquet
+        ...
+        202607_MNQ_5m.parquet
+      bar_1h/
+        202107_MNQ_1h.parquet
+      bar_1d/
+        202107_MNQ_1d.parquet
+    AAPL/
+      bar_5m/
       202107_MNQ_5m.parquet
-      ...
-      202607_MNQ_5m.parquet
-  bar_1h/
-    MNQ/
-      202107_MNQ_1h.parquet
-  bar_1d/
-    MNQ/
-      202107_MNQ_1d.parquet
 ```
 
-建议同目录增加不参与 Parquet dataset 扫描的 sidecar：
+上例中 AAPL 的文件名应为 `202107_AAPL_5m.parquet`；保留月度文件命名和
+七字段 schema，不保留旧目录顺序。
+
+选择 symbol-first 的理由：
+
+- 管理、增加、停用和修复的基本单元是 instrument；
+- 管理后台先选择 symbol，再查看 `5m/1h/1d`，与目录天然一致；
+- 股票 corporate action、复权因子可以与该 instrument 的 bars 统一定位；
+- futures contract/continuous segment 可以从 root instrument 向下组织；
+- 删除或归档一个 symbol 时不必跨所有 timeframe 顶层目录搜索；
+- 新增 timeframe 只在目标 instrument 下增加一个子目录；
+- 未来对象存储可按 instrument prefix 做权限、生命周期和容量统计。
+
+timeframe-first 只在“经常一次扫描整个市场同一周期且没有 catalog/index”的
+场景更方便。本方案的批处理和查询均由 Dataset Catalog 定位精确 dataset，
+不依赖目录枚举，因此该优势不成立。
+
+sidecar 放在独立属性根目录：
 
 ```text
-data/market-data/_catalog/datasets/<datasetId>.json
-data/market-data/_catalog/manifests/<datasetVersion>.json
+cloud/data/studio-market-data/catalog/datasets/<datasetId>.json
+cloud/data/studio-market-data/catalog/manifests/<datasetVersion>.json
+cloud/data/studio-market-data/attributes/<instrumentId>/corporate_actions/*.parquet
+cloud/data/studio-market-data/attributes/<instrumentId>/contracts/*.parquet
+cloud/data/studio-market-data/attributes/<instrumentId>/continuous_segments/*.parquet
 ```
 
-不要把 JSON sidecar 放进 `bar_<timeframe>/<symbol>` 内，避免 PyArrow dataset 扫描行为变化。
+不要把 JSON sidecar 放进 `bars/<instrumentId>/bar_<timeframe>` 内，避免
+PyArrow dataset 扫描行为变化。
+
+Cloud 初始数据全部由 provider bootstrap 生成。正式 Query Service 只允许读取
+Catalog 已登记且已发布的 `cloud/data/studio-market-data` dataset；任何指向
+`data/market-data` 的路径都应在配置校验阶段被拒绝。
 
 ### 7.2 月度写入
 
@@ -1715,7 +1755,7 @@ Watchdog 触发的请求必须是固定内部动作，不允许管理员在页�
 ```json
 {
   "method": "POST",
-  "url": "http://studio-market-data-service:8116/internal/ingestion/jobs/incremental/trigger",
+  "url": "http://cloud-studio-market-data:8116/internal/ingestion/jobs/incremental/trigger",
   "body": {
     "scheduleId": "schedule_daily_us_market"
   }
@@ -1822,7 +1862,7 @@ Create Backtest
 
 普通前端不需要看到 provider 密钥和内部存储路径。
 
-迁移完成后删除 runner 中直接接收 `rootPath` 和自行构造
+查询切换完成后删除 runner 中直接接收 `rootPath` 和自行构造
 `HistoricalDataProvider` 的正式运行路径。`uploaded_dataset` 如需保留，也应先注册为临时 dataset，再通过同一 Query API 读取。
 
 ### 12.2 覆盖率校验
@@ -2065,7 +2105,7 @@ options_contract_bars.v1
 期权链目录示例：
 
 ```text
-data/market-data/options_chain/SPY/2026/07/15/*.parquet
+cloud/data/studio-market-data/options_chain/option.us.SPY/2026/07/15/*.parquet
 ```
 
 Options Catalog 还需记录：
@@ -2525,7 +2565,7 @@ Cloud Platform 负责管理员入口和网关边界，Strategy Studio 只作为�
 新增独立目录：
 
 ```text
-src/studio_market_data_service/
+cloud/backend/src/cloud_market_data/
 ├── application.py
 ├── config.py
 ├── schemas.py
@@ -2558,9 +2598,8 @@ src/studio_market_data_service/
 
 服务初始端口建议使用 `8116`，并完成：
 
-- `scripts/run/backend.sh` 的服务名、端口、health/ready 和 restart 映射；
-- `config/studio_market_data_service.env.example`；
-- 对应的 env 生成脚本；
+- `cloud/scripts/run/market_data.sh` 的 dev/check 启动；
+- `cloud/.env.example` 中的服务配置；
 - `cloud/docker/docker-compose.cloud-platform.yml` 服务定义；
 - Cloud Gateway 内部服务发现和健康检查；
 - watchdog 可调用的固定 internal action allowlist。
@@ -2691,8 +2730,8 @@ Strategy Studio 当前在
 - 错误映射：coverage 不足、dataset blocked、Redis lease 过期和 schema
   不兼容返回明确业务错误，不允许自动退回本地 Parquet。
 
-兼容迁移期间，可以保留一个仅供离线迁移/测试命令使用的 legacy reader，
-但生产 run 路径不设置 fallback 开关，不允许 Data Query API 失败后自行读盘。
+不保留 legacy reader。生产和测试的正式 run 路径都不得在 Data Query API
+失败后自行读取 `data/market-data`。
 
 ### 19.6 Futures 接入修改
 
@@ -2759,7 +2798,7 @@ market_data_query/
 
 Strategy Studio 和 Studio Market Data 分别依赖共享协议，不互相导入业务代码。
 
-### 19.9 测试、迁移与上线顺序
+### 19.9 测试与上线顺序
 
 建议按以下顺序实施：
 
@@ -2791,9 +2830,10 @@ Strategy Studio 和 Studio Market Data 分别依赖共享协议，不互相导�
 
 ## 20. 实施阶段
 
-### Phase 1：Catalog 和兼容写入
+### Phase 1：Catalog 和新目录写入
 
-- 新增独立 `src/studio_market_data_service` 服务、环境模板、启动脚本和 cloud compose service。
+- 新增独立 `cloud/backend/src/cloud_market_data` 服务、Cloud 环境配置、
+  启动脚本和 cloud compose service。
 - 通过 Cloud Gateway 注册服务，增加管理员和内部 service-secret 边界。
 - 建立 instrument/dataset catalog。
 - 固定初始 20 symbols 和 `5m/1h/1d`。
@@ -2886,7 +2926,9 @@ Strategy Studio 和 Studio Market Data 分别依赖共享协议，不互相导�
 
 ### 21.4 格式兼容
 
-- 文件位于 `data/market-data/bar_<timeframe>/<symbol>`；
+- Cloud 文件位于
+  `cloud/data/studio-market-data/bars/<instrumentId>/bar_<timeframe>`；
+- `data/market-data` 不导入、不迁移，也不作为生产或测试正式查询 fallback；
 - 文件名为月度命名；
 - 第一阶段七字段 physical schema 保持兼容；
 - logical schema registry 已建立；
@@ -2975,7 +3017,9 @@ Strategy Studio 和 Studio Market Data 分别依赖共享协议，不互相导�
 12. 单个接口响应受 row count 和 byte size 双重限制，五年数据不会一次返回或一次加载进 worker 内存。
 13. 大数据块支持返回 Redis key reference，默认使用 Arrow IPC/MessagePack，减少 JSON 开销。
 14. Redis 只作为可重建热缓存和内部数据交换层，具有 TTL、lease、ACL、容量限制和 single-flight。
-15. 当前月度目录、文件名和七字段 physical schema 第一阶段保持兼容。
+15. 月度文件名和七字段 physical schema 第一阶段保持兼容；Cloud 管理存储
+    使用独立的 `instrumentId/timeframe` 目录，不延续主程序的
+    `timeframe/symbol` 顺序；旧数据不迁移、不导入。
 16. 同时建立 logical schema registry、attribute sidecar 和 query projection，为股票拆股、合股、其他 corporate action、合约过期及连续合约 segment 做准备。
 17. raw 和 adjusted 数据使用不同 dataset/view/version，不允许覆盖或混写。
 18. Parquet 不再依赖人工提前准备，而由独立服务的 ingestion jobs 自动生成和维护。

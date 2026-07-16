@@ -44,6 +44,10 @@ from src.common.market_data.history_chunks import (
     iter_chunk_ranges,
     iter_future_chunk_ranges,
 )
+from src.common.market_data.futures_contracts import (
+    INDEX_FUTURE_ROOTS,
+    nearest_index_future_contract_month,
+)
 from src.market_data.pricing import PriceNormalizer
 from src.market_data.storage import HistoricalDataProvider
 from src.market_data.service import (
@@ -65,18 +69,7 @@ ONE_MONTH = DEFAULT_HISTORY_MAX_SPAN
 _TIMEFRAME_PATTERN = re.compile(r"^bar_(\d+)([smhdw])$")
 
 # 指数期货根符号集合（包含微型与常规合约），用于有效期起始日期对齐
-_INDEX_FUTURE_ROOTS: tuple[str, ...] = (
-    "ES",
-    "MES",
-    "NQ",
-    "MNQ",
-    "YM",
-    "MYM",
-    "RTY",
-    "M2K",
-)
-
-_QUARTERLY_CONTRACT_MONTHS: tuple[int, ...] = (3, 6, 9, 12)
+_INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(sorted(INDEX_FUTURE_ROOTS))
 _NEW_YORK = ZoneInfo("America/New_York")
 
 
@@ -163,26 +156,6 @@ def _quarter_month_start(now: datetime) -> datetime:
     if month in (7, 8):
         return datetime(year, 6, 1, tzinfo=timezone.utc)
     return datetime(year, 9, 1, tzinfo=timezone.utc)
-
-
-def _third_friday(year: int, month: int) -> datetime:
-    first_day = datetime(year, month, 1, tzinfo=timezone.utc)
-    days_until_friday = (4 - first_day.weekday()) % 7
-    first_friday = first_day + timedelta(days=days_until_friday)
-    return first_friday + timedelta(days=14)
-
-
-def _nearest_index_future_contract_month(reference: datetime) -> str:
-    """Return the quarterly futures contract month active for a historical chunk."""
-
-    reference_utc = reference.astimezone(timezone.utc)
-    year = reference_utc.year
-    while True:
-        for month in _QUARTERLY_CONTRACT_MONTHS:
-            expiry = _third_friday(year, month)
-            if reference_utc <= expiry:
-                return f"{year}{month:02d}"
-        year += 1
 
 
 def _resolve_ib_settings(args: argparse.Namespace) -> IBGatewaySettings:
@@ -785,7 +758,7 @@ async def run_backfill(
                                 expiry=(
                                     args.ib_expiry
                                     or (
-                                        _nearest_index_future_contract_month(end_utc)
+                                        nearest_index_future_contract_month(end_utc)
                                         if _is_index_future_symbol(target.symbol)
                                         else None
                                     )

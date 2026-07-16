@@ -750,23 +750,32 @@ _DERIVED_EXPRESSION_RAW_BAR_FIELDS = frozenset(
 _DERIVED_EXPRESSION_FUNCTIONS = frozenset({"min", "max", "abs", "clamp", "highest", "lowest"})
 
 
+@dataclass(frozen=True)
+class _CompiledDerivedFeature:
+    name: str
+    expression: str
+    dependencies: frozenset[str]
+
+
+class _DerivedFeatureCompilationError(ValueError):
+    def __init__(
+        self,
+        feature_name: str,
+        message: str,
+        *,
+        code: str = "derived_feature_expression_invalid",
+    ) -> None:
+        super().__init__(message)
+        self.feature_name = feature_name
+        self.code = code
+
+
 def _derived_expression_market_time(value: Any) -> str | None:
     timestamp = _parse_timestamp(value)
     return timestamp.astimezone(_DERIVED_EXPRESSION_MARKET_TZ).strftime("%H:%M:%S") if timestamp else None
 
 
-def _validate_derived_feature_expression(expression: str, available_names: set[str]) -> None:
-    tree = ast.parse(expression, mode="eval")
-    allowed_names = available_names | set(_DERIVED_EXPRESSION_RAW_BAR_FIELDS) | set(_DERIVED_EXPRESSION_FUNCTIONS) | {"bar"}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id not in allowed_names:
-            raise ValueError(f"Unknown feature `{node.id}` in derived expression.")
-        if isinstance(node, ast.Attribute):
-            if not isinstance(node.value, ast.Name) or node.value.id != "bar" or node.attr not in _DERIVED_EXPRESSION_RAW_BAR_FIELDS:
-                raise ValueError("Only declared bar.<field> attributes are supported in derived expressions.")
-
-
-def _derived_expression_available_names(config: Mapping[str, Any]) -> set[str]:
+def _derived_expression_base_names(config: Mapping[str, Any]) -> set[str]:
     names = {"hma", "rsi", "atr", "adx", "plusDi", "minusDi"}
 
     def add_outputs(value: Any) -> None:
@@ -787,10 +796,118 @@ def _derived_expression_available_names(config: Mapping[str, Any]) -> set[str]:
         for indicator in indicators:
             if isinstance(indicator, Mapping):
                 add_outputs(indicator.get("outputs"))
-    derived = config.get("derivedFeatures")
-    if isinstance(derived, Mapping):
-        names.update(str(name).strip() for name in derived if str(name).strip())
     return names
+
+
+def _compile_derived_features(config: Mapping[str, Any]) -> tuple[_CompiledDerivedFeature, ...]:
+    derived = config.get("derivedFeatures")
+    if not isinstance(derived, Mapping):
+        return ()
+
+    expressions: dict[str, str] = {}
+    original_order: dict[str, int] = {}
+    for index, (raw_name, raw_expression) in enumerate(derived.items()):
+        feature_name = str(raw_name).strip()
+        expression = str(raw_expression).strip()
+        if not feature_name or not expression:
+            continue
+        if feature_name in expressions:
+            raise _DerivedFeatureCompilationError(
+                feature_name,
+                f"Duplicate derived feature name `{feature_name}`.",
+            )
+        if feature_name in _DERIVED_EXPRESSION_RAW_BAR_FIELDS:
+            raise _DerivedFeatureCompilationError(
+                feature_name,
+                f"Derived feature `{feature_name}` cannot overwrite a raw bar field.",
+                code="derived_feature_reserved_name",
+            )
+        expressions[feature_name] = expression
+        original_order[feature_name] = index
+
+    derived_names = set(expressions)
+    allowed_names = (
+        _derived_expression_base_names(config)
+        | derived_names
+        | set(_DERIVED_EXPRESSION_RAW_BAR_FIELDS)
+        | set(_DERIVED_EXPRESSION_FUNCTIONS)
+        | {"bar"}
+    )
+    dependencies: dict[str, frozenset[str]] = {}
+    for feature_name, expression in expressions.items():
+        try:
+            tree = ast.parse(expression, mode="eval")
+        except SyntaxError as exc:
+            raise _DerivedFeatureCompilationError(feature_name, str(exc)) from exc
+        referenced_names: set[str] = set()
+        called_function_nodes = {
+            id(node.func)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _DERIVED_EXPRESSION_FUNCTIONS
+        }
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                if node.id not in allowed_names:
+                    raise _DerivedFeatureCompilationError(
+                        feature_name,
+                        f"Unknown feature `{node.id}` in derived expression.",
+                    )
+                if id(node) not in called_function_nodes:
+                    referenced_names.add(node.id)
+            if isinstance(node, ast.Attribute):
+                valid_bar_attribute = (
+                    isinstance(node.value, ast.Name)
+                    and node.value.id == "bar"
+                    and node.attr in _DERIVED_EXPRESSION_RAW_BAR_FIELDS
+                )
+                if not valid_bar_attribute:
+                    raise _DerivedFeatureCompilationError(
+                        feature_name,
+                        "Only declared bar.<field> attributes are supported in derived expressions.",
+                    )
+        dependencies[feature_name] = frozenset(referenced_names & derived_names)
+
+    ordered_names: list[str] = []
+    visiting: set[str] = set()
+    visited: set[str] = set()
+    path: list[str] = []
+
+    def visit(feature_name: str) -> None:
+        if feature_name in visited:
+            return
+        if feature_name in visiting:
+            cycle_start = path.index(feature_name)
+            cycle = path[cycle_start:] + [feature_name]
+            raise _DerivedFeatureCompilationError(
+                cycle[0],
+                f"Circular derived feature dependency: {' -> '.join(cycle)}.",
+                code="derived_feature_dependency_cycle",
+            )
+        visiting.add(feature_name)
+        path.append(feature_name)
+        for dependency in sorted(
+            dependencies[feature_name],
+            key=original_order.__getitem__,
+        ):
+            visit(dependency)
+        path.pop()
+        visiting.remove(feature_name)
+        visited.add(feature_name)
+        ordered_names.append(feature_name)
+
+    for feature_name in expressions:
+        visit(feature_name)
+
+    return tuple(
+        _CompiledDerivedFeature(
+            name=name,
+            expression=expressions[name],
+            dependencies=dependencies[name],
+        )
+        for name in ordered_names
+    )
 
 
 def _evaluate_derived_feature_expression(
@@ -1606,35 +1723,18 @@ class StrategyStudioWorkflowEngine:
             if node.type == "feature.indicator_pack":
                 derived_features = node.config.get("derivedFeatures")
                 if isinstance(derived_features, Mapping):
-                    available_names = _derived_expression_available_names(node.config)
-                    for feature_name, expression in derived_features.items():
-                        normalized_name = str(feature_name).strip()
-                        expression_text = str(expression).strip()
-                        if not normalized_name or not expression_text:
-                            continue
-                        if normalized_name in _DERIVED_EXPRESSION_RAW_BAR_FIELDS:
-                            issues.append(
-                                StrategyStudioWorkflowValidationIssue(
-                                    severity="error",
-                                    path=f"nodes[{index}].config.derivedFeatures.{normalized_name}",
-                                    message=f"Derived feature `{normalized_name}` cannot overwrite a raw bar field.",
-                                    code="derived_feature_reserved_name",
-                                    nodeId=node.node_id,
-                                )
+                    try:
+                        _compile_derived_features(node.config)
+                    except _DerivedFeatureCompilationError as exc:
+                        issues.append(
+                            StrategyStudioWorkflowValidationIssue(
+                                severity="error",
+                                path=f"nodes[{index}].config.derivedFeatures.{exc.feature_name}",
+                                message=f"Invalid derived feature `{exc.feature_name}` expression: {exc}",
+                                code=exc.code,
+                                nodeId=node.node_id,
                             )
-                            continue
-                        try:
-                            _validate_derived_feature_expression(expression_text, available_names)
-                        except (SyntaxError, ValueError) as exc:
-                            issues.append(
-                                StrategyStudioWorkflowValidationIssue(
-                                    severity="error",
-                                    path=f"nodes[{index}].config.derivedFeatures.{normalized_name}",
-                                    message=f"Invalid derived feature `{normalized_name}` expression: {exc}",
-                                    code="derived_feature_expression_invalid",
-                                    nodeId=node.node_id,
-                                )
-                            )
+                        )
                 indicators = node.config.get("indicators")
                 if isinstance(indicators, Sequence) and not isinstance(indicators, (str, bytes)):
                     for indicator_index, indicator in enumerate(indicators):
@@ -3018,15 +3118,14 @@ class StrategyStudioWorkflowEngine:
                 latest = {**latest, **ae_smf_rows[-1]}
         derived_features = node.config.get("derivedFeatures")
         if isinstance(derived_features, Mapping):
-            for name, expression in derived_features.items():
-                feature_name = str(name).strip()
-                expression_text = str(expression).strip()
-                if not feature_name or not expression_text:
-                    continue
-                if feature_name in _DERIVED_EXPRESSION_RAW_BAR_FIELDS:
-                    raise RuntimeError(
-                        f"Invalid derived feature `{feature_name}`: raw bar field names cannot be overwritten."
-                    )
+            try:
+                compiled_derived_features = _compile_derived_features(node.config)
+            except _DerivedFeatureCompilationError as exc:
+                raise RuntimeError(
+                    f"Invalid derived feature `{exc.feature_name}` expression: {exc}"
+                ) from exc
+            for compiled_feature in compiled_derived_features:
+                feature_name = compiled_feature.name
                 expression_series = {
                     key: [row.get(key) for row in feature_rows]
                     for key in {key for row in feature_rows for key in row}
@@ -3034,7 +3133,7 @@ class StrategyStudioWorkflowEngine:
                 for index, feature_row in enumerate(feature_rows):
                     try:
                         feature_row[feature_name] = _evaluate_derived_feature_expression(
-                            expression_text,
+                            compiled_feature.expression,
                             feature_row,
                             series=expression_series,
                             index=index,
