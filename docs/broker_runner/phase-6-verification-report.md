@@ -1,22 +1,22 @@
 # Phase 6 顶部栏 Broker Adapter Selector 验证报告
 
-> 状态：`UI_ENABLED_BLOCKED_SWITCH_PATH_VERIFIED`
+> 状态：`UI_ENABLED_SUCCESSFUL_SWITCH_VERIFIED`
 > 日期：2026-07-16
-> 当前 adapter：`ibkr_paper`
+> 当前 adapter：`sim`
 
 ## 1. 验证结论
 
-首次 UI 功能启用已完成。首次真实 UI 切换请求也已从页面提交，但被后端安全预检阻断，没有发生 adapter 变更：
+首次 UI 功能启用已完成。首次请求在 Strategy Spec deployment 运行时被正确阻断；人工停止策略后，使用新的 UI 操作和 idempotency key 成功完成 `ibkr_paper → sim`：
 
-- operation：`bsw_241565e5abce4a4cbab6b047b3ff3835`；
+- operation：`bsw_39c71e0f313c4d6080ee07b61e06d846`；
 - request：`ibkr_paper → sim`；
-- terminal status：`blocked`；
-- blocker：`broker_switch_deployment_running`，source=`strategy-spec`，count=1；
+- terminal status：`completed`；
+- blockers：空；
 - `authorized_overrides=[]`，没有使用 position override 或其他绕过；
-- active profile、Redis selection 与 Runner identity 均保持 `ibkr_paper`；
+- active profile、Redis selection、Runner identity 与页面 selector 均为 `sim`；
 - gate=false。
 
-因此，本轮已经验证“真实 UI 请求、业务阻断、终态推送和状态保持”链路。成功切换路径尚未执行；在停止当前运行中的 Strategy Spec deployment 前，系统按设计禁止切换。本轮没有获得停止该 deployment 的授权，也没有擅自停止。
+本轮完整验证了“真实 UI 请求、安全预检、依赖服务刷新、成功终态推送、页面刷新后 reconciliation 和 gate 释放”链路。
 
 ## 2. 本轮修复
 
@@ -52,11 +52,11 @@
 | 390×844 | selector 可见且可操作；页面仍有既有 77px 总体横向溢出 |
 | 1024×900 | selector 可见，无 body/header 横向溢出 |
 | 1440×900 | selector 可见，无 body/header 横向溢出 |
-| WebSocket | blocked terminal 后约 1.2 秒从“切换中”恢复为“已连接”，未轮询 operation |
+| WebSocket | blocked 和 completed terminal 均能自动从“切换中”恢复为“已连接”，未轮询 operation |
 
 390px 的总体顶栏溢出在 selector 默认关闭验证时已经存在，不由本次 selector 启用引入；按人工指令，本轮不继续处理该无关基线问题。
 
-## 5. 首次真实 UI 请求证据
+## 5. 首次真实 UI 切换证据
 
 页面从 `ibkr_paper` 选择 `sim` 并确认后，UI 发送正常 activate 请求：
 
@@ -65,44 +65,41 @@
 - 不包含 credential、account、maintenance override 或 Docker metadata；
 - UI 不提供 force、recover、clear gate 或停止策略入口。
 
-后端 operation 进入 terminal `blocked`。最终只读快照为：
+停止 Strategy Spec deployment 后，新的后端 operation 进入 terminal `completed`。最终只读快照为：
 
 ```text
-active_profile_id=ibkr_paper
-switch.status=blocked
+active_profile_id=sim
+switch.operation_id=bsw_39c71e0f313c4d6080ee07b61e06d846
+switch.status=completed
 switch.target_adapter_id=sim
-switch.error_code=broker_switch_deployment_running
-switch.blockers[0].source=strategy-spec
-switch.blockers[0].details.count=1
+switch.blockers=[]
 switch.authorized_overrides=[]
 gate_active=false
 ```
 
-最终页面显示 `IBKR Paper Adapter / PAPER / 已连接`，没有停留在“切换中”。
+实时事件后页面显示 `Sim Adapter / SIMULATED / 已连接`，没有停留在“切换中”；刷新页面执行 REST reconciliation 后显示 `Simulated Broker Adapter / SIMULATED / Connected`，身份仍为 `sim`。浏览器 console 无 warning/error。
 
 ## 6. 服务健康与一致性
 
-2026-07-16T05:37Z 采集结果：
+2026-07-16T05:54Z 成功切换后采集结果：
 
 - API、Account、Orders、Market Data、Risk、Strategy、Simulation、Strategy Spec：HTTP 200 / status ok；
 - Market Data：provider/indexer/IB/streams 均为 true，stale stream=0；
-- Broker Runner `/healthz`：ok；`/readyz`：ready、adapter=`ibkr_paper`、connected=true；
-- Runner manifest：adapter_id=`ibkr_paper`，environment=`PAPER`；
+- Broker Runner `/healthz`：ok；`/readyz`：ready、adapter=`sim`、connected=true；
+- Runner manifest：adapter_id=`sim`，environment=`SIMULATED`；
 - API Redis、database、queues、Redis pub/sub forwarder 均健康；
 - UI WebSocket 显示已连接；
-- active profile、selector 与 Runner manifest 一致。
+- active profile、Redis selection、selector 与 Runner manifest 一致。
 
 所有 frontend/API 重启均通过 service-watchdog HTTP action 完成，没有由业务容器直接调用 Docker API/CLI。
 
 ## 7. 审批边界
 
 - 首次 UI 功能启用：已执行；
-- 首次 UI 真实 switch 请求：已执行，安全 blocked，未发生 adapter 变更；
-- 强制停止运行中的 Strategy Spec deployment：未授权、未执行；
+- 首次 UI 真实 switch：已执行并 completed；此前 blocked 路径也已验证；
+- Strategy Spec deployment：由人工停止后继续验证，Codex 未强制停止；
 - override/recover/clear gate：未执行；
 - Public 安装器：未修改；
 - adapters 远程 push、package/release、生产 provider 激活：未执行；
 - UI 开关当前保持 true；
-- active adapter 当前保持 `ibkr_paper`。
-
-若需要验证 `completed` 成功路径，必须先由人工停止当前运行中的 Strategy Spec deployment，再重新执行一次新的 UI 操作；不得复用本次 idempotency key，也不得绕过 preflight。
+- active adapter 当前为 `sim`。

@@ -1,6 +1,6 @@
 # Phase 6 顶部栏 Broker Adapter Selector 部署与运行手册
 
-> 状态：`UI_ENABLED_BLOCKED_SWITCH_PATH_VERIFIED`
+> 状态：`UI_ENABLED_SUCCESSFUL_SWITCH_VERIFIED`
 > 日期：2026-07-16
 > UI 源码与默认关闭配置已完成；watchdog 已加载固定 frontend allowlist，并完成默认关闭 restart
 
@@ -174,5 +174,7 @@ docs/broker_runner/phase-6-verification-report.md
 - 菜单顺序、确认/取消、键盘 ArrowDown/Escape、焦点恢复均通过；
 - 主 API 已加入完整 broker switch WebSocket allowlist；blocked terminal 能实时结束“切换中”，没有 operation polling；
 - 已从 UI 提交 `ibkr_paper → sim` 真实请求，operation `bsw_241565e5abce4a4cbab6b047b3ff3835` 被 `broker_switch_deployment_running` 安全阻断；
-- 未使用 override，selection 仍为 `ibkr_paper`、Runner identity 一致、gate=false；
-- 若要验证 completed 路径，必须另行人工停止当前 Strategy Spec deployment 后使用新的 UI 操作和 idempotency key。
+- 人工停止 Strategy Spec deployment 后，使用新的 UI 操作和 idempotency key 再次提交 `ibkr_paper → sim`；
+- operation `bsw_39c71e0f313c4d6080ee07b61e06d846` 最终为 `completed`，blockers 为空、未使用 override；
+- selection、Runner identity 和页面 selector 均为 `sim`，gate=false；API、Account、Orders、Market Data、Risk、Strategy、Strategy Spec 和 Runner 健康检查全部通过；
+- WebSocket 成功终态和页面刷新后的 REST reconciliation 均通过，浏览器无 warning/error。
