@@ -27,10 +27,71 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowRunState,
     StrategyStudioWorkflowValidationIssue,
 )
+from src.strategy_studio_service.market_data_query_client import (
+    StudioMarketDataQueryClient,
+)
 
 
 class StrategyStudioWorkflowEngine(_CommonStrategyStudioWorkflowEngine):
     """Strategy Studio schema adapter for the canonical common runtime."""
+
+    def __init__(
+        self,
+        *,
+        market_data_query_client: StudioMarketDataQueryClient | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._market_data_query_client = market_data_query_client
+
+    def update_market_data_query_client(
+        self,
+        client: StudioMarketDataQueryClient | None,
+    ) -> None:
+        self._market_data_query_client = client
+
+    async def _load_bars_from_api(
+        self,
+        *,
+        symbol: str | None,
+        timeframe: str,
+        start: Any,
+        end: Any,
+        source: str | None = "cache",
+    ) -> list[dict[str, Any]]:
+        del source
+        return await self._load_cloud_bars(symbol, timeframe, start, end)
+
+    async def _load_bars_from_local_cache(
+        self,
+        *,
+        symbol: str | None,
+        timeframe: str,
+        start: Any,
+        end: Any,
+        use_latest_cached_history: bool = False,
+    ) -> list[dict[str, Any]]:
+        del use_latest_cached_history
+        return await self._load_cloud_bars(symbol, timeframe, start, end)
+
+    async def _load_cloud_bars(
+        self,
+        symbol: str | None,
+        timeframe: str,
+        start: Any,
+        end: Any,
+    ) -> list[dict[str, Any]]:
+        client = self._market_data_query_client
+        if client is None or not symbol:
+            return []
+        return await client.fetch_bars(
+            symbol,
+            timeframe,
+            start=start,
+            end=end,
+            adjustment_view="qfq_split",
+            require_complete_coverage=True,
+        )
 
     def validate(self, workflow: Any) -> list[StrategyStudioWorkflowValidationIssue]:
         if getattr(self, "_return_common_validation_issues", False):

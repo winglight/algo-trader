@@ -64,6 +64,7 @@ from src.common.strategy_semantics import (
 )
 from src.common.service_channels import SPEC_CHANNEL_DEFAULTS
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
+from .market_data_query_client import StudioMarketDataQueryClient
 from src.common.node_semantics_registry import (
     UNIMPLEMENTED_EE_SPEC_SETTINGS,
     UNIMPLEMENTED_ORDER_SPEC_SETTINGS,
@@ -793,6 +794,7 @@ class StrategyStudioService:
         llm_service: LlmService | None = None,
         audit_reporter: AuditEventReporter | None = None,
         market_data_client: MarketDataServiceClient | None = None,
+        market_data_query_client: StudioMarketDataQueryClient | None = None,
         bundle_signature_key_id: str = "studio-default",
         bundle_signature_secret: str = "strategy-studio-dev-signing-secret",
         coded_signal_execution_mode: str = "in_process",
@@ -820,6 +822,7 @@ class StrategyStudioService:
         self._llm_service = llm_service
         self._audit_reporter = audit_reporter
         self._market_data_client = market_data_client
+        self._market_data_query_client = market_data_query_client
         self._coded_signal_execution_mode = (coded_signal_execution_mode or "in_process").strip().lower()
         self._stage_jobs: dict[str, _StageJobState] = {}
         self._stage_job_tasks: dict[str, asyncio.Task[None]] = {}
@@ -849,6 +852,7 @@ class StrategyStudioService:
         self._worker_pool_next_index = 1
         self._workflow_engine = StrategyStudioWorkflowEngine(
             market_data_client=market_data_client,
+            market_data_query_client=market_data_query_client,
             workflow_resolver=self._load_workflow_definition_for_engine,
             run_recorder=self._record_nested_workflow_run,
             event_emitter=self._record_workflow_event,
@@ -988,6 +992,15 @@ class StrategyStudioService:
     ) -> None:
         self._market_data_client = market_data_client
         setattr(self._workflow_engine, "_market_data_client", market_data_client)
+
+    def update_market_data_query_client(
+        self,
+        market_data_query_client: StudioMarketDataQueryClient | None,
+    ) -> None:
+        self._market_data_query_client = market_data_query_client
+        self._workflow_engine.update_market_data_query_client(
+            market_data_query_client
+        )
 
     def list_workflow_contexts(self) -> StrategyStudioWorkflowContextListResponse:
         raise RuntimeError("Strategy Studio context entities have been removed")

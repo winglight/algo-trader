@@ -78,6 +78,7 @@ from .research_service import StudioResearchService
 from .monte_carlo_api import router as monte_carlo_router
 from .monte_carlo_repository import StudioMonteCarloRepository
 from .monte_carlo_runner import StudioMonteCarloRunner
+from .market_data_query_client import StudioMarketDataQueryClient
 from .monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
 from .notification_channels import (
     STUDIO_NOTIFICATIONS_REDIS_CHANNEL,
@@ -351,6 +352,7 @@ def create_app(
         llm_log_store: LlmLogStore | None = None
         notification_dispatcher: NotificationDispatcher | None = None
         market_data_client: MarketDataServiceClient | None = None
+        market_data_query_client: StudioMarketDataQueryClient | None = None
         registrar: ServiceRegistrar | None = None
         simulation_runner: StudioSimulationRunner | None = None
         monte_carlo_runner: StudioMonteCarloRunner | None = None
@@ -529,12 +531,24 @@ def create_app(
                     base_url_resolver=endpoint.resolve if endpoint is not None else None,
                 )
 
+            def _market_data_query_client_factory(
+                resolver: ServiceConfigResolver,
+            ) -> StudioMarketDataQueryClient:
+                endpoint = resolver.endpoint
+                return StudioMarketDataQueryClient(
+                    "",
+                    service_secret=settings.cloud_service_shared_secret or "",
+                    timeout=settings.market_data_request_timeout,
+                    redis_manager=redis_manager,
+                    base_url_resolver=endpoint.resolve if endpoint is not None else None,
+                )
+
             async def _bind_discovered_clients(
                 discovery: object | None,
                 clients: Mapping[str, object],
                 _resolvers: Mapping[str, ServiceConfigResolver],
             ) -> None:
-                nonlocal market_data_client
+                nonlocal market_data_client, market_data_query_client
                 candidate = clients.get("market_data_client")
                 if isinstance(candidate, MarketDataServiceClient):
                     market_data_client = candidate
@@ -542,6 +556,21 @@ def create_app(
                     service_obj = getattr(app.state, "strategy_studio_service", None)
                     if isinstance(service_obj, StrategyStudioService):
                         service_obj.update_market_data_client(candidate)
+                query_candidate = clients.get("market_data_query_client")
+                if isinstance(query_candidate, StudioMarketDataQueryClient):
+                    market_data_query_client = query_candidate
+                    app.state.market_data_query_client = query_candidate
+                    for state_attr in (
+                        "strategy_studio_backtest_runner",
+                        "strategy_studio_simulation_runner",
+                    ):
+                        runner = getattr(app.state, state_attr, None)
+                        updater = getattr(runner, "update_market_data_query_client", None)
+                        if callable(updater):
+                            updater(query_candidate)
+                    service_obj = getattr(app.state, "strategy_studio_service", None)
+                    if isinstance(service_obj, StrategyStudioService):
+                        service_obj.update_market_data_query_client(query_candidate)
                 app.state.service_discovery = discovery
 
             client_bootstrap = DiscoveredServiceClientBootstrap(
@@ -555,6 +584,12 @@ def create_app(
                         state_attr="market_data_client",
                         factory=_market_data_client_factory,
                         metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"),
+                    ),
+                    DiscoveredServiceClientSpec(
+                        service_name="studio-market-data",
+                        state_attr="market_data_query_client",
+                        factory=_market_data_query_client_factory,
+                        metadata_keys=("rest_base_url", "api_url", "url"),
                     ),
                 ),
                 on_update=_bind_discovered_clients,
@@ -580,6 +615,7 @@ def create_app(
                 llm_service=llm_service,
                 audit_reporter=audit_reporter,
                 market_data_client=market_data_client,
+                market_data_query_client=market_data_query_client,
                 bundle_signature_key_id=settings.bundle_signature_key_id,
                 bundle_signature_secret=settings.bundle_signature_secret,
                 coded_signal_execution_mode=coded_signal_execution_mode,
@@ -606,6 +642,7 @@ def create_app(
                 repository=backtest_repository,
                 notification_manager=notification_manager,
                 publisher=publisher,
+                market_data_query_client=market_data_query_client,
             )
             await backtest_runner.initialize()
             app.state.strategy_studio_backtest_runner = backtest_runner
@@ -686,6 +723,7 @@ def create_app(
                 monte_carlo_repository=monte_carlo_repository,
                 notification_manager=notification_manager,
                 publisher=publisher,
+                market_data_query_client=market_data_query_client,
             )
             async def _report_simulation_credit_terminal(run_id: str, request: Any, status: str, error: str | None) -> None:
                 await report_credit_terminal_failure(

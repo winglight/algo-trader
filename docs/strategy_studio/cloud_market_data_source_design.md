@@ -775,9 +775,14 @@ dataset_latest
 explicit_timestamp
 ```
 
-回测默认使用 `query_end`：只应用 `effectiveAt <= query.end` 的 corporate action，不使用回测窗口结束后的拆股或合股。这样可以避免今天新增的拆股/合股事件改变一个截止在更早日期的历史回测输入。
+Studio 的 `qfq_split` 默认使用 `dataset_latest`：每次新拆股或合股生效后，
+所有更早的历史价格都会按最新 share-ratio factor 重新投影。这符合平台
+“统一前复权数据”的语义，也意味着相同历史区间在新的 corporate action
+生效后会得到新的 `adjustmentVersion`。
 
-`dataset_latest` 只适合当前图表和研究，不适合要求 point-in-time 的回测比较。
+要求历史时点不被后续拆股或合股改变的研究必须显式使用
+`explicit_timestamp` 或 `point_in_time_raw`，不能借用默认 `qfq_split`。
+`query_end` 仅作为显式的 point-in-time 复权锚点保留，不再是默认行为。
 
 对于绝对价格阈值高度敏感、不能接受任何后见复权的策略，使用 `point_in_time_raw`：Query Service 返回 raw bars 和 corporate action event，runner 在事件生效时调整状态。
 
@@ -1721,17 +1726,26 @@ Cloud Admin Page
 - 下次执行时间预览。
 
 schedule 配置保存在 MariaDB，不直接让浏览器编辑
-`SERVICE_WATCHDOG_SCHEDULED_JOBS` 环境变量。生产环境需要给 watchdog 增加受保护的动态 job 配置接口，或提供等价的配置 reconciliation 接口：
+`SERVICE_WATCHDOG_SCHEDULED_JOBS` 环境变量。`studio-market-data` 将固定结构的
+HTTP job 发布到 Cloud Redis 的
+`cloud:studio-md:watchdog:schedules`；`service-watchdog` 每个检查周期动态加载并
+与静态 bootstrap jobs 合并，因此计划修改不要求重启 watchdog。
+watchdog 成功加载后写入
+`cloud:studio-md:watchdog:schedules:status`（短 TTL）；管理页面只有看到该
+applied 状态才显示 `applied`，否则显示 `out_of_sync`。
 
 ```text
-GET    /watchdog/scheduled-jobs
-PUT    /watchdog/scheduled-jobs/{name}
-DELETE /watchdog/scheduled-jobs/{name}
-POST   /watchdog/scheduled-jobs/{name}/trigger
-GET    /watchdog/scheduled-jobs/{name}/runs
+MariaDB desired schedule
+    -> studio-market-data 校验并生成固定内部 URL
+    -> Redis cloud:studio-md:watchdog:schedules
+    -> service-watchdog 动态加载
+    -> POST /internal/ingestion/jobs/<jobType>/trigger
 ```
 
-这些接口只接受 Cloud Platform 或 `studio-market-data` 的可信 service secret。watchdog 将动态配置持久化到自身 state/config store，重启后恢复；环境变量中的 job 只作为 bootstrap 默认值。
+动态 job 不能携带任意 URL 或 shell command；目标 URL 由后端根据 job type
+生成，并使用 Cloud service secret。MariaDB 是 desired configuration 的持久
+来源，Redis 是 watchdog applied configuration 的分发副本；watchdog 重启后
+重新加载 Redis，环境变量中的 job 只作为 bootstrap 默认值。
 
 页面显示两类状态：
 
@@ -3034,3 +3048,38 @@ Strategy Studio 和 Studio Market Data 分别依赖共享协议，不互相导�
 27. 指数期货历史回填沿用主程序 backfill 语义：以每个 `chunk.end` 为参考，选择不早于该时间的最近季度到期合约。
 28. 非指数期货使用 provider/exchange 合约日历选择最近真实到期日，禁止套用指数期货第三个周五公式。
 29. Cloud Studio 按新数据服务、Cloud 数据库、Gateway、管理前端、Strategy Studio runner、watchdog 和共享 Redis/query 协议分阶段改造。
+
+## 23. 实施落点
+
+当前实现按本文边界落在以下位置：
+
+```text
+cloud/backend/src/cloud_market_data/       独立数据服务、provider、query、Redis、复权
+cloud/frontend/src/components/
+  MarketDataAdminPage.tsx                  Cloud 管理后台五标签页
+cloud/backend/src/cloud_gateway/routes/
+  proxy.py                                 管理入口经 Cloud Gateway 转发
+cloud/data/cloud_platform.sql              Cloud Catalog/Job/Schedule/Action/Contract 表
+cloud/docker/docker-compose.cloud-platform.yml
+                                            Cloud 服务与 watchdog 部署
+src/strategy_studio_service/
+  market_data_query_client.py              Arrow/Redis key 分批消费客户端
+  workflow_engine.py                       Cloud Studio run 查询适配
+  backtest_runner.py                       回测统一查询
+  simulation_runner.py                     模拟统一查询
+tools/service_watchdog.py                  Redis 动态 schedule 加载与 applied 状态
+```
+
+实施约束保持如下：
+
+- 新服务只使用 `cloud/data/studio-market-data`；
+- 不扫描、导入、迁移或回退到主程序 `data/market-data`；
+- Parquet 目录固定为
+  `bars/<instrumentId>/bar_<timeframe>`；
+- raw OHLCV 月文件保持兼容字段，corporate action 和 futures contract
+  segment 独立版本化；
+- `qfq_split` 使用最新已生效拆股/合股事件，因此新事件会改变此前全部
+  历史投影；raw 文件不重写；
+- Query Session、page cache、content-addressed Arrow payload 和 lease
+  使用 Cloud Redis，并允许消费者直接取得 Redis key；
+- run/backtest/simulation 不再自行打开 Cloud Parquet 文件。

@@ -41,10 +41,10 @@ from src.common.strategy_semantics import (
 )
 from src.common.strategy_semantics.signal_rule_engine_dsl import SignalRuleEngineDslError
 from src.common.strategy_semantics.indicators import atr_series as _shared_atr_series
-from src.market_data.storage import HistoricalDataProvider
 from src.risk.pre_entry import evaluate_pre_entry_trend_risk
 
 from .notification_channels import STUDIO_NOTIFICATIONS_REDIS_CHANNEL
+from .market_data_query_client import StudioMarketDataQueryClient
 from .backtest_schemas import (
     StudioBacktestBatchCreateRequest,
     StudioBacktestBatchPreviewRequest,
@@ -227,11 +227,13 @@ class StudioBacktestRunner:
         *,
         notification_manager: Any | None = None,
         publisher: Any | None = None,
+        market_data_query_client: StudioMarketDataQueryClient | None = None,
     ) -> None:
         self._studio_service = studio_service
         self._repository = repository
         self._notification_manager = notification_manager
         self._publisher = publisher
+        self._market_data_query_client = market_data_query_client
         self._runs: dict[str, _RunState] = {}
         self._run_semaphore = asyncio.Semaphore(self._configured_concurrency())
         self._bars_cache: dict[str, list[dict[str, Any]]] = {}
@@ -255,6 +257,12 @@ class StudioBacktestRunner:
         callback: Callable[[str, StudioBacktestRunCreateRequest], Awaitable[None]] | None,
     ) -> None:
         self._completion_callback = callback
+
+    def update_market_data_query_client(
+        self,
+        client: StudioMarketDataQueryClient | None,
+    ) -> None:
+        self._market_data_query_client = client
 
     def set_credit_terminal_callback(
         self,
@@ -1282,7 +1290,7 @@ class StudioBacktestRunner:
                     await loading_heartbeat
             if not bars:
                 raise ValueError(
-                    "No historical bars available in data/market-data for the requested symbol/timeframe/date range."
+                    "No historical bars are available from studio-market-data for the requested symbol/timeframe/date range."
                 )
             state.bars = bars
             state.summary.total_bars = len(bars)
@@ -2845,65 +2853,30 @@ class StudioBacktestRunner:
             if target_symbol != request.symbols[0] or target_timeframe != request.timeframe:
                 raise ValueError("uploaded_dataset backtests can only satisfy the primary symbol/timeframe.")
             return self._load_uploaded_bars(request.data_source, load_start, load_end)
-        if request.data_source.type == "studio_cache":
-            key = self._bars_cache_key(
-                request,
-                symbol=target_symbol,
-                timeframe=target_timeframe,
-                start_time=load_start,
-                end_time=load_end,
-            )
-            cached = self._bars_cache.get(key)
-            if cached is not None:
-                return cached
-            bars = await asyncio.to_thread(
-                self._load_cached_bars,
-                request,
-                symbol=target_symbol,
-                timeframe=target_timeframe,
-                start_time=load_start,
-                end_time=load_end,
-            )
-            self._bars_cache[key] = bars
-            return bars
-        return []
-
-    def _load_cached_bars(
-        self,
-        request: StudioBacktestRunCreateRequest,
-        *,
-        symbol: str | None = None,
-        timeframe: str | None = None,
-        start_time: datetime | None = None,
-        end_time: datetime | None = None,
-    ) -> list[dict[str, Any]]:
-        target_symbol = str(symbol or request.symbols[0]).strip().upper()
-        target_timeframe = str(timeframe or request.timeframe).strip()
-        provider = HistoricalDataProvider(request.data_source.root_path)
-        records = asyncio.run(
-            provider.fetch_bars(
-                target_symbol,
-                timeframe=f"bar_{target_timeframe}",
-                start=start_time or request.start_time,
-                end=end_time or request.end_time,
-            )
+        key = self._bars_cache_key(
+            request,
+            symbol=target_symbol,
+            timeframe=target_timeframe,
+            start_time=load_start,
+            end_time=load_end,
         )
-        bars: list[dict[str, Any]] = []
-        for item in records:
-            timestamp = item.get("timestamp")
-            if isinstance(timestamp, str):
-                timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-            if isinstance(timestamp, datetime):
-                bars.append(
-                    {
-                        "timestamp": timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=UTC),
-                        "open": float(item.get("open") or 0),
-                        "high": float(item.get("high") or 0),
-                        "low": float(item.get("low") or 0),
-                        "close": float(item.get("close") or 0),
-                        "volume": float(item.get("volume") or 0),
-                    }
-                )
+        cached = self._bars_cache.get(key)
+        if cached is not None:
+            return cached
+        client = self._market_data_query_client
+        if client is None:
+            raise ValueError(
+                "studio-market-data query client is unavailable; direct Parquet reads are disabled."
+            )
+        bars = await client.fetch_bars(
+            target_symbol,
+            target_timeframe,
+            start=load_start,
+            end=load_end,
+            adjustment_view="qfq_split",
+            require_complete_coverage=request.data_source.require_complete_coverage,
+        )
+        self._bars_cache[key] = bars
         return bars
 
     def _bars_cache_key(

@@ -78,7 +78,7 @@ class SourceMarketBarsNode(_RunnerBackedNode):
         nodeType="source.market_bars",
         title="Market Bars",
         category="source",
-        description="读取内联 bars 或通过 market_data_service / Parquet 拉取历史 K 线。",
+        description="读取内联 bars 或通过 Cloud Studio Market Data 查询服务分批拉取历史 K 线。",
         inputKeys=[],
         configSchema={"required": ["symbol", "timeframe"]},
         uiSchema={"fields": [

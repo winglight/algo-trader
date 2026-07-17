@@ -24,9 +24,9 @@ class StudioBacktestBar(BaseModel):
 class StudioBacktestDataSource(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 
-    type: Literal["studio_cache", "market_data_service", "uploaded_dataset"] = "studio_cache"
+    type: Literal["studio_cache", "market_data_service", "uploaded_dataset"] = "market_data_service"
     dataset_id: str | None = Field(default=None, alias="datasetId")
-    root_path: str = Field(default="data/market-data", alias="rootPath")
+    root_path: str | None = Field(default=None, alias="rootPath")
     require_complete_coverage: bool = Field(default=True, alias="requireCompleteCoverage")
     bars: list[StudioBacktestBar] = Field(default_factory=list)
 

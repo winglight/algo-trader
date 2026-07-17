@@ -2257,7 +2257,7 @@ export default function StudioBacktestsPage({
         ...buildExitEnginePayload(exitType, form, form.workflowId, form.timeframe)
       },
       parameters: { workflowVariables: {} },
-      dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
+      dataSource: { type: 'market_data_service', requireCompleteCoverage: true },
       execution: { initialCash: Number(form.initialCash), defaultQuantity: Number(form.defaultQuantity || 1), commissionModel: form.commissionModel, flattenAtEnd: true },
       risk: { enabled: false }
     }));
@@ -2287,7 +2287,7 @@ export default function StudioBacktestsPage({
       timeframe: form.timeframe,
       timeframes: form.timeframes,
       ...backtestWindowFromDates(form.startTime, form.endTime),
-      dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
+      dataSource: { type: 'market_data_service', requireCompleteCoverage: true },
       execution: { initialCash: Number(form.initialCash), defaultQuantity: Number(form.defaultQuantity || 1), commissionModel: form.commissionModel, flattenAtEnd: true },
       risk: { enabled: false },
       exitEngine: buildExitEnginePayload(exitType, form, form.workflowId, form.timeframe)
@@ -3402,7 +3402,7 @@ export default function StudioBacktestsPage({
             <div className={styles.cardHeader}>
               <div>
                 <div className={styles.cardTitle}>Create Backtest</div>
-                <p className={styles.subtitle}>Uses local K-line cache under data/market-data.</p>
+                <p className={styles.subtitle}>Uses the Cloud Studio Market Data service with bounded chunk delivery.</p>
               </div>
               <button className={styles.secondaryButton} type="button" onClick={() => setModalOpen(false)}>
                 Close

@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,6 +34,7 @@ from src.common.market_hours import is_market_open
 from src.common.license_state import LocalLicenseManager
 from src.common.runtime_control import DockerRuntimeController
 from tools.service_scheduler import (
+    ScheduledHttpJob,
     ScheduledJobState,
     parse_scheduled_jobs,
     restore_job_states,
@@ -2605,6 +2606,76 @@ async def _restore_license_state_from_redis_cache() -> bool:
         await client.aclose()
 
 
+async def _load_dynamic_scheduled_jobs_from_redis() -> list[ScheduledHttpJob] | None:
+    redis_url = str(os.getenv("REDIS_URL") or "").strip()
+    key = str(
+        os.getenv("SERVICE_WATCHDOG_DYNAMIC_SCHEDULE_KEY")
+        or "cloud:studio-md:watchdog:schedules"
+    ).strip()
+    status_key = str(
+        os.getenv("SERVICE_WATCHDOG_DYNAMIC_SCHEDULE_STATUS_KEY")
+        or "cloud:studio-md:watchdog:schedules:status"
+    ).strip()
+    if not redis_url or not key:
+        return None
+    try:
+        from redis import asyncio as redis_asyncio
+    except Exception:
+        return None
+    client = redis_asyncio.from_url(redis_url, decode_responses=True)
+    try:
+        raw = await client.get(key)
+        if raw is None:
+            return []
+        jobs = parse_scheduled_jobs(raw)
+        service_secret = str(os.getenv("CLOUD_SERVICE_SHARED_SECRET") or "").strip()
+        if service_secret:
+            jobs = [
+                replace(
+                    job,
+                    headers={
+                        **job.headers,
+                        "x-cloud-service-secret": service_secret,
+                    },
+                )
+                if job.name.startswith("studio-market-data:")
+                else job
+                for job in jobs
+            ]
+        if status_key:
+            await client.set(
+                status_key,
+                json.dumps(
+                    {
+                        "loadedAt": _utc_now().isoformat(),
+                        "jobs": [job.name for job in jobs],
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+                ex=300,
+            )
+        return jobs
+    except Exception as exc:
+        _log(f"failed to load dynamic scheduled jobs from Redis: {exc}")
+        return None
+    finally:
+        await client.aclose()
+
+
+def _merge_scheduled_jobs(
+    static_jobs: list[ScheduledHttpJob],
+    dynamic_jobs: list[ScheduledHttpJob],
+) -> list[ScheduledHttpJob]:
+    merged = {job.name: job for job in static_jobs}
+    merged.update({job.name: job for job in dynamic_jobs})
+    return [
+        job
+        for job in merged.values()
+        if job.name not in DISABLED_SCHEDULED_JOB_NAMES
+    ]
+
+
 def _license_allows_target_restart(target: ServiceTarget) -> bool:
     """Return whether watchdog may start/restart this local service.
 
@@ -3019,6 +3090,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     async def _loop() -> None:
+        active_scheduled_jobs = list(scheduled_jobs)
         next_strategy_stream_probe_at: float = 0.0
         last_ib_gateway_restart_at: datetime | None = None
         next_ib_gateway_restart_attempt_at: datetime | None = None
@@ -3050,6 +3122,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 states.setdefault(target_name, ServiceState()).seen_healthy = True
 
         while True:
+            dynamic_scheduled_jobs = await _load_dynamic_scheduled_jobs_from_redis()
+            if dynamic_scheduled_jobs is not None:
+                active_scheduled_jobs = _merge_scheduled_jobs(
+                    scheduled_jobs,
+                    dynamic_scheduled_jobs,
+                )
             restored_from_cache = await _restore_license_state_from_redis_cache()
             if restored_from_cache:
                 _log("restored local license state from the valid Redis lease cache")
@@ -3066,9 +3144,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 license_watchdog_suspended_last = True
                 if collector is not None:
                     await _flush_collector_events(collector)
-                if scheduled_jobs:
+                if active_scheduled_jobs:
                     await run_due_jobs(
-                        scheduled_jobs,
+                        active_scheduled_jobs,
                         scheduled_job_states,
                         logger=_log,
                     )
@@ -3162,9 +3240,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         _log(str(ib_result.get("detail")))
             if collector is not None:
                 await _flush_collector_events(collector)
-            if scheduled_jobs:
+            if active_scheduled_jobs:
                 await run_due_jobs(
-                    scheduled_jobs,
+                    active_scheduled_jobs,
                     scheduled_job_states,
                     logger=_log,
                 )

@@ -32,12 +32,12 @@ from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
     trend_bias_context_at as _shared_trend_bias_context_at,
 )
-from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
 from src.risk.pre_entry import evaluate_pre_entry_trend_risk
 from src.sim_service.schemas import SimEstimateRequest
 from src.sim_service.service import SimulationService
 
 from .notification_channels import STUDIO_NOTIFICATIONS_REDIS_CHANNEL
+from .market_data_query_client import StudioMarketDataQueryClient
 from .monte_carlo_repository import StudioMonteCarloRepository
 from .monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
 from .simulation_repository import StudioSimulationRepository
@@ -285,6 +285,7 @@ class StudioSimulationRunner:
         monte_carlo_repository: StudioMonteCarloRepository | None = None,
         notification_manager: Any | None = None,
         publisher: Any | None = None,
+        market_data_query_client: StudioMarketDataQueryClient | None = None,
     ) -> None:
         self._studio_service = studio_service
         self._repository = repository
@@ -293,6 +294,7 @@ class StudioSimulationRunner:
         self._monte_carlo_repository = monte_carlo_repository
         self._notification_manager = notification_manager
         self._publisher = publisher
+        self._market_data_query_client = market_data_query_client
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._worker_processes: dict[str, subprocess.Popen[Any]] = {}
         self._worker_container_names: dict[str, str] = {}
@@ -313,6 +315,12 @@ class StudioSimulationRunner:
         callback: Callable[[str, StudioSimulationRunCreateRequest], Awaitable[None]] | None,
     ) -> None:
         self._completion_callback = callback
+
+    def update_market_data_query_client(
+        self,
+        client: StudioMarketDataQueryClient | None,
+    ) -> None:
+        self._market_data_query_client = client
 
     def set_credit_terminal_callback(
         self,
@@ -1526,7 +1534,12 @@ class StudioSimulationRunner:
         for subscription in subscriptions:
             key = (subscription.symbol, subscription.timeframe)
             if key not in bars_by_key:
-                bars = await asyncio.to_thread(self._load_cached_bars, subscription.symbol, subscription.timeframe, load_start_by_key[key], request.end_time)
+                bars = await self._load_cached_bars(
+                    subscription.symbol,
+                    subscription.timeframe,
+                    load_start_by_key[key],
+                    request.end_time,
+                )
                 if not bars:
                     raise ValueError(f"No historical bars available for {subscription.symbol} {subscription.timeframe}.")
                 bars_by_key[key] = bars
@@ -1577,7 +1590,7 @@ class StudioSimulationRunner:
                 "scope": _STAGE_SCOPES["historical_data_load"],
             },
             diagnostics={
-                "source": "HistoricalDataProvider",
+                "source": "studio-market-data",
                 "coverage": coverage,
                 "coverageWarnings": coverage_warnings,
                 "primaryBars": len(primary_bars),
@@ -2440,34 +2453,26 @@ class StudioSimulationRunner:
             return value * 3600
         return value * 86400
 
-    def _load_cached_bars(self, symbol: str, timeframe: str, start: datetime, end: datetime) -> list[dict[str, Any]]:
-        base_path = os.environ.get("MARKET_DATA_PERSISTENCE_BASE_PATH", "data/market-data").strip() or "data/market-data"
-        bars_subdir = os.environ.get("MARKET_DATA_PERSISTENCE_BARS_SUBDIR", "").strip()
-        if bars_subdir:
-            base_path = os.path.join(base_path, bars_subdir)
-        provider = HistoricalDataProvider(base_path=base_path)
-        try:
-            records = asyncio.run(provider.fetch_bars(symbol, timeframe, start=start, end=end))
-        except DataUnavailableError as exc:
-            raise ValueError(str(exc)) from exc
-        bars: list[dict[str, Any]] = []
-        for item in records:
-            timestamp = self._parse_dt(item.get("timestamp"))
-            if timestamp is None:
-                continue
-            bars.append(
-                {
-                    "symbol": item.get("symbol", symbol),
-                    "timestamp": timestamp,
-                    "time": timestamp,
-                    "open": float(item.get("open") or 0.0),
-                    "high": float(item.get("high") or 0.0),
-                    "low": float(item.get("low") or 0.0),
-                    "close": float(item.get("close") or 0.0),
-                    "volume": float(item.get("volume") or 0.0),
-                }
+    async def _load_cached_bars(
+        self,
+        symbol: str,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+    ) -> list[dict[str, Any]]:
+        client = self._market_data_query_client
+        if client is None:
+            raise ValueError(
+                "studio-market-data query client is unavailable; direct Parquet reads are disabled."
             )
-        return bars
+        return await client.fetch_bars(
+            symbol,
+            timeframe,
+            start=start,
+            end=end,
+            adjustment_view="qfq_split",
+            require_complete_coverage=True,
+        )
 
     def _normalize_signals(
         self,
