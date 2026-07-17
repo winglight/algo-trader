@@ -26,6 +26,7 @@ soak 范围已批准。Phase 8 正在执行；在完成收盘后归零、全量�
 - 修复 Market Data cooldown 恢复持有 Broker Runner restart lock 时递归进入有序恢复造成的自死锁；
 - 补齐 broker runtime control-plane OpenAPI summary 和响应 schema；
 - 修复 adapter 切换时跨账户比较资金量导致的全局风控误暂停：Broker Runner 在 HTTP/推送账户摘要中透传唯一 adapter 身份，Risk 的资金基线、回撤和暂停状态按 adapter/account fingerprint 隔离，Orders 只读取当前 adapter 的作用域并在作用域缺失时 fail-closed。
+- 修复 Public installer 的 middleware 隔离持久化：`middle/.env` 与根 `.env` 使用相同 project、network、subnet、IP prefix 和 IB Gateway 容器名；watchdog 从最终候选配置读取 IB 容器名；最终访问 URL 从持久化 frontend port 计算，不再回落到 5173。
 
 ## 3. 独立栈基线
 
@@ -44,7 +45,7 @@ gate=false、核心依赖服务均 online。只读确认 Alpaca Paper 存在测�
 | 范围 | 结果 |
 | --- | --- |
 | Phase 8 driver unit tests | PASS，14 passed |
-| Public installer 组合矩阵与 Nginx | PASS，35 passed |
+| Public installer 组合矩阵与 Nginx | PASS，31 installer + 4 Nginx = 35 passed；包含 middleware 二次安装持久化专项回归 |
 | switch/orchestrator/Redis/gates | PASS，23 passed、1 environment skip |
 | Broker Runner | PASS，76 passed |
 | adapters packages | PASS，52 passed、1 optional SDK source-test skip；派生镜像真实 import 已验证 |
@@ -67,13 +68,13 @@ gate=false、核心依赖服务均 online。只读确认 Alpaca Paper 存在测�
 | C MNQ 能力拒绝 | 待执行 | 必须证明无远端/本地订单副作用 |
 | D AAPL/SPY 闭环 | 待市场窗口 | 每标的最多 1 股 |
 | E blocker 与 Alpaca→Sim | 待执行 | 禁止 position override |
-| F Sim→IBKR→Sim | 待执行 | 不发送 IBKR 订单 |
+| F Sim→IBKR→Sim | USER_WAIVED | 2026-07-17 用户明确取消 IB 测试：同一 IB 账户已在其他地点运行，本栈无法建立并发 Gateway 会话；profile 安装、selector 配置、独立容器/network/watchdog 映射已验证，不宣称连接或切换 PASS，不发送 IBKR 订单。本栈 Gateway 已通过 watchdog 停止。 |
 | G 故障注入与恢复 | PASS（自动隔离） | target restart/verify、dependent refresh、lease lost、store unavailable、rollback failure、manual recover 均为确定终态 |
 | H 完整交易日 soak | 待交易日结束 | 09:15–16:00 ET 加收盘后对账 |
 
 ## 6. 尚未执行与边界
 
-截至本记录，Phase 8 尚未发送新 Paper 订单，尚未执行正式 adapter switch 或 recovery。没有修改 Redis
+截至本记录，Phase 8 尚未发送新 Paper 订单，尚未执行正式 adapter switch 或 recovery。IBKR 真实连接与切换已按用户指示从本次验收中豁免。没有修改 Redis
 selection/gate，没有启用 position override，没有 Live/IBKR 订单，没有 push、release、GHCR 发布或默认
 开启 feature flag。
 

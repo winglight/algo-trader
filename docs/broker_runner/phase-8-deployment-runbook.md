@@ -6,6 +6,10 @@
 真实切换，AAPL/SPY 各 1 股 Paper 测试，确认既存 TSLA long=1 时卖出 1 股，以及隔离故障注入和
 完整 NYSE 常规交易日 soak。
 
+本次 2026-07-17 执行中，用户因同一 IB 账户已在其他地点运行而明确取消 IBKR 连接与切换测试。
+因此第 5 节步骤 6 不执行，报告标记 `USER_WAIVED` 而非 PASS；本地 IB Gateway 必须通过 watchdog
+保持停止，禁止为完成验收而抢占或中断外部会话。
+
 禁止 Live、IBKR 下单、position override、直接修改 Redis、默认开启 feature flag、push、release
 和镜像发布。运行中的服务重启必须使用 watchdog HTTP action，不能从业务服务或人工直接调用 Docker。
 
