@@ -1844,6 +1844,36 @@ async def test_market_bars_source_sorts_inline_bars_before_slicing_lookback() ->
 
 
 @pytest.mark.asyncio
+async def test_market_bars_node_timeframe_overrides_trigger_timeframe() -> None:
+    bars = _build_bars_from(datetime(2026, 6, 10, 14, 0, tzinfo=UTC), 60)
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="bars_1h",
+        type="source.market_bars",
+        title="1h Bars",
+        config={"symbol": "MNQ", "timeframe": "1h", "lookbackBars": 50},
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-multi-timeframe",
+        name="Multi Timeframe Test",
+        executionProfile={"symbol": "MNQ", "timeframe": "5m"},
+        nodes=[node],
+    )
+
+    output = await engine._execute_market_bars(  # noqa: SLF001
+        node,
+        {},
+        WorkflowExecutionContext(
+            workflow=workflow,
+            inputs={"bars_1h": bars},
+            variables={"runtimeMode": "backtest", "timeframe": "5m"},
+        ),
+    )
+
+    assert output["timeframe"] == "1h"
+
+
+@pytest.mark.asyncio
 async def test_market_bars_realtime_skips_stale_inline_bars() -> None:
     stale_bars = _build_bars_from(datetime(2026, 6, 10, 14, 0, tzinfo=UTC), 60)
     fresh_bars = _build_bars_from(datetime.now(UTC) - timedelta(minutes=60), 60)
