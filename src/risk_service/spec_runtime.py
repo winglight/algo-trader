@@ -145,6 +145,24 @@ def _normalize_token(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _normalize_position_opened_at(value: str | datetime | None) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        token = str(value).strip()
+        if not token:
+            return None
+        try:
+            parsed = datetime.fromisoformat(token.replace("Z", "+00:00"))
+        except ValueError:
+            return token
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
 def _record_activated_at_sort_key(record: SpecRuntimeRecord) -> datetime:
     token = _normalize_token(record.activated_at)
     if not token:
@@ -200,11 +218,17 @@ class SpecEEStateStore:
         quantity: float,
         avg_cost: float,
         side: str,
+        position_opened_at: str | datetime | None = None,
     ) -> bool:
+        entry_time = _normalize_position_opened_at(position_opened_at)
         return (
             existing.position.side == side
             and abs(existing.position.quantity - abs(float(quantity))) <= 1e-9
             and abs(existing.position.entry_price - float(avg_cost)) <= 1e-9
+            and (
+                entry_time is None
+                or _normalize_position_opened_at(existing.position.entry_time) == entry_time
+            )
         )
 
     @staticmethod
@@ -214,6 +238,7 @@ class SpecEEStateStore:
         quantity: float,
         avg_cost: float,
         side: str,
+        position_opened_at: str | datetime | None = None,
     ) -> EEContext:
         return EEContext(
             position=EEPosition(
@@ -221,6 +246,7 @@ class SpecEEStateStore:
                 side=side,
                 quantity=abs(float(quantity)),
                 entryPrice=float(avg_cost),
+                entryTime=_normalize_position_opened_at(position_opened_at),
             )
         )
 
@@ -265,6 +291,7 @@ class SpecEEStateStore:
         quantity: float,
         avg_cost: float,
         side: str | None,
+        position_opened_at: str | datetime | None = None,
         local_symbol: str | None = None,
         contract_id: int | None = None,
     ) -> EEContext:
@@ -281,6 +308,7 @@ class SpecEEStateStore:
             quantity=quantity,
             avg_cost=avg_cost,
             side=position_side,
+            position_opened_at=position_opened_at,
         ):
             return existing
         context = self._build_context(
@@ -288,6 +316,7 @@ class SpecEEStateStore:
             quantity=quantity,
             avg_cost=avg_cost,
             side=position_side,
+            position_opened_at=position_opened_at,
         )
         self._states[key] = context
         return context
@@ -301,6 +330,7 @@ class SpecEEStateStore:
         avg_cost: float,
         side: str | None,
         snapshot: Mapping[str, Any],
+        position_opened_at: str | datetime | None = None,
         local_symbol: str | None = None,
         contract_id: int | None = None,
     ) -> bool:
@@ -316,6 +346,7 @@ class SpecEEStateStore:
             quantity=quantity,
             avg_cost=avg_cost,
             side=position_side,
+            position_opened_at=position_opened_at,
         ):
             return False
         key = self._state_key(
@@ -345,6 +376,7 @@ class SpecEEStateStore:
         quantity: float,
         avg_cost: float,
         side: str | None,
+        position_opened_at: str | datetime | None = None,
         local_symbol: str | None = None,
         contract_id: int | None = None,
     ) -> EEContext:
@@ -354,6 +386,7 @@ class SpecEEStateStore:
             quantity=quantity,
             avg_cost=avg_cost,
             side=position_side,
+            position_opened_at=position_opened_at,
         )
         self._states[
             self._state_key(
@@ -573,6 +606,7 @@ def evaluate_exit_v2(
     state_store: SpecEEStateStore | None = None,
     holding_bars: int | None = None,
     holding_seconds: int | None = None,
+    position_opened_at: str | datetime | None = None,
     signal_action: str | None = None,
     signal_side: str | None = None,
     market_timeframe: str | None = None,
@@ -598,6 +632,7 @@ def evaluate_exit_v2(
             quantity=quantity,
             avg_cost=avg_cost,
             side=side,
+            position_opened_at=position_opened_at,
             local_symbol=local_symbol,
             contract_id=contract_id,
         )
@@ -608,6 +643,7 @@ def evaluate_exit_v2(
                 side="long" if str(side or ("long" if quantity >= 0 else "short")).lower() != "short" else "short",
                 quantity=abs(float(quantity)),
                 entryPrice=float(avg_cost),
+                entryTime=_normalize_position_opened_at(position_opened_at),
             )
         )
     )
@@ -624,6 +660,7 @@ def evaluate_exit_v2(
             quantity=quantity,
             avg_cost=avg_cost,
             side=side,
+            position_opened_at=position_opened_at,
             local_symbol=local_symbol,
             contract_id=contract_id,
         )

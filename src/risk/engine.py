@@ -61,6 +61,7 @@ class PositionRiskContext:
     market_price: float | None = None
     market_high: float | None = None
     market_low: float | None = None
+    market_timestamp: datetime | None = None
     unrealized_pnl: float | None = None
     realized_pnl: float | None = None
     account_equity: float | None = None

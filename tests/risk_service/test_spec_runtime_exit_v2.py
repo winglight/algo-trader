@@ -1081,6 +1081,73 @@ def test_exit_v2_missing_opened_at_resets_stale_profit_state() -> None:
     assert decision["explanation"]["mfePoints"] == 10
 
 
+def test_exit_v2_new_opened_at_replaces_same_price_position_state() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.lifecycle",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [],
+                    "profit": [
+                        {
+                            "ruleId": "trailing_stop.atr",
+                            "layer": "profit",
+                            "type": "trailingStop",
+                            "enabled": True,
+                            "params": {"activateAtRR": 1, "atrMultiplier": 1},
+                        }
+                    ],
+                },
+            },
+        }
+    )
+    state_store = SpecEEStateStore()
+    first_opened_at = "2026-07-17T06:35:01+00:00"
+    second_opened_at = "2026-07-17T09:40:02+00:00"
+
+    first = state_store.get_or_create(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=28706.805,
+        side="long",
+        position_opened_at=first_opened_at,
+    )
+    first.state = "ACTIVE"
+    first.state_metrics.mfe_points = 513.195
+    first.state_metrics.high_watermark = 29220.0
+
+    decision = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=28706.805,
+        market_price=28706.5,
+        atr=35.30357142857143,
+        side="long",
+        state_store=state_store,
+        holding_bars=0,
+        holding_seconds=0,
+        position_opened_at=second_opened_at,
+    )
+
+    assert decision["action"]["type"] == "NO_ACTION"
+    assert decision["explanation"]["mfePoints"] == 0
+    current = state_store.get_or_create(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=28706.805,
+        side="long",
+        position_opened_at=second_opened_at,
+    )
+    assert current is not first
+    assert current.position.entry_time == second_opened_at
+
+
 def test_exit_v2_partial_take_profit_explains_ladder_level() -> None:
     spec = ExitEngineSpec.model_validate(
         {

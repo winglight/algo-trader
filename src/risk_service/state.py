@@ -61,10 +61,13 @@ class PriceState:
     close: float | None = None
     high: float | None = None
     low: float | None = None
+    session_high: float | None = None
+    session_low: float | None = None
     mid_price: float | None = None
     spread: float | None = None
     volume: float | None = None
     timestamp: datetime | None = None
+    bar_timestamp: datetime | None = None
     latest_price: float | None = None
     latest_price_source: str | None = None
     local_symbol: str | None = None
@@ -315,14 +318,40 @@ class RiskStateStore:
         sec_type = _coerce_str(payload.get("sec_type"))
         normalization = self._resolve_normalization_context(symbol, sec_type, payload)
         incoming_daily_atr = _coerce_float(payload.get("daily_atr") or payload.get("dailyAtr"))
+        metadata = payload.get("metadata")
+        metadata_mapping = metadata if isinstance(metadata, Mapping) else {}
+        latest_price_source = _coerce_str(
+            payload.get("price_source")
+            or payload.get("priceSource")
+            or payload.get("latest_price_source")
+            or payload.get("latestPriceSource")
+        )
+        timeframe = _normalize_interval_token(
+            payload.get("timeframe")
+            or payload.get("interval")
+            or metadata_mapping.get("timeframe")
+            or metadata_mapping.get("interval")
+        )
+        is_bar_close = (
+            _coerce_bool(payload.get("is_bar_close") or payload.get("isBarClose")) is True
+            or str(latest_price_source or "").lower().startswith("bar_close")
+        )
+        raw_high = _normalize_price(payload.get("high"), normalization)
+        raw_low = _normalize_price(payload.get("low"), normalization)
+        has_bar_extremes = is_bar_close
+        payload_timestamp = _parse_datetime(payload.get("timestamp"))
         price = PriceState(
             symbol=symbol,
             bid=_normalize_price(payload.get("bid"), normalization),
             ask=_normalize_price(payload.get("ask"), normalization),
             last=_normalize_price(payload.get("last"), normalization),
             close=_normalize_price(payload.get("close"), normalization),
-            high=_normalize_price(payload.get("high"), normalization),
-            low=_normalize_price(payload.get("low"), normalization),
+            # IB ticker high/low are session-wide extrema.  They must never be
+            # interpreted as extrema reached after the current position opened.
+            high=raw_high if has_bar_extremes else None,
+            low=raw_low if has_bar_extremes else None,
+            session_high=None if has_bar_extremes else raw_high,
+            session_low=None if has_bar_extremes else raw_low,
             mid_price=_normalize_price(payload.get("mid_price"), normalization),
             spread=_normalize_price(payload.get("spread"), normalization),
             volume=_coerce_float(payload.get("volume")),
@@ -331,31 +360,22 @@ class RiskStateStore:
                 or payload.get("updated_at")
                 or payload.get("timestamp")
             ),
+            bar_timestamp=payload_timestamp if has_bar_extremes else None,
             latest_price=_normalize_price(
                 payload.get("price")
                 or payload.get("latest_price")
                 or payload.get("latestPrice"),
                 normalization,
             ),
-            latest_price_source=_coerce_str(
-                payload.get("price_source")
-                or payload.get("priceSource")
-                or payload.get("latest_price_source")
-                or payload.get("latestPriceSource")
-            ),
+            latest_price_source=latest_price_source,
             local_symbol=local_symbol,
             contract_id=contract_id,
             daily_atr=incoming_daily_atr,
             session_progress=_coerce_float(
                 payload.get("session_progress") or payload.get("sessionProgress")
             ),
-            timeframe=_normalize_interval_token(
-                payload.get("timeframe") or payload.get("interval")
-            ),
-            is_bar_close=_coerce_bool(
-                payload.get("is_bar_close") or payload.get("isBarClose")
-            )
-            is True,
+            timeframe=timeframe,
+            is_bar_close=is_bar_close,
         )
         async with self._lock:
             existing = self._find_price_locked(
@@ -409,6 +429,7 @@ class RiskStateStore:
             low=low,
             volume=_coerce_float(bar.get("volume")),
             timestamp=timestamp or datetime.now(timezone.utc),
+            bar_timestamp=timestamp,
             latest_price=close,
             latest_price_source="bar_close",
             timeframe=interval,
