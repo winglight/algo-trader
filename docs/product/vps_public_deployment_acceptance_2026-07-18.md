@@ -36,9 +36,9 @@ VPS 上可归入源代码的修改均先提交、推送，再同步部署机。�
 
 VPS 当前相关仓库版本：
 
-- 根仓库：`e6ee0432`
+- 根仓库：`main`（Public 部署基线 `e6ee0432`，并包含本文及后续状态提交）
 - Public 子仓库：`c3969fc`
-- Cloud 子仓库：`168a955`
+- Cloud 子仓库：`b3d2ba3`（固定地址 `168a955` 加缓存目录忽略规则）
 
 `/home/ubuntu/deploy_update.sh` 已替换为 `scripts/deploy/deploy_update_cloud.sh` 的部署副本。脚本使用 `ff-only` 更新根仓库和 Cloud 子仓库，只重建 Cloud compose 与 Caddy，不执行 reset/clean，也不更新 `/home/ubuntu/ati-local-runtime`。
 
