@@ -12,6 +12,7 @@ CURRENT_VERSION=""
 TAG="${IMAGE_TAG:-}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 BASE_IMAGE="${BASE_IMAGE:-}"
+BASE_IMAGE_EXPLICIT=0
 PUSH=1
 PRUNE_KEEP="${PRUNE_KEEP_VERSIONS:-1}"
 NO_PRUNE="${NO_PRUNE:-0}"
@@ -77,6 +78,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --base-image)
       BASE_IMAGE="$2"
+      BASE_IMAGE_EXPLICIT=1
       shift 2
       ;;
     --prune-keep)
@@ -113,7 +115,11 @@ if [ -n "$VERSION" ]; then
 elif [ -n "$CURRENT_VERSION" ]; then
   TAG="$(bump_patch "$CURRENT_VERSION")"
 fi
-BASE_IMAGE="${BASE_IMAGE:-ghcr.io/${OWNER}/algo-trader/algo-trader-base:latest}"
+if [ -n "$BASE_IMAGE" ]; then
+  BASE_IMAGE_EXPLICIT=1
+else
+  BASE_IMAGE="ghcr.io/${OWNER}/algo-trader/algo-trader-base:${TAG}"
+fi
 
 if [ -z "$TAG" ]; then
   echo "Image version is required. Pass --version <version>, --current-version <published-version>, or set IMAGE_TAG." >&2
@@ -155,6 +161,24 @@ fi
 BUILDER_NAME="${BUILDER_NAME:-algo-trader-public-builder}"
 docker buildx inspect "$BUILDER_NAME" >/dev/null 2>&1 || docker buildx create --name "$BUILDER_NAME" --use >/dev/null 2>&1 || docker buildx use default >/dev/null 2>&1 || true
 docker buildx inspect --bootstrap >/dev/null 2>&1 || true
+
+if [ "$BASE_IMAGE_EXPLICIT" -eq 0 ]; then
+  base_latest="ghcr.io/${OWNER}/algo-trader/algo-trader-base:latest"
+  echo "Building ${BASE_IMAGE} from the current Dockerfile.base"
+  base_args=(docker buildx build --platform "$PLATFORMS" -f docker/Dockerfile.base -t "$BASE_IMAGE")
+  if [ "$TAG" != "latest" ]; then
+    base_args+=(-t "$base_latest")
+  fi
+  if [ "$PUSH" -eq 1 ]; then
+    base_args+=(--push)
+  else
+    base_args+=(--load)
+  fi
+  base_args+=(.)
+  "${base_args[@]}"
+else
+  echo "Using explicitly supplied base image without rebuilding it: ${BASE_IMAGE}"
+fi
 
 services=(
   "backend|docker/Dockerfile"
