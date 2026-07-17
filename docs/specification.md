@@ -147,6 +147,8 @@
   - 每个 workflow 节点都必须遵循统一模式：先准备结构化 `dataContext`，再交给 `src/llm` 做分析；不得把“无数据的纯 LLM 生成”当成正式节点执行模式。
   - 当前服务最小接口集合包括：`GET /strategy-studio/workflow context`、`PUT /strategy-studio/workflow context`、`GET /strategy-studio/blueprints/default`、`GET /strategy-studio/options/capability`、`POST /strategy-studio/strategies/draft`、`POST /strategy-studio/signals/publish`、`POST /strategy-studio/stages/run`。
 - **Risk 服务**：执行仓位限制与止损/止盈策略（包含固定阈值与动态追踪），并将风险事件通知主程序。
+  - 账户净值基线、日内峰值、回撤、连续亏损、暂停窗口和暂停快照必须按 `broker adapter + broker account` 隔离；adapter 之间以及同一 adapter 的不同账户之间不得直接比较资金量或继承暂停状态。账户标识只允许以不可逆 fingerprint 进入 Redis key。
+  - Broker Runner 的账户摘要 HTTP 响应和账户摘要推送必须携带唯一 `BrokerAdapterId`；Risk 缺少 adapter/account 身份时不得更新资金基线。Orders 提交非减仓订单时只读取当前 manifest adapter 对应的风险作用域；作用域尚未由账户快照建立时必须以 `risk_global_scope_unavailable` fail-closed，禁止回退读取旧的无作用域全局 key。`close_position` / `reduce_only` 退出订单继续允许绕过暂停以完成风险收敛。
   - Risk/EE 处理 Spec deployment 时，必须从 runtime record 的 `deploymentId` 派生 canonical owner：`spec-deployment:<deploymentId>`。缺少 `deploymentId` 属于运行时规格错误，Risk/EE 不得生成占位 owner、不得回退到 `workflowId`、不得回退到旧 `strategyId` 继续下单。
   - Spec EE 产生的 `origin_strategy_id` 与 `origin_metrics_owner_id` 必须同时使用 canonical owner；`workflow_id` 只能写入链路追踪字段。
   - Risk 服务直接提交保护止损、止盈、平仓、减仓订单时，订单 payload 必须包含 `metrics_owner_id`，并将 `strategy` 设置为同一 canonical owner。

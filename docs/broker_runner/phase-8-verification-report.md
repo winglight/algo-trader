@@ -24,7 +24,8 @@ soak 范围已批准。Phase 8 正在执行；在完成收盘后归零、全量�
 - Public 应用和 watchdog allowlist 支持独立 container prefix，IB Gateway 名称可隔离。
 - 修复 Sim 期货跨夜 session 使用本地 calendar date 去重导致指定历史窗口为空；
 - 修复 Market Data cooldown 恢复持有 Broker Runner restart lock 时递归进入有序恢复造成的自死锁；
-- 补齐 broker runtime control-plane OpenAPI summary 和响应 schema。
+- 补齐 broker runtime control-plane OpenAPI summary 和响应 schema；
+- 修复 adapter 切换时跨账户比较资金量导致的全局风控误暂停：Broker Runner 在 HTTP/推送账户摘要中透传唯一 adapter 身份，Risk 的资金基线、回撤和暂停状态按 adapter/account fingerprint 隔离，Orders 只读取当前 adapter 的作用域并在作用域缺失时 fail-closed。
 
 ## 3. 独立栈基线
 
@@ -50,6 +51,7 @@ gate=false、核心依赖服务均 online。只读确认 Alpaca Paper 存在测�
 | Orders / Account / Market Data | PASS，160 / 24 / 183 passed |
 | OpenAPI contract | PASS，10 项 focused suite passed |
 | frontend selector / check | PASS，专项测试、lint、production build 均通过 |
+| adapter/account scoped global risk | PASS，Risk + Orders + Broker Runner 完整组合回归 413 passed；专项回归 61 passed |
 | compile / shell / diff | PASS |
 | 最终 secret scan | 待真实 E2E/soak 后执行 |
 

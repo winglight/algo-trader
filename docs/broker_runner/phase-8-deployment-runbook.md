@@ -26,6 +26,7 @@
 3. 核对 Redis service registry、active selection、profile、manifest、gate，且没有 DNS/auth/connection-limit 错误。
 4. 从 Alpaca clock 与官方 NYSE 日历确认常规交易日和当前市场状态；市场关闭时不得发送 market order。
 5. 只读确认 AAPL、SPY position=0；TSLA 只有在 long=1 时才允许执行已批准的清理卖出。
+6. 每次 adapter 切换完成后，先确认账户摘要存在唯一 `BrokerAdapterId`，并等待 Risk 建立该 adapter/account 的独立作用域；此时 Orders 才可放行非减仓订单。不得把上一 adapter 的 initial/peak equity、drawdown 或 halt 用于当前账户。
 
 只读基线命令：
 
@@ -48,7 +49,7 @@ python scripts/validation/phase8_broker_e2e.py \
 ```
 
 每一步之后通过 WebSocket 观察推送终态，再运行一次只读 reconciliation。只有当前步骤无差异、gate=false
-且没有 open test order 才可继续。任何 HTTP timeout 或 `broker_order_outcome_unknown` 都按 client order ID
+且没有 open test order、当前 adapter 的风险作用域已建立才可继续。任何 HTTP timeout 或 `broker_order_outcome_unknown` 都按 client order ID
 查询，禁止重发。
 
 ## 5. 切换与能力拒绝
@@ -94,4 +95,3 @@ trade、quote、1m bar；记录断线、重连、lag、队列和重复事件。1
 收盘后要求 AAPL/SPY/TSLA position=0、test open orders=0、Orders DB 与远端无差异、active=Sim、
 gate=false。执行 secret value 内存匹配扫描，命中必须为 0。将脱敏结论写入
 `phase-8-verification-report.md`；不提交 `logs/phase8` 原始证据。
-

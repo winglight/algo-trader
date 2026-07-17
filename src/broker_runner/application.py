@@ -6,7 +6,6 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime
 from typing import Any, Mapping
 
 from fastapi import FastAPI, HTTPException, Request
@@ -21,6 +20,7 @@ from src.broker_runner.profile_registry import AdapterProfileRegistry
 from src.broker_runner.settings import BrokerRunnerSettings
 from src.broker_runner.stream_manager import BrokerStreamManager
 from src.common.broker.dto import (
+    AccountSummaryItem,
     FutureOrderRequest,
     OptionOrderRequest,
     StockOrderRequest,
@@ -118,8 +118,38 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     async def _handle_positions(positions: list[Any]) -> None:
         await _publish("position_snapshots", {"positions": dataclass_to_payload(positions)})
 
+    def _account_summary_with_adapter_identity(
+        summary: list[Any], *, requested_account: str | None = None
+    ) -> list[Any]:
+        active = _active_adapter()
+        normalized = [
+            item
+            for item in summary
+            if str(item.tag or "").strip().lower() != "brokeradapterid"
+        ]
+        account_id = next(
+            (
+                str(item.account)
+                for item in normalized
+                if str(item.account or "").strip()
+            ),
+            str(requested_account or ""),
+        )
+        normalized.append(
+            AccountSummaryItem(
+                account=account_id,
+                tag="BrokerAdapterId",
+                value=str(active.adapter_id),
+                currency="",
+            )
+        )
+        return normalized
+
     async def _handle_account_summary(summary: list[Any]) -> None:
-        await _publish("account_summaries", {"summary": dataclass_to_payload(summary)})
+        await _publish(
+            "account_summaries",
+            {"summary": dataclass_to_payload(_account_summary_with_adapter_identity(summary))},
+        )
 
     def _handle_connection(state: str, payload: Mapping[str, Any]) -> None:
         asyncio.create_task(
@@ -426,7 +456,13 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.get("/broker/account/summary")
     async def account_summary(account: str | None = None) -> list[dict[str, Any]]:
-        return dataclass_to_payload(await _active_adapter().get_account_summary(account))
+        active = _active_adapter()
+        return dataclass_to_payload(
+            _account_summary_with_adapter_identity(
+                list(await active.get_account_summary(account)),
+                requested_account=account,
+            )
+        )
 
     @app.get("/broker/account/pnl")
     async def account_pnl(
