@@ -3268,7 +3268,11 @@ class StrategySpecService:
                 continue
             inferred_end_at = False
             if end_at is None:
-                end_at = timestamp_at
+                # Workflow/query bar payloads use the bar-open timestamp and
+                # do not always carry an explicit end.  Persisting the open as
+                # the processed watermark leaves every non-primary timeframe
+                # one interval behind even though its node just completed.
+                end_at = timestamp_at + interval
                 inferred_end_at = True
             if end_at > now:
                 continue
