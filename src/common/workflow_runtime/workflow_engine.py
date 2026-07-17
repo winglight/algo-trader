@@ -2489,9 +2489,12 @@ class StrategyStudioWorkflowEngine:
         timeframe = (
             str(
                 (runtime_payload or {}).get("timeframe")
+                # The trigger timeframe describes what woke the workflow; it
+                # must not replace an explicit timeframe on another market
+                # bars node in a multi-timeframe graph.
+                or config.get("timeframe")
                 or context.variables.get("timeframe")
                 or context.inputs.get("timeframe")
-                or config.get("timeframe")
                 or context.workflow.execution_profile.timeframe
                 or "5m"
             )
