@@ -455,6 +455,9 @@ async def evaluate_exit_engine_v2(payload: dict[str, object], request: Request) 
         else:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Spec runtime is not registered")
     holding_bars, holding_seconds = _exit_payload_holding_metrics(payload=payload, record=record)
+    position_opened_at = _parse_exit_payload_datetime(
+        payload.get("positionOpenedAt") or payload.get("position_opened_at")
+    )
     try:
         return evaluate_exit_v2(
             record=record,
@@ -468,6 +471,7 @@ async def evaluate_exit_engine_v2(payload: dict[str, object], request: Request) 
             state_store=getattr(request.app.state, "spec_ee_state_store", None),
             holding_bars=holding_bars,
             holding_seconds=holding_seconds,
+            position_opened_at=position_opened_at,
             signal_action=str(payload.get("signalAction") or payload.get("signal_action") or "") or None,
             signal_side=str(payload.get("signalSide") or payload.get("signal_side") or "") or None,
         )

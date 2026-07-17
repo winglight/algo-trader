@@ -241,6 +241,7 @@ class _SpecPositionManagementCacheEntry:
     refreshed_at: datetime
     source: str
     opened_at: datetime | None = None
+    position_signature: tuple[str, float, float, str | None, int | None] | None = None
 
 
 @dataclass(slots=True)
@@ -5112,7 +5113,12 @@ class RiskService:
     def request_spec_position_management_refresh(self, position: PositionState) -> None:
         key = self._spec_position_cache_key(position.symbol, position.account)
         existing = self._spec_position_cache.get(key)
-        if existing is not None and datetime.now(timezone.utc) - existing.refreshed_at < self._spec_position_cache_ttl:
+        position_signature = self._spec_position_signature(position)
+        if (
+            existing is not None
+            and existing.position_signature == position_signature
+            and datetime.now(timezone.utc) - existing.refreshed_at < self._spec_position_cache_ttl
+        ):
             return
         current = self._spec_position_refresh_tasks.get(key)
         if current is not None and not current.done():
@@ -5147,6 +5153,7 @@ class RiskService:
             refreshed_at=datetime.now(timezone.utc),
             source="orders",
             opened_at=opened_at,
+            position_signature=self._spec_position_signature(position),
         )
 
     async def _ensure_spec_position_management_for_context(
@@ -5190,16 +5197,30 @@ class RiskService:
             account=context.account,
             quantity=context.quantity,
             avg_cost=context.avg_cost,
+            local_symbol=context.local_symbol,
+            contract_id=context.contract_id,
         )
+        position_signature = self._spec_position_signature(position)
         now = datetime.now(timezone.utc)
-        if cache_entry is not None and now - cache_entry.refreshed_at <= self._spec_position_cache_ttl:
+        if (
+            cache_entry is not None
+            and cache_entry.position_signature == position_signature
+            and now - cache_entry.refreshed_at <= self._spec_position_cache_ttl
+        ):
             return
         if records:
             current = self._spec_position_refresh_tasks.get(cache_key)
             if current is not None and not current.done():
                 await asyncio.shield(current)
-            else:
-                await self.refresh_spec_position_management(position)
+                cache_entry = self._spec_position_cache.get(cache_key)
+                if (
+                    cache_entry is not None
+                    and cache_entry.position_signature == position_signature
+                    and datetime.now(timezone.utc) - cache_entry.refreshed_at
+                    <= self._spec_position_cache_ttl
+                ):
+                    return
+            await self.refresh_spec_position_management(position)
             return
         if (
             cache_entry is not None
@@ -5212,6 +5233,7 @@ class RiskService:
             refreshed_at=datetime.now(timezone.utc),
             source="orders",
             opened_at=opened_at,
+            position_signature=position_signature,
         )
 
     async def _load_open_position_strategy_identities(self, position: PositionState) -> set[str]:
@@ -5487,6 +5509,21 @@ class RiskService:
         )
 
     @staticmethod
+    def _spec_position_signature(
+        position: PositionState,
+    ) -> tuple[str, float, float, str | None, int | None]:
+        side = "long" if float(position.quantity or 0.0) > 0 else "short"
+        local_symbol = str(position.local_symbol or "").strip().upper() or None
+        contract_id = int(position.contract_id) if position.contract_id is not None else None
+        return (
+            side,
+            round(abs(float(position.quantity or 0.0)), 9),
+            round(float(position.avg_cost or 0.0), 9),
+            local_symbol,
+            contract_id,
+        )
+
+    @staticmethod
     def _normalize_account(account: str | None) -> str | None:
         text = str(account or "").strip().upper()
         return text or None
@@ -5747,8 +5784,10 @@ class RiskService:
         *,
         record: Any,
         context: PositionRiskContext,
+        opened_at: datetime | None = None,
     ) -> tuple[int | None, int | None]:
-        opened_at = self._spec_position_opened_at(context)
+        if opened_at is None:
+            opened_at = self._spec_position_opened_at(context)
         if opened_at is None:
             return 0, None
         now = datetime.now(timezone.utc)
@@ -6130,6 +6169,7 @@ class RiskService:
                     avg_cost=context.avg_cost,
                     side="long" if context.quantity > 0 else "short",
                     snapshot=payload,
+                    position_opened_at=self._spec_position_opened_at(context),
                     local_symbol=context.local_symbol,
                     contract_id=context.contract_id,
                 )
@@ -6203,9 +6243,22 @@ class RiskService:
         await self._restore_spec_ee_state(record=record, context=context)
         side = "long" if context.quantity > 0 else "short"
         decision_trace_id = f"spec-ee:{record.strategy_id}:{uuid4().hex[:12]}"
+        opened_at = self._spec_position_opened_at(context)
+        market_high = context.market_high
+        market_low = context.market_low
+        if (
+            opened_at is not None
+            and context.market_timestamp is not None
+            and context.market_timestamp <= opened_at
+        ):
+            # A completed bar that started before this position cannot prove
+            # that its high/low was reached during the position lifetime.
+            market_high = None
+            market_low = None
         holding_bars, holding_seconds = self._spec_ee_holding_metrics(
             record=record,
             context=context,
+            opened_at=opened_at,
         )
         try:
             decision = evaluate_exit_v2(
@@ -6214,14 +6267,15 @@ class RiskService:
                 quantity=context.quantity,
                 avg_cost=context.avg_cost,
                 market_price=context.market_price,
-                market_high=context.market_high,
-                market_low=context.market_low,
+                market_high=market_high,
+                market_low=market_low,
                 atr=context.atr_value,
                 side=side,
                 decision_trace_id=decision_trace_id,
                 state_store=self._spec_ee_state_store,
                 holding_bars=holding_bars,
                 holding_seconds=holding_seconds,
+                position_opened_at=opened_at,
                 market_timeframe=context.market_timeframe,
                 is_bar_close=context.is_bar_close,
                 confirmed_timeframes=context.confirmed_timeframes,

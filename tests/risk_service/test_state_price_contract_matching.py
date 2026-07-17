@@ -185,3 +185,53 @@ async def test_update_price_from_bar_preserves_bar_extremes_and_contract_identit
     assert matched.is_bar_close is True
     assert matched.local_symbol == "MNQM6"
     assert matched.contract_id == 3003
+
+
+@pytest.mark.asyncio
+async def test_update_price_keeps_ticker_session_extremes_out_of_bar_extremes():
+    store = RiskStateStore()
+
+    price = await store.update_price(
+        {
+            "symbol": "MNQ",
+            "price": 28706.5,
+            "price_source": "last",
+            "high": 29220.0,
+            "low": 28554.75,
+            "observed_at": "2026-07-17T09:40:02+00:00",
+        }
+    )
+
+    assert price is not None
+    assert price.high is None
+    assert price.low is None
+    assert price.session_high == 29220.0
+    assert price.session_low == 28554.75
+
+
+@pytest.mark.asyncio
+async def test_update_price_recognizes_latest_price_bar_payload_extremes():
+    store = RiskStateStore()
+
+    price = await store.update_price(
+        {
+            "symbol": "MNQ",
+            "price": 28740.25,
+            "price_source": "bar_close_1s",
+            "high": 28748.25,
+            "low": 28738.5,
+            "metadata": {"timeframe": "1s"},
+            "timestamp": "2026-07-17T11:59:59+00:00",
+            "observed_at": "2026-07-17T12:00:00+00:00",
+        }
+    )
+
+    assert price is not None
+    assert price.high == 28748.25
+    assert price.low == 28738.5
+    assert price.session_high is None
+    assert price.session_low is None
+    assert price.timeframe == "1s"
+    assert price.is_bar_close is True
+    assert price.bar_timestamp is not None
+    assert price.bar_timestamp.isoformat() == "2026-07-17T11:59:59+00:00"

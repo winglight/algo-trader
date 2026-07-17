@@ -406,6 +406,35 @@ def _trailing_registry() -> SpecRiskRuntimeRegistry:
     return registry
 
 
+@pytest.mark.asyncio
+async def test_spec_trailing_ignores_bar_extremes_from_before_position_open() -> None:
+    opened_at = datetime(2026, 7, 17, 9, 40, 2, tzinfo=timezone.utc)
+    service = RiskService(
+        RiskServiceSettings(),
+        spec_runtime_registry=_trailing_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+
+    _record, decision, _trace_id = await service._evaluate_spec_exit_decision(
+        PositionRiskContext(
+            symbol="MNQ",
+            quantity=1,
+            avg_cost=28706.805,
+            market_price=28706.5,
+            market_high=29220.0,
+            market_low=29186.75,
+            market_timestamp=datetime(2026, 7, 16, 22, 0, tzinfo=timezone.utc),
+            atr_value=35.30357142857143,
+            position_opened_at=opened_at,
+        )
+    )
+
+    assert decision is not None
+    assert decision["action"]["type"] != "EXIT_POSITION"
+    assert decision["explanation"]["mfePoints"] == 0
+    assert decision["explanation"]["highWatermark"] == pytest.approx(28706.5)
+
+
 def _semantic_take_profit_registry() -> SpecRiskRuntimeRegistry:
     registry = SpecRiskRuntimeRegistry()
     registry.register(
@@ -1766,7 +1795,8 @@ async def test_spec_time_stop_refreshes_opened_at_even_when_cache_is_fresh(monke
     assert orders.list_calls == 1
     cache_entry = service._spec_position_cache[("MNQ", "DU123")]
     assert cache_entry.opened_at is not None
-    assert cache_entry.opened_at == old_opened_at
+    assert cache_entry.opened_at == new_opened_at
+    assert cache_entry.position_signature == ("long", 1.0, 100.0, None, None)
 
 
 @pytest.mark.asyncio
@@ -1821,10 +1851,11 @@ async def test_spec_time_stop_reads_camel_case_order_opened_at(monkeypatch) -> N
         )
     )
 
-    assert orders.list_calls == 0
+    assert orders.list_calls == 1
     cache_entry = service._spec_position_cache[("MNQ", "DU123")]
     assert cache_entry.opened_at is not None
-    assert cache_entry.opened_at == old_opened_at
+    assert cache_entry.opened_at == new_opened_at
+    assert cache_entry.position_signature == ("long", 1.0, 30148.81, None, None)
 
 
 @pytest.mark.asyncio

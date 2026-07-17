@@ -513,6 +513,7 @@ class RiskDataMonitor:
             market_price=market_price,
             market_high=price.high if price is not None else None,
             market_low=price.low if price is not None else None,
+            market_timestamp=(price.bar_timestamp or price.timestamp) if price is not None else None,
             unrealized_pnl=unrealized,
             atr_value=atr_value,
             adx=position.adx,
