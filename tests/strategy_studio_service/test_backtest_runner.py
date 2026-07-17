@@ -594,6 +594,54 @@ def _run_summary(
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("worker_active", "expected_status", "persisted"),
+    [(True, "running", False), (False, "failed", True)],
+)
+async def test_load_persisted_running_backtest_reconciles_worker_ownership(
+    worker_active: bool,
+    expected_status: str,
+    persisted: bool,
+) -> None:
+    request = _request(datetime(2026, 1, 1, tzinfo=UTC))
+    summary = _run_summary(
+        "sbt_recovery",
+        workflow_id=request.workflow_id,
+        status="running",
+        created_at=request.start_time,
+    )
+    saved: list[str] = []
+
+    class _Repository:
+        async def load_states(self):
+            return [(request, summary)]
+
+    class _StudioService:
+        async def is_worker_pool_job_active(self, job_type: str, run_id: str) -> bool:
+            assert (job_type, run_id) == ("backtests", "sbt_recovery")
+            return worker_active
+
+    async def _persist(run_id: str) -> None:
+        saved.append(run_id)
+
+    runner = object.__new__(StudioBacktestRunner)
+    runner._repository = _Repository()
+    runner._studio_service = _StudioService()
+    runner._runs = {}
+    runner._persist_run_now = _persist  # type: ignore[method-assign]
+
+    await runner._load_persisted_runs()
+
+    recovered = runner._runs["sbt_recovery"].summary
+    assert recovered.status == expected_status
+    assert saved == (["sbt_recovery"] if persisted else [])
+    if worker_active:
+        assert recovered.error is None
+    else:
+        assert recovered.error == "No active worker owns the persisted running backtest after service restart."
+
+
 def test_list_runs_page_filters_before_pagination() -> None:
     runner = object.__new__(StudioBacktestRunner)
     base = datetime(2026, 1, 1, tzinfo=UTC)
@@ -988,9 +1036,11 @@ def _downtrend_bars(count: int = 80, minutes: int = 60) -> list[dict[str, object
     return rows
 
 
-def test_legacy_buy_the_dip_strategy_type_does_not_use_runner_signal_semantics() -> None:
+def test_legacy_buy_the_dip_strategy_type_uses_full_workflow_rows() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _dip_bars()
+    expected = [None] * len(bars)
+    runner._try_compute_full_workflow_signal_rows = lambda *_args, **_kwargs: expected  # type: ignore[method-assign]
 
     signals = runner._try_compute_fast_signals(
         _buy_the_dip_workflow(),
@@ -998,7 +1048,7 @@ def test_legacy_buy_the_dip_strategy_type_does_not_use_runner_signal_semantics()
         _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
     )
 
-    assert signals is None
+    assert signals == expected
 
 
 def test_unknown_signal_rule_engine_strategy_uses_exact_workflow_rows() -> None:
@@ -1371,7 +1421,7 @@ def test_apply_signal_closes_matching_dsl_exit_action() -> None:
     assert len(state.trades) == 1
 
 
-def test_signal_rule_engine_dsl_large_replay_requires_vectorized_rows() -> None:
+def test_signal_rule_engine_dsl_large_replay_respects_server_safety_limit() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(5001)
 
@@ -1380,7 +1430,7 @@ def test_signal_rule_engine_dsl_large_replay_requires_vectorized_rows() -> None:
 
     runner._try_compute_full_workflow_signal_rows = _full_workflow_rows  # type: ignore[method-assign]
 
-    with pytest.raises(ValueError, match="cannot compile decision.signal_rule_engine DSL|did not produce vectorized signal rows"):
+    with pytest.raises(ValueError, match="server safety limit"):
         runner._try_compute_fast_signals(
             _generic_signal_workflow(),
             bars,
@@ -1388,8 +1438,8 @@ def test_signal_rule_engine_dsl_large_replay_requires_vectorized_rows() -> None:
         )
 
 
-def test_signal_rule_engine_dsl_large_backtest_uses_vectorized_rows_without_per_bar_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("STUDIO_BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS", "5")
+def test_signal_rule_engine_dsl_uses_vectorized_rows_when_safety_limit_is_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STUDIO_BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS", "0")
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(1000)
     emitted_rows = [
@@ -1422,7 +1472,7 @@ def test_signal_rule_engine_dsl_large_backtest_uses_vectorized_rows_without_per_
 
 def test_missing_signal_rule_engine_dsl_fails_with_explicit_message() -> None:
     runner = object.__new__(StudioBacktestRunner)
-    bars = _uptrend_bars(5001)
+    bars = _uptrend_bars(100)
 
     def _full_workflow_rows(*_args, **_kwargs):
         return None
@@ -1452,12 +1502,12 @@ def test_quadratic_projection_signal_rule_engine_uses_full_workflow_rows() -> No
     assert signals == expected
 
 
-def test_tension_flow_bos_signal_rule_engine_requires_dsl_or_workflow_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_tension_flow_bos_signal_rule_engine_respects_server_safety_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("STUDIO_BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS", "5")
     runner = object.__new__(StudioBacktestRunner)
     bars = _tension_flow_bos_bars()
 
-    with pytest.raises(ValueError, match="decision.signal_rule_engine DSL|vectorized signal rows"):
+    with pytest.raises(ValueError, match="server safety limit"):
         runner._try_compute_fast_signals(
             _tension_flow_bos_workflow(),
             bars,
@@ -1491,13 +1541,11 @@ async def test_workflow_engine_rejects_tension_flow_bos_without_dsl() -> None:
         )
 
 
-def test_single_timeframe_node_scoped_bars_do_not_force_full_vector_run() -> None:
-    class _Engine:
-        async def run(self, *_args, **_kwargs) -> SimpleNamespace:
-            raise AssertionError("single-timeframe signal workflow should use the specialized vectorizer")
-
+def test_single_timeframe_node_scoped_bars_still_use_full_vector_run() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars()
+    expected = [None] * len(bars)
+    runner._try_compute_full_workflow_signal_rows = lambda *_args, **_kwargs: expected  # type: ignore[method-assign]
     request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
     workflow = _combined_rsi_pivot_reversal_workflow()
     market_data = _BacktestMarketData(
@@ -1514,7 +1562,7 @@ def test_single_timeframe_node_scoped_bars_do_not_force_full_vector_run() -> Non
     assert not runner._workflow_requires_full_vector_run(workflow, market_data)
     signals = runner._try_compute_fast_signals(workflow, bars, request, market_data)
 
-    assert signals is None
+    assert signals == expected
 
 
 def test_full_workflow_signal_rows_are_mapped_without_per_bar_replay() -> None:
@@ -1659,9 +1707,8 @@ def test_large_backtest_rejects_coded_signal_full_workflow_replay(monkeypatch: p
         )
 
     message = str(exc_info.value)
-    assert "full workflow replay" in message
-    assert "decision.coded_signal" in message
-    assert "source.market_bars -> feature.indicator_pack -> decision.signal_rule_engine -> execution.trade_signal_batch" in message
+    assert "server safety limit" in message
+    assert "STUDIO_BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS=10" in message
 
 
 def test_sample_sequence_by_index_preserves_bounds_and_limit() -> None:
@@ -1687,7 +1734,7 @@ def test_buy_and_hold_curve_is_sampled_to_report_limit(monkeypatch: pytest.Monke
     assert curve[-1]["time"] == bars[-1]["timestamp"].isoformat()
 
 
-def test_workflow_signal_rows_fall_back_to_per_bar_latest_signal() -> None:
+def test_workflow_signal_rows_do_not_fall_back_to_per_bar_latest_signal() -> None:
     class _Engine:
         def __init__(self, signal_index: int) -> None:
             self.calls = 0
@@ -1719,20 +1766,18 @@ def test_workflow_signal_rows_fall_back_to_per_bar_latest_signal() -> None:
     engine = _Engine(signal_index=10)
     runner._studio_service = SimpleNamespace(_workflow_engine=engine)
 
-    signals = runner._try_compute_fast_signals(
-        SimpleNamespace(nodes=[SimpleNamespace(type="strategy.trend_tracker", config={})]),
-        bars,
-        _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
-    )
+    with pytest.raises(ValueError, match="did not emit vectorized signal rows"):
+        runner._try_compute_fast_signals(
+            SimpleNamespace(nodes=[SimpleNamespace(type="strategy.trend_tracker", config={})]),
+            bars,
+            _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+        )
 
-    assert engine.calls == 1 + len(bars)
-    assert signals is not None
-    assert signals[10] is not None
-    assert signals[10]["action"] == "BUY"
+    assert engine.calls == 1
 
 
 def test_custom_signal_guardrails_can_use_vector_workflow_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("STUDIO_BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS", "5")
+    monkeypatch.setenv("STUDIO_BACKTEST_FULL_WORKFLOW_SIGNAL_MAX_BARS", "0")
 
     class _Engine:
         def __init__(self, signal_timestamp: str) -> None:
@@ -1783,7 +1828,7 @@ def test_combined_rsi_signal_guardrails_requires_vectorized_workflow_rows(monkey
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(12)
 
-    with pytest.raises(ValueError, match="full workflow replay|vectorized decision.signal_rule_engine path"):
+    with pytest.raises(ValueError, match="server safety limit"):
         runner._try_compute_fast_signals(
             _combined_rsi_pivot_reversal_workflow(include_signal_guardrails=True),
             bars,
@@ -1794,6 +1839,8 @@ def test_combined_rsi_signal_guardrails_requires_vectorized_workflow_rows(monkey
 def test_trendtracker_with_volatility_gate_requires_dsl_or_workflow_rows() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(240)
+    expected = [None] * len(bars)
+    runner._try_compute_full_workflow_signal_rows = lambda *_args, **_kwargs: expected  # type: ignore[method-assign]
     request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
     workflow = SimpleNamespace(
         nodes=[
@@ -1815,7 +1862,7 @@ def test_trendtracker_with_volatility_gate_requires_dsl_or_workflow_rows() -> No
 
     signals = runner._try_compute_fast_signals(workflow, bars, request)
 
-    assert signals is None
+    assert signals == expected
 
 
 def test_backtest_volatility_gate_fast_evaluator_matches_shared_semantics() -> None:
@@ -1862,6 +1909,8 @@ def test_backtest_volatility_gate_fast_evaluator_matches_shared_semantics() -> N
 async def test_legacy_trendtracker_strategy_type_uses_workflow_engine_state_machine() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(240)
+    expected = [None] * len(bars)
+    runner._try_compute_full_workflow_signal_rows = lambda *_args, **_kwargs: expected  # type: ignore[method-assign]
     request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
     config = {"strategyType": "trendtracker_2_pro", "direction": "long_short", "signalPolicy": {"minStars": 4}}
     workflow = SimpleNamespace(
@@ -1874,7 +1923,7 @@ async def test_legacy_trendtracker_strategy_type_uses_workflow_engine_state_mach
 
     fast_signals = runner._try_compute_fast_signals(workflow, bars, request)
 
-    assert fast_signals is None
+    assert fast_signals is expected
     latest_bar = bars[-1]
     workflow_node = StrategyStudioWorkflowNode(
         nodeId="signal",
@@ -1910,6 +1959,8 @@ async def test_legacy_trendtracker_strategy_type_uses_workflow_engine_state_mach
 def test_mnq_trendtracker_backtest_alias_does_not_use_signal_rule_engine_state_machine() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _uptrend_bars(240)
+    expected = [None] * len(bars)
+    runner._try_compute_full_workflow_signal_rows = lambda *_args, **_kwargs: expected  # type: ignore[method-assign]
     request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
     workflow = SimpleNamespace(
         nodes=[
@@ -1925,7 +1976,7 @@ def test_mnq_trendtracker_backtest_alias_does_not_use_signal_rule_engine_state_m
 
     signals = runner._try_compute_fast_signals(workflow, bars, request)
 
-    assert signals is None
+    assert signals is expected
 
 
 @pytest.mark.asyncio
@@ -1939,14 +1990,17 @@ async def test_create_run_fills_missing_workflow_version_from_current_detail() -
     runner = object.__new__(StudioBacktestRunner)
     runner._studio_service = SimpleNamespace(
         are_user_workers_enabled=lambda: True,
-        _resolve_workflow_definition=lambda **_kwargs: SimpleNamespace(
-            workflow_id="wf-123",
+        _resolve_workflow_definition=lambda **_kwargs: StrategyStudioWorkflowDefinition(
+            workflowId="wf-123",
             name="TrendTracker 2.1 Pro",
-            model_dump=lambda **_kwargs: {"workflowId": "wf-123", "name": "TrendTracker 2.1 Pro"},
         ),
         get_workflow_detail=_get_workflow_detail,
         resolve_worker_user_key=lambda **_kwargs: "test-user",
         enqueue_user_worker_job=_enqueue_user_worker_job,
+        validate_workflow=lambda request: SimpleNamespace(
+            issues=[],
+            normalized_workflow=request.workflow,
+        ),
     )
     runner._derive_bar_subscriptions = lambda *_args, **_kwargs: []  # type: ignore[method-assign]
     runner._fingerprint = lambda *_args, **_kwargs: "spec-hash"  # type: ignore[method-assign]
@@ -1962,6 +2016,21 @@ async def test_create_run_fills_missing_workflow_version_from_current_detail() -
 
     assert summary.workflow_version == 14
     assert request.workflow_version == 14
+
+
+def test_backtest_submission_rejects_blocking_workflow_validation_issue() -> None:
+    workflow = StrategyStudioWorkflowDefinition(workflowId="wf-invalid", name="Invalid")
+    issue = SimpleNamespace(severity="error", path="outputNodeId", message="Signal output is required")
+    runner = object.__new__(StudioBacktestRunner)
+    runner._studio_service = SimpleNamespace(
+        validate_workflow=lambda _request: SimpleNamespace(
+            issues=[issue],
+            normalized_workflow=workflow,
+        )
+    )
+
+    with pytest.raises(ValueError, match="Workflow validation failed before backtest submission"):
+        runner._require_valid_workflow(workflow)
 
 
 def test_multi_timeframe_workflow_receives_node_scoped_vectors() -> None:
@@ -2026,9 +2095,17 @@ def test_multi_timeframe_workflow_receives_node_scoped_vectors() -> None:
     assert engine.variables["timezone"] == "America/New_York"
 
 
-def test_signal_rule_engine_applies_higher_timeframe_trend_guardrails() -> None:
+def test_signal_rule_engine_with_higher_timeframe_guardrails_uses_full_workflow_rows() -> None:
     runner = object.__new__(StudioBacktestRunner)
     primary_bars = _uptrend_bars()
+    expected = [None] * len(primary_bars)
+    calls = {"full": 0}
+
+    def _full_workflow_rows(*_args, **_kwargs):
+        calls["full"] += 1
+        return expected
+
+    runner._try_compute_full_workflow_signal_rows = _full_workflow_rows  # type: ignore[method-assign]
     hourly_bars = _downtrend_bars(24, minutes=60)
     request = _request(primary_bars[0]["timestamp"])  # type: ignore[arg-type]
     request.timeframes = ["5m", "1h"]
@@ -2070,17 +2147,20 @@ def test_signal_rule_engine_applies_higher_timeframe_trend_guardrails() -> None:
 
     signals = runner._try_compute_fast_signals(workflow, primary_bars, request, market_data)
 
-    assert signals is None
+    assert signals == expected
 
     guard_node = next(node for node in workflow.nodes if getattr(node, "node_id", None) == "guard")
     guard_node.config["blockOnMissingHtf"] = False
     allowed_signals = runner._try_compute_fast_signals(workflow, primary_bars, request, market_data)
-    assert allowed_signals is None
+    assert allowed_signals == expected
+    assert calls["full"] == 2
 
 
-def test_backtest_trend_guardrails_evaluates_non_mtf_node_properties() -> None:
+def test_backtest_non_mtf_trend_guardrails_use_full_workflow_rows() -> None:
     runner = object.__new__(StudioBacktestRunner)
     primary_bars = _uptrend_bars()
+    expected = [None] * len(primary_bars)
+    runner._try_compute_full_workflow_signal_rows = lambda *_args, **_kwargs: expected  # type: ignore[method-assign]
     request = _request(primary_bars[0]["timestamp"])  # type: ignore[arg-type]
     workflow = SimpleNamespace(
         nodes=[
@@ -2113,7 +2193,7 @@ def test_backtest_trend_guardrails_evaluates_non_mtf_node_properties() -> None:
 
     signals = runner._try_compute_fast_signals(workflow, primary_bars, request, market_data)
 
-    assert signals is None
+    assert signals == expected
 
 
 def test_backtest_projects_request_symbol_to_workflow_bar_sources() -> None:
@@ -2265,9 +2345,11 @@ async def test_backtest_allows_trailing_gap_for_higher_timeframe_context() -> No
     assert "Trailing historical bars for MNQ 5m" in market_data.coverage_warnings[0]
 
 
-def test_buy_the_dip_fast_signal_path_respects_short_only_filter() -> None:
+def test_buy_the_dip_short_only_workflow_uses_full_workflow_rows() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _dip_bars()
+    expected = [None] * len(bars)
+    runner._try_compute_full_workflow_signal_rows = lambda *_args, **_kwargs: expected  # type: ignore[method-assign]
 
     signals = runner._try_compute_fast_signals(
         _buy_the_dip_workflow(direction="short_only"),
@@ -2275,7 +2357,7 @@ def test_buy_the_dip_fast_signal_path_respects_short_only_filter() -> None:
         _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
     )
 
-    assert signals is None
+    assert signals is expected
 
 
 def test_precomputed_ee_atr_series_matches_per_bar_estimate() -> None:
@@ -2389,6 +2471,7 @@ def test_buy_and_hold_curve_uses_first_trade_quantity_and_point_value() -> None:
             {"timestamp": start + timedelta(minutes=5), "close": 103.0},
         ],
         trades=[SimpleNamespace(quantity=2.0)],
+        report_bars=[],
         request=SimpleNamespace(
             symbols=["MNQ"],
             execution=SimpleNamespace(default_quantity=1.0, initial_cash=100000.0),
@@ -2616,6 +2699,19 @@ async def test_create_batch_preserves_each_exit_engine_variant() -> None:
 
     assert response.run_ids == ["run_1", "run_2", "run_3"]
     assert [item.exit_engine.override_id for item in captured] == ["fixed", "atr", "trail_atr"]
+
+
+@pytest.mark.asyncio
+async def test_create_batch_rejects_unsupported_deferred_start() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    request = StudioBacktestBatchCreateRequest(
+        workflowId="wf-1",
+        items=[],
+        startImmediately=False,
+    )
+
+    with pytest.raises(ValueError, match="Deferred backtest batch start is not supported"):
+        await runner.create_batch(request)
 
 
 @pytest.mark.asyncio

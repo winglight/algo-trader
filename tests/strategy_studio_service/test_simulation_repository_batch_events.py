@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
 
 from src.strategy_studio_service.simulation_repository import StudioSimulationRepository
 from src.strategy_studio_service.simulation_runner import StudioSimulationRunner
+from src.strategy_studio_service.simulation_schemas import StudioSimulationRunSummary
 
 
 class _FakeSession:
@@ -122,14 +124,38 @@ class _RecoverRepository(StudioSimulationRepository):
         self.logs.append(dict(kwargs))
 
 
-class _InterruptedRepository(StudioSimulationRepository):
-    def __init__(self, count: int) -> None:
-        self.count = count
-        self.called = 0
+class _InterruptedRepository:
+    def __init__(self) -> None:
+        now = datetime(2026, 7, 17, tzinfo=timezone.utc)
+        self.run = StudioSimulationRunSummary(
+            runId="ssim_interrupted",
+            workflowId="wf-test",
+            strategyName="Test",
+            templateId="deployment_readiness",
+            symbols=["MNQ"],
+            timeframe="5m",
+            timeframes=["5m"],
+            startTime=now,
+            endTime=now,
+            status="running",
+            progress=0.5,
+            createdAt=now,
+            startedAt=now,
+            updatedAt=now,
+        )
+        self.failed: list[dict[str, str]] = []
+        self.logs: list[dict[str, object]] = []
 
-    async def mark_interrupted_runs(self) -> int:  # type: ignore[override]
-        self.called += 1
-        return self.count
+    async def list_runs(self) -> list[StudioSimulationRunSummary]:
+        return [self.run]
+
+    async def mark_run_failed(self, run_id: str, *, status_message: str, error_message: str) -> None:
+        self.failed.append(
+            {"runId": run_id, "statusMessage": status_message, "errorMessage": error_message}
+        )
+
+    async def append_log(self, **kwargs: object) -> None:
+        self.logs.append(dict(kwargs))
 
 
 class _MarkInterruptedRepository(StudioSimulationRepository):
@@ -185,17 +211,45 @@ async def test_recover_interrupted_runs_resets_artifacts_and_requeues() -> None:
 
 
 @pytest.mark.asyncio
-async def test_runner_recover_interrupted_runs_marks_failed_without_requeue() -> None:
-    repository = _InterruptedRepository(2)
+async def test_runner_recover_interrupted_running_run_without_owner_marks_failed() -> None:
+    repository = _InterruptedRepository()
+
+    class StudioService:
+        async def is_worker_pool_job_active(self, *_args: object) -> bool:
+            return False
+
     runner = object.__new__(StudioSimulationRunner)
     runner._repository = repository
+    runner._studio_service = StudioService()
     runner._tasks = {}
     runner._execution_mode = "in_process"
 
     recovered = await StudioSimulationRunner.recover_interrupted_runs(runner)
 
-    assert recovered == ["interrupted:2"]
-    assert repository.called == 1
+    assert recovered == ["failed:ssim_interrupted"]
+    assert repository.failed[0]["runId"] == "ssim_interrupted"
+    assert repository.logs[0]["level"] == "error"
+    assert runner._tasks == {}
+
+
+@pytest.mark.asyncio
+async def test_runner_recover_interrupted_running_run_with_active_owner_does_not_duplicate() -> None:
+    repository = _InterruptedRepository()
+
+    class StudioService:
+        async def is_worker_pool_job_active(self, *_args: object) -> bool:
+            return True
+
+    runner = object.__new__(StudioSimulationRunner)
+    runner._repository = repository
+    runner._studio_service = StudioService()
+    runner._tasks = {}
+
+    recovered = await StudioSimulationRunner.recover_interrupted_runs(runner)
+
+    assert recovered == ["active:ssim_interrupted"]
+    assert repository.failed == []
+    assert repository.logs == []
     assert runner._tasks == {}
 
 

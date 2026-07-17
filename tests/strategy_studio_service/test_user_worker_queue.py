@@ -138,7 +138,7 @@ async def test_user_worker_queue_zero_concurrency_means_no_per_user_cap() -> Non
 def test_strategy_studio_service_resolves_admin_worker_concurrency() -> None:
     service = object.__new__(StrategyStudioService)
     service._user_worker_concurrency = 1
-    service._admin_user_worker_concurrency = 0
+    service._admin_user_worker_concurrency = 7
 
     assert service._resolve_user_worker_concurrency({"__cloudIsAdmin__": "true"}) == 0
     assert service._resolve_user_worker_concurrency({"__cloudRoles__": "viewer"}) == 1
