@@ -1,128 +1,200 @@
 # Phase 7 Public 多 Adapter 安装部署验证报告
 
-> 日期：2026-07-16
-> 验证版本：Public images `0.1.1` / `latest`
-> 结果：`BLOCKED_AT_PREFLIGHT`
-> 范围：Public 安装器、Compose 合同、Broker Runner 镜像、Frontend 镜像
+> 日期：2026-07-17
+>
+> 验证方式：隔离 Public Compose、真实 Alpaca Paper 连接、浏览器 UI 验证
+>
+> 结果：`PASS_WITHOUT_SWITCH_OR_ORDER_PROBE`
 
 ## 1. 结论
 
-本次未进入 Public 容器启动和 credential probe。
+Phase 7 installer 已实现并完成安装逻辑、失败回滚、真实 Public 启动、Alpaca Paper
+manifest/profile、登录和顶部栏 selector 验证。
 
-原因不是运行环境或凭据缺失，而是待验证的 Public `0.1.1` 发布物仍为 Phase 7 之前的单 adapter 安装合同。直接运行安装器只会安装 `sim|ib` 单选版本，无法产生或验证 `sim`、`ibkr_paper`、`alpaca_paper` 多 profile 部署。
+本次发现并修复了两个 Public 发布链路问题：
 
-继续安装会得到与 Phase 7 验收目标不一致的系统，因此按 fail-closed 原则在预检阶段停止。
+1. Public 前端错误继承 `frontend/.env` 的匿名访问开关，而后端由 installer 关闭匿名访问，
+   导致访客 token 收到 401 后在首页与登录页之间循环；
+2. selector 已在 Phase 6 实现，但 Public Nginx 没有代理 `/runtime/*`，导致
+   `/runtime/broker-adapters` 返回 SPA HTML，selector 只能显示不可交互的 fallback badge。
 
-## 2. 已确认前置条件
+安装验证还发现首版本地派生镜像只验证了 distribution metadata 和 entrypoint，没有证明 Alpaca
+客户端能被真实 import。Broker Runner 启动后因缺少 `pandas` 返回 `/readyz` 503。installer 现按
+architecture 安装七个固定 checksum 的 runtime wheels，并在 build 与 smoke 阶段真实 import
+Alpaca historical/trading clients；重新部署后 `/readyz` 恢复 ready。
 
-- Docker daemon 可用，Server Version 为 `29.1.3`。
-- Docker Compose 可用，版本为 `v5.0.1`。
-- GHCR 中存在 2026-07-16 发布的 Public `0.1.1` / `latest` 镜像。
-- Broker Runner 和 Frontend 镜像均包含 `linux/amd64`、`linux/arm64` manifest。
-- 本地 `config/broker_runner_service.env` 中存在 IBKR 与 Alpaca 配置字段；验证过程中未输出 credential 明文。
+修复后，登录页连续观察保持稳定，登录成功后会话稳定，顶部栏 selector 可交互并列出：
 
-镜像摘要：
+- `Sim Adapter / SIMULATED / 可切换`；
+- `Alpaca Paper Adapter / PAPER / 当前使用`。
 
-- Broker Runner `0.1.1`：`sha256:0259e3dc39f24fabf0cf5001670cd62bab8adcf00ea6620f6d2ea5a2e25a6d96`
-- Frontend `0.1.1`：`sha256:7a89ae93d6f22bbf44844c574c7fc0714a0bf4e43ac2734974975ed94d5ad5a7`
+本次未执行 adapter switch、Paper order、cancel order 或 position mutation。
 
-## 3. 阻塞证据
+## 2. Installer 实现
 
-### 3.1 Installer 仍为旧单 adapter 合同
+`public/setup_and_run.sh` 现支持：
 
-`public/setup_and_run.sh`：
+- 交互式 profile 选择；
+- `--non-interactive`；
+- `--enabled-adapters`、`--initial-adapter`、`--alpaca-data-feed`；
+- IBKR、Alpaca 和基础设施 credential 的 `--*-file` 输入；
+- 明文 credential 参数拒绝；
+- mode `0600/0400` secret-file 校验；
+- mode `0600` 候选 env、Compose/registry 校验、原子提交和失败回滚；
+- `--dry-run`；
+- 保留 Redis active selection；
+- 仅当选择 Alpaca 时构建本地派生 Broker Runner image。
 
-- 仍通过 `BROKER_ADAPTER_MODE=sim|ib` 选择单一 adapter；
-- 不支持 `--non-interactive`；
-- 不支持 `--enabled-adapters`、`--initial-adapter`、`--alpaca-data-feed`；
-- 不支持 IBKR/Alpaca secret-file 参数；
-- 直接逐项修改真实 `.env`，没有候选文件、原子提交和失败回滚；
-- 没有 Alpaca prompt、配置或校验。
+Alpaca 安装源固定为 adapter 仓库 commit
+`69aaa90750f92e0d7d05c8eba21783fe57d5d681`，下载 archive 校验 SHA-256
+`e9481d3a411e5907d51204beeb85426cfb758c4587fc894c8661f8979d6b174e`，派生镜像固定安装
+`alpaca-py==0.43.5` 和该 commit 的 `alpaca-paper` package，并校验
+`algo_trader.broker_adapters/alpaca_paper` entrypoint。runtime wheel lock 同时固定 `pandas`、`pytz`、
+`requests`、`sseclient-py`、`urllib3` 和 `charset-normalizer`；构建执行 checksum、`pip check`、
+真实 Alpaca client import 与 SPDX SBOM 校验。
 
-### 3.2 Public Compose 未注入 Phase 7 合同
+## 3. 自动化安装矩阵
 
-`public/docker-compose.yml`：
+使用临时目录和 fake Docker/Compose 执行全部八个正向组合，均返回 0：
 
-- Broker Runner 仍只接收 `BROKER_RUNNER_ADAPTER_ENTRYPOINT`；
-- 未注入 `BROKER_RUNNER_PROFILE_REGISTRY_ENABLED`；
-- 未注入 `BROKER_RUNNER_ENABLED_ADAPTERS`；
-- 未注入 `BROKER_RUNNER_DEFAULT_ADAPTER_ID`；
-- 未注入 Alpaca credential/runtime settings；
-- API、Orders、Strategy、Strategy Spec 未显式注入完整 switch/asset gate；
-- Frontend 仅设置 API/WS runtime 变量，无法改变 Vite build-time selector flag。
+| Enabled | Initial | 结果 |
+| --- | --- | --- |
+| sim | sim | PASS |
+| sim,ibkr_paper | sim | PASS |
+| sim,ibkr_paper | ibkr_paper | PASS |
+| sim,alpaca_paper | sim | PASS |
+| sim,alpaca_paper | alpaca_paper | PASS |
+| sim,ibkr_paper,alpaca_paper | sim | PASS |
+| sim,ibkr_paper,alpaca_paper | ibkr_paper | PASS |
+| sim,ibkr_paper,alpaca_paper | alpaca_paper | PASS |
 
-`docker compose -f public/docker-compose.yml config --no-interpolate` 可成功解析，但解析结果确认仍是上述旧合同。
+负向验证均按预期非零退出：
 
-### 3.3 Broker Runner `0.1.1` 未按 Phase 7 target 构建
+- duplicate profile；
+- unknown profile；
+- initial adapter 不在 enabled list；
+- 缺失 Alpaca credential；
+- 非法 Alpaca feed；
+- 明文 credential 参数；
+- secret file 权限过宽；
+- secret file 为空、含多行、缺失或为 symlink；
+- Compose、entrypoint、archive/wheel checksum 任一校验失败；
+- Live endpoint 参数。
 
-`docker/Dockerfile.broker_runner`：
+其他安装语义：
 
-- 只有 Phase 4 `alpaca-paper` 验证 target；
-- 默认最终 target 仍为 `runtime`，其基础为 `broker-runner-base`；
-- `runtime` 不安装 Alpaca adapter wheel 或 `alpaca-py`；
-- 不存在 `public-multi-adapter` target；
-- 不安装 IBKR package wheel。
+- 人工取消不修改配置：PASS；
+- 重复安装新增/移除 profile：PASS；
+- legacy IB 配置升级：PASS；
+- 最终 Compose 返回 42 时恢复执行前 root env、middle env 和 IB profile：PASS；
+- 一键安装 wrapper 参数转交和非交互更新保护：PASS；
+- credential 不出现在摘要输出：PASS；
+- shell syntax、Compose config、`git diff --check`：PASS。
 
-`scripts/deploy/build_and_push_public_images.sh`：
+## 4. 真实 Alpaca Public 安装
 
-- 对 Broker Runner 没有传入 `--target public-multi-adapter`；
-- 没有构建/校验完整 adapter wheelhouse；
-- 没有执行要求的 checksum/SBOM fail-closed 验证；
-- Frontend 没有传入 `VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=true`。
+为避免碰撞现有环境，验证栈使用独立配置：
 
-发布时使用的上述脚本和 Dockerfile 与当前 HEAD 内容 SHA-256 完全一致：
+- Compose project：`ati_phase7`；
+- network：`ati-phase7-stack`；
+- subnet：`172.29.0.0/16`；
+- frontend：`127.0.0.1:15173`；
+- watchdog：`127.0.0.1:18110`；
+- 独立 Redis/MariaDB volumes；
+- enabled：`sim,alpaca_paper`；
+- initial：`alpaca_paper`；
+- Alpaca feed：`iex`；
+- IB Gateway：未启动。
 
-- build script：`833a56e20a7454c22beece53df4b1e79e6b6c304367d5d38f399a31fe6c4b968`
-- Broker Runner Dockerfile：`1829268c7eeda152900a23006867b47b2c3f6d8f9738407ed96a8413f85eac94`
+IB/Alpaca 配置来自 `config/broker_runner_service.env`；报告和命令输出均未记录 credential 值。
 
-因此 `0.1.1` Broker Runner 不是 Phase 7 多 adapter image。
+真实运行结果：
 
-### 3.4 Frontend `0.1.1` selector 未启用
+- Broker Runner `/healthz`：`ok`；
+- Broker Runner `/readyz`：`ready=true`、`connected=true`、active=`alpaca_paper`；
+- `/broker/manifest`：Alpaca Paper `0.1.0`、`PAPER`、`paperOnly=true`、feed=`iex`；
+- capability：支持 `STK/ETF`，不支持 futures；
+- `/broker/profiles`：registry mode true，顺序为 `sim`、`alpaca_paper`，两者均 installed/configured；
+- 主 API `/runtime/broker-adapters`：HTTP 200，active/profile 与 Broker Runner 一致；
+- `/system/info`：active adapter 为 Alpaca Paper；
+- Account 服务成功读取 Alpaca Paper account/position 数据；
+- 应用容器和 WebSocket 正常运行。
 
-`docker/Dockerfile.frontend` 未声明或传递
-`VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED` build arg。
+同一隔离目录还分别执行了以下真实配置 dry-run，均通过且没有提交 env 或改变容器：
 
-对已发布 Frontend `0.1.1` 静态产物进行只读检查，没有找到
-`runtime/broker-adapters`、`broker-adapter-switch` 或 `Broker Adapter`
-相关字符串，符合默认 false 构建后 selector 被裁剪的表现。
+- `sim,ibkr_paper`，initial=`ibkr_paper`，IB Gateway enabled；
+- `sim,ibkr_paper,alpaca_paper`，initial=`alpaca_paper`，Alpaca feed=`iex`。
 
-## 4. 已通过检查
+API、Orders、Strategy 与 Strategy Spec 的 switch gate 均为 true，position override 为 false，
+Alpaca asset gate 为 true。日志、文档和 Public 文件按本次 mode `0600` secret 值做内存匹配扫描，
+命中数为 0。
 
-- 修改范围内 shell 文件 `bash -n` 通过；
-- Public Compose 基础语法解析通过；
-- GHCR `0.1.1` 多架构 manifest 存在；
-- 本地 IBKR/Alpaca 配置来源存在，后续安装可以按要求复用；
-- 验证输出未包含 IBKR/Alpaca credential 明文；
-- 未执行真实 Alpaca credential probe、行情 shadow、Paper order；
-- 未启动、停止或重启当前交易环境；
-- 未修改 Redis active adapter selection；
-- 未修改或删除现有数据卷。
+## 5. 登录循环修复验证
 
-## 5. 未执行项
+根因是 Vite build-time 配置不一致：
 
-以下项目因发布物不满足 Phase 7 前置合同而未执行：
+- `frontend/.env`：`VITE_ALLOW_ANONYMOUS_ACCESS=true`；
+- installer 后端配置：`ALLOW_ANONYMOUS_ACCESS=false`。
 
-- 八组隔离安装正向矩阵；
-- secret-file 负向矩阵；
-- installer 原子提交、重复运行和 rollback；
-- Public 容器启动；
-- `/healthz`、`/readyz`、`/broker/manifest`；
-- `/broker/profiles` 或 `/runtime/broker-adapters`；
-- UI selector 顺序与后端 profile 一致性；
-- IB Gateway profile 启动验证；
-- Alpaca Paper configured/active identity 验证；
-- Sim、IBKR、Alpaca 受控切换验证。
+Public 构建现在显式传入 `VITE_ALLOW_ANONYMOUS_ACCESS=false`，同时 Public env 模板和
+installer 候选配置也固定为 false。普通镜像仍可通过 build arg 明确选择其他值。
 
-## 6. 解除阻塞条件
+浏览器验证：
 
-需要先完成并重新发布以下 Phase 7 产物：
+1. 未登录访问 `/` 后稳定停留 `/login`，不再出现首页/登录页循环；
+2. 使用隔离验证账号登录成功并进入 `/`；
+3. 最终回归再次打开 `/`，页面持续停留根路径，WebSocket 为已连接；
+4. 账户、顶部栏和 selector 均保持认证状态，没有被重定向回登录页。
 
-1. 实现多 adapter 交互/非交互 installer、secret-file、原子配置和 rollback；
-2. 更新 Public `.env.example`、`middle/.env.example` 和 Compose 注入合同；
-3. 增加并使用 Broker Runner `public-multi-adapter` target；
-4. 固定并校验 SDK、IBKR、Alpaca wheels、checksum 和 SBOM；
-5. Public Frontend 构建显式传入 selector flag `true`；
-6. 重新构建并推送新的 Public 镜像版本；
-7. 将对应 Public installer/Compose 版本提交到 Public 仓库。
+## 6. Selector 发布链路验证
 
-完成后应从隔离目录执行安装矩阵，再进入真实 Public 安装和运行时验证。
+Public 前端 production build 显式启用
+`VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=true`。Nginx 公共 API 代理增加 `/runtime/*`，使
+前端可访问 Phase 5/6 control plane。
+
+真实浏览器结果：
+
+- 顶部栏显示 `Alpaca Paper Adapter / PAPER / 已连接`；
+- 控件角色为 button，不再是 fallback badge；
+- 展开后出现 `可用 Broker Adapter` listbox；
+- `Sim Adapter` 标记为可切换；
+- `Alpaca Paper Adapter` 标记为当前使用；
+- 未点击 Sim option，因此没有触发 switch state machine。
+
+## 7. 测试结果
+
+```text
+pytest -q public/tests/test_phase7_installer.py tests/test_public_frontend_nginx_proxy.py
+34 passed in 84.16s
+
+npm run test:broker-runtime
+brokerRuntimeApi tests passed
+brokerRuntimeEvents tests passed
+brokerRuntimeSlice tests passed
+BrokerAdapterSelector behavior tests passed
+
+bash -n installer/deploy scripts
+PASS
+
+SPDX JSON + runtime wheel lock validation
+PASS (8 lock rows; per architecture installs 7 wheels)
+```
+
+真实构建镜像：
+
+- `ati-local/broker-runner:latest-alpaca-69aaa90750f9`；
+- `ati-local/frontend:phase7-auth-fix`。
+
+## 8. 未执行与发布边界
+
+- 未执行 adapter switch；
+- 未下单、撤单或修改持仓；
+- 未启动 IB Gateway；
+- IB profile 仅完成使用真实配置的 installer dry-run，未做 Gateway 2FA/连接 probe；
+- 未推送新 GHCR image；
+- 未提交或推送 git；
+- 未删除现有业务数据卷；
+- 真实隔离验证栈当前保留，便于人工复核 `http://127.0.0.1:15173`。
+
+因此本次结论为：Phase 7 Public installer 和 Alpaca Paper 初始激活安装验证通过；登录循环与
+selector 发布链路缺口已修复。adapter 热切换和订单级 probe 仍属于单独批准的验证范围。

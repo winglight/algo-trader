@@ -82,6 +82,17 @@ redis_url_with_db() {
 cd /app
 export PYTHONPATH="/app/packages/broker-sdk/src:/app:/app/src${PYTHONPATH:+:${PYTHONPATH}}"
 
+if [[ "${CLOUD_MANAGED_SERVICE:-0}" == "1" ]]; then
+  if [[ -z "${CLOUD_REDIS_URL:-}" ]]; then
+    echo "[${SERVICE_LABEL}] CLOUD_REDIS_URL is required for Cloud-managed services" >&2
+    exit 2
+  fi
+  if [[ -z "${CLOUD_MARIADB_URL:-}" ]]; then
+    echo "[${SERVICE_LABEL}] CLOUD_MARIADB_URL is required for Cloud-managed services" >&2
+    exit 2
+  fi
+fi
+
 if [[ -n "${CLOUD_REDIS_URL:-}" ]]; then
   export REDIS_URL="${CLOUD_REDIS_URL}"
 fi

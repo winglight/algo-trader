@@ -88,6 +88,38 @@ else
   printf '\nAPP_ENV=prod\n' >> "${PUBLIC_DIR}/.env.example"
 fi
 
+set_public_env_default() {
+  local key="$1" value="$2"
+  if grep -q "^${key}=" "${PUBLIC_DIR}/.env.example"; then
+    sedi "s|^${key}=.*|${key}=${value}|" "${PUBLIC_DIR}/.env.example"
+  else
+    printf '%s=%s\n' "$key" "$value" >> "${PUBLIC_DIR}/.env.example"
+  fi
+}
+
+set_public_env_default ATI_IMAGE_TAG latest
+set_public_env_default ATI_NETWORK_NAME stack
+set_public_env_default ATI_NETWORK_SUBNET 172.21.0.0/16
+set_public_env_default ATI_NETWORK_PREFIX 172.21.0
+set_public_env_default FRONTEND_PORT 5173
+set_public_env_default BROKER_RUNNER_IMAGE ghcr.io/winglight/algo-trader/broker-runner-service:latest
+set_public_env_default FRONTEND_IMAGE ghcr.io/winglight/algo-trader/frontend:latest
+set_public_env_default ALLOW_ANONYMOUS_ACCESS false
+set_public_env_default VITE_ALLOW_ANONYMOUS_ACCESS false
+set_public_env_default BROKER_RUNNER_PROFILE_REGISTRY_ENABLED false
+set_public_env_default BROKER_RUNNER_ENABLED_ADAPTERS sim
+set_public_env_default BROKER_RUNNER_DEFAULT_ADAPTER_ID sim
+set_public_env_default BROKER_RUNNER_ACTIVE_ADAPTER_REDIS_KEY broker_runner:active_adapter_id
+set_public_env_default BROKER_RUNNER_IBKR_PAPER_PROVIDER core
+set_public_env_default BROKER_ASSET_CAPABILITY_GATE_ENABLED false
+set_public_env_default BROKER_RUNNER_ALPACA_API_KEY_ID ''
+set_public_env_default BROKER_RUNNER_ALPACA_SECRET_KEY ''
+set_public_env_default BROKER_RUNNER_ALPACA_DATA_FEED iex
+set_public_env_default BROKER_RUNNER_ALPACA_REQUEST_TIMEOUT_SECONDS 15.0
+set_public_env_default BROKER_RUNNER_ALPACA_RECONCILE_LOOKBACK_HOURS 72
+set_public_env_default BROKER_RUNNER_ALPACA_MAX_CONCURRENCY 8
+set_public_env_default BROKER_RUNNER_ALPACA_STREAM_QUEUE_SIZE 512
+
 # List of files to process
 FILES_TO_PROCESS=("${PUBLIC_DIR}/.env.example")
 for env_file in "${PUBLIC_CONFIG_EXAMPLES[@]}"; do

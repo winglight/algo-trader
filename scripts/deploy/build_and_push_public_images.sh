@@ -208,6 +208,11 @@ for item in "${services[@]}"; do
     args+=(--build-arg "BASE_IMAGE=${BASE_IMAGE}")
   else
     args+=(--build-arg "APP_VERSION=${TAG}")
+    # Public authentication is mandatory. The frontend source tree contains a
+    # local-development .env that enables anonymous sessions, so override it
+    # explicitly at image build time to keep frontend and backend auth aligned.
+    args+=(--build-arg "VITE_ALLOW_ANONYMOUS_ACCESS=false")
+    args+=(--build-arg "VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=true")
   fi
   if [ "$PUSH" -eq 1 ]; then
     args+=(--push)
