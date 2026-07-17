@@ -741,8 +741,8 @@ def create_app(
                 recovered_simulations = await simulation_runner.recover_interrupted_runs()
                 if recovered_simulations:
                     logger.warning(
-                        "Marked interrupted Strategy Studio simulation run(s) failed after service startup: %s",
-                        recovered_simulations[0],
+                        "Reconciled incomplete Strategy Studio simulation run(s) after service startup: %s",
+                        ", ".join(recovered_simulations[:5]),
                     )
             app.state.strategy_studio_backtest_ai_evaluation_service = StudioBacktestAiEvaluationService(
                 backtest_ai_evaluation_repository,
@@ -767,7 +767,8 @@ def create_app(
                 cloud_platform_url=settings.cloud_platform_url,
                 cloud_service_shared_secret=settings.cloud_service_shared_secret,
             )
-            await app.state.strategy_studio_research_service.resume_active_batch_run()
+            if not worker_mode:
+                await app.state.strategy_studio_research_service.resume_active_batch_run()
             app.state.llm_config_store = llm_config_store
             app.state.llm_template_store = llm_template_store
             app.state.llm_log_store = llm_log_store

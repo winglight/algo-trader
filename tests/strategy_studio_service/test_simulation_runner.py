@@ -107,6 +107,7 @@ def test_simulation_worker_container_command_is_hardened(monkeypatch: pytest.Mon
     assert command[command.index("--memory") + 1] == "512m"
     assert command[command.index("--cpus") + 1] == "0.5"
     assert "-v" not in command
+    assert "STUDIO_BACKTEST_SKIP_INTERRUPTED_MARK=1" in command
     assert "algo-worker:test" in command
     assert command[-4:] == [
         "python",
@@ -114,6 +115,86 @@ def test_simulation_worker_container_command_is_hardened(monkeypatch: pytest.Mon
         "src.strategy_studio_service.simulation_worker",
         "ssim_test",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method_name",
+    ["_run_via_user_worker_queue", "_spawn_run_worker_via_user_queue"],
+)
+async def test_simulation_scheduler_uses_worker_context_keyword(method_name: str) -> None:
+    request = _request()
+    request.worker_context = {"__cloudTenantId__": "tenant-1", "__cloudUserId__": "user-1"}
+    captured: dict[str, object] = {}
+
+    class StudioService:
+        def resolve_worker_user_key(
+            self,
+            *,
+            worker_context: dict[str, object] | None = None,
+        ) -> str:
+            captured["workerContext"] = worker_context
+            return "tenant-1:user-1"
+
+        async def enqueue_user_worker_job(self, **kwargs: object) -> None:
+            captured["enqueue"] = kwargs
+
+    runner = object.__new__(StudioSimulationRunner)
+    runner._studio_service = StudioService()
+
+    await getattr(runner, method_name)("ssim-test", request)
+
+    assert captured["workerContext"] == request.worker_context
+    assert captured["enqueue"]["user_key"] == "tenant-1:user-1"  # type: ignore[index]
+    assert captured["enqueue"]["job_type"] == "simulation_run"  # type: ignore[index]
+
+
+@pytest.mark.asyncio
+async def test_simulation_scheduler_failure_marks_queued_run_failed() -> None:
+    request = _request()
+    captured: dict[str, object] = {}
+
+    class Repository:
+        async def mark_run_failed(
+            self,
+            run_id: str,
+            *,
+            status_message: str,
+            error_message: str,
+        ) -> None:
+            captured["failed"] = {
+                "runId": run_id,
+                "statusMessage": status_message,
+                "errorMessage": error_message,
+            }
+
+    async def fail_before_enqueue(*_args: object, **_kwargs: object) -> None:
+        raise TypeError("scheduler contract mismatch")
+
+    async def capture_log(run_id: str, level: str, message: str, context: dict[str, object]) -> None:
+        captured["log"] = {"runId": run_id, "level": level, "message": message, "context": context}
+
+    async def noop(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    runner = object.__new__(StudioSimulationRunner)
+    runner._execution_mode = "inline"
+    runner._studio_service = SimpleNamespace(is_worker_pool_enabled=lambda: False)
+    runner._repository = Repository()
+    runner._run_via_user_worker_queue = fail_before_enqueue  # type: ignore[method-assign]
+    runner._log = capture_log  # type: ignore[method-assign]
+    runner._notify = noop  # type: ignore[method-assign]
+    runner._credit_terminal_report = noop  # type: ignore[method-assign]
+    runner._push_result_notification = noop  # type: ignore[method-assign]
+
+    await runner._run_scheduled("ssim-test", request)
+
+    assert captured["failed"] == {
+        "runId": "ssim-test",
+        "statusMessage": "Simulation scheduler failed.",
+        "errorMessage": "scheduler contract mismatch",
+    }
+    assert captured["log"]["level"] == "error"  # type: ignore[index]
 
 
 def test_simulation_worker_effective_coded_signal_mode_enables_worker_execution(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,6 +317,24 @@ def test_simulation_main_effective_coded_signal_mode_keeps_disabled(monkeypatch:
     assert simulation_runner_module._effective_worker_coded_signal_execution_mode() == "disabled"
 
 
+def test_simulation_submission_rejects_disabled_simulation_spec() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-test",
+        name="Test",
+        simulationSpec={"enabled": False},
+    )
+    runner = object.__new__(StudioSimulationRunner)
+    runner._studio_service = SimpleNamespace(
+        validate_workflow=lambda _request: SimpleNamespace(
+            issues=[],
+            normalized_workflow=workflow,
+        )
+    )
+
+    with pytest.raises(ValueError, match="simulationSpec must be enabled"):
+        runner._require_valid_workflow(workflow)
+
+
 def _workflow(
     order_spec: dict[str, object],
     risk_spec: dict[str, object] | None = None,
@@ -339,6 +438,9 @@ class _DeleteRepository:
     ) -> list[str]:
         self.calls.append(run_ids)
         return run_ids
+
+    async def get_run(self, run_id: str) -> None:
+        return None
 
 
 class _SuggestedSweepRepository:

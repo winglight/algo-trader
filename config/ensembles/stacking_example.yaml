@@ -1,7 +1,0 @@
-strategy: stacking_regression
-stacker:
-  intercept: 0.1
-  coefficients:
-    tft: 0.5
-    lightgbm: 0.3
-  confidence: 0.85

@@ -89,6 +89,7 @@ case "$command" in
     ;;
   dev)
     port="${PORT:-5173}"
+    load_runtime_feature_flags
     run_npm_script dev --host 0.0.0.0 --port "$port" "$@"
     ;;
   serve)
@@ -101,6 +102,7 @@ case "$command" in
     npm run preview -- --host 0.0.0.0 --port "$port" "$@"
     ;;
   build)
+    load_runtime_feature_flags
     run_npm_script build "$@"
     ;;
   preview)
@@ -114,6 +116,7 @@ case "$command" in
     ensure_npm
     cd "$frontend_dir"
     run_install
+    load_runtime_feature_flags
     npm run lint -- "$@"
     npm run build
     ;;

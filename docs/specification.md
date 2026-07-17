@@ -201,6 +201,14 @@
 - `derivedFeatures` 允许特征之间互相引用，后端必须使用校验与运行共用的依赖编译器执行稳定拓扑排序；被引用特征先计算，无依赖关系的特征保持配置中的原始相对顺序。配置字段顺序不得影响计算结果；自引用或循环引用必须在校验阶段返回明确的依赖环错误。
 - 节点、schema、Agent workflow generation 附件和 prompt 必须使用这一相同契约。表达式错误必须带输出 feature 名；Designer 必须将对应 `config.derivedFeatures.<featureName>` 以红框标出。
 
+### 5.5 Strategy Studio 长任务执行约定
+
+- backtest 与 simulation 提交前必须调用同一套 workflow 校验器；存在阻断级 issue 时不得创建 queued run。simulation 还必须要求 `simulationSpec.enabled=true`。
+- 两类任务必须统一经过 per-user queue 与 worker pool。管理员身份不受账号并发配置限制；管理员并发值 `0` 表示不施加用户级上限，但仍受 worker pool 的实际容器容量约束。
+- worker dispatch、active ownership 查询和 cancel 必须同时覆盖 backtest 与 simulation。取消或删除 running/queued run 时，必须先终止队列任务或实际 worker，再写入终态或删除持久化记录。
+- 服务重启后，persisted `queued` run 应使用原 run id 重新入队；persisted `running` run 必须先查询 worker ownership。仍有 active worker 时不得重复执行；没有 active owner 时必须明确标记 failed，不得静默保持 running。
+- batch API 不得接受无法执行的延迟启动语义；在没有显式 start API 前，`startImmediately=false` 必须返回业务错误。
+
 ## 6. 数据与存储策略
 - MariaDB 存储订单、风险规则、策略配置、日志等结构化数据，初始化可基于 `demo/db.sql` 补全 schema，并通过 `initialize_database()` 在部署脚本中完成建表、缺省配置播种与迁移应用。
 - MariaDB 初始化 SQL 文件必须按部署边界维护：

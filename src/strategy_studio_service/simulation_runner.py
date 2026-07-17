@@ -47,7 +47,7 @@ from .simulation_schemas import (
     StudioSimulationRunCreateRequest,
     StudioSimulationRunSummary,
 )
-from .schemas import StrategyStudioWorkflowDefinition
+from .schemas import StrategyStudioWorkflowDefinition, StrategyStudioWorkflowValidateRequest
 from .workflow_engine import (
     StrategyStudioWorkflowEngine,
     _adx_series,
@@ -303,7 +303,7 @@ class StudioSimulationRunner:
         self._conditions: dict[str, asyncio.Condition] = {}
         self._stream_versions: dict[str, int] = {}
         self._backtest_signal_target_cache: dict[tuple[str, tuple[str, ...], str, int | None, str], tuple[float, str]] = {}
-        self._run_lock = asyncio.Lock()
+        self._run_semaphore = asyncio.Semaphore(self._configured_concurrency())
         self._execution_mode = self._resolve_execution_mode(os.getenv("STUDIO_SIM_EXECUTION_MODE"))
         self._replay_workers = self._coerce_positive_int(os.getenv("STUDIO_SIM_REPLAY_PROCESS_WORKERS"), 1) or 1
         self._replay_executor = self._new_replay_executor()
@@ -331,6 +331,20 @@ class StudioSimulationRunner:
     @property
     def repository(self) -> StudioSimulationRepository:
         return self._repository
+
+    @staticmethod
+    def _configured_concurrency() -> int:
+        default = (
+            os.getenv("STRATEGY_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY", "1")
+            if _truthy_env(os.getenv("STUDIO_SIMULATION_WORKER_MODE"))
+            else "1"
+        )
+        raw = os.getenv("STRATEGY_STUDIO_SIMULATION_CONCURRENCY", default)
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return 1
+        return min(max(value, 1), 8)
 
     async def aclose(self) -> None:
         for task in list(self._tasks.values()):
@@ -362,6 +376,7 @@ class StudioSimulationRunner:
         if not self._studio_service.are_user_workers_enabled():
             raise ValueError("Strategy Studio workers are disabled")
         workflow = await self._resolve_workflow_for_new_run(request)
+        workflow = self._require_valid_workflow(workflow)
         # Simulation shares the same bounded historical-replay model as backtests.
         # The caller will receive one logical request; chunk orchestration is handled by
         # the Studio backtest path when simulations are launched from a backtest batch.
@@ -380,23 +395,90 @@ class StudioSimulationRunner:
             now=now,
         )
         self._condition(run_id)
-        if self._execution_mode == "subprocess":
-            self._tasks[run_id] = asyncio.create_task(self._spawn_run_worker_via_user_queue(run_id, request))
-        else:
-            self._tasks[run_id] = asyncio.create_task(self._run_via_user_worker_queue(run_id, request))
+        self._tasks[run_id] = self._create_run_task(run_id, request)
         await self._notify(run_id)
         return run
 
+    def _require_valid_workflow(self, workflow: Any) -> Any:
+        response = self._studio_service.validate_workflow(
+            StrategyStudioWorkflowValidateRequest(workflow=workflow)
+        )
+        blocking = [item for item in response.issues if item.severity == "error"]
+        if blocking:
+            detail = "; ".join(f"{item.path}: {item.message}" for item in blocking)
+            raise ValueError(f"Workflow validation failed before simulation submission: {detail}")
+        normalized = response.normalized_workflow
+        simulation_spec = getattr(normalized, "simulation_spec", None)
+        simulation_enabled = (
+            bool(simulation_spec.get("enabled"))
+            if isinstance(simulation_spec, Mapping)
+            else bool(getattr(simulation_spec, "enabled", False))
+        )
+        if not simulation_enabled:
+            raise ValueError(
+                "Workflow validation failed before simulation submission: workflow.simulationSpec must be enabled."
+            )
+        return normalized.model_copy(deep=True) if hasattr(normalized, "model_copy") else copy.deepcopy(normalized)
+
+    def _create_run_task(
+        self,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+    ) -> asyncio.Task[None]:
+        task = asyncio.create_task(
+            self._run_scheduled(run_id, request),
+            name=f"studio-simulation-run:{run_id}",
+        )
+
+        def _discard_finished_task(done: asyncio.Task[None]) -> None:
+            if self._tasks.get(run_id) is done:
+                self._tasks.pop(run_id, None)
+
+        task.add_done_callback(_discard_finished_task)
+        return task
+
+    async def _run_scheduled(
+        self,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+    ) -> None:
+        try:
+            if self._studio_service.is_worker_pool_enabled():
+                await self._run_via_user_worker_queue(run_id, request)
+            elif self._execution_mode == "subprocess":
+                await self._spawn_run_worker_via_user_queue(run_id, request)
+            else:
+                await self._run_via_user_worker_queue(run_id, request)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                await self._repository.mark_run_failed(
+                    run_id,
+                    status_message="Simulation scheduler failed.",
+                    error_message=str(exc),
+                )
+            with contextlib.suppress(Exception):
+                await self._log(run_id, "error", f"Simulation scheduler failed: {exc}", {})
+            with contextlib.suppress(Exception):
+                await self._notify(run_id)
+            with contextlib.suppress(Exception):
+                await self._credit_terminal_report(run_id, request, "failed", str(exc))
+            with contextlib.suppress(Exception):
+                await self._push_result_notification(run_id, error=str(exc))
 
     async def _run_via_user_worker_queue(
         self,
         run_id: str,
         request: StudioSimulationRunCreateRequest,
     ) -> None:
-        user_key = self._studio_service.resolve_worker_user_key(context=request.worker_context)
+        user_key = self._studio_service.resolve_worker_user_key(worker_context=request.worker_context)
 
         async def _run() -> None:
-            await self._run(run_id)
+            if self._studio_service.is_worker_pool_enabled():
+                await self._studio_service.dispatch_simulation_to_worker_pool(run_id)
+            else:
+                await self._run(run_id)
 
         await self._studio_service.enqueue_user_worker_job(
             user_key=user_key,
@@ -411,7 +493,7 @@ class StudioSimulationRunner:
         run_id: str,
         request: StudioSimulationRunCreateRequest,
     ) -> None:
-        user_key = self._studio_service.resolve_worker_user_key(context=request.worker_context)
+        user_key = self._studio_service.resolve_worker_user_key(worker_context=request.worker_context)
 
         async def _run() -> None:
             try:
@@ -447,8 +529,47 @@ class StudioSimulationRunner:
             )
 
     async def recover_interrupted_runs(self) -> list[str]:
-        interrupted = await self._repository.mark_interrupted_runs()
-        return [f"interrupted:{interrupted}"] if interrupted else []
+        recovered: list[str] = []
+        for run in await self._repository.list_runs():
+            if run.status == "queued":
+                request = await self._repository.get_request(run.run_id)
+                if request is None:
+                    await self._repository.mark_run_failed(
+                        run.run_id,
+                        status_message="Simulation request is unavailable after service restart.",
+                        error_message="Persisted queued simulation has no request payload.",
+                    )
+                    recovered.append(f"failed:{run.run_id}")
+                    continue
+                self._condition(run.run_id)
+                self._tasks[run.run_id] = self._create_run_task(run.run_id, request)
+                await self._log(
+                    run.run_id,
+                    "warning",
+                    "Simulation requeued after Strategy Studio service restart",
+                    {"reason": "service_restart"},
+                )
+                recovered.append(f"requeued:{run.run_id}")
+                continue
+            if run.status != "running":
+                continue
+            active = await self._studio_service.is_worker_pool_job_active("simulations", run.run_id)
+            if active:
+                recovered.append(f"active:{run.run_id}")
+                continue
+            await self._repository.mark_run_failed(
+                run.run_id,
+                status_message="Simulation worker was interrupted before completion.",
+                error_message="No active worker owns the persisted running simulation after service restart.",
+            )
+            await self._log(
+                run.run_id,
+                "error",
+                "Simulation worker ownership was lost after service restart",
+                {"reason": "worker_ownership_lost"},
+            )
+            recovered.append(f"failed:{run.run_id}")
+        return recovered
 
     async def rerun(self, run_id: str) -> StudioSimulationRunSummary:
         request = await self._repository.get_request(run_id)
@@ -569,9 +690,13 @@ class StudioSimulationRunner:
     async def cancel_run(self, run_id: str) -> StudioSimulationRunSummary:
         run = await self.get_run(run_id)
         self._cancel_requested.add(run_id)
+        if run.status in {"queued", "running"} and self._studio_service.is_worker_pool_enabled():
+            await self._studio_service.cancel_worker_pool_job("simulations", run_id)
         task = self._tasks.get(run_id)
-        if task is not None and not task.done():
+        if task is not None and task is not asyncio.current_task() and not task.done():
             task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
             self._restart_replay_executor()
         monitor_task = getattr(self, "_worker_monitor_tasks", {}).pop(run_id, None)
         if monitor_task is not None and not monitor_task.done():
@@ -614,6 +739,9 @@ class StudioSimulationRunner:
                 allowed.append(run_id)
             normalized = allowed
         for run_id in normalized:
+            run = await self._repository.get_run(run_id)
+            if run is not None and run.status in {"queued", "running"}:
+                await self.cancel_run(run_id)
             task = self._tasks.pop(run_id, None)
             if task is not None and not task.done():
                 task.cancel()
@@ -965,7 +1093,7 @@ class StudioSimulationRunner:
         await self._notify(run_id)
 
     async def _run(self, run_id: str) -> None:
-        async with self._run_lock:
+        async with self._run_semaphore:
             await self._run_locked(run_id)
 
     async def _run_locked(self, run_id: str) -> None:
@@ -5900,6 +6028,7 @@ class StudioSimulationRunner:
                 "STUDIO_SIMULATION_WORKER_MODE": "1",
                 "STUDIO_SIM_EXECUTION_MODE": "inline",
                 "STUDIO_SIM_SKIP_INTERRUPTED_MARK": "1",
+                "STUDIO_BACKTEST_SKIP_INTERRUPTED_MARK": "1",
                 "STRATEGY_STUDIO_SERVICE_REGISTRY_ENABLED": "false",
             }
         )
@@ -5997,6 +6126,7 @@ class StudioSimulationRunner:
                 "STUDIO_SIMULATION_WORKER_MODE": "1",
                 "STUDIO_SIM_EXECUTION_MODE": "inline",
                 "STUDIO_SIM_SKIP_INTERRUPTED_MARK": "1",
+                "STUDIO_BACKTEST_SKIP_INTERRUPTED_MARK": "1",
                 "STRATEGY_STUDIO_SERVICE_REGISTRY_ENABLED": "false",
                 "STUDIO_WORKER_RUN_ID": run_id,
             }

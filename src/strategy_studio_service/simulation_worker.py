@@ -11,6 +11,7 @@ async def _run(run_id: str) -> None:
     os.environ["STUDIO_SIMULATION_WORKER_MODE"] = "1"
     os.environ["STUDIO_SIM_EXECUTION_MODE"] = "inline"
     os.environ["STUDIO_SIM_SKIP_INTERRUPTED_MARK"] = "1"
+    os.environ["STUDIO_BACKTEST_SKIP_INTERRUPTED_MARK"] = "1"
     os.environ["STRATEGY_STUDIO_SERVICE_REGISTRY_ENABLED"] = "false"
 
     from .application import create_app

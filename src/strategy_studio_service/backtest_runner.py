@@ -63,6 +63,7 @@ from .backtest_schemas import (
     StudioBacktestTradeRecord,
 )
 from .backtest_repository import StudioBacktestRepository
+from .schemas import StrategyStudioWorkflowValidateRequest
 from .workflow_engine import (
     _adx_series as _engine_adx_series,
     _atr_series as _engine_atr_series,
@@ -713,6 +714,7 @@ class StudioBacktestRunner:
             raise ValueError("Strategy Studio workers are disabled")
         workflow = await self._resolve_backtest_workflow(request)
         workflow = self._apply_node_overrides(workflow, request.parameters.node_overrides)
+        workflow = self._require_valid_workflow(workflow)
         request.workflow_snapshot = workflow.model_copy(deep=True) if hasattr(workflow, "model_copy") else copy.deepcopy(workflow)
         run_id = f"sbt_{uuid4().hex[:12]}"
         workflow_version = request.workflow_version
@@ -770,6 +772,17 @@ class StudioBacktestRunner:
         await self._persist_run_now(run_id)
         state.task = self._create_run_task(run_id)
         return summary
+
+    def _require_valid_workflow(self, workflow: Any) -> Any:
+        response = self._studio_service.validate_workflow(
+            StrategyStudioWorkflowValidateRequest(workflow=workflow)
+        )
+        blocking = [item for item in response.issues if item.severity == "error"]
+        if blocking:
+            detail = "; ".join(f"{item.path}: {item.message}" for item in blocking)
+            raise ValueError(f"Workflow validation failed before backtest submission: {detail}")
+        normalized = response.normalized_workflow
+        return normalized.model_copy(deep=True) if hasattr(normalized, "model_copy") else copy.deepcopy(normalized)
 
     async def _resolve_backtest_workflow(self, request: StudioBacktestRunCreateRequest) -> Any:
         if request.workflow_snapshot is None and request.workflow_version is not None:
@@ -858,15 +871,22 @@ class StudioBacktestRunner:
         request.batch_id = None
         return await self.create_run(request)
 
-    def cancel_run(self, run_id: str) -> StudioBacktestRunSummary:
+    async def cancel_run(self, run_id: str) -> StudioBacktestRunSummary:
         state = self._state(run_id)
-        if state.task is not None and not state.task.done():
-            state.task.cancel()
-        state.summary.status = "cancelled"
-        state.summary.status_message = "Backtest cancelled."
-        state.summary.finished_at = datetime.now(UTC)
-        state.summary.updated_at = state.summary.finished_at
-        self._persist_state(run_id)
+        if state.summary.status in {"queued", "running"} and self._studio_service.is_worker_pool_enabled():
+            await self._studio_service.cancel_worker_pool_job("backtests", run_id)
+        task = state.task
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        if state.summary.status not in {"completed", "passed", "failed", "cancelled"}:
+            state.summary.status = "cancelled"
+            state.summary.status_message = "Backtest cancelled."
+            state.summary.finished_at = datetime.now(UTC)
+            state.summary.updated_at = state.summary.finished_at
+            await self._persist_run_now(run_id)
+            await self._notify(run_id)
         return state.summary
 
     async def delete_run(self, run_id: str) -> bool:
@@ -904,9 +924,10 @@ class StudioBacktestRunner:
             if not normalized:
                 return []
         for run_id in normalized:
-            state = self._runs.pop(run_id, None)
-            if state is not None and state.task is not None and not state.task.done():
-                state.task.cancel()
+            state = self._runs.get(run_id)
+            if state is not None and state.summary.status in {"queued", "running"}:
+                await self.cancel_run(run_id)
+            self._runs.pop(run_id, None)
         if self._repository is not None:
             return await self._repository.delete_runs(normalized, tenant_id=tenant_id, user_id=user_id)
         return normalized
@@ -1204,6 +1225,10 @@ class StudioBacktestRunner:
         return StudioBacktestBatchPreviewResponse(candidates=candidates, total=len(candidates))
 
     async def create_batch(self, request: StudioBacktestBatchCreateRequest) -> StudioBacktestBatchResponse:
+        if not request.start_immediately:
+            raise ValueError(
+                "Deferred backtest batch start is not supported; set startImmediately=true."
+            )
         batch_id = f"sbtb_{uuid4().hex[:10]}"
         run_ids: list[str] = []
         for item in request.items:
@@ -4212,8 +4237,9 @@ class StudioBacktestRunner:
         for request, summary in await self._repository.load_states():
             try:
                 logs: list[StudioBacktestLogEntry] = []
-                should_requeue = summary.status in {"queued", "running"}
-                if summary.status in {"queued", "running"}:
+                should_requeue = summary.status == "queued"
+                should_persist = False
+                if summary.status == "queued":
                     summary.status = "queued"
                     summary.progress = (
                         min(0.99, summary.processed_bars / summary.total_bars)
@@ -4232,6 +4258,26 @@ class StudioBacktestRunner:
                             context={},
                         )
                     )
+                    should_persist = True
+                elif summary.status == "running":
+                    active = await self._studio_service.is_worker_pool_job_active("backtests", summary.run_id)
+                    if not active:
+                        now = datetime.now(UTC)
+                        summary.status = "failed"
+                        summary.progress = 1.0
+                        summary.status_message = "Backtest worker was interrupted before completion."
+                        summary.error = "No active worker owns the persisted running backtest after service restart."
+                        summary.finished_at = now
+                        summary.updated_at = now
+                        logs.append(
+                            StudioBacktestLogEntry(
+                                timestamp=now,
+                                level="error",
+                                message=summary.status_message,
+                                context={"reason": "worker_ownership_lost"},
+                            )
+                        )
+                        should_persist = True
                 summary.start_time = summary.start_time or request.start_time
                 summary.end_time = summary.end_time or request.end_time
                 if not summary.timeframes:
@@ -4245,8 +4291,9 @@ class StudioBacktestRunner:
                     next_log_index=len(logs),
                     persisted_trade_count=0,
                 )
-                if should_requeue:
+                if should_persist:
                     await self._persist_run_now(summary.run_id)
+                if should_requeue:
                     pending_run_ids.append(summary.run_id)
             except Exception:
                 continue

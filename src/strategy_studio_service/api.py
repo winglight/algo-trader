@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -810,8 +811,76 @@ async def run_backtest_worker_job(run_id: str, request: Request) -> dict[str, An
     if hasattr(runner, "_repository") and getattr(runner, "_repository", None) is not None:
         request_model, summary = await runner._repository.get_state(run_id)
         runner._runs[run_id] = runner._runs.get(run_id) or _RunState(request=request_model, summary=summary)
-    await runner._run(run_id)
+    state = runner._runs[run_id]
+    current_task = asyncio.current_task()
+    state.task = current_task
+    try:
+        await runner._run(run_id)
+    finally:
+        if state.task is current_task:
+            state.task = None
     return {"runId": run_id, "status": "completed"}
+
+
+@router.post("/strategy-studio/internal/workers/simulations/{run_id}/run")
+async def run_simulation_worker_job(run_id: str, request: Request) -> dict[str, Any]:
+    if str(request.headers.get("x-strategy-studio-worker-dispatch") or "") != "1":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Worker dispatch header required")
+    runner = _get_simulation_runner(request)
+    if runner is None or not hasattr(runner, "_run"):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Simulation runner unavailable")
+    current_task = asyncio.current_task()
+    if current_task is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Worker task unavailable")
+    runner._tasks[run_id] = current_task
+    try:
+        await runner._run(run_id)
+    finally:
+        if runner._tasks.get(run_id) is current_task:
+            runner._tasks.pop(run_id, None)
+    return {"runId": run_id, "status": "completed"}
+
+
+@router.post("/strategy-studio/internal/workers/backtests/{run_id}/cancel")
+async def cancel_backtest_worker_job(run_id: str, request: Request) -> dict[str, Any]:
+    if str(request.headers.get("x-strategy-studio-worker-dispatch") or "") != "1":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Worker dispatch header required")
+    runner = getattr(request.app.state, "strategy_studio_backtest_runner", None)
+    state = getattr(runner, "_runs", {}).get(run_id) if runner is not None else None
+    if state is None or state.task is None or state.task.done():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Worker job not active")
+    await runner.cancel_run(run_id)
+    return {"runId": run_id, "cancelled": True}
+
+
+@router.post("/strategy-studio/internal/workers/simulations/{run_id}/cancel")
+async def cancel_simulation_worker_job(run_id: str, request: Request) -> dict[str, Any]:
+    if str(request.headers.get("x-strategy-studio-worker-dispatch") or "") != "1":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Worker dispatch header required")
+    runner = _get_simulation_runner(request)
+    task = getattr(runner, "_tasks", {}).get(run_id) if runner is not None else None
+    if task is None or task.done():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Worker job not active")
+    await runner.cancel_run(run_id)
+    return {"runId": run_id, "cancelled": True}
+
+
+@router.get("/strategy-studio/internal/workers/backtests/{run_id}/active")
+async def active_backtest_worker_job(run_id: str, request: Request) -> dict[str, Any]:
+    if str(request.headers.get("x-strategy-studio-worker-dispatch") or "") != "1":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Worker dispatch header required")
+    runner = getattr(request.app.state, "strategy_studio_backtest_runner", None)
+    state = getattr(runner, "_runs", {}).get(run_id) if runner is not None else None
+    return {"runId": run_id, "active": bool(state is not None and state.task is not None and not state.task.done())}
+
+
+@router.get("/strategy-studio/internal/workers/simulations/{run_id}/active")
+async def active_simulation_worker_job(run_id: str, request: Request) -> dict[str, Any]:
+    if str(request.headers.get("x-strategy-studio-worker-dispatch") or "") != "1":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Worker dispatch header required")
+    runner = _get_simulation_runner(request)
+    task = getattr(runner, "_tasks", {}).get(run_id) if runner is not None else None
+    return {"runId": run_id, "active": bool(task is not None and not task.done())}
 
 
 @router.get(

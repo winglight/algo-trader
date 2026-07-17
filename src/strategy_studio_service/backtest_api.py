@@ -331,7 +331,7 @@ async def stream_backtest_run(run_id: str, request: Request) -> StreamingRespons
 async def cancel_backtest_run(run_id: str, request: Request) -> StudioBacktestRunResponse:
     try:
         await _require_run_scope(request, run_id)
-        run = _runner(request).cancel_run(run_id)
+        run = await _runner(request).cancel_run(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
     return StudioBacktestRunResponse(run=run)

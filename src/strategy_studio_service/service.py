@@ -5302,7 +5302,16 @@ class StrategyStudioService:
         return self._worker_pool_enabled
 
     async def dispatch_backtest_to_worker_pool(self, run_id: str) -> None:
-        await self._reconcile_worker_pool_runtime(reason="backtest_dispatch")
+        await self._dispatch_to_worker_pool("backtests", run_id)
+
+    async def dispatch_simulation_to_worker_pool(self, run_id: str) -> None:
+        await self._dispatch_to_worker_pool("simulations", run_id)
+
+    async def _dispatch_to_worker_pool(self, job_type: str, run_id: str) -> None:
+        normalized_job_type = str(job_type or "").strip().lower()
+        if normalized_job_type not in {"backtests", "simulations"}:
+            raise ValueError(f"Unsupported Strategy Studio worker job type: {job_type}")
+        await self._reconcile_worker_pool_runtime(reason=f"{normalized_job_type}_dispatch")
         worker_index = await self._acquire_worker_pool_slot()
         base_url = self._worker_pool_base_url(worker_index)
         try:
@@ -5312,12 +5321,69 @@ class StrategyStudioService:
             # healthy worker into a RemoteProtocolError/disconnected response.
             async with httpx.AsyncClient(base_url=base_url, timeout=None, trust_env=False) as client:
                 response = await client.post(
-                    f"/strategy-studio/internal/workers/backtests/{run_id}/run",
+                    f"/strategy-studio/internal/workers/{normalized_job_type}/{run_id}/run",
                     headers={"x-strategy-studio-worker-dispatch": "1"},
                 )
                 response.raise_for_status()
         finally:
             await self._release_worker_pool_slot(worker_index)
+
+    async def cancel_worker_pool_job(self, job_type: str, run_id: str) -> bool:
+        if not self._worker_pool_enabled:
+            return False
+        normalized_job_type = str(job_type or "").strip().lower()
+        if normalized_job_type not in {"backtests", "simulations"}:
+            raise ValueError(f"Unsupported Strategy Studio worker job type: {job_type}")
+        async def _cancel(index: int) -> bool:
+            base_url = self._worker_pool_base_url(index)
+            try:
+                async with httpx.AsyncClient(base_url=base_url, timeout=30.0, trust_env=False) as client:
+                    response = await client.post(
+                        f"/strategy-studio/internal/workers/{normalized_job_type}/{run_id}/cancel",
+                        headers={"x-strategy-studio-worker-dispatch": "1"},
+                    )
+                if response.status_code == 404:
+                    return False
+                response.raise_for_status()
+                return bool(response.json().get("cancelled"))
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                return False
+
+        results = await asyncio.gather(
+            *(_cancel(index) for index in range(1, self._worker_pool_container_count + 1))
+        )
+        return any(results)
+
+    async def is_worker_pool_job_active(self, job_type: str, run_id: str) -> bool:
+        if not self._worker_pool_enabled:
+            return False
+        normalized_job_type = str(job_type or "").strip().lower()
+        if normalized_job_type not in {"backtests", "simulations"}:
+            return False
+        async def _is_active(index: int) -> bool:
+            base_url = self._worker_pool_base_url(index)
+            try:
+                async with httpx.AsyncClient(base_url=base_url, timeout=5.0, trust_env=False) as client:
+                    response = await client.get(
+                        f"/strategy-studio/internal/workers/{normalized_job_type}/{run_id}/active",
+                        headers={"x-strategy-studio-worker-dispatch": "1"},
+                    )
+                return response.status_code == 200 and bool(response.json().get("active"))
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                return False
+
+        # Worker containers can become ready slightly after the main service on a
+        # coordinated restart. Avoid converting a healthy running job to failed
+        # based on one transient ownership probe.
+        for attempt in range(3):
+            results = await asyncio.gather(
+                *(_is_active(index) for index in range(1, self._worker_pool_container_count + 1))
+            )
+            if any(results):
+                return True
+            if attempt < 2:
+                await asyncio.sleep(0.25)
+        return False
 
     async def _acquire_worker_pool_slot(self) -> int:
         while True:
@@ -5381,7 +5447,10 @@ class StrategyStudioService:
 
     def _resolve_user_worker_concurrency(self, context: Mapping[str, Any] | None) -> int:
         if self._is_admin_worker_context(context):
-            return self._admin_user_worker_concurrency
+            # Administrators are never subject to the per-user concurrency setting.
+            # UserWorkerQueue uses zero to represent an unbounded user-level limit;
+            # physical worker-pool capacity remains the only execution bound.
+            return 0
         payload = context if isinstance(context, Mapping) else {}
         raw = payload.get("__cloudAsyncMaxConcurrentJobs__") or payload.get("cloudAsyncMaxConcurrentJobs")
         try:
