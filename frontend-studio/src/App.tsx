@@ -8,7 +8,7 @@ function App() {
   const element = useAppRoutes();
 
   useEffect(() => {
-    document.title = 'ALGO Strategy Studio';
+    document.title = 'ATI Strategy Studio';
   }, []);
 
   useEffect(() => {

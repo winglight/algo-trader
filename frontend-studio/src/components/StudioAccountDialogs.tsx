@@ -18,6 +18,44 @@ const formatPrice = (plan: CloudMembershipPlan): string => {
   }).format(cents / 100);
 };
 
+const numberValue = (value: unknown, fallback = 0) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const historyLabel = (days: number) => days >= 365
+  ? `${Math.round(days / 365)}-year validation window`
+  : `${Math.max(1, Math.round(days / 30.5))}-month validation window`;
+
+const planBenefits = (plan: CloudMembershipPlan): string[] => {
+  const entitlements = plan.entitlements || {};
+  const credits = numberValue(entitlements['credits.monthly_included']);
+  const environments = numberValue(entitlements['local_environment.max_count']);
+  return [
+    `${numberValue(entitlements['studio.workflow.max_count'])} strategies`,
+    `${numberValue(entitlements['studio.results.retention_days'])}-day result retention`,
+    historyLabel(numberValue(entitlements['studio.backtest.max_history_days'])),
+    credits > 0 ? `${credits.toLocaleString()} included credits / month` : '',
+    entitlements['studio.ai.subscription_required'] === false ? 'Ongoing AI creation, changes and assessment' : '',
+    entitlements['local_trading.enabled'] ? `${environments} local paper Runtime environment${environments === 1 ? '' : 's'}` : '',
+    entitlements['local_trading.risk.enabled'] ? 'Risk controls, exit rules, monitoring and alerts' : '',
+    entitlements['local_trading.reports.enabled'] ? 'PnL Calendar, reports, Audit and local Simulation' : '',
+  ].filter(Boolean).filter((item) => !item.startsWith('0 '));
+};
+
+const creditEstimate = (plan: CloudMembershipPlan): string => {
+  const entitlements = plan.entitlements || {};
+  const credits = numberValue(entitlements['credits.monthly_included']);
+  if (!credits) return '';
+  const items = [
+    { label: 'strategy drafts', cost: numberValue(entitlements['credit_cost.idea_research']) },
+    { label: 'standard backtests', cost: numberValue(entitlements['credit_cost.backtest']) },
+    { label: 'simulations', cost: numberValue(entitlements['credit_cost.simulation']) },
+    { label: 'short AI requests', cost: numberValue(entitlements['credit_cost.llm_call']) },
+  ].filter((item) => item.cost > 0).map(({ label, cost }) => `~${Math.floor(credits / cost)} ${label}`);
+  return items.join(' · ');
+};
+
 export function UpgradeDialog({
   context,
   plans,
@@ -70,14 +108,12 @@ export function UpgradeDialog({
               <span>{plan.name}</span>
               <strong>{formatPrice(plan)}<small>/ month</small></strong>
               <em>{String(plan.features?.summary || '')}</em>
-              {plan.code === 'research' ? <i>1,000 credits · roughly 50 strategy drafts, 20 standard backtests, or 10 simulations</i> : null}
-              {plan.code === 'pro' ? <i>3,000 credits · roughly 150 strategy drafts, 60 standard backtests, or 30 simulations</i> : null}
-              {plan.code === 'research' ? <i>Includes local paper Runtime risk controls, exit rules, monitoring, and alerts.</i> : null}
-              {plan.code === 'pro' ? <i>Includes PnL Calendar, strategy reports, Audit, and local Simulation.</i> : null}
+              {planBenefits(plan).map((benefit) => <i key={benefit}>✓ {benefit}</i>)}
+              {creditEstimate(plan) ? <i>{creditEstimate(plan)}</i> : null}
             </button>
           ))}
         </div>
-        <p className={styles.note}>Credits are consumed by the work you run. Actual usage depends on the strategy, history window and model tokens.</p>
+        <p className={styles.note}>Approximate workloads use the current platform cost model. Actual usage depends on the strategy, history window, concurrency and model tokens; the task estimate is shown before submission.</p>
         <div className={styles.actions}>
           <button type="button" className={styles.secondary} onClick={onClose}>Not now</button>
           <button type="button" className={styles.primary} disabled={!selected || loading} onClick={() => selected && onCheckout(selected.code)}>

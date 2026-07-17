@@ -1233,7 +1233,7 @@ export function fetchCloudSubscriptionSummary() {
 }
 
 export function fetchCloudMembershipPlans() {
-  return requestJson<{ items: CloudMembershipPlan[] }>('/cloud/subscription-plans', { cacheTtlMs: 60_000 });
+  return requestJson<{ items: CloudMembershipPlan[] }>('/cloud/subscription-plans');
 }
 
 export function createCloudSubscriptionCheckout(planCode: string) {

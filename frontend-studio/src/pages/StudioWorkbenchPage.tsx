@@ -11562,6 +11562,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
   const accountDisplayRole = accountRoleLabel || '...';
   const accountSubscription = cloudSubscription?.subscription ?? null;
   const accountPlan = cloudSubscription?.plan ?? cloudSubscription?.activePlan ?? null;
+  const accountPlanName = String(accountPlan?.name || accountPlan?.code || 'Current plan');
   const accountSubscriptionStatus = String(accountSubscription?.status || accountPlan?.status || 'unknown');
   const accountSubscriptionExpiry = String(
     accountSubscription?.currentPeriodEnd
@@ -11835,7 +11836,7 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                     </div>
                     <div>
                       <span className={styles.accountSubscriptionLabel}>Plan</span>
-                      <span className={styles.accountSubscriptionValue}>{accountSubscriptionStatus}</span>
+                      <span className={styles.accountSubscriptionValue}>{accountPlanName}</span>
                     </div>
                     <div>
                       <span className={styles.accountSubscriptionLabel}>Valid until</span>
