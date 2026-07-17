@@ -167,3 +167,17 @@ curl -sS -X POST http://127.0.0.1:8115/broker/streams/dom \
 ```
 
 最后一个请求应返回 `409` 和 `code=dom_not_supported`。
+
+## 受控切换与 Phase 8 验收
+
+主 API 是 active selection 的唯一 writer，公开 control plane 为：
+
+- `GET /runtime/broker-adapters`；
+- `POST /runtime/broker-adapters/{adapter_id}/validate`；
+- `POST /runtime/broker-adapters/{adapter_id}/activate`；
+- `GET /runtime/broker-adapter-switches/{operation_id}`；
+- `POST /runtime/broker-adapter-switches/{operation_id}/recover`。
+
+这些接口在 OpenAPI 中提供明确响应 schema。运行中的重启只通过 service-watchdog；失败恢复不得直接改
+Redis selection/gate。Phase 8 的真实订单与切换使用
+`docs/broker_runner/phase-8-deployment-runbook.md`，默认不授权 Live、IBKR 下单或 position override。

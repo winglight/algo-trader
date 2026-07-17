@@ -8724,6 +8724,7 @@ class MarketDataService:
             LOGGER.error("market.broker_runner.restart_unconfigured", extra=payload)
             return False
 
+        cooldown_escalation_details: dict[str, Any] | None = None
         async with self._broker_runner_restart_lock:
             cooldown_seconds = max(
                 1.0,
@@ -8762,58 +8763,63 @@ class MarketDataService:
                 # itself disables this escalation for its own runner step to
                 # avoid recursion.
                 if escalate_to_ib_on_cooldown:
-                    return await self._restart_ib_gateway(
-                        reason="broker_runner_restart_cooldown_with_qualification_failure",
-                        details={
-                            "broker_runner_restart_reason": reason,
-                            **(dict(details) if details else {}),
+                    cooldown_escalation_details = {
+                        "broker_runner_restart_reason": reason,
+                        **(dict(details) if details else {}),
+                    }
+            else:
+                try:
+                    result = await invoke_runtime_action(
+                        restart_url,
+                        timeout=10.0,
+                        payload={
+                            "reason": reason,
+                            "source": "market-data:auto-recovery",
                         },
-                        reconnect_client=True,
                     )
-                return False
-
-            try:
-                result = await invoke_runtime_action(
-                    restart_url,
-                    timeout=10.0,
-                    payload={
+                except Exception as exc:
+                    payload = {
+                        "event": "market.broker_runner.restart.failed",
                         "reason": reason,
-                        "source": "market-data:auto-recovery",
-                    },
-                )
-            except Exception as exc:
+                        "broker_runner_restart_url": restart_url,
+                        "error": str(exc),
+                    }
+                    if details:
+                        payload["details"] = dict(details)
+                    LOGGER.exception("market.broker_runner.restart_failed", extra=payload)
+                    return False
+
+                succeeded = bool(result.get("succeeded"))
                 payload = {
-                    "event": "market.broker_runner.restart.failed",
+                    "event": (
+                        "market.broker_runner.restart.triggered"
+                        if succeeded
+                        else "market.broker_runner.restart.failed"
+                    ),
                     "reason": reason,
                     "broker_runner_restart_url": restart_url,
-                    "error": str(exc),
+                    "status_code": result.get("status_code"),
+                    "detail": result.get("detail"),
                 }
                 if details:
                     payload["details"] = dict(details)
-                LOGGER.exception("market.broker_runner.restart_failed", extra=payload)
+                if succeeded:
+                    self._last_broker_runner_restart_at = now
+                    LOGGER.error("market.broker_runner.restart_triggered", extra=payload)
+                    return True
+
+                LOGGER.error("market.broker_runner.restart_failed", extra=payload)
                 return False
 
-            succeeded = bool(result.get("succeeded"))
-            payload = {
-                "event": (
-                    "market.broker_runner.restart.triggered"
-                    if succeeded
-                    else "market.broker_runner.restart.failed"
-                ),
-                "reason": reason,
-                "broker_runner_restart_url": restart_url,
-                "status_code": result.get("status_code"),
-                "detail": result.get("detail"),
-            }
-            if details:
-                payload["details"] = dict(details)
-            if succeeded:
-                self._last_broker_runner_restart_at = now
-                LOGGER.error("market.broker_runner.restart_triggered", extra=payload)
-                return True
-
-            LOGGER.error("market.broker_runner.restart_failed", extra=payload)
+        if cooldown_escalation_details is None:
             return False
+        # Ordered recovery re-enters _request_broker_runner_restart after the
+        # Gateway restart.  It must run after releasing the restart lock.
+        return await self._restart_ib_gateway(
+            reason="broker_runner_restart_cooldown_with_qualification_failure",
+            details=cooldown_escalation_details,
+            reconnect_client=True,
+        )
 
     async def _restart_ib_gateway(
         self,

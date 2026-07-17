@@ -101,7 +101,10 @@ set_public_env_default ATI_IMAGE_TAG latest
 set_public_env_default ATI_NETWORK_NAME stack
 set_public_env_default ATI_NETWORK_SUBNET 172.21.0.0/16
 set_public_env_default ATI_NETWORK_PREFIX 172.21.0
+set_public_env_default ATI_CONTAINER_PREFIX algo-trader
 set_public_env_default FRONTEND_PORT 5173
+set_public_env_default SERVICE_WATCHDOG_PORT 8110
+set_public_env_default ATI_IB_GATEWAY_CONTAINER_NAME ib-gateway
 set_public_env_default BROKER_RUNNER_IMAGE ghcr.io/winglight/algo-trader/broker-runner-service:latest
 set_public_env_default FRONTEND_IMAGE ghcr.io/winglight/algo-trader/frontend:latest
 set_public_env_default ALLOW_ANONYMOUS_ACCESS false

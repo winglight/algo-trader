@@ -1003,7 +1003,7 @@ def test_market_healthz_serializes_nested_datetimes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatch) -> None:
+async def test_get_historical_supplements_stale_cached_items_from_ib(monkeypatch) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     cached_items = [
         {
@@ -1078,10 +1078,10 @@ async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatc
         default_timeframe="bar_1m",
     )
 
-    assert payload["count"] == len(cached_items)
-    assert payload["items"][-1]["timestamp"] == cached_items[-1]["timestamp"]
-    fetch_ib_bars.assert_not_awaited()
-    provider.cache_bars.assert_not_awaited()
+    assert payload["count"] == len(cached_items) + len(ib_items)
+    assert payload["items"][-1]["timestamp"] == ib_items[-1]["timestamp"]
+    fetch_ib_bars.assert_awaited_once()
+    provider.cache_bars.assert_awaited_once()
     schedule_backfill.assert_awaited_once()
 
 
@@ -1439,7 +1439,7 @@ async def test_get_historical_schedules_backfill_when_ib_timeout_occurs(monkeypa
     )
 
     assert payload["count"] == 0
-    fetch_ib_bars.assert_not_awaited()
+    fetch_ib_bars.assert_awaited_once()
     schedule_backfill.assert_awaited_once()
     provider.cache_bars.assert_not_awaited()
 

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
-from src.common.broker_switch import BrokerSwitchStoreError
+from src.common.broker_switch import BrokerSwitchStatus, BrokerSwitchStoreError
 from src.server.broker_switch import BrokerAdapterSwitchOrchestrator, BrokerSwitchConflict
 
 
@@ -21,6 +22,66 @@ class RecoverRequest(BaseModel):
 class ActivateRequest(BaseModel):
     allow_current_positions: bool = False
     override_reason: str | None = None
+
+
+class BrokerProfileResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    profile_id: str
+    display_name: str | None = None
+    environment: str | None = None
+    enabled: bool
+    installed: bool
+    configured: bool
+    configuration_status: str | None = None
+    active: bool = False
+    adapter_version: str | None = None
+    protocol_version: str | None = None
+    capabilities: dict[str, Any] | None = None
+    diagnostic_codes: list[str] = Field(default_factory=list)
+
+
+class BrokerSwitchBlockerResponse(BaseModel):
+    code: str
+    source: str
+    message: str
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class BrokerSwitchOperationResponse(BaseModel):
+    operation_id: str
+    previous_adapter_id: str
+    target_adapter_id: str
+    status: BrokerSwitchStatus
+    actor: str
+    correlation_id: str
+    idempotency_key: str
+    created_at: str
+    updated_at: str
+    transition_sequence: int
+    blockers: list[BrokerSwitchBlockerResponse] = Field(default_factory=list)
+    error_code: str | None = None
+    error_message: str | None = None
+    recovery: dict[str, Any] = Field(default_factory=dict)
+    authorized_overrides: list[str] = Field(default_factory=list)
+    override_reason: str | None = None
+    started: bool | None = None
+
+
+class BrokerRuntimeResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    registry_mode: bool = False
+    active_profile_id: str | None = None
+    profiles: list[BrokerProfileResponse]
+    switch: BrokerSwitchOperationResponse | None = None
+    gate_active: bool
+
+
+class BrokerTargetValidationResponse(BaseModel):
+    adapter_id: str
+    valid: bool
+    blockers: list[BrokerSwitchBlockerResponse] = Field(default_factory=list)
 
 
 def _enabled() -> bool:
@@ -54,7 +115,11 @@ def _system_failure(exc: Exception) -> HTTPException:
     )
 
 
-@router.get("/broker-adapters")
+@router.get(
+    "/broker-adapters",
+    response_model=BrokerRuntimeResponse,
+    summary="List broker adapter runtime state",
+)
 async def list_broker_adapters(request: Request):
     try:
         return await _orchestrator(request).list_adapters()
@@ -62,7 +127,11 @@ async def list_broker_adapters(request: Request):
         raise _system_failure(exc) from exc
 
 
-@router.post("/broker-adapters/{adapter_id}/validate")
+@router.post(
+    "/broker-adapters/{adapter_id}/validate",
+    response_model=BrokerTargetValidationResponse,
+    summary="Validate a broker adapter switch target",
+)
 async def validate_broker_adapter(adapter_id: str, request: Request):
     try:
         return await _orchestrator(request).validate(adapter_id)
@@ -70,7 +139,12 @@ async def validate_broker_adapter(adapter_id: str, request: Request):
         raise _system_failure(exc) from exc
 
 
-@router.post("/broker-adapters/{adapter_id}/activate", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/broker-adapters/{adapter_id}/activate",
+    response_model=BrokerSwitchOperationResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Start a controlled broker adapter switch",
+)
 async def activate_broker_adapter(
     adapter_id: str,
     request: Request,
@@ -115,7 +189,11 @@ async def activate_broker_adapter(
         raise _system_failure(exc) from exc
 
 
-@router.get("/broker-adapter-switches/{operation_id}")
+@router.get(
+    "/broker-adapter-switches/{operation_id}",
+    response_model=BrokerSwitchOperationResponse,
+    summary="Get a broker adapter switch operation",
+)
 async def get_broker_adapter_switch(operation_id: str, request: Request):
     try:
         operation = await _orchestrator(request).get_operation(operation_id)
@@ -126,7 +204,11 @@ async def get_broker_adapter_switch(operation_id: str, request: Request):
     return operation.to_dict()
 
 
-@router.post("/broker-adapter-switches/{operation_id}/recover")
+@router.post(
+    "/broker-adapter-switches/{operation_id}/recover",
+    response_model=BrokerSwitchOperationResponse,
+    summary="Recover a broker adapter switch by rolling back",
+)
 async def recover_broker_adapter_switch(
     operation_id: str, payload: RecoverRequest, request: Request
 ):
