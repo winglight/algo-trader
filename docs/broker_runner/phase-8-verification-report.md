@@ -65,9 +65,9 @@ gate=false、核心依赖服务均 online。只读确认 Alpaca Paper 存在测�
 | --- | --- | --- |
 | A 独立部署与基线 | PASS | network 漂移已修复；连续三次基线与启动窗口日志审计通过 |
 | B Sim→Alpaca | 待执行 | 先按审批清理既存 TSLA，随后从零状态执行正式切换 |
-| C MNQ 能力拒绝 | 待执行 | 必须证明无远端/本地订单副作用 |
+| C MNQ 能力拒绝 | PASS | Alpaca active 时 MNQ FUT 请求以 HTTP 400 `Active broker adapter does not support asset class FUT` 拒绝；拒绝后 position 不变、open orders=0、gate=false |
 | D AAPL/SPY 闭环 | 待市场窗口 | 每标的最多 1 股 |
-| E blocker 与 Alpaca→Sim | 待执行 | 禁止 position override |
+| E blocker 与 Alpaca→Sim | PASS（blocker） | operation `bsw_018047b72d044c98bbf79a4c9171ecc0` 在无 override 情况下因 current-broker/account 均检测到 1 个非零持仓进入 `blocked`；active 保持 Alpaca、gate 自动清除、open orders=0 |
 | F Sim→IBKR→Sim | USER_WAIVED | 2026-07-17 用户明确取消 IB 测试：同一 IB 账户已在其他地点运行，本栈无法建立并发 Gateway 会话；profile 安装、selector 配置、独立容器/network/watchdog 映射已验证，不宣称连接或切换 PASS，不发送 IBKR 订单。本栈 Gateway 已通过 watchdog 停止。 |
 | G 故障注入与恢复 | PASS（自动隔离） | target restart/verify、dependent refresh、lease lost、store unavailable、rollback failure、manual recover 均为确定终态 |
 | H 完整交易日 soak | 待交易日结束 | 09:15–16:00 ET 加收盘后对账 |
