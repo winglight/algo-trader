@@ -17,7 +17,6 @@ from zoneinfo import ZoneInfo
 from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
 
-import httpx
 from algo_trader_broker_sdk.metadata import (
     empty_adapter_metadata,
     validate_adapter_metadata,
@@ -1146,8 +1145,17 @@ class OrderExecutionService:
         except Exception:
             return
         try:
-            daily_raw = await client.get("risk:global:halt:daily_active")
-            until_raw = await client.get("risk:global:halt:until")
+            adapter_id, _environment = await self._active_adapter_identity()
+            scope_raw = await client.get(
+                f"risk:global:adapter_scope:{adapter_id.strip().lower()}"
+            )
+            scope = self._decode_redis_text(scope_raw)
+            if not scope:
+                raise OrderExecutionError("risk_global_scope_unavailable")
+            daily_raw = await client.get(f"risk:global:halt:daily_active:{scope}")
+            until_raw = await client.get(f"risk:global:halt:until:{scope}")
+        except OrderExecutionError:
+            raise
         except Exception:
             daily_raw = None
             until_raw = None

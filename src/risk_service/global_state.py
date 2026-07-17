@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,8 @@ _KEY_DAY_DATE = "risk:global:day:date"
 _KEY_HALT_NOTIFY = "risk:global:halt:notify"
 _KEY_HALT_SNAPSHOT = "risk:global:halt:snapshot"
 _KEY_WEEKEND_FORCE_CLOSE_TOKEN = "risk:global:weekend_force_close:token"
+_KEY_ACTIVE_SCOPE = "risk:global:active_scope"
+_KEY_ADAPTER_SCOPE_PREFIX = "risk:global:adapter_scope:"
 
 
 @dataclass(slots=True)
@@ -43,9 +46,40 @@ class GlobalRiskSettings:
 class GlobalRiskCache:
     def __init__(self, manager: RedisClientManager) -> None:
         self._manager = manager
+        self._scope: str | None = None
 
     async def _client(self):
         return await self._manager.get_client()
+
+    async def bind_scope(self, *, adapter_id: str, account: str) -> str:
+        normalized_adapter = str(adapter_id or "").strip().lower()
+        normalized_account = str(account or "").strip()
+        if not normalized_adapter or not normalized_account:
+            raise ValueError("adapter_id and account are required for global risk scope")
+        account_fingerprint = hashlib.sha256(
+            normalized_account.encode("utf-8")
+        ).hexdigest()[:16]
+        scope = f"{normalized_adapter}:{account_fingerprint}"
+        client = await self._client()
+        await client.set(_KEY_ACTIVE_SCOPE, scope)
+        await client.set(f"{_KEY_ADAPTER_SCOPE_PREFIX}{normalized_adapter}", scope)
+        self._scope = scope
+        return scope
+
+    async def active_scope(self) -> str | None:
+        if self._scope:
+            return self._scope
+        client = await self._client()
+        raw = await client.get(_KEY_ACTIVE_SCOPE)
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
+        scope = str(raw or "").strip()
+        self._scope = scope or None
+        return self._scope
+
+    async def _key(self, base: str) -> str:
+        scope = await self.active_scope()
+        return f"{base}:{scope or 'unbound'}"
 
     async def load_settings(self) -> GlobalRiskSettings | None:
         client = await self._client()
@@ -81,23 +115,23 @@ class GlobalRiskCache:
 
     async def set_day_initial_equity(self, value: float) -> None:
         client = await self._client()
-        await client.set(_KEY_INITIAL, str(float(value)))
+        await client.set(await self._key(_KEY_INITIAL), str(float(value)))
 
     async def clear_day_initial_equity(self) -> None:
         client = await self._client()
-        await client.delete(_KEY_INITIAL)
+        await client.delete(await self._key(_KEY_INITIAL))
 
     async def set_day_peak_equity(self, value: float) -> None:
         client = await self._client()
-        await client.set(_KEY_PEAK, str(float(value)))
+        await client.set(await self._key(_KEY_PEAK), str(float(value)))
 
     async def clear_day_peak_equity(self) -> None:
         client = await self._client()
-        await client.delete(_KEY_PEAK)
+        await client.delete(await self._key(_KEY_PEAK))
 
     async def get_day_peak_equity(self) -> float | None:
         client = await self._client()
-        raw = await client.get(_KEY_PEAK)
+        raw = await client.get(await self._key(_KEY_PEAK))
         try:
             return float(raw) if raw is not None else None
         except (TypeError, ValueError):
@@ -105,7 +139,7 @@ class GlobalRiskCache:
 
     async def get_day_initial_equity(self) -> float | None:
         client = await self._client()
-        raw = await client.get(_KEY_INITIAL)
+        raw = await client.get(await self._key(_KEY_INITIAL))
         try:
             return float(raw) if raw is not None else None
         except (TypeError, ValueError):
@@ -113,11 +147,11 @@ class GlobalRiskCache:
 
     async def set_drawdown_ratio(self, ratio: float) -> None:
         client = await self._client()
-        await client.set(_KEY_DRAW_RATIO, str(float(ratio)))
+        await client.set(await self._key(_KEY_DRAW_RATIO), str(float(ratio)))
 
     async def get_drawdown_ratio(self) -> float:
         client = await self._client()
-        raw = await client.get(_KEY_DRAW_RATIO)
+        raw = await client.get(await self._key(_KEY_DRAW_RATIO))
         try:
             return float(raw) if raw is not None else 0.0
         except (TypeError, ValueError):
@@ -125,11 +159,11 @@ class GlobalRiskCache:
 
     async def set_loss_streak_trades(self, count: int) -> None:
         client = await self._client()
-        await client.set(_KEY_LOSS_STREAK_TRADES, str(int(count)))
+        await client.set(await self._key(_KEY_LOSS_STREAK_TRADES), str(int(count)))
 
     async def get_loss_streak_trades(self) -> int:
         client = await self._client()
-        raw = await client.get(_KEY_LOSS_STREAK_TRADES)
+        raw = await client.get(await self._key(_KEY_LOSS_STREAK_TRADES))
         try:
             return int(raw) if raw is not None else 0
         except (TypeError, ValueError):
@@ -137,11 +171,11 @@ class GlobalRiskCache:
 
     async def set_loss_streak_days(self, count: int) -> None:
         client = await self._client()
-        await client.set(_KEY_LOSS_STREAK_DAYS, str(int(count)))
+        await client.set(await self._key(_KEY_LOSS_STREAK_DAYS), str(int(count)))
 
     async def get_loss_streak_days(self) -> int:
         client = await self._client()
-        raw = await client.get(_KEY_LOSS_STREAK_DAYS)
+        raw = await client.get(await self._key(_KEY_LOSS_STREAK_DAYS))
         try:
             return int(raw) if raw is not None else 0
         except (TypeError, ValueError):
@@ -149,24 +183,26 @@ class GlobalRiskCache:
 
     async def set_daily_halt(self, active: bool) -> None:
         client = await self._client()
+        key = await self._key(_KEY_HALT_DAILY)
         if not active:
-            await client.delete(_KEY_HALT_DAILY)
+            await client.delete(key)
             return
-        await client.set(_KEY_HALT_DAILY, "1")
+        await client.set(key, "1")
 
     async def set_daily_halt_with_ttl(self, active: bool, *, until: datetime | None) -> None:
         client = await self._client()
+        key = await self._key(_KEY_HALT_DAILY)
         if not active:
-            await client.delete(_KEY_HALT_DAILY)
+            await client.delete(key)
             return
-        await client.set(_KEY_HALT_DAILY, "1")
+        await client.set(key, "1")
         ttl_seconds = self._ttl_until(until)
         if ttl_seconds is not None:
-            await client.expire(_KEY_HALT_DAILY, ttl_seconds)
+            await client.expire(key, ttl_seconds)
 
     async def is_daily_halt(self) -> bool:
         client = await self._client()
-        raw = await client.get(_KEY_HALT_DAILY)
+        raw = await client.get(await self._key(_KEY_HALT_DAILY))
         if raw is None:
             return False
         if isinstance(raw, bytes):
@@ -175,17 +211,18 @@ class GlobalRiskCache:
 
     async def set_halt_until(self, until_iso: str | None) -> None:
         client = await self._client()
+        key = await self._key(_KEY_HALT_UNTIL)
         if until_iso:
-            await client.set(_KEY_HALT_UNTIL, until_iso)
+            await client.set(key, until_iso)
             ttl_seconds = self._ttl_from_iso(until_iso)
             if ttl_seconds is not None:
-                await client.expire(_KEY_HALT_UNTIL, ttl_seconds)
+                await client.expire(key, ttl_seconds)
         else:
-            await client.delete(_KEY_HALT_UNTIL)
+            await client.delete(key)
 
     async def get_halt_until(self) -> str | None:
         client = await self._client()
-        raw = await client.get(_KEY_HALT_UNTIL)
+        raw = await client.get(await self._key(_KEY_HALT_UNTIL))
         if raw is None:
             return None
         if isinstance(raw, bytes):
@@ -201,16 +238,17 @@ class GlobalRiskCache:
         until_iso: str | None = None,
     ) -> None:
         client = await self._client()
-        await client.set(_KEY_HALT_SNAPSHOT, json.dumps(dict(payload)))
+        key = await self._key(_KEY_HALT_SNAPSHOT)
+        await client.set(key, json.dumps(dict(payload)))
         ttl_seconds = self._ttl_until(until)
         if ttl_seconds is None and until_iso:
             ttl_seconds = self._ttl_from_iso(until_iso)
         if ttl_seconds is not None:
-            await client.expire(_KEY_HALT_SNAPSHOT, ttl_seconds)
+            await client.expire(key, ttl_seconds)
 
     async def load_halt_snapshot(self) -> dict[str, Any] | None:
         client = await self._client()
-        raw = await client.get(_KEY_HALT_SNAPSHOT)
+        raw = await client.get(await self._key(_KEY_HALT_SNAPSHOT))
         if not raw:
             return None
         try:
@@ -223,15 +261,15 @@ class GlobalRiskCache:
 
     async def clear_halt_snapshot(self) -> None:
         client = await self._client()
-        await client.delete(_KEY_HALT_SNAPSHOT)
+        await client.delete(await self._key(_KEY_HALT_SNAPSHOT))
 
     async def set_day_date(self, date_key: str) -> None:
         client = await self._client()
-        await client.set(_KEY_DAY_DATE, date_key)
+        await client.set(await self._key(_KEY_DAY_DATE), date_key)
 
     async def get_day_date(self) -> str | None:
         client = await self._client()
-        raw = await client.get(_KEY_DAY_DATE)
+        raw = await client.get(await self._key(_KEY_DAY_DATE))
         if raw is None:
             return None
         if isinstance(raw, bytes):
@@ -243,7 +281,7 @@ class GlobalRiskCache:
         self, scope: str, token: str, *, until: datetime | None = None
     ) -> None:
         client = await self._client()
-        key = f"{_KEY_HALT_NOTIFY}:{scope}"
+        key = f"{await self._key(_KEY_HALT_NOTIFY)}:{scope}"
         await client.set(key, token)
         ttl_seconds = self._ttl_until(until)
         if ttl_seconds is not None:
@@ -251,7 +289,7 @@ class GlobalRiskCache:
 
     async def get_halt_notification(self, scope: str) -> str | None:
         client = await self._client()
-        raw = await client.get(f"{_KEY_HALT_NOTIFY}:{scope}")
+        raw = await client.get(f"{await self._key(_KEY_HALT_NOTIFY)}:{scope}")
         if raw is None:
             return None
         if isinstance(raw, bytes):
@@ -261,11 +299,11 @@ class GlobalRiskCache:
 
     async def set_weekend_force_close_token(self, token: str) -> None:
         client = await self._client()
-        await client.set(_KEY_WEEKEND_FORCE_CLOSE_TOKEN, token)
+        await client.set(await self._key(_KEY_WEEKEND_FORCE_CLOSE_TOKEN), token)
 
     async def get_weekend_force_close_token(self) -> str | None:
         client = await self._client()
-        raw = await client.get(_KEY_WEEKEND_FORCE_CLOSE_TOKEN)
+        raw = await client.get(await self._key(_KEY_WEEKEND_FORCE_CLOSE_TOKEN))
         if raw is None:
             return None
         if isinstance(raw, bytes):
@@ -486,6 +524,12 @@ class GlobalRiskRuntime:
         if not isinstance(fields, Mapping):
             fields = {}
 
+        adapter_id = self._field_text(payload, fields, "adapter_id", "BrokerAdapterId")
+        account = self._field_text(payload, fields, "account", "Account")
+        if not adapter_id or not account:
+            return
+        await self._cache.bind_scope(adapter_id=adapter_id, account=account)
+
         equity = self._metric_float(
             metrics,
             fields,
@@ -555,6 +599,20 @@ class GlobalRiskRuntime:
         await self._cache.set_day_peak_equity(peak)
         await self._cache.set_drawdown_ratio(ratio)
         await self._evaluate_daily_halt()
+
+    @staticmethod
+    def _field_text(
+        payload: Mapping[str, Any],
+        fields: Mapping[str, Any],
+        payload_key: str,
+        field_key: str,
+    ) -> str | None:
+        raw = payload.get(payload_key)
+        if raw is None:
+            field_raw = fields.get(field_key)
+            raw = field_raw.get("value") if isinstance(field_raw, Mapping) else field_raw
+        text = str(raw or "").strip()
+        return text or None
 
     @staticmethod
     def _metric_float(

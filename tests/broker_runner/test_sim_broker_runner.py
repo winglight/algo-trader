@@ -46,6 +46,21 @@ def test_broker_runner_sim_capabilities_exclude_dom() -> None:
     assert "historical_bars" in payload["market_data_streams"]
 
 
+def test_account_summary_includes_exactly_one_active_adapter_identity() -> None:
+    with TestClient(create_app()) as client:
+        payload = client.get("/broker/account/summary").json()
+
+    adapter_items = [item for item in payload if item["tag"] == "BrokerAdapterId"]
+    assert adapter_items == [
+        {
+            "account": "SIM-001",
+            "tag": "BrokerAdapterId",
+            "value": "sim",
+            "currency": "",
+        }
+    ]
+
+
 def test_broker_runner_dom_returns_explicit_capability_error() -> None:
     with TestClient(create_app()) as client:
         response = client.post("/broker/streams/dom", json={"contract": {"symbol": "AAPL"}})
