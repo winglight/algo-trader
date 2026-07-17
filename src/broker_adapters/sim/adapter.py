@@ -142,6 +142,7 @@ class SimBrokerAdapter:
         self._lock = asyncio.Lock()
         self._instruments = _build_instruments()
         self._bars: dict[str, list[HistoricalBar]] = {}
+        self._generated_sessions: dict[str, set[Any]] = {}
         self._ensure_market_generated()
 
     async def start(self) -> None:
@@ -782,10 +783,12 @@ class SimBrokerAdapter:
             if current.weekday() < 5:
                 for instrument in self._instruments.values():
                     existing = self._bars.setdefault(instrument.symbol, [])
-                    if any(bar.time.astimezone(NY).date() == current for bar in existing):
+                    generated = self._generated_sessions.setdefault(instrument.symbol, set())
+                    if current in generated:
                         continue
                     previous_close = existing[-1].close if existing else instrument.base_price
                     existing.extend(_generate_session_bars(instrument, current, previous_close, self._rng))
+                    generated.add(current)
             current += timedelta(days=1)
         for symbol in list(self._bars):
             self._bars[symbol].sort(key=lambda bar: bar.time)

@@ -4,7 +4,11 @@ import asyncio
 
 import pytest
 
-from src.common.broker_switch import BrokerSwitchBlocker, BrokerSwitchStatus
+from src.common.broker_switch import (
+    BrokerSwitchBlocker,
+    BrokerSwitchStatus,
+    BrokerSwitchStoreError,
+)
 from src.server.broker_switch import (
     BrokerAdapterSwitchOrchestrator,
     HttpBrokerSwitchControl,
@@ -27,6 +31,7 @@ class _Store:
     async def release_lock(self, token):
         if self.lock != token: return False
         self.lock = None; return True
+    async def renew_lock(self, token): return self.lock == token
     async def create_gate(self, gate):
         if self.gate is not None: return False
         self.gate = dict(gate); return True
@@ -54,10 +59,20 @@ class _Store:
 
 
 class _Control:
-    def __init__(self, *, blockers=None, fail_target=False, fail_rollback=False) -> None:
+    def __init__(
+        self,
+        *,
+        blockers=None,
+        fail_target=False,
+        fail_rollback=False,
+        fail_target_restart=False,
+        fail_refresh_once=False,
+    ) -> None:
         self.blockers = list(blockers or [])
         self.fail_target = fail_target
         self.fail_rollback = fail_rollback
+        self.fail_target_restart = fail_target_restart
+        self.fail_refresh_once = fail_refresh_once
         self.restarts = []
         self.verified = []
         self.refreshes = 0
@@ -79,14 +94,20 @@ class _Control:
             "open_orders": [],
             "positions": [],
         }
-    async def restart(self, service): self.restarts.append(service)
+    async def restart(self, service):
+        self.restarts.append(service)
+        if self.fail_target_restart and len(self.restarts) == 1:
+            raise RuntimeError("target restart failed")
     async def verify_adapter(self, expected):
         self.verified.append(expected)
         if expected == "alpaca_paper" and self.fail_target:
             raise RuntimeError("target failed")
         if expected == "sim" and self.fail_rollback:
             raise RuntimeError("rollback failed")
-    async def refresh_dependents(self): self.refreshes += 1
+    async def refresh_dependents(self):
+        self.refreshes += 1
+        if self.fail_refresh_once and self.refreshes == 1:
+            raise RuntimeError("dependent refresh failed")
 
 
 async def _wait_terminal(store: _Store, operation_id: str, orchestrator=None):
@@ -268,6 +289,98 @@ async def test_target_failure_rolls_back_only_to_previous_adapter() -> None:
 
 
 @pytest.mark.asyncio
+async def test_target_restart_failure_rolls_back_to_previous_adapter() -> None:
+    store, control = _Store(), _Control(fail_target_restart=True)
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+    operation, _ = await orchestrator.activate(
+        target="alpaca_paper",
+        idempotency_key="idem-target-restart-failure",
+        actor="test",
+        correlation_id="corr-target-restart-failure",
+    )
+
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+
+    assert terminal.status is BrokerSwitchStatus.FAILED_ROLLED_BACK
+    assert terminal.error_message == "target restart failed"
+    assert store.selection == "sim"
+    assert store.gate is None
+
+
+@pytest.mark.asyncio
+async def test_dependent_refresh_failure_rolls_back_to_previous_adapter() -> None:
+    store, control = _Store(), _Control(fail_refresh_once=True)
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+    operation, _ = await orchestrator.activate(
+        target="alpaca_paper",
+        idempotency_key="idem-dependent-refresh-failure",
+        actor="test",
+        correlation_id="corr-dependent-refresh-failure",
+    )
+
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+
+    assert terminal.status is BrokerSwitchStatus.FAILED_ROLLED_BACK
+    assert terminal.error_message == "dependent refresh failed"
+    assert store.selection == "sim"
+    assert control.refreshes == 2
+    assert store.gate is None
+
+
+@pytest.mark.asyncio
+async def test_lost_lock_lease_fails_closed_and_rolls_back() -> None:
+    class _YieldingControl(_Control):
+        async def profiles(self):
+            await asyncio.sleep(0)
+            return await super().profiles()
+
+    store, control = _Store(), _YieldingControl()
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    async def lose_lease(_token, lease_lost):
+        lease_lost.set()
+
+    orchestrator._renew_lock = lose_lease  # type: ignore[method-assign]  # noqa: SLF001
+    operation, _ = await orchestrator.activate(
+        target="alpaca_paper",
+        idempotency_key="idem-lease-lost",
+        actor="test",
+        correlation_id="corr-lease-lost",
+    )
+
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+
+    assert terminal.status is BrokerSwitchStatus.FAILED_ROLLED_BACK
+    assert terminal.error_code == "broker_switch_in_progress"
+    assert store.selection == "sim"
+    assert store.gate is None
+
+
+@pytest.mark.asyncio
+async def test_selection_store_unavailable_fails_before_gate_or_restart() -> None:
+    class _UnavailableStore(_Store):
+        async def read_selection(self):
+            raise BrokerSwitchStoreError(
+                "broker_switch_store_unavailable", "selection store unavailable"
+            )
+
+    store, control = _UnavailableStore(), _Control()
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    with pytest.raises(BrokerSwitchStoreError, match="selection store unavailable"):
+        await orchestrator.activate(
+            target="alpaca_paper",
+            idempotency_key="idem-store-unavailable",
+            actor="test",
+            correlation_id="corr-store-unavailable",
+        )
+
+    assert store.gate is None
+    assert store.operations == {}
+    assert control.restarts == []
+
+
+@pytest.mark.asyncio
 async def test_rollback_failure_keeps_gate_for_manual_intervention() -> None:
     store, control = _Store(), _Control(fail_target=True, fail_rollback=True)
     orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
@@ -279,6 +392,29 @@ async def test_rollback_failure_keeps_gate_for_manual_intervention() -> None:
     assert store.selection == "sim"
     assert store.gate["operation_id"] == operation.operation_id
     assert terminal.error_code == "broker_switch_rollback_failed"
+
+
+@pytest.mark.asyncio
+async def test_manual_intervention_recover_rolls_back_and_clears_gate() -> None:
+    store, control = _Store(), _Control(fail_target=True, fail_rollback=True)
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+    operation, _ = await orchestrator.activate(
+        target="alpaca_paper",
+        idempotency_key="idem-recover",
+        actor="test",
+        correlation_id="corr-recover",
+    )
+    terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
+    assert terminal.status is BrokerSwitchStatus.FAILED_MANUAL_INTERVENTION
+
+    control.fail_target = False
+    control.fail_rollback = False
+    recovered = await orchestrator.recover(operation.operation_id)
+
+    assert recovered.status is BrokerSwitchStatus.FAILED_ROLLED_BACK
+    assert recovered.recovery == {"completed": True}
+    assert store.selection == "sim"
+    assert store.gate is None
 
 
 @pytest.mark.asyncio

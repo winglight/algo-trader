@@ -208,6 +208,33 @@ def test_sim_historical_bars_respect_requested_recent_window() -> None:
         assert bar["volume"] > 0
 
 
+def test_sim_future_sessions_are_not_deduplicated_by_calendar_date() -> None:
+    with TestClient(create_app()) as client:
+        later = client.post(
+            "/broker/market/historical-bars",
+            json={
+                "contract": {"symbol": "MNQ"},
+                "end_datetime": "20260702-23:00:00",
+                "duration": "1800 S",
+                "bar_size": "1 min",
+            },
+        ).json()
+        earlier = client.post(
+            "/broker/market/historical-bars",
+            json={
+                "contract": {"symbol": "MNQ"},
+                "end_datetime": "20260701-02:43:52",
+                "duration": "1800 S",
+                "bar_size": "1 min",
+            },
+        ).json()
+
+    assert later
+    assert earlier
+    assert earlier[0]["time"] >= "2026-07-01T02:13:52"
+    assert earlier[-1]["time"] <= "2026-07-01T02:43:52"
+
+
 @pytest.mark.parametrize(
     ("error", "code"),
     [

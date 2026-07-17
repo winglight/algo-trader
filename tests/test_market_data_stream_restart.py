@@ -2330,6 +2330,7 @@ async def test_contract_qualification_unavailable_requests_broker_runner_restart
     cooled_down = await service._request_broker_runner_restart(
         reason="contract_qualification_unavailable",
         details={"subscription_id": "MNQ|bar_5m", "stream": "bars"},
+        escalate_to_ib_on_cooldown=False,
     )
 
     assert restarted is True
@@ -2962,7 +2963,7 @@ async def test_persistent_stale_stream_requests_market_data_restart(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_persistent_stale_stream_escalates_to_ib_after_service_restart(
+async def test_persistent_stale_bar_uses_ordered_ib_recovery_after_service_restart(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -3000,22 +3001,22 @@ async def test_persistent_stale_stream_escalates_to_ib_after_service_restart(
     }
 
     request_restart = AsyncMock(return_value=False)
-    handle_ib_health_alert = AsyncMock()
+    restart_ib = AsyncMock(return_value=True)
     restart_stream = AsyncMock()
     monkeypatch.setattr(service, "_request_service_restart", request_restart)
-    monkeypatch.setattr(service, "_handle_ib_health_alert", handle_ib_health_alert)
+    monkeypatch.setattr(service, "_restart_ib_gateway", restart_ib)
     monkeypatch.setattr(service, "_restart_stream", restart_stream)
     monkeypatch.setattr(service, "_live_market_data_paused", lambda **_: (False, 0.0))
 
     await service._check_stream_activity(timeout_seconds=30.0)
 
-    request_restart.assert_awaited_once()
-    handle_ib_health_alert.assert_awaited_once()
+    request_restart.assert_not_awaited()
+    restart_ib.assert_awaited_once()
     restart_stream.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_persistent_stale_stream_does_not_restart_ib_when_service_restart_unavailable(
+async def test_persistent_stale_bar_returns_ordered_ib_recovery_result(
     monkeypatch,
 ) -> None:
     service = MarketDataService(
@@ -3039,7 +3040,7 @@ async def test_persistent_stale_stream_does_not_restart_ib_when_service_restart_
     )
     handle = _SubscriptionHandle(service=service, config=config, contract=object())
     request_restart = AsyncMock(return_value=False)
-    restart_ib = AsyncMock()
+    restart_ib = AsyncMock(return_value=False)
     handle_ib_health_alert = AsyncMock()
     monkeypatch.setattr(service, "_request_service_restart", request_restart)
     monkeypatch.setattr(service, "_restart_ib_gateway", restart_ib)
@@ -3052,9 +3053,9 @@ async def test_persistent_stale_stream_does_not_restart_ib_when_service_restart_
         staleness_seconds=180.0,
     )
 
-    assert escalated is True
-    request_restart.assert_awaited_once()
-    restart_ib.assert_not_awaited()
+    assert escalated is False
+    request_restart.assert_not_awaited()
+    restart_ib.assert_awaited_once()
     handle_ib_health_alert.assert_not_awaited()
 
 
