@@ -18,7 +18,7 @@
 | 云端 Alpaca 缓存 | 完成 | AAPL `5m/1h/1d`，共写入 1,031 行，三个数据集均为 `ready` |
 | 云端 IBKR 缓存 | 暂缓 | IB Gateway 检测到已有会话，连接超时；按“休市期间略过交易相关验证”处理 |
 | Demo Studio 非交易主流程 | 部分完成 | 工作流、模板、回测结果、临时 CRUD 通过；Agents 被现行管理员边界拒绝 |
-| 本地交易系统非交易验收 | 部分完成 | ati-guest 登录、绑定、Adapter 状态通过；Orders schema 重置因现有持仓和运行策略被安全拦截 |
+| 本地交易系统非交易验收 | 完成（交易验证暂缓） | ati-guest 登录、绑定、Adapter 状态通过；Orders schema 已重置并恢复健康，休市期间未执行下单验证 |
 
 ## 2. Git 与部署脚本
 
@@ -33,11 +33,12 @@ VPS 上可归入源代码的修改均先提交、推送，再同步部署机。�
 - Cloud-only VPS 更新脚本：根 `d6bfd947`
 - IB Gateway settings 权限修复：public `67da857`，根指针 `391ea6ba`
 - Public Watchdog maintenance 配置：public `c3969fc`，根指针 `e6ee0432`
+- Public 更新时启用受限的旧 Orders schema 离线预检：public `156582f`，根指针 `8420ca73`
 
 VPS 当前相关仓库版本：
 
-- 根仓库：`main`（Public 部署基线 `e6ee0432`，并包含本文及后续状态提交）
-- Public 子仓库：`c3969fc`
+- 根仓库：`main`（Orders 恢复基线 `8420ca73`，并包含本文及后续状态提交）
+- Public 子仓库：`156582f`
 - Cloud 子仓库：`b3d2ba3`（固定地址 `168a955` 加缓存目录忽略规则）
 
 `/home/ubuntu/deploy_update.sh` 已替换为 `scripts/deploy/deploy_update_cloud.sh` 的部署副本。脚本使用 `ff-only` 更新根仓库和 Cloud 子仓库，只重建 Cloud compose 与 Caddy，不执行 reset/clean，也不更新 `/home/ubuntu/ati-local-runtime`。
@@ -103,6 +104,7 @@ Adapter 注册表验收：
 - 安装前全库：`/home/ubuntu/ati-backups/pre-public-20260717T1100Z/all-databases.sql`
 - 更新验证：`/home/ubuntu/ati-local-runtime-backups/update-20260717T143418Z/all-databases.sql`
 - maintenance 配置更新：`/home/ubuntu/ati-local-runtime-backups/update-20260717T150659Z/all-databases.sql`
+- Orders schema 直接重置前：`/home/ubuntu/ati-local-runtime-backups/manual-orders-reset-20260718T011500Z/all-databases.sql`（27,152,595 bytes，另存 SHA-256 校验文件）
 
 IB Gateway 的 `tws_settings` 在更新保留后曾变为 root ownership，导致 `jts.ini: Permission denied`。安装脚本现会在启动 IB 前自动确保目录为 UID/GID `1000:1000`；现有 VPS 目录也已修复，权限错误不再出现。
 
@@ -161,29 +163,26 @@ demo 云用户已绑定本地环境，稳定环境 ID 为 `env_150ceb8bbd56`，�
 
 从 VPS 访问公开域名登录接口时收到 Cloudflare `Just a moment...` challenge（HTTP 403）；VPS 内网应用登录成功，因此该结果归类为边缘防护对数据中心来源 IP 的挑战，不是账号或后端认证失败。
 
-## 8. 暂缓项与安全拦截
+## 8. Orders schema 恢复
 
-Public Orders 当前因保留数据库仍是旧 IB 专用 schema 而重启。仓库提供的受控 reset 工具已进入预检，但 Watchdog 拒绝签发维护租约，证据为：
+Public Orders 首次更新后因保留数据库仍是旧 IB 专用 schema 而退出。启动校验报告旧字段仍存在、通用 adapter 字段缺失，导致 backend 无法通过容器 DNS 访问已经退出的 `orders-service`。
 
-- broker open orders：0
-- local active orders：0
-- enabled traditional strategies：0
-- 非零持仓：2 个来源计数（实际为同一 TSLA paper position，数量 1，分别由 broker 与 account 报告）
-- running Strategy Spec deployments：1（MNQ deployment `1`）
+标准 Watchdog 维护预检结果为：broker open orders `0`、local active orders `0`、enabled traditional strategies `0`、running Strategy Spec deployments `0`；唯一阻塞项是非零持仓 `2` 个来源计数，实际为同一 Alpaca Paper `TSLA` 持仓 1 股，分别由 broker 与 account 报告。MNQ deployment `1` 已通过正式停止流程写为 `stopped`；其后置 Risk Runtime 清理因旧 `exitEngineSpec` 校验失败返回 500，但停止状态已经持久化。
 
-预检失败后没有停止服务、没有删除订单历史、没有执行 DDL。用户随后明确休市期间略过交易相关验证，因此未停止 MNQ deployment、未处理 TSLA paper position，也未绕过 Watchdog。
+用户随后明确授权忽略持仓安全门槛并直接 reset schema。执行结果：
 
-一次性 `SERVICE_WATCHDOG_PHASE1_OFFLINE_ORDERS_PREFLIGHT` 已恢复为 `0`，Watchdog 已重建并确认使用默认 fail-closed 配置。
+- reset 前新增完整 MariaDB 逻辑备份及 SHA-256 校验文件；
+- reset 时 `orders=0`、`order_fills=0`，没有可删除的订单或成交历史；
+- 删除 Orders 的旧 IB 字段与索引；
+- 新增 `adapter_id`、`adapter_order_id`、`adapter_order_ref`、`adapter_metadata`、`adapter_execution_id` 及相应唯一索引；
+- 通过 Watchdog action 重启 `algo-trader-orders`；
+- 容器 DNS 恢复为 `orders-service -> 172.21.0.12`；
+- `/healthz` 返回 `status=ok`，Redis 与 database dependencies 均为 `true`；
+- Orders 内部列表接口返回 HTTP 200、`total=0`；数据库复核 `orders=0`、`order_fills=0`；
+- `TSLA` 持仓未平仓、未删除或改写；
+- `SERVICE_WATCHDOG_PHASE1_OFFLINE_ORDERS_PREFLIGHT` 已恢复为 `0`，Watchdog 已重建并回到默认 fail-closed 配置。
 
-后续开市维护窗口应在人工确认持仓为零并停止运行 deployment 后：
-
-1. 再次确认备份可用；
-2. 临时开启离线 Orders preflight；
-3. 获取 Watchdog maintenance lease；
-4. 执行 `scripts/maintenance/reset_order_adapter_schema.py`；
-5. 使用 schema verification token 释放租约；
-6. 恢复离线 preflight 为 `0`；
-7. 验证 Orders、IBKR cache 与本地交易主流程。
+Orders 启动后的 broker sync 对已存在于 Alpaca、但不存在于重置后空库中的历史订单记录输出 `Contextual match unavailable` warning；服务没有因此降级或退出。休市期间未执行新下单、撤单或成交验证。
 
 ## 9. 安全清理
 
