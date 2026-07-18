@@ -4,7 +4,6 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.agents_service.config import load_agents_service_settings
 from src.server.config import AppSettings
 from src.server.routes.agents import router as agents_router
 
@@ -60,15 +59,3 @@ def test_agents_proxy_allows_unauthenticated_action(monkeypatch) -> None:
     assert str(kwargs["params"]) == ""
     assert kwargs["content"] == b""
     assert kwargs["headers"] == {"accept": "*/*"}
-
-
-def test_agents_service_guest_access_env_defaults_to_enabled() -> None:
-    assert load_agents_service_settings(env={}).guest_access_enabled is True
-    assert (
-        load_agents_service_settings(env={"AGENTS_GUEST_ACCESS_ENABLED": "false"}).guest_access_enabled
-        is False
-    )
-
-
-def test_agents_service_uses_cloud_service_registry_by_default() -> None:
-    assert load_agents_service_settings(env={}).service_registry_key == "cloud:services:registry"

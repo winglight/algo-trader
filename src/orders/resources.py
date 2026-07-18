@@ -4,14 +4,14 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Optional
 
-from src.app_logging.config import LoggingConfig
-from src.common.broker import BrokerClientSupervisor, BrokerRunnerClient
-from src.redis_client.manager import RedisClientManager
+from ati_shared_sdk.app_logging.config import LoggingConfig
+from ati_shared_sdk.common.broker import BrokerClientSupervisor, BrokerRunnerClient
+from ati_shared_sdk.redis_client.manager import RedisClientManager
 from .repository import OrderRepository, TradeLogRepository
 
 if TYPE_CHECKING:  # pragma: no cover - for typing only
-    from src.database.engine import AsyncEngine
-    from src.redis_client.pubsub import PubSubChannel
+    from ati_shared_sdk.database.engine import AsyncEngine
+    from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 __all__ = ["OrdersServiceResources"]
 

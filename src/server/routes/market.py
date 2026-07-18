@@ -36,8 +36,8 @@ from src.server.market_data import (
     MarketLatestTickerResponse,
 )
 from src.market_data.config import _coerce_supported_bar_timeframe
-from src.common.market_data import resolve_interval_spec
-from src.common.schemas import build_subscription_item_id
+from ati_shared_sdk.common.market_data import resolve_interval_spec
+from ati_shared_sdk.common.schemas import build_subscription_item_id
 from src.server.market_subscriptions import MarketSubscriptionCoordinator, SubscriptionRecord
 from src.server.license import require_service_license
 from src.server.security import AuthenticatedUser, get_current_user

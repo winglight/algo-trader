@@ -24,11 +24,11 @@ if TYPE_CHECKING:  # pragma: no cover - typing helpers
     import pyarrow.parquet as pq  # type: ignore[no-redef]
 
 try:  # pragma: no cover - optional queue manager dependency
-    from queue_manager.queue import TaskQueue
+    from ati_shared_sdk.queue_manager.queue import TaskQueue
 except ModuleNotFoundError:  # pragma: no cover - fallback when running inside repo
-    from src.queue_manager.queue import TaskQueue  # type: ignore[no-redef]
+    from ati_shared_sdk.queue_manager.queue import TaskQueue  # type: ignore[no-redef]
 
-from src.common.market_data import aggregate_records
+from ati_shared_sdk.common.market_data import aggregate_records
 
 LOGGER = logging.getLogger(__name__)
 

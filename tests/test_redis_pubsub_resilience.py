@@ -7,8 +7,8 @@ import pytest
 
 from src.server.application import _persist_forwarded_notification
 from src.server.websocket import forward_redis_events
-from src.redis_client.pubsub import PubSubChannel
-from src.data_layer.redis_manager import _RedisEventBus
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.data_layer.redis_manager import _RedisEventBus
 
 
 class _TimeoutPublishClient:

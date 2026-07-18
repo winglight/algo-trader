@@ -14,7 +14,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import httpx
 
-from src.common.market_hours import is_market_open
+from ati_shared_sdk.common.market_hours import is_market_open
 from src.strategy.base import BaseStrategy
 from src.strategy.runtime_logger import get_strategy_runtime_logger
 from src.strategy.resources import StrategyServiceResources, StrategySubscriptionDemand

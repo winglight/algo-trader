@@ -6,7 +6,7 @@ from typing import Any
 import json
 
 from fastapi import APIRouter, Request
-from src.database import BaseRepository
+from ati_shared_sdk.database import BaseRepository
 
 from src.risk_service.global_state import GlobalRiskSettings, GlobalRiskCache
 

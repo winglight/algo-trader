@@ -12,7 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.ib.market_data import HistoricalBar
-from src.common.market_data.api import MarketDataSubscriptionStartRequest
+from ati_shared_sdk.common.market_data.api import MarketDataSubscriptionStartRequest
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
 from src.market_data.service import (
     MarketDataService,

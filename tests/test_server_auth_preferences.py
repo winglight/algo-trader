@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from src.server.middleware import AuthMiddleware
 from src.server.routes import auth
 from src.server.security import create_access_token
-from src.common import user_preferences
+from ati_shared_sdk.common import user_preferences
 
 
 def _build_app(secret: str) -> FastAPI:

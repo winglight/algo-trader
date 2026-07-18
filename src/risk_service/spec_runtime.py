@@ -6,10 +6,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
-from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, ee_signal_context_from_action, evaluate_ee
-from src.common.orders import OrderSide
-from src.common.risk_runtime import evaluate_runtime_risk_rule
-from src.common.schemas.strategy_spec import ExitEngineSpec, RiskManagementSpec
+from ati_shared_sdk.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, ee_signal_context_from_action, evaluate_ee
+from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule
+from ati_shared_sdk.common.schemas.strategy_spec import ExitEngineSpec, RiskManagementSpec
 from src.risk.engine import RiskDecision
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 

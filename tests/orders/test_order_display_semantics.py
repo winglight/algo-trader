@@ -1,6 +1,6 @@
 from src.orders.models import OrderRecord, OrderSource, PositionEffect
 from src.orders.display_semantics import resolve_exit_reason_semantic
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.orders.service import OrderExecutionService
 
 

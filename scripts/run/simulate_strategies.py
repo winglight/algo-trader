@@ -23,13 +23,13 @@ try:
 except Exception:  # pragma: no cover - optional dependency
     load_dotenv = None  # type: ignore[assignment]
 
-from src.common.pricing_defaults import resolve_index_future_point_value
-from src.common.market_hours import (
+from ati_shared_sdk.common.pricing_defaults import resolve_index_future_point_value
+from ati_shared_sdk.common.market_hours import (
     is_market_open as is_unified_market_open,
     is_us_equity_holiday as is_unified_us_holiday,
     is_us_equity_trading_day as is_unified_us_trading_day,
 )
-from src.database import DatabaseSettings, create_async_engine, create_session_factory
+from ati_shared_sdk.database import DatabaseSettings, create_async_engine, create_session_factory
 
 # Setup logging
 logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -47,12 +47,12 @@ from scripts.data.run_backfill import (
     parse_timestamp,
     run_backfill,
 )
-from src.common.market_data.history_chunks import (
+from ati_shared_sdk.common.market_data.history_chunks import (
     DEFAULT_HISTORY_MAX_BARS_PER_REQUEST,
     iter_chunk_ranges,
     iter_future_chunk_ranges,
 )
-from src.common.strategy_semantics import atr_series as _shared_atr_series
+from ati_shared_sdk.common.strategy_semantics import atr_series as _shared_atr_series
 
 MAX_BARS_PER_REQUEST = DEFAULT_HISTORY_MAX_BARS_PER_REQUEST
 ONE_MONTH = timedelta(days=30)
@@ -80,7 +80,7 @@ def _is_index_future_symbol(symbol: str) -> bool:
     import re
     root = re.sub(r"\d+.*", "", token)
     return root in _INDEX_FUTURE_ROOTS
-from src.common.market_data.aggregation import (
+from ati_shared_sdk.common.market_data.aggregation import (
     aggregate_records,
     ensure_utc_datetime,
     floor_timestamp,
@@ -88,7 +88,7 @@ from src.common.market_data.aggregation import (
     resolve_interval_spec,
 )
 from src.orders.models import OrderSide
-from src.common.market_data.api import MarketDataServiceClient
+from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
 from src.strategy.exit import ExitMode
 from src.strategies.mean_reversion_strategy import MeanReversionStrategy
 from src.strategies.orb_fvg import OpeningRangeBreakoutStrategy

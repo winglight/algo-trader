@@ -17,7 +17,7 @@ from src.server.routes.cloud_gateway import (
 )
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.strategy import StrategyServiceClient, StrategyServiceResponseError
-from src.common.user_preferences import get_user_preferences_repository
+from ati_shared_sdk.common.user_preferences import get_user_preferences_repository
 
 router = APIRouter(prefix="/llm", tags=["llm"])
 

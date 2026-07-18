@@ -7,7 +7,7 @@ from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, Field
 
-from src.common.monte_carlo.schemas import MonteCarloAnalysisConfig, MonteCarloInputSet, MonteCarloReport
+from ati_shared_sdk.common.monte_carlo.schemas import MonteCarloAnalysisConfig, MonteCarloInputSet, MonteCarloReport
 
 __all__ = [
     "LocalMonteCarloAnalysisRequest",

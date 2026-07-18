@@ -11,7 +11,7 @@ from datetime import timedelta
 from typing import Literal
 
 from src.server.security import AuthenticatedUser, create_access_token, get_current_user
-from src.common.user_preferences import get_user_preferences_repository
+from ati_shared_sdk.common.user_preferences import get_user_preferences_repository
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 public_router = APIRouter(tags=["auth"])

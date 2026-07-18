@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from src.common.market_data.bootstrap import _normalise_stream_name as _normalise_market_stream_name
+from ati_shared_sdk.common.market_data.bootstrap import _normalise_stream_name as _normalise_market_stream_name
 from src.strategy.resources import _normalise_stream_name as _normalise_strategy_stream_name
 
 

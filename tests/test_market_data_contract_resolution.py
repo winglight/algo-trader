@@ -12,7 +12,7 @@ from src.market_data.service import (
     MarketDataService,
     _SubscriptionHandle,
 )
-from src.common.broker import BrokerConnectionError
+from ati_shared_sdk.common.broker import BrokerConnectionError
 
 
 class _EmptyHistoricalClient:

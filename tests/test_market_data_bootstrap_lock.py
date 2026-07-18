@@ -2,7 +2,7 @@ import asyncio
 import threading
 from types import SimpleNamespace
 
-from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ati_shared_sdk.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 
 
 class _FakeClient:

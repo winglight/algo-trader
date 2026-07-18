@@ -8,7 +8,7 @@ from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Iterable
 
-from src.common.log_files import LogFileTool
+from ati_shared_sdk.common.log_files import LogFileTool
 
 __all__ = [
     "LogEntry",

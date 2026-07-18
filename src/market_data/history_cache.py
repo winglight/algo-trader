@@ -12,8 +12,8 @@ from typing import Any
 
 from src.market_data.config import _coerce_supported_bar_timeframe
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
-from src.redis_client.manager import RedisClientManager
-from src.redis_client.serialization import deserialize_message, serialize_message
+from ati_shared_sdk.redis_client.manager import RedisClientManager
+from ati_shared_sdk.redis_client.serialization import deserialize_message, serialize_message
 
 LOGGER = logging.getLogger(__name__)
 

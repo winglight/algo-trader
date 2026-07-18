@@ -13,7 +13,7 @@ from .exit import ExitConfig, ExitEvaluationResult, ExitMode, ExitRuntimeState
 
 from .schedule import StrategyRuntimeConfig, StrategySchedule, TimeWindow
 from .types import StrategyIdentifier, normalize_strategy_identifier
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 
 __all__ = [
     "StrategyError",
@@ -1322,7 +1322,7 @@ class StrategyManager:
 
         if "data_layer_manager" not in resolved:
             try:
-                from src.data_layer import get_data_source_manager
+                from ati_shared_sdk.data_layer import get_data_source_manager
             except ImportError:  # pragma: no cover - optional dependency path
                 get_data_source_manager = None  # type: ignore[assignment]
             if get_data_source_manager is not None:

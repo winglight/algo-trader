@@ -6,7 +6,7 @@ from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from threading import Lock
 
-from src.app_logging.setup import JSONFormatter
+from ati_shared_sdk.app_logging.setup import JSONFormatter
 
 __all__ = ["get_strategy_runtime_logger"]
 

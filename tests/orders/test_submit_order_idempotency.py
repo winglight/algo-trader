@@ -4,11 +4,11 @@ import asyncio
 
 import pytest
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderStatus, OrderType
 from src.orders.service import OrderExecutionError, OrderExecutionService, OrderSubmission
-from src.common.broker import BrokerOrderError, FutureOrderRequest, OrderResult
+from ati_shared_sdk.common.broker import BrokerOrderError, FutureOrderRequest, OrderResult
 
 
 class _Repository:

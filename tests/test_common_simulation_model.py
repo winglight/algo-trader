@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from src.common.simulation_model import build_asset_execution_calibration, estimate_asset_execution
+from ati_shared_sdk.common.simulation_model import build_asset_execution_calibration, estimate_asset_execution
 
 
 def test_asset_execution_estimate_matches_normal_urgency_contract() -> None:

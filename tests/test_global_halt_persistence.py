@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderType
 from src.orders.service import OrderExecutionError, OrderExecutionService, OrderSubmission

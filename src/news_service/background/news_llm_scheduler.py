@@ -7,7 +7,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Iterable
 
-from src.redis_client.manager import RedisClientManager
+from ati_shared_sdk.redis_client.manager import RedisClientManager
 
 from ..dependencies import (
     get_llm_provider_config_store,
@@ -24,7 +24,7 @@ from ..news_config import (
     is_scheduler_weekend,
     next_non_weekend_cron_time,
 )
-from src.llm import LlmPromptTemplate
+from ati_shared_sdk.llm import LlmPromptTemplate
 from ..news_llm_workflow import generate_news_llm_signals, to_news_prompt_template
 from ..time_utils import NEWS_STORAGE_TIMEZONE
 from ..trade_signal_repository import NewsTradeSignalRepository

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src.common.market_data.history_chunks import (
+from ati_shared_sdk.common.market_data.history_chunks import (
     DEFAULT_HISTORY_BACKOFF_MULTIPLIER,
     DEFAULT_HISTORY_MAX_BARS_PER_REQUEST,
     DEFAULT_HISTORY_MAX_SPAN,

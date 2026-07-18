@@ -13,7 +13,7 @@ from src.broker_runner.profile_models import (
     validate_profile_id,
 )
 from src.broker_runner.profile_settings import profile_settings
-from src.common.broker.errors import BrokerContractError
+from ati_shared_sdk.common.broker.errors import BrokerContractError
 
 
 ENTRY_POINT_GROUP = "algo_trader.broker_adapters"

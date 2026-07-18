@@ -10,34 +10,34 @@ from typing import Callable, Mapping
 
 from fastapi import FastAPI
 
-from src.app_logging.environment import build_logging_config
-from src.app_logging.setup import setup_logging
-from src.common.audit import build_audit_reporter_from_env
-from src.common.audit_logging import install_audit_log_handler
-from src.common.audit_middleware import install_audit_http_middleware
-from src.common.service_config import (
+from ati_shared_sdk.app_logging.environment import build_logging_config
+from ati_shared_sdk.app_logging.setup import setup_logging
+from ati_shared_sdk.common.audit import build_audit_reporter_from_env
+from ati_shared_sdk.common.audit_logging import install_audit_log_handler
+from ati_shared_sdk.common.audit_middleware import install_audit_http_middleware
+from ati_shared_sdk.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
     ServiceRestConfig,
     build_service_metadata,
     resolve_service_base_url,
 )
-from src.common.broker import BrokerClientSupervisor, BrokerRunnerClient
-from src.database.engine import AsyncEngine, create_async_engine
-from src.database.settings import DatabaseSettings
-from src.redis_client.manager import RedisDependencyError
-from src.redis_client.manager import RedisClientManager
-from src.common.broker_switch import BrokerSwitchGateReader
-from src.redis_client.settings import RedisSettings
-from src.redis_client.service_registry import (
+from ati_shared_sdk.common.broker import BrokerClientSupervisor, BrokerRunnerClient
+from ati_shared_sdk.database.engine import AsyncEngine, create_async_engine
+from ati_shared_sdk.database.settings import DatabaseSettings
+from ati_shared_sdk.redis_client.manager import RedisDependencyError
+from ati_shared_sdk.redis_client.manager import RedisClientManager
+from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
+from ati_shared_sdk.redis_client.settings import RedisSettings
+from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from src.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
-from src.shared import ServiceConfigResolver
+from ati_shared_sdk.shared import ServiceConfigResolver
 from .config import (
     OrdersServiceSettings,
     load_orders_example_defaults,

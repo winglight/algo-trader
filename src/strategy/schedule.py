@@ -8,7 +8,7 @@ import logging
 from typing import Iterable, List, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from src.common.market_hours import is_market_open, next_market_open
+from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
 
 __all__ = ["TimeWindow", "StrategySchedule", "StrategyRuntimeConfig"]
 

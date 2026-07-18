@@ -9,7 +9,7 @@ from typing import Any, Awaitable, Callable, Mapping
 
 import httpx
 
-from src.common.market_hours import is_market_open
+from ati_shared_sdk.common.market_hours import is_market_open
 
 LOGGER = logging.getLogger(__name__)
 

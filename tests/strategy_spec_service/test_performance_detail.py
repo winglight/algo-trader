@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.common.schemas import (
+from ati_shared_sdk.common.schemas import (
     StrategyPackageBundle,
     StrategyPackageManifest,
     StrategySpecDocument,

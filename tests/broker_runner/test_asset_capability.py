@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from src.common.broker.asset_capability import require_broker_capability
-from src.common.broker.errors import BrokerCapabilityError, BrokerContractError
+from ati_shared_sdk.common.broker.asset_capability import require_broker_capability
+from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerContractError
 
 
 CAPABILITIES = {

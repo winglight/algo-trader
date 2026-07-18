@@ -59,7 +59,7 @@ from .schemas import (
     NewsLlmTradeSignalsResponse,
 )
 from .trade_signal_repository import NewsTradeSignalRepository
-from src.llm import LlmPromptTemplate, LlmPromptTemplateStore, LlmProviderConfig, LlmProviderConfigStore, LlmService
+from ati_shared_sdk.llm import LlmPromptTemplate, LlmPromptTemplateStore, LlmProviderConfig, LlmProviderConfigStore, LlmService
 
 router = APIRouter(prefix="/news-llm", tags=["News LLM"])
 LOGGER = logging.getLogger(__name__)

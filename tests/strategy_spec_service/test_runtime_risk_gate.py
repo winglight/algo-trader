@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.common.market_data.api import MarketDataServiceResponseError, MarketDataServiceUnavailable
-from src.common.schemas import (
+from ati_shared_sdk.common.market_data.api import MarketDataServiceResponseError, MarketDataServiceUnavailable
+from ati_shared_sdk.common.schemas import (
     StrategyPackageBundle,
     StrategyPackageManifest,
     StrategySpecDocument,
@@ -17,8 +17,8 @@ from src.common.schemas import (
     StrategySpecReleaseMetadata,
     compute_strategy_spec_hash,
 )
-from src.common.market_data.history_cache import history_cache_bar_key
-from src.redis_client.serialization import serialize_message
+from ati_shared_sdk.common.market_data.history_cache import history_cache_bar_key
+from ati_shared_sdk.redis_client.serialization import serialize_message
 from src.server.risk import OrderEvaluationResponse
 from src.strategy_spec_service import service as strategy_spec_service_module
 from src.strategy_spec_service.schemas import (
@@ -27,14 +27,14 @@ from src.strategy_spec_service.schemas import (
     StrategySpecDeploymentSummary,
 )
 from src.strategy_spec_service.service import StrategySpecService
-from src.strategy_studio_service.schemas import (
+from ati_shared_sdk.common.workflow_runtime.schemas import (
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowEdge,
     StrategyStudioWorkflowNode,
     StrategyStudioWorkflowNodeRun,
     StrategyStudioWorkflowRunState,
 )
-from src.strategy_studio_service.workflow_engine import (
+from ati_shared_sdk.common.workflow_runtime.workflow_engine import (
     StrategyStudioWorkflowEngine,
     WorkflowExecutionContext,
 )

@@ -16,15 +16,15 @@ from typing import Any, Mapping, Sequence
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
-from src.common.market_data import (
+from ati_shared_sdk.common.market_data import (
     aggregate_records,
     ensure_utc_datetime,
     floor_timestamp,
     normalize_interval_token,
     resolve_interval_spec,
 )
-from src.common.market_hours import is_market_open, next_market_open
-from src.common.broker.contracts import ContractParams, IBError, INDEX_FUTURE_SYMBOLS
+from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
+from ati_shared_sdk.common.broker.contracts import ContractParams, IBError, INDEX_FUTURE_SYMBOLS
 from src.market_data.config import _coerce_supported_bar_timeframe
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
 from src.market_data.service import (

@@ -10,9 +10,9 @@ from typing import Any, Mapping, Sequence
 
 from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai_model_ops.metrics import record_data_quality
-from src.database import StrategyFeedbackRepository
-from src.database.engine import create_async_engine
-from src.database.settings import DatabaseSettings
+from ati_shared_sdk.database import StrategyFeedbackRepository
+from ati_shared_sdk.database.engine import create_async_engine
+from ati_shared_sdk.database.settings import DatabaseSettings
 
 __all__ = [
     "FeedbackDatasetBuildResult",

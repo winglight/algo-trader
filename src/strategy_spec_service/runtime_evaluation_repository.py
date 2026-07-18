@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any, Mapping
 
-from src.database import BaseRepository
+from ati_shared_sdk.database import BaseRepository
 
 from .runtime_evaluation_schemas import StrategySpecRuntimeEvaluationSettings
 

@@ -22,8 +22,8 @@ from src.strategy.resources import (
     StrategySubscriptionDemand,
     _resolve_strategy_streams,
 )
-from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
-from src.common.market_data.api import MarketDataServiceClient, MarketDataServiceUnavailable
+from ati_shared_sdk.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ati_shared_sdk.common.market_data.api import MarketDataServiceClient, MarketDataServiceUnavailable
 from src.strategies.news_llm_trade_strategy import NewsLlmTradeStrategy
 
 

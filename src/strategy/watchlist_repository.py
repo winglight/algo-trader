@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from src.database import BaseRepository
+from ati_shared_sdk.database import BaseRepository
 
 __all__ = [
     "WatchlistRepository",

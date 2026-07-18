@@ -12,9 +12,9 @@ from uuid import uuid4
 
 import httpx
 
-from src.common.discovery import build_service_url, normalize_service_url
-from src.redis_client.manager import RedisClientManager
-from src.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.common.discovery import build_service_url, normalize_service_url
+from ati_shared_sdk.redis_client.manager import RedisClientManager
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 from .news_llm import (
     NEWS_LLM_MODULE,
@@ -25,7 +25,7 @@ from .news_llm import (
 )
 from .schemas import NewsLlmSignalEntry
 from .trade_signal_repository import NewsTradeSignalRepository
-from src.llm import LlmPromptTemplate, LlmRunResult, LlmService
+from ati_shared_sdk.llm import LlmPromptTemplate, LlmRunResult, LlmService
 
 
 LOGGER = logging.getLogger(__name__)

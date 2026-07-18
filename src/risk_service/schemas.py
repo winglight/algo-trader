@@ -9,8 +9,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.common.orders import OrderSide
-from src.common.schemas import RuntimeScoreFactor
+from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.schemas import RuntimeScoreFactor
 from src.risk.engine import OrderEvaluationContext, PositionRiskContext, RiskDecision
 from src.risk.models import (
     AtrTrailingConfig,

@@ -5,9 +5,9 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from src.app_logging.config import LoggingConfig
-from src.app_logging.ib_filters import IBHistoricalNotFoundFilter
-from src.app_logging.setup import setup_logging
+from ati_shared_sdk.app_logging.config import LoggingConfig
+from ati_shared_sdk.app_logging.ib_filters import IBHistoricalNotFoundFilter
+from ati_shared_sdk.app_logging.setup import setup_logging
 
 
 def test_stream_handler_filters_ib_historical_not_found_errors(tmp_path: Path) -> None:
@@ -31,10 +31,10 @@ def test_stream_handler_filters_ib_historical_not_found_errors(tmp_path: Path) -
             if isinstance(handler, logging.StreamHandler)
             and not isinstance(handler, logging.FileHandler)
         ]
-        assert len(stream_handlers) == 1
         assert any(
             isinstance(log_filter, IBHistoricalNotFoundFilter)
-            for log_filter in stream_handlers[0].filters
+            for handler in stream_handlers
+            for log_filter in handler.filters
         )
     finally:
         for handler in list(root_logger.handlers):

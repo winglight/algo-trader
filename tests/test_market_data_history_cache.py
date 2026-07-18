@@ -12,7 +12,7 @@ from src.market_data.history_cache import (
     _normalise_bar,
     redis_bar_key,
 )
-from src.redis_client.serialization import serialize_message
+from ati_shared_sdk.redis_client.serialization import serialize_message
 
 
 class _FakePipeline:

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.common.broker.errors import BrokerCapabilityError
+from ati_shared_sdk.common.broker.errors import BrokerCapabilityError
 from src.strategy_spec_service.service import StrategySpecService
 
 

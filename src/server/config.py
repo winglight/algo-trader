@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Tuple
 from urllib.parse import urljoin
 
-from src.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+from ati_shared_sdk.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
 
 from src.server.services import (
     ManagedServiceConfig,

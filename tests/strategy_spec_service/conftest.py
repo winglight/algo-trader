@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from src.common.license_state import LocalLicenseManager
+from ati_shared_sdk.common.license_state import LocalLicenseManager
 
 
 @pytest.fixture(autouse=True)

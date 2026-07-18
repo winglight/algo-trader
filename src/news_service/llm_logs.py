@@ -13,7 +13,7 @@ from threading import Lock
 from typing import Any, Iterable, Mapping, Sequence
 from uuid import uuid4
 
-from src.common.log_files import LogFileTool
+from ati_shared_sdk.common.log_files import LogFileTool
 
 _LOGGER_NAME = "news_service.news_llm_requests"
 _LOG_HANDLER_LOCK = Lock()

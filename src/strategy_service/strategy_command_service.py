@@ -13,7 +13,7 @@ from src.strategy.runner import StrategyRunner
 from src.strategy.types import normalize_strategy_identifier
 
 try:  # pragma: no cover - optional typing dependency
-    from src.redis_client.pubsub import PubSubChannel
+    from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 except Exception:  # pragma: no cover
     PubSubChannel = Any  # type: ignore[misc, assignment]
 

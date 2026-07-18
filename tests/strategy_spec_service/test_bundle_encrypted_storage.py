@@ -5,19 +5,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.common.schemas import (
+from ati_shared_sdk.common.schemas import (
     StrategyPackageBundle,
     StrategyPackageManifest,
     StrategySpecDocument,
     StrategySpecReleaseMetadata,
     compute_strategy_spec_hash,
 )
-from src.common.workflow_storage_encryption import (
+from ati_shared_sdk.common.workflow_storage_encryption import (
     InlineAesGcmJsonStorageCodec,
     StaticWorkflowEncryptionSettingsProvider,
     WorkflowEncryptionSettings,
 )
-from src.database.engine import _prepare_sqlalchemy_statement
+from ati_shared_sdk.database.engine import _prepare_sqlalchemy_statement
 from src.strategy_spec_service.repository import StrategySpecRepository
 
 

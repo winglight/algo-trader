@@ -29,9 +29,9 @@ from .runtime.event_publisher import (
     RedisEventPublisher,
     StructuredEventPublisher,
 )
-from src.redis_client.manager import RedisClientManager, RedisDependencyError
-from src.redis_client.pubsub import PubSubChannel
-from src.redis_client.settings import RedisSettings
+from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.redis_client.settings import RedisSettings
 
 if TYPE_CHECKING:  # pragma: no cover - imported for type checking only.
     from src.ai.trend_probability.registry import TrendModelRegistry

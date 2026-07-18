@@ -17,9 +17,9 @@ import logging
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 try:
-    from app_logging.context import ContextRequestIdManager
+    from ati_shared_sdk.app_logging.context import ContextRequestIdManager
 except Exception:  # pragma: no cover
-    from src.app_logging.context import ContextRequestIdManager
+    from ati_shared_sdk.app_logging.context import ContextRequestIdManager
 
 StrategyIdentifier = int | str
 

@@ -5,7 +5,7 @@ from typing import Mapping
 
 import pytest
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.orders.models import OrderSource, OrderStatus
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service.config import RiskServiceSettings

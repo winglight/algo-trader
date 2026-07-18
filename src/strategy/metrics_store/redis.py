@@ -8,7 +8,7 @@ from math import ceil
 import time
 from typing import Any, Mapping
 
-from src.redis_client.manager import RedisClientManager
+from ati_shared_sdk.redis_client.manager import RedisClientManager
 from src.strategy.metrics import StrategyMetricsStore, _normalise_strategy_key
 
 __all__ = ["RedisMetricsStore"]

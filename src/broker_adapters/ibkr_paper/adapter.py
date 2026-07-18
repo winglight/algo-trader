@@ -12,12 +12,12 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping
 
-from src.common.broker.adapter import (
+from ati_shared_sdk.common.broker.adapter import (
     BrokerAdapterManifest,
     BrokerCapabilities,
     BrokerConnectionState,
 )
-from src.common.broker.dto import (
+from ati_shared_sdk.common.broker.dto import (
     AccountSummaryItem,
     DOMSnapshot,
     FutureOrderRequest,
@@ -33,13 +33,13 @@ from src.common.broker.dto import (
     TickByTickLast,
     TickByTickMidPoint,
 )
-from src.common.broker.errors import (
+from ati_shared_sdk.common.broker.errors import (
     BrokerConnectionError,
     BrokerOrderError,
     dom_not_supported,
     options_trading_not_supported,
 )
-from src.common.trade_update import TradeUpdate
+from ati_shared_sdk.common.trade_update import TradeUpdate
 
 
 def _map_ib_order_result(result: Any, *, open_close: str | None) -> OrderResult:
@@ -175,7 +175,7 @@ class IBKRPaperAdapter:
             )
             return
 
-        from src.common.ib_gateway import IBGatewaySettings
+        from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
         from src.ib.client import IBAsyncClient
         from src.ib.supervisor import IBClientSupervisor
 

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from src.llm import LlmRunResult
+from ati_shared_sdk.llm import LlmRunResult
 from src.news_service.news_llm_workflow import (
     generate_news_llm_signals,
     parse_news_llm_signals_from_result,

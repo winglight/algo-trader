@@ -8,7 +8,7 @@ from starlette.requests import Request
 
 from src.audit_service import api as audit_api
 from src.audit_service.application import create_app
-from src.database import engine as db_engine
+from ati_shared_sdk.database import engine as db_engine
 
 
 def _request() -> Request:

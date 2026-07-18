@@ -11,7 +11,7 @@ from typing import Any, Mapping
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
-from src.database import BaseRepository
+from ati_shared_sdk.database import BaseRepository
 from .registry import StrategyConfigModel, StrategyScheduleModel, TimeWindowModel
 from .schedule import DEFAULT_TIMEZONE
 

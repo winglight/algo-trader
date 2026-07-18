@@ -13,9 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from .service_client_retry import await_service_readiness, request_with_retry
 
 try:
-    from app_logging.context import ContextRequestIdManager
+    from ati_shared_sdk.app_logging.context import ContextRequestIdManager
 except Exception:  # pragma: no cover
-    from src.app_logging.context import ContextRequestIdManager
+    from ati_shared_sdk.app_logging.context import ContextRequestIdManager
 
 LOGGER = logging.getLogger(__name__)
 

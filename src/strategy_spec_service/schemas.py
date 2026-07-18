@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
-from src.common.schemas import StrategyPackageBundle, StrategySpecDocument
+from ati_shared_sdk.common.schemas import StrategyPackageBundle, StrategySpecDocument
 
 
 class StrategySpecImportIssue(BaseModel):

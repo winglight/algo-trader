@@ -6,7 +6,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import Request
 
-from src.common.license_state import (
+from ati_shared_sdk.common.license_state import (
     default_cloud_gateway_url,
     default_cloud_session_cookie_name,
     default_cloud_session_token,

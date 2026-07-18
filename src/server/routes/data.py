@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from scripts.env._env_shared import load_env_file
-from src.common.ib_gateway import IBGatewaySettings
+from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
 from src.server.market_data import (
     BackfillJobNotFound,
     BackfillManager,

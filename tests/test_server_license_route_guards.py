@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from src.common.license_state import LocalLicenseManager
+from ati_shared_sdk.common.license_state import LocalLicenseManager
 from src.server.routes import agents as agents_routes
 from src.server.routes import audit as audit_routes
 from src.server.routes import account as account_routes

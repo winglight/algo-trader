@@ -4,21 +4,16 @@ FROM ${BASE_IMAGE}
 # Set working directory
 WORKDIR /app
 
+COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/strategy_service ./src/strategy_service
 COPY src/risk ./src/risk
 COPY src/market_data ./src/market_data
-COPY src/common ./src/common
 COPY src/dom ./src/dom
-COPY src/app_logging ./src/app_logging
-COPY src/data_layer ./src/data_layer
-COPY src/database ./src/database
-COPY src/redis_client ./src/redis_client
-COPY src/queue_manager ./src/queue_manager
 COPY src/server ./src/server
-COPY src/shared ./src/shared
 COPY src/strategy ./src/strategy
 COPY src/strategies ./src/strategies
 COPY src/orders ./src/orders
@@ -46,7 +41,7 @@ RUN ./replace_localhost.sh /app
 
 
 # Set environment variables
-ENV PYTHONPATH=/app/src \
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
     LOG_DIR=/app/logs \
     DATA_DIR=/app/data
 

@@ -53,26 +53,25 @@ from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .guardrails import StrategyGuardrailsConfig
 from .orders_client import resolve_strategy_risk_log_path
-from src.common.broker_switch import BrokerSwitchGateError
+from ati_shared_sdk.common.broker_switch import BrokerSwitchGateError
 from .resources import (
     StrategyServiceResources,
-    _is_spec_strategy_config,
     _record_to_risk_config,
     _resolve_strategy_streams,
 )
 from .types import normalize_strategy_identifier
 from src.strategy_service.strategy_command_service import StrategyCommandService
-from src.common.market_data.api import (
+from ati_shared_sdk.common.market_data.api import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
 )
-from src.database import StrategyFeedbackRepository
+from ati_shared_sdk.database import StrategyFeedbackRepository
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.logs import LogReader, LogEntry
 from src.strategies.candle import CandleSubscriptionStrategy
 
 try:
-    from src.llm import (
+    from ati_shared_sdk.llm import (
         LlmProviderConfig,
         LlmLogStore,
         LlmPromptTemplate,
@@ -3319,11 +3318,6 @@ async def _create_strategy_internal(
     resources = _get_resources(request)
 
     config = payload.to_config()
-    if _is_spec_strategy_config(config):
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail="StrategySpec configurations must run through the Strategy Spec service, not the legacy strategy service",
-        )
     if (not config.description or not str(config.description).strip()) and config.file_path:
         metadata = _load_strategy_file_metadata(request, config.file_path)
         description = None
@@ -3398,11 +3392,6 @@ async def _update_strategy_internal(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     config = payload.to_config()
-    if _is_spec_strategy_config(config):
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail="StrategySpec configurations must run through the Strategy Spec service, not the legacy strategy service",
-        )
     if (not config.description or not str(config.description).strip()) and config.file_path:
         metadata = _load_strategy_file_metadata(request, config.file_path)
         description = None
@@ -4171,11 +4160,6 @@ async def update_strategy_summary(
         config.last_triggered_at = payload.last_triggered_at
     if payload.strategy_origin is not None:
         config.strategy_origin = payload.strategy_origin
-    if _is_spec_strategy_config(config):
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail="StrategySpec configurations must run through the Strategy Spec service, not the legacy strategy service",
-        )
 
     summary_payload = {
         "primary_symbol": config.primary_symbol,

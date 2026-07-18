@@ -3,11 +3,11 @@ FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 
 WORKDIR /app
 
+COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/audit_service ./src/audit_service
-COPY src/common ./src/common
-COPY src/app_logging ./src/app_logging
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
@@ -19,7 +19,7 @@ RUN python ./cleanup_source.py
 COPY docker/start_audit_service.sh ./docker/start_audit_service.sh
 RUN chmod +x ./docker/start_audit_service.sh
 
-ENV PYTHONPATH=/app/src \
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
     LOG_DIR=/app/logs
 
 EXPOSE 8109

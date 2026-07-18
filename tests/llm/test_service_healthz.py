@@ -3,7 +3,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from src.llm.service import LlmProviderConfig, LlmService, _resolve_upstream_health_url
+from ati_shared_sdk.llm.service import LlmProviderConfig, LlmService, _resolve_upstream_health_url
 
 
 class _DummyConfigStore:

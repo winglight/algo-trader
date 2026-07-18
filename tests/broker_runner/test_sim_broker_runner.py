@@ -6,9 +6,9 @@ from fastapi.testclient import TestClient
 
 from src.broker_adapters.sim import create_adapter
 from src.broker_runner.application import create_app
-from src.common.broker.dto import FutureOrderRequest
-from src.common.broker.client import BrokerRunnerClient
-from src.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
+from ati_shared_sdk.common.broker.dto import FutureOrderRequest
+from ati_shared_sdk.common.broker.client import BrokerRunnerClient
+from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
 from src.ib.exceptions import IBConnectionError, IBMarketDataError
 
 

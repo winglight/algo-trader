@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ib_async import IB, Order
 from ib_async.objects import ExecutionFilter
 
-from src.common.ib_gateway import IBGatewaySettings
+from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
 from .exceptions import IBConnectionError, IBMarketDataError, IBOrderError
 from .market_data import (
     DOMLevel,
@@ -37,7 +37,7 @@ from .market_data import (
     TickByTickMidPoint,
 )
 from .orders import FutureOrderRequest, OptionOrderRequest, OrderResult, StockOrderRequest
-from src.common.trade_update import TradeUpdate
+from ati_shared_sdk.common.trade_update import TradeUpdate
 
 try:  # pragma: no cover - optional IB scanner types
     from ib_async import ScannerSubscription

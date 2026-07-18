@@ -6,7 +6,7 @@ import pytest
 
 from src.ib.client import IBAsyncClient
 from src.ib import client as ib_client_module
-from src.common.ib_gateway import IBGatewaySettings
+from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
 from src.ib.exceptions import IBConnectionError, IBMarketDataError
 
 

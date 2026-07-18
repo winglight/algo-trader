@@ -5,9 +5,9 @@ from uuid import uuid4
 
 import pytest
 
-from src.common.broker_switch import BrokerSwitchStore, BrokerSwitchStoreKeys
-from src.redis_client.manager import RedisClientManager
-from src.redis_client.settings import RedisSettings
+from ati_shared_sdk.common.broker_switch import BrokerSwitchStore, BrokerSwitchStoreKeys
+from ati_shared_sdk.redis_client.manager import RedisClientManager
+from ati_shared_sdk.redis_client.settings import RedisSettings
 
 
 @pytest.mark.asyncio

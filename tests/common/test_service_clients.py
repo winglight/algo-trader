@@ -4,11 +4,11 @@ from typing import Any
 
 import pytest
 
-from src.common.service_clients import (
+from ati_shared_sdk.common.service_clients import (
     DiscoveredServiceClientBootstrap,
     DiscoveredServiceClientSpec,
 )
-from src.shared.service_config import ServiceConfigResolver
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 
 
 class _State:

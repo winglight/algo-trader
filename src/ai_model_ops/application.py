@@ -14,22 +14,22 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from src.app_logging.environment import build_logging_config
-from src.app_logging.setup import setup_logging
-from src.common.service_config import (
+from ati_shared_sdk.app_logging.environment import build_logging_config
+from ati_shared_sdk.app_logging.setup import setup_logging
+from ati_shared_sdk.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
     ServiceRestConfig,
     build_service_metadata,
     resolve_service_base_url,
 )
-from src.redis_client.manager import RedisClientManager, RedisDependencyError
-from src.redis_client.service_registry import (
+from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
+from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from src.redis_client.settings import RedisSettings
+from ati_shared_sdk.redis_client.settings import RedisSettings
 
 from .api import router
 from .dependencies import AiModelOpsSettings, get_settings

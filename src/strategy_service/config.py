@@ -7,8 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Tuple
 
-from src.common.env_shared import parse_env_file
-from src.common.service_channels import resolve_account_channels
+from ati_shared_sdk.common.env_shared import parse_env_file
+from ati_shared_sdk.common.service_channels import resolve_account_channels
 
 __all__ = [
     "ScreenerDefaults",
@@ -111,7 +111,6 @@ class StrategyServiceSettings:
     orders_status_channel: str | None = "orders.status"
     orders_fill_channel: str | None = "orders.fill"
     news_trade_signal_channel: str | None = "news_service.trade_signals"
-    strategy_studio_signal_channel: str | None = "strategy_studio.trade_signals"
     account_service_base_url: str | None = None
     account_service_timeout: float = 30.0
     account_channel_prefix: str | None = None
@@ -340,9 +339,6 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_INTENT_TRADER_ROLES": ",".join(defaults.intent_trader_roles),
         "STRATEGY_INTENT_ADMIN_ROLES": ",".join(defaults.intent_admin_roles),
         "STRATEGY_NEWS_TRADE_SIGNAL_CHANNEL": defaults.news_trade_signal_channel or "",
-        "STRATEGY_STRATEGY_STUDIO_SIGNAL_CHANNEL": (
-            defaults.strategy_studio_signal_channel or ""
-        ),
         "STRATEGY_PUBLISH_STATUS_EVENTS": defaults.publish_status_events,
         "STRATEGY_PUBLISH_METRIC_EVENTS": defaults.publish_metric_events,
         "STRATEGY_METRICS_REFRESH_INTERVAL": defaults.metrics_refresh_interval,
@@ -569,15 +565,6 @@ def load_strategy_service_settings(
     )
     if news_trade_signal_channel is None:
         news_trade_signal_channel = defaults.news_trade_signal_channel
-    strategy_studio_signal_channel = _coerce_optional_str(
-        _select_env_value(
-            env_map,
-            "STRATEGY_STRATEGY_STUDIO_SIGNAL_CHANNEL",
-            "STRATEGY_STUDIO_SIGNAL_CHANNEL",
-        )
-    )
-    if strategy_studio_signal_channel is None:
-        strategy_studio_signal_channel = defaults.strategy_studio_signal_channel
     publish_status_events = _coerce_bool(
         env_map.get("STRATEGY_PUBLISH_STATUS_EVENTS"),
         default=defaults.publish_status_events,
@@ -1002,7 +989,6 @@ def load_strategy_service_settings(
         intent_trader_roles=intent_trader_roles,
         intent_admin_roles=intent_admin_roles,
         news_trade_signal_channel=news_trade_signal_channel,
-        strategy_studio_signal_channel=strategy_studio_signal_channel,
         publish_status_events=publish_status_events,
         publish_metric_events=publish_metric_events,
         metrics_refresh_interval=metrics_refresh_interval,

@@ -11,7 +11,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from src.common.llm_types import LlmRunResult
+from ati_shared_sdk.common.llm_types import LlmRunResult
 
 from .runtime_drift import classify_runtime_drift
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository

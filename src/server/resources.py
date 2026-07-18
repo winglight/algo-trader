@@ -7,26 +7,26 @@ from importlib.util import find_spec
 from typing import TYPE_CHECKING, Callable, Mapping
 
 if find_spec("app_logging") is not None:
-    from app_logging.config import LoggingConfig
+    from ati_shared_sdk.app_logging.config import LoggingConfig
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.app_logging.config import LoggingConfig
+    from ati_shared_sdk.app_logging.config import LoggingConfig
 
 if find_spec("queue_manager") is not None:
-    from queue_manager.queue import TaskQueue
+    from ati_shared_sdk.queue_manager.queue import TaskQueue
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.queue_manager.queue import TaskQueue
+    from ati_shared_sdk.queue_manager.queue import TaskQueue
 
 if find_spec("redis_client") is not None:
-    from redis_client.manager import RedisClientManager
+    from ati_shared_sdk.redis_client.manager import RedisClientManager
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.redis_client.manager import RedisClientManager
+    from ati_shared_sdk.redis_client.manager import RedisClientManager
 
-if find_spec("src.shared.metrics") is not None:
-    from src.shared.metrics import ObservabilityMetrics
+if find_spec("ati_shared_sdk.shared.metrics") is not None:
+    from ati_shared_sdk.shared.metrics import ObservabilityMetrics
 elif find_spec("shared.metrics") is not None:  # pragma: no cover
-    from shared.metrics import ObservabilityMetrics
+    from ati_shared_sdk.shared.metrics import ObservabilityMetrics
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.shared.metrics import ObservabilityMetrics
+    from ati_shared_sdk.shared.metrics import ObservabilityMetrics
 
 if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .websocket import WebSocketHub
@@ -52,13 +52,13 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .ai_model_ops_store import JobEventStore
     from .news import NewsServiceClient
     from .predictive_inference import PredictiveInferenceEngine
-    from src.common.predictive_runtime import PredictiveModelRepository
+    from ati_shared_sdk.common.predictive_runtime import PredictiveModelRepository
 
 try:  # pragma: no cover - optional dependency
     if find_spec("database") is not None:
-        from database.engine import AsyncEngine
+        from ati_shared_sdk.database.engine import AsyncEngine
     else:  # pragma: no cover - fallback when executed as part of the src package
-        from src.database.engine import AsyncEngine
+        from ati_shared_sdk.database.engine import AsyncEngine
 except Exception:  # pragma: no cover - fallback for optional database module
     AsyncEngine = object  # type: ignore[assignment]
 

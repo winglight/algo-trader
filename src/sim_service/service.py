@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 from uuid import uuid4
 
-from src.common.simulation_model import estimate_asset_execution
+from ati_shared_sdk.common.simulation_model import estimate_asset_execution
 
 from .config import SimulationServiceSettings
 from .repository import SimulationRepository

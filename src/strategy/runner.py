@@ -10,7 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, List, Mapping
 
-from src.common.market_data import normalize_interval_token
+from ati_shared_sdk.common.market_data import normalize_interval_token
 
 from .base import BaseStrategy, StrategyError, StrategyManager
 from .guardrails import StrategyGuardrails

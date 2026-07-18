@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.orders.models import OrderRecord
 from src.orders.routes.orders import (
     _build_pnl_calendar_overview,

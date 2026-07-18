@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from src.server.logs import LogReader
-from src.common.log_files import LogFileTool
+from ati_shared_sdk.common.log_files import LogFileTool
 from src.strategy import routes as strategy_routes
 
 

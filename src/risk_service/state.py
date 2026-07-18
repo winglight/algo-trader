@@ -9,8 +9,8 @@ import math
 import re
 from typing import Iterable, Mapping
 
-from src.common.market_data.aggregation import aggregate_bars, normalize_interval_token
-from src.common.pricing_defaults import (
+from ati_shared_sdk.common.market_data.aggregation import aggregate_bars, normalize_interval_token
+from ati_shared_sdk.common.pricing_defaults import (
     resolve_index_future_point_value,
     resolve_crypto_future_multiplier,
 )

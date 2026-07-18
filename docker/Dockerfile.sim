@@ -3,14 +3,11 @@ FROM ${BASE_IMAGE}
 
 WORKDIR /app
 
+COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/sim_service ./src/sim_service
-COPY src/common ./src/common
-COPY src/shared ./src/shared
-COPY src/app_logging ./src/app_logging
-COPY src/database ./src/database
-COPY src/redis_client ./src/redis_client
 COPY src/server ./src/server
 
 RUN mkdir -p ./config
@@ -29,7 +26,7 @@ RUN python ./scripts/env/generate_sim_env.py --output ./config/sim_service.env -
 RUN chmod +x ./replace_localhost.sh
 RUN ./replace_localhost.sh /app
 
-ENV PYTHONPATH=/app/src \
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
     LOG_DIR=/app/logs \
     DATA_DIR=/app/data
 

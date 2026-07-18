@@ -8,7 +8,7 @@ from src.broker_adapters.ibkr_paper.adapter import (
     _ib_datetime_payload as core_datetime_payload,
     _map_ib_order_result as core_map_order_result,
 )
-from src.common.broker.dto import dataclass_to_payload
+from ati_shared_sdk.common.broker.dto import dataclass_to_payload
 
 
 PACKAGE_ROOT = (

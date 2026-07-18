@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.common.broker_switch import BrokerSwitchStatus, BrokerSwitchStoreError
+from ati_shared_sdk.common.broker_switch import BrokerSwitchStatus, BrokerSwitchStoreError
 from src.server.broker_switch import BrokerAdapterSwitchOrchestrator, BrokerSwitchConflict
 
 

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Mapping, Sequence
 
-from src.common.risk_semantics import MtfAlignmentResult, evaluate_mtf_alignment
+from ati_shared_sdk.common.risk_semantics import MtfAlignmentResult, evaluate_mtf_alignment
 
 DEFAULT_SCORE_WEIGHTS: dict[str, float] = {
     "trend_alignment": 0.30,

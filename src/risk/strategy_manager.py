@@ -11,7 +11,7 @@ from typing import Any, Mapping, Protocol, Sequence
 from src.strategy.types import StrategyIdentifier, normalize_strategy_identifier
 from src.strategy.schedule import StrategySchedule
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 
 ACCOUNT_POSITION_UNAVAILABLE_CODE = "account_position_unavailable"
 ACCOUNT_POSITION_UNAVAILABLE_MESSAGE = (
