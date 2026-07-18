@@ -49,7 +49,7 @@
 
 - 开发环境：`config/service_watchdog.env.example`
   - 运行本地 / 开发环境全部本地定时任务
-  - 包含 `strategy_spec_runtime_reports`、`purge_old_studio_runs`、`purge_old_sim_runs`、`cleanup_old_logs`
+  - 包含 `strategy_spec_runtime_reports`、`purge_old_sim_runs`、`cleanup_old_logs`
 - Public / GHCR 版本：`config/service_watchdog_ghcr.env.example`
   - 不运行任何定时任务
   - `SERVICE_WATCHDOG_SCHEDULED_JOBS=[]`
