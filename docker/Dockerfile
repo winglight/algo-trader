@@ -43,9 +43,8 @@ COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
 COPY tools/strategy_watchdog.py ./tools/strategy_watchdog.py
 COPY tools/service_watchdog.py ./tools/service_watchdog.py
 COPY tools/service_scheduler.py ./tools/service_scheduler.py
-COPY scripts/maintenance/purge_old_studio_runs.py ./scripts/maintenance/purge_old_studio_runs.py
 COPY scripts/maintenance/cleanup_old_logs.sh ./scripts/maintenance/cleanup_old_logs.sh
-RUN chmod +x ./scripts/maintenance/purge_old_studio_runs.py ./scripts/maintenance/cleanup_old_logs.sh
+RUN chmod +x ./scripts/maintenance/cleanup_old_logs.sh
 
 # Set environment variables
 ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
