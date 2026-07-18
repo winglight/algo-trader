@@ -8,7 +8,10 @@ import pytest
 
 from src.strategy_studio_service.backtest_runner import StudioBacktestRunner
 from src.strategy_studio_service.backtest_schemas import StudioBacktestRunCreateRequest
-from src.strategy_studio_service.market_data_query_client import _decode_arrow
+from src.strategy_studio_service.market_data_query_client import (
+    StudioMarketDataQueryClient,
+    _decode_arrow,
+)
 from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
 
 
@@ -32,6 +35,51 @@ def test_arrow_chunk_decoder_preserves_utc_timestamp() -> None:
         writer.write_table(table)
     decoded = _decode_arrow(sink.getvalue().to_pybytes())
     assert decoded[0]["timestamp"] == timestamp
+
+
+@pytest.mark.asyncio
+async def test_query_client_awaits_discovered_base_url(monkeypatch) -> None:
+    requested: list[str] = []
+
+    async def resolve_base_url() -> str:
+        return "http://cloud-studio-market-data:8116"
+
+    class Response:
+        status_code = 200
+        is_error = False
+
+        @staticmethod
+        def json() -> dict[str, str]:
+            return {"status": "ok"}
+
+    class AsyncClient:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args) -> None:
+            return None
+
+        async def request(self, _method, url, **_kwargs):
+            requested.append(url)
+            return Response()
+
+    monkeypatch.setattr(
+        "src.strategy_studio_service.market_data_query_client.httpx.AsyncClient",
+        AsyncClient,
+    )
+    client = StudioMarketDataQueryClient(
+        service_secret="test-secret",
+        base_url_resolver=resolve_base_url,
+    )
+
+    response = await client._request("GET", "/healthz")
+
+    assert response == {"status": "ok"}
+    assert requested == ["http://cloud-studio-market-data:8116/healthz"]
+    assert client.base_url == "http://cloud-studio-market-data:8116"
 
 
 @pytest.mark.asyncio
