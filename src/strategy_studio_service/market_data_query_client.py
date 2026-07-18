@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+import inspect
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -25,7 +26,7 @@ class StudioMarketDataQueryClient:
         service_secret: str,
         timeout: float = 30.0,
         redis_manager: RedisClientManager | None = None,
-        base_url_resolver: Callable[[], str | None] | None = None,
+        base_url_resolver: Callable[[], str | Awaitable[str | None] | None] | None = None,
         max_rows: int = 10_000,
         max_bytes: int = 8 * 1024 * 1024,
     ) -> None:
@@ -39,11 +40,11 @@ class StudioMarketDataQueryClient:
 
     @property
     def base_url(self) -> str:
-        return self._resolve_base_url()
+        return self._base_url
 
     def set_base_url_resolver(
         self,
-        resolver: Callable[[], str | None] | None,
+        resolver: Callable[[], str | Awaitable[str | None] | None] | None,
     ) -> None:
         self._base_url_resolver = resolver
 
@@ -158,7 +159,7 @@ class StudioMarketDataQueryClient:
         json: Mapping[str, Any] | None = None,
         tolerate_missing: bool = False,
     ) -> dict[str, Any]:
-        base_url = self._resolve_base_url()
+        base_url = await self._resolve_base_url()
         if not base_url:
             raise StudioMarketDataQueryError(
                 "studio-market-data is unavailable in Cloud service discovery"
@@ -191,11 +192,18 @@ class StudioMarketDataQueryClient:
             )
         return response.json()
 
-    def _resolve_base_url(self) -> str:
+    async def _resolve_base_url(self) -> str:
         if self._base_url_resolver is not None:
             resolved = self._base_url_resolver()
+            if inspect.isawaitable(resolved):
+                resolved = await resolved
             if resolved:
-                return str(resolved).strip().rstrip("/")
+                base_url = str(resolved).strip().rstrip("/")
+                if not base_url.startswith(("http://", "https://")):
+                    raise StudioMarketDataQueryError(
+                        "studio-market-data discovery returned an invalid HTTP URL"
+                    )
+                self._base_url = base_url
         return self._base_url
 
 
