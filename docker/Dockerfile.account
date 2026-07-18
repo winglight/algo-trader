@@ -4,6 +4,10 @@ FROM ${BASE_IMAGE}
 # Set working directory
 WORKDIR /app
 
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
+    LOG_DIR=/app/logs \
+    DATA_DIR=/app/data
+
 COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
 
 # Copy only required source code
@@ -35,11 +39,6 @@ RUN ./replace_localhost.sh /app
 
 # Runtime will generate config from /app/.env
 
-
-# Set environment variables
-ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
-    LOG_DIR=/app/logs \
-    DATA_DIR=/app/data
 
 # Make scripts executable
 RUN chmod +x ./scripts/run/backend.sh
