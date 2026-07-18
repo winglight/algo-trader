@@ -4529,8 +4529,8 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       setError(null);
       try {
         const response = await fetchWorkflowSpecEditorDraft(selectedWorkflowId, kind);
-        const draft = cloneJson(response.draft);
-        const fallbackDraft =
+        const persistedDraft = cloneJson(response.draft);
+        const currentWorkflowDraft =
           kind === 'risk'
             ? currentRiskSpec
             : kind === 'ee'
@@ -4538,7 +4538,13 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
               : kind === 'order'
                 ? currentOrderSpec
                 : currentSimulationSpec;
-        const nextDraft = Object.keys(asRecord(draft)).length ? draft : cloneJson(fallbackDraft);
+        // A spec applied in the designer lives in the current unsaved workflow
+        // draft until Save Workflow is used. Prefer that value when it exists;
+        // the dedicated read endpoint intentionally returns the persisted
+        // active version and would otherwise reopen the editor with stale data.
+        const nextDraft = Object.keys(asRecord(currentWorkflowDraft)).length
+          ? cloneJson(currentWorkflowDraft)
+          : persistedDraft;
         setSpecEditorDraft(kind === 'simulation' ? stripUnimplementedSimulationSpecSettings(nextDraft) : nextDraft);
       } catch (loadError) {
         setSpecEditorKind(null);
@@ -7843,25 +7849,33 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
       kind: 'risk',
       title: 'Risk Policy',
       eyebrow: 'Runtime Rules',
-      summary: runtimeSpecCards?.risk.summary ?? unavailableRuntimeSummary
+      summary: Object.keys(currentRiskSpec).length
+        ? summarizeRiskPolicy(currentRiskSpec, visibleRiskTemplates.length)
+        : runtimeSpecCards?.risk.summary ?? unavailableRuntimeSummary
     },
     {
       kind: 'ee',
       title: 'Exit Engine',
       eyebrow: 'Runtime Rules',
-      summary: runtimeSpecCards?.ee.summary ?? unavailableRuntimeSummary
+      summary: Object.keys(currentEeSpec).length
+        ? summarizeExitEngine(currentEeSpec, visibleEeTemplates.length)
+        : runtimeSpecCards?.ee.summary ?? unavailableRuntimeSummary
     },
     {
       kind: 'order',
       title: 'Order Spec',
       eyebrow: 'Config Block',
-      summary: runtimeSpecCards?.order.summary ?? unavailableRuntimeSummary
+      summary: Object.keys(currentOrderSpec).length
+        ? summarizeOrderSpec(currentOrderSpec)
+        : runtimeSpecCards?.order.summary ?? unavailableRuntimeSummary
     },
     {
       kind: 'simulation',
       title: 'Simulation',
       eyebrow: 'Config Block',
-      summary: runtimeSpecCards?.simulation.summary ?? unavailableRuntimeSummary
+      summary: Object.keys(currentSimulationSpec).length
+        ? summarizeSimulationSpec(currentSimulationSpec, visibleSimulationTemplates.length)
+        : runtimeSpecCards?.simulation.summary ?? unavailableRuntimeSummary
     }
   ];
 
@@ -8794,24 +8808,6 @@ function StudioWorkbenchPage({ initialView = 'workflows' }: StudioWorkbenchPageP
                     <option value="strategy_first">strategy_first</option>
                     <option value="legacy_first">legacy_first</option>
                   </select>
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Max symbol position" detail={getSpecFieldDetail('risk.maxSymbolPosition')}>
-                  <input
-                    className={styles.formInput}
-                    type="number"
-                    value={String(findRiskRuleParams(specEditorDraft, 'position', 'max_symbol_position').maxSymbolPosition ?? '')}
-                    onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'position', 'max_symbol_position', { maxSymbolPosition: Number(event.target.value || 0) }))}
-                    placeholder="Max symbol position"
-                  />
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Max risk per trade" detail={getSpecFieldDetail('risk.maxRiskPerTrade')}>
-                  <input
-                    className={styles.formInput}
-                    type="number"
-                    value={String(findRiskRuleParams(specEditorDraft, 'order', 'max_risk_per_trade').maxRiskPerTrade ?? '')}
-                    onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'order', 'max_risk_per_trade', { maxRiskPerTrade: Number(event.target.value || 0) }))}
-                    placeholder="Max risk per trade"
-                  />
                 </FieldInfoWrap>
               </div>
             </>
