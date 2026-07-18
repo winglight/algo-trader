@@ -44,7 +44,7 @@
 
 1. 新增 `audit-service`：事件接收、聚合统计、漏斗分析、异常识别、AI报告。
 2. 增强 `tools/service_watchdog.py`：提供 collector API，负责接收各服务事件并转发到 `audit-service`。
-3. 所有核心服务接入统一上报客户端（`src/common`），上报标准化事件。
+3. 所有核心服务接入统一上报客户端（`packages/ati-shared-sdk/src/ati_shared_sdk/common`），上报标准化事件。
 4. 主前端新增 Audit 页面入口（`PnL` 右侧）并展示漏斗/问题/AI分析结果。
 
 ### 2.2 事件模型（统一契约）
@@ -97,8 +97,8 @@
 
 ### C. 新增共享埋点客户端（供各服务调用）
 
-1. 新增：`src/common/audit_event.py`
-2. 新增：`src/common/audit_client.py`
+1. 新增：`packages/ati-shared-sdk/src/ati_shared_sdk/common/audit_event.py`
+2. 新增：`packages/ati-shared-sdk/src/ati_shared_sdk/common/audit_client.py`
 3. 能力：异步上报、批量、重试退避、失败降级（不阻塞交易主流程）
 
 ### D. 各服务接入埋点（最小改动集）
@@ -177,7 +177,7 @@
    - `pair.spread.computed`
    - `pair.signal.generated`
    - `pair.order.submitted` / `pair.order.blocked_by_risk`
-3. 新增共享 symbol 规范化工具（建议）：`src/common/symbols.py`
+3. 新增共享 symbol 规范化工具（建议）：`packages/ati-shared-sdk/src/ati_shared_sdk/common/symbols.py`
 4. 在 `on_market_event` 统一规范化 event symbol，再进行 primary/secondary 匹配
 
 ### 3.3 前端改动清单

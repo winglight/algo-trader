@@ -12,7 +12,7 @@ from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
 from src.server.account import AccountPositionsResponse
-from src.common.market_data.api import MarketDataServiceResponseError
+from ati_shared_sdk.common.market_data.api import MarketDataServiceResponseError
 
 
 def test_downstream_subscription_owner_matches_canonical_bar_id_for_short_timeframe() -> None:

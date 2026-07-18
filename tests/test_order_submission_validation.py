@@ -1,6 +1,6 @@
 import pytest
 
-from src.common.order_submission_validation import normalize_order_submission_payload
+from ati_shared_sdk.common.order_submission_validation import normalize_order_submission_payload
 
 
 def test_normalize_future_contract_symbol_to_root():

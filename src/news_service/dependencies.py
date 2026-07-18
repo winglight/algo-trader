@@ -27,7 +27,7 @@ from .news_config import (
     build_sources_from_business_config,
     resolve_news_business_config_path,
 )
-from src.llm import (
+from ati_shared_sdk.llm import (
     LlmLogStore,
     LlmPromptTemplateRepository,
     LlmPromptTemplateStore,

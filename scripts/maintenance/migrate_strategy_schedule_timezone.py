@@ -8,7 +8,7 @@ import logging
 import os
 from typing import Sequence
 
-from src.database import DatabaseSettings, create_async_engine, create_session_factory
+from ati_shared_sdk.database import DatabaseSettings, create_async_engine, create_session_factory
 from src.strategy.repository import StrategyRepository
 from src.strategy.schedule import DEFAULT_TIMEZONE
 

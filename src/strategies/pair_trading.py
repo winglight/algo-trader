@@ -6,13 +6,13 @@ from collections import deque
 from statistics import mean
 from typing import Any, Deque, Mapping
 
-from src.common.market_data.aggregation import normalize_interval_token
-from src.common.symbols import (
+from ati_shared_sdk.common.market_data.aggregation import normalize_interval_token
+from ati_shared_sdk.common.symbols import (
     build_symbol_aliases,
     normalize_symbol_token,
     symbols_match,
 )
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.strategies.templates import StrategySignal, StrategyTemplate
 
 

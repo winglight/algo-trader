@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import httpx
 
-from src.common.broker_switch import (
+from ati_shared_sdk.common.broker_switch import (
     BrokerSwitchBlocker,
     BrokerSwitchOperation,
     BrokerSwitchStatus,

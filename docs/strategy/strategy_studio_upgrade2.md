@@ -550,7 +550,7 @@ DSL 必须足够稳定，以支持：
 ## 10.1 新目录建议
 
 ```text
-src/strategy_studio_service/nodes/
+cloud/backend/src/strategy_studio_service/nodes/
   base.py
   context.py
   contracts.py

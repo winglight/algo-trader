@@ -11,10 +11,10 @@ services:
       - ../config:/app/config
       - ../.env:/app/.env:ro
     environment:
-      APP_MANAGED_SERVICES: "api|http://backend:8000/healthz|||restart_mode=watchdog;account|http://account-service:8100/healthz|||restart_mode=watchdog;orders|http://orders-service:8101/healthz|||restart_mode=watchdog;market-data|http://market-data-service:8102/healthz|||restart_mode=watchdog;risk|http://risk-service:8103/healthz|||restart_mode=watchdog;strategy|http://strategy-service:8104/healthz|||restart_mode=watchdog;audit|http://audit-service:8109/healthz|||restart_mode=watchdog;strategy-studio|http://strategy-studio-service:8112/healthz|||restart_mode=watchdog;strategy-spec|http://strategy-spec-service:8114/healthz|||restart_mode=watchdog"
+      APP_MANAGED_SERVICES: "api|http://backend:8000/healthz|||restart_mode=watchdog;account|http://account-service:8100/healthz|||restart_mode=watchdog;orders|http://orders-service:8101/healthz|||restart_mode=watchdog;market-data|http://market-data-service:8102/healthz|||restart_mode=watchdog;risk|http://risk-service:8103/healthz|||restart_mode=watchdog;strategy|http://strategy-service:8104/healthz|||restart_mode=watchdog;audit|http://audit-service:8109/healthz|||restart_mode=watchdog;strategy-spec|http://strategy-spec-service:8114/healthz|||restart_mode=watchdog"
       SERVICE_WATCHDOG_URL: http://service-watchdog:8110
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      OPTIONAL_DISCOVERY_SERVICES: audit,strategy-studio,strategy-spec
+      OPTIONAL_DISCOVERY_SERVICES: audit,strategy-spec
     restart: unless-stopped
     networks:
       default:
@@ -137,23 +137,6 @@ services:
     networks:
       default:
         ipv4_address: 172.21.0.46
-
-  strategy-studio-service:
-    profiles: ["studio"]
-    image: ghcr.io/${GHCR_USERNAME}/algo-trader/strategy-studio-service:latest
-    container_name: algo-trader-strategy-studio
-    ports:
-      - "8112:8112"
-    volumes:
-      - ../data:/app/data
-      - ../logs:/app/logs
-      - ../config:/app/config
-      - ../.env:/app/.env:ro
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      STRATEGY_STUDIO_SIGNAL_CHANNEL: strategy_studio.trade_signals
-    command: ["./docker/start_strategy_studio_service.sh"]
-    restart: unless-stopped
 
   strategy-spec-service:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/strategy-spec-service:latest

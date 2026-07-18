@@ -252,9 +252,9 @@ Orders API 硬切换为：
 ```text
 data/algo_trader.sql
 public/algo_trader.sql
-src/common/trade_update.py
-src/common/broker/dto.py
-src/common/broker/client.py
+packages/ati-shared-sdk/src/ati_shared_sdk/common/trade_update.py
+packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/dto.py
+packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/client.py
 src/orders/models.py
 src/orders/repository.py
 src/orders/service.py

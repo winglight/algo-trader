@@ -30,7 +30,7 @@
 这个 workflow 在当前项目里必须显式改造成：
 
 - 市场与期权数据来自 `market_data` / `src.ib`
-- 推理来自 `src.llm`
+- 推理来自 `ati_shared_sdk.llm`
 - 配置与草稿来自 `strategy_studio_service`
 - 执行来自 `strategy_service`
 
@@ -67,7 +67,7 @@
 
 新增独立 FastAPI 服务，结构与 `audit_service` 一致：
 
-- 独立 `src/strategy_studio_service/*`
+- 独立 `cloud/backend/src/strategy_studio_service/*`
 - 独立 env 模板与生成脚本
 - 独立容器与启动脚本
 - 通过主程序代理暴露给前端
@@ -77,7 +77,7 @@
 - 保存工作台配置
 - 提供默认 pipeline blueprint
 - 调用 `market_data` 检查期权能力 readiness
-- 调用统一 `src.llm.LlmService` 跑阶段分析
+- 调用统一 `ati_shared_sdk.llm.LlmService` 跑阶段分析
 - 生成可创建的策略草稿
 - 发布测试/正式信号到 Redis
 - 上报审计事件
@@ -163,17 +163,17 @@ readiness 检查的本质不是业务接口，而是开发 gate：
 
 ### 5.1 后端组件
 
-`src/strategy_studio_service/config.py`
+`cloud/backend/src/strategy_studio_service/config.py`
 
 - 读取服务级 env
 - 保存服务元数据、服务发现、Redis 与 MariaDB 连接配置；Studio 资产数据存储在 MariaDB
 
-`src/strategy_studio_service/repository.py`
+`cloud/backend/src/strategy_studio_service/repository.py`
 
 - `StrategyStudioWorkflowDefinitionStore`
 - 使用 MariaDB 持久化 workflow、binding、run 与 preset 数据
 
-`src/strategy_studio_service/service.py`
+`cloud/backend/src/strategy_studio_service/service.py`
 
 - workflow blueprint
 - options capability 检查
@@ -182,13 +182,13 @@ readiness 检查的本质不是业务接口，而是开发 gate：
 - draft strategy payload 生成
 - signal 发布与审计
 
-`src/strategy_studio_service/api.py`
+`cloud/backend/src/strategy_studio_service/api.py`
 
 - 暴露工作台、blueprint、stage run、draft、signal 等接口
 
 ### 5.2 LLM 组件
 
-复用 `src/llm`，新增默认模板模块名：
+复用 `packages/ati-shared-sdk/src/ati_shared_sdk/llm`，新增默认模板模块名：
 
 - `strategy_studio_screener`
 - `strategy_studio_technical`
@@ -200,9 +200,9 @@ readiness 检查的本质不是业务接口，而是开发 gate：
 
 复用：
 
-- `src/common/audit.py`
-- `src/common/audit_middleware.py`
-- `src/common/audit_logging.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/audit.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/audit_middleware.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/audit_logging.py`
 
 当前事件粒度：
 
@@ -293,9 +293,9 @@ readiness 检查的本质不是业务接口，而是开发 gate：
 
 Strategy Studio 的运行/部署方式刻意对齐 Audit Service：
 
-- 有独立 env 模板：`config/strategy_studio_service.env.example`
-- 有独立 env 生成脚本：`scripts/env/generate_strategy_studio_service_env.py`
-- 有独立容器镜像：`docker/Dockerfile.strategy-studio-service`
+- 有独立 env 模板：`cloud/cloud/config/strategy_studio_service.env.example`
+- 有独立 env 生成脚本：`cloud/scripts/env/generate_service_env.py strategy_studio`
+- 有独立容器镜像：`cloud/docker/Dockerfile.strategy-studio-service`
 - 有独立容器启动脚本：`docker/start_strategy_studio_service.sh`
 - 有 `backend.sh` 服务入口：`./scripts/run/backend.sh strategy_studio`
 
@@ -304,7 +304,7 @@ Docker Compose 中：
 - 新增容器 `strategy-studio-service`
 - 默认端口 `8112`
 - 通过 `AUDIT_COLLECTOR_URL` 接入 watchdog / audit 采集链
-- 通过独立 `config/strategy_studio_service.env` 提供 `REDIS_URL` 与 `MARIADB_URL`
+- 通过独立 `cloud/config/strategy_studio_service.env` 提供 `REDIS_URL` 与 `MARIADB_URL`
 - 通过 Redis 服务发现解析容器内 market data
 
 ## 8. 第一条策略模板
@@ -354,7 +354,7 @@ graph LR
   Studio --> Workflows["workflow context store (DB config / file fallback)"]
   Studio --> MD["market_data"]
   MD --> IB["IB API"]
-  Studio --> LLM["src.llm unified templates"]
+  Studio --> LLM["ati_shared_sdk.llm unified templates"]
   Studio --> Audit["audit collector / audit-service"]
   Studio --> Redis["strategy_studio.trade_signals"]
   Redis --> Strategy["strategy_service strategy_studio_signal"]

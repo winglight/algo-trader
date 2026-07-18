@@ -31,7 +31,7 @@
 先生成服务 env：
 
 ```bash
-python scripts/env/generate_strategy_studio_service_env.py --overwrite
+python cloud/scripts/env/generate_service_env.py strategy_studio --overwrite
 ```
 
 重点检查这些变量：
@@ -334,8 +334,8 @@ curl -sS http://127.0.0.1:8112/strategy-studio/options/capability
 当前链路使用统一审计基础设施：
 
 - `AUDIT_COLLECTOR_URL`
-- `src/common/audit.py`
-- `src/common/audit_middleware.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/audit.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/audit_middleware.py`
 
 建议检查：
 
@@ -382,7 +382,7 @@ curl -sS http://127.0.0.1:8112/strategy-studio/options/capability
 
 优先检查：
 
-- `strategy-studio-service` 容器是否成功生成 `config/strategy_studio_service.env`
+- `strategy-studio-service` 容器是否成功生成 `cloud/config/strategy_studio_service.env`
 - Compose 网络 `stack` 是否存在
 - `market-data-service` 和 `strategy-service` 是否已启动
 

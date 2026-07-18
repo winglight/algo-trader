@@ -1,7 +1,7 @@
 import pytest
 
-from src.common.schemas.strategy_spec import StageGraphNodeSpec, StageGraphSpec
-from src.strategy_service.stage_graph.runtime import StageGraphExecutionContext, StageGraphRuntime
+from ati_shared_sdk.common.schemas.strategy_spec import StageGraphNodeSpec, StageGraphSpec
+from ati_shared_sdk.common.stage_graph_runtime import StageGraphExecutionContext, StageGraphRuntime
 
 
 def test_stage_graph_warmup_filters_node_contract_live_output_types() -> None:

@@ -361,7 +361,7 @@ Bundle 至少包含：
 建议保留独立服务边界，但不要复用当前“依赖主程序代理”的工作模式。云端版可演进为：
 
 ```text
-src/strategy_studio_service/
+cloud/backend/src/strategy_studio_service/
   application.py
   api.py
   config.py
@@ -575,7 +575,7 @@ src/strategy_spec_service/
 建议目录：
 
 ```text
-frontend-studio/
+cloud/frontend-studio/
   src/
   public/
   package.json
@@ -942,9 +942,9 @@ Studio 在发布导出前必须执行：
 
 当前可作为种子的内容：
 
-- `src/strategy_studio_service/schemas.py`
-- `src/strategy_studio_service/service.py` 中的 graph/spec 生成经验
-- `src/common.schemas` 中已有 `StrategySpecDocument` 相关对象
+- `cloud/backend/src/strategy_studio_service/schemas.py`
+- `cloud/backend/src/strategy_studio_service/service.py` 中的 graph/spec 生成经验
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common.schemas` 中已有 `StrategySpecDocument` 相关对象
 - `frontend/src/pages/StrategyStudioPage.tsx` 的图编辑交互原型
 
 ## 13.2 必须拆分/调整部分
@@ -986,14 +986,14 @@ Studio 在发布导出前必须执行：
 
 开发项：
 
-1. 在 `src/common/schemas` 中补全：
+1. 在 `packages/ati-shared-sdk/src/ati_shared_sdk/common/schemas` 中补全：
    - `StrategyPackageBundle`
    - `ReleaseMetadata`
    - `RuntimeProfile`
    - `CompatibilityReport`
 2. 新建 `src/strategy_spec_service/*` 最小 FastAPI 应用。
 3. 新增 `config/strategy_spec_service.env.example` 与 env 生成脚本。
-4. 新建 `frontend-studio/` 目录骨架，并对齐主前端技术栈。
+4. 新建 `cloud/frontend-studio/` 目录骨架，并对齐主前端技术栈。
 5. 定义云端 parquet 数据目录契约、symbol 白名单和最小 timeframe 支持矩阵。
 6. 文档更新：
    - `docs/specification.md`

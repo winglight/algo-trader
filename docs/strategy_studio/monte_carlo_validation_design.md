@@ -211,12 +211,12 @@ Simulation：
 
 ## 后端模块设计
 
-MC 的运行处理模块需要在云端 Studio 和本地 Simulation Service 之间共享。建议把可复用的算法、schema 片段和输入标准化逻辑放在 `src/common/monte_carlo`，Strategy Studio 与 `src/sim_service` 只保留服务适配、持久化、API、权限和页面所需的聚合逻辑。
+MC 的运行处理模块需要在云端 Studio 和本地 Simulation Service 之间共享。建议把可复用的算法、schema 片段和输入标准化逻辑放在 `packages/ati-shared-sdk/src/ati_shared_sdk/common/monte_carlo`，Strategy Studio 与 `src/sim_service` 只保留服务适配、持久化、API、权限和页面所需的聚合逻辑。
 
 共享内核：
 
 ```text
-src/common/monte_carlo/
+packages/ati-shared-sdk/src/ati_shared_sdk/common/monte_carlo/
   __init__.py
   schemas.py                 # shared request/report/domain models
   engine.py                  # trade reshuffle/bootstrap/risk-of-ruin/cost stress
@@ -228,7 +228,7 @@ src/common/monte_carlo/
 服务适配：
 
 ```text
-src/strategy_studio_service/
+cloud/backend/src/strategy_studio_service/
   monte_carlo_schemas.py     # Studio API schemas, imports shared common models
   monte_carlo_repository.py
   monte_carlo_api.py
@@ -245,8 +245,8 @@ src/sim_service/
 
 核心职责：
 
-- `src/common/monte_carlo/engine.py`：纯算法，不访问数据库，不依赖 FastAPI，不导入 Strategy Studio 或 sim_service。
-- `src/common/monte_carlo/inputs.py`：把 Backtest trades/equity、Studio Simulation events、本地 sim_service estimates 标准化为统一 `MonteCarloInputSet`。
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/monte_carlo/engine.py`：纯算法，不访问数据库，不依赖 FastAPI，不导入 Strategy Studio 或 sim_service。
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/monte_carlo/inputs.py`：把 Backtest trades/equity、Studio Simulation events、本地 sim_service estimates 标准化为统一 `MonteCarloInputSet`。
 - `strategy_studio_service/monte_carlo_repository.py`：持久化 Studio MC runs、artifacts、summary。
 - `sim_service/monte_carlo_repository.py`：持久化本地资产级 Simulation MC runs、artifacts、summary。
 - `monte_carlo_api.py`：创建任务、查询任务、读取 summary/detail。
@@ -684,7 +684,7 @@ MC 可直接读取事件表与 report。Simulation 的 MC 不应强行生成 PnL
 
 本地 `src/sim_service` 当前是资产级 Simulation Service，负责 `SimEstimateRequest`、`SimEstimateResponse`、simulation run 状态、模板和结果持久化。MC 接入方式：
 
-- 使用 `src/common/monte_carlo` 的共享 engine 和 shared schemas。
+- 使用 `packages/ati-shared-sdk/src/ati_shared_sdk/common/monte_carlo` 的共享 engine 和 shared schemas。
 - `src/sim_service/monte_carlo_inputs.py` 从 sim run detail、estimate result、template config、dry-run/counterfactual rows 中构造 `MonteCarloInputSet`。
 - `src/sim_service/monte_carlo_api.py` 提供本地接口，例如：
   - `POST /sim/monte-carlo/analyses`
@@ -707,7 +707,7 @@ AI evaluation 可以消费 MC summary，但不能替代 MC 计算。建议把 MC
 
 任务：
 
-1. 新增 `src/common/monte_carlo`：shared schemas、engine、inputs、metrics、recommendations。
+1. 新增 `packages/ati-shared-sdk/src/ati_shared_sdk/common/monte_carlo`：shared schemas、engine、inputs、metrics、recommendations。
 2. 定义 `MonteCarloInputSet`：支持 trades、daily returns、equity curve、Studio Simulation events、本地 sim estimates。
 3. 定义 shared report envelope：source、config、sampleQuality、distribution summaries、stress summaries、recommendations。
 4. 建立算法版本号、seed、input hash、iterationCount 的统一规则。
@@ -715,7 +715,7 @@ AI evaluation 可以消费 MC summary，但不能替代 MC 计算。建议把 MC
 
 验收：
 
-- `src/common/monte_carlo` 不导入 FastAPI、repository、Strategy Studio、sim_service。
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/monte_carlo` 不导入 FastAPI、repository、Strategy Studio、sim_service。
 - Studio 与 sim_service 适配层可以用同一份 input/report schema。
 - 同一 input + seed 在两个服务适配层下得到一致核心指标。
 
@@ -791,7 +791,7 @@ AI evaluation 可以消费 MC summary，但不能替代 MC 计算。建议把 MC
 
 验收：
 
-- 本地 sim_service MC 使用 `src/common/monte_carlo`，不复制算法。
+- 本地 sim_service MC 使用 `packages/ati-shared-sdk/src/ati_shared_sdk/common/monte_carlo`，不复制算法。
 - 没有 PnL/EV 时间序列时不输出 Backtest 型绩效字段。
 - 对当前筛选条件运行 MC 时，由后端基于完整筛选结果创建任务，前端不对当前页片段做业务聚合。
 

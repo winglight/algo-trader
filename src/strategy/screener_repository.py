@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Iterable, Mapping
 
-from src.database import BaseRepository
+from ati_shared_sdk.database import BaseRepository
 
 LOGGER = logging.getLogger(__name__)
 

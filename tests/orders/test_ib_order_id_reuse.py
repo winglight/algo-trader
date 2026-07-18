@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from src.common.trade_update import TradeUpdate
+from ati_shared_sdk.common.trade_update import TradeUpdate
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderSide, OrderStatus
 from src.orders.service import OrderExecutionService

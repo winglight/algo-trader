@@ -14,7 +14,7 @@ from src.broker_runner.profile_settings import (
     parse_strict_bool,
     profile_settings,
 )
-from src.redis_client.settings import RedisSettings
+from ati_shared_sdk.redis_client.settings import RedisSettings
 
 
 _TRUTHY = {"1", "true", "yes", "on"}

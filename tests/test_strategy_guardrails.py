@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, Mapping
 
-from src.common.strategy_semantics import live_guardrails
+from ati_shared_sdk.common.strategy_semantics import live_guardrails
 from src.strategy.base import BaseStrategy
 from src.strategy.guardrails import StrategyGuardrails, StrategyGuardrailsConfig
 

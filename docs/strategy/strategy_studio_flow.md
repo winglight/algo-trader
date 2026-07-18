@@ -19,7 +19,7 @@
 **核心微服务/模块（以目录指针为准）**
 - 主程序网关：`src/server/`（FastAPI 应用工厂、服务聚合、WebSocket 网关、配置中心等）。fileciteturn17file0L1-L1
 - 市场数据服务：`src/market_data/`（IB 行情订阅、历史查询、Redis 发布、Parquet 落盘、订阅幂等/复用、服务注册）。fileciteturn35file0L1-L1 fileciteturn36file0L1-L1
-- Strategy Studio：`src/strategy_studio_service/`（workflow context、workflowNodes、阶段执行、LLM、审计、Redis Job 推送）。fileciteturn33file0L1-L1 fileciteturn31file0L1-L1
+- Strategy Studio：`cloud/backend/src/strategy_studio_service/`（workflow context、workflowNodes、阶段执行、LLM、审计、Redis Job 推送）。fileciteturn33file0L1-L1 fileciteturn31file0L1-L1
 - Orders / Risk / Strategy / Audit 等服务：规范文档列为既定边界（目录位置也在文档中约定），其中 Orders/Risk/Strategy 的 `.env` 生成脚本与 Dockerfile/docker-compose 已存在，说明部署路径已走向容器化与多服务编排。fileciteturn29file0L1-L1
 
 **前端现状**
@@ -60,7 +60,7 @@ Market Data 服务文档与实现代码表明：
 flowchart TB
   UI[Frontend / Strategy Studio UI] -->|REST/WS| GW[Main Gateway: src/server]
   GW -->|REST| MD[Market Data Service: src/market_data]
-  GW -->|REST| STS[Strategy Studio Service: src/strategy_studio_service]
+  GW -->|REST| STS[Strategy Studio Service: cloud/backend/src/strategy_studio_service]
   GW -->|REST| STRAT[Strategy Service]
   GW -->|REST| RISK[Risk Service]
   GW -->|REST| ORD[Orders Service]
@@ -367,13 +367,13 @@ export abstract class BaseNode<I, O> {
 
 | 现有模块/目录指针 | 建议适配节点（nodeType） | 需要的代码改动（精确到文件/目录层级） | 新增/调整 API | 配置/DB 变更 | 估时(小时) |
 |---|---|---|---|---|---:|
-| `src/strategy_studio_service/`（已有 workflow context + LLM + audit + Redis publisher）fileciteturn33file0L1-L1 | `workflow.engine.run`、`workflow.engine.validate`、`workflow.engine.replay` | 新增 `src/strategy_studio_service/workflow_engine/`：拓扑排序、输入绑定解析、运行编排、NodeRegistry；扩展 `schemas.py` 以支持 DAG（见下文 schema）。fileciteturn31file0L1-L1 | `POST /strategy-studio/workflows/validate`、`POST /strategy-studio/workflows/run`、`GET /strategy-studio/runs/{runId}`、`POST /strategy-studio/runs/{runId}/cancel` | DB：新增 `workflow_definitions`、`workflow_runs`、`workflow_node_runs`（或复用 config 表 + 新 key）。建议存 `workflow_json` + `run_state`。 | 32 |
-| `src/common/audit*`（STS 已集成）fileciteturn33file0L1-L1 | `util.audit_emit`（隐式能力） | 抽象 `AuditEmitter` 到 NodeContext；统一事件结构：`workflowId/runId/nodeId/phase/status/duration/artifacts/sideEffects` | 无（内部能力） | DB：若 audit_service 有表，按现有；否则输出到现有审计通道（unspecified）。 | 8 |
-| `src/llm/*`（STS 已装配 LlmService、template store、log store）fileciteturn33file0L1-L1 | `ai.llm_analyze_template` | 增加 “Node 级模板执行”包装：输入 `dataContext`，输出 `{text,json,model,logId}`；强制“先数据后 LLM”的模式与现有规范一致。fileciteturn29file0L1-L1 | 可复用现有 `POST /strategy-studio/stages/run` 语义或新建 `POST /strategy-studio/nodes/run` | DB：模板与 provider config 已支持 repository 注入（见 STS application 的 repository 初始化路径）。fileciteturn33file0L1-L1 | 12 |
+| `cloud/backend/src/strategy_studio_service/`（已有 workflow context + LLM + audit + Redis publisher）fileciteturn33file0L1-L1 | `workflow.engine.run`、`workflow.engine.validate`、`workflow.engine.replay` | 新增 `cloud/backend/src/strategy_studio_service/workflow_engine/`：拓扑排序、输入绑定解析、运行编排、NodeRegistry；扩展 `schemas.py` 以支持 DAG（见下文 schema）。fileciteturn31file0L1-L1 | `POST /strategy-studio/workflows/validate`、`POST /strategy-studio/workflows/run`、`GET /strategy-studio/runs/{runId}`、`POST /strategy-studio/runs/{runId}/cancel` | DB：新增 `workflow_definitions`、`workflow_runs`、`workflow_node_runs`（或复用 config 表 + 新 key）。建议存 `workflow_json` + `run_state`。 | 32 |
+| `packages/ati-shared-sdk/src/ati_shared_sdk/common/audit*`（STS 已集成）fileciteturn33file0L1-L1 | `util.audit_emit`（隐式能力） | 抽象 `AuditEmitter` 到 NodeContext；统一事件结构：`workflowId/runId/nodeId/phase/status/duration/artifacts/sideEffects` | 无（内部能力） | DB：若 audit_service 有表，按现有；否则输出到现有审计通道（unspecified）。 | 8 |
+| `packages/ati-shared-sdk/src/ati_shared_sdk/llm/*`（STS 已装配 LlmService、template store、log store）fileciteturn33file0L1-L1 | `ai.llm_analyze_template` | 增加 “Node 级模板执行”包装：输入 `dataContext`，输出 `{text,json,model,logId}`；强制“先数据后 LLM”的模式与现有规范一致。fileciteturn29file0L1-L1 | 可复用现有 `POST /strategy-studio/stages/run` 语义或新建 `POST /strategy-studio/nodes/run` | DB：模板与 provider config 已支持 repository 注入（见 STS application 的 repository 初始化路径）。fileciteturn33file0L1-L1 | 12 |
 | Market Data API（`docs/market_data_service/market_data_service_api.md`）fileciteturn34file0L1-L1 | `market_data.fetch_bars`、`market_data.fetch_kline`、`market_data.availability` | 新增节点实现调用 `GET /market/historical` / `GET /market/kline`；并实现可选 Redis cache 优先（利用 market_data/service.py 的 Redis bars key 策略）。fileciteturn36file0L1-L1 | 无（复用现有端点） | Redis：定义 `workflow:*` 命名空间缓存键；Parquet：落 `data/workflows/...` | 16 |
 | Market Data Streaming（`src/market_data/service.py` 支持订阅/缓存/watchdog）fileciteturn36file0L1-L1 | `market_data.subscribe`、`market_data.latest_snapshot` | 增加 wrapper 调用订阅 start/stop（端点在规范中要求幂等）。fileciteturn29file0L1-L1 | 若缺少统一 `POST /market/subscription/start` 等 API，则补齐（unspecified：需对照现有 routes）。 | Redis：订阅 ownerId 绑定为 `workflowId:nodeId`，便于复用/释放。 | 20 |
-| `src/redis_client/*`（PubSubChannel/serialize）fileciteturn33file0L1-L1 | `util.redis_publish`、`util.cache_get_set` | NodeContext 提供 Redis client；统一 publish payload（包含 requestId/runId）；缓存 TTL 策略与键规范。 | 无 | Redis key 规范见后文示例。 | 10 |
-| `src/database/*`（MariaDB DSN、repository、迁移工具在规范中约定）fileciteturn29file0L1-L1 | `storage.db_upsert`（隐式能力） | 在 STS 新增 repo：WorkflowDefinitionRepository/WorkflowRunRepository；迁移脚本目录按现有 MigrationManager 约定（unspecified：需落具体目录）。 | 无（内部） | MariaDB：新增 3 张表（见后文）。 | 24 |
+| `packages/ati-shared-sdk/src/ati_shared_sdk/redis_client/*`（PubSubChannel/serialize）fileciteturn33file0L1-L1 | `util.redis_publish`、`util.cache_get_set` | NodeContext 提供 Redis client；统一 publish payload（包含 requestId/runId）；缓存 TTL 策略与键规范。 | 无 | Redis key 规范见后文示例。 | 10 |
+| `packages/ati-shared-sdk/src/ati_shared_sdk/database/*`（MariaDB DSN、repository、迁移工具在规范中约定）fileciteturn29file0L1-L1 | `storage.db_upsert`（隐式能力） | 在 STS 新增 repo：WorkflowDefinitionRepository/WorkflowRunRepository；迁移脚本目录按现有 MigrationManager 约定（unspecified：需落具体目录）。 | 无（内部） | MariaDB：新增 3 张表（见后文）。 | 24 |
 | Orders / Risk / Strategy 服务边界（规范文档定义闭环）fileciteturn29file0L1-L1 | `trade.signal_generate`、`risk.evaluate`、`orders.place`、`orders.cancel`、`monitor.account_snapshot`、`monitor.position_snapshot` | 以“HTTP client + schema”方式先封装为 adapter nodes；逐步把现有策略模板（`strategy_studio_signal`）接到新 DAG 输出的 tradeIntent。fileciteturn29file0L1-L1 | 如现有端点未覆盖 “dry-run / idempotency / simulate”，需补：`POST /orders/place` 增加 `idempotency_key`；Risk 增加 `POST /risk/evaluate`（unspecified：需对照实现）。 | DB：orders 表增加 `workflow_id/run_id/node_id/idempotency_key`（或 metadata JSON）。 | 40 |
 | `data/strategy_studio/workflow context.json`（fallback 工作区）fileciteturn32file0L1-L1 | `workflow.import_export` | 增加 workflowGraph 字段并提供迁移器：把旧 `workflowNodes[]` 转为线性 DAG（node[i] → node[i+1]），并保留 stageRuns。fileciteturn31file0L1-L1 | `POST /strategy-studio/workflows/import`、`GET /strategy-studio/workflows/export` | DB config key：`strategy_studio.workflow context` 扩展 schema（向后兼容）。fileciteturn29file0L1-L1 | 14 |
 

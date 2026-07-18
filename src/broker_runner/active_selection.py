@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from src.broker_runner.profile_models import AdapterProfileError
-from src.redis_client.manager import RedisClientManager
+from ati_shared_sdk.redis_client.manager import RedisClientManager
 
 
 class ActiveAdapterSelectionStore(Protocol):

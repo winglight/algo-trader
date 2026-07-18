@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, evaluate_ee
-from src.common.schemas.strategy_spec import ExitEngineSpec
+from ati_shared_sdk.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, evaluate_ee
+from ati_shared_sdk.common.schemas.strategy_spec import ExitEngineSpec
 from src.risk_service.spec_runtime import (
     SpecEEStateStore,
     SpecRiskRuntimeRegistry,

@@ -238,7 +238,7 @@ broker_switch_rollback_failed
 
 ## 10. 全局 gate 接线
 
-共享 gate reader 放在 `src/common`，只读取 Redis protocol，不依赖主 API。
+共享 gate reader 放在 `packages/ati-shared-sdk/src/ati_shared_sdk/common`，只读取 Redis protocol，不依赖主 API。
 
 必须在产生副作用前检查：
 
@@ -316,7 +316,7 @@ broker.adapter.changed
 ### 13.1 预计核心文件
 
 ```text
-src/common/broker_switch/**
+packages/ati-shared-sdk/src/ati_shared_sdk/common/broker_switch/**
 src/broker_runner/active_selection.py
 src/broker_runner/profile_registry.py
 src/broker_runner/application.py
@@ -326,7 +326,7 @@ src/server/application.py
 src/orders/service.py
 src/strategy_service/**
 src/strategy_spec_service/**
-src/common/runtime_control.py
+packages/ati-shared-sdk/src/ati_shared_sdk/common/runtime_control.py
 tests/broker_runner/**
 tests/orders/**
 tests/strategy_service/**

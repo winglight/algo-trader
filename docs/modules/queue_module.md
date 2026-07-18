@@ -7,7 +7,7 @@
 ## 目录结构
 
 ```
-src/queue_manager/
+packages/ati-shared-sdk/src/ati_shared_sdk/queue_manager/
   __init__.py       # 对外导出统一入口
   settings.py       # QueueSettings / RetryPolicy 配置定义
   queue.py          # TaskQueue 实现，可见性超时与确认机制
@@ -26,7 +26,7 @@ src/queue_manager/
 ```python
 from datetime import timedelta
 
-from src.queue_manager import QueueSettings, RetryPolicy, TaskQueue, QueueWorker
+from ati_shared_sdk.queue_manager import QueueSettings, RetryPolicy, TaskQueue, QueueWorker
 
 queue = TaskQueue(
     QueueSettings(

@@ -7,7 +7,7 @@
 ```python
 from pathlib import Path
 
-from src.app_logging import LoggingConfig, setup_logging
+from ati_shared_sdk.app_logging import LoggingConfig, setup_logging
 
 config = LoggingConfig(
     module_name="orders_service",
@@ -22,7 +22,7 @@ logger = setup_logging(config)
 ## 记录 request_id
 
 ```python
-from src.app_logging import bind_request_id
+from ati_shared_sdk.app_logging import bind_request_id
 
 with bind_request_id("REQ-001"):
     logger.info("received request")
@@ -31,7 +31,7 @@ with bind_request_id("REQ-001"):
 ## 清理 request_id
 
 ```python
-from src.app_logging import reset_request_id
+from ati_shared_sdk.app_logging import reset_request_id
 
 reset_request_id()
 ```

@@ -18,7 +18,7 @@
 
 - news 服务自己的业务配置保存在 `data/news/news_config.json`
 - News LLM 运行记录保存在 `data/news/news_llm_runs.json`
-- 通用 LLM provider 配置与 prompt 模板统一由 `src/llm` 模块维护
+- 通用 LLM provider 配置与 prompt 模板统一由 `packages/ati-shared-sdk/src/ati_shared_sdk/llm` 模块维护
 - news 服务不再冗余保存 LLM 地址、token、模板正文
 
 `news_config.json` 当前承载：

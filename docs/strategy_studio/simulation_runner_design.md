@@ -552,9 +552,9 @@ Order diagnostics:
 
 | Requirement | Current status | Code evidence | Notes / remaining gap |
 | --- | --- | --- | --- |
-| Merge Workflow Designer `Run workflow`, `Backtest`, and `Run simulation` into one `RUN` dropdown | Implemented | `frontend-studio/src/pages/StudioWorkbenchPage.tsx` renders one `RUN` details menu with `Run Workflow`, `Run Backtest`, and `Run Simulation` actions | UI is a native details dropdown, not separate top-level buttons. |
-| Create a dedicated Studio Simulations page with create dialog, task list, status, stages, logs, report | Implemented | `frontend-studio/src/pages/StudioSimulationsPage.tsx`; `src/strategy_studio_service/simulation_api.py` | Page supports compact list, details, stage table, report, logs, rerun/cancel. |
-| Store Simulation data in MariaDB, not filesystem JSON | Implemented for simulation runs | `src/strategy_studio_service/simulation_repository.py`; `data/algo_trader.sql`; `cloud/data/cloud_platform.sql` | JSON is only used as JSON text inside MariaDB columns. |
+| Merge Workflow Designer `Run workflow`, `Backtest`, and `Run simulation` into one `RUN` dropdown | Implemented | `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx` renders one `RUN` details menu with `Run Workflow`, `Run Backtest`, and `Run Simulation` actions | UI is a native details dropdown, not separate top-level buttons. |
+| Create a dedicated Studio Simulations page with create dialog, task list, status, stages, logs, report | Implemented | `cloud/frontend-studio/src/pages/StudioSimulationsPage.tsx`; `cloud/backend/src/strategy_studio_service/simulation_api.py` | Page supports compact list, details, stage table, report, logs, rerun/cancel. |
+| Store Simulation data in MariaDB, not filesystem JSON | Implemented for simulation runs | `cloud/backend/src/strategy_studio_service/simulation_repository.py`; `data/algo_trader.sql`; `cloud/data/cloud_platform.sql` | JSON is only used as JSON text inside MariaDB columns. |
 | Show workflow name and version in create dialog, list, and report | Implemented | `StudioSimulationsPage.tsx`; `StudioSimulationRunSummary.workflowVersion`; report `workflow.workflowVersion` | Create dialog disables the workflow field when opened from Designer and displays `name · Vn`. |
 | Commission should default to IBKR model, not `None` | Implemented | `StudioSimulationsPage.tsx` default `IBKR_DEFAULT`; `StudioSimulationExecutionConfig.commission_model` default `IBKR_DEFAULT` | Backend default was corrected to match UI and Backtest expectation. |
 | Create dialog must explain simulation settings, phases, source of `simulationSpec`, objective, and report output | Implemented | `StudioSimulationsPage.tsx` `simulationPlanDescription`, template/phase tooltips | Dialog states one run, selected templates/phases, parameter mode, `simulationSpec` source, execution assumptions, objective, and conclusion type. |
@@ -568,9 +568,9 @@ Order diagnostics:
 | Final report conclusions and recommendations must be comparison-based | Implemented for baseline/candidate comparisons | `_build_report`, `_executive_summary`, `_recommendations` | Untested parameter suggestions are labeled as next experiments, not verified conclusions. |
 | Manual LLM analysis after run completion | Implemented | `simulation_evaluation_service.py`; `simulation_api.py` `GET/POST ai-evaluation`; `StudioSimulationsPage` `Analyze with LLM` | Requires a configured/reachable LLM provider. Provider failures are persisted as failed evaluations. |
 | Apply simulation recommendation to workflow draft, jump to Designer, require manual Save Workflow | Implemented | `StudioSimulationRunner.build_recommendation_patch`; `StudioWorkbenchPage.handleApplySimulationRecommendationPatch` | Only verified improving candidates produce `applicable=true`; otherwise Apply is disabled. |
-| Local runtime strategy simulation should use workflow `simulationSpec` for pre-order prediction and price guidance | Implemented for current threshold model | `src/common/strategy_runtime_simulation.py`; `src/strategy/orders_client.py`; `src/strategy/resources.py` | Supports `shadow`, `advisory`, `block`, `degrade`, and thresholds `maxPLoss`, `minFillProbability`, `maxExpectedSlippage`. |
+| Local runtime strategy simulation should use workflow `simulationSpec` for pre-order prediction and price guidance | Implemented for current threshold model | `packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_runtime_simulation.py`; `src/strategy/orders_client.py`; `src/strategy/resources.py` | Supports `shadow`, `advisory`, `block`, `degrade`, and thresholds `maxPLoss`, `minFillProbability`, `maxExpectedSlippage`. |
 | Local runtime strategy simulation records/logs must be visible and clearly separate from asset-level simulation | Implemented | `strategy_runtime_simulation_runs`; `GET /strategies/runtime-simulations`; `GET /sim/strategy-runtime/runs`; main app `/exit-engine?tab=sim-runs` | Strategy-level records are durable even for blocked decisions with no order row. |
-| Shared simulation model should be common code used by Studio and local `sim_service` | Implemented | `src/common/simulation_model.py`; `src/sim_service/service.py`; `src/strategy_studio_service/simulation_runner.py` | The model is deterministic/simple and explicitly documented as an initial estimator. |
+| Shared simulation model should be common code used by Studio and local `sim_service` | Implemented | `packages/ati-shared-sdk/src/ati_shared_sdk/common/simulation_model.py`; `src/sim_service/service.py`; `cloud/backend/src/strategy_studio_service/simulation_runner.py` | The model is deterministic/simple and explicitly documented as an initial estimator. |
 | Multi-select and delete in Simulations list | Implemented | `StudioSimulationsPage.deleteSelected`; `POST /strategy-studio/simulations/runs/delete` | Uses backend bulk delete endpoint. |
 | Delete endpoint must not return Method Not Allowed | Implemented | `DELETE /strategy-studio/simulations/runs/{run_id}` and `POST /strategy-studio/simulations/runs/delete` | Previous 405 issue addressed by adding the correct endpoints. |
 
@@ -635,7 +635,7 @@ Remaining work modules, grouped for implementation:
 
 ## Verification Results
 
-- `python3 -m py_compile src/strategy_studio_service/simulation_schemas.py src/strategy_studio_service/simulation_repository.py src/strategy_studio_service/simulation_runner.py src/strategy_studio_service/simulation_api.py`: passed.
+- `python3 -m py_compile cloud/backend/src/strategy_studio_service/simulation_schemas.py cloud/backend/src/strategy_studio_service/simulation_repository.py cloud/backend/src/strategy_studio_service/simulation_runner.py cloud/backend/src/strategy_studio_service/simulation_api.py`: passed.
 - `npm run build` in `frontend-studio`: passed; Vite still reports the existing large chunk warning.
 - Restarted `algo-trader-strategy-studio`.
 - Created consolidated run `ssim_24e07ca81565` for `TrendTracker 2.1 Pro` / `MNQ` / `5m, 1h, 1d`. It loaded real bars (`5m=12181`, `1h=1010`, `1d=52`) and completed in about 84 seconds. This run exposed a bug: order/asset simulation was being generated for blocked signals.
@@ -719,7 +719,7 @@ Remaining work modules, grouped for implementation:
   - completed runs expose an `Analyze with LLM` button;
   - the AI evaluation section renders recommendation, confidence, LLM log id, update time, summary, strengths, weaknesses, risk warnings, and next actions.
 - Verification for AI evaluation:
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/llm/service.py src/strategy_studio_service/simulation_evaluation_schemas.py src/strategy_studio_service/simulation_evaluation_repository.py src/strategy_studio_service/simulation_evaluation_service.py src/strategy_studio_service/application.py src/strategy_studio_service/simulation_api.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile packages/ati-shared-sdk/src/ati_shared_sdk/llm/service.py cloud/backend/src/strategy_studio_service/simulation_evaluation_schemas.py cloud/backend/src/strategy_studio_service/simulation_evaluation_repository.py cloud/backend/src/strategy_studio_service/simulation_evaluation_service.py cloud/backend/src/strategy_studio_service/application.py cloud/backend/src/strategy_studio_service/simulation_api.py`: passed;
   - `npm run build` in `frontend-studio`: passed; Vite still reports the existing large chunk warning;
   - after restarting `algo-trader-strategy-studio`, `/healthz` returned `{"status":"ok"}`;
   - container route inspection confirmed both simulation AI evaluation routes exist;
@@ -732,23 +732,23 @@ Remaining work modules, grouped for implementation:
   - Studio Simulations now shows a `Workflow Draft Patch` section and `Apply to Workflow Draft` button;
   - embedded Workbench handling applies patch operations to `workflowDraft`, validates the patched workflow, jumps to Designer, marks the designer dirty, and does not call `saveWorkflow`. The user must manually click `Save Workflow`.
 - Verification for recommendation patch:
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/strategy_studio_service/simulation_schemas.py src/strategy_studio_service/simulation_runner.py src/strategy_studio_service/simulation_api.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile cloud/backend/src/strategy_studio_service/simulation_schemas.py cloud/backend/src/strategy_studio_service/simulation_runner.py cloud/backend/src/strategy_studio_service/simulation_api.py`: passed;
   - `npm run build` in `frontend-studio`: passed; Vite still reports the existing large chunk warning;
   - after restarting `algo-trader-strategy-studio`, `/healthz` returned `{"status":"ok"}`;
   - `GET /strategy-studio/simulations/runs/ssim_ac4add6bc40b/recommendation-patch` returned `applicable=false` because the run had no verified parameter comparisons;
   - `GET /strategy-studio/simulations/runs/ssim_a7110c647a91/recommendation-patch` returned `applicable=false` because the best verified candidate did not improve the baseline signal-frequency target;
   - Browser QA on `http://127.0.0.1:5174/workflow context` -> `Simulations` confirmed the `Workflow Draft Patch` section renders, the Apply button is disabled for non-applicable recommendations, and only existing unrelated React Flow container-size warnings are present.
 - Extracted shared asset-level simulation model:
-  - moved deterministic EV/P(loss)/slippage/fill-probability/exec-plan calculation into `src/common/simulation_model.py`;
+  - moved deterministic EV/P(loss)/slippage/fill-probability/exec-plan calculation into `packages/ati-shared-sdk/src/ati_shared_sdk/common/simulation_model.py`;
   - `src/sim_service/service.py` now delegates calculation to `estimate_asset_execution` and keeps only id generation plus MariaDB persistence orchestration;
   - Strategy Studio simulation continues to call the database-backed local `SimulationService.estimate`, so cloud runner and local simulation service now share the same calculation implementation.
 - Verification for shared simulation model:
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/common/simulation_model.py src/sim_service/service.py src/strategy_studio_service/simulation_runner.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile packages/ati-shared-sdk/src/ati_shared_sdk/common/simulation_model.py src/sim_service/service.py cloud/backend/src/strategy_studio_service/simulation_runner.py`: passed;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/test_common_simulation_model.py tests/strategy_studio_service/test_simulation_runner.py`: passed, `15` tests;
   - restarted `algo-trader-sim` and `algo-trader-strategy-studio`;
   - `GET http://127.0.0.1:8111/healthz` and `GET http://127.0.0.1:8112/healthz` both returned `{"status":"ok"}`.
 - Added runtime strategy-level simulation gate:
-  - `src/common/strategy_runtime_simulation.py` evaluates a strategy order candidate with the shared asset-level model and workflow/order `simulationSpec`;
+  - `packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_runtime_simulation.py` evaluates a strategy order candidate with the shared asset-level model and workflow/order `simulationSpec`;
   - supported runtime modes are `shadow`, `advisory`, `block`, and `degrade`;
   - threshold checks currently support `maxPLoss`, `minFillProbability`, and `maxExpectedSlippage`;
   - `degrade` can reduce quantity, switch order type, and compute a limit price offset from configured tick size/offset;
@@ -756,7 +756,7 @@ Remaining work modules, grouped for implementation:
   - `src/strategy/orders_client.py` runs this gate after existing risk checks and before submitting/delegating the order. Blocked decisions reject the order; degraded decisions modify the outgoing submission; advisory/shadow decisions attach the trace without changing the order;
   - `src/strategy/resources.py` now includes `workflow_id`, `spec_hash`, and `simulationSpec` from strategy parameters in runtime metadata so saved workflow simulation settings can reach the local executor.
 - Verification for runtime strategy-level simulation:
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/common/strategy_runtime_simulation.py src/strategy/orders_client.py src/strategy/resources.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_runtime_simulation.py src/strategy/orders_client.py src/strategy/resources.py`: passed;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/test_strategy_runtime_simulation.py tests/test_common_simulation_model.py tests/strategy_studio_service/test_simulation_runner.py`: passed, `19` tests.
 - Added local strategy-level simulation records/logs surface:
   - API Gateway exposes `GET /sim/strategy-runtime/runs`, backed by Strategy service records in MariaDB table `strategy_runtime_simulation_runs`;
@@ -764,7 +764,7 @@ Remaining work modules, grouped for implementation:
   - the main app `/exit-engine?tab=sim-runs` now renders `策略级 Runtime Simulation` separately from `资产级 Sim Runs`, so asset-level service runs and strategy-level pre-order decisions are visibly distinct;
   - the strategy-level detail panel shows runtime logs and full trace JSON, while the asset-level detail panel continues to show `sim_service` summary/recommendation payloads.
 - Verification for local strategy-level simulation records/logs:
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/server/routes/simulation.py src/server/orders.py src/common/strategy_runtime_simulation.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/server/routes/simulation.py src/server/orders.py packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_runtime_simulation.py`: passed;
   - `./scripts/run/frontend.sh build`: passed; Vite still reports the existing large chunk warning;
   - restarted `algo-trader-backend` and `algo-trader-frontend`;
   - `GET /healthz` on API Gateway returned OK;
@@ -787,22 +787,22 @@ Remaining work modules, grouped for implementation:
   - `_run_experiment` now builds event batches and writes each event type in one session/transaction instead of awaiting one committed insert per event row;
   - existing single-event append APIs remain for compatibility.
 - Verification for batched event persistence:
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/strategy_studio_service/__init__.py src/strategy_studio_service/simulation_repository.py src/strategy_studio_service/simulation_runner.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile cloud/backend/src/strategy_studio_service/__init__.py cloud/backend/src/strategy_studio_service/simulation_repository.py cloud/backend/src/strategy_studio_service/simulation_runner.py`: passed;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_repository_batch_events.py tests/test_common_simulation_model.py tests/test_strategy_runtime_simulation.py`: passed, `7` tests;
   - latest verification on 2026-06-13:
-    - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/strategy_studio_service/simulation_schemas.py src/strategy_studio_service/simulation_repository.py src/strategy_studio_service/simulation_runner.py src/strategy_studio_service/simulation_api.py src/strategy_studio_service/simulation_evaluation_repository.py src/strategy_studio_service/simulation_evaluation_service.py src/common/simulation_model.py src/common/strategy_runtime_simulation.py src/sim_service/service.py src/strategy/runtime_simulation_repository.py src/strategy/orders_client.py src/strategy/resources.py src/strategy/routes.py src/server/routes/simulation.py`: passed;
+    - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile cloud/backend/src/strategy_studio_service/simulation_schemas.py cloud/backend/src/strategy_studio_service/simulation_repository.py cloud/backend/src/strategy_studio_service/simulation_runner.py cloud/backend/src/strategy_studio_service/simulation_api.py cloud/backend/src/strategy_studio_service/simulation_evaluation_repository.py cloud/backend/src/strategy_studio_service/simulation_evaluation_service.py packages/ati-shared-sdk/src/ati_shared_sdk/common/simulation_model.py packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_runtime_simulation.py src/sim_service/service.py src/strategy/runtime_simulation_repository.py src/strategy/orders_client.py src/strategy/resources.py src/strategy/routes.py src/server/routes/simulation.py`: passed;
     - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_runner.py tests/strategy_studio_service/test_simulation_repository_batch_events.py tests/test_common_simulation_model.py tests/test_strategy_runtime_simulation.py tests/test_strategy_runtime_simulation_repository.py`: passed, `22` tests;
-    - `./scripts/run/frontend_studio.sh build`: passed; Vite still reports the existing large chunk warning.
+    - `./cloud/scripts/run/frontend_studio.sh build`: passed; Vite still reports the existing large chunk warning.
 - Risk replay coverage tranche 1 verification on 2026-06-13:
   - Studio runner now evaluates `runtimeSpecs.riskSpec` during Phase 2 for `daily_trade_limit`, `max_order_quantity`, `max_risk_per_trade`, `max_notional`, and strict unsupported-rule rejection;
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/strategy_studio_service/simulation_runner.py src/strategy_studio_service/simulation_schemas.py tests/strategy_studio_service/test_simulation_runner.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile cloud/backend/src/strategy_studio_service/simulation_runner.py cloud/backend/src/strategy_studio_service/simulation_schemas.py tests/strategy_studio_service/test_simulation_runner.py`: passed;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_runner.py`: passed, `16` tests;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_runner.py tests/strategy_studio_service/test_simulation_repository_batch_events.py tests/test_common_simulation_model.py tests/test_strategy_runtime_simulation.py tests/test_strategy_runtime_simulation_repository.py`: passed, `25` tests.
 - Risk replay coverage module completion verification on 2026-06-13:
   - Studio runner now evaluates additional replay-evaluable risk rules: `time_window_gate`, `market_data_freshness_gate`, `regime_filter_gate`, `entry_location_gate`, `duplicate_order_guard`, `cooldown_after_order`, `max_open_positions`, `max_symbol_position`, `max_strategy_exposure`, `reduce_on_risk_score`, and `daily_max_loss`;
   - degraded risk decisions now continue to downstream EE/Order simulation with `riskAdjustedQuantity`, so asset-level `SimEstimateRequest.trade_candidate.quantity` reflects the risk decision;
   - account/history-dependent rules with missing inputs produce rule-level `not_evaluated` diagnostics instead of synthetic conclusions;
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/strategy_studio_service/simulation_runner.py tests/strategy_studio_service/test_simulation_runner.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile cloud/backend/src/strategy_studio_service/simulation_runner.py tests/strategy_studio_service/test_simulation_runner.py`: passed;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_runner.py`: passed, `20` tests;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_runner.py tests/strategy_studio_service/test_simulation_repository_batch_events.py tests/test_common_simulation_model.py tests/test_strategy_runtime_simulation.py tests/test_strategy_runtime_simulation_repository.py`: passed, `29` tests.
 - Order/broker simulation module completion verification on 2026-06-13:
@@ -811,7 +811,7 @@ Remaining work modules, grouped for implementation:
   - live channel requests are rejected when `allowLiveOrders=false`;
   - bracket config or signal targets generate planned stop-loss and take-profit attached orders without claiming unobserved fills;
   - rejected broker validation paths do not call asset-level simulation;
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/strategy_studio_service/simulation_runner.py tests/strategy_studio_service/test_simulation_runner.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile cloud/backend/src/strategy_studio_service/simulation_runner.py tests/strategy_studio_service/test_simulation_runner.py`: passed;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_runner.py`: passed, `23` tests;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_runner.py tests/strategy_studio_service/test_simulation_repository_batch_events.py tests/test_common_simulation_model.py tests/test_strategy_runtime_simulation.py tests/test_strategy_runtime_simulation_repository.py`: passed, `32` tests.
 - Parameter candidate builder backend verification on 2026-06-13:
@@ -819,14 +819,14 @@ Remaining work modules, grouped for implementation:
   - `_apply_candidate_patch` can merge runtimeSpec candidate patches into the workflow draft used by the replay experiment;
   - system-generated candidates now include Risk daily-trade-limit, Risk entry-location, Order slippage-guard, and EE hard-stop candidates when the current workflow contains those parameters;
   - recommendation patch responses can return `runtimeSpecOverrides` and `merge_runtime_spec` operations in addition to node config operations;
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/strategy_studio_service/simulation_schemas.py src/strategy_studio_service/simulation_runner.py tests/strategy_studio_service/test_simulation_runner.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile cloud/backend/src/strategy_studio_service/simulation_schemas.py cloud/backend/src/strategy_studio_service/simulation_runner.py tests/strategy_studio_service/test_simulation_runner.py`: passed;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_runner.py`: passed, `26` tests;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_runner.py tests/strategy_studio_service/test_simulation_repository_batch_events.py tests/test_common_simulation_model.py tests/test_strategy_runtime_simulation.py tests/test_strategy_runtime_simulation_repository.py`: passed, `35` tests.
 - Asset model calibration support verification on 2026-06-13:
-  - `src/common/simulation_model.py` now exposes `build_asset_execution_calibration` for real order/fill samples and accepts `payoffSpec.calibrationProfile`;
+  - `packages/ati-shared-sdk/src/ati_shared_sdk/common/simulation_model.py` now exposes `build_asset_execution_calibration` for real order/fill samples and accepts `payoffSpec.calibrationProfile`;
   - sufficient empirical profiles override `expected_slippage`, `fill_prob_30s`, and `p_loss`;
   - insufficient profiles are ignored and diagnostics include `calibrated=false` plus a warning, so the model does not fabricate empirical confidence;
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/common/simulation_model.py tests/test_common_simulation_model.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile packages/ati-shared-sdk/src/ati_shared_sdk/common/simulation_model.py tests/test_common_simulation_model.py`: passed;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/test_common_simulation_model.py`: passed, `4` tests;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_runner.py tests/strategy_studio_service/test_simulation_repository_batch_events.py tests/test_common_simulation_model.py tests/test_strategy_runtime_simulation.py tests/test_strategy_runtime_simulation_repository.py`: passed, `37` tests.
 - Remaining module completion verification on 2026-06-13:
@@ -835,7 +835,7 @@ Remaining work modules, grouped for implementation:
   - explicit caller-provided calibration profiles take precedence over repository extraction;
   - local `/exit-engine` Feature Flags UI now exposes runtime simulation allowlists, rollout percent, enforcement mode, thresholds, degrade quantity/order/limit offset, and promotion path;
   - order-flow default config now includes the runtime simulation gray rollout fields;
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/common/simulation_model.py src/sim_service/repository.py src/sim_service/service.py src/server/routes/config_center.py tests/test_common_simulation_model.py tests/test_sim_service_calibration.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile packages/ati-shared-sdk/src/ati_shared_sdk/common/simulation_model.py src/sim_service/repository.py src/sim_service/service.py src/server/routes/config_center.py tests/test_common_simulation_model.py tests/test_sim_service_calibration.py`: passed;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/test_common_simulation_model.py tests/test_sim_service_calibration.py tests/strategy_studio_service/test_simulation_runner.py tests/strategy_studio_service/test_simulation_repository_batch_events.py tests/test_strategy_runtime_simulation.py tests/test_strategy_runtime_simulation_repository.py`: passed, `39` tests;
   - `./scripts/run/frontend.sh build`: passed; Vite still reports the existing large chunk warning.
 - Final remaining checklist verification on 2026-06-13:
@@ -843,6 +843,6 @@ Remaining work modules, grouped for implementation:
   - custom candidates help text now documents both `nodeOverrides` and `runtimeSpecOverrides`;
   - asset calibration extraction now additionally scopes empirical samples by order type when available;
   - Strategy Studio order lifecycle now includes `fillability` based on replay bid/ask plus limit/order type inputs, with `not_evaluated` when quotes are missing rather than fabricated fills;
-  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile src/strategy_studio_service/simulation_runner.py src/sim_service/repository.py tests/strategy_studio_service/test_simulation_runner.py tests/test_sim_service_calibration.py`: passed;
+  - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m py_compile cloud/backend/src/strategy_studio_service/simulation_runner.py src/sim_service/repository.py tests/strategy_studio_service/test_simulation_runner.py tests/test_sim_service_calibration.py`: passed;
   - `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && pytest tests/strategy_studio_service/test_simulation_runner.py tests/test_common_simulation_model.py tests/test_sim_service_calibration.py tests/strategy_studio_service/test_simulation_repository_batch_events.py tests/test_strategy_runtime_simulation.py tests/test_strategy_runtime_simulation_repository.py`: passed, `40` tests;
-  - `./scripts/run/frontend_studio.sh build`: passed; Vite still reports the existing large chunk warning.
+  - `./cloud/scripts/run/frontend_studio.sh build`: passed; Vite still reports the existing large chunk warning.

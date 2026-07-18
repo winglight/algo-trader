@@ -2,11 +2,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.common.market_data.bootstrap import (
+from ati_shared_sdk.common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     _SubscriptionKey,
 )
-from src.common.market_data.api import (
+from ati_shared_sdk.common.market_data.api import (
     MarketDataServiceResponseError,
     MarketDataSubscriptionStartRequest,
 )

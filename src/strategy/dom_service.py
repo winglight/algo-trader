@@ -10,10 +10,10 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable, Mapping, MutableMapping, Sequence
 
-from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ati_shared_sdk.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from src.dom.service import DomLevel, DomSnapshot, DomSymbolConfig
-from src.redis_client.pubsub import PubSubChannel
-from src.common.market_data.api import MarketDataServiceUnavailable
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.common.market_data.api import MarketDataServiceUnavailable
 
 LOGGER = logging.getLogger(__name__)
 

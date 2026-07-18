@@ -6,8 +6,8 @@ import asyncio
 import logging
 from typing import Any, TYPE_CHECKING
 
-from src.queue_manager.queue import QueueMessage, TaskQueue
-from src.queue_manager.worker import QueueWorker
+from ati_shared_sdk.queue_manager.queue import QueueMessage, TaskQueue
+from ati_shared_sdk.queue_manager.worker import QueueWorker
 
 from .market_data import (
     BackfillJobNotFound,

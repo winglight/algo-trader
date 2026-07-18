@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-from src.common.ib_gateway import IBGatewaySettings
+from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
 from src.ib.client import IBAsyncClient
 
 

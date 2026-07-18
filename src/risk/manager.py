@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Deque, Iterable, Mapping, MutableMapping, Protocol, Sequence
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.orders.models import OrderSource
 from .config import RiskEngineSettings
 from .engine import (

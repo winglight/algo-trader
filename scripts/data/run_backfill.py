@@ -33,18 +33,18 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scripts.env._env_shared import ROOT_DIR, load_env_file
-from src.common.ib_gateway import IBGatewaySettings, _parse_client_id_fallbacks
-from src.common.market_hours import is_us_equity_trading_day
+from ati_shared_sdk.common.ib_gateway import IBGatewaySettings, _parse_client_id_fallbacks
+from ati_shared_sdk.common.market_hours import is_us_equity_trading_day
 from src.ib.client import IBAsyncClient
 from src.ib.contract_builder import ContractDefaults, ContractParams, IBContractFactory
 from src.market_data.config import load_market_data_settings
-from src.common.market_data.history_chunks import (
+from ati_shared_sdk.common.market_data.history_chunks import (
     DEFAULT_HISTORY_MAX_BARS_PER_REQUEST,
     DEFAULT_HISTORY_MAX_SPAN,
     iter_chunk_ranges,
     iter_future_chunk_ranges,
 )
-from src.common.market_data.futures_contracts import (
+from ati_shared_sdk.common.market_data.futures_contracts import (
     INDEX_FUTURE_ROOTS,
     nearest_index_future_contract_month,
 )

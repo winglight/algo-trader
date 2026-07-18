@@ -22,7 +22,7 @@
 - `GET /audit/ai/reports`
 - `GET /audit/collector/stats`（聚合展示 watchdog collector 调用/转发统计）
 
-3. 事件上报 SDK：`src/common/audit.py` / `src/common/audit_middleware.py`
+3. 事件上报 SDK：`packages/ati-shared-sdk/src/ati_shared_sdk/common/audit.py` / `packages/ati-shared-sdk/src/ati_shared_sdk/common/audit_middleware.py`
 - 各服务在关键链路上报标准化事件，watchdog 负责聚合与转发。
 
 ## 事件模型

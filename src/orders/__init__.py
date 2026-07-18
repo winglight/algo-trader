@@ -5,7 +5,7 @@ from __future__ import annotations
 from importlib import import_module
 from typing import Any
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from .models import OrderQuery, OrderRecord, OrderSource, OrderStatus, OrderType
 
 __all__ = [
@@ -38,7 +38,7 @@ _LAZY_IMPORTS = {
     "OrderExecutionService": ("src.orders.service", "OrderExecutionService"),
     "OrderNotFoundError": ("src.orders.service", "OrderNotFoundError"),
     "OrderSubmission": ("src.orders.service", "OrderSubmission"),
-    "TradeUpdate": ("src.common.trade_update", "TradeUpdate"),
+    "TradeUpdate": ("ati_shared_sdk.common.trade_update", "TradeUpdate"),
     "create_app": ("src.orders.application", "create_app"),
 }
 

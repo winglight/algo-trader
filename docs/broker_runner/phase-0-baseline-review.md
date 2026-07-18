@@ -64,7 +64,7 @@ flowchart LR
 
 ### 4.2 阻止 Alpaca UUID 的位置
 
-- `src/common/broker/dto.py::OrderResult.order_id` 仍为 `int`。
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/dto.py::OrderResult.order_id` 仍为 `int`。
 - `StockOrderRequest`、`FutureOrderRequest`、`OptionOrderRequest` 的 `order_id` 仍为 `int | None`。
 - `src/orders/service.py` 的 stop modification 路径执行 `int(str(identifier))`，非数字 UUID 会得到 `invalid broker order identifier`。
 - 某些 Orders submission/helper 参数仍命名为 `ib_order_id: int | None`，虽然最终 repository 使用字符串。

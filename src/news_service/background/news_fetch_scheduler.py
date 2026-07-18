@@ -26,7 +26,7 @@ from ..news_config import (
 from ..news_llm_workflow import generate_news_llm_signals, to_news_prompt_template
 from ..time_utils import NEWS_STORAGE_TIMEZONE, parse_timestamp
 from ..sources import NewsSourceRegistry
-from src.llm import LlmPromptTemplate
+from ati_shared_sdk.llm import LlmPromptTemplate
 
 LOGGER = logging.getLogger(__name__)
 

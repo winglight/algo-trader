@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from src.common.risk_runtime import (
+from ati_shared_sdk.common.risk_runtime import (
     SUPPORTED_RUNTIME_RISK_RULE_SCOPES,
     evaluate_runtime_risk_rule,
 )

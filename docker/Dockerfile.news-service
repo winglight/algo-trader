@@ -3,18 +3,14 @@ FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 
 WORKDIR /app
 
+COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+
 ARG INSTALL_NEWS_CRAWLER_DEPS=0
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/news_service ./src/news_service
-COPY src/common ./src/common
-COPY src/app_logging ./src/app_logging
-COPY src/data_layer ./src/data_layer
-COPY src/database ./src/database
-COPY src/redis_client ./src/redis_client
-COPY src/queue_manager ./src/queue_manager
 
 # Copy only required configuration
 RUN mkdir -p ./config
@@ -29,7 +25,7 @@ RUN if [ "${INSTALL_NEWS_CRAWLER_DEPS}" = "1" ]; then \
       python -m playwright install --with-deps chromium; \
     fi
 
-ENV PYTHONPATH=/app
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app
 
 EXPOSE 8102
 

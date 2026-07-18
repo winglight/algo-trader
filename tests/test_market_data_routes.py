@@ -24,7 +24,7 @@ from src.market_data.service import (
     RealTimeDataUnavailableError,
     SubscriptionUpsertResult,
 )
-from src.common.broker import BrokerCapabilityError
+from ati_shared_sdk.common.broker import BrokerCapabilityError
 
 
 class _FakeSubscriptionService:

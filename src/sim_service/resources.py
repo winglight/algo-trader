@@ -5,11 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
-from src.app_logging.config import LoggingConfig
-from src.redis_client.manager import RedisClientManager
+from ati_shared_sdk.app_logging.config import LoggingConfig
+from ati_shared_sdk.redis_client.manager import RedisClientManager
 
 if TYPE_CHECKING:  # pragma: no cover - type checking only
-    from src.database.engine import AsyncEngine
+    from ati_shared_sdk.database.engine import AsyncEngine
     from .repository import SimulationRepository
 
 __all__ = ["SimulationServiceResources"]

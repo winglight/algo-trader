@@ -27,14 +27,14 @@
 
 新增模块：
 
-1. `src/strategy_studio_service/research_schemas.py`
-2. `src/strategy_studio_service/research_repository.py`
-3. `src/strategy_studio_service/research_service.py`
-4. `src/strategy_studio_service/research_api.py`
+1. `cloud/backend/src/strategy_studio_service/research_schemas.py`
+2. `cloud/backend/src/strategy_studio_service/research_repository.py`
+3. `cloud/backend/src/strategy_studio_service/research_service.py`
+4. `cloud/backend/src/strategy_studio_service/research_api.py`
 
 已接入：
 
-1. `src/strategy_studio_service/application.py`
+1. `cloud/backend/src/strategy_studio_service/application.py`
 
 已提供 API：
 
@@ -62,7 +62,7 @@
 
 ### 2.2 Research / Backtest LLM 模板
 
-已在 `src/llm/service.py` 增加默认模板：
+已在 `packages/ati-shared-sdk/src/ati_shared_sdk/llm/service.py` 增加默认模板：
 
 1. `strategy-research-evaluation-default`
 2. `strategy-backtest-evaluation-default`
@@ -71,14 +71,14 @@
 
 新增模块：
 
-1. `src/strategy_studio_service/backtest_evaluation_schemas.py`
-2. `src/strategy_studio_service/backtest_evaluation_repository.py`
-3. `src/strategy_studio_service/backtest_evaluation_service.py`
+1. `cloud/backend/src/strategy_studio_service/backtest_evaluation_schemas.py`
+2. `cloud/backend/src/strategy_studio_service/backtest_evaluation_repository.py`
+3. `cloud/backend/src/strategy_studio_service/backtest_evaluation_service.py`
 
 已接入：
 
-1. `src/strategy_studio_service/application.py`
-2. `src/strategy_studio_service/backtest_api.py`
+1. `cloud/backend/src/strategy_studio_service/application.py`
+2. `cloud/backend/src/strategy_studio_service/backtest_api.py`
 
 已提供 API：
 
@@ -174,14 +174,14 @@ Backtest evaluation 输出约定：
 
 已更新：
 
-1. `frontend-studio/src/store/studioShellSlice.ts`
-2. `frontend-studio/src/services/studioApi.ts`
-3. `frontend-studio/src/pages/StudioWorkbenchPage.tsx`
+1. `cloud/frontend-studio/src/store/studioShellSlice.ts`
+2. `cloud/frontend-studio/src/services/studioApi.ts`
+3. `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx`
 
 新增：
 
-1. `frontend-studio/src/pages/StudioResearchInboxPage.tsx`
-2. `frontend-studio/src/pages/StudioResearchInboxPage.module.css`
+1. `cloud/frontend-studio/src/pages/StudioResearchInboxPage.tsx`
+2. `cloud/frontend-studio/src/pages/StudioResearchInboxPage.module.css`
 
 已实现 UI：
 
@@ -239,7 +239,7 @@ Backtest evaluation 输出约定：
 
 已通过：
 
-1. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/strategy_studio_service src/llm`
+1. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q cloud/backend/src/strategy_studio_service packages/ati-shared-sdk/src/ati_shared_sdk/llm`
 2. `npm run build` in `frontend-studio`
 3. `npm run build` in `frontend`
 4. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/strategy_studio_service/test_research_phase1_phase2_integration.py`
@@ -318,7 +318,7 @@ Backtest evaluation 输出约定：
 
 本次验证：
 
-1. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/strategy_spec_service src/strategy_studio_service src/common`
+1. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/strategy_spec_service cloud/backend/src/strategy_studio_service packages/ati-shared-sdk/src/ati_shared_sdk/common`
 2. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/common/test_strategy_studio_phase2.py::test_phase2_spec_template_api_service_methods tests/common/test_risk_ee_spec_phase1.py::test_ee_template_registry_rules_are_supported_by_validator`
 3. `docker exec -w /app/frontend algo-trader-frontend npm run build`
 4. `docker exec -w /app/frontend-studio algo-trader-frontend-studio npm run build`
@@ -344,12 +344,12 @@ Backtest evaluation 输出约定：
 
 修复：
 
-1. `src/strategy_studio_service/api.py` 补充导入 `fastapi.Response`，修复 Strategy Studio proxy 返回 Response 时的运行时错误。
-2. `frontend-studio/src/pages/StudioWorkbenchPage.tsx` 将支持数据加载改为 `Promise.allSettled`，EE templates、risk templates、risk summary、simulation templates 分项成功/失败处理；EE 模板接口成功时不会再被其他辅助接口失败清空。
+1. `cloud/backend/src/strategy_studio_service/api.py` 补充导入 `fastapi.Response`，修复 Strategy Studio proxy 返回 Response 时的运行时错误。
+2. `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx` 将支持数据加载改为 `Promise.allSettled`，EE templates、risk templates、risk summary、simulation templates 分项成功/失败处理；EE 模板接口成功时不会再被其他辅助接口失败清空。
 
 验证：
 
-1. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/strategy_studio_service`
+1. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q cloud/backend/src/strategy_studio_service`
 2. `docker exec -w /app/frontend-studio algo-trader-frontend-studio npm run build`
 3. `docker restart algo-trader-strategy-studio algo-trader-frontend-studio`
 4. `GET http://127.0.0.1:8112/healthz` 返回 `{"status":"ok"}`
@@ -367,7 +367,7 @@ Backtest evaluation 输出约定：
 
 修复：
 
-1. `frontend-studio/src/pages/StudioWorkbenchPage.module.css` 为普通 `.canvasLayout` 增加视口约束高度：`height: clamp(560px, calc(100vh - 220px), 820px)`。
+1. `cloud/frontend-studio/src/pages/StudioWorkbenchPage.module.css` 为普通 `.canvasLayout` 增加视口约束高度：`height: clamp(560px, calc(100vh - 220px), 820px)`。
 2. 左侧 `.registryRail` 固定在画布高度内，内部 `.registryList` 独立 `overflow-y: auto`。
 3. 右侧 `.nodeDetailPanel` 固定在画布高度内，面板自身 `overflow-y: auto`。
 4. 中间 `.workflowCanvas` 改为跟随布局高度 `height: 100%`，不再用 `min-height: 620px` 撑开页面。
@@ -388,13 +388,13 @@ Backtest evaluation 输出约定：
 
 修复：
 
-1. `frontend-studio/src/pages/StudioWorkbenchPage.tsx` 将 Runtime/Config 卡片摘要改为展示具体参数：
+1. `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx` 将 Runtime/Config 卡片摘要改为展示具体参数：
    - Risk Policy：`max order qty`、`max open positions`、`max trades/day`、`max risk/trade`、`daily max loss`。
    - Exit Engine：`template`、`hard stop`、`take profit RR`、`break-even RR`、`trailing ATR`、`time stop bars`。
    - Order Spec：`entry mode`、`exit mode`、`max slippage ticks`、`reject stale quote`。
    - Simulation：`enabled`、`default profile`、`profile name`、`simulation type`、`backend templates`。
-2. `frontend-studio/src/pages/StudioWorkbenchPage.tsx` 新增 `FieldInfoWrap` 和字段说明字典，覆盖 Risk、EE、Order、Simulation Edit 弹窗中的每个表单字段。
-3. `frontend-studio/src/pages/StudioWorkbenchPage.module.css` 新增 `.fieldInfoAnchor`，复用模板浮窗样式，在 hover/focus 时展示字段的含义、用途、建议值。
+2. `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx` 新增 `FieldInfoWrap` 和字段说明字典，覆盖 Risk、EE、Order、Simulation Edit 弹窗中的每个表单字段。
+3. `cloud/frontend-studio/src/pages/StudioWorkbenchPage.module.css` 新增 `.fieldInfoAnchor`，复用模板浮窗样式，在 hover/focus 时展示字段的含义、用途、建议值。
 
 验证：
 
@@ -445,8 +445,8 @@ Backtest evaluation 输出约定：
 
 修复：
 
-1. `frontend-studio/src/pages/StudioWorkbenchPage.tsx` 中 `handleSaveWorkflow` 保存成功后调用 `refreshBase(response.workflow.workflowId)`，刷新列表时明确保留当前 workflow，不再回退到列表第一项。
-2. `src/strategy_studio_service/service.py` 中 `_workflow_version_payload` 扩展版本变更判定范围：
+1. `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx` 中 `handleSaveWorkflow` 保存成功后调用 `refreshBase(response.workflow.workflowId)`，刷新列表时明确保留当前 workflow，不再回退到列表第一项。
+2. `cloud/backend/src/strategy_studio_service/service.py` 中 `_workflow_version_payload` 扩展版本变更判定范围：
    - 纳入 `executionProfile`、`workflowConfig`、`universeSpec`、`dataSubscriptionSpec`。
    - 纳入 `runtimeSpecs`，覆盖 Risk / EE / Order 配置变更。
    - 纳入 `simulationSpec`、`metricsSpec`、`tradePlan`、`runtimeBindings`、`layout`、`uiLayout`。

@@ -8,8 +8,8 @@ import pytest
 
 from src.broker_adapters.ibkr_paper.adapter import IBKRPaperAdapter
 from src.broker_adapters.sim import create_adapter
-from src.common.broker.client import BrokerRunnerClient
-from src.common.broker.dto import StockOrderRequest, dataclass_to_payload
+from ati_shared_sdk.common.broker.client import BrokerRunnerClient
+from ati_shared_sdk.common.broker.dto import StockOrderRequest, dataclass_to_payload
 
 
 FIXTURE_ROOT = Path(__file__).with_name("fixtures")

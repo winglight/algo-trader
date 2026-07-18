@@ -8,8 +8,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from src.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
-from src.common.broker_switch import BrokerSwitchGateError
+from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
+from ati_shared_sdk.common.broker_switch import BrokerSwitchGateError
 
 from .schemas import (
     StrategySpecBundleSaveResponse,

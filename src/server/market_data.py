@@ -23,9 +23,9 @@ from uuid import uuid4
 import httpx
 from .service_client_retry import await_service_readiness, request_with_retry
 try:
-    from app_logging.context import ContextRequestIdManager
+    from ati_shared_sdk.app_logging.context import ContextRequestIdManager
 except Exception:  # pragma: no cover
-    from src.app_logging.context import ContextRequestIdManager
+    from ati_shared_sdk.app_logging.context import ContextRequestIdManager
 from pydantic import (
     AliasChoices,
     BaseModel,
@@ -36,14 +36,14 @@ from pydantic import (
 )
 
 if find_spec("queue_manager") is not None:
-    from queue_manager.queue import TaskQueue
+    from ati_shared_sdk.queue_manager.queue import TaskQueue
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.queue_manager.queue import TaskQueue
+    from ati_shared_sdk.queue_manager.queue import TaskQueue
 
 if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .websocket import WebSocketHub
     from src.market_data.storage import HistoricalDataProvider as HistoricalDataProviderType
-    from src.redis_client.pubsub import PubSubChannel as PubSubChannelType
+    from ati_shared_sdk.redis_client.pubsub import PubSubChannel as PubSubChannelType
 else:  # pragma: no cover - avoid importing heavy dependency eagerly
     HistoricalDataProviderType = Any
     WebSocketHub = Any  # type: ignore[assignment]

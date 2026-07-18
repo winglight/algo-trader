@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from src.common.broker_switch import (
+from ati_shared_sdk.common.broker_switch import (
     BrokerSwitchGateError,
     BrokerSwitchGateReader,
     BrokerSwitchOperation,

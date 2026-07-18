@@ -4,10 +4,10 @@
 
 ## 1. 当前服务边界
 
-- 服务目录：`src/agents_service`
+- 服务目录：`cloud/backend/src/agents_service`
 - 聚合入口：
   - 主程序路由：`src/server/routes/agents.py`
-  - 独立服务 API：`src/agents_service/api.py`
+  - 独立服务 API：`cloud/backend/src/agents_service/api.py`
 - 当前已注册的核心 Agent：
   - `strategy_studio_agent`
 

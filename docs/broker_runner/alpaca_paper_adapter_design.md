@@ -40,7 +40,7 @@
 当前实现已经具备可演进基础：
 
 - `src/broker_runner/` 通过 `BROKER_RUNNER_ADAPTER_ENTRYPOINT` 加载一个 adapter。
-- `src/common/broker/` 已包含协议、DTO、错误及下游客户端。
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/` 已包含协议、DTO、错误及下游客户端。
 - Account、Orders、Market Data 统一访问 `broker-runner-service:8115`，无需因切换改变地址。
 - `src/broker_adapters/sim/` 和 `src/broker_adapters/ibkr_paper/` 已实现两个 adapter。
 - `src/server/routes/system.py` 已读取 Runner manifest。
@@ -152,11 +152,11 @@ algo-trader-broker-adapters/
 
 ### 4.2 稳定 SDK 边界
 
-独立插件不能依赖核心仓库内部路径 `src.common.broker`。采用渐进兼容方式：
+独立插件不能依赖核心仓库内部路径 `ati_shared_sdk.common.broker`。采用渐进兼容方式：
 
 1. 在核心仓库新增可独立构建的 `packages/broker-sdk/`，发布包名 `algo-trader-broker-sdk`。
 2. SDK 只包含 adapter protocol、DTO、错误码、contract test kit 和版本协商，不包含业务服务。
-3. 现有 `src/common/broker/*` 暂时保留，改为兼容 re-export；原有 import 不在同一阶段批量迁移。
+3. 现有 `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/*` 暂时保留，改为兼容 re-export；原有 import 不在同一阶段批量迁移。
 4. Runner 同时校验 SDK protocol major version 与 adapter manifest 要求。
 5. adapters 仓库内所有 packages 只依赖公开 SDK；IBKR package 再依赖其 IB client library，Alpaca package 再依赖官方 `alpaca-py`，均不依赖 algo-trader 源码目录。
 

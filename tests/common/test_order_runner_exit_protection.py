@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from src.common.order_runner import (
+from ati_shared_sdk.common.order_runner import (
     ExitExecutionIntent,
     build_exit_execution_plan,
     validate_order_runner_spec,

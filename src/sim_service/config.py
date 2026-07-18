@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
-from src.common.env_shared import parse_env_file
+from ati_shared_sdk.common.env_shared import parse_env_file
 
 __all__ = [
     "SimulationServiceSettings",

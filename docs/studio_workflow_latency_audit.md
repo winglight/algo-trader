@@ -9,7 +9,7 @@ Scope: cloud Studio frontend `http://127.0.0.1:5174/workflow context`, focusing 
 The long response times are not caused by a single backend endpoint being consistently slow. The main causes are:
 
 1. The Studio frontend runs in Vite dev mode behind `frontend-studio` on port `5174`, and all API requests first pass through the Vite proxy.
-2. `React.StrictMode` is enabled in `frontend-studio/src/main.tsx`, so mount-time `useEffect` hooks run twice in development. The first wave of base requests is duplicated.
+2. `React.StrictMode` is enabled in `cloud/frontend-studio/src/main.tsx`, so mount-time `useEffect` hooks run twice in development. The first wave of base requests is duplicated.
 3. The page triggers several independent data-loading `useEffect` chains on initial state settlement. After `refreshBase()` sets `workflow context`, `selectedWorkflowId`, `selectedPresetId`, `workflowDraft`, and `workflowRun`, more requests are immediately fired for workflow detail, spec summaries, runs, node runs, artifacts, templates, risk summary, and simulation templates.
 4. Some endpoints return large payloads on initial page load:
    - `GET /strategy-studio/workflows/{workflow_id}`: about 353 KB.
@@ -24,7 +24,7 @@ In the browser run on 2026-06-02, a fresh `/workflow context` load produced 35 f
 
 The frontend does not call backend services directly from the browser.
 
-`frontend-studio/vite.config.ts` configures:
+`cloud/frontend-studio/vite.config.ts` configures:
 
 | Browser path | Proxy target |
 | --- | --- |
@@ -94,7 +94,7 @@ Parallel fetch of the same 15 URLs completed in 811 ms wall time. This confirms 
 
 ### 1. StrictMode duplicates mount effects
 
-File: `frontend-studio/src/main.tsx`
+File: `cloud/frontend-studio/src/main.tsx`
 
 `React.StrictMode` wraps the app. In dev mode React intentionally mounts, unmounts, and remounts components to expose unsafe effects. Current data-loading effects are not idempotent or request-coalesced, so mount-time requests run twice.
 
@@ -102,12 +102,12 @@ Affected initial effects:
 
 | Effect | File lines | Requests |
 | --- | --- | --- |
-| `refreshBase()` initial load | `frontend-studio/src/pages/StudioWorkbenchPage.tsx:1427-1497` | workflow context, workflows, presets, releases packages, node registry, runtime profiles, spec summary, deployments, runtime summary |
-| `loadAgentSessions()` | `frontend-studio/src/pages/StudioWorkbenchPage.tsx:1499-1523` | agents sessions |
+| `refreshBase()` initial load | `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx:1427-1497` | workflow context, workflows, presets, releases packages, node registry, runtime profiles, spec summary, deployments, runtime summary |
+| `loadAgentSessions()` | `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx:1499-1523` | agents sessions |
 
 ### 2. `refreshBase()` duplicates data later fetched by workflow detail effect
 
-File: `frontend-studio/src/pages/StudioWorkbenchPage.tsx:1427-1584`
+File: `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx:1427-1584`
 
 `refreshBase()` loads:
 
@@ -123,10 +123,10 @@ Observed result: `spec/summary`, `spec/deployments`, and `runtime/summary` were 
 
 Files:
 
-- `frontend-studio/src/pages/StudioWorkbenchPage.tsx:1499-1523`
-- `frontend-studio/src/services/agentsApi.ts:57-99`
-- `src/agents_service/api.py:239-241`
-- `src/agents_service/repository.py:126-156`
+- `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx:1499-1523`
+- `cloud/frontend-studio/src/services/agentsApi.ts:57-99`
+- `cloud/backend/src/agents_service/api.py:239-241`
+- `cloud/backend/src/agents_service/repository.py:126-156`
 
 The list endpoint returns `AgentChatSessionListResponse` with full `AgentChatSession` objects, including messages, artifacts, context, and LLM logs. The observed payload was about 192 KB per request and it was requested twice on fresh load.
 
@@ -136,8 +136,8 @@ Optimization should split session list summary from session detail.
 
 Files:
 
-- `frontend-studio/src/services/studioApi.ts:921-924`
-- `src/strategy_studio_service/service.py:941-955`
+- `cloud/frontend-studio/src/services/studioApi.ts:921-924`
+- `cloud/backend/src/strategy_studio_service/service.py:941-955`
 
 `get_workflow()` returns `workflowRuns=workflow_runs`. For the selected workflow, the workflow detail response was about 353 KB. The page separately calls `/strategy-studio/runs?workflow_id=...`, so the run data is transferred again.
 
@@ -147,10 +147,10 @@ Optimization should remove full run data from workflow detail or make it opt-in.
 
 Files:
 
-- `frontend-studio/src/pages/StudioWorkbenchPage.tsx:1968-2062`
-- `frontend-studio/src/services/studioApi.ts:1247-1255`
-- `src/strategy_studio_service/service.py:3755-3775`
-- `src/strategy_studio_service/repository.py:738-798`
+- `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx:1968-2062`
+- `cloud/frontend-studio/src/services/studioApi.ts:1247-1255`
+- `cloud/backend/src/strategy_studio_service/service.py:3755-3775`
+- `cloud/backend/src/strategy_studio_service/repository.py:738-798`
 
 `list_workflow_runs()` returns full run states. `list_workflow_run_nodes()` returns all node runs with input/output previews. In the measured run:
 
@@ -163,10 +163,10 @@ Optimization should introduce summary/list endpoints and lazy-load node details 
 
 Files:
 
-- Release package detail/version/bundle/compare chain: `frontend-studio/src/pages/StudioWorkbenchPage.tsx:1665-1791`
-- Preset detail: `frontend-studio/src/pages/StudioWorkbenchPage.tsx:1793-1821`
-- Support specs/templates: `frontend-studio/src/pages/StudioWorkbenchPage.tsx:1626-1663`
-- Run nodes and artifact preview/chart/page: `frontend-studio/src/pages/StudioWorkbenchPage.tsx:2033-2085`
+- Release package detail/version/bundle/compare chain: `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx:1665-1791`
+- Preset detail: `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx:1793-1821`
+- Support specs/templates: `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx:1626-1663`
+- Run nodes and artifact preview/chart/page: `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx:2033-2085`
 
 The active view is `workflow context`, but the page still initializes state for Presets, Releases, Runtime, Agents, and run artifact panels. Some requests are avoided if no selected package exists, but preset detail, support specs, run list, run nodes, and artifacts still load eagerly.
 
@@ -176,8 +176,8 @@ Optimization should gate these effects by `activeView` or by explicit panel visi
 
 Files:
 
-- `frontend-studio/src/services/studioApi.ts:857-879`
-- `frontend-studio/src/services/agentsApi.ts:62-76`
+- `cloud/frontend-studio/src/services/studioApi.ts:857-879`
+- `cloud/frontend-studio/src/services/agentsApi.ts:62-76`
 
 `requestJson` directly calls `fetch` each time. There is no in-flight dedupe, no TTL cache for static metadata (`node-registry`, runtime profiles, templates), and no cancellation via `AbortController`. Cancel flags prevent state updates but do not cancel network work.
 
@@ -187,7 +187,7 @@ Files:
 
 Recommended changes:
 
-1. Add in-flight request coalescing in `frontend-studio/src/services/studioApi.ts` and `frontend-studio/src/services/agentsApi.ts` for idempotent GET requests.
+1. Add in-flight request coalescing in `cloud/frontend-studio/src/services/studioApi.ts` and `cloud/frontend-studio/src/services/agentsApi.ts` for idempotent GET requests.
 2. In `refreshBase()`, do not fetch spec summary/deployments/runtime summary if `loadWorkflow` will fetch them immediately after `selectedWorkflowId` is set.
 3. Or keep them in `refreshBase()` and pass the already-fetched payload into state in a way that suppresses the duplicate workflow effect fetch.
 4. Add `AbortController` to effect cleanup so the first StrictMode pass cancels in-flight requests instead of only suppressing state updates.
@@ -290,8 +290,8 @@ Updated: 2026-06-02
 
 1. Added in-flight GET request coalescing.
    - Files:
-     - `frontend-studio/src/services/studioApi.ts`
-     - `frontend-studio/src/services/agentsApi.ts`
+     - `cloud/frontend-studio/src/services/studioApi.ts`
+     - `cloud/frontend-studio/src/services/agentsApi.ts`
    - Effect: duplicate StrictMode GETs for identical URLs share one network request.
 
 2. Added short TTL caching for static Studio metadata.
@@ -303,7 +303,7 @@ Updated: 2026-06-02
      - `/sim/templates`
 
 3. Removed duplicate spec/runtime prefetch from `refreshBase()`.
-   - File: `frontend-studio/src/pages/StudioWorkbenchPage.tsx`
+   - File: `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx`
    - Effect: `spec/summary`, `spec/deployments`, and `runtime/summary` are loaded by the selected workflow detail path only.
 
 4. Deferred non-workflow context data loads by active view.
@@ -333,7 +333,7 @@ Commands run:
 | --- | --- |
 | `npm run build` in `frontend-studio` | Passed |
 | `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m pytest tests/test_server_agents_proxy_auth.py tests/common/test_strategy_studio_phase2.py -q` | Passed: 7 tests |
-| `./scripts/run/frontend_studio.sh check` | Still blocked by existing ESLint 9 flat-config issue: `eslint.config.js` missing |
+| `./cloud/scripts/run/frontend_studio.sh check` | Still blocked by existing ESLint 9 flat-config issue: `eslint.config.js` missing |
 
 Services restarted:
 

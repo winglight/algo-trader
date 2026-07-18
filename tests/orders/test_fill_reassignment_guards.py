@@ -4,9 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from src.common.trade_update import TradeUpdate
-from src.common.orders import OrderSide
-from src.common.broker import OrderResult
+from ati_shared_sdk.common.trade_update import TradeUpdate
+from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.broker import OrderResult
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import (
     OrderFillRecord,

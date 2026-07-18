@@ -7,11 +7,11 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import pytest
 
-from src.common.env_shared import parse_env_file
-from src.database.engine import create_async_engine
-from src.database.settings import DatabaseSettings
-from src.redis_client.manager import RedisClientManager
-from src.redis_client.settings import RedisSettings
+from ati_shared_sdk.common.env_shared import parse_env_file
+from ati_shared_sdk.database.engine import create_async_engine
+from ati_shared_sdk.database.settings import DatabaseSettings
+from ati_shared_sdk.redis_client.manager import RedisClientManager
+from ati_shared_sdk.redis_client.settings import RedisSettings
 from src.strategy_spec_service.runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
 from src.strategy_spec_service.runtime_evaluation_schemas import (
     StrategySpecRuntimeBaselineRequest,

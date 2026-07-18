@@ -8,9 +8,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Mapping, Tuple
 
-from src.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
-from src.common.env_shared import parse_env_file
-from src.common.service_channels import resolve_market_data_channels, resolve_orders_channels
+from ati_shared_sdk.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+from ati_shared_sdk.common.env_shared import parse_env_file
+from ati_shared_sdk.common.service_channels import resolve_market_data_channels, resolve_orders_channels
 
 __all__ = [
     "RiskServiceSettings",

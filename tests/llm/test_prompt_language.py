@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from src.common import user_preferences
-from src.llm.service import apply_module_output_guard, apply_prompt_language_instruction
+from ati_shared_sdk.common import user_preferences
+from ati_shared_sdk.llm.service import apply_module_output_guard, apply_prompt_language_instruction
 
 
 def test_prompt_language_uses_persisted_default_for_background_runs(monkeypatch, tmp_path) -> None:

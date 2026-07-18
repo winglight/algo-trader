@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 import logging
 from typing import Any, Mapping, Sequence
 
-from src.database.repository import BaseRepository
-from src.database.settings import RetryPolicy
+from ati_shared_sdk.database.repository import BaseRepository
+from ati_shared_sdk.database.settings import RetryPolicy
 
 __all__ = ["NewsTradeSignalRecord", "NewsTradeSignalRepository"]
 

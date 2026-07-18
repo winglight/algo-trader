@@ -14,9 +14,9 @@ from typing import Any, Mapping, MutableMapping, Sequence
 import httpx
 
 if find_spec("database") is not None:  # pragma: no cover - optional package layout
-    from database import BaseRepository
+    from ati_shared_sdk.database import BaseRepository
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.database import BaseRepository
+    from ati_shared_sdk.database import BaseRepository
 
 __all__ = [
     "ChannelPreferences",

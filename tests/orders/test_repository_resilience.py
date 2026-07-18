@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 from src.orders.repository import OrderRepository
 from src.orders.models import OrderFillRecord, OrderRecord, OrderStatus, OrderSide, OrderType
-from src.database.settings import RetryPolicy
+from ati_shared_sdk.database.settings import RetryPolicy
 
 @pytest.fixture
 def mock_session():

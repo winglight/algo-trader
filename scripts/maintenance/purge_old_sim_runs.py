@@ -14,8 +14,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.database.engine import create_async_engine
-from src.database.settings import DatabaseSettings
+from ati_shared_sdk.database.engine import create_async_engine
+from ati_shared_sdk.database.settings import DatabaseSettings
 
 
 DELETE_BATCH_SIZE = 1000

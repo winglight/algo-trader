@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from src.common.predictive_runtime import FusionConfig, PredictiveModelState
+from ati_shared_sdk.common.predictive_runtime import FusionConfig, PredictiveModelState
 from src.server.ai_model_ops import (
     ActivateModelRequest,
     ActivationOverview,

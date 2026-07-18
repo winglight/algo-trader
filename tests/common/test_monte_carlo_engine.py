@@ -4,9 +4,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from src.common.monte_carlo import MonteCarloAnalysisConfig, MonteCarloInputSet, MonteCarloTrade, run_monte_carlo
-from src.common.monte_carlo.inputs import stable_input_hash
-from src.common.monte_carlo.metrics import max_drawdown_pct_from_pnls, quantile
+from ati_shared_sdk.common.monte_carlo import MonteCarloAnalysisConfig, MonteCarloInputSet, MonteCarloTrade, run_monte_carlo
+from ati_shared_sdk.common.monte_carlo.inputs import stable_input_hash
+from ati_shared_sdk.common.monte_carlo.metrics import max_drawdown_pct_from_pnls, quantile
 
 
 def _input_set() -> MonteCarloInputSet:

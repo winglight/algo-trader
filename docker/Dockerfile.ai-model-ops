@@ -3,17 +3,13 @@ FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 
 WORKDIR /app
 
+COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/ai_model_ops ./src/ai_model_ops
 COPY src/ai ./src/ai
-COPY src/common ./src/common
-COPY src/app_logging ./src/app_logging
-COPY src/data_layer ./src/data_layer
-COPY src/database ./src/database
-COPY src/redis_client ./src/redis_client
-COPY src/queue_manager ./src/queue_manager
 
 # Copy only required configuration
 RUN mkdir -p ./config
@@ -23,7 +19,7 @@ COPY config/*.env.example ./config/
 COPY docker/cleanup_source.py ./cleanup_source.py
 RUN python ./cleanup_source.py
 
-ENV PYTHONPATH=/app \
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app \
     AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.yml
 
 EXPOSE 8000

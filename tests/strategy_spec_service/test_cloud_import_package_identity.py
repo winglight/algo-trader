@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.common.schemas import StrategySpecDocument, StrategySpecMetadata
+from ati_shared_sdk.common.schemas import StrategySpecDocument, StrategySpecMetadata
 from src.strategy_spec_service.api import router as strategy_spec_router
 from src.strategy_spec_service.schemas import (
     StrategySpecCreateFromSpecRequest,
@@ -327,7 +327,7 @@ def test_cloud_authorization_headers_reuse_local_license_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "src.common.license_state.default_license_state_path",
+        "ati_shared_sdk.common.license_state.default_license_state_path",
         lambda: tmp_path / "license_state.json",
     )
     monkeypatch.setenv("ATI_CLOUD_SESSION_COOKIE_NAME", "cloud_session")
@@ -345,11 +345,11 @@ def test_cloud_authorization_headers_prefer_runtime_access_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "src.common.license_state.default_license_state_path",
+        "ati_shared_sdk.common.license_state.default_license_state_path",
         lambda: tmp_path / "license_state.json",
     )
-    from src.common import license_state
-    from src.common.license_state import LocalLicenseManager
+    from ati_shared_sdk.common import license_state
+    from ati_shared_sdk.common.license_state import LocalLicenseManager
 
     manager = LocalLicenseManager(tmp_path / "license_state.json")
     manager.save_state(

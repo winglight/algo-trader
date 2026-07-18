@@ -1,7 +1,7 @@
 import pytest
 import httpx
 
-from src.common.market_data.api import (
+from ati_shared_sdk.common.market_data.api import (
     MarketDataServiceClient,
     MarketDataSubscriptionConfig,
 )

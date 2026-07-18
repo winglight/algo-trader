@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Mapping, MutableMapping, Optional
 
-from src.common.predictive_runtime import (
+from ati_shared_sdk.common.predictive_runtime import (
     FusionConfig,
     FusionStrategy,
     PredictiveModelRepository,

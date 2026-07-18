@@ -13,11 +13,11 @@ from .orders import OrderServiceClient, OrderListResponse
 from .websocket import WebSocketHub
 
 try:  # pragma: no cover - optional dependency injection
-    from redis_client.manager import RedisClientManager
-    from redis_client.pubsub import PubSubChannel
+    from ati_shared_sdk.redis_client.manager import RedisClientManager
+    from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 except Exception:  # pragma: no cover - fallback when executed as part of the src package
-    from src.redis_client.manager import RedisClientManager  # type: ignore
-    from src.redis_client.pubsub import PubSubChannel  # type: ignore
+    from ati_shared_sdk.redis_client.manager import RedisClientManager  # type: ignore
+    from ati_shared_sdk.redis_client.pubsub import PubSubChannel  # type: ignore
 
 LOGGER = logging.getLogger(__name__)
 

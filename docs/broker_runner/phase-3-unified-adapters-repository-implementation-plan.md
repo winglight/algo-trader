@@ -56,13 +56,13 @@ src/ib/client.py                           4886 lines
 src/ib/orders.py                            465 lines
 src/ib/supervisor.py                        149 lines
 src/ib/market_data.py                       120 lines
-src/common/broker/contract_builder.py       895 lines
-src/common/ib_gateway.py                    settings
+packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/contract_builder.py       895 lines
+packages/ati-shared-sdk/src/ati_shared_sdk/common/ib_gateway.py                    settings
 ```
 
 其中存在以下核心依赖：
 
-- adapter/client 导入 `src.common.*` DTO、errors、TradeUpdate 和 settings；
+- adapter/client 导入 `ati_shared_sdk.common.*` DTO、errors、TradeUpdate 和 settings；
 - adapter 延迟导入 `src.ib.*`；
 - contract builder 位于核心 common，但实际是 IB 专属实现并直接依赖 `ib_async`；
 - Broker Runner application 仍直接导入 `src.ib.exceptions`；
@@ -235,7 +235,7 @@ package_version: string | null
 
 - Broker DTO、manifest、capabilities、serialization、contract test kit：直接依赖 Broker SDK；
 - IB settings、client、native orders、contract builder、market-data native helpers：复制到 IB package；
-- 日志：使用标准 `logging`，不依赖核心 `src.app_logging`；
+- 日志：使用标准 `logging`，不依赖核心 `ati_shared_sdk.app_logging`；
 - Redis/database/service discovery：不得进入 adapter package；
 - 核心数据回填脚本：Phase 3 继续使用旧 `src.ib`，不改为外部 package。
 
@@ -304,7 +304,7 @@ src/broker_runner/profile_models.py
 src/broker_runner/profile_registry.py
 src/broker_runner/profile_settings.py
 src/broker_runner/application.py
-src/common/broker/errors.py（仅在 SDK/common 异常边界确有缺口时）
+packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/errors.py（仅在 SDK/common 异常边界确有缺口时）
 config/broker_runner_service.env.example
 tests/broker_runner/test_profile_registry.py
 tests/broker_runner/test_profile_settings.py

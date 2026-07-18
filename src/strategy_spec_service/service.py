@@ -20,13 +20,13 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import ValidationError
 
-from src.common.license_state import LocalLicenseManager, default_cloud_gateway_url
-from src.common.strategy_bundle_signing import (
+from ati_shared_sdk.common.license_state import LocalLicenseManager, default_cloud_gateway_url
+from ati_shared_sdk.common.strategy_bundle_signing import (
     sign_release_metadata,
     verify_release_metadata_signature,
 )
-from src.common.stage_graph_runtime import StageGraphExecutionContext, StageGraphRuntime
-from src.common.workflow_runtime import (
+from ati_shared_sdk.common.stage_graph_runtime import StageGraphExecutionContext, StageGraphRuntime
+from ati_shared_sdk.common.workflow_runtime import (
     StrategyStudioSubscriptionTarget,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowEdge,
@@ -35,7 +35,7 @@ from src.common.workflow_runtime import (
     StrategyStudioWorkflowNode,
     StrategyStudioWorkflowOutputContract,
 )
-from src.common.schemas import (
+from ati_shared_sdk.common.schemas import (
     OrderIntent,
     StrategyPackageBundle,
     StrategyPackageManifest,
@@ -46,26 +46,26 @@ from src.common.schemas import (
     build_subscription_item_id,
     compute_strategy_spec_hash,
 )
-from src.common.risk_ee_spec import validate_strategy_spec_risk_ee
-from src.common.risk_runtime import evaluate_runtime_risk_rule
-from src.common.strategy_runtime_simulation import (
+from ati_shared_sdk.common.risk_ee_spec import validate_strategy_spec_risk_ee
+from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule
+from ati_shared_sdk.common.strategy_runtime_simulation import (
     RuntimeSimulationDecision,
     evaluate_strategy_runtime_simulation,
 )
-from src.common.broker.contracts import ContractParams, IBContractFactory
-from src.common.broker.asset_capability import require_broker_capability
-from src.common.market_hours import is_market_open, next_market_open
-from src.common.market_data.api import MarketDataServiceClient
-from src.common.market_data.api import MarketDataHistoryCacheSyncRequest
-from src.common.market_data.api import MarketDataHistoryCacheTarget
-from src.common.market_data.api import MarketDataServiceResponseError
-from src.common.market_data.api import MarketDataServiceUnavailable
-from src.common.market_data.api import MarketDataSubscriptionStartRequest
-from src.common.market_data.api import MarketDataSubscriptionStopRequest
-from src.common.market_data.history_cache import RedisHistoryBarCache
-from src.redis_client.manager import RedisClientManager
-from src.common.broker_switch import BrokerSwitchGateReader
-from src.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.common.broker.contracts import ContractParams, IBContractFactory
+from ati_shared_sdk.common.broker.asset_capability import require_broker_capability
+from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
+from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
+from ati_shared_sdk.common.market_data.api import MarketDataHistoryCacheSyncRequest
+from ati_shared_sdk.common.market_data.api import MarketDataHistoryCacheTarget
+from ati_shared_sdk.common.market_data.api import MarketDataServiceResponseError
+from ati_shared_sdk.common.market_data.api import MarketDataServiceUnavailable
+from ati_shared_sdk.common.market_data.api import MarketDataSubscriptionStartRequest
+from ati_shared_sdk.common.market_data.api import MarketDataSubscriptionStopRequest
+from ati_shared_sdk.common.market_data.history_cache import RedisHistoryBarCache
+from ati_shared_sdk.redis_client.manager import RedisClientManager
+from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from src.server.orders import OrderServiceClient, OrderServiceError
 from src.server.risk import OrderEvaluationRequest, RiskServiceClient
 from .repository import StrategySpecRepository

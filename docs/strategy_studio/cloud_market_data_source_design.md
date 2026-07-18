@@ -1946,7 +1946,7 @@ Create Backtest
 
 Cloud 端 futures ingestion 必须与主程序
 `scripts/data/run_backfill.py` 和
-`src/common/market_data/history_chunks.py` 的历史回填语义保持一致：
+`packages/ati-shared-sdk/src/ati_shared_sdk/common/market_data/history_chunks.py` 的历史回填语义保持一致：
 
 1. 先按 provider 限制、最大 bars 和最大时间跨度生成历史请求 chunk；
 2. 对指数期货，再以季度到期边界切分，单个 chunk 不跨越季度到期日；
@@ -2618,8 +2618,8 @@ cloud/backend/src/cloud_market_data/
 - Cloud Gateway 内部服务发现和健康检查；
 - watchdog 可调用的固定 internal action allowlist。
 
-服务代码不得直接依赖 `src/strategy_studio_service` 或 Cloud Platform 实现。
-共享 DTO、签名 cursor、Redis envelope 和 Arrow schema 放在 `src/common` 的
+服务代码不得直接依赖 `cloud/backend/src/strategy_studio_service` 或 Cloud Platform 实现。
+共享 DTO、签名 cursor、Redis envelope 和 Arrow schema 放在 `packages/ati-shared-sdk/src/ati_shared_sdk/common` 的
 独立协议模块中。
 
 ### 19.2 Cloud 数据库修改
@@ -2716,8 +2716,8 @@ Cache 标签页参考主程序 LTB 弹窗缓存管理标签页的布局和交互
 ### 19.5 Strategy Studio 后端修改
 
 Strategy Studio 当前在
-`src/strategy_studio_service/backtest_runner.py` 和
-`src/strategy_studio_service/simulation_runner.py` 中直接创建
+`cloud/backend/src/strategy_studio_service/backtest_runner.py` 和
+`cloud/backend/src/strategy_studio_service/simulation_runner.py` 中直接创建
 `HistoricalDataProvider` 读取 Parquet。改造后：
 
 1. 新增内部 `StudioMarketDataClient`；
@@ -2789,7 +2789,7 @@ Strategy Studio 当前在
 
 ### 19.8 Redis 与共享协议修改
 
-在 `src/common` 新增版本化协议：
+在 `packages/ati-shared-sdk/src/ati_shared_sdk/common` 新增版本化协议：
 
 ```text
 market_data_query/
@@ -3062,7 +3062,7 @@ cloud/backend/src/cloud_gateway/routes/
 cloud/data/cloud_platform.sql              Cloud Catalog/Job/Schedule/Action/Contract 表
 cloud/docker/docker-compose.cloud-platform.yml
                                             Cloud 服务与 watchdog 部署
-src/strategy_studio_service/
+cloud/backend/src/strategy_studio_service/
   market_data_query_client.py              Arrow/Redis key 分批消费客户端
   workflow_engine.py                       Cloud Studio run 查询适配
   backtest_runner.py                       回测统一查询

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, status
 
-from src.common.monte_carlo import run_monte_carlo
-from src.common.monte_carlo.schemas import MonteCarloReport
+from ati_shared_sdk.common.monte_carlo import run_monte_carlo
+from ati_shared_sdk.common.monte_carlo.schemas import MonteCarloReport
 
 from .schemas import (
     LocalMonteCarloAnalysisRequest,

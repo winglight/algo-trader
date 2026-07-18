@@ -60,7 +60,7 @@
 - `src/audit_service/models.py`：SQLAlchemy/ORM 模型（audit_events、audit_daily_metrics、audit_issues、audit_ai_reports、audit_config_changes）；
 - `src/audit_service/repository.py`：查询与聚合（按天/按策略/按 symbol/按阶段）；
 - `src/audit_service/analysis.py`：漏斗计算、异常规则（例如：订阅成功但 5 分钟内无 push、push 有但策略无 receive、signal 有但没有 order、order 有但 fill 为 0 等）；
-- `src/audit_service/ai.py`：调用现有统一 LLM 模块 `src/llm/service.py`，新增 audit 专用 prompt 模板（module 例如 `ops_audit` / `audit_review`），并把聚合后的统计数据与关键样本（错误摘要、代表性事件）打包发送到 AI。现有 LLM 模块已支持“模板存储在 config 表 + 文件兜底 + 请求日志落盘”。fileciteturn79file9L1-L1
+- `src/audit_service/ai.py`：调用现有统一 LLM 模块 `packages/ati-shared-sdk/src/ati_shared_sdk/llm/service.py`，新增 audit 专用 prompt 模板（module 例如 `ops_audit` / `audit_review`），并把聚合后的统计数据与关键样本（错误摘要、代表性事件）打包发送到 AI。现有 LLM 模块已支持“模板存储在 config 表 + 文件兜底 + 请求日志落盘”。fileciteturn79file9L1-L1
 
 数据库变更（追加到本地服务 schema `data/algo_trader.sql`；如该功能由云平台承载则写入 `cloud/data/cloud_platform.sql`）：
 
@@ -106,7 +106,7 @@
 - audit-service 将聚合统计 + 代表性异常样本 + 配置变更摘要，传给 LLM 模块（新增审计专用 prompt 模板）
 - 返回的建议写入 `audit_ai_reports` 并在页面展示，同时允许用户把建议转为 issue 或生成待办清单
 
-Prompt 模板维护方式：复用 `src/llm/service.py` 的模板存储（config 表键 `llm.prompt.templates`），新增 module（如 `ops_audit`）和一个或多个 template_id，并在审计页面提供最小化的模板切换/预览功能。fileciteturn79file9L1-L1
+Prompt 模板维护方式：复用 `packages/ati-shared-sdk/src/ati_shared_sdk/llm/service.py` 的模板存储（config 表键 `llm.prompt.templates`），新增 module（如 `ops_audit`）和一个或多个 template_id，并在审计页面提供最小化的模板切换/预览功能。fileciteturn79file9L1-L1
 
 ### 审计服务交付与验收标准
 
@@ -151,7 +151,7 @@ Prompt 模板维护方式：复用 `src/llm/service.py` 的模板存储（config
 这些日志应同时写入 runtime telemetry（便于 UI/审计消费）与标准 logger（便于直接 docker logs 查）。策略模板文件位置：`src/strategies/pair_trading.py`。fileciteturn72file0L1-L1
 
 2) **实现 symbol 标准化：将事件 symbol 映射到“策略配置 symbol 根”**  
-建议新增一个统一函数（可放 `src/common/symbols.py`）：
+建议新增一个统一函数（可放 `packages/ati-shared-sdk/src/ati_shared_sdk/common/symbols.py`）：
 
 - 去掉 `FUT:` 前缀
 - 对期货合约符号提取 root（MNQ、NQ、ES 等）

@@ -3,11 +3,11 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from src.common.runtime_baseline import (
+from ati_shared_sdk.common.runtime_baseline import (
     build_backtest_runtime_baseline_artifact,
     build_simulation_runtime_baseline_artifact,
 )
-from src.common.schemas import (
+from ati_shared_sdk.common.schemas import (
     StrategyPackageBundle,
     StrategyPackageManifest,
     StrategySpecCompatibilityReport,

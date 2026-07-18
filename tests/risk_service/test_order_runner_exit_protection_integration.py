@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.orders.models import OrderType
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service.config import RiskServiceSettings

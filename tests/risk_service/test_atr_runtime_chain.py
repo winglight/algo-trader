@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.common.market_data.bootstrap import SubscriptionEnsureResult
+from ati_shared_sdk.common.market_data.bootstrap import SubscriptionEnsureResult
 from src.risk.models import RiskRule
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService

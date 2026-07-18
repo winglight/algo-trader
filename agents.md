@@ -8,9 +8,9 @@
   - 容器启停统一由 `service-watchdog` 负责；主 backend、业务服务、前端或其他容器不得直接调用 Docker API / docker CLI 启停业务容器。需要恢复、启动、停止或重启服务时，必须通过 `SERVICE_WATCHDOG_URL` 的 watchdog HTTP action 委托执行。
 - Cloud Studio / Agents 运行方式：
   - Strategy Studio 前端、Strategy Studio 后端和 Agents 服务已迁移到 `cloud/` 项目；容器启动、停止、重启必须使用 `cloud/docker/docker-compose.cloud-platform.yml`，不要再使用 `docker/docker-compose.yml` 中的旧 Studio 容器。
-  - 代码位置容易混淆：Cloud Studio 前端源码在仓库根目录 `frontend-studio/`，不在 `cloud/frontend/`；Strategy Studio 后端和 Agents 业务服务源码在仓库根目录 `src/strategy_studio_service/`、`src/agents_service/`，不在 `cloud/backend/src/`。在 `cloud/` 目录下排查 Studio 问题时，需要先回到上一级仓库根目录再找这些目录。
+  - 代码位置容易混淆：Cloud Studio 前端源码在`cloud/frontend-studio/`；Strategy Studio 后端和 Agents 业务服务源码在`cloud/backend/src/strategy_studio_service/`、`cloud/backend/src/agents_service/`。所有 Studio/Agents 排查与运行均在 `cloud/` 仓库内完成。
   - Cloud Studio 前端、外部支付/Google/本地主程序等外部入口必须统一访问 Cloud Gateway，再由 Gateway 转发到 Platform、Strategy Studio、Agents；禁止浏览器或外部系统直接访问 `8112/8113/8212/8213` 等独立业务服务端口。独立端口仅用于服务健康检查、服务内部调用或人工排查。
-  - 本地调试 Studio 时默认使用命令行启动 Cloud Platform / Gateway 以及真实 Studio / Agents 服务：在 `cloud/` 运行 `./scripts/run/platform.sh dev`、`./scripts/run/gateway.sh dev`，在仓库根目录运行 `./scripts/run/backend.sh restart strategy_studio agents`；前端使用 `./scripts/run/frontend_studio.sh dev`（默认 `http://127.0.0.1:5174`，API 请求仍必须经 `http://127.0.0.1:8200` Cloud Gateway 转发）。
+  - 本地调试 Studio 时默认使用命令行启动 Cloud Platform / Gateway 以及真实 Studio / Agents 服务：在 `cloud/` 运行 `./scripts/run/platform.sh dev`、`./scripts/run/gateway.sh dev`，在 `cloud/` 运行 `./scripts/run/strategy_studio.sh dev`、`./scripts/run/agents.sh dev`；前端使用 `cloud/scripts/run/frontend_studio.sh dev`（默认 `http://127.0.0.1:5174`，API 请求仍必须经 `http://127.0.0.1:8200` Cloud Gateway 转发）。
   - 容器方式仅作为 Studio/Agents 的次选运行方式：`cd cloud && docker compose -f docker/docker-compose.cloud-platform.yml up -d cloud-strategy-studio-service cloud-agents-service cloud-frontend-studio`；重启使用同一 compose 文件的 `restart cloud-strategy-studio-service cloud-agents-service cloud-frontend-studio`。
 - 主程序直接运行方式：本地命令行运行
   - 后台启动方法：`./scripts/run/backend.sh restart`
@@ -28,12 +28,12 @@
 - 前端不可以通过轮询接口的方式更新数据，必须通过后端推送来刷新数据——注意：不是前端通过websocket来轮询，而是由后端判断有新数据再进行主动推送
 - 前端按钮点击、保存、更新、删除、校验等短暂操作结果提示必须使用页面可视区域右上角浮动 toast，默认停留 5 秒后自动消失；禁止把这类成功/失败提示以内嵌 banner、header meta、页面占位块等方式插入页面布局。表单字段校验、详情诊断、日志、空状态、加载失败等需要用户持续查看的内容状态可以保留在原上下文区域。
 - 前端提示必须区分系统异常和普通业务失败：网络异常、5xx、未捕获异常、前后端程序错误等系统异常可以使用 `error` toast，并允许展示调试信息/提交 issue；workflow 校验失败、表单校验失败、配置不完整、业务规则拒绝、任务状态为 failed 但后端返回了可解释 `validationIssues` / 业务错误码的情况，必须使用普通消息 toast（`warning` 或 `info`），不得出现调试信息、复制错误、一键提交 issue 等系统异常操作。
-- 通用模块：`src/common`（跨服务共享的配置、协议、工具与基础实现）
-- AI服务调用模块： `src/llm` (通过流式调用AI服务，处理AI模型的响应，在主程序中提供接口调用)
+- 通用模块：`packages/ati-shared-sdk/src/ati_shared_sdk/common`（跨服务共享的配置、协议、工具与基础实现）
+- AI服务调用模块： `packages/ati-shared-sdk/src/ati_shared_sdk/llm` (通过流式调用AI服务，处理AI模型的响应，在主程序中提供接口调用)
 - 主程序：`src/server`（API 网关、聚合与 WebSocket 推送）
 - 服务目录：`src/<service>`（如 `src/market_data`、`src/orders`、`src/risk_service`、`src/strategy_service`）
-- 通用集成模块：`src/app_logging`、`src/config`、`src/data_layer`、`src/database`、`src/queue_manager`、`src/redis_client`、`src/parquet_io`、`src/ib`
-- Cloud Studio / Agents 真实业务代码：`frontend-studio`（Studio 前端）、`src/strategy_studio_service`（Studio 后端）、`src/agents_service`（Agents 后端）；`cloud/frontend` 是云平台管理/入口前端，`cloud/backend/src` 只包含 Cloud Platform / Gateway。
+- 通用集成模块：`packages/ati-shared-sdk/src/ati_shared_sdk/app_logging`、`src/config`、`packages/ati-shared-sdk/src/ati_shared_sdk/data_layer`、`packages/ati-shared-sdk/src/ati_shared_sdk/database`、`packages/ati-shared-sdk/src/ati_shared_sdk/queue_manager`、`packages/ati-shared-sdk/src/ati_shared_sdk/redis_client`、`src/parquet_io`、`src/ib`
+- Cloud Studio / Agents 真实业务代码：`cloud/frontend-studio`（Studio 前端）、`cloud/backend/src/strategy_studio_service`（Studio 后端）、`cloud/backend/src/agents_service`（Agents 后端）；`cloud/frontend` 是云平台管理/入口前端，`cloud/backend/src` 只包含 Cloud Platform / Gateway。
 - 依赖规则：主程序与各服务仅依赖通用模块；主程序与服务之间、服务之间禁止直接代码依赖
 - 其他重要约定，参考文档：docs/specification.md
 
@@ -66,7 +66,7 @@
 - 单服务重启：`./scripts/run/backend.sh restart strategy`（仅重启策略服务）
 - 停止：`./scripts/run/backend.sh stop`
 - 单服务前台运行：`./scripts/run/backend.sh orders`、`./scripts/run/backend.sh api`
-- Studio/Agents 本地调试：`./scripts/run/backend.sh restart strategy_studio agents`；前台单服务运行可用 `./scripts/run/backend.sh strategy_studio`、`./scripts/run/backend.sh agents`
+- Studio/Agents 本地调试：进入 `cloud/` 后使用 `./scripts/run/strategy_studio.sh dev`、`./scripts/run/agents.sh dev`。
 - 单服务状态检查：`./scripts/run/backend.sh orders status`
 - 自动重载：默认启用；关闭用 `--no-reload`（见 `scripts/run/backend.sh:27-29`）。
 - 服务对应模块：例如 `orders → src.orders.application:create_app`（见 `scripts/run/backend.sh:122-136`）。
@@ -84,15 +84,15 @@
   - 重启：`docker compose -f docker/docker-compose.yml restart frontend`
   - 容器名：`algo-trader-frontend`
 - 云端 Studio 前端开发运行：默认通过命令行启动，访问 `http://127.0.0.1:5174`。
-  - 启动：`./scripts/run/frontend_studio.sh dev`
+  - 启动：`cd cloud && ./scripts/run/frontend_studio.sh dev`
   - Studio 前端 dev server 只托管前端资源；所有 API/WebSocket 请求必须代理到 Cloud Gateway，不允许配置到 Strategy Studio / Agents / Platform 独立服务端口。
-  - Cloud Gateway 调试端口：`PORT=5274 ./scripts/run/frontend_studio.sh dev`
+  - Cloud Gateway 调试端口：`cd cloud && PORT=5274 ./scripts/run/frontend_studio.sh dev`
   - 容器次选启动：`cd cloud && docker compose -f docker/docker-compose.cloud-platform.yml up -d cloud-frontend-studio`
   - 容器次选重启：`cd cloud && docker compose -f docker/docker-compose.cloud-platform.yml restart cloud-frontend-studio`
   - 容器名：`cloud-frontend-studio`
 - 主程序前端脚本仅用于必要的构建、检查或人工明确要求的本地调试；不要作为主程序前端默认开发启动方式。Studio 前端本地调试默认使用脚本启动。
   - 主程序前端检查：`./scripts/run/frontend.sh build`、`./scripts/run/frontend.sh lint`、`./scripts/run/frontend.sh check`。
-  - 云端 Studio 前端检查：`./scripts/run/frontend_studio.sh build`、`./scripts/run/frontend_studio.sh lint`、`./scripts/run/frontend_studio.sh check`。
+  - 云端 Studio 前端检查：进入 `cloud/` 后运行 `./scripts/run/frontend_studio.sh build`、`lint` 或 `check`。
 
 ## 环境变量与安全
 

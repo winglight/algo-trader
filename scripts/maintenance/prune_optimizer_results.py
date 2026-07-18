@@ -8,7 +8,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from database import DatabaseSettings, create_async_engine
+from ati_shared_sdk.database import DatabaseSettings, create_async_engine
 
 from src.optimizer_service.report_utils import (
     TOP_COMBINATION_LIMIT,

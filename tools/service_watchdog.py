@@ -30,9 +30,9 @@ _PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
-from src.common.market_hours import is_market_open
-from src.common.license_state import LocalLicenseManager
-from src.common.runtime_control import DockerRuntimeController
+from ati_shared_sdk.common.market_hours import is_market_open
+from ati_shared_sdk.common.license_state import LocalLicenseManager
+from ati_shared_sdk.common.runtime_control import DockerRuntimeController
 from tools.service_scheduler import (
     ScheduledHttpJob,
     ScheduledJobState,
@@ -1025,7 +1025,7 @@ class EventCollector:
             raise RuntimeError("MARIADB_URL is required for offline Orders preflight")
 
         async def _query() -> tuple[int, set[str], set[str]]:
-            from src.database import DatabaseSettings, create_async_engine
+            from ati_shared_sdk.database import DatabaseSettings, create_async_engine
 
             engine = create_async_engine(DatabaseSettings(dsn=dsn))
             try:
@@ -1669,7 +1669,7 @@ def _next_us_equity_market_closed_at(now: datetime | None = None) -> datetime | 
 
     cursor = moment
     # The regular session is at most 6.5h. Scan by minute to keep the logic
-    # aligned with src.common.market_hours, including holidays and early closes.
+    # aligned with ati_shared_sdk.common.market_hours, including holidays and early closes.
     for _ in range(24 * 60):
         cursor += timedelta(minutes=1)
         if not _us_equity_market_open(cursor):

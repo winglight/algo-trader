@@ -173,7 +173,7 @@ packages/broker-sdk/
 - Python：`>=3.11`；运行时不依赖 core 的 `src.*` 模块。
 - SDK 不包含 IB contract builder、IB error 或任何 broker vendor SDK。
 
-`src/common/broker/adapter.py`、`dto.py`、`errors.py` 与 `src/common/trade_update.py` 改为从新 package 明确 re-export，作为 core 内部 import-path 过渡；只兼容模块导入路径，不提供旧 `ib_*` 字段 property、constructor 参数或 JSON alias。
+`packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/adapter.py`、`dto.py`、`errors.py` 与 `packages/ati-shared-sdk/src/ati_shared_sdk/common/trade_update.py` 改为从新 package 明确 re-export，作为 core 内部 import-path 过渡；只兼容模块导入路径，不提供旧 `ib_*` 字段 property、constructor 参数或 JSON alias。
 
 因为本地容器挂载源码，不依赖重新 build 才能看到 SDK 修改：运行脚本与 compose 的 `PYTHONPATH` 增加 `/app/packages/broker-sdk/src`；发布镜像的相关 Dockerfile 同时 `COPY` 并安装/包含该 package。不得只修改开发机环境而遗漏镜像构建。
 
@@ -374,8 +374,8 @@ docs/broker_runner/phase-1-verification-report.md   # 开发完成后生成
 ```text
 data/algo_trader.sql
 public/algo_trader.sql
-src/common/broker/{__init__,adapter,dto,errors,client}.py
-src/common/trade_update.py
+packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/{__init__,adapter,dto,errors,client}.py
+packages/ati-shared-sdk/src/ati_shared_sdk/common/trade_update.py
 src/broker_runner/**
 src/broker_adapters/sim/**
 src/broker_adapters/ibkr_paper/**
@@ -472,7 +472,7 @@ conda run -n py311 python -m compileall -q packages/broker-sdk/src src
 
 ```bash
 rg -n "ib_order_id|ib_perm_id|ib_open_close|IBOpenClose" \
-  src/common src/orders src/server frontend/src data/algo_trader.sql public/algo_trader.sql
+  packages/ati-shared-sdk/src/ati_shared_sdk/common src/orders src/server frontend/src data/algo_trader.sql public/algo_trader.sql
 ```
 
 允许 IB adapter/legacy IB client 内部出现 vendor 原生命名，但它们离开 adapter 边界的 DTO/JSON/log key 必须是通用字段。另执行 `git diff --check` 和 secret scan。
@@ -578,7 +578,7 @@ frontend/src/utils/orderLabels.ts
 public/algo_trader.sql
 src/audit_service/api.py
 src/broker_adapters/sim/adapter.py
-src/common/trade_update.py
+packages/ati-shared-sdk/src/ati_shared_sdk/common/trade_update.py
 src/ib/client.py
 src/orders/display_semantics.py
 src/orders/models.py

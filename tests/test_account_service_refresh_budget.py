@@ -5,10 +5,10 @@ from datetime import datetime, timedelta, timezone
 
 from src.account.config import AccountServiceSettings
 from src.account.service import AccountDataService, AccountSnapshot, PositionSnapshot
-from src.common.market_data.bootstrap import SubscriptionEnsureResult
+from ati_shared_sdk.common.market_data.bootstrap import SubscriptionEnsureResult
 from src.ib.client import AccountSummaryItem, PositionItem
-from src.queue_manager.queue import TaskQueue
-from src.queue_manager.settings import QueueSettings
+from ati_shared_sdk.queue_manager.queue import TaskQueue
+from ati_shared_sdk.queue_manager.settings import QueueSettings
 
 
 class _SlowPnlClient:

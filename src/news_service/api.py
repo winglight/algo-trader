@@ -72,8 +72,8 @@ from .schemas import (
 )
 from .background.ingestor import RawNewsRecord
 from .sources import NewsSourceRegistry
-from src.llm import LlmPromptTemplate, LlmPromptTemplateStore, LlmService
-from src.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.llm import LlmPromptTemplate, LlmPromptTemplateStore, LlmService
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 _NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
 _NUMBER_PATTERN = re.compile(r"[-+]?\d*\.?\d+")

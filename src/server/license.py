@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import HTTPException, Request, status
 
-from src.common.license_state import LocalLicenseManager
+from ati_shared_sdk.common.license_state import LocalLicenseManager
 
 __all__ = [
     "get_license_manager",

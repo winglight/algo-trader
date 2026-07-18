@@ -25,7 +25,7 @@
 当前 `Strategy Studio` 后端集中在：
 
 ```text
-src/strategy_studio_service/
+cloud/backend/src/strategy_studio_service/
   api.py
   application.py
   repository.py
@@ -50,9 +50,9 @@ src/strategy_studio_service/
    - `POST /strategy-studio/backtests/compare`
    - batch preview / create。
 5. `frontend-studio` 已有工作台与 Backtests 页面：
-   - `frontend-studio/src/pages/StudioWorkbenchPage.tsx`
-   - `frontend-studio/src/pages/StudioBacktestsPage.tsx`
-   - `frontend-studio/src/services/studioApi.ts`
+   - `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx`
+   - `cloud/frontend-studio/src/pages/StudioBacktestsPage.tsx`
+   - `cloud/frontend-studio/src/services/studioApi.ts`
 
 ### 2.2 本地 SPEC Runtime 当前能力
 
@@ -103,7 +103,7 @@ src/server/routes/strategy_spec.py
 统一 LLM 能力在：
 
 ```text
-src/llm/service.py
+packages/ati-shared-sdk/src/ati_shared_sdk/llm/service.py
 ```
 
 已有能力：
@@ -113,7 +113,7 @@ src/llm/service.py
 3. LLM 请求日志。
 4. 默认模板已包含 Strategy Studio Preset / Workflow 生成与修订相关模块。
 
-Upgrade4 应复用 `src/llm`，新增 prompt module，不单独实现新的 LLM 客户端。
+Upgrade4 应复用 `packages/ati-shared-sdk/src/ati_shared_sdk/llm`，新增 prompt module，不单独实现新的 LLM 客户端。
 
 ---
 
@@ -158,14 +158,14 @@ Local Paper Performance Automation
 新增模块建议：
 
 ```text
-src/strategy_studio_service/research_schemas.py
-src/strategy_studio_service/research_repository.py
-src/strategy_studio_service/research_collectors.py
-src/strategy_studio_service/research_dedup.py
-src/strategy_studio_service/research_llm.py
-src/strategy_studio_service/research_service.py
-src/strategy_studio_service/research_scheduler.py
-src/strategy_studio_service/research_api.py
+cloud/backend/src/strategy_studio_service/research_schemas.py
+cloud/backend/src/strategy_studio_service/research_repository.py
+cloud/backend/src/strategy_studio_service/research_collectors.py
+cloud/backend/src/strategy_studio_service/research_dedup.py
+cloud/backend/src/strategy_studio_service/research_llm.py
+cloud/backend/src/strategy_studio_service/research_service.py
+cloud/backend/src/strategy_studio_service/research_scheduler.py
+cloud/backend/src/strategy_studio_service/research_api.py
 ```
 
 职责拆分：
@@ -250,8 +250,8 @@ runtime_llm.py
 云端 Studio 新增：
 
 ```text
-src/strategy_studio_service/research_settings.py
-src/strategy_studio_service/research_settings_repository.py
+cloud/backend/src/strategy_studio_service/research_settings.py
+cloud/backend/src/strategy_studio_service/research_settings_repository.py
 ```
 
 本地 SPEC Runtime 新增：
@@ -476,7 +476,7 @@ CREATE TABLE IF NOT EXISTS spec_runtime_evaluation_settings (
 
 ### 6.1 Research Inbox API
 
-新增在 `src/strategy_studio_service/research_api.py`：
+新增在 `cloud/backend/src/strategy_studio_service/research_api.py`：
 
 ```text
 GET  /strategy-studio/research/sources
@@ -669,7 +669,7 @@ PUT  /spec/runtime/evaluation/settings
 
 ### 7.1 新增 Prompt Modules
 
-在 `src/llm/service.py::default_prompt_templates()` 增加：
+在 `packages/ati-shared-sdk/src/ati_shared_sdk/llm/service.py::default_prompt_templates()` 增加：
 
 ```text
 strategy_research_summary
@@ -728,19 +728,19 @@ llm_schema_invalid
 新增：
 
 ```text
-frontend-studio/src/pages/StudioResearchInboxPage.tsx
-frontend-studio/src/pages/StudioResearchInboxPage.module.css
-frontend-studio/src/pages/StudioResearchSettingsPage.tsx
-frontend-studio/src/pages/StudioResearchSettingsPage.module.css
-frontend-studio/src/services/studioResearchApi.ts
+cloud/frontend-studio/src/pages/StudioResearchInboxPage.tsx
+cloud/frontend-studio/src/pages/StudioResearchInboxPage.module.css
+cloud/frontend-studio/src/pages/StudioResearchSettingsPage.tsx
+cloud/frontend-studio/src/pages/StudioResearchSettingsPage.module.css
+cloud/frontend-studio/src/services/studioResearchApi.ts
 ```
 
 并在：
 
 ```text
-frontend-studio/src/store/studioShellSlice.ts
-frontend-studio/src/pages/StudioWorkbenchPage.tsx
-frontend-studio/src/router/index.tsx
+cloud/frontend-studio/src/store/studioShellSlice.ts
+cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx
+cloud/frontend-studio/src/router/index.tsx
 ```
 
 增加 `research` 视图。
@@ -805,7 +805,7 @@ Research Inbox 必须提供手工录入入口。
 页面建议：
 
 ```text
-frontend-studio/src/pages/StudioResearchSettingsPage.tsx
+cloud/frontend-studio/src/pages/StudioResearchSettingsPage.tsx
 ```
 
 设置项：
@@ -824,7 +824,7 @@ frontend-studio/src/pages/StudioResearchSettingsPage.tsx
 
 ### 8.5 Backtests 页面增强
 
-在 `frontend-studio/src/pages/StudioBacktestsPage.tsx` 的已选 run 详情中新增 `AI Evaluation` panel：
+在 `cloud/frontend-studio/src/pages/StudioBacktestsPage.tsx` 的已选 run 详情中新增 `AI Evaluation` panel：
 
 1. Generate / Regenerate 按钮。
 2. Overall assessment。
@@ -1312,8 +1312,8 @@ tests/strategy_spec/test_runtime_drift.py
 新增：
 
 ```text
-frontend-studio/src/pages/StudioResearchInboxPage.test.tsx
-frontend-studio/src/pages/StudioBacktestsPage.aiEvaluation.test.tsx
+cloud/frontend-studio/src/pages/StudioResearchInboxPage.test.tsx
+cloud/frontend-studio/src/pages/StudioBacktestsPage.aiEvaluation.test.tsx
 frontend/src/services/strategySpecRuntimeEvaluationApi.test.ts
 ```
 
@@ -1331,7 +1331,7 @@ Studio：
 
 ```text
 ./scripts/run/backend.sh restart strategy_studio agents
-./scripts/run/frontend_studio.sh dev
+./cloud/scripts/run/frontend_studio.sh dev
 GET  http://127.0.0.1:8000/strategy-studio/research/sources
 POST http://127.0.0.1:8000/strategy-studio/research/sources/manual
 ```

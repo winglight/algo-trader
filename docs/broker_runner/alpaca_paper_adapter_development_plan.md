@@ -103,7 +103,7 @@
 - 新增 `packages/broker-sdk/` 的独立构建配置、protocol、DTO、errors、metadata validator、contract test kit。
 - `OrderResult`、`TradeUpdate` 携带 adapter identity 和字符串 native IDs；审计 JSON、URL path、事件匹配和前端展示。
 - capability 安全默认改为 false，现有 adapter 显式声明支持项。
-- `src/common/broker` 可作为 SDK import re-export，但不提供旧 `ib_*` 字段 property/JSON alias。
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker` 可作为 SDK import re-export，但不提供旧 `ib_*` 字段 property/JSON alias。
 - 增加 protocol/SDK major version 到 manifest。
 
 不修改 Runner 启动选择、UI 和安装脚本。

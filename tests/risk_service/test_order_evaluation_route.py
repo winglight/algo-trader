@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service import spec_runtime
 from src.risk_service.routes.evaluation import evaluate_order, evaluate_pre_entry

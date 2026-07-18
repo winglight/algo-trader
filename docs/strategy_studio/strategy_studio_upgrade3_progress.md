@@ -6,7 +6,7 @@
 
 - 设计目标：`docs/strategy_studio/strategy_studio_upgrade3.md`
 - 详细方案：`docs/strategy_studio/strategy_studio_upgrade3_design_plan.md`
-- 当前代码：`frontend-studio`、`src/strategy_studio_service`、`src/agents_service`
+- 当前代码：`frontend-studio`、`cloud/backend/src/strategy_studio_service`、`cloud/backend/src/agents_service`
 
 本版结论以“仓库当前真实实现”为准，不沿用旧进度文档中过于乐观的描述。
 
@@ -100,7 +100,7 @@
 
 已完成但主要在后端：
 
-- `src/agents_service` 已有围绕 Strategy Studio 的基础 agent 流程
+- `cloud/backend/src/agents_service` 已有围绕 Strategy Studio 的基础 agent 流程
 - 已有自然语言 -> strategy intent -> preset YAML 的生成链路
 - 已有：
   - `generate_preset_yaml`
@@ -244,7 +244,7 @@
 
 进一步核对结果：
 
-- `frontend-studio` 页面上虽然出现了 “Modify Preset / Modify Workflow” 按钮，但 `src/agents_service/service.py` 真实只实现了：
+- `frontend-studio` 页面上虽然出现了 “Modify Preset / Modify Workflow” 按钮，但 `cloud/backend/src/agents_service/service.py` 真实只实现了：
   - `generate_strategy_intent`
   - `generate_preset_yaml`
   - `create_workflow_from_preset`

@@ -191,7 +191,7 @@ Studio 改为 5 个核心对象：
 建议新增：
 
 ```text
-src/strategy_studio_service/
+cloud/backend/src/strategy_studio_service/
   api/
     workflows.py
     runs.py

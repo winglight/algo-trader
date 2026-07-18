@@ -6,7 +6,7 @@
 
 - Agents Service 不再负责提供后端静态聊天页面；它必须有独立前端页面，由现有前端工程维护。
 - 当前 Strategy Studio 的示例 preset 仍写死在 `frontend/src/pages/StrategyStudioPage.tsx` 的 `buildDemoWorkflowDefinition()` 中，不利于 agent 读取、复用、版本管理和 CRUD。旧 `workflow templates` 与目标 preset 资产重叠，迁移后不再保留双轨模板体系。
-- 当前 LLM 代码在 `src/llm/service.py`，主程序通过 `/llm/*` 代理到 strategy service；迁移后应由 Agents Service 统一提供 LLM HTTP API，其他服务不能继续直接代码调用 `src.llm`。
+- 当前 LLM 代码在 `packages/ati-shared-sdk/src/ati_shared_sdk/llm/service.py`，主程序通过 `/llm/*` 代理到 strategy service；迁移后应由 Agents Service 统一提供 LLM HTTP API，其他服务不能继续直接代码调用 `ati_shared_sdk.llm`。
 - Agents Service 必须和其他服务一致：独立端口、独立 env、日志目录、docker compose 服务、数据持久化、audit 事件、健康检查、OpenAPI、前端页面和说明文档。
 
 第一阶段目标：
@@ -22,8 +22,8 @@
 
 当前服务入口：
 
-- 后端服务：`src/strategy_studio_service`
-- API：`src/strategy_studio_service/api.py`
+- 后端服务：`cloud/backend/src/strategy_studio_service`
+- API：`cloud/backend/src/strategy_studio_service/api.py`
 - 当前主要接口：
   - `GET /strategy-studio/node-registry`
   - `GET /strategy-studio/workflows`
@@ -62,7 +62,7 @@
 
 ### 2.3 LLM 现状
 
-当前 LLM 能力集中在 `src/llm/service.py`：
+当前 LLM 能力集中在 `packages/ati-shared-sdk/src/ati_shared_sdk/llm/service.py`：
 
 - `LlmProviderConfig`
 - `LlmPromptTemplate`
@@ -322,7 +322,7 @@ POST   /strategy-studio/workflows/from-preset
 ### 5.1 目录结构
 
 ```text
-src/agents_service/
+cloud/backend/src/agents_service/
   __init__.py
   application.py
   api.py
@@ -530,7 +530,7 @@ POST /agents/strategy-studio/workflow-plan
 
 ### 6.1 迁移原则
 
-- `src/llm` 迁入 `src/agents_service/llm` 或保留为纯 schema/compat 包，但业务执行只能在 Agents Service。
+- `packages/ati-shared-sdk/src/ati_shared_sdk/llm` 迁入 `cloud/backend/src/agents_service/llm` 或保留为纯 schema/compat 包，但业务执行只能在 Agents Service。
 - 其他服务不得再直接 import `LlmService` 执行请求。
 - 主程序 `/llm/*` 保留兼容入口，但代理目标改为 `AGENTS_SERVICE_URL`。
 - strategy service 中依赖 LLM 的功能改为通过 HTTP 调用 `/agents/llm/templates/run`。
@@ -652,7 +652,7 @@ Agent 先生成中间结构，不直接生成 YAML：
 
 #### 7.3.1 StrategyIntent Generator
 
-存放：`src/agents_service/prompts/strategy_intent_generator.md`
+存放：`cloud/backend/src/agents_service/prompts/strategy_intent_generator.md`
 
 ```text
 你是 Strategy Studio 的策略意图解析器。你的任务是把用户自然语言转换为 StrategyIntent JSON。
@@ -681,7 +681,7 @@ Agent 先生成中间结构，不直接生成 YAML：
 
 #### 7.3.2 Preset YAML Generator
 
-存放：`src/agents_service/prompts/preset_yaml_generator.md`
+存放：`cloud/backend/src/agents_service/prompts/preset_yaml_generator.md`
 
 ```text
 你是 Strategy Studio Preset YAML 生成器。根据 StrategyIntent JSON 生成合法 preset YAML。
@@ -912,7 +912,7 @@ agents_service.integrations.openclaw
 
 ### Phase 2：Agents Service 骨架
 
-1. 新增 `src/agents_service`。
+1. 新增 `cloud/backend/src/agents_service`。
 2. 新增 `config/agents_service.env.example` 与 env 生成脚本。
 3. 新增 docker compose 服务与 backend runner。
 4. 新增 health/ready、agent registry、chat session、runs API。
@@ -970,26 +970,26 @@ agents_service.integrations.openclaw
 
 Strategy Studio：
 
-- `src/strategy_studio_service/schemas.py`
-- `src/strategy_studio_service/repository.py`
-- `src/strategy_studio_service/service.py`
-- `src/strategy_studio_service/api.py`
+- `cloud/backend/src/strategy_studio_service/schemas.py`
+- `cloud/backend/src/strategy_studio_service/repository.py`
+- `cloud/backend/src/strategy_studio_service/service.py`
+- `cloud/backend/src/strategy_studio_service/api.py`
 - `data/strategy_studio/presets/*.yaml`
 - `docs/strategy_studio/presets/preset_schema.md`
 - `docs/strategy_studio/presets/preset_authoring_guide.md`
 
 Agents Service：
 
-- `src/agents_service/application.py`
-- `src/agents_service/api.py`
-- `src/agents_service/config.py`
-- `src/agents_service/schemas.py`
-- `src/agents_service/repository.py`
-- `src/agents_service/service.py`
-- `src/agents_service/llm/*`
-- `src/agents_service/agents/*`
-- `src/agents_service/clients/strategy_studio.py`
-- `src/agents_service/prompts/*.md`
+- `cloud/backend/src/agents_service/application.py`
+- `cloud/backend/src/agents_service/api.py`
+- `cloud/backend/src/agents_service/config.py`
+- `cloud/backend/src/agents_service/schemas.py`
+- `cloud/backend/src/agents_service/repository.py`
+- `cloud/backend/src/agents_service/service.py`
+- `cloud/backend/src/agents_service/llm/*`
+- `cloud/backend/src/agents_service/agents/*`
+- `cloud/backend/src/agents_service/clients/strategy_studio.py`
+- `cloud/backend/src/agents_service/prompts/*.md`
 
 Frontend：
 

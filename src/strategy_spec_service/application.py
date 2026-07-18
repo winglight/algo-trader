@@ -12,46 +12,46 @@ from typing import Callable, Mapping
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from src.app_logging.environment import build_logging_config
-from src.app_logging.setup import setup_logging
-from src.common.audit import build_audit_reporter_from_env
-from src.common.audit_middleware import install_audit_http_middleware
-from src.common.license_state import default_cloud_gateway_url
-from src.common.market_data.api import MarketDataServiceClient
-from src.common.llm_types import LlmRunResult
-from src.common.service_clients import (
+from ati_shared_sdk.app_logging.environment import build_logging_config
+from ati_shared_sdk.app_logging.setup import setup_logging
+from ati_shared_sdk.common.audit import build_audit_reporter_from_env
+from ati_shared_sdk.common.audit_middleware import install_audit_http_middleware
+from ati_shared_sdk.common.license_state import default_cloud_gateway_url
+from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
+from ati_shared_sdk.common.llm_types import LlmRunResult
+from ati_shared_sdk.common.service_clients import (
     DiscoveredServiceClientBootstrap,
     DiscoveredServiceClientSpec,
     stop_discovered_service_clients,
 )
-from src.common.service_config import (
+from ati_shared_sdk.common.service_config import (
     ServiceConfigMetadata,
     ServiceRestConfig,
     build_service_metadata,
     resolve_service_base_url,
 )
-from src.common.stage_graph_runtime import StageGraphExecutionContext, StageGraphRuntime
-from src.common.broker import BrokerRunnerClient
-from src.common.workflow_storage_encryption import (
+from ati_shared_sdk.common.stage_graph_runtime import StageGraphExecutionContext, StageGraphRuntime
+from ati_shared_sdk.common.broker import BrokerRunnerClient
+from ati_shared_sdk.common.workflow_storage_encryption import (
     CloudPlatformJsonStorageCodec,
     CloudPlatformWorkflowEncryptionProvider,
 )
-from src.database.engine import AsyncEngine, create_async_engine
-from src.database.settings import DatabaseSettings
-from src.redis_client.manager import RedisClientManager, RedisDependencyError
-from src.common.broker_switch import BrokerSwitchGateReader
-from src.redis_client.pubsub import PubSubChannel
-from src.redis_client.service_registry import (
+from ati_shared_sdk.database.engine import AsyncEngine, create_async_engine
+from ati_shared_sdk.database.settings import DatabaseSettings
+from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
+from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
 )
-from src.redis_client.settings import RedisSettings
+from ati_shared_sdk.redis_client.settings import RedisSettings
 from src.server.orders import OrderServiceClient
 from src.server.risk import RiskServiceClient
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
-from src.shared.service_config import ServiceConfigResolver
-from src.common.env_shared import parse_env_file
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
+from ati_shared_sdk.common.env_shared import parse_env_file
 
 from .api import router
 from .config import (

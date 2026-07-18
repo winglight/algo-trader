@@ -12,11 +12,11 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.common.schemas import ExitSignal as RuntimeExitSignal
-from src.common.schemas import OrderExecutionResult as RuntimeOrderExecutionResult
-from src.common.schemas import OrderIntent as RuntimeOrderIntent
-from src.common.orders import OrderSide
-from src.common.broker_switch import BrokerSwitchGateError
+from ati_shared_sdk.common.schemas import ExitSignal as RuntimeExitSignal
+from ati_shared_sdk.common.schemas import OrderExecutionResult as RuntimeOrderExecutionResult
+from ati_shared_sdk.common.schemas import OrderIntent as RuntimeOrderIntent
+from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.broker_switch import BrokerSwitchGateError
 from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, OrderRecord, PositionEffect
 from src.orders.display_semantics import resolve_exit_reason_semantic
 from src.orders.repository import OrderRepository

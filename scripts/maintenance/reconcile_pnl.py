@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from src.database import create_async_engine, create_session_factory
+from ati_shared_sdk.database import create_async_engine, create_session_factory
 from src.orders.repository import OrderRepository
 from src.orders.models import OrderRecord, OrderStatus
 
@@ -165,7 +165,7 @@ def _ensure_dir(path: Path) -> None:
 
 async def reconcile(strategy: str | None = None) -> dict[str, Any]:
     from dotenv import load_dotenv
-    from src.database.settings import DatabaseSettings
+    from ati_shared_sdk.database.settings import DatabaseSettings
 
     load_dotenv()
     settings = DatabaseSettings.from_env()

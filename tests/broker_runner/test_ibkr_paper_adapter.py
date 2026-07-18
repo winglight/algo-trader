@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from src.broker_adapters.ibkr_paper.adapter import IBKRPaperAdapter, _map_ib_order_result
-from src.common.broker.dto import OptionOrderRequest
-from src.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
+from ati_shared_sdk.common.broker.dto import OptionOrderRequest
+from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerConnectionError
 
 
 class FakeIBClient:

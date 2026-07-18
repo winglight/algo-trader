@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from src.common.schemas import StrategySpecDocument
+from ati_shared_sdk.common.schemas import StrategySpecDocument
 from src.strategy_spec_service.repository import StrategySpecRepository
 
 

@@ -292,7 +292,7 @@ Workflow JSON
 新增：
 
 ```text
-src/common/strategy_semantics/signal_rule_engine_dsl.py
+packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_semantics/signal_rule_engine_dsl.py
 ```
 
 职责：
@@ -360,7 +360,7 @@ class SignalRuleEngineDslError(ValueError):
 - `signal_rule_dsl_unknown_parameter`
 - `signal_rule_dsl_series_length_mismatch`
 
-### 2. `src/strategy_studio_service/workflow_engine.py`
+### 2. `cloud/backend/src/strategy_studio_service/workflow_engine.py`
 
 修改 `_execute_signal_rule_engine`：
 
@@ -404,7 +404,7 @@ execution.trade_signal_batch expected vectorized signal rows from decision.signa
   - `confidence`
   - `matchedRuleIds`
 
-### 3. `src/strategy_studio_service/backtest_runner.py`
+### 3. `cloud/backend/src/strategy_studio_service/backtest_runner.py`
 
 修改 `_try_compute_fast_signals`：
 
@@ -443,7 +443,7 @@ Backtest signal computation cannot compile decision.signal_rule_engine DSL at no
 - 仅用于没有 vectorized DSL 能力的小型 debug replay。
 - publishable generated workflow 不应依赖它。
 
-### 4. `src/strategy_studio_service/simulation_runner.py`
+### 4. `cloud/backend/src/strategy_studio_service/simulation_runner.py`
 
 搜索并移除基于 `strategyType` 的 signal replay 分支：
 
@@ -462,7 +462,7 @@ StrategyStudioWorkflowEngine.run(runtimeMode=simulation/backtest)
 
 如果 simulation 需要逐事件 replay，也必须调用同一个 shared evaluator 的 current-bar 模式，而不是复制 operator 逻辑。
 
-### 5. `src/strategy_studio_service/schemas.py`
+### 5. `cloud/backend/src/strategy_studio_service/schemas.py`
 
 修改节点定义和 validator：
 
@@ -476,7 +476,7 @@ StrategyStudioWorkflowEngine.run(runtimeMode=simulation/backtest)
   - `entryRules[].operator` 必须在 registry 中。
   - `feature` operand 的 `ref` 必须能从上游 feature node output schema 或 declared feature catalog 中解析。
 
-### 6. `src/strategy_studio_service/builtin_nodes.py`
+### 6. `cloud/backend/src/strategy_studio_service/builtin_nodes.py`
 
 修改 `decision.signal_rule_engine` 默认 config：
 
@@ -493,7 +493,7 @@ StrategyStudioWorkflowEngine.run(runtimeMode=simulation/backtest)
 
 移除默认 `strategyType` 必填提示。可以保留 `metadata.strategyType` 或 `strategyType` 作为非执行字段，但 UI 文案必须说明它不影响执行。
 
-### 7. `src/common/node_semantics_registry.py`
+### 7. `packages/ati-shared-sdk/src/ati_shared_sdk/common/node_semantics_registry.py`
 
 修改：
 
@@ -501,7 +501,7 @@ StrategyStudioWorkflowEngine.run(runtimeMode=simulation/backtest)
 - `BUSINESS_NODE_SEMANTICS["decision.signal_rule_engine"].shared_semantics` 指向：
 
 ```text
-src/common/strategy_semantics/signal_rule_engine_dsl.py
+packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_semantics/signal_rule_engine_dsl.py
 ```
 
 新增 DSL operator coverage：
@@ -525,7 +525,7 @@ SIGNAL_RULE_ENGINE_DSL_OPERATORS = {
 
 对应测试必须保证 workflow engine 支持的 operator 与 registry 一致。
 
-### 8. `src/agents_service/service.py`
+### 8. `cloud/backend/src/agents_service/service.py`
 
 修改 Agent workflow generation prompt context：
 
@@ -554,7 +554,7 @@ strategyType is metadata only and must not be used to encode execution semantics
 - `_normalize_signal_rule_engine_feature_edges(...)` 继续处理 edge，但不得补充 inert `strategyType`。
 - workflow draft validation 如果没有 DSL，返回 `requiresReview` 或 blocking error。
 
-### 9. `src/llm/service.py`
+### 9. `packages/ati-shared-sdk/src/ati_shared_sdk/llm/service.py`
 
 修改内置默认 prompt：
 
@@ -578,7 +578,7 @@ entryRules/exitRules 必须是机器可执行 DSL；logic/notes 只能作为说�
 - `entryRules` 使用支持的 operator
 - 不生成 workflow-specific strategyType 语义
 
-### 10. `src/strategy_studio_service/research_service.py`
+### 10. `cloud/backend/src/strategy_studio_service/research_service.py`
 
 修改 research workflow guard：
 
@@ -592,7 +592,7 @@ entryRules/exitRules 必须是机器可执行 DSL；logic/notes 只能作为说�
 代码位置：
 
 ```text
-frontend-studio/
+cloud/frontend-studio/
 ```
 
 前端职责仅限展示和编辑，不做业务执行。
@@ -636,14 +636,14 @@ GET /strategy-studio/signal-rule-engine/schema
 实现位置：
 
 ```text
-src/strategy_studio_service/api.py
-或 src/strategy_studio_service/research_api.py
+cloud/backend/src/strategy_studio_service/api.py
+或 cloud/backend/src/strategy_studio_service/research_api.py
 ```
 
 建议新建：
 
 ```text
-src/strategy_studio_service/signal_rule_api.py
+cloud/backend/src/strategy_studio_service/signal_rule_api.py
 ```
 
 并在 `application.py` 注册 router。
@@ -910,7 +910,7 @@ tests/common/test_node_semantics_registry.py
 
 ### Phase 1: DSL evaluator 和 schema
 
-- 新增 `src/common/strategy_semantics/signal_rule_engine_dsl.py`。
+- 新增 `packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_semantics/signal_rule_engine_dsl.py`。
 - 新增 unit tests。
 - 更新 `node_semantics_registry.py`。
 - 更新 `schemas.py` 中 signal_rule_engine schema 和 validation。
@@ -956,8 +956,8 @@ tests/common/test_node_semantics_registry.py
 
 ### Phase 5: Agent / prompt / UI
 
-- 修改 `src/agents_service/service.py`。
-- 修改 `src/llm/service.py`。
+- 修改 `cloud/backend/src/agents_service/service.py`。
+- 修改 `packages/ati-shared-sdk/src/ati_shared_sdk/llm/service.py`。
 - 修改 `research_service.py` guard。
 - 前端增加 DSL 结构化编辑和 validation 展示。
 

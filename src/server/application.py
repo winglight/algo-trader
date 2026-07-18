@@ -23,34 +23,34 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 if find_spec("app_logging") is not None:
-    from app_logging.environment import build_logging_config
-    from app_logging.setup import setup_logging
+    from ati_shared_sdk.app_logging.environment import build_logging_config
+    from ati_shared_sdk.app_logging.setup import setup_logging
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.app_logging.environment import build_logging_config
-    from src.app_logging.setup import setup_logging
+    from ati_shared_sdk.app_logging.environment import build_logging_config
+    from ati_shared_sdk.app_logging.setup import setup_logging
 
 if find_spec("redis_client") is not None:
-    from redis_client.manager import RedisClientManager, RedisDependencyError
-    from redis_client.settings import RedisSettings
-    from redis_client.pubsub import PubSubChannel
+    from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
+    from ati_shared_sdk.redis_client.settings import RedisSettings
+    from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.redis_client.manager import RedisClientManager, RedisDependencyError
-    from src.redis_client.settings import RedisSettings
-    from src.redis_client.pubsub import PubSubChannel
+    from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
+    from ati_shared_sdk.redis_client.settings import RedisSettings
+    from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 if find_spec("queue_manager") is not None:
-    from queue_manager.queue import TaskQueue
-    from queue_manager.settings import QueueSettings, RetryPolicy
+    from ati_shared_sdk.queue_manager.queue import TaskQueue
+    from ati_shared_sdk.queue_manager.settings import QueueSettings, RetryPolicy
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.queue_manager.queue import TaskQueue
-    from src.queue_manager.settings import QueueSettings, RetryPolicy
+    from ati_shared_sdk.queue_manager.queue import TaskQueue
+    from ati_shared_sdk.queue_manager.settings import QueueSettings, RetryPolicy
 
-if find_spec("src.shared.metrics") is not None:
-    from src.shared.metrics import ObservabilityMetrics, get_metrics
+if find_spec("ati_shared_sdk.shared.metrics") is not None:
+    from ati_shared_sdk.shared.metrics import ObservabilityMetrics, get_metrics
 elif find_spec("shared.metrics") is not None:  # pragma: no cover - installed package path
-    from shared.metrics import ObservabilityMetrics, get_metrics
+    from ati_shared_sdk.shared.metrics import ObservabilityMetrics, get_metrics
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.shared.metrics import ObservabilityMetrics, get_metrics
+    from ati_shared_sdk.shared.metrics import ObservabilityMetrics, get_metrics
 
 from .account import AccountServiceClient
 from .orders import OrderServiceClient
@@ -78,13 +78,13 @@ from .middleware import (
 )
 try:  # pragma: no cover - optional database dependency
     if find_spec("database") is not None:
-        from database import (
+        from ati_shared_sdk.database import (
             DatabaseSettings,
             create_async_engine,
             create_session_factory,
         )
     else:  # pragma: no cover - fallback when executed as part of the src package
-        from src.database import (
+        from ati_shared_sdk.database import (
             DatabaseSettings,
             create_async_engine,
             create_session_factory,
@@ -107,27 +107,27 @@ from .market_subscriptions import (
     MARKET_SYMBOL_TOPICS,
     parse_market_topic,
 )
-from src.common.audit import build_audit_reporter_from_env
-from src.common.audit_logging import install_audit_log_handler
-from src.common.broker_switch import BrokerSwitchStore
-from src.common.audit_middleware import install_audit_http_middleware
-from src.common.license_state import (
+from ati_shared_sdk.common.audit import build_audit_reporter_from_env
+from ati_shared_sdk.common.audit_logging import install_audit_log_handler
+from ati_shared_sdk.common.broker_switch import BrokerSwitchStore
+from ati_shared_sdk.common.audit_middleware import install_audit_http_middleware
+from ati_shared_sdk.common.license_state import (
     LocalLicenseManager,
     _parse_dt,
     cloud_license_sync_enabled,
 )
-from src.common.predictive_runtime import (
+from ati_shared_sdk.common.predictive_runtime import (
     FusionConfig,
     FusionStrategy,
     PredictiveModelRepository,
     PredictiveModelState,
 )
-from src.common.service_clients import (
+from ati_shared_sdk.common.service_clients import (
     DiscoveredServiceClientBootstrap,
     DiscoveredServiceClientSpec,
     stop_discovered_service_clients,
 )
-from src.shared.service_config import ServiceConfigResolver
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
 from .docs_ui import configure_docs_ui, configure_redoc_docs

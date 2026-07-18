@@ -20,7 +20,7 @@ from urllib import parse as urllib_parse
 
 import httpx
 
-from src.database import DatabaseSettings, create_async_engine
+from ati_shared_sdk.database import DatabaseSettings, create_async_engine
 
 
 MAINTENANCE_SERVICES = [

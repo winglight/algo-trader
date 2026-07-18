@@ -5,7 +5,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.common.audit_middleware import install_audit_http_middleware
+from ati_shared_sdk.common.audit_middleware import install_audit_http_middleware
 from src.server.middleware import RequestIdMiddleware
 
 

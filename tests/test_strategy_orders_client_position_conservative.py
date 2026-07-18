@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.risk.strategy_manager import StrategyRiskDecision
 from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 from src.strategy.base import BaseStrategy

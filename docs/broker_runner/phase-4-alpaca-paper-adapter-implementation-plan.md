@@ -282,7 +282,7 @@ src/broker_runner/profile_registry.py
 src/broker_runner/profile_settings.py
 src/broker_runner/settings.py
 src/broker_runner/application.py
-src/common/broker/asset_capability.py        # 新增纯通用校验
+packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/asset_capability.py        # 新增纯通用校验
 src/orders/service.py
 src/orders/config.py
 src/strategy_service/**                     # 仅启动前 capability 校验接线

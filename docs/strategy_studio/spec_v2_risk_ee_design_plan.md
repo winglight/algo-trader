@@ -26,14 +26,14 @@
 
 关键代码位置：
 
-- `src/common/schemas/strategy_spec.py`
-- `src/strategy_studio_service/schemas.py`
-- `src/strategy_studio_service/service.py`
-- `src/strategy_studio_service/workflow_engine.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/schemas/strategy_spec.py`
+- `cloud/backend/src/strategy_studio_service/schemas.py`
+- `cloud/backend/src/strategy_studio_service/service.py`
+- `cloud/backend/src/strategy_studio_service/workflow_engine.py`
 - `src/risk_service/routes/spec.py`
 - `src/risk_service/routes/exit_engine.py`
 - `src/risk_service/service.py`
-- `frontend-studio/src/pages/StudioWorkbenchPage.tsx`
+- `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx`
 
 ## 3. 核心设计原则
 
@@ -1538,7 +1538,7 @@ strategy_studio_spec_migration: risk_ee_v2
 
 后端：
 
-- 在 `src/common/schemas/strategy_spec.py` 增加 `ExitEngineSpec`、`StrategyEESpec`、`LegacyAssetEESpec`、`SimulationSpec`。
+- 在 `packages/ati-shared-sdk/src/ati_shared_sdk/common/schemas/strategy_spec.py` 增加 `ExitEngineSpec`、`StrategyEESpec`、`LegacyAssetEESpec`、`SimulationSpec`。
 - 扩展 `RiskManagementSpec` 为 V2，保留兼容 parser。
 - 增加 risk/EE template registry。
 - 增加 validator：

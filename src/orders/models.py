@@ -4,8 +4,8 @@ from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Any, ClassVar, Mapping, MutableMapping, Sequence, Optional
 
-from src.database import BaseModel
-from src.common.orders import OrderSide
+from ati_shared_sdk.database import BaseModel
+from ati_shared_sdk.common.orders import OrderSide
 from algo_trader_broker_sdk.metadata import empty_adapter_metadata
 
 

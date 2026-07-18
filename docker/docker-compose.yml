@@ -16,10 +16,10 @@ services:
       # prevents non-bootstrap services from registering in Redis.
       ATI_CLOUD_LICENSE_SYNC_ENABLED: "1"
       ATI_CLOUD_GATEWAY_URL: http://cloud-gateway:8200
-      APP_MANAGED_SERVICES: "api|http://backend:8000/healthz|||restart_mode=watchdog;broker-runner|http://broker-runner-service:8115/healthz|||restart_mode=watchdog;account|http://account-service:8100/healthz|||restart_mode=watchdog;orders|http://orders-service:8101/healthz|||restart_mode=watchdog;market-data|http://market-data-service:8102/healthz|||restart_mode=watchdog;risk|http://risk-service:8103/healthz|||restart_mode=watchdog;strategy|http://strategy-service:8104/healthz|||restart_mode=watchdog;simulation|http://simulation-service:8111/healthz|||restart_mode=watchdog;audit|http://audit-service:8109/healthz|||restart_mode=watchdog;strategy-studio|http://strategy-studio-service:8112/healthz|||restart_mode=watchdog;strategy-spec|http://strategy-spec-service:8114/healthz|||restart_mode=watchdog"
+      APP_MANAGED_SERVICES: "api|http://backend:8000/healthz|||restart_mode=watchdog;broker-runner|http://broker-runner-service:8115/healthz|||restart_mode=watchdog;account|http://account-service:8100/healthz|||restart_mode=watchdog;orders|http://orders-service:8101/healthz|||restart_mode=watchdog;market-data|http://market-data-service:8102/healthz|||restart_mode=watchdog;risk|http://risk-service:8103/healthz|||restart_mode=watchdog;strategy|http://strategy-service:8104/healthz|||restart_mode=watchdog;simulation|http://simulation-service:8111/healthz|||restart_mode=watchdog;audit|http://audit-service:8109/healthz|||restart_mode=watchdog;strategy-spec|http://strategy-spec-service:8114/healthz|||restart_mode=watchdog"
       SERVICE_WATCHDOG_URL: http://service-watchdog:8110
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      OPTIONAL_DISCOVERY_SERVICES: audit,simulation,strategy-studio,strategy-spec
+      OPTIONAL_DISCOVERY_SERVICES: audit,simulation,strategy-spec
     command: ["/bin/sh", "-lc", "./docker/replace_localhost.sh /app && ./scripts/run/backend.sh --no-reload api"]
     restart: unless-stopped
     networks:
@@ -201,27 +201,6 @@ services:
       default:
         ipv4_address: 172.21.0.46
 
-  # Strategy Studio service
-  strategy-studio-service:
-    profiles: ["studio"]
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.strategy-studio-service
-    container_name: algo-trader-strategy-studio
-    ports:
-      - "8112:8112"
-    volumes:
-      - ../:/app
-    environment:
-      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      STRATEGY_STUDIO_SIGNAL_CHANNEL: strategy_studio.trade_signals
-      STRATEGY_STUDIO_BACKTEST_CONCURRENCY: "4"
-    command: ["./docker/start_strategy_studio_service.sh"]
-    restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.48
-
   # Strategy Spec service
   strategy-spec-service:
     build:
@@ -242,22 +221,6 @@ services:
     networks:
       default:
         ipv4_address: 172.21.0.50
-
-  agents-service:
-    profiles: ["agents"]
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.agents-service
-    container_name: algo-trader-agents
-    ports:
-      - "8113:8113"
-    volumes:
-      - ../:/app
-    command: ["./docker/start_agents_service.sh"]
-    restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.49
 
   frontend:
     image: node:20
@@ -281,32 +244,6 @@ services:
     networks:
       default:
         ipv4_address: 172.21.0.51
-
-  frontend-studio:
-    profiles: ["studio"]
-    image: node:20
-    container_name: algo-trader-frontend-studio
-    working_dir: /app
-    command: ["bash", "-lc", "./scripts/run/frontend_studio.sh dev"]
-    environment:
-      PORT: "5174"
-      VITE_DEV_PROXY_TARGET: http://strategy-studio-service:8112
-      VITE_DEV_STUDIO_PROXY_TARGET: http://strategy-studio-service:8112
-      VITE_DEV_BACKEND_PROXY_TARGET: http://backend:8000
-    ports:
-      - "5174:5174"
-    volumes:
-      - ../:/app
-      - frontend-studio-node-modules:/app/frontend-studio/node_modules
-    restart: unless-stopped
-    depends_on:
-      backend:
-        condition: service_started
-      strategy-studio-service:
-        condition: service_started
-    networks:
-      default:
-        ipv4_address: 172.21.0.53
 
   # Unified watchdog (service health + strategy stream probe)
   service-watchdog:
@@ -361,4 +298,3 @@ networks:
 volumes:
   redis-data:
   frontend-node-modules:
-  frontend-studio-node-modules:

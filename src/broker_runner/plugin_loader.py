@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 from typing import Any, Mapping
 
-from src.common.broker.adapter import BrokerAdapter
+from ati_shared_sdk.common.broker.adapter import BrokerAdapter
 from algo_trader_broker_sdk.contract_testing import assert_manifest_compatible
 
 DEFAULT_ADAPTER_ENTRYPOINT = "src.broker_adapters.sim:create_adapter"

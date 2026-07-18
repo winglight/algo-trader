@@ -4,18 +4,13 @@ FROM ${BASE_IMAGE}
 # Set working directory
 WORKDIR /app
 
+COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/server ./src/server
-COPY src/shared ./src/shared
-COPY src/common ./src/common
 COPY src/market_data ./src/market_data
-COPY src/app_logging ./src/app_logging
-COPY src/data_layer ./src/data_layer
-COPY src/database ./src/database
-COPY src/redis_client ./src/redis_client
-COPY src/queue_manager ./src/queue_manager
 COPY src/strategy ./src/strategy
 COPY src/strategies ./src/strategies
 
@@ -53,7 +48,7 @@ COPY scripts/maintenance/cleanup_old_logs.sh ./scripts/maintenance/cleanup_old_l
 RUN chmod +x ./scripts/maintenance/purge_old_studio_runs.py ./scripts/maintenance/cleanup_old_logs.sh
 
 # Set environment variables
-ENV PYTHONPATH=/app/src \
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
     LOG_DIR=/app/logs \
     DATA_DIR=/app/data \
     APP_ENV=production

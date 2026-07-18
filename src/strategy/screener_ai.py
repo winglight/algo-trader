@@ -17,8 +17,8 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
-from src.common.log_files import LogFileTool
-from src.database import BaseRepository
+from ati_shared_sdk.common.log_files import LogFileTool
+from ati_shared_sdk.database import BaseRepository
 
 LOGGER = logging.getLogger(__name__)
 _LOG_HANDLER_LOCK = Lock()

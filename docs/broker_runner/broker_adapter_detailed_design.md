@@ -5,11 +5,11 @@
 | Phase | Status | Updated At (UTC) | Evidence |
 | --- | --- | --- | --- |
 | Phase 0 | completed | 2026-06-30T17:22:00Z | Branch `broker_adapter` created; `docs/broker_runner/broker_adapter_detailed_design.md` added. |
-| Phase 1 | completed | 2026-06-30T17:22:00Z | Added `src/common/broker/*`, `src/broker_runner/plugin_loader.py`; `conda run -n py311 python -m compileall -q src/common/broker src/broker_runner src/broker_adapters/sim`. |
+| Phase 1 | completed | 2026-06-30T17:22:00Z | Added `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/*`, `src/broker_runner/plugin_loader.py`; `conda run -n py311 python -m compileall -q packages/ati-shared-sdk/src/ati_shared_sdk/common/broker src/broker_runner src/broker_adapters/sim`. |
 | Phase 2 | completed | 2026-06-30T17:22:00Z | Added `src/broker_runner/application.py`; TestClient verified `/broker/capabilities` and `/broker/streams/dom`; backend script recognizes `broker_runner status`. |
 | Phase 3 | completed | 2026-06-30T17:22:00Z | Added fixed sim instrument universe, OHLCV generation, historical bars/ticks, realtime/tick streams; `pytest tests/broker_runner/test_sim_broker_runner.py -q` passed. |
 | Phase 4 | completed | 2026-06-30T17:22:00Z | Added sim account summary, positions, stock/future orders, fills, cancels, executions, compatible `TradeUpdate` sources; focused test passed. |
-| Phase 5 | completed | 2026-07-01T01:34:05Z | Added `src/common/broker/client.py`; preserves remote `BrokerCapabilityError` codes; focused test `pytest tests/broker_runner/test_sim_broker_runner.py -q` passed. |
+| Phase 5 | completed | 2026-07-01T01:34:05Z | Added `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/client.py`; preserves remote `BrokerCapabilityError` codes; focused test `pytest tests/broker_runner/test_sim_broker_runner.py -q` passed. |
 | Phase 6 | completed | 2026-07-01T01:48:56Z | Account/orders/market_data app factories create `BrokerRunnerClient`; old service env examples/generators no longer emit direct `IB_*`; services no longer directly import `src.ib`; DOM unsupported path returns 409 without placeholder/fake data; app factories import successfully. |
 | Phase 7 | completed | 2026-07-01T01:48:56Z | Added optional `src/broker_adapters/ibkr_paper/` plugin and fake delegation tests; `pytest tests/broker_runner -q` passed. |
 | Phase 8 | completed | 2026-07-01T01:48:56Z | Added broker runner env generator, compose service, backend script mapping, service docs, adapter docs, specification updates, DOM deprecation docs; `generate_all_envs.sh --output-dir /private/tmp/broker-env-check-2` passed; `docker compose -f docker/docker-compose.yml config --services` includes `broker-runner-service`. |
@@ -28,7 +28,7 @@
   - `broker_runner` core must not directly import the IBKR adapter; it loads adapters through an env-configured entrypoint.
 - Directory layout:
   - `src/broker_runner/`: service, REST API, settings, stream manager, plugin loader.
-  - `src/common/broker/`: shared DTOs, errors, adapter protocol, compatible client.
+  - `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/`: shared DTOs, errors, adapter protocol, compatible client.
   - `src/broker_adapters/sim/`: default built-in Sim adapter.
   - `src/broker_adapters/ibkr_paper/`: optional IBKR Paper adapter.
 - Dependency direction:
@@ -329,7 +329,7 @@ Validation:
 
 Tasks:
 
-- Add `src/common/broker/`.
+- Add `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/`.
 - Add DTOs, errors, adapter protocol, serialization.
 - Add `src/broker_runner/plugin_loader.py`.
 - Standardize DOM/options capability errors.
@@ -397,7 +397,7 @@ Validation:
 
 Tasks:
 
-- Add compatible client in `src/common/broker/client.py`.
+- Add compatible client in `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/client.py`.
 - Implement REST request methods.
 - Implement Redis event handlers.
 - Implement stream iterators with `req_id` and `aclose`.

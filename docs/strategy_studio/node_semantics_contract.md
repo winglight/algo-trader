@@ -12,7 +12,7 @@ The legacy strategy service under `src/strategy` is not required to support the 
 
 1. **Nodes are the source of truth.** If behavior can allow, block, degrade, size, exit, reverse, flatten, or submit a trade, it must be represented by a workflow node or explicit node-backed spec rule.
 2. **Runners do not own business rules.** Backtest, simulation, and Strategy Spec runtime may orchestrate data loading, replay clocks, persistence, and external service calls. They must not invent separate thresholds or decision logic.
-3. **One semantic implementation per rule.** Shared logic belongs in modules such as `src/risk/pre_entry.py`, `src/common/ee_engine.py`, `src/common/risk_ee_spec.py`, or `src/common/strategy_semantics/`. Runtime surfaces call that shared implementation.
+3. **One semantic implementation per rule.** Shared logic belongs in modules such as `src/risk/pre_entry.py`, `packages/ati-shared-sdk/src/ati_shared_sdk/common/ee_engine.py`, `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_ee_spec.py`, or `packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_semantics/`. Runtime surfaces call that shared implementation.
 4. **One workflow interpreter.** Studio run/debug, Strategy Spec runtime, backtest full-workflow replay, and simulation workflow replay must execute workflow graphs through `StrategyStudioWorkflowEngine.run()`. Optimized runner paths may exist only for explicit allowlists and must call shared semantics.
 5. **Cloud/local parity is mandatory.** A node added in cloud Studio must be parseable and runnable locally with the same config and output. A local runner optimization must preserve the same result as canonical node execution.
 6. **Multi-inputs are explicit.** Multiple edges to a business input must be preserved as a list-style input such as `trendFeaturesList`, or validation must reject the workflow. Silent overwrite is forbidden.
@@ -27,17 +27,17 @@ The legacy strategy service under `src/strategy` is not required to support the 
 
 `StrategyStudioWorkflowEngine` is the canonical interpreter for workflow nodes. New node development must start there:
 
-- Node registry and execution: `src/strategy_studio_service/workflow_engine.py`
-- Built-in framework node definitions: `src/strategy_studio_service/builtin_nodes.py`
-- Schema, contracts, and binding metadata: `src/strategy_studio_service/schemas.py`
+- Node registry and execution: `cloud/backend/src/strategy_studio_service/workflow_engine.py`
+- Built-in framework node definitions: `cloud/backend/src/strategy_studio_service/builtin_nodes.py`
+- Schema, contracts, and binding metadata: `cloud/backend/src/strategy_studio_service/schemas.py`
 - Strategy Spec runtime orchestration: `src/strategy_spec_service/service.py`
 - StageGraph runtime validation: `src/strategy_service/stage_graph/runtime.py`
-- Generic node-backed runtime risk rules: `risk.runtime_rule` calling `src/common/risk_runtime.py`
-- Generic node-backed Exit Engine rules: `exit.ee_rule` calling `src/common/ee_engine.py`
-- Volatility/range compression gate: `risk.volatility_range_gate` calling `src/common/strategy_semantics/volatility_range_gate.py`
-- Machine-checkable node/spec-backed rule coverage: `src/common/node_semantics_registry.py`, including `BUSINESS_NODE_SEMANTICS` for signal/risk/exit/execution business nodes.
-- `decision.signal_rule_engine` strategy-type semantics: `SIGNAL_RULE_ENGINE_STRATEGY_SEMANTICS` in `src/common/node_semantics_registry.py`
-- Supported runtime risk rule dispatch: `SUPPORTED_RUNTIME_RISK_RULE_TYPES` and `SUPPORTED_RUNTIME_RISK_RULE_SCOPES` in `src/common/risk_runtime.py`. Rules assigned to `risk.runtime_rule` in `RISK_RULE_SEMANTICS` must match this dispatch table exactly.
+- Generic node-backed runtime risk rules: `risk.runtime_rule` calling `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_runtime.py`
+- Generic node-backed Exit Engine rules: `exit.ee_rule` calling `packages/ati-shared-sdk/src/ati_shared_sdk/common/ee_engine.py`
+- Volatility/range compression gate: `risk.volatility_range_gate` calling `packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_semantics/volatility_range_gate.py`
+- Machine-checkable node/spec-backed rule coverage: `packages/ati-shared-sdk/src/ati_shared_sdk/common/node_semantics_registry.py`, including `BUSINESS_NODE_SEMANTICS` for signal/risk/exit/execution business nodes.
+- `decision.signal_rule_engine` strategy-type semantics: `SIGNAL_RULE_ENGINE_STRATEGY_SEMANTICS` in `packages/ati-shared-sdk/src/ati_shared_sdk/common/node_semantics_registry.py`
+- Supported runtime risk rule dispatch: `SUPPORTED_RUNTIME_RISK_RULE_TYPES` and `SUPPORTED_RUNTIME_RISK_RULE_SCOPES` in `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_runtime.py`. Rules assigned to `risk.runtime_rule` in `RISK_RULE_SEMANTICS` must match this dispatch table exactly.
 - StageGraph runtime must reject node types outside `WORKFLOW_NODE_TYPES`; Studio workflow engine node definitions must be covered by the same registry.
 
 The canonical interpreter should consume normalized workflow JSON generated by Studio and Strategy Spec packages. Runners should route through it unless a documented optimization proves semantic equivalence.
@@ -70,8 +70,8 @@ Backtest and simulation may use optimized replay paths only when they satisfy al
 
 Known files that require extra scrutiny:
 
-- `src/strategy_studio_service/backtest_runner.py`
-- `src/strategy_studio_service/simulation_runner.py`
+- `cloud/backend/src/strategy_studio_service/backtest_runner.py`
+- `cloud/backend/src/strategy_studio_service/simulation_runner.py`
 
 ## Adding A Node Type
 
@@ -89,10 +89,10 @@ When adding a node type:
 10. Add tests for local workflow execution, Strategy Spec runtime, backtest, simulation, and negative drift cases.
 11. Update this document and `codex-skills/workflow-node-semantics`.
 
-For `risk.v2` runtime rules, use the first-class `risk.runtime_rule` node and `src/common/risk_runtime.py`. A rule must not be added to the supported Risk registry until it has shared runtime semantics and a workflow-node backing.
-When adding a rule to `src/common/risk_runtime.py`, update `SUPPORTED_RUNTIME_RISK_RULE_TYPES` / `SUPPORTED_RUNTIME_RISK_RULE_SCOPES` and `RISK_RULE_SEMANTICS` together. `tests/common/test_node_semantics_registry.py` and `tests/common/test_risk_runtime.py` must prove the new rule dispatches through the shared evaluator and is backed by `risk.runtime_rule`.
+For `risk.v2` runtime rules, use the first-class `risk.runtime_rule` node and `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_runtime.py`. A rule must not be added to the supported Risk registry until it has shared runtime semantics and a workflow-node backing.
+When adding a rule to `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_runtime.py`, update `SUPPORTED_RUNTIME_RISK_RULE_TYPES` / `SUPPORTED_RUNTIME_RISK_RULE_SCOPES` and `RISK_RULE_SEMANTICS` together. `tests/common/test_node_semantics_registry.py` and `tests/common/test_risk_runtime.py` must prove the new rule dispatches through the shared evaluator and is backed by `risk.runtime_rule`.
 
-For Exit Engine rules, prefer the first-class `exit.ee_rule` node. The node config must carry the EE rule identity (`ruleId`, `layer`, `type`) and `params`; execution must delegate to `src/common/ee_engine.py`. Runners may replay or batch EE evaluation, but the rule decision itself must remain shared and property-driven.
+For Exit Engine rules, prefer the first-class `exit.ee_rule` node. The node config must carry the EE rule identity (`ruleId`, `layer`, `type`) and `params`; execution must delegate to `packages/ati-shared-sdk/src/ati_shared_sdk/common/ee_engine.py`. Runners may replay or batch EE evaluation, but the rule decision itself must remain shared and property-driven.
 
 ## Drift Checklist
 
@@ -117,10 +117,10 @@ Before merging workflow/node changes, verify:
 The current codebase still has legacy surfaces that are not fully converged:
 
 - Backtest still has optimized signal paths in `backtest_runner.py`; Trend Guardrails filtering now calls shared pre-entry semantics, Volatility Range Gate filtering now calls shared volatility semantics, and `trendtracker_2_pro`, `mnq_trend_tracker_pro`, `combined_rsi_pivot_reversal`, plus basic signal-rule strategies now call shared strategy semantics. Fast-path business node support is allowlisted, and tests require unsupported business nodes to route through canonical workflow rows. Remaining optimized signal paths still need broad parity coverage for every supported signal node and workflow shape.
-- Simulation still has replay-specific orchestration in `simulation_runner.py`, but TrendTracker-style signal replay now calls shared strategy semantics, Trend Guardrails evaluation calls shared pre-entry semantics, and supported runtime risk/order-execution guard rules including stale quote rejection now use shared `src/common/risk_runtime.py` semantics. When lifecycle/account/event inputs are absent in replay state, the shared evaluator returns `not_evaluated`.
-- Strategy Spec runtime still owns cooldown state persistence and attributed-exit lookup in `service.py`, but cooldown hit/miss and daily trade limit decisions now reuse shared `src/common/risk_runtime.py` semantics.
-- Risk service spec runtime still owns deployed-spec registry lookup and `RiskEvent` translation in `spec_runtime.py`, but supported order-scope risk decisions now delegate to shared `src/common/risk_runtime.py`; it must not reimplement thresholds locally.
-- Common runtime risk and order-execution guard rules are now first-class workflow semantics through `risk.runtime_rule`, which delegates to `src/common/risk_runtime.py` and fails clearly for unsupported shared rules. Supported Exit Engine rules are first-class workflow semantics through `exit.ee_rule`, which delegates to `src/common/ee_engine.py`. Every supported Risk/EE rule must be classified as `workflow_node` in `src/common/node_semantics_registry.py`, and `tests/common/test_node_semantics_registry.py` fails if a supported rule is added without workflow-node backing.
-- Legacy live strategy supervision in `src/strategy/guardrails.py` and `src/strategy/orders_client.py` still contains non-workflow configuration/state sources for entry blocking, position exit generation, and exit cooldown behavior. Entry-blocking decisions now delegate to shared `src/common/strategy_semantics/live_guardrails.py` semantics, and exit cooldown memory decisions delegate to shared `src/common/risk_runtime.py` semantics. These rules are tracked in `LEGACY_RUNTIME_RULE_GAPS` in `src/common/node_semantics_registry.py` with `spec_v2_blocking=False`: they are legacy drift/watch items, not blockers for the Spec V2 workflow-node contract, unless a Spec V2 runtime starts depending on them.
+- Simulation still has replay-specific orchestration in `simulation_runner.py`, but TrendTracker-style signal replay now calls shared strategy semantics, Trend Guardrails evaluation calls shared pre-entry semantics, and supported runtime risk/order-execution guard rules including stale quote rejection now use shared `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_runtime.py` semantics. When lifecycle/account/event inputs are absent in replay state, the shared evaluator returns `not_evaluated`.
+- Strategy Spec runtime still owns cooldown state persistence and attributed-exit lookup in `service.py`, but cooldown hit/miss and daily trade limit decisions now reuse shared `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_runtime.py` semantics.
+- Risk service spec runtime still owns deployed-spec registry lookup and `RiskEvent` translation in `spec_runtime.py`, but supported order-scope risk decisions now delegate to shared `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_runtime.py`; it must not reimplement thresholds locally.
+- Common runtime risk and order-execution guard rules are now first-class workflow semantics through `risk.runtime_rule`, which delegates to `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_runtime.py` and fails clearly for unsupported shared rules. Supported Exit Engine rules are first-class workflow semantics through `exit.ee_rule`, which delegates to `packages/ati-shared-sdk/src/ati_shared_sdk/common/ee_engine.py`. Every supported Risk/EE rule must be classified as `workflow_node` in `packages/ati-shared-sdk/src/ati_shared_sdk/common/node_semantics_registry.py`, and `tests/common/test_node_semantics_registry.py` fails if a supported rule is added without workflow-node backing.
+- Legacy live strategy supervision in `src/strategy/guardrails.py` and `src/strategy/orders_client.py` still contains non-workflow configuration/state sources for entry blocking, position exit generation, and exit cooldown behavior. Entry-blocking decisions now delegate to shared `packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_semantics/live_guardrails.py` semantics, and exit cooldown memory decisions delegate to shared `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_runtime.py` semantics. These rules are tracked in `LEGACY_RUNTIME_RULE_GAPS` in `packages/ati-shared-sdk/src/ati_shared_sdk/common/node_semantics_registry.py` with `spec_v2_blocking=False`: they are legacy drift/watch items, not blockers for the Spec V2 workflow-node contract, unless a Spec V2 runtime starts depending on them.
 
 These remaining gaps are allowed only as optimization/parity work. New work must not add runner-owned trading rules.

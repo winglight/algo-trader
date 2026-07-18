@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.common.ib_gateway import IBGatewaySettings
+from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
 from src.ib.client import IBAsyncClient
 from src.ib.exceptions import IBConnectionError, IBMarketDataError
 

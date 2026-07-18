@@ -3,6 +3,8 @@ FROM ${BASE_IMAGE}
 
 WORKDIR /app
 
+COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+
 ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 ARG PIP_TRUSTED_HOST=mirrors.aliyun.com
 ARG PIP_DEFAULT_TIMEOUT=180
@@ -14,15 +16,9 @@ RUN pip install --no-cache-dir --timeout "${PIP_DEFAULT_TIMEOUT}" --retries 5 \
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/strategy_spec_service ./src/strategy_spec_service
-COPY src/common ./src/common
-COPY src/app_logging ./src/app_logging
-COPY src/database ./src/database
 COPY src/market_data ./src/market_data
-COPY src/queue_manager ./src/queue_manager
-COPY src/redis_client ./src/redis_client
 COPY src/risk ./src/risk
 COPY src/server ./src/server
-COPY src/shared ./src/shared
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
@@ -38,7 +34,7 @@ COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
 COPY scripts/env/generate_strategy_spec_service_env.py ./scripts/env/generate_strategy_spec_service_env.py
 RUN chmod +x ./docker/start_managed_service.sh ./docker/start_strategy_spec_service.sh ./docker/replace_localhost.sh
 
-ENV PYTHONPATH=/app/src \
+ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
     LOG_DIR=/app/logs
 
 EXPOSE 8114

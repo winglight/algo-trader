@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from src.orders.config import OrdersServiceSettings
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.orders.models import OrderRecord, OrderStatus, PositionEffect
 from src.orders.service import OrderExecutionService
 

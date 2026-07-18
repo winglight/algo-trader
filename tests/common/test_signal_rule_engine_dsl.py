@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from src.common.strategy_semantics.signal_rule_engine_dsl import (
+from ati_shared_sdk.common.strategy_semantics.signal_rule_engine_dsl import (
     DSL_VERSION,
     SIGNAL_RULE_ENGINE_DSL_OPERATORS,
     SignalRuleEngineDslError,

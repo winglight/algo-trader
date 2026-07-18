@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.common.license_state import LocalLicenseManager
+from ati_shared_sdk.common.license_state import LocalLicenseManager
 from src.server.market_data import (
     MarketDataSubscriptionConfig,
     MarketDataSubscriptionResponse,

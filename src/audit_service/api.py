@@ -1428,8 +1428,8 @@ async def _query_order_consistency_db(
 ) -> tuple[dict[str, Any], list[str]]:
     output: list[str] = []
     try:
-        from src.database.engine import create_async_engine
-        from src.database.settings import DatabaseSettings
+        from ati_shared_sdk.database.engine import create_async_engine
+        from ati_shared_sdk.database.settings import DatabaseSettings
     except Exception as exc:  # pragma: no cover - defensive import guard
         output.append(f"[db] unavailable: {exc}")
         return {"available": False}, output
@@ -1563,8 +1563,8 @@ async def _query_orders_sync_impact_db(
 ) -> tuple[dict[str, Any], list[str]]:
     output: list[str] = []
     try:
-        from src.database.engine import create_async_engine
-        from src.database.settings import DatabaseSettings
+        from ati_shared_sdk.database.engine import create_async_engine
+        from ati_shared_sdk.database.settings import DatabaseSettings
     except Exception as exc:  # pragma: no cover - defensive import guard
         output.append(f"[db] unavailable: {exc}")
         return {"available": False}, output

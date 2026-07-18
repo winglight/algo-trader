@@ -7,14 +7,14 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from src.common.schemas import StrategyPackageBundle
-from src.common.workflow_storage_encryption import (
+from ati_shared_sdk.common.schemas import StrategyPackageBundle
+from ati_shared_sdk.common.workflow_storage_encryption import (
     JsonStorageCodec,
     StaticWorkflowEncryptionSettingsProvider,
     UnconfiguredJsonStorageCodec,
     WorkflowEncryptionSettingsProvider,
 )
-from src.database import BaseRepository
+from ati_shared_sdk.database import BaseRepository
 
 __all__ = ["StrategySpecRepository"]
 

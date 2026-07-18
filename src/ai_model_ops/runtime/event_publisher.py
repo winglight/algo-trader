@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, MutableMapping, Optional, Protocol, Sequence
 
-from src.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 
 @dataclass(frozen=True)

@@ -7,7 +7,7 @@
 ## 目录结构
 
 ```
-src/redis_client/
+packages/ati-shared-sdk/src/ati_shared_sdk/redis_client/
   __init__.py          # 包装导出，便于调用方统一引用
   settings.py          # RedisSettings 数据类，负责构造连接参数
   manager.py           # RedisClientManager，维护共享异步客户端
@@ -25,7 +25,7 @@ src/redis_client/
 ## 使用示例
 
 ```python
-from src.redis_client import RedisClientManager, RedisSettings, PubSubChannel
+from ati_shared_sdk.redis_client import RedisClientManager, RedisSettings, PubSubChannel
 
 settings = RedisSettings(host="127.0.0.1", port=6379, db=0)
 manager = RedisClientManager(settings)

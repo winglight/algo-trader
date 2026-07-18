@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from src.common.strategy_runtime_simulation import evaluate_strategy_runtime_simulation
+from ati_shared_sdk.common.strategy_runtime_simulation import evaluate_strategy_runtime_simulation
 
 
 def test_strategy_runtime_simulation_disabled_allows_order() -> None:

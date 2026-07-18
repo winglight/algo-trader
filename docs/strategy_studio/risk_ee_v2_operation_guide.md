@@ -33,7 +33,7 @@ conda activate py311
 Studio 前端：
 
 ```bash
-./scripts/run/frontend_studio.sh dev
+./cloud/scripts/run/frontend_studio.sh dev
 ```
 
 基础检查：

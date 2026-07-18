@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.common.market_data.api import MarketDataServiceClient
+from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
 from src.strategy.resources import (
     StrategyMarketDataCoordinator,
     StrategySubscriptionDemand,

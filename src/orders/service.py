@@ -22,9 +22,9 @@ from algo_trader_broker_sdk.metadata import (
     validate_adapter_metadata,
 )
 
-from src.common.runtime_control import invoke_runtime_action
-from src.common.broker_switch import BrokerSwitchGateReader
-from src.common.broker import (
+from ati_shared_sdk.common.runtime_control import invoke_runtime_action
+from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
+from ati_shared_sdk.common.broker import (
     BrokerClientSupervisor,
     BrokerOrderError as IBOrderError,
     BrokerRunnerClient,
@@ -33,16 +33,16 @@ from src.common.broker import (
     OrderResult,
     StockOrderRequest,
 )
-from src.common.broker.contracts import normalize_index_future_exchange
-from src.common.broker.asset_capability import require_broker_capability
-from src.common.broker.errors import BrokerCapabilityError
-from src.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.common.broker.contracts import normalize_index_future_exchange
+from ati_shared_sdk.common.broker.asset_capability import require_broker_capability
+from ati_shared_sdk.common.broker.errors import BrokerCapabilityError
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
-from src.common.orders import OrderSide
-from src.common.order_submission_validation import normalize_order_submission_payload
-from src.common.schemas import ExitSignal as RuntimeExitSignal
-from src.common.schemas import OrderIntent as RuntimeOrderIntent
-from src.common.trade_attribution import (
+from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.order_submission_validation import normalize_order_submission_payload
+from ati_shared_sdk.common.schemas import ExitSignal as RuntimeExitSignal
+from ati_shared_sdk.common.schemas import OrderIntent as RuntimeOrderIntent
+from ati_shared_sdk.common.trade_attribution import (
     CloseOrderAttribution,
     FilledOrderSnapshot,
     build_close_order_attributions,
@@ -58,7 +58,7 @@ from .models import (
     PositionEffect,
 )
 from .repository import OrderRepository
-from src.common.trade_update import TradeUpdate
+from ati_shared_sdk.common.trade_update import TradeUpdate
 
 LOGGER = logging.getLogger(__name__)
 _NOTIFICATIONS_CHANNEL = "notifications"

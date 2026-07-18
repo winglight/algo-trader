@@ -60,53 +60,13 @@ load_env_file() {
   done <"$env_path"
 }
 
-redis_url_with_db() {
-  local url="$1"
-  local db="$2"
-  local base query
-  if [[ "$url" == *\?* ]]; then
-    base="${url%%\?*}"
-    query="?${url#*\?}"
-  else
-    base="$url"
-    query=""
-  fi
-  if [[ "$base" == */[0-9]* ]]; then
-    base="${base%/*}/${db}"
-  else
-    base="${base%/}/${db}"
-  fi
-  printf '%s%s' "$base" "$query"
-}
-
 cd /app
-export PYTHONPATH="/app/packages/broker-sdk/src:/app:/app/src${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONPATH="/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app:/app/src${PYTHONPATH:+:${PYTHONPATH}}"
 
-if [[ "${CLOUD_MANAGED_SERVICE:-0}" == "1" ]]; then
-  if [[ -z "${CLOUD_REDIS_URL:-}" ]]; then
-    echo "[${SERVICE_LABEL}] CLOUD_REDIS_URL is required for Cloud-managed services" >&2
-    exit 2
-  fi
-  if [[ -z "${CLOUD_MARIADB_URL:-}" ]]; then
-    echo "[${SERVICE_LABEL}] CLOUD_MARIADB_URL is required for Cloud-managed services" >&2
-    exit 2
-  fi
-fi
-
-if [[ -n "${CLOUD_REDIS_URL:-}" ]]; then
-  export REDIS_URL="${CLOUD_REDIS_URL}"
-fi
-if [[ -n "${CLOUD_MARIADB_URL:-}" ]]; then
-  export MARIADB_URL="${CLOUD_MARIADB_URL}"
-fi
 if [[ -n "${REDIS_URL:-}" ]]; then
   REDIS_URL="${REDIS_URL//127.0.0.1/host.docker.internal}"
   REDIS_URL="${REDIS_URL//localhost/host.docker.internal}"
   export REDIS_URL
-fi
-if [[ "${SERVICE_LABEL}" == "strategy-studio-service" && -z "${STRATEGY_STUDIO_REDIS_URL:-}" && -n "${REDIS_URL:-}" ]]; then
-  STRATEGY_STUDIO_REDIS_URL="$(redis_url_with_db "${REDIS_URL}" "2")"
-  export STRATEGY_STUDIO_REDIS_URL
 fi
 if [[ -n "${MARIADB_URL:-}" ]]; then
   MARIADB_URL="${MARIADB_URL//127.0.0.1/host.docker.internal}"
@@ -126,7 +86,7 @@ while IFS='=' read -r name value; do
   fi
 done < <(env)
 
-if [[ "${SERVICE_LABEL}" != "strategy-studio-service" && ! -f ".env" && -f ".env.example" ]]; then
+if [[ ! -f ".env" && -f ".env.example" ]]; then
   echo "[${SERVICE_LABEL}] .env not found; creating from .env.example"
   cp .env.example .env
 fi
@@ -144,7 +104,7 @@ if [[ "${START_MANAGED_SERVICE_SKIP_LOCALHOST_REPLACE:-0}" != "1" && -f "/app/do
 fi
 
 if [[ -f "${ENV_PATH}" ]]; then
-  if [[ "${SERVICE_LABEL}" != "strategy-studio-service" && -f ".env" ]]; then
+  if [[ -f ".env" ]]; then
     load_env_file ".env"
   fi
   load_env_file "${ENV_PATH}"

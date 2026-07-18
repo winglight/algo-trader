@@ -28,9 +28,9 @@ ATI 不是 AI 代客交易、投资建议或收益承诺产品。产品价值分
 | 注册验证后赠送 credits（默认 200） | `cloud_platform/routes/auth.py`、`cloud_common/config.py` | 改为一次性 100、仅可用于异步计算任务 |
 | credits 总账、过期和月度配额 | `cloud_platform/state.py` | 增加额度用途/桶，不让免费额度支付 LLM |
 | 网关按路由预扣 credits | `cloud_gateway/routes/proxy.py` | 在扣费前执行 AI 权益和免费首创策略规则 |
-| 回测、批量回测、比较、Monte Carlo、回测 AI 评估 | `src/strategy_studio_service/backtest_*` | 在 AI 评估结果中产生可审阅的策略修改 patch |
+| 回测、批量回测、比较、Monte Carlo、回测 AI 评估 | `cloud/backend/src/strategy_studio_service/backtest_*` | 在 AI 评估结果中产生可审阅的策略修改 patch |
 | 仿真建议及“应用到草稿” | `simulation_runner.py`、`StudioSimulationsPage.tsx` | 复用其审计、差异预览、人工保存模式 |
-| Studio UI | `frontend-studio/` | 只改用户可见词汇为“策略”，保留 API/storage 的 `workflow` 兼容性 |
+| Studio UI | `cloud/frontend-studio/` | 只改用户可见词汇为“策略”，保留 API/storage 的 `workflow` 兼容性 |
 
 当前 `cloud/frontend/` 是登录、会员中心与管理后台，不是营销官网。因此公开官网应新增为独立的 public marketing surface（可部署为同站点的公开路由），不能把管理员/会员中心页面改造成首页。所有 Studio API 继续经 Cloud Gateway (`/strategy-studio`、`/agents`、`/cloud`) 访问，不暴露 8112/8113/8212/8213。
 
@@ -238,7 +238,7 @@ Studio 右上角用户弹窗成为唯一的会员入口。弹窗直接展示头�
 | Run workflow | Run strategy |
 | Generate/modify workflow with agent | Create/improve strategy with AI |
 
-修改范围包括 `frontend-studio/src/pages/StudioWorkbenchPage.tsx`、`StudioBacktestsPage.tsx`、`StudioSimulationsPage.tsx`、`StudioGuidance.tsx`、toast、空状态、i18n 字典、document title、Agent 的用户提示和公共截图。不要把完整 workflow JSON 暴露给普通 UI；继续只用安全摘要、节点投影、专用动作接口，保持现有安全边界。
+修改范围包括 `cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx`、`StudioBacktestsPage.tsx`、`StudioSimulationsPage.tsx`、`StudioGuidance.tsx`、toast、空状态、i18n 字典、document title、Agent 的用户提示和公共截图。不要把完整 workflow JSON 暴露给普通 UI；继续只用安全摘要、节点投影、专用动作接口，保持现有安全边界。
 
 ## 7. 新功能：AI assessment 产生策略修改 patch
 
@@ -328,4 +328,4 @@ Studio 右上角用户弹窗成为唯一的会员入口。弹窗直接展示头�
 
 先上线 Phase 1，再公开宣传 “first AI strategy free”。否则营销扩大注册时会先扩大模型成本和滥用面。Phase 3 可与 Phase 2 并行，但不要先改变 API 名称。Phase 4 的 AI patch 只能描述为 evidence-based suggestion，不能描述为保证优化或自动获利。Phase 6 依赖 Phase 2 形成的用户/支付页面边界与 Phase 5 的营销事件模型，但管理员路由拆分可提前进行。
 
-每期均需执行相应 Python tests、`./scripts/run/frontend_studio.sh check`、Cloud frontend build/check，并通过 Gateway 做端到端验收。服务重启/恢复遵循 service-watchdog 边界；外部入口始终只经 Cloud Gateway。
+每期均需执行相应 Python tests、`./cloud/scripts/run/frontend_studio.sh check`、Cloud frontend build/check，并通过 Gateway 做端到端验收。服务重启/恢复遵循 service-watchdog 边界；外部入口始终只经 Cloud Gateway。

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from src.database import DatabaseSettings, create_async_engine
+from ati_shared_sdk.database import DatabaseSettings, create_async_engine
 from src.orders.models import OrderStatus
 from src.orders.repository import OrderRepository
 

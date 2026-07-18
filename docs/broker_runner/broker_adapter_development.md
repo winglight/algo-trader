@@ -1,10 +1,10 @@
 # Broker Adapter Development Guide
 
-Adapter 是 Broker Runner 的可插拔 broker 实现。Runner 只依赖 `src.common.broker.adapter.BrokerAdapter` 协议，不依赖具体 broker SDK。
+Adapter 是 Broker Runner 的可插拔 broker 实现。Runner 只依赖 `ati_shared_sdk.common.broker.adapter.BrokerAdapter` 协议，不依赖具体 broker SDK。
 
 ## 目录约定
 
-- 通用协议和 DTO：`src/common/broker/`
+- 通用协议和 DTO：`packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/`
 - Runner 服务：`src/broker_runner/`
 - 内置 Sim adapter：`src/broker_adapters/sim/`
 - 可选 IBKR Paper adapter：`src/broker_adapters/ibkr_paper/`
@@ -38,7 +38,7 @@ Runner 通过 `src.broker_runner.plugin_loader.load_adapter()` 动态加载 entr
 
 ## 必须实现的接口
 
-接口定义在 `src/common/broker/adapter.py`：
+接口定义在 `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/adapter.py`：
 
 - lifecycle：`start`、`close`、`connect`、`disconnect`、`reconnect`、`ensure_connected`
 - metadata：`manifest`、`capabilities`、`connection_state_snapshot`
@@ -58,7 +58,7 @@ V1 要求：
 
 ## DTO 约定
 
-跨服务传输使用 `src/common/broker/dto.py`：
+跨服务传输使用 `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/dto.py`：
 
 - `AccountSummaryItem`
 - `PositionItem`

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.common.broker_switch import BrokerSwitchGateError
+from ati_shared_sdk.common.broker_switch import BrokerSwitchGateError
 from src.orders.config import OrdersServiceSettings
 from src.orders.service import OrderExecutionService
 

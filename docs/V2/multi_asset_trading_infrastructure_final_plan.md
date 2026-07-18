@@ -39,12 +39,12 @@
 
 ### 3.1 可以直接复用
 
-- `src/common/broker/adapter.py`：已有 BrokerAdapter、manifest 和 capabilities。
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/broker/adapter.py`：已有 BrokerAdapter、manifest 和 capabilities。
 - `src/broker_runner/`：已有独立 Runner、REST/Redis 接入和动态 adapter 加载。
 - `src/broker_adapters/sim/`、`src/broker_adapters/ibkr_paper/`：已有参考 adapter。
-- `src/common/schemas/runtime_objects.py`：已有统一 `OrderIntent` 和 `ExitSignal`。
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/schemas/runtime_objects.py`：已有统一 `OrderIntent` 和 `ExitSignal`。
 - `src/orders/service.py`：已有 intent 幂等、持久化、订单状态恢复和风险入口。
-- `src/common/workflow_runtime/schemas.py`：已有 SPEC V2 Workflow、Universe、Runtime 和 Simulation 字段。
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/workflow_runtime/schemas.py`：已有 SPEC V2 Workflow、Universe、Runtime 和 Simulation 字段。
 
 本次评估执行的相关回归测试：
 
@@ -457,7 +457,7 @@ docs/V2/phases/phase-0-review.md
 
 ### 修改范围
 
-- `src/common` 新增 `AssetClass`、`InstrumentRef`、`BrokerInstrumentBinding`。
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common` 新增 `AssetClass`、`InstrumentRef`、`BrokerInstrumentBinding`。
 - `OrderIntent` 增加可选 `instrumentId`、`assetClass`、`executionTargetId`、`marketDataTargetId`。
 - Strategy Studio/Strategy Spec 后端部署编译生成内部 binding snapshot。
 - 为现有 MNQ/MES/SPY/NVDA 建立 instrument fixtures。

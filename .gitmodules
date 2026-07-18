@@ -10,3 +10,6 @@
 [submodule "adapters"]
 	path = adapters
 	url = git@github.com:winglight/algo-trader-broker-adapters
+[submodule "packages/ati-shared-sdk"]
+	path = packages/ati-shared-sdk
+	url = git@github.com:winglight/ati-shared-sdk.git

@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import asyncio
 
-from src.common.discovery import ServiceEndpointResolver, ServiceInstance
+from ati_shared_sdk.common.discovery import ServiceEndpointResolver, ServiceInstance
 from src.market_data.application import _build_registration_metadata
 from src.market_data.config import (
     MarketDataApiSettings,
     MarketDataServiceSettings,
     MarketDataSubscription,
 )
-from src.shared.service_config import ServiceConfigResolver
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 
 
 def test_market_data_registration_exposes_symbol_channel_patterns() -> None:

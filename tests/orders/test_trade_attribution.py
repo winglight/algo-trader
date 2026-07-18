@@ -5,11 +5,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.common.trade_attribution import (
+from ati_shared_sdk.common.trade_attribution import (
     FilledOrderSnapshot,
     build_close_order_attributions,
 )
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderSource, OrderStatus, OrderType, PositionEffect
 from src.orders.service import OrderExecutionService, OrderSubmission
@@ -1010,7 +1010,7 @@ async def test_submit_order_intent_attaches_position_hint_to_payload(
     monkeypatch.setattr(service, "_load_open_position", fake_load_open_position)
     monkeypatch.setattr(service, "submit_order", fake_submit_order)
 
-    from src.common.schemas import OrderIntent
+    from ati_shared_sdk.common.schemas import OrderIntent
 
     intent = OrderIntent.model_validate(
         {
@@ -1061,7 +1061,7 @@ async def test_submit_order_intent_rejects_future_without_contract_identity(
 
     monkeypatch.setattr(service, "submit_order", fake_submit_order)
 
-    from src.common.schemas import OrderIntent
+    from ati_shared_sdk.common.schemas import OrderIntent
     from src.orders.service import OrderExecutionError
 
     intent = OrderIntent.model_validate(

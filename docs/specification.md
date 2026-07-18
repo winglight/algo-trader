@@ -12,9 +12,9 @@
 - 后端源代码统一位于 `src/` 目录，禁止再使用 `algo_trader` 作为包名或目录前缀。
 - 前端代码统一位于 `frontend/` 目录，保持与后端完全分离的构建流程。
 - 项目根目录需预置 `logs/` 与 `data/` 目录（或在部署脚本中自动创建），所有服务共享相同结构以存放日志与业务数据。
-- 日志模块位于 `src/app_logging`，作为各服务复用的统一日志入口。
-- 通用模块位于 `src/common`，主程序位于 `src/server`，服务模块位于 `src/<service>`（如 `src/market_data`、`src/orders`、`src/risk_service`、`src/strategy_service`）。
-- 通用集成模块：`src/app_logging`、`src/config`、`src/data_layer`、`src/database`、`src/queue_manager`、`src/redis_client`、`src/parquet_io`、`src/ib`。
+- 日志模块位于 `packages/ati-shared-sdk/src/ati_shared_sdk/app_logging`，作为各服务复用的统一日志入口。
+- 通用模块位于 `packages/ati-shared-sdk/src/ati_shared_sdk/common`，主程序位于 `src/server`，服务模块位于 `src/<service>`（如 `src/market_data`、`src/orders`、`src/risk_service`、`src/strategy_service`）。
+- 通用集成模块：`packages/ati-shared-sdk/src/ati_shared_sdk/app_logging`、`src/config`、`packages/ati-shared-sdk/src/ati_shared_sdk/data_layer`、`packages/ati-shared-sdk/src/ati_shared_sdk/database`、`packages/ati-shared-sdk/src/ati_shared_sdk/queue_manager`、`packages/ati-shared-sdk/src/ati_shared_sdk/redis_client`、`src/parquet_io`、`src/ib`。
 - 依赖规则：主程序与各服务仅依赖通用模块；主程序与服务之间、服务之间禁止直接代码依赖。
 
 ## 3. 配置与环境变量
@@ -34,7 +34,7 @@
 - Phase 5 受控 adapter switch 默认关闭。启用后主 API 是唯一 selection writer，使用 Redis lock、persistent gate、operation/idempotency 和 previous→target CAS；Runner 仍只在进程启动时读取 selection，不执行热切换。切换必须先 gate 再进行 current/target 双端无挂单、无 partial fill、无持仓、无运行策略检查，所有重启只委托 service-watchdog。Orders submit、Legacy Strategy start 和 Strategy Spec deployment start 在 gate 期间由后端拒绝；cancel/reconcile/stop 保持可用。目标失败仅回滚 previous adapter，rollback 失败保持 gate 并进入 `failed_manual_intervention`，不得自动 fallback 到 Sim。仅在 `BROKER_ADAPTER_SWITCH_POSITION_OVERRIDE_ENABLED=true`、请求明确携带 `allow_current_positions=true` 和非空审计原因时，允许人工批准忽略 previous/current broker 与 Account 的持仓 blocker；目标持仓、挂单、partial fill、运行策略和其余健康检查仍不可绕过，operation 必须持久化授权项与原因。该维护开关默认且常态为 false。状态通过 `broker.adapter.switch.*` 和 `broker.adapter.changed` WebSocket 事件主动推送，前端不得轮询。
 - Phase 8 的正式 control-plane OpenAPI 包含 `GET /runtime/broker-adapters`、target `validate`、`activate`、operation 查询和 `recover` 的显式响应 schema。真实 E2E 必须使用单步、fail-closed 驱动与脱敏 evidence；Paper 操作固定 allowlist 和数量上限，unknown outcome 只能按 client order ID 对账，禁止盲目重发。Market Data 的 Broker Runner cooldown 升级恢复必须在释放 restart lock 后执行 Gateway→Runner→Market Data 有序链路，避免递归获取同一锁。
 - Phase 6 主程序顶部栏 adapter selector 由 `VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED` 独立控制且默认关闭。关闭或控制面不可用时只显示当前 adapter 的只读 badge；开启后，profile 顺序、可选状态、blocker 与 operation 终态均以后端脱敏投影为准，前端不得自行计算交易安全条件。普通 UI 的 activate body 固定为 `{}`，不得映射或发送 credential、account、`authorized_overrides`、`override_reason` 或 position override。每次确认只生成一个稳定 `Idempotency-Key`；进度只消费主 WebSocket 的 `broker.adapter.switch.*` / `broker.adapter.changed`，首次连接与每次真实重连仅执行一次 REST reconciliation，禁止 operation polling。业务拒绝使用 warning/info toast，网络、5xx 与协议错误使用 error toast。frontend 容器只能由 service-watchdog 固定 allowlist 重启。
-- Strategy Studio 服务提供 `scripts/env/generate_strategy_studio_service_env.py` 与 `config/strategy_studio_service.env.example`，用于生成独立工作台服务环境；运行时不得加载根目录 `.env`，必须在 `config/strategy_studio_service.env` 或进程环境中显式提供 `REDIS_URL` 与 `MARIADB_URL`。工作区、workflow、binding 与 run 数据均存储在 MariaDB，不再读取 `STRATEGY_STUDIO_WORKSPACE_PATH` 或 `STRATEGY_STUDIO_TEMPLATE_PATH`。市场数据地址通过 Redis 服务发现解析，关键变量包括 `STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT`、`STRATEGY_STUDIO_SIGNAL_CHANNEL` 与服务注册/发现配置。
+- Strategy Studio 服务提供 `cloud/scripts/env/generate_service_env.py strategy_studio` 与 `cloud/cloud/config/strategy_studio_service.env.example`，用于生成独立工作台服务环境；运行时不得加载根目录 `.env`，必须在 `cloud/config/strategy_studio_service.env` 或进程环境中显式提供 `REDIS_URL` 与 `MARIADB_URL`。工作区、workflow、binding 与 run 数据均存储在 MariaDB，不再读取 `STRATEGY_STUDIO_WORKSPACE_PATH` 或 `STRATEGY_STUDIO_TEMPLATE_PATH`。市场数据地址通过 Redis 服务发现解析，关键变量包括 `STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT`、`STRATEGY_STUDIO_SIGNAL_CHANNEL` 与服务注册/发现配置。
 - Strategy Spec 服务的 `/spec-runtime` 云端 workflow 导入必须通过 `STRATEGY_SPEC_STUDIO_BASE_URL` 显式配置云端 Studio 地址；不得通过 Redis 服务发现或本地 compose 服务注册自动推断 Studio 地址。旧 `STRATEGY_SPEC_CLOUD_BASE_URL` 仅保留为兼容读取，不再写入 env 模板。
 - Orders 服务提供 `scripts/env/generate_orders_env.py` 脚本与 `config/orders_service.env.example` 模板，涵盖 `ORDERS_*`、`REDIS_URL`、`ORDERS_DATABASE_DSN` 及 Broker Runner 地址/发现变量，部署前应基于模板复制并调整。旧 `IB_*` 变量不得作为 Orders 运行时 broker 连接配置。
 - Risk 服务依赖以下环境变量：`RISK_APP_NAME`、`RISK_APP_VERSION`、`RISK_APP_DEBUG`、`RISK_DOCS_URL`、`RISK_REDOC_URL`、`RISK_OPENAPI_URL`、`RISK_CORS_ENABLED`、`RISK_CORS_ALLOW_ORIGINS`、`RISK_CORS_ALLOW_METHODS`、`RISK_CORS_ALLOW_HEADERS`、`RISK_REQUEST_ID_HEADER`、`RISK_ALERTS_CHANNEL`、`RISK_METRICS_CHANNEL`、`RISK_PUBLISH_METRICS`、`RISK_EVENT_HISTORY_LIMIT`、`RISK_PERFORMANCE_METRICS`；如需定制风控事件发布或统计维度，可在部署环境中覆盖这些变量。
@@ -50,15 +50,15 @@
   - Account 服务在启动时会优先加载 `config/.env.account`（若存在则补全环境变量），再与主 `.env` 合并，使得 `.env.account` 中仅需维护账户服务专属的 `ACCOUNT_*` 配置。
 
 ## 4. 日志与监控约定
-- 所有服务初始化时使用 `src/app_logging` 中的 `LoggingConfig` 与 `setup_logging`；日志默认写入 `logs/{module_name}`，支持按天滚动与 JSON 格式。
+- 所有服务初始化时使用 `packages/ati-shared-sdk/src/ati_shared_sdk/app_logging` 中的 `LoggingConfig` 与 `setup_logging`；日志默认写入 `logs/{module_name}`，支持按天滚动与 JSON 格式。
 - 通过 `bind_request_id`/`reset_request_id` 维护 `request_id` 上下文，以便跨协程追踪调用链。
 - 日志系统必须保留模块、级别、时间戳、消息、`request_id` 等核心字段，并支持按模块/级别筛选以及统计分析。
-- Redis 连接由 `src/redis_client` 模块统一管理：
+- Redis 连接由 `packages/ati-shared-sdk/src/ati_shared_sdk/redis_client` 模块统一管理：
   - 使用 `RedisSettings` 描述连接参数，统一暴露 `client_kwargs()` 便于注入额外配置；
   - 通过 `RedisClientManager` 懒加载并缓存异步客户端，初始化时执行 `PING` 健康检查，`close()` 负责释放；
   - 发布订阅流程建议使用 `PubSubChannel`，其 `publish()` 自动 JSON 序列化消息，`listen()` 提供解码后的异步迭代器并封装清理逻辑；
   - `serialize_message`/`deserialize_message` 负责消息格式统一，确保消息在日志与网络中一致。
-- MariaDB/MySQL 数据访问采用 `src/database` 模块：
+- MariaDB/MySQL 数据访问采用 `packages/ati-shared-sdk/src/ati_shared_sdk/database` 模块：
   - `DatabaseSettings`/`RetryPolicy` 统一描述 DSN、连接池与退避策略，可通过 `engine_options()` 生成引擎参数；
   - 使用 `create_async_engine()` 与 `create_session_factory()` 创建轻量级异步引擎与会话工厂，当前实现仅支持 `mariadb://`/`mysql://`；
   - 业务模型继承 `BaseModel`，共享 `id`、`created_at`、`updated_at` 字段与通用序列化方法；
@@ -70,7 +70,7 @@
   - `AppResources` 注入跨模块复用的依赖，例如 `LoggingConfig`、`RedisClientManager`、数据库工厂、内部队列等；应用启动时完成 `init_pool()`、数据库工厂初始化，并在停止时自动回收。
   - `routes.health` 提供统一的 `/healthz` 探针端点，同时返回运行状态以及 Redis、数据库与队列的初始化情况，便于容器编排进行存活/就绪检查。
   - 默认开启 CORS 中间件，允许通过环境变量定制允许的源、方法与请求头。
-- 队列管理模块位于 `src/queue_manager`，为后续 Orders/Risk/Strategy 等服务提供任务调度基础：
+- 队列管理模块位于 `packages/ati-shared-sdk/src/ati_shared_sdk/queue_manager`，为后续 Orders/Risk/Strategy 等服务提供任务调度基础：
   - `QueueSettings`/`RetryPolicy` 统一配置队列容量、可见性超时与指数退避重试策略。
   - `TaskQueue` 支持 `enqueue`、`dequeue`、`ack`、`nack`、`requeue_expired` 与 `requeue_inflight`，并维护死信列表便于监控。
   - `QueueWorker` 封装异步消费循环，可配置并发度与轮询间隔，处理成功自动确认，异常时按照策略退避重试并写日志。
@@ -90,7 +90,7 @@
   - 就绪探测与请求重试均需支持 base URL 动态刷新，以兼容服务发现与容器重建后的地址漂移。
   - 客户端应提供统一的公开 `is_ready()` 探测接口，供上层调用方在“调用前判定”场景下复用；当前 `AccountServiceClient`、`OrderServiceClient`、`RiskServiceClient`、`MarketDataServiceClient`、`SimulationServiceClient` 已按该约定对齐。
   - 对 5xx / 网络异常应按“可重试故障”处理并记录结构化日志；对 4xx 等确定性错误应快速失败并透传语义化错误。
-- 服务间客户端初始化必须统一复用 `src/common/service_clients.py`：
+- 服务间客户端初始化必须统一复用 `packages/ati-shared-sdk/src/ati_shared_sdk/common/service_clients.py`：
   - 各服务启动时只能声明所需依赖的逻辑服务名（如 `orders`、`risk`、`market-data`、`account`、`simulation`）和 client factory，不得在业务服务内手写 Redis service discovery、`get_service()` resolver 或容器主机名兜底。
   - 依赖服务地址必须来自 Redis `services:registry` 自动注册/发现；业务服务不得通过 env 下游 URL 兜底生成交易链路客户端。显式 URL 仅允许用于非交易链路、本地诊断或人工明确批准的迁移兼容场景，并必须在代码注释和测试中标明。
   - Redis 初始化失败时不得把 `RedisClientManager` 丢弃；公共 bootstrapper 必须在后台持续 `ensure_connected()`，Redis 恢复后创建/恢复 discovery 对象，再把 resolver 与 client 绑定到应用状态和业务服务实例。
@@ -144,7 +144,7 @@
   - 交易信号、风控规则、退出规则、仓位 sizing、cooldown、时间窗与订单意图等交易语义必须由 workflow node 或明确的 node-backed spec 规则表达；runner/runtime 只负责调度、数据准备、持久化、外部服务调用和审计，不得新增独立的交易决策规则。详细硬约束见 `docs/strategy_studio/node_semantics_contract.md`。
   - `risk.trend_guardrails` 等 workflow 风控节点按节点类型、输入边和节点 `config` 独立执行，不依赖 Risk Guardrails 页面或 runner 的隐藏开关才能生效；如需要全局/资产级风控参与，必须通过显式节点输入或 node-backed spec 配置接入。
   - 期权相关能力必须优先由 `market_data` 提供，当前 readiness 接口为 `GET /market/options/capabilities`。
-  - 每个 workflow 节点都必须遵循统一模式：先准备结构化 `dataContext`，再交给 `src/llm` 做分析；不得把“无数据的纯 LLM 生成”当成正式节点执行模式。
+  - 每个 workflow 节点都必须遵循统一模式：先准备结构化 `dataContext`，再交给 `packages/ati-shared-sdk/src/ati_shared_sdk/llm` 做分析；不得把“无数据的纯 LLM 生成”当成正式节点执行模式。
   - 当前服务最小接口集合包括：`GET /strategy-studio/workflow context`、`PUT /strategy-studio/workflow context`、`GET /strategy-studio/blueprints/default`、`GET /strategy-studio/options/capability`、`POST /strategy-studio/strategies/draft`、`POST /strategy-studio/signals/publish`、`POST /strategy-studio/stages/run`。
 - **Risk 服务**：执行仓位限制与止损/止盈策略（包含固定阈值与动态追踪），并将风险事件通知主程序。
   - 账户净值基线、日内峰值、回撤、连续亏损、暂停窗口和暂停快照必须按 `broker adapter + broker account` 隔离；adapter 之间以及同一 adapter 的不同账户之间不得直接比较资金量或继承暂停状态。账户标识只允许以不可逆 fingerprint 进入 Redis key。
@@ -364,17 +364,14 @@
 - 以上字段在 orders 表中为独立列，不依赖 `raw_payload` 解析。
 
 ## 9.2 Strategy Studio（当前实现补充）
-- 新增独立服务 `strategy_studio_service`，应用工厂入口为 `src.strategy_studio_service.application:create_app`，默认端口 `8112`。
+- Strategy Studio 已迁入 Cloud 仓库，应用工厂入口为 `cloud/backend/src/strategy_studio_service.application:create_app`，默认端口 `8112`。
 - 启动与部署方式需对齐 Audit Service：
-  - 本地脚本：`./scripts/run/backend.sh restart strategy_studio`
-  - Docker 启动脚本：`docker/start_strategy_studio_service.sh`
-  - Docker Compose 服务名：`strategy-studio-service`
-  - 容器名：`algo-trader-strategy-studio`
+  - 本地脚本：`cd cloud && ./scripts/run/strategy_studio.sh dev`
+  - Docker 启动脚本：`cloud/docker/start_strategy_studio_service.sh`
+  - Docker Compose 服务名：`cloud-strategy-studio-service`
+  - 容器名：`cloud-strategy-studio-service`
 - 服务必须复用现有公共模块：
-  - LLM：`src/llm`
-  - 审计：`src/common/audit.py`、`src/common/audit_middleware.py`
-  - 数据库：`src/database`
-  - Redis：`src/redis_client`
+  - 公共能力统一通过私有 `ati-shared-sdk` 引用，不直接依赖主仓库源码。
 - Workflow 运行时数据必须写入 `studio_workflow_definitions`、`studio_workflow_versions`、`studio_workflow_runs` 等 workflow 专用表；`studio_workflow_definitions` 已废弃，运行时不得创建、读取或写入该表。
 - Strategy Studio 不再提供 preset 数据模型、preset API 或 preset -> workflow 生成链路；复用与变体维护统一通过 workflow version 管理。
 - 当前未实现多用户和授权时，Strategy Studio 运行在单用户模式：系统固定使用 `guest` 用户与 `workflow-context`，该 workflow context 是用户级容器，内部可包含多个 `workflow` 和多个已发布 `package/version` 产物。

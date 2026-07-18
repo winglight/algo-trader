@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any, Mapping
 
-from src.database.repository import BaseRepository
+from ati_shared_sdk.database.repository import BaseRepository
 
 _TABLE = "strategy_runtime_simulation_runs"
 

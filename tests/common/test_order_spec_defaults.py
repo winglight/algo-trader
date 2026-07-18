@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from src.common.risk_ee_spec import build_default_order_spec
-from src.common.schemas import OrderSpec, SimulationSpec
+from ati_shared_sdk.common.risk_ee_spec import build_default_order_spec
+from ati_shared_sdk.common.schemas import OrderSpec, SimulationSpec
 from src.risk_service.config import load_risk_service_settings
 
 

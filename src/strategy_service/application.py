@@ -16,28 +16,28 @@ from urllib.parse import parse_qs, urlparse
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from src.app_logging.environment import build_logging_config
-from src.app_logging.setup import setup_logging
-from src.common.audit import build_audit_reporter_from_env
-from src.common.audit_logging import install_audit_log_handler
-from src.common.audit_middleware import install_audit_http_middleware
-from src.common.market_data.bootstrap import (
+from ati_shared_sdk.app_logging.environment import build_logging_config
+from ati_shared_sdk.app_logging.setup import setup_logging
+from ati_shared_sdk.common.audit import build_audit_reporter_from_env
+from ati_shared_sdk.common.audit_logging import install_audit_log_handler
+from ati_shared_sdk.common.audit_middleware import install_audit_http_middleware
+from ati_shared_sdk.common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     RetryPolicy,
 )
-from src.common.market_hours import is_market_open, next_market_open
-from src.common.stage_graph_runtime import StageGraphRuntime
-from src.common.service_config import (
+from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
+from ati_shared_sdk.common.stage_graph_runtime import StageGraphRuntime
+from ati_shared_sdk.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
     ServiceRestConfig,
     build_service_metadata,
     resolve_service_base_url,
 )
-from src.common.broker import BrokerRunnerClient, require_broker_capability
-from src.common.broker_switch import BrokerSwitchGateReader
-from src.database.engine import AsyncEngine, create_async_engine
-from src.database.settings import DatabaseSettings
+from ati_shared_sdk.common.broker import BrokerRunnerClient, require_broker_capability
+from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
+from ati_shared_sdk.database.engine import AsyncEngine, create_async_engine
+from ati_shared_sdk.database.settings import DatabaseSettings
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
 from src.strategy.registry import StrategyRegistrationError
@@ -57,20 +57,20 @@ from src.strategy.screener_ai import (
     resolve_screener_ai_log_path,
 )
 from src.strategy.types import normalize_strategy_identifier
-from src.redis_client.manager import RedisClientManager, RedisDependencyError
-from src.redis_client.pubsub import PubSubChannel
-from src.redis_client.settings import RedisSettings
-from src.redis_client.service_registry import (
+from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.redis_client.settings import RedisSettings
+from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from src.common.discovery import RedisServiceDiscovery
-from src.common.market_data.api import (
+from ati_shared_sdk.common.discovery import RedisServiceDiscovery
+from ati_shared_sdk.common.market_data.api import (
     MarketDataServiceClient,
     MarketDataServiceUnavailable,
 )
-from src.data_layer import reset_data_source_manager
+from ati_shared_sdk.data_layer import reset_data_source_manager
 from src.strategy.resources import StrategyServiceResources, ProtectiveStopHandler
 from src.strategy.runner import StrategyRunner
 from src.strategy.orders_client import (
@@ -84,17 +84,16 @@ from src.strategy.routes import (
     _default_dom_guardrails_config_payload,
     include_routes,
 )
-from src.shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
+from ati_shared_sdk.shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
 from .config import StrategyServiceSettings, load_strategy_service_settings
 from src.server.risk import ExitIntentPayload, OrderEvaluationRequest, RiskServiceClient
 from src.risk.strategy_manager import StrategyRiskManager
 from .news_trade_execution_repository import NewsTradeExecutionRepository
-from .plugin_runtime import StaticPluginLoader
 from .stream_supervisor import StrategyStreamSupervisor
 from .strategy_command_service import StrategyCommandService
 
 try:
-    from src.llm import (
+    from ati_shared_sdk.llm import (
         LlmLogStore,
         LlmProviderConfigRepository,
         LlmProviderConfigStore,
@@ -1978,17 +1977,6 @@ def create_app(
                     signal_source="news_service",
                     task_name="news-trade-signal-listener",
                 )
-            strategy_studio_signal_channel = _resolve_redis_channel(
-                getattr(settings, "strategy_studio_signal_channel", None)
-            )
-            if strategy_studio_signal_channel:
-                await _start_trade_signal_listener(
-                    strategy_studio_signal_channel,
-                    strategy_type="strategy_studio_signal",
-                    signal_source="strategy_studio",
-                    task_name="strategy-studio-signal-listener",
-                )
-
         async def _synchronize_strategies_with_schedule() -> None:
             interval_cfg = getattr(
                 settings,
@@ -2494,7 +2482,6 @@ def create_app(
     app.state.settings = settings
     app.state.resources = resources
     app.state.stage_graph_runtime_class = StageGraphRuntime
-    app.state.strategy_plugin_loader = StaticPluginLoader()
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
     install_audit_http_middleware(app, service="strategy", reporter=audit_reporter)

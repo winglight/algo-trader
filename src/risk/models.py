@@ -8,7 +8,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Mapping, Sequence
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 
 __all__ = [
     "PositionLimit",

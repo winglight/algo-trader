@@ -63,7 +63,7 @@ Conclusion: a shared library is necessary for deterministic strategy semantics t
 
 Recommended extraction:
 
-1. Create a pure deterministic semantics package under `src/common/strategy_semantics/`.
+1. Create a pure deterministic semantics package under `packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_semantics/`.
 2. Move shared indicator and trend-context logic there:
    - HMA/RSI/ADX/ATR series helpers used by strategy replay.
    - HTF trend-bias series and latest-at-or-before alignment.
@@ -73,7 +73,7 @@ Recommended extraction:
    - direction-change emission policy,
    - persistence controls (`minBarsConfirm`, `slopeLookback`, `trendHystPct`, `strongSlopePct`),
    - comparable diagnostic metrics.
-4. Move pre-entry trend-risk semantics into `src/common/risk_semantics/` or a similar common package, then make risk service, workflow runtime, and simulation import the same evaluator.
+4. Move pre-entry trend-risk semantics into `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_semantics/` or a similar common package, then make risk service, workflow runtime, and simulation import the same evaluator.
 
 Do not extract orchestration concerns:
 
@@ -90,11 +90,11 @@ Acceptance criteria for the extraction:
 
 Completed extraction:
 
-- Added `src/common/strategy_semantics/`.
+- Added `packages/ati-shared-sdk/src/ati_shared_sdk/common/strategy_semantics/`.
   - `indicators.py` owns shared `wma_series`, `hma_series`, `rsi_series`, `atr_series`, `adx_series`, interval inference, and percentile calculation.
   - `trend_context.py` owns shared HTF trend-bias series, latest-at-or-before alignment, timestamp parsing, and status classification.
   - `trendtracker.py` owns shared TrendTracker state-machine signal emission, including direction-change emission, slope thresholding, trend persistence, stop/take-profit projection, and diagnostic fields.
-- Added `src/common/risk_semantics/`.
+- Added `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_semantics/`.
   - `pre_entry.py` owns shared MTF alignment scoring, reasons, and hard-failure semantics for pre-entry trend risk.
 - Updated adapters:
   - `workflow_engine._hma_series` delegates to common `hma_series`.

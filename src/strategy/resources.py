@@ -63,28 +63,28 @@ from .orders_client import (
 )
 from .types import StrategyIdentifier, normalize_strategy_identifier
 
-from src.app_logging.config import LoggingConfig
-from src.data_layer import (
+from ati_shared_sdk.app_logging.config import LoggingConfig
+from ati_shared_sdk.data_layer import (
     DataSourceManagerProtocol,
     RedisDataLayerManager,
     is_unified_mode,
     reset_data_source_manager,
     set_data_source_manager,
 )
-from src.redis_client.manager import RedisClientManager
-from src.redis_client.pubsub import PubSubChannel
-from src.database import StrategyFeedbackRepository
-from src.common.audit import AuditEventReporter
-from src.common.market_hours import is_market_open, next_market_open
-from src.common.predictive_runtime import FusionConfig
-from src.common.market_data.bootstrap import (
+from ati_shared_sdk.redis_client.manager import RedisClientManager
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.database import StrategyFeedbackRepository
+from ati_shared_sdk.common.audit import AuditEventReporter
+from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
+from ati_shared_sdk.common.predictive_runtime import FusionConfig
+from ati_shared_sdk.common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     SubscriptionEnsureResult,
     _compose_metadata_payload,
     RetryPolicy,
 )
-from src.common.market_data.metrics import SubscriptionHealthMetrics
-from src.common.market_data.api import (
+from ati_shared_sdk.common.market_data.metrics import SubscriptionHealthMetrics
+from ati_shared_sdk.common.market_data.api import (
     MarketDataHistoryCacheSyncRequest,
     MarketDataHistoryCacheTarget,
     MarketDataServiceClient,
@@ -101,7 +101,7 @@ from src.server.risk import (
     ExitIntentPayload,
     RiskServiceClient,
 )
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.risk.strategy_manager import (
     StopHandler,
     StrategyRiskConfig,
@@ -111,7 +111,7 @@ from src.strategy.schedule import StrategySchedule
 
 from src.strategy_service.live_strategy_runner import PredictiveLiveStrategyRunner
 from src.strategy_service.monitoring import StrategyServiceMonitor
-from src.shared.service_config import ServiceConfigResolver
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 
 if TYPE_CHECKING:
     from src.strategy_service.config import StrategyServiceSettings
@@ -130,42 +130,12 @@ __all__ = [
 
 LOGGER = logging.getLogger(__name__)
 
-_SPEC_STRATEGY_ORIGINS = {
-    "spec",
-    "strategy_spec",
-    "strategy-spec",
-    "studio",
-    "strategy_studio",
-    "strategy-studio",
-}
-_SPEC_CONFIG_KEYS = {
-    "riskManagementSpec",
-    "exitEngineSpec",
-    "orderSpec",
-    "simulationSpec",
-    "runtimeSpecs",
-    "executionWiringSpec",
-}
 _PUBLIC_TEMPLATE_SEED_ORIGIN = "public_template"
 _PUBLIC_TEMPLATE_BASE_CLASS_NAMES = {
     "BaseStrategy",
     "CandleSubscriptionStrategy",
     "StrategyTemplate",
 }
-
-
-def _is_spec_strategy_config(config: StrategyConfigModel) -> bool:
-    origin = str(getattr(config, "strategy_origin", "") or "").strip().lower()
-    if origin in _SPEC_STRATEGY_ORIGINS:
-        return True
-    parameters = getattr(config, "parameters", None)
-    if not isinstance(parameters, Mapping):
-        return False
-    if str(parameters.get("kind") or "").strip() == "StrategySpec":
-        return True
-    if any(key in parameters for key in _SPEC_CONFIG_KEYS):
-        return True
-    return False
 
 
 def _json_safe_public_template_value(value: Any) -> Any:
@@ -6848,17 +6818,6 @@ class StrategyServiceResources:
         records = await self.repository.list()
         for record in records:
             config = record.to_config()
-            if _is_spec_strategy_config(config):
-                LOGGER.info(
-                    "Skipping StrategySpec-owned config in legacy strategy service",
-                    extra={
-                        "event": "strategy.legacy.skip_spec_config",
-                        "strategy_id": record.id,
-                        "strategy_name": record.name,
-                        "strategy_origin": config.strategy_origin,
-                    },
-                )
-                continue
             try:
                 strategy = self.registry.create_instance(config)
             except StrategyRegistrationError:

@@ -24,8 +24,8 @@ from zoneinfo import ZoneInfo
 import httpx
 from ib_async import Contract, TagValue, ScannerSubscription
 
-from src.common.runtime_control import invoke_runtime_action
-from src.common.broker import (
+from ati_shared_sdk.common.runtime_control import invoke_runtime_action
+from ati_shared_sdk.common.broker import (
     BrokerCapabilityError,
     BrokerConnectionError,
     BrokerClientSupervisor,
@@ -36,7 +36,7 @@ from src.common.broker import (
     RealTimePrice,
 )
 IBMarketDataError = BrokerCapabilityError
-from src.common.broker.contracts import (
+from ati_shared_sdk.common.broker.contracts import (
     ContractDefaults,
     ContractParams,
     FUTURE_EXCHANGE_FALLBACKS,
@@ -51,9 +51,9 @@ from src.common.broker.contracts import (
     normalize_index_future_exchange,
     resolve_index_future_root,
 )
-from src.redis_client.manager import RedisClientManager
-from src.redis_client.pubsub import PubSubChannel
-from src.redis_client.serialization import deserialize_message, serialize_message
+from ati_shared_sdk.redis_client.manager import RedisClientManager
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.redis_client.serialization import deserialize_message, serialize_message
 from .config import (
     MarketDataServiceSettings,
     MarketDataSubscription,
@@ -62,14 +62,14 @@ from .config import (
 from .dom_metrics import DOMAnalyticsProcessor
 from .pricing import PriceNormalizationContext, PriceNormalizer
 from .storage import DataUnavailableError, HistoricalDataProvider
-from src.common.market_data.aggregation import (
+from ati_shared_sdk.common.market_data.aggregation import (
     floor_timestamp,
     normalize_interval_token,
     resolve_interval_spec,
 )
-from src.common.market_hours import is_market_open, next_market_open
+from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
 from .persistence import ParquetPersistenceWorker
-from src.common.market_data.history_chunks import (
+from ati_shared_sdk.common.market_data.history_chunks import (
     DEFAULT_HISTORY_MAX_SPAN,
     is_index_future_symbol,
     iter_chunk_ranges,

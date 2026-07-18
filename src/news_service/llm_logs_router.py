@@ -10,7 +10,7 @@ from fastapi import APIRouter, Query
 from .dependencies import LlmLogStoreDependency
 from .schemas import NewsLlmLogEntryResponse, NewsLlmLogsResponse
 from .news_llm import NEWS_LLM_MODULE
-from src.llm import LlmLogStore
+from ati_shared_sdk.llm import LlmLogStore
 
 router = APIRouter(prefix="/llm", tags=["News LLM"])
 

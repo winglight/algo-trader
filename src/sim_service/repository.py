@@ -7,8 +7,8 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from src.common.simulation_model import build_asset_execution_calibration
-from src.database import BaseRepository
+from ati_shared_sdk.common.simulation_model import build_asset_execution_calibration
+from ati_shared_sdk.database import BaseRepository
 
 from .schemas import (
     SimEstimateRequest,

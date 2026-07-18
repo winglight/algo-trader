@@ -6,13 +6,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from src.app_logging.config import LoggingConfig
-from src.common.broker import BrokerClientSupervisor, BrokerRunnerClient
-from src.redis_client.manager import RedisClientManager
+from ati_shared_sdk.app_logging.config import LoggingConfig
+from ati_shared_sdk.common.broker import BrokerClientSupervisor, BrokerRunnerClient
+from ati_shared_sdk.redis_client.manager import RedisClientManager
 from .storage import HistoricalDataProvider, LocalDataIndexer
 
 if TYPE_CHECKING:  # pragma: no cover - hints only
-    from src.redis_client.pubsub import PubSubChannel
+    from ati_shared_sdk.redis_client.pubsub import PubSubChannel
     from .config import MarketDataServiceSettings
     from .persistence import ParquetPersistenceWorker
     from .service import MarketDataService

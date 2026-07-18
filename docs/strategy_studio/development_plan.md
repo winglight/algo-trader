@@ -154,10 +154,10 @@
 
 建议修改位置：
 
-- `src/common`
-- `src/common/service_channels.py`
-- `src/common/market_data/api.py`
-- 新增 `src/common/schemas/*`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/service_channels.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/market_data/api.py`
+- 新增 `packages/ati-shared-sdk/src/ati_shared_sdk/common/schemas/*`
 
 ### 7.2 Market Data Service
 
@@ -183,8 +183,8 @@
 - `src/market_data/history_chunks.py`
 - `src/market_data/routes/market.py`
 - `src/market_data/routes/subscription.py`
-- `src/common/market_data/history_chunks.py`
-- `src/common/market_data/bootstrap.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/market_data/history_chunks.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/market_data/bootstrap.py`
 
 ### 7.3 Strategy Service
 
@@ -276,13 +276,13 @@
 
 建议修改位置：
 
-- `src/strategy_studio_service/schemas.py`
-- `src/strategy_studio_service/repository.py`
-- `src/strategy_studio_service/service.py`
-- `src/strategy_studio_service/api.py`
-- `src/strategy_studio_service/workflow_engine.py`
-- `src/strategy_studio_service/node_framework.py`
-- `src/strategy_studio_service/builtin_nodes.py`
+- `cloud/backend/src/strategy_studio_service/schemas.py`
+- `cloud/backend/src/strategy_studio_service/repository.py`
+- `cloud/backend/src/strategy_studio_service/service.py`
+- `cloud/backend/src/strategy_studio_service/api.py`
+- `cloud/backend/src/strategy_studio_service/workflow_engine.py`
+- `cloud/backend/src/strategy_studio_service/node_framework.py`
+- `cloud/backend/src/strategy_studio_service/builtin_nodes.py`
 
 ### 7.7 Strategy Studio Frontend
 
@@ -754,18 +754,18 @@
 - `2026-04-04`: 完成 Strategy Studio workflow context 持久化结构扩展，workflow context 新增 `specDeployments`，保存 `deployVersion / specHash / schemaVersion / workflowId / deployedAt / specDeployTopic / changeNote`，作为 Studio 侧唯一 deployment history 记录。
 - `2026-04-04`: 完成运行对象摘要聚合，runtime summary 会返回最新 workflow run 的标准对象摘要，包含 `objectType / preview / decisionTraceId / simRunId / execPlanId / intentId / exitId / executionKind`；没有运行记录时也会返回按节点配置生成的对象类型摘要。
 - `2026-04-04`: 完成 workflow 与 Spec 映射摘要，spec summary 现在明确暴露 `workflowNodeId -> outputObjectType`、订阅清单、mounted risk 规则摘要和 execution wiring，避免前端继续自己推导这些关系。
-- `2026-04-04`: Phase 5 验证完成：`conda run -n py311 python -m py_compile src/strategy_studio_service/schemas.py src/strategy_studio_service/service.py src/strategy_studio_service/api.py` 通过；对象级运行态验证确认默认 workflow context 可直接读取 spec、生成 spec summary、生成 runtime summary、执行 spec deploy，并在 workflow context 中持久化第一条 deployment history。
+- `2026-04-04`: Phase 5 验证完成：`conda run -n py311 python -m py_compile cloud/backend/src/strategy_studio_service/schemas.py cloud/backend/src/strategy_studio_service/service.py cloud/backend/src/strategy_studio_service/api.py` 通过；对象级运行态验证确认默认 workflow context 可直接读取 spec、生成 spec summary、生成 runtime summary、执行 spec deploy，并在 workflow context 中持久化第一条 deployment history。
 - `2026-04-04`: 开始并完成 Phase 6，`frontend/src/services/strategyStudioApi.ts` 新增 `/strategy-studio/spec`、`/strategy-studio/spec/summary`、`/strategy-studio/spec/deployments`、`/strategy-studio/spec/deploy`、`/strategy-studio/runtime/summary` 的类型与请求函数，`StrategyStudioPage` 新增 StageGraph Spec、Deployment History、Runtime Summary、规范化 Spec JSON 和 Spec deploy 操作面板。
 - `2026-04-04`: 完成 Phase 6 的页面联动，Strategy Studio 现在会直接展示统一 Spec 的订阅摘要、节点输入输出对象类型、mounted risk 计数、runtime 对象摘要、deployment version 与 data status；Publish tab 可直接部署当前 Strategy Spec 并查看历史版本。
 - `2026-04-04`: 更新前端测试样例，新增 `frontend/src/services/strategyStudioApi.test.ts` 覆盖 Spec 相关新接口的 query/body 拼装和 deploy 响应解析。
 - `2026-04-04`: Phase 6 验证结果：`npm --prefix frontend run build`、`npm --prefix frontend run lint`、`node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/services/strategyStudioApi.test.js` 通过；全量 `npm --prefix frontend run test` 未通过，阻塞点是前端既有脚本引用缺失的 `.tests-dist/services/optimizerApi.plan.test.js`，不是本轮改动引入的新失败。
 - `2026-04-04`: 开始 live 联调，先后修复 Strategy Studio 的两个真实后端问题：`run_workflow_by_id_async` 在 workflow context 已携带 workflow 定义时仍错误回落到 workflow store，导致 `KeyError('trend-tracker-v1')`；`GET /strategy-studio/workflows/{id}` 在 workflow store 未命中时缺少 workflow context store 回退，导致 404。修复后，Spec summary / runtime summary / spec deploy / workflow by id / run detail / node detail 已可在 docker live 环境中访问。
-- `2026-04-04`: live 联调期间发现 `algo-trader-market-data` 因 `src/market_data/routes/market.py` 新增导入 `resolve_interval_spec`，但 `src/common/market_data/__init__.py` 未导出该符号而启动即崩；已补齐导出并恢复容器启动。
+- `2026-04-04`: live 联调期间发现 `algo-trader-market-data` 因 `src/market_data/routes/market.py` 新增导入 `resolve_interval_spec`，但 `packages/ati-shared-sdk/src/ati_shared_sdk/common/market_data/__init__.py` 未导出该符号而启动即崩；已补齐导出并恢复容器启动。
 - `2026-04-04`: 联调复测结果：`market-data /healthz` 已恢复为 `upstream.ib_connected=true`，`/market/historical?symbol=MNQ&timeframe=5m` 可返回有效 bars，Risk `/risk/spec-summary` 可用，Orders `/orders/intent` 与 `/orders/exit` 路由已注册且可通过 OpenAPI/405 读验证。
-- `2026-04-04`: 继续深挖 workflow 阻塞根因，确认不是共享长生命周期 client 本身的问题，而是 `strategy_studio` 进程缺少 market-data 的 Redis 服务发现解析，实际请求被错误打到容器内的 `http://127.0.0.1:8102`；已在 `src/strategy_studio_service/application.py` 接入 `RedisServiceDiscovery + build_service_url`，并将 `MarketDataServiceClient` 改为通过 resolver 动态解析 `market-data`。
+- `2026-04-04`: 继续深挖 workflow 阻塞根因，确认不是共享长生命周期 client 本身的问题，而是 `strategy_studio` 进程缺少 market-data 的 Redis 服务发现解析，实际请求被错误打到容器内的 `http://127.0.0.1:8102`；已在 `cloud/backend/src/strategy_studio_service/application.py` 接入 `RedisServiceDiscovery + build_service_url`，并将 `MarketDataServiceClient` 改为通过 resolver 动态解析 `market-data`。
 - `2026-04-04`: 同步审计了相关主链路服务的市场数据接入方式：`strategy_service` 与 `risk_service` 已经通过 `ServiceConfigResolver` 结合 Redis 服务发现解析 `market-data`，本次发现并修复的缺口集中在 `strategy_studio`；示例脚本与 backtest 配置中仍有静态 URL，但不属于当前 docker 主运行链路。
 - `2026-04-04`: 为避免后续再次被旧配置误导，已移除 `strategy_studio` 配置层对 `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL / MARKET_DATA_SERVICE_URL` 的环境变量读取，并同步更新 `config/strategy_studio_service.env`、`config/strategy_studio_service.env.example` 与生成脚本，明确要求运行时通过 Redis 服务发现获取 market-data 地址。
-- `2026-04-04`: 联调中还发现 `input.market_bars` 的历史窗口计算只按 `lookback_bars * interval_seconds` 推导，忽略了 workflow/Spec 中声明的 `historyLookback` 与 `execution_profile.duration`，导致在周末或非交易时段只能拿到 421 根 bars；已在 `src/strategy_studio_service/workflow_engine.py` 改为优先使用 Spec 显式历史窗口，并在 bars 不足时做一次扩大窗口重试。
+- `2026-04-04`: 联调中还发现 `input.market_bars` 的历史窗口计算只按 `lookback_bars * interval_seconds` 推导，忽略了 workflow/Spec 中声明的 `historyLookback` 与 `execution_profile.duration`，导致在周末或非交易时段只能拿到 421 根 bars；已在 `cloud/backend/src/strategy_studio_service/workflow_engine.py` 改为优先使用 Spec 显式历史窗口，并在 bars 不足时做一次扩大窗口重试。
 - `2026-04-04`: live 联调最终通过，workflow run `workflow-run-20260404130701183755-eea4ca` 已完整执行成功，`bars-source`、`trend-tracker`、`trade-plan` 均为 `completed`；`runtime summary` 可见 `DataBundle` / `TradeSignal` 对象摘要，输出包含 `BUY` 信号、`bars=720`、`signals=8`、`trades=15`。
 - `2026-04-04`: 重启 `algo-trader-strategy-studio` 后再次回归验证通过，容器内重新执行 `POST /strategy-studio/workflows/trend-tracker-v1/run` 返回新的成功 run `workflow-run-20260404131150649873-e57ff2`，结果仍为 `completed`，说明当前 live 链路不再依赖旧的静态 `127.0.0.1:8102` 配置。
 - `2026-04-04`: 修复 Dashboard 首屏错误依赖 `/market/historical` 的问题，初始化流程不再同步等待历史 K 线；watchlist 行情改为直接读取最新 ticker，避免首页加载阶段触发历史 bars 查询并阻塞页面。

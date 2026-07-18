@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from src.redis_client.service_registry import (
+from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,

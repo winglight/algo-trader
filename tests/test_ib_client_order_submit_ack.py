@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.common.ib_gateway import IBGatewaySettings
+from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
 from src.ib.client import IBAsyncClient, _build_execution_update, _trade_to_update
 
 

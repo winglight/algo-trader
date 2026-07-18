@@ -9,8 +9,8 @@ from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.common import license_state
-from src.common.license_state import LocalLicenseManager
+from ati_shared_sdk.common import license_state
+from ati_shared_sdk.common.license_state import LocalLicenseManager
 from src.server.routes import license as license_routes
 from src.server.security import AuthenticatedUser, get_current_user
 

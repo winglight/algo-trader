@@ -7,7 +7,7 @@ from datetime import datetime, time as dt_time, timedelta, timezone
 from enum import Enum
 from typing import Any, Mapping, Sequence
 
-from src.common.strategy_semantics import live_guardrails
+from ati_shared_sdk.common.strategy_semantics import live_guardrails
 from .base import BaseStrategy
 from .types import StrategyIdentifier, normalize_strategy_identifier
 

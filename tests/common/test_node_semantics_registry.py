@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from src.common.ee_engine import SUPPORTED_EE_RULE_IDS
-from src.common.node_semantics_registry import (
+from ati_shared_sdk.common.ee_engine import SUPPORTED_EE_RULE_IDS
+from ati_shared_sdk.common.node_semantics_registry import (
     BUSINESS_NODE_SEMANTICS,
     EE_RULE_SEMANTICS,
     LEGACY_RUNTIME_RULE_GAPS,
@@ -12,9 +12,9 @@ from src.common.node_semantics_registry import (
     WORKFLOW_NODE_TYPES,
     workflow_node_backed_rules,
 )
-from src.common.risk_ee_spec import get_ee_rule_registry, get_risk_rule_registry
-from src.common.risk_runtime import SUPPORTED_RUNTIME_RISK_RULE_SCOPES, SUPPORTED_RUNTIME_RISK_RULE_TYPES
-from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
+from ati_shared_sdk.common.risk_ee_spec import get_ee_rule_registry, get_risk_rule_registry
+from ati_shared_sdk.common.risk_runtime import SUPPORTED_RUNTIME_RISK_RULE_SCOPES, SUPPORTED_RUNTIME_RISK_RULE_TYPES
+from ati_shared_sdk.common.workflow_runtime.workflow_engine import StrategyStudioWorkflowEngine
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -147,7 +147,6 @@ def test_legacy_runtime_rule_gaps_are_explicitly_tracked() -> None:
 def test_spec_v2_runtime_does_not_import_legacy_strategy_guardrails() -> None:
     checked_roots = (
         REPO_ROOT / "src" / "strategy_spec_service",
-        REPO_ROOT / "src" / "strategy_studio_service",
         REPO_ROOT / "src" / "strategy_service" / "stage_graph",
     )
     forbidden = (
@@ -166,11 +165,8 @@ def test_spec_v2_runtime_does_not_import_legacy_strategy_guardrails() -> None:
     assert offenders == []
 
 
-def test_workflow_runners_use_canonical_strategy_studio_engine() -> None:
+def test_strategy_spec_runner_uses_canonical_sdk_engine() -> None:
     files_and_required_tokens = {
-        "src/strategy_studio_service/service.py": ("self._workflow_engine.run(",),
-        "src/strategy_studio_service/backtest_runner.py": ("self._studio_service._workflow_engine.run(",),
-        "src/strategy_studio_service/simulation_runner.py": ("StrategyStudioWorkflowEngine(", "engine.run("),
         "src/strategy_spec_service/service.py": ("StrategyStudioWorkflowEngine(", "workflow_engine.run("),
     }
     forbidden_class_tokens = (
@@ -185,8 +181,3 @@ def test_workflow_runners_use_canonical_strategy_studio_engine() -> None:
             assert token in text, f"{relative_path} must use canonical workflow engine token {token!r}"
         for token in forbidden_class_tokens:
             assert token not in text, f"{relative_path} must not define alternate workflow interpreter {token!r}"
-
-    wrapper_text = (REPO_ROOT / "src/strategy_studio_service/workflow_engine.py").read_text(encoding="utf-8")
-    assert "from src.common.workflow_runtime.workflow_engine import" in wrapper_text
-    assert "class StrategyStudioWorkflowEngine(_CommonStrategyStudioWorkflowEngine)" in wrapper_text
-    assert "async def _execute_signal_rule_engine" not in wrapper_text

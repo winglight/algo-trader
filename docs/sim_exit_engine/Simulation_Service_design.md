@@ -12,7 +12,7 @@
 
 ## 现有系统架构与数据流
 
-本节整合“上一版报告的架构结论”并以仓库代码为锚点展开：现有系统是典型的多服务形态（Strategy / Risk / Orders / Audit 等），并带有服务发现与健康检查入口。服务发现相关实现位于 `src/server/discovery.py` 与 `src/common/discovery.py`。
+本节整合“上一版报告的架构结论”并以仓库代码为锚点展开：现有系统是典型的多服务形态（Strategy / Risk / Orders / Audit 等），并带有服务发现与健康检查入口。服务发现相关实现位于 `src/server/discovery.py` 与 `packages/ati-shared-sdk/src/ati_shared_sdk/common/discovery.py`。
 
 ### 现状核心链路与职责边界
 
@@ -113,9 +113,9 @@ sequenceDiagram
 
 目标：
 
-1) 在不破坏现有 `RiskService` 与 Orders 接口兼容性的前提下，引入概率仿真输出，提升 **Exit Engine** 的执行质量（减少尾部 slippage、提高 fill 质量、可控退出时机与方式）。  
-2) 提供**可审计的决策链**：对每次关键决策记录 `decision_trace_id`，并将 `sim_run_id`、`exec_plan_id` 贯穿传播到 Orders 与 Audit，实现可追溯、可复盘与可反事实评估。  
-3) 支持双模运行：**同步低延迟（交易路径）** + **异步高精度（离线校准/重放/反事实批处理）**。  
+1) 在不破坏现有 `RiskService` 与 Orders 接口兼容性的前提下，引入概率仿真输出，提升 **Exit Engine** 的执行质量（减少尾部 slippage、提高 fill 质量、可控退出时机与方式）。
+2) 提供**可审计的决策链**：对每次关键决策记录 `decision_trace_id`，并将 `sim_run_id`、`exec_plan_id` 贯穿传播到 Orders 与 Audit，实现可追溯、可复盘与可反事实评估。
+3) 支持双模运行：**同步低延迟（交易路径）** + **异步高精度（离线校准/重放/反事实批处理）**。
 
 非目标（明确不做/后续再做）：
 
@@ -170,9 +170,9 @@ flowchart TB
 
 索引建议（示例）：
 
-- `sim_runs(correlation_id)`, `sim_runs(cache_key)`, `sim_runs(created_at)`  
-- `exec_plans(intent_id)`, `exec_plans(symbol, created_at)`  
-- `decision_traces(correlation_id)`, `decision_traces(created_at)`  
+- `sim_runs(correlation_id)`, `sim_runs(cache_key)`, `sim_runs(created_at)`
+- `exec_plans(intent_id)`, `exec_plans(symbol, created_at)`
+- `decision_traces(correlation_id)`, `decision_traces(created_at)`
 
 数据保留策略（TTL）：
 
@@ -263,8 +263,8 @@ flowchart TB
 
 #### 模板/模型管理（管理面）
 
-- `GET /sim/models`、`POST /sim/models`  
-- `GET /sim/templates`、`POST /sim/templates`  
+- `GET /sim/models`、`POST /sim/models`
+- `GET /sim/templates`、`POST /sim/templates`
 - `POST /sim/feature_flags`（受权限控制；写入配置中心/DB 并热加载）
 
 #### 主程序配置中心（Order Flow Studio 对应）
@@ -309,15 +309,15 @@ flowchart TB
 
 ### 部署契约（注册、健康检查、容器化、env 生成）
 
-**服务注册与发现**  
+**服务注册与发现**
 仓库存在基于 `RedisServiceDiscovery` 的服务发现实现，Simulation Service 应遵循同样的注册/心跳规范，以便 Risk 服务通过 resolver 动态解析 Sim 的 base_url。
 
-**健康检查**  
-- `GET /healthz`：进程存活 + DB/Redis 依赖可用性  
-- `GET /readyz`：worker 池就绪、模型 registry 已加载  
+**健康检查**
+- `GET /healthz`：进程存活 + DB/Redis 依赖可用性
+- `GET /readyz`：worker 池就绪、模型 registry 已加载
 - `GET /metrics`：Prometheus（如已在仓库其他服务使用可复用）
 
-**容器与 compose**  
+**容器与 compose**
 仓库已有 `public/docker-compose.yml` 与多 Dockerfile（例如 orders/risk），建议增加：
 
 - `docker/Dockerfile.sim`（新）
@@ -348,7 +348,7 @@ flowchart TB
 
 行为：
 
-- 同步请求：先查 Redis cache（短 TTL）；cache miss → 执行快速估计 → 写回 cache  
+- 同步请求：先查 Redis cache（短 TTL）；cache miss → 执行快速估计 → 写回 cache
 - 异步请求：写 `sim_runs`，入队；如发现同 cache_key 近期已有成功结果，可直接“复用结果并返回引用”（节省资源）
 
 **限流/降级：**
@@ -361,10 +361,10 @@ flowchart TB
 
 Simulation Service 的每个请求/任务必须强制携带并记录：
 
-- `correlation_id`：贯穿 Strategy→Risk→Sim→Orders→Audit  
-- `decision_trace_id`：决策链主键（由 Risk 生成）  
-- `sim_run_id`：仿真运行主键（由 Sim 生成）  
-- （可选）`exec_plan_id`：执行计划主键（由 Risk 或 Sim 输出后固化）  
+- `correlation_id`：贯穿 Strategy→Risk→Sim→Orders→Audit
+- `decision_trace_id`：决策链主键（由 Risk 生成）
+- `sim_run_id`：仿真运行主键（由 Sim 生成）
+- （可选）`exec_plan_id`：执行计划主键（由 Risk 或 Sim 输出后固化）
 
 这些字段需要在 Orders 的 `raw_payload`、最终订单事件与 Audit 事件中保持可见，以便后续归因/反事实。Orders payload 允许 extra 字段并入 `raw_payload` 的实现为此提供了兼容落点。
 
@@ -417,7 +417,7 @@ sequenceDiagram
 
 **用途**：估计期望收益、VaR/ES、成交概率、滑点分布等。金融工程中 MC 是常用工具，且通常需要方差缩减来提高效率。
 
-**基本 MC 估计**  
+**基本 MC 估计**
 对目标函数 \(g(X)\)，采样 \(X_i\sim p(x)\)：
 
 \[
@@ -426,7 +426,7 @@ sequenceDiagram
 
 复杂度：\(O(N)\)。
 
-**重要抽样（Importance Sampling, IS）**  
+**重要抽样（Importance Sampling, IS）**
 当关注“罕见事件”（如尾部亏损、极端滑点）时，直接 MC 方差很大。IS 用提议分布 \(q(x)\) 替换 \(p(x)\)，并用权重修正：
 
 \[
@@ -436,17 +436,17 @@ w(x)=\frac{p(x)}{q(x)}
 
 复杂度：仍为 \(O(N)\)，但有效样本数大幅提升取决于 \(q\) 的选取。
 
-**默认参数建议（交易路径）**  
-- `mc_paths=5k~20k`（同步）  
-- `is_enabled=true` 仅对“尾部指标/触发概率”开启  
+**默认参数建议（交易路径）**
+- `mc_paths=5k~20k`（同步）
+- `is_enabled=true` 仅对“尾部指标/触发概率”开启
 - `is_tilt_strength`：按近期波动/冲击模型自适应（避免权重爆炸）
 
-**数值稳定注意**  
-- 用 `log_w` 累积权重，最后再归一化（log-sum-exp）  
+**数值稳定注意**
+- 用 `log_w` 累积权重，最后再归一化（log-sum-exp）
 - 监控 `ESS = 1 / Σ \tilde{w}_i^2`，ESS 太低视为退化，触发降级/重采样或返回 `warnings`
 
-**同步 vs 异步**  
-- 同步：只跑“tail-aware 摘要”（EV、P(loss)、ES95 的近似）  
+**同步 vs 异步**
+- 同步：只跑“tail-aware 摘要”（EV、P(loss)、ES95 的近似）
 - 异步：跑更大样本并保存分布，用于校准与反事实
 
 ### Sequential MC / Particle Filter（在线状态估计）
@@ -469,18 +469,18 @@ w_t^{(i)} \propto w_{t-1}^{(i)}\cdot \frac{p(y_t|x_t^{(i)})p(x_t^{(i)}|x_{t-1}^{
 
 **复杂度**：每步 \(O(N)\)；含重采样通常仍为 \(O(N)\)。
 
-**权重退化与缓解**  
-- ESS 触发重采样（systematic / stratified）  
-- 加入 rejuvenation（MCMC move）或正则化粒子（regularized PF）  
+**权重退化与缓解**
+- ESS 触发重采样（systematic / stratified）
+- 加入 rejuvenation（MCMC move）或正则化粒子（regularized PF）
 - 采用更好的 proposal（例如局部线性化或 UKF proposal）降低退化风险
 
-**默认参数**  
-- 交易路径：`particle_n=0`（默认不跑，除非你有非常短的状态更新窗口且 CPU 充足）  
-- 异步/准实时（例如每秒状态更新）：`particle_n=256~2048`  
+**默认参数**
+- 交易路径：`particle_n=0`（默认不跑，除非你有非常短的状态更新窗口且 CPU 充足）
+- 异步/准实时（例如每秒状态更新）：`particle_n=256~2048`
 - 重采样阈值：`ess_ratio=0.5`
 
-**同步 vs 异步**  
-- 同步：只消费最近一次“已更新状态”（由后台异步 SMC 线程/任务更新并缓存）  
+**同步 vs 异步**
+- 同步：只消费最近一次“已更新状态”（由后台异步 SMC 线程/任务更新并缓存）
 - 异步：持续更新状态并写入 `state_snapshots`（可作为未来扩展表）
 
 ### t-Copula（尾部相关）
@@ -491,30 +491,30 @@ w_t^{(i)} \propto w_{t-1}^{(i)}\cdot \frac{p(y_t|x_t^{(i)})p(x_t^{(i)}|x_{t-1}^{
 
 **复杂度**：采样通常 \(O(N d^2)\)（Cholesky），若 d 小（典型 2~5）可接受；同步路径只需低维。
 
-**默认参数**  
-- `d=2~3`：价格回报、点差/深度因子、波动因子  
-- `nu=4~10`（自由度越小尾部越重）  
+**默认参数**
+- `d=2~3`：价格回报、点差/深度因子、波动因子
+- `nu=4~10`（自由度越小尾部越重）
 - `Sigma`：用滚动相关 + shrinkage
 
-**同步 vs 异步**  
-- 同步：读取已拟合参数（Risk/Sim 共享的 model registry）并采样  
+**同步 vs 异步**
+- 同步：读取已拟合参数（Risk/Sim 共享的 model registry）并采样
 - 异步：再拟合（MLE/IFM）并更新 `sim_models.params_json`
 
 ### 简化 ABM 与零智能订单簿（slippage/成交概率）
 
 **用途**：用简化 agent-based / zero-intelligence 的订单流模型近似短期成交概率、价格冲击与滑点分布。Santa Fe Institute 的连续双拍零智能模型提供了“用少量可测 order-flow 参数预测市场微观结构量”的强参考。
 
-**简化实现建议**（服务内可落地的版本）  
-- 状态：最佳 bid/ask、盘口深度桶、短期到达率（market/limit/cancel）  
-- 动作：你的执行策略（市价/限价/分片）  
+**简化实现建议**（服务内可落地的版本）
+- 状态：最佳 bid/ask、盘口深度桶、短期到达率（market/limit/cancel）
+- 动作：你的执行策略（市价/限价/分片）
 - 输出：`fill_prob(horizon)`, `slippage_dist`, `impact_curve`
 
 复杂度：\(O(T)\)（步进），步数 `abm_steps` 可控；同步路径用 `2k~10k steps` + coarse 粒度。
 
-**何时同步**：  
-- 退出非常紧急（horizon <= 30s）且你需要快速估计“限价是否能成交/会否被动错过”时。  
+**何时同步**：
+- 退出非常紧急（horizon <= 30s）且你需要快速估计“限价是否能成交/会否被动错过”时。
 
-**何时异步**：  
+**何时异步**：
 - 回测/校准/反事实，需要更细仿真与更长 horizon。
 
 ### Almgren–Chriss 最优执行模型（Execution Plan 的解析骨架）
@@ -531,8 +531,8 @@ w_t^{(i)} \propto w_{t-1}^{(i)}\cdot \frac{p(y_t|x_t^{(i)})p(x_t^{(i)}|x_{t-1}^{
 
 复杂度：若用解析解或凸优化，通常 \(O(K)\)~\(O(K^3)\)（K 为时间切片数）；同步路径 K 小（3~8）即可。
 
-**默认参数**  
-- `K=3`（同步），`K=8~20`（异步/离线）  
+**默认参数**
+- `K=3`（同步），`K=8~20`（异步/离线）
 - `lambda`（风险厌恶）：由 PayoffSpec 的 `objective` 与 `p_loss_max` 映射
 
 ### Exit Intent → Execution Plan 默认规则与 schema
@@ -616,12 +616,12 @@ w_t^{(i)} \propto w_{t-1}^{(i)}\cdot \frac{p(y_t|x_t^{(i)})p(x_t^{(i)}|x_{t-1}^{
 
 规则建议（可全部 feature flag 化）：
 
-1) **硬约束优先**：任何硬规则触发（max loss / position limit / cooldown guard）直接执行硬动作，不等待高精度仿真。  
-2) **执行方式选择**：  
-   - 若 `P(loss) > p_loss_max` 或 `ES_95 < es_pnl_min` → 提升紧急度：优先更激进（market 或更近的 limit、缩短 horizon、减少 slices）。  
-   - 若 `fill_prob(horizon) < fill_prob_min` → 避免“挂单不成交导致风险扩大”，选择更激进或增加 fallback。  
-3) **分片与数量（sizing）**：  
-   - 若预期滑点 ES 高 → 平均分片更小、更多 slices；但需考虑超时与错过风险。  
+1) **硬约束优先**：任何硬规则触发（max loss / position limit / cooldown guard）直接执行硬动作，不等待高精度仿真。
+2) **执行方式选择**：
+   - 若 `P(loss) > p_loss_max` 或 `ES_95 < es_pnl_min` → 提升紧急度：优先更激进（market 或更近的 limit、缩短 horizon、减少 slices）。
+   - 若 `fill_prob(horizon) < fill_prob_min` → 避免“挂单不成交导致风险扩大”，选择更激进或增加 fallback。
+3) **分片与数量（sizing）**：
+   - 若预期滑点 ES 高 → 平均分片更小、更多 slices；但需考虑超时与错过风险。
 4) **风险提示**：当仿真 `ESS` 过低/警告出现（模型失配、参数过旧、超时）→ 降级并在 decision_trace 写入 `sim_degraded`。
 
 ## Exit Intent 与 Execution Plan 分拆：改造设计与集成点
@@ -634,7 +634,7 @@ w_t^{(i)} \propto w_{t-1}^{(i)}\cdot \frac{p(y_t|x_t^{(i)})p(x_t^{(i)}|x_{t-1}^{
 
 建议将 Risk Service 的退出链路显式拆成两段：
 
-- **Exit Intent（为什么退出）**：策略信号/规则触发/人工干预等 → 形成意图对象，写库、写 trace  
+- **Exit Intent（为什么退出）**：策略信号/规则触发/人工干预等 → 形成意图对象，写库、写 trace
 - **Execution Plan（怎么退出）**：调用 Simulation Service 得到概率摘要 + 推荐 → 结合 guardrail 与策略偏好 → 生成执行计划 → 发往 Orders
 
 新增/调整 API（建议）：
@@ -652,8 +652,8 @@ Risk 路由组与服务基础结构在仓库中已有（如 evaluation/rules/met
 
 参照 `AsyncOrdersClient` 的实现方式（支持 base_url resolver、超时、重试），在 Risk 中新增 `SimulationClient`：
 
-- `estimate(trade_candidate, payoff_spec, timeout_ms)`：同步  
-- `create_run(...)/get_run(...)`：异步  
+- `estimate(trade_candidate, payoff_spec, timeout_ms)`：同步
+- `create_run(...)/get_run(...)`：异步
 
 并在 Risk 的关键路径（生成 ExecutionPlan 前）调用。
 
@@ -667,10 +667,10 @@ Orders 路由 `OrderSubmissionPayload` 已经 `extra="allow"` 并将 extra 写�
 
 在 `orders` 表上新增列（并同步到 `OrderRecord._COLUMN_MAP`）：
 
-- `decision_trace_id` TEXT NULL  
-- `sim_run_id` TEXT NULL  
-- `exec_plan_id` TEXT NULL  
-- `sim_summary` JSON/TEXT NULL（可选）  
+- `decision_trace_id` TEXT NULL
+- `sim_run_id` TEXT NULL
+- `exec_plan_id` TEXT NULL
+- `sim_summary` JSON/TEXT NULL（可选）
 
 模型位置：`src/orders/models.py`。
 
@@ -780,7 +780,7 @@ Audit 的 ingest/查询/AI 分析入口在 `src/audit_service/api.py`，可扩�
    - 底部展示按策略、标的、模板聚合的 dry-run 成效统计，用于决定是否关闭 dry-run、进入真实生效阶段。
 
 
-**热切换语义（hot-switch）**  
+**热切换语义（hot-switch）**
 - 对交易路径生效但需“配置快照化”：每次命中订单流时，都要在 `decision_trace` 中记录本次使用的配置快照摘要（配置组、模型版本、dry-run 状态、enabled 状态），避免“同一笔交易链路中途变动导致不可复现”。
 - `SIM_SERVICE_DRY_RUN` 与 `SIM_SERVICE_ENABLED` 必须可独立切换：
   - `DRY_RUN=true, ENABLED=false/true`：允许生成建议并写审计，但不影响真实下单。
@@ -884,11 +884,11 @@ def build_execution_plan(intent, candidate, config):
 
 建议把“因果归因”标准化为 **Decision Trace**（链式事件）：
 
-- `strategy_stage`: signal → order_request → (blocked/delegated/submitted)  
-- `risk_stage`: guardrail checks、exit_intent_recorded、plan_generated  
-- `sim_stage`: sim_run_started/finished、warnings、summary  
-- `orders_stage`: accepted/rejected、latency、fills  
-- `outcome_stage`: realized_pnl、slippage_actual、vs sim_pred  
+- `strategy_stage`: signal → order_request → (blocked/delegated/submitted)
+- `risk_stage`: guardrail checks、exit_intent_recorded、plan_generated
+- `sim_stage`: sim_run_started/finished、warnings、summary
+- `orders_stage`: accepted/rejected、latency、fills
+- `outcome_stage`: realized_pnl、slippage_actual、vs sim_pred
 
 这要求新增表（或在 audit_events.params 中结构化存储）：
 
@@ -945,36 +945,36 @@ flowchart TB
 
 #### 反事实 API（Audit 侧）
 
-- `POST /audit/counterfactual/jobs`  
-  输入：时间窗/策略/标的 + 需要切换的开关（例如 `SIM_SERVICE_ENABLED=false` 或某个 risk 阈值变化）  
+- `POST /audit/counterfactual/jobs`
+  输入：时间窗/策略/标的 + 需要切换的开关（例如 `SIM_SERVICE_ENABLED=false` 或某个 risk 阈值变化）
   输出：`job_id`
 
-- `GET /audit/counterfactual/jobs/{job_id}`  
+- `GET /audit/counterfactual/jobs/{job_id}`
   输出：状态、进度、结果引用
 
-- `GET /audit/counterfactual/jobs/{job_id}/result`  
+- `GET /audit/counterfactual/jobs/{job_id}/result`
   输出：ΔPnL 分布摘要（EV/Var/ES）、按归因维度分解（strategy vs guardrail vs sim vs exit）
 
 #### batch replay（离线）
 
-- 数据源：Orders（真实 fills）、Risk 决策链、Sim 模型参数  
-- 方法：对同一批历史决策（intent）重跑“如果关闭某开关/替换模板”会得到什么执行计划与预期分布；再用实际市场轨迹/简化价格模型生成“反事实 PnL 分布”。  
+- 数据源：Orders（真实 fills）、Risk 决策链、Sim 模型参数
+- 方法：对同一批历史决策（intent）重跑“如果关闭某开关/替换模板”会得到什么执行计划与预期分布；再用实际市场轨迹/简化价格模型生成“反事实 PnL 分布”。
 - 产物：`counterfactual_results`（分布摘要 + 不确定性区间）
 
 ### Audit AI 集成：消费 sim_runs/sim_results 的分析任务
 
 Audit 已有 AI analyze 入口（`POST /audit/ai/analyze`）与 `AuditAiService` 框架，可扩展以下模型/启发式：
 
-1) **异常检测（Anomaly Detection）**  
-   - 输入特征：`expected_slippage` vs `actual_slippage`、`fill_prob` vs `filled_in_horizon`、latency、订单拒绝原因、market regime（波动/点差）  
+1) **异常检测（Anomaly Detection）**
+   - 输入特征：`expected_slippage` vs `actual_slippage`、`fill_prob` vs `filled_in_horizon`、latency、订单拒绝原因、market regime（波动/点差）
    - 输出：异常分数、top contributors、建议动作（例如“降低 limit offset”“增大 fallback aggressiveness”）
 
-2) **校准漂移检测（Calibration Drift）**  
-   - 对 `fill_prob`、`p_loss` 等概率输出计算滚动 Brier score 与可靠性曲线（reliability diagram）  
+2) **校准漂移检测（Calibration Drift）**
+   - 对 `fill_prob`、`p_loss` 等概率输出计算滚动 Brier score 与可靠性曲线（reliability diagram）
    - 漂移触发：自动创建 issue（Audit issues）并建议回滚模型版本或降低同步预算
 
-3) **因果归因（Causal Attribution）**  
-   - 目标：将收益/损失分解到 `strategy decision`、`guardrail blocks`、`sim-induced plan changes`、`execution outcomes`  
+3) **因果归因（Causal Attribution）**
+   - 目标：将收益/损失分解到 `strategy decision`、`guardrail blocks`、`sim-induced plan changes`、`execution outcomes`
    - 方法：以 decision_trace 为因果图骨架，结合反事实 job 的 ΔPnL 作为估计量
 
 UI 输出（示例 widget）：
@@ -1023,97 +1023,97 @@ UI 输出（示例 widget）：
 
 ### 需要新增/修改的关键文件清单（以仓库路径为准）
 
-**后端新增（Simulation Service）**  
-- `src/sim_service/application.py`：FastAPI app、依赖注入、注册/健康检查（参照其他 service application）  
-- `src/sim_service/api.py`：`/sim/estimate`、`/sim/runs`、`/sim/templates` 等  
-- `src/sim_service/schemas.py`：TradeCandidate/PayoffSpec/SimResult/ExecutionPlan（你要求的接口契约）  
-- `src/sim_service/engine/`：mc.py、importance_sampling.py、smc.py、tcopula.py、abm.py、almgren_chriss.py  
-- `src/sim_service/repository.py` + migration：sim_runs/sim_results/exec_plans/decision_traces  
-- `docker/Dockerfile.sim`（仿照 `docker/Dockerfile.orders` / `docker/Dockerfile.risk`）  
-- `config/sim_service.env.example`（仿照 `config/orders_service.env.example`）  
-- `scripts/env/generate_sim_env.py`（仿照 `scripts/env/generate_orders_env.py`）  
-- `public/docker-compose.yml` 增加 sim service（现有 compose 文件存在）  
+**后端新增（Simulation Service）**
+- `src/sim_service/application.py`：FastAPI app、依赖注入、注册/健康检查（参照其他 service application）
+- `src/sim_service/api.py`：`/sim/estimate`、`/sim/runs`、`/sim/templates` 等
+- `src/sim_service/schemas.py`：TradeCandidate/PayoffSpec/SimResult/ExecutionPlan（你要求的接口契约）
+- `src/sim_service/engine/`：mc.py、importance_sampling.py、smc.py、tcopula.py、abm.py、almgren_chriss.py
+- `src/sim_service/repository.py` + migration：sim_runs/sim_results/exec_plans/decision_traces
+- `docker/Dockerfile.sim`（仿照 `docker/Dockerfile.orders` / `docker/Dockerfile.risk`）
+- `config/sim_service.env.example`（仿照 `config/orders_service.env.example`）
+- `scripts/env/generate_sim_env.py`（仿照 `scripts/env/generate_orders_env.py`）
+- `public/docker-compose.yml` 增加 sim service（现有 compose 文件存在）
 
-**Risk Service 修改**  
-- 新增 `src/risk_service/sim_client.py`（类 AsyncOrdersClient 的结构）  
-- 修改 `src/risk_service/service.py`：Exit Intent → Plan → Orders；写 decision_trace；保存 exec_plan  
-- 修改/新增 `src/risk_service/routes/exit_*.py`（或在现有 routes 中加端点）  
+**Risk Service 修改**
+- 新增 `src/risk_service/sim_client.py`（类 AsyncOrdersClient 的结构）
+- 修改 `src/risk_service/service.py`：Exit Intent → Plan → Orders；写 decision_trace；保存 exec_plan
+- 修改/新增 `src/risk_service/routes/exit_*.py`（或在现有 routes 中加端点）
 
-**Strategy 修改**  
-- 修改 `src/strategy/orders_client.py`：`OrderSubmissionRequest` 增加可选字段并在 `as_payload()` 输出；delegate exit intent 时携带 `decision_trace_id`（若已生成）  
-- `src/strategy/resources.py`：注入/装配新增 client（若策略侧也需要调用 sim viewer 可选）  
+**Strategy 修改**
+- 修改 `src/strategy/orders_client.py`：`OrderSubmissionRequest` 增加可选字段并在 `as_payload()` 输出；delegate exit intent 时携带 `decision_trace_id`（若已生成）
+- `src/strategy/resources.py`：注入/装配新增 client（若策略侧也需要调用 sim viewer 可选）
 
-**主程序（配置中心）修改**  
-- 新增/修改 `src/server` 下的配置中心路由：提供 `GET/PUT /config/order-flow`、`POST /config/order-flow/validate`、`POST /config/order-flow/dry-run`  
-- 新增主程序配置模型：承载跨服务 Order Flow Studio 配置、配置组启停、`SIM_SERVICE_DRY_RUN` 与 `SIM_SERVICE_ENABLED` 统一管理  
-- 增加配置分发/快照逻辑：为 Risk、Simulation、Orders 提供可追踪的配置快照摘要  
+**主程序（配置中心）修改**
+- 新增/修改 `src/server` 下的配置中心路由：提供 `GET/PUT /config/order-flow`、`POST /config/order-flow/validate`、`POST /config/order-flow/dry-run`
+- 新增主程序配置模型：承载跨服务 Order Flow Studio 配置、配置组启停、`SIM_SERVICE_DRY_RUN` 与 `SIM_SERVICE_ENABLED` 统一管理
+- 增加配置分发/快照逻辑：为 Risk、Simulation、Orders 提供可追踪的配置快照摘要
 
-**Orders 修改（Phase 2）**  
-- `src/orders/models.py`：`OrderRecord` 增列映射与序列化（DB migration 同步）  
-- `src/orders/routes/orders.py`：payload 显式字段（可先不做，依赖 extra→raw_payload 过渡）  
-- `src/orders/repository.py`、`src/orders/service.py`：查询过滤支持新字段（可选）  
+**Orders 修改（Phase 2）**
+- `src/orders/models.py`：`OrderRecord` 增列映射与序列化（DB migration 同步）
+- `src/orders/routes/orders.py`：payload 显式字段（可先不做，依赖 extra→raw_payload 过渡）
+- `src/orders/repository.py`、`src/orders/service.py`：查询过滤支持新字段（可选）
 
-**Audit 修改**  
-- `src/audit_service/api.py`：新增 sim_runs/exec_plans/decision_traces/counterfactual API；AI analyze 接入新特征  
-- `src/audit_service/repository.py`：新增查询与写入逻辑  
+**Audit 修改**
+- `src/audit_service/api.py`：新增 sim_runs/exec_plans/decision_traces/counterfactual API；AI analyze 接入新特征
+- `src/audit_service/repository.py`：新增查询与写入逻辑
 - `src/audit_service/ai.py`：新增异常/漂移/归因模块（若存在对应文件）
 
-**前端修改（frontend）**  
-- 新增页面与组件：DecisionFlowEditor、SimRunViewer、CounterfactualPanel、FeatureFlagAdmin  
-- 对接后端：Risk/Audit/Sim API  
+**前端修改（frontend）**
+- 新增页面与组件：DecisionFlowEditor、SimRunViewer、CounterfactualPanel、FeatureFlagAdmin
+- 对接后端：Risk/Audit/Sim API
 
 ### 测试策略（unit / integration / e2e）
 
-- Unit：  
-  - Sim engine 各算法：固定随机种子回归（输出分布摘要稳定）  
-  - schema 校验：pydantic/类型边界  
-- Integration：  
-  - Risk↔Sim：mock Sim 返回/超时，验证降级路径与 trace 记录  
-  - Risk↔Orders：带 `exec_plan_id` 下单，Orders 端 raw_payload/列写入一致  
-- E2E：  
+- Unit：
+  - Sim engine 各算法：固定随机种子回归（输出分布摘要稳定）
+  - schema 校验：pydantic/类型边界
+- Integration：
+  - Risk↔Sim：mock Sim 返回/超时，验证降级路径与 trace 记录
+  - Risk↔Orders：带 `exec_plan_id` 下单，Orders 端 raw_payload/列写入一致
+- E2E：
   - 从 Strategy exit intent → Risk plan → Orders fills → Audit trace → Counterfactual job 全链路 smoke
 
 ### 监控与校准（Brier score、回测、报警）
 
-- 在线：  
-  - stage latency（sim/risk/orders）  
-  - sim degraded rate（timeout/ess_low）  
-- 校准：  
-  - Brier score（如 `fill_prob_30s`）与可靠性曲线（每周/每月）  
-  - VaR/ES coverage（预测 95% 置信下实际落在尾部的比例）  
-- 报警：  
+- 在线：
+  - stage latency（sim/risk/orders）
+  - sim degraded rate（timeout/ess_low）
+- 校准：
+  - Brier score（如 `fill_prob_30s`）与可靠性曲线（每周/每月）
+  - VaR/ES coverage（预测 95% 置信下实际落在尾部的比例）
+- 报警：
   - Brier/coverage 漂移超过阈值 → 自动降级到 `SIM_SERVICE_ENABLED=false` 或回滚模型版本
 
 ### developer onboarding：写入 `agent.md`（新文件，根目录）
 
 建议在 `agent.md` 中加入以下内容（要点清单）：
 
-1) **构建与运行**  
-   - `docker build -f docker/Dockerfile.sim ...`  
-   - `scripts/env/generate_sim_env.py` 生成 `.env.sim`（对齐 orders env 生成方式）  
-   - `docker compose -f public/docker-compose.yml up algo-trader-sim`  
+1) **构建与运行**
+   - `docker build -f docker/Dockerfile.sim ...`
+   - `scripts/env/generate_sim_env.py` 生成 `.env.sim`（对齐 orders env 生成方式）
+   - `docker compose -f public/docker-compose.yml up algo-trader-sim`
 
-2) **服务注册与发现**  
-   - 说明如何通过 `RedisServiceDiscovery` 注册服务名、health_url、ttl  
-   - 如何在 Risk 中配置 resolver（Sim base_url 自动解析）  
+2) **服务注册与发现**
+   - 说明如何通过 `RedisServiceDiscovery` 注册服务名、health_url、ttl
+   - 如何在 Risk 中配置 resolver（Sim base_url 自动解析）
 
-3) **健康检查**  
-   - `/healthz`、`/readyz` 的依赖判定  
+3) **健康检查**
+   - `/healthz`、`/readyz` 的依赖判定
    - 本地排障：Redis/DB 不通时的日志关键字
 
-4) **日志格式**  
-   - 强制字段：`correlation_id/decision_trace_id/sim_run_id/exec_plan_id`  
+4) **日志格式**
+   - 强制字段：`correlation_id/decision_trace_id/sim_run_id/exec_plan_id`
    - 采样率与敏感信息脱敏规则（如 account）
 
-5) **CI/CD 注意事项**  
-   - 单元测试命令、lint、镜像发布（仿照现有 services）  
+5) **CI/CD 注意事项**
+   - 单元测试命令、lint、镜像发布（仿照现有 services）
    - feature flags 默认关闭，避免未配置就上交易路径
 
-6) **文档同步职责**  
+6) **文档同步职责**
    - 涉及跨模块前后端规格的变更，必须同步更新 `docs/specification.md`
    - 涉及运行环境、脚本、容器、日志、服务发现的公共约定，必须同步更新 `agent.md`
 
-7) **容器本地运行约定**  
+7) **容器本地运行约定**
    - 说明本地环境采用 Docker 容器挂载项目目录的方式运行
    - 说明启动阶段如何自动生成 env，并自动替换容器名/容器内访问地址
    - 说明新服务如何接入主程序转发、服务发现、日志目录与统一启动脚本
@@ -1124,27 +1124,27 @@ UI 输出（示例 widget）：
 
 ### 本次检视的仓库文件与入口（按路径）
 
-- `src/strategy/orders_client.py`：`StrategyOrderExecutor`/`AsyncOrdersClient`/`OrderSubmissionRequest`/`OrdersEventBridge`（策略下单、退出委派、事件订阅）  
-- `src/strategy/resources.py`：装配与注入（含 `create_exit_intent` 相关注入点）  
-- `src/risk_service/routes/evaluation.py`：`/risk/evaluate/order`、`/risk/evaluate/position`  
-- `src/risk_service/service.py`：`RiskService`（含退出相关运行态、动作→订单的派发逻辑）  
-- `src/orders/routes/orders.py`：`GET/POST /orders`、取消/同步等 APIs  
-- `src/orders/models.py`：`OrderRecord`/`OrderFillRecord`/`OrderQuery`（订单持久化模型）  
-- `src/audit_service/api.py`：审计 ingest、funnel、events、AI analyze、toolbox 等  
-- `src/common/discovery.py`、`src/server/discovery.py`：服务发现/注册  
-- `public/docker-compose.yml`：本地 compose 入口  
-- `config/orders_service.env.example`、`scripts/env/generate_orders_env.py`：env 例子与生成脚本参考  
-- `frontend/package.json`、`scripts/run/frontend.sh`：前端工程与运行脚本  
-- `agents.md`：现有 agent 指南入口（建议新增 `agent.md`）  
-- `docs/modules/order_flow_and_responsibility.md`、`docs/exit_engine_design.md`：架构/职责/退出引擎设计文档  
+- `src/strategy/orders_client.py`：`StrategyOrderExecutor`/`AsyncOrdersClient`/`OrderSubmissionRequest`/`OrdersEventBridge`（策略下单、退出委派、事件订阅）
+- `src/strategy/resources.py`：装配与注入（含 `create_exit_intent` 相关注入点）
+- `src/risk_service/routes/evaluation.py`：`/risk/evaluate/order`、`/risk/evaluate/position`
+- `src/risk_service/service.py`：`RiskService`（含退出相关运行态、动作→订单的派发逻辑）
+- `src/orders/routes/orders.py`：`GET/POST /orders`、取消/同步等 APIs
+- `src/orders/models.py`：`OrderRecord`/`OrderFillRecord`/`OrderQuery`（订单持久化模型）
+- `src/audit_service/api.py`：审计 ingest、funnel、events、AI analyze、toolbox 等
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/discovery.py`、`src/server/discovery.py`：服务发现/注册
+- `public/docker-compose.yml`：本地 compose 入口
+- `config/orders_service.env.example`、`scripts/env/generate_orders_env.py`：env 例子与生成脚本参考
+- `frontend/package.json`、`scripts/run/frontend.sh`：前端工程与运行脚本
+- `agents.md`：现有 agent 指南入口（建议新增 `agent.md`）
+- `docs/modules/order_flow_and_responsibility.md`、`docs/exit_engine_design.md`：架构/职责/退出引擎设计文档
 
 ### 外部关键参考来源（论文/官方站点优先）
 
-- Paul Glasserman，《Monte Carlo Methods in Financial Engineering》（Springer）  
-- P. W. Glynn 与 D. L. Iglehart，“Importance Sampling for Stochastic Simulation”（Stanford 页面含 PDF）  
-- N. J. Gordon、D. J. Salmond、A. F. M. Smith，1993 bootstrap/particle filter 原始论文 PDF  
-- Stefano Demarta 与 Alexander J. McNeil，“The t Copula and Related Copulas”（ETH 研究收藏条目）  
-- Robert Almgren 与 Neil Chriss，“Optimal execution of portfolio transactions”（Journal of Risk 页面）  
-- Santa Fe Institute，零智能订单簿/连续双拍模型 working paper（含 PDF）  
+- Paul Glasserman，《Monte Carlo Methods in Financial Engineering》（Springer）
+- P. W. Glynn 与 D. L. Iglehart，“Importance Sampling for Stochastic Simulation”（Stanford 页面含 PDF）
+- N. J. Gordon、D. J. Salmond、A. F. M. Smith，1993 bootstrap/particle filter 原始论文 PDF
+- Stefano Demarta 与 Alexander J. McNeil，“The t Copula and Related Copulas”（ETH 研究收藏条目）
+- Robert Almgren 与 Neil Chriss，“Optimal execution of portfolio transactions”（Journal of Risk 页面）
+- Santa Fe Institute，零智能订单簿/连续双拍模型 working paper（含 PDF）
 
 （如你希望补充中文资源：可在下一轮把你常用的中文教材/讲义、或 CNKI/高校课件链接给我，我可以按同样“契约—实现—校准”的框架把术语、公式与工程参数默认值进一步本地化。）

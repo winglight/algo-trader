@@ -13,7 +13,6 @@ LOCAL_CONFIG_DIR="${TMP_DIR}/config"
 DO_BUILD=1
 DO_PULL=0
 FORCE_RECREATE=1
-WITH_AGENTS=0
 
 usage() {
   cat <<EOF
@@ -25,7 +24,6 @@ Options:
   --pull             Pull base layers when building
   --force-recreate   Force recreate containers (default)
   --no-recreate      Do not force recreate containers
-  --with-agents      Include the optional agents service profile
   -h, --help         Show this help
 EOF
 }
@@ -37,17 +35,12 @@ for arg in "$@"; do
     --pull) DO_PULL=1 ;;
     --no-recreate) FORCE_RECREATE=0 ;;
     --force-recreate) FORCE_RECREATE=1 ;;
-    --with-agents) WITH_AGENTS=1 ;;
     -h|--help) usage; exit 0 ;;
   esac
 done
 
 compose_cmd() {
-  if [ "$WITH_AGENTS" -eq 1 ]; then
-    docker compose --profile agents -f "$COMPOSE_BASE" "$@"
-  else
-    docker compose -f "$COMPOSE_BASE" "$@"
-  fi
+  docker compose -f "$COMPOSE_BASE" "$@"
 }
 
 require_cmd() {
@@ -100,10 +93,8 @@ generate_service_envs() {
     generate_risk_env.py
     generate_sim_env.py
     generate_strategy_env.py
-    generate_strategy_studio_service_env.py
     generate_service_watchdog_env.py
     generate_strategy_spec_service_env.py
-    generate_agents_service_env.py
     generate_ai_model_ops_env.py
     generate_news_service_env.py
     generate_optimizer_env.py
@@ -128,9 +119,7 @@ generate_service_envs() {
     risk_service.env
     sim_service.env
     strategy_service.env
-    strategy_studio_service.env
     strategy_spec_service.env
-    agents_service.env
     optimizer_service.env
     service_watchdog.env
   )
@@ -212,17 +201,9 @@ copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "
 wait_container "algo-trader-audit" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-audit" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/audit_service.env" "algo-trader-audit" "/app/config/audit_service.env"
-wait_container "algo-trader-strategy-studio" || true
-copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy-studio" "/app/.env"
-copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_studio_service.env" "algo-trader-strategy-studio" "/app/config/strategy_studio_service.env"
 wait_container "algo-trader-strategy-spec" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy-spec" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_spec_service.env" "algo-trader-strategy-spec" "/app/config/strategy_spec_service.env"
-if [ "$WITH_AGENTS" -eq 1 ]; then
-  wait_container "algo-trader-agents" || true
-  copy_or_warn "${LOCAL_ENV}" "algo-trader-agents" "/app/.env"
-  copy_or_warn "${LOCAL_CONFIG_DIR}/agents_service.env" "algo-trader-agents" "/app/config/agents_service.env"
-fi
 
 echo "Starting containers"
 compose_cmd start

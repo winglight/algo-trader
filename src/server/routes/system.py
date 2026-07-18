@@ -15,8 +15,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 import httpx
 from pydantic import BaseModel
 
-from src.common.env_shared import load_env_file
-from src.common.ib_gateway import IBGatewaySettings
+from ati_shared_sdk.common.env_shared import load_env_file
+from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
 from src.server.documentation import ServiceDocsAggregator
 from src.server.logs import (
     AggregateLogReader,

@@ -19,8 +19,8 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
-from src.database.engine import create_async_engine
-from src.database.settings import DatabaseSettings
+from ati_shared_sdk.database.engine import create_async_engine
+from ati_shared_sdk.database.settings import DatabaseSettings
 
 
 async def check_connection(mariadb_url: Optional[str] = None) -> None:

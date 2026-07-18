@@ -303,7 +303,7 @@
 建议新增：
 
 ```text
-src/strategy_studio_service/ui/
+cloud/backend/src/strategy_studio_service/ui/
   registry_service.py
   config_schema_service.py
   binding_resolution_service.py
@@ -591,7 +591,7 @@ src/strategy_studio_service/ui/
 新增模块建议：
 
 ```text
-src/strategy_studio_service/runtime/
+cloud/backend/src/strategy_studio_service/runtime/
   streaming/
     scheduler.py
     state_store.py

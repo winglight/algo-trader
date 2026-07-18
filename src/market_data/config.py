@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping
 
-from src.common.env_shared import parse_env_file
+from ati_shared_sdk.common.env_shared import parse_env_file
 
 __all__ = [
     "MarketDataApiSettings",

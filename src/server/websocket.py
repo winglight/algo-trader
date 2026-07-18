@@ -1225,6 +1225,6 @@ def _filter_unsubscribed_market_targets(
 
 if TYPE_CHECKING:  # pragma: no cover - used only for type checking
     if find_spec("redis_client") is not None:
-        from redis_client.manager import RedisClientManager
+        from ati_shared_sdk.redis_client.manager import RedisClientManager
     else:  # pragma: no cover - fallback when executed as part of the src package
-        from src.redis_client.manager import RedisClientManager
+        from ati_shared_sdk.redis_client.manager import RedisClientManager

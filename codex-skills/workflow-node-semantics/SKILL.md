@@ -14,7 +14,7 @@ If behavior affects whether a signal is emitted, changed, blocked, degraded, siz
 ## Required Workflow
 
 1. Identify the rule surface: signal, risk, exit, sizing, execution, data quality, attribution, or telemetry.
-2. Locate the node contract in `src/strategy_studio_service/schemas.py`, `builtin_nodes.py`, and `workflow_engine.py`.
+2. Locate the node contract in `cloud/backend/src/strategy_studio_service/schemas.py`, `builtin_nodes.py`, and `workflow_engine.py`.
 3. Verify local Studio, cloud/Strategy Spec runtime, backtest, and simulation paths use the same node config fields and shared evaluator.
 4. If a runner has a shortcut, move the business decision into shared semantics or make the runner call the same node/evaluator. Keep runner-only code limited to orchestration, I/O, replay, persistence, and telemetry.
 5. Add tests that fail if one path ignores a node field or implements a different rule.
@@ -34,12 +34,12 @@ Read `references/algo-trader-node-semantics.md` before making non-trivial change
 
 Use these repository anchors first:
 
-- `src/strategy_studio_service/workflow_engine.py` for canonical node execution.
-- `src/strategy_studio_service/builtin_nodes.py` for node definitions exposed by the framework wrapper.
-- `src/strategy_studio_service/schemas.py` for node contracts, binding paths, and spec serialization.
-- `src/risk/pre_entry.py`, `src/common/ee_engine.py`, and `src/common/risk_ee_spec.py` for shared rule semantics.
+- `cloud/backend/src/strategy_studio_service/workflow_engine.py` for canonical node execution.
+- `cloud/backend/src/strategy_studio_service/builtin_nodes.py` for node definitions exposed by the framework wrapper.
+- `cloud/backend/src/strategy_studio_service/schemas.py` for node contracts, binding paths, and spec serialization.
+- `src/risk/pre_entry.py`, `packages/ati-shared-sdk/src/ati_shared_sdk/common/ee_engine.py`, and `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_ee_spec.py` for shared rule semantics.
 - `src/strategy_spec_service/service.py` for live Strategy Spec orchestration; business rules here should be node-backed.
-- `src/strategy_studio_service/backtest_runner.py` and `src/strategy_studio_service/simulation_runner.py` for replay paths that must not drift from live node semantics.
+- `cloud/backend/src/strategy_studio_service/backtest_runner.py` and `cloud/backend/src/strategy_studio_service/simulation_runner.py` for replay paths that must not drift from live node semantics.
 
 ## Review Checklist
 

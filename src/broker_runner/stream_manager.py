@@ -9,8 +9,8 @@ from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable
 from uuid import uuid4
 
-from src.common.broker.dto import dataclass_to_payload
-from src.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.common.broker.dto import dataclass_to_payload
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 
 LOGGER = logging.getLogger(__name__)

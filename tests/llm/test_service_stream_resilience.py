@@ -11,8 +11,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-import src.llm.service as llm_service_module
-from src.llm.service import (
+import ati_shared_sdk.llm.service as llm_service_module
+from ati_shared_sdk.llm.service import (
     LlmProviderConfig,
     LlmPromptTemplate,
     LlmProviderUnavailableError,
@@ -610,7 +610,7 @@ async def test_request_chat_completion_raises_terminal_error_payload(
     monkeypatch.setattr(httpx, "AsyncClient", _TerminalErrorClient)
     async def _sleep(*_args, **_kwargs) -> None:
         return None
-    monkeypatch.setattr("src.llm.service.asyncio.sleep", _sleep)
+    monkeypatch.setattr("ati_shared_sdk.llm.service.asyncio.sleep", _sleep)
 
     with pytest.raises(RuntimeError, match="No valid response found for provider=chatgpt"):
         await _request_chat_completion(
@@ -757,7 +757,7 @@ async def test_request_chat_completion_waits_before_retrying_temporary_provider_
         sleeps.append(seconds)
 
     monkeypatch.setattr(httpx, "AsyncClient", _UnavailableThenSuccessClient)
-    monkeypatch.setattr("src.llm.service.asyncio.sleep", _sleep)
+    monkeypatch.setattr("ati_shared_sdk.llm.service.asyncio.sleep", _sleep)
 
     result, _ = await _request_chat_completion(
         config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),

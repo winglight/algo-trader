@@ -36,7 +36,6 @@ DEFAULT_GENERATORS: tuple[str, ...] = (
     "generate_risk_env.py",
     "generate_sim_env.py",
     "generate_strategy_env.py",
-    "generate_strategy_studio_service_env.py",
     "generate_service_watchdog_env.py",
 )
 
@@ -54,7 +53,6 @@ GENERATOR_OUTPUTS: dict[str, str] = {
     "generate_risk_env.py": "config/risk_service.env",
     "generate_sim_env.py": "config/sim_service.env",
     "generate_strategy_env.py": "config/strategy_service.env",
-    "generate_strategy_studio_service_env.py": "config/strategy_studio_service.env",
     "generate_service_watchdog_env.py": "config/service_watchdog.env",
 }
 

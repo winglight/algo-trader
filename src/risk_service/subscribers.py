@@ -8,8 +8,8 @@ import logging
 import math
 from typing import Iterable, Mapping, Sequence
 
-from src.common.market_hours import is_market_open, next_market_open
-from src.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from src.risk.engine import PositionRiskContext
 from src.risk.models import RiskRule
 from .config import RiskServiceSettings

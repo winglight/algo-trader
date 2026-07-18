@@ -10,8 +10,8 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from src.common.schemas import ExitSignal as RuntimeExitSignal
-from src.common.schemas import OrderIntent as RuntimeOrderIntent
+from ati_shared_sdk.common.schemas import ExitSignal as RuntimeExitSignal
+from ati_shared_sdk.common.schemas import OrderIntent as RuntimeOrderIntent
 from src.server.orders import (
     OrderCommandResponse,
     OrderExecutionResultPayload,

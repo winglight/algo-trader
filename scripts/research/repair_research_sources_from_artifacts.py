@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.database import DatabaseSettings, create_async_engine, create_session_factory  # noqa: E402
+from ati_shared_sdk.database import DatabaseSettings, create_async_engine, create_session_factory  # noqa: E402
 
 SOURCE_TABLE = "studio_strategy_sources"
 EVALUATION_TABLE = "studio_strategy_ai_evaluations"

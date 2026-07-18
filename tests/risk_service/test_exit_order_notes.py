@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel, RiskRule
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService

@@ -19,8 +19,8 @@ from .schedule import StrategySchedule
 from .screener_repository import ScreenerResultRepository
 from .watchlist_repository import WatchlistRepository
 from .repository import StrategyRepository
-from src.common.market_data.api import MarketDataServiceClient
-from src.redis_client.pubsub import PubSubChannel
+from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 LOGGER = logging.getLogger(__name__)
 

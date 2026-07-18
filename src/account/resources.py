@@ -5,14 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Mapping
 
-from src.app_logging.config import LoggingConfig
-from src.common.broker import BrokerClientSupervisor, BrokerRunnerClient
-from src.queue_manager.queue import TaskQueue
-from src.redis_client.manager import RedisClientManager
+from ati_shared_sdk.app_logging.config import LoggingConfig
+from ati_shared_sdk.common.broker import BrokerClientSupervisor, BrokerRunnerClient
+from ati_shared_sdk.queue_manager.queue import TaskQueue
+from ati_shared_sdk.redis_client.manager import RedisClientManager
 
 if TYPE_CHECKING:  # pragma: no cover - for type hints only
-    from src.database.engine import AsyncEngine
-    from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+    from ati_shared_sdk.database.engine import AsyncEngine
+    from ati_shared_sdk.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 
 __all__ = ["AccountServiceResources"]
 

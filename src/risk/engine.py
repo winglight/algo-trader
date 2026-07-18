@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Mapping, Sequence
 
-from src.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide
 from .config import RiskEngineSettings
 from .models import (
     AtrTrailingConfig,

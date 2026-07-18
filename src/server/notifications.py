@@ -13,14 +13,14 @@ from typing import Any, Iterable, Mapping, Sequence, TYPE_CHECKING
 from uuid import uuid4
 
 if find_spec("database") is not None:  # pragma: no cover - optional package layout
-    from database import BaseRepository
+    from ati_shared_sdk.database import BaseRepository
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.database import BaseRepository
+    from ati_shared_sdk.database import BaseRepository
 
 if find_spec("redis_client") is not None:  # pragma: no cover - optional package layout
-    from redis_client.manager import RedisClientManager
+    from ati_shared_sdk.redis_client.manager import RedisClientManager
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.redis_client.manager import RedisClientManager
+    from ati_shared_sdk.redis_client.manager import RedisClientManager
 
 __all__ = [
     "Notification",

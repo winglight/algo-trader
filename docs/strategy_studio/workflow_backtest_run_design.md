@@ -22,7 +22,7 @@ Only StrategySpec V2 workflows are in scope. Legacy strategy classes, non-spec s
   - `orderSpec`
   - `simulationSpec`
   - `executionWiringSpec`
-- Offline EE V2 evaluation is available through `src/common/ee_engine.py`.
+- Offline EE V2 evaluation is available through `packages/ati-shared-sdk/src/ati_shared_sdk/common/ee_engine.py`.
 
 ## Runtime Model
 
@@ -68,7 +68,7 @@ Add a Studio Backtest module under `strategy_studio_service` so Cloud Studio kee
 Recommended backend layout:
 
 ```text
-src/strategy_studio_service/
+cloud/backend/src/strategy_studio_service/
   backtest_schemas.py
   backtest_repository.py
   backtest_runner.py
@@ -77,7 +77,7 @@ src/strategy_studio_service/
   backtest_api.py
 ```
 
-The module may reuse common helpers from `src/common`, `src/market_data/storage`, and the existing report shapes, but it should remain self-contained inside `strategy_studio_service`.
+The module may reuse common helpers from `packages/ati-shared-sdk/src/ati_shared_sdk/common`, `src/market_data/storage`, and the existing report shapes, but it should remain self-contained inside `strategy_studio_service`.
 
 Reason: Cloud Studio is a separately deployable service. Its backtest runtime needs explicit connectors for historical data and object storage rather than assumptions about local account/orders/market-data services.
 

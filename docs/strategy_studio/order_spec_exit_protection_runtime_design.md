@@ -90,7 +90,7 @@ Orders Service 不负责：
 云端 Studio 的 backtest / simulation runtime 负责：
 
 - 加载 workflow package 中的 `runtimeSpecs.orderSpec`。
-- 调用 `src/common/order_runner` 中的通用 planner 和价格计算逻辑。
+- 调用 `packages/ati-shared-sdk/src/ati_shared_sdk/common/order_runner` 中的通用 planner 和价格计算逻辑。
 - 用模拟成交适配器替代真实 Orders service。
 - 在回测 / 仿真事件中记录与 live runtime 相同的 `exec_plan_id`、`order_spec_id`、attempt、limit price、allowed slippage、fallback 等字段。
 
@@ -342,14 +342,14 @@ Order Runner 接收统一退出意图，而不是接收策略私有对象：
 
 ## 8. 与现有代码的集成点
 
-### 8.1 `src/common`
+### 8.1 `packages/ati-shared-sdk/src/ati_shared_sdk/common`
 
 新增通用 order runner 模块，建议路径：
 
-- `src/common/order_runner/spec.py`
-- `src/common/order_runner/planner.py`
-- `src/common/order_runner/state_machine.py`
-- `src/common/order_runner/types.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/order_runner/spec.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/order_runner/planner.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/order_runner/state_machine.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/order_runner/types.py`
 
 职责：
 
@@ -383,7 +383,7 @@ Orders 服务保持薄执行层：
 - 保证 `raw_payload.metadata` 持久化执行字段。
 - 支持按 `exec_plan_id`、`decision_trace_id`、`position_group_id` 查询活动订单。
 
-### 8.4 `src/common/schemas/runtime_objects.py`
+### 8.4 `packages/ati-shared-sdk/src/ati_shared_sdk/common/schemas/runtime_objects.py`
 
 当前 `OrderIntent.order_type` 允许 `stop` / `stop_limit`。在本设计下：
 
@@ -395,15 +395,15 @@ Orders 服务保持薄执行层：
 
 建议集成点：
 
-- `src/strategy_studio_service/backtest_runner.py`
-- `src/strategy_studio_service/simulation_runner.py`
-- `src/strategy_studio_service/monte_carlo_runner.py`
-- `src/common/simulation_model.py`
+- `cloud/backend/src/strategy_studio_service/backtest_runner.py`
+- `cloud/backend/src/strategy_studio_service/simulation_runner.py`
+- `cloud/backend/src/strategy_studio_service/monte_carlo_runner.py`
+- `packages/ati-shared-sdk/src/ati_shared_sdk/common/simulation_model.py`
 
 集成原则：
 
 1. Backtest / simulation 从 workflow 的 `runtimeSpecs.orderSpec` 获取 `exitProtection`。
-2. Backtest / simulation 调用 `src/common/order_runner.planner` 生成 execution plan。
+2. Backtest / simulation 调用 `packages/ati-shared-sdk/src/ati_shared_sdk/common/order_runner.planner` 生成 execution plan。
 3. Backtest / simulation 不调用 Orders service，不提交真实订单。
 4. Backtest fill model 使用 planner 输出的 limit price、attempt timeout、widen ticks 和 fallback policy 来模拟成交。
 5. Simulation model 使用同一 execution plan 注入延迟、滑点、拒单、未成交和 fast market 场景。
@@ -471,7 +471,7 @@ Order spec validation 必须新增以下规则：
 
 任务：
 
-1. 新增 `src/common/order_runner` 包。
+1. 新增 `packages/ati-shared-sdk/src/ati_shared_sdk/common/order_runner` 包。
 2. 定义 `OrderRunnerSpec`、`ExitExecutionIntent`、`ExecutionPlan`、`ExecutionAttempt`、`ExecutionResult`。
 3. 实现 order spec validation。
 4. 实现 LONG/SHORT 的 pre-exit price、initial limit、retry widening 计算。
@@ -585,7 +585,7 @@ Order spec validation 必须新增以下规则：
 
 已完成并通过目标测试：
 
-- Phase 1：通用 `src.common.order_runner` spec 校验、execution planner、state-machine 基础模型。
+- Phase 1：通用 `ati_shared_sdk.common.order_runner` spec 校验、execution planner、state-machine 基础模型。
 - Phase 2：Risk service 在有 `order.v2.exitProtection` 时通过 common runner 生成退出执行计划；无 order spec 时保持旧行为。
 - Phase 3：Orders 服务支持 `exec_plan_id`、`order_spec_id` 等追踪字段查询。
 - Phase 4：Studio Workbench Order Spec 编辑器支持 `exitProtection` 配置，前端只编辑配置，不计算执行价格。

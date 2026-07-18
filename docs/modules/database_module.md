@@ -45,7 +45,7 @@
 ```python
 from pathlib import Path
 
-from src.database import (
+from ati_shared_sdk.database import (
     BaseRepository,
     DatabaseSettings,
     DatabaseBootstrapConfig,
