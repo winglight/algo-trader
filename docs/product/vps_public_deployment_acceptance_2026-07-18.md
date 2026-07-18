@@ -178,6 +178,7 @@ Public Orders 首次更新后因保留数据库仍是旧 IB 专用 schema 而退
 - 通过 Watchdog action 重启 `algo-trader-orders`；
 - 容器 DNS 恢复为 `orders-service -> 172.21.0.12`；
 - `/healthz` 返回 `status=ok`，Redis 与 database dependencies 均为 `true`；
+- 管理员登录后的 `/services` 返回 Orders `status=online`、`healthy=true`、HTTP `200`，页面使用的状态源已恢复；
 - Orders 内部列表接口返回 HTTP 200、`total=0`；数据库复核 `orders=0`、`order_fills=0`；
 - `TSLA` 持仓未平仓、未删除或改写；
 - `SERVICE_WATCHDOG_PHASE1_OFFLINE_ORDERS_PREFLIGHT` 已恢复为 `0`，Watchdog 已重建并回到默认 fail-closed 配置。
