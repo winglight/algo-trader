@@ -156,6 +156,8 @@ def test_cloud_edge_configs_do_not_rewrite_strategy_studio_path() -> None:
 
     assert "path /strategy-studio" in caddy
     assert "path /strategy-studio/*" in caddy
+    assert "reverse_proxy algo-trader-frontend:80" in caddy
+    assert "reverse_proxy algo-trader-frontend:5173" not in caddy
     assert "path /auth" not in caddy
     assert "path /admin" not in caddy
     assert "path /public" not in caddy
