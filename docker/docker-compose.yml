@@ -243,7 +243,7 @@ services:
         condition: service_started
     networks:
       default:
-        ipv4_address: 172.21.0.31
+        ipv4_address: 172.21.0.21
 
   # Unified watchdog (service health + strategy stream probe)
   service-watchdog:
