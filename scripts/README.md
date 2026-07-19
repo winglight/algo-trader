@@ -44,7 +44,8 @@ Scripts for debugging, testing, and benchmarking.
 Scripts for system maintenance, cleanup, and migration.
 - `cleanup_old_logs.sh`: Rotate and clean logs.
 - `migrate_*.py`: Database or configuration migration scripts.
-- `sync_market_data_to_vps.sh`: One-way manual `rsync` push of `data/market-data/` to `ubuntu@144.217.243.52:/home/ubuntu/algo-trader/scripts/maintenance`; it is not run by the watchdog.
+- `sync_market_data_to_vps.sh`: One-way manual `rsync` push of `data/market-data/` to `ubuntu@144.217.243.52:/home/ubuntu/algo-trader/data/market-data`; it is not run by the watchdog.
+- `sync_cloud_market_data_from_vps.sh`: One-way manual incremental `rsync` pull from the VPS Cloud cache into local `cloud/data/studio-market-data/`; repeated runs are idempotent, local-only files are preserved, and no scheduled job is installed.
 - `switch_ib_account_mode.sh`: Switch the broker runner IB adapter between `paper` and `live` by updating only `config/broker_runner_service.env`, then restart `broker-runner-service` and `market-data-service`. It preserves disk market-data cache by default; pass `--clear-redis-cache` only when market_data Redis history cache must be cleared explicitly.
 
 ## Usage
