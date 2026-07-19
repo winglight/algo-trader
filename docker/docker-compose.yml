@@ -49,7 +49,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.55
+        ipv4_address: 172.21.0.35
 
   # Account service
   account-service:
@@ -220,7 +220,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.21.0.50
+        ipv4_address: 172.21.0.30
 
   frontend:
     image: node:20
@@ -243,7 +243,7 @@ services:
         condition: service_started
     networks:
       default:
-        ipv4_address: 172.21.0.51
+        ipv4_address: 172.21.0.31
 
   # Unified watchdog (service health + strategy stream probe)
   service-watchdog:
@@ -284,7 +284,7 @@ services:
         condition: service_started
     networks:
       default:
-        ipv4_address: 172.21.0.54
+        ipv4_address: 172.21.0.34
 
 networks:
   default:
