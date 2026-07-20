@@ -11,7 +11,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from src.market_data.config import _coerce_supported_bar_timeframe
-from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
 from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.redis_client.serialization import deserialize_message, serialize_message
 
@@ -21,6 +20,8 @@ _TARGETS_HASH_KEY = "market:history_cache:targets"
 _STATUS_HASH_KEY = "market:history_cache:status"
 _BAR_KEY_PREFIX = "market:history_cache:bars"
 _DEFAULT_MAX_BARS = 1000
+_DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60
+_MAX_TTL_SECONDS = 30 * 24 * 60 * 60
 
 
 @dataclass(slots=True, frozen=True)
@@ -64,6 +65,8 @@ def _parse_timestamp(value: Any) -> datetime | None:
 
 def _timeframe_interval(timeframe: str) -> timedelta:
     token = timeframe.strip().lower().removeprefix("bar_")
+    if token.endswith("mo") and token[:-2].isdigit():
+        return timedelta(days=max(1, int(token[:-2])) * 30)
     if len(token) < 2:
         return timedelta(minutes=1)
     try:
@@ -71,7 +74,14 @@ def _timeframe_interval(timeframe: str) -> timedelta:
     except ValueError:
         return timedelta(minutes=1)
     unit = token[-1]
-    factors = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+    factors = {
+        "s": 1,
+        "m": 60,
+        "h": 3600,
+        "d": 86400,
+        "w": 604800,
+        "y": 31536000,
+    }
     return timedelta(seconds=max(1, value) * factors.get(unit, 60))
 
 
@@ -116,25 +126,35 @@ def _merge_bars(
 
 
 class HistoryCacheManager:
-    """Maintain strategy-requested historical bars in Redis and Parquet."""
+    """Maintain strategy-requested historical bars exclusively in Redis."""
 
     def __init__(
         self,
         *,
         redis_manager: RedisClientManager | None,
-        provider: HistoricalDataProvider,
         max_bars: int = _DEFAULT_MAX_BARS,
+        ttl_seconds: int = _DEFAULT_TTL_SECONDS,
         fetcher: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None,
+        provider: Any | None = None,
         disk_cache_enabled: Callable[[], Awaitable[bool] | bool] | None = None,
     ) -> None:
+        # Deprecated injection points are accepted so existing composition code
+        # and tests fail safely during rollout; neither is read or written.
+        del provider, disk_cache_enabled
         self._redis_manager = redis_manager
-        self._provider = provider
         self._max_bars = max(1, int(max_bars or _DEFAULT_MAX_BARS))
+        self._ttl_seconds = max(1, int(ttl_seconds or _DEFAULT_TTL_SECONDS))
         self._fetcher = fetcher
-        self._disk_cache_enabled = disk_cache_enabled
         self._tasks: set[asyncio.Task[None]] = set()
         self._warm_tasks_by_key: dict[str, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
+
+    def _ttl_for_timeframe(self, timeframe: str) -> int:
+        interval_seconds = max(1, int(_timeframe_interval(timeframe).total_seconds()))
+        return min(
+            _MAX_TTL_SECONDS,
+            max(_DEFAULT_TTL_SECONDS, self._ttl_seconds, interval_seconds * 3),
+        )
 
     async def sync_targets(
         self,
@@ -277,6 +297,42 @@ class HistoryCacheManager:
             return
         await self._write_bars(client, symbol=symbol, timeframe=timeframe, incoming=bars)
 
+    async def store_bars(
+        self,
+        *,
+        symbol: str,
+        timeframe: str,
+        bars: Iterable[Mapping[str, Any]],
+    ) -> None:
+        """Cache broker history even when no strategy owner is registered yet."""
+
+        client = await self._redis_client()
+        if client is None:
+            return
+        await self._write_bars(client, symbol=symbol, timeframe=timeframe, incoming=bars)
+
+    async def replace_bars(
+        self,
+        *,
+        symbol: str,
+        timeframe: str,
+        bars: Iterable[Mapping[str, Any]],
+    ) -> None:
+        """Atomically replace a dataset, as required after an adapter switch."""
+
+        client = await self._redis_client()
+        if client is None:
+            return
+        merged = _merge_bars([], bars, max_bars=self._max_bars, symbol=symbol)
+        key = redis_bar_key(symbol, timeframe)
+        pipe = client.pipeline()
+        pipe.delete(key)
+        if merged:
+            pipe.rpush(key, *[serialize_message(item) for item in merged])
+            pipe.ltrim(key, -self._max_bars, -1)
+            pipe.expire(key, self._ttl_for_timeframe(timeframe))
+        await pipe.execute()
+
     async def read_bars(
         self,
         *,
@@ -395,18 +451,6 @@ class HistoryCacheManager:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
 
-    async def _can_use_disk_cache(self) -> bool:
-        checker = self._disk_cache_enabled
-        if checker is None:
-            return True
-        try:
-            result = checker()
-            if asyncio.iscoroutine(result):
-                result = await result
-            return bool(result)
-        except Exception:
-            return True
-
     async def _warm_target(self, symbol: str, timeframe: str) -> None:
         client = await self._redis_client()
         if client is None:
@@ -416,41 +460,11 @@ class HistoryCacheManager:
             interval = _timeframe_interval(timeframe)
             start = now - (interval * (self._max_bars + 5))
             records: list[dict[str, Any]] = []
-            source = "parquet"
-            disk_cache_enabled = await self._can_use_disk_cache()
-            if disk_cache_enabled:
-                try:
-                    cached = await self._provider.fetch_bars(symbol, timeframe, start=start, end=now)
-                    records = [
-                        normalised
-                        for item in cached
-                        if (normalised := _normalise_bar(item, symbol=symbol)) is not None
-                    ]
-                except DataUnavailableError:
-                    records = []
-                except Exception:
-                    LOGGER.exception("Failed to load parquet bars for history cache")
-                    records = []
-            else:
-                source = "broker"
-
+            source = "broker"
             if len(records) < self._max_bars and self._fetcher is not None:
-                source = "ib"
                 try:
                     fetched = await self._fetcher(symbol, timeframe=timeframe, start=start, end=now)
                     records = _merge_bars(records, fetched, max_bars=self._max_bars, symbol=symbol)
-                    if fetched and disk_cache_enabled:
-                        parquet_records = []
-                        for item in fetched:
-                            normalised = _normalise_bar(item, symbol=symbol)
-                            if normalised is None:
-                                continue
-                            parsed_timestamp = _parse_timestamp(normalised["timestamp"])
-                            if parsed_timestamp is None:
-                                continue
-                            parquet_records.append({**normalised, "timestamp": parsed_timestamp})
-                        if parquet_records:
-                            await self._provider.cache_bars(symbol, parquet_records, timeframe=timeframe)
                 except Exception as exc:
                     await self._write_status(
                         client,
@@ -498,6 +512,7 @@ class HistoryCacheManager:
         if merged:
             pipe.rpush(key, *[serialize_message(item) for item in merged])
             pipe.ltrim(key, -self._max_bars, -1)
+            pipe.expire(key, self._ttl_for_timeframe(timeframe))
         await pipe.execute()
 
     async def _write_status(

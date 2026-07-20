@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
@@ -275,6 +276,15 @@ async def test_dom_snapshot_uses_redis_cache_instead_of_disk(monkeypatch):
     persist_metrics.assert_not_awaited()
 
 
-def test_market_data_redis_cache_ttl_defaults_to_one_hour():
+def test_market_data_redis_cache_ttl_defaults_to_seven_days():
     settings = MarketDataServiceSettings()
-    assert settings.redis_cache_ttl_seconds == 3600
+    service = MarketDataService(settings)
+    assert settings.redis_cache_ttl_seconds == 604800
+    assert settings.redis_bar_cache_max_records == 1000
+    assert settings.redis_dom_snapshot_window == 1
+    assert settings.redis_dom_metrics_window == 100
+    assert service._redis_cache_ttl("bar_5m") == 604800
+    assert service._redis_cache_ttl("bar_1w") == 1814400
+
+    low_ttl_service = MarketDataService(replace(settings, redis_cache_ttl_seconds=60))
+    assert low_ttl_service._redis_cache_ttl("bar_1m") == 604800

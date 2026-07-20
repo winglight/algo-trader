@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -16,7 +15,6 @@ from src.server.account import (
     AccountServiceUnavailable,
 )
 from src.server.market_data import (
-    BackfillManager,
     MarketDataAvailability,
     MarketDataKlineResponse,
     MarketDataPriceResponse,
@@ -49,42 +47,6 @@ LOGGER = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/market", tags=["market-data"])
 compat_router = APIRouter(prefix="/api", tags=["market-data"], include_in_schema=False)
-
-
-async def _ensure_availability_backfill_job(
-    manager: BackfillManager,
-    availability: MarketDataAvailability,
-) -> None:
-    try:
-        job = await manager.find_job(
-            availability.symbol,
-            availability.data_type,
-            availability.suggested_start,
-            availability.suggested_end,
-        )
-        if job is None:
-            await manager.enqueue_backfill(
-                availability.symbol,
-                availability.data_type,
-                availability.suggested_start,
-                availability.suggested_end,
-                metadata={"source": "market-availability"},
-            )
-    except ValueError as exc:
-        LOGGER.warning(
-            "Failed to enqueue backfill for %s (%s): %s",
-            availability.symbol,
-            availability.data_type,
-            exc,
-        )
-    except Exception:
-        LOGGER.exception(
-            "Unexpected availability backfill enqueue failure",
-            extra={
-                "symbol": availability.symbol,
-                "data_type": availability.data_type,
-            },
-        )
 
 
 def _get_market_client(request: Request) -> MarketDataServiceClient:
@@ -124,13 +86,6 @@ def _build_empty_kline_response(
         items=[],
         end=end_value,
     )
-
-
-def _get_backfill_manager(request: Request) -> BackfillManager | None:
-    manager = getattr(request.app.state, "backfill_manager", None)
-    if isinstance(manager, BackfillManager):
-        return manager
-    return None
 
 
 def _bar_stream_label(timeframe: str | None) -> str:
@@ -305,76 +260,6 @@ def _detect_historical_gap_ranges(
         missing.append((timestamps[-1] + interval, end_point))
 
     return [(start, end) for start, end in missing if end > start]
-
-
-async def _enqueue_historical_backfills(
-    request: Request,
-    *,
-    symbol: str,
-    data_type: str,
-    ranges: Sequence[tuple[datetime, datetime]],
-) -> None:
-    manager = _get_backfill_manager(request)
-    if manager is None or not ranges:
-        return
-
-    for start, end in ranges:
-        try:
-            job = await manager.find_job(symbol, data_type, start, end)
-            if job is None:
-                await manager.enqueue_backfill(
-                    symbol,
-                    data_type,
-                    start,
-                    end,
-                    metadata={"source": "market-historical"},
-                )
-        except ValueError:
-            LOGGER.debug(
-                "Skipping automatic historical backfill",
-                extra={
-                    "symbol": symbol,
-                    "data_type": data_type,
-                    "start": start.isoformat(),
-                    "end": end.isoformat(),
-                },
-                exc_info=True,
-            )
-
-
-async def _enqueue_kline_backfills(
-    request: Request,
-    *,
-    symbol: str,
-    data_type: str,
-    ranges: Sequence[tuple[datetime, datetime]],
-) -> None:
-    manager = _get_backfill_manager(request)
-    if manager is None or not ranges:
-        return
-
-    for start, end in ranges:
-        try:
-            job = await manager.find_job(symbol, data_type, start, end)
-            if job is None:
-                await manager.enqueue_backfill(
-                    symbol,
-                    data_type,
-                    start,
-                    end,
-                    metadata={"source": "market-kline"},
-                )
-        except ValueError:
-            LOGGER.debug(
-                "Skipping automatic kline backfill",
-                extra={
-                    "symbol": symbol,
-                    "data_type": data_type,
-                    "start": start.isoformat(),
-                    "end": end.isoformat(),
-                },
-                exc_info=True,
-            )
 
 
 class ActiveMarketSubscriptionStreamSummary(BaseModel):
@@ -1528,23 +1413,12 @@ async def get_historical_market_data(
 ) -> MarketDataRangeResponse:
     client = _get_market_client(request)
     try:
-        response = await client.fetch_historical(
+        return await client.fetch_historical(
             symbol=symbol,
             timeframe=timeframe,
             start=start,
             end=end,
         )
-        await _enqueue_historical_backfills(
-            request,
-            symbol=symbol,
-            data_type=response.timeframe,
-            ranges=_detect_historical_gap_ranges(
-                response,
-                request_start=start,
-                request_end=end,
-            ),
-        )
-        return response
     except MarketDataServiceUnavailable as exc:
         LOGGER.warning(
             "Historical fetch unavailable: symbol=%s timeframe=%s start=%s end=%s base_url=%s reason=%s (%s)",
@@ -1591,20 +1465,13 @@ async def get_kline_market_data(
 ) -> MarketDataKlineResponse:
     client = _get_market_client(request)
     try:
-        response = await client.fetch_kline(
+        return await client.fetch_kline(
             symbol=symbol,
             interval_seconds=interval_seconds,
             duration_seconds=duration_seconds,
             timeframe=timeframe,
             end=end,
         )
-        await _enqueue_kline_backfills(
-            request,
-            symbol=symbol,
-            data_type=response.timeframe,
-            ranges=_detect_kline_gap_ranges(response, request_end=end),
-        )
-        return response
     except MarketDataServiceUnavailable as exc:
         LOGGER.warning(
             "Market data kline request degraded to empty response",
@@ -1657,22 +1524,6 @@ async def get_market_availability(
         ) from exc
     except MarketDataServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
-
-    needs_backfill = (
-        availability.status == "missing"
-        and availability.suggested_start is not None
-        and availability.suggested_end is not None
-    )
-    if needs_backfill:
-        manager = _get_backfill_manager(request)
-        if manager is not None:
-            task = asyncio.create_task(
-                _ensure_availability_backfill_job(manager, availability),
-                name=f"market-availability-backfill-{symbol}-{availability.data_type}",
-            )
-            task.add_done_callback(
-                lambda completed: completed.exception() if not completed.cancelled() else None
-            )
 
     return availability
 

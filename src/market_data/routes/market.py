@@ -1349,37 +1349,13 @@ async def _historical_ib_fallback(
             ),
             timezone=timezone,
         )
-    provider = _get_historical_provider(request)
-    if provider is not None and fallback_items:
-        normalized: list[dict[str, Any]] = []
-        for item in fallback_items:
-            if not isinstance(item, Mapping):
-                continue
-            record = dict(item)
-            timestamp = record.get("timestamp")
-            if isinstance(timestamp, str):
-                text = timestamp.strip()
-                if text.endswith("Z"):
-                    text = text[:-1] + "+00:00"
-                try:
-                    parsed = datetime.fromisoformat(text)
-                except ValueError:
-                    continue
-                record["timestamp"] = ensure_utc_datetime(parsed)
-            elif isinstance(timestamp, datetime):
-                record["timestamp"] = ensure_utc_datetime(timestamp)
-            else:
-                continue
-            normalized.append(record)
-        if normalized and not await _broker_adapter_is_simulated(request):
-            try:
-                await provider.cache_bars(symbol, normalized, timeframe=timeframe)
-            except Exception:
-                LOGGER.debug(
-                    "Failed to cache IB fallback bars locally",
-                    extra={"symbol": symbol, "timeframe": timeframe},
-                    exc_info=True,
-                )
+    if fallback_items:
+        await _cache_ib_historical_records(
+            request,
+            symbol=symbol,
+            timeframe=timeframe,
+            items=fallback_items,
+        )
     return _build_historical_response(
         symbol=symbol,
         timeframe=timeframe,
@@ -1467,8 +1443,8 @@ async def _cache_ib_historical_records(
     timeframe: str,
     items: Sequence[Mapping[str, Any]],
 ) -> None:
-    provider = _get_historical_provider(request)
-    if provider is None or not items:
+    manager = getattr(request.app.state, "history_cache_manager", None)
+    if manager is None or not items:
         return
     if await _broker_adapter_is_simulated(request):
         return
@@ -1476,10 +1452,10 @@ async def _cache_ib_historical_records(
     if not normalized:
         return
     try:
-        await provider.cache_bars(symbol, normalized, timeframe=timeframe)
+        await manager.store_bars(symbol=symbol, timeframe=timeframe, bars=normalized)
     except Exception:
         LOGGER.debug(
-            "Failed to cache IB historical bars locally",
+            "Failed to cache broker historical bars in Redis",
             extra={"symbol": symbol, "timeframe": timeframe},
             exc_info=True,
         )
@@ -1917,8 +1893,8 @@ async def _stream_historical_generator(
         _reset_historical_backoff(symbol, timeframe)
         
         # Cache logic (similar to _historical_ib_fallback)
-        provider = _get_historical_provider(request)
-        if provider is not None and items:
+        manager = getattr(request.app.state, "history_cache_manager", None)
+        if manager is not None and items:
             normalized: list[dict[str, Any]] = []
             for item in items:
                 if not isinstance(item, Mapping):
@@ -1942,9 +1918,13 @@ async def _stream_historical_generator(
             
             if normalized and not await _broker_adapter_is_simulated(request):
                 try:
-                    await provider.cache_bars(symbol, normalized, timeframe=timeframe)
+                    await manager.store_bars(
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        bars=normalized,
+                    )
                 except Exception:
-                    LOGGER.debug("Failed to cache IB fallback bars locally", exc_info=True)
+                    LOGGER.debug("Failed to cache broker bars in Redis", exc_info=True)
 
         response = _build_historical_response(
             symbol=symbol,

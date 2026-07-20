@@ -109,6 +109,15 @@ def test_history_cache_normalise_preserves_bar_close_metadata() -> None:
     assert normalised["end"] == "2026-05-19T01:10:00+00:00"
 
 
+def test_history_cache_ttl_is_bounded_by_strategy_window_policy() -> None:
+    manager = HistoryCacheManager(redis_manager=None, ttl_seconds=1)
+
+    assert manager._ttl_for_timeframe("bar_5m") == 7 * 24 * 60 * 60
+    assert manager._ttl_for_timeframe("bar_1d") == 7 * 24 * 60 * 60
+    assert manager._ttl_for_timeframe("bar_1w") == 21 * 24 * 60 * 60
+    assert manager._ttl_for_timeframe("bar_1mo") == 30 * 24 * 60 * 60
+
+
 @pytest.mark.asyncio
 async def test_history_cache_sync_warms_new_target_only_once() -> None:
     redis = _FakeRedis()

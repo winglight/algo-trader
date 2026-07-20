@@ -44,13 +44,11 @@ from .config import (
     load_market_data_settings,
 )
 from .environment import ensure_market_data_env_loaded
-from .persistence import ParquetPersistenceWorker
 from .query import MarketDataQueryService
 from .resources import MarketDataApiResources
 from .service import MarketDataService
 from .history_cache import HistoryCacheManager
 from .routes import include_routes
-from .storage import HistoricalDataProvider, LocalDataIndexer
 
 __all__ = ["create_app"]
 
@@ -250,24 +248,6 @@ def _build_broker_runner_client_factory(
     )
 
 
-def _ensure_indexer(resources: MarketDataApiResources) -> LocalDataIndexer:
-    if resources.indexer is not None:
-        return resources.indexer
-    indexer = LocalDataIndexer(resources.base_path)
-    resources.indexer = indexer
-    return indexer
-
-
-def _ensure_provider(
-    resources: MarketDataApiResources, indexer: LocalDataIndexer
-) -> HistoricalDataProvider:
-    if resources.provider is not None:
-        return resources.provider
-    provider = HistoricalDataProvider(resources.base_path, indexer=indexer)
-    resources.provider = provider
-    return provider
-
-
 def _symbol_channel_pattern(settings: MarketDataServiceSettings, base: str) -> str:
     channel = settings.channel_name(base).strip()
     if not channel:
@@ -437,18 +417,8 @@ def create_app(
                             "Redis manager does not expose get_client(); skipping service discovery registration",
                         )
 
-        indexer = _ensure_indexer(resources)
-        provider = _ensure_provider(resources, indexer)
-
-        query_service = MarketDataQueryService(
-            provider,
-            indexer=indexer,
-            default_timeframe=settings.default_timeframe,
-        )
-
-        app.state.market_data_provider = provider
-        app.state.market_data_indexer = indexer
-        app.state.market_data_query = query_service
+        app.state.market_data_provider = None
+        app.state.market_data_indexer = None
         app.state.resources = resources
         app.state.settings = settings
 
@@ -463,17 +433,14 @@ def create_app(
                 ib_factory,
                 name="market-data-service",
             )
-        persistence_worker = resources.persistence_worker
-        if persistence_worker is None and market_settings.persistence.enabled:
-            persistence_worker = ParquetPersistenceWorker(market_settings.persistence)
-        resources.persistence_worker = persistence_worker
+        resources.persistence_worker = None
 
         market_service = resources.market_data_service or MarketDataService(
             market_settings,
             ib_client_factory=ib_factory,
             publisher=publisher,
-            persistence=persistence_worker,
-            historical_provider=provider,
+            persistence=None,
+            historical_provider=None,
             ib_client_supervisor=resources.ib_client_supervisor,
             redis_manager=active_redis_manager,
         )
@@ -482,18 +449,17 @@ def create_app(
         app.state.ib_client_supervisor = resources.ib_client_supervisor
         history_cache_manager = resources.history_cache_manager
         if history_cache_manager is None:
-            async def _disk_cache_enabled() -> bool:
-                return not await market_service._broker_adapter_is_simulated()
-
             history_cache_manager = HistoryCacheManager(
                 redis_manager=active_redis_manager,
-                provider=provider,
                 fetcher=market_service.fetch_direct_bars,
-                disk_cache_enabled=_disk_cache_enabled,
             )
             resources.history_cache_manager = history_cache_manager
         setattr(market_service, "_history_cache_manager", history_cache_manager)
         app.state.history_cache_manager = history_cache_manager
+        app.state.market_data_query = MarketDataQueryService(
+            history_cache_manager,
+            default_timeframe=settings.default_timeframe,
+        )
 
         if resources.auto_start_market_data_service:
             try:

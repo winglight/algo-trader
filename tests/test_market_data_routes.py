@@ -1081,7 +1081,7 @@ async def test_get_historical_supplements_stale_cached_items_from_ib(monkeypatch
     assert payload["count"] == len(cached_items) + len(ib_items)
     assert payload["items"][-1]["timestamp"] == ib_items[-1]["timestamp"]
     fetch_ib_bars.assert_awaited_once()
-    provider.cache_bars.assert_awaited_once()
+    provider.cache_bars.assert_not_awaited()
     schedule_backfill.assert_awaited_once()
 
 
@@ -1307,7 +1307,7 @@ async def test_get_historical_schedules_backfill_when_latest_window_missing_from
     assert payload["items"][0]["symbol"] == "AAPL"
     assert payload["items"][0]["close"] == 200.5
     assert payload["items"][0]["timeframe"] == "bar_5m"
-    provider.cache_bars.assert_awaited_once()
+    provider.cache_bars.assert_not_awaited()
     schedule_backfill.assert_not_awaited()
 
 
