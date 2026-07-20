@@ -1635,12 +1635,19 @@ class StrategySpecRuntimeEvaluationService:
             template_id=None,
             variables={
                 "periodType": period_type,
-                "period": period,
-                "overall": overall,
-                "strategies": strategies,
-                "comparison": comparison,
-                "localAnalysis": local_analysis,
                 "outputSchema": "SpecRuntimeReportLlmEvaluationV1",
+                "files": [
+                    self._json_attachment(
+                        "runtime_period_analysis.json",
+                        {
+                            "period": period,
+                            "overall": overall,
+                            "strategies": strategies,
+                            "comparison": comparison,
+                            "localAnalysis": local_analysis,
+                        },
+                    )
+                ],
             },
             request_id=f"spec-runtime-period-report-{period_type}",
         )
@@ -1760,6 +1767,14 @@ class StrategySpecRuntimeEvaluationService:
             }
         return prompt_payload, files
 
+    @staticmethod
+    def _json_attachment(name: str, payload: Any) -> dict[str, Any]:
+        return {
+            "name": name,
+            "mime_type": "application/json",
+            "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str),
+        }
+
     async def _evaluate_with_llm(
         self,
         *,
@@ -1777,15 +1792,22 @@ class StrategySpecRuntimeEvaluationService:
             else "strategy_spec_runtime_periodic_report"
         )
         prompt_performance, files = self._performance_prompt_payload(performance)
+        files.append(
+            self._json_attachment(
+                "runtime_evaluation.json",
+                {
+                    "performance": prompt_performance,
+                    "drift": drift,
+                    "recommendation": recommendation,
+                    "settings": settings.model_dump(by_alias=True),
+                },
+            )
+        )
         result = await self._llm_service.run(
             module=module,
             template_id=None,
             variables={
                 "periodType": payload.period_type,
-                "performance": prompt_performance,
-                "drift": drift,
-                "recommendation": recommendation,
-                "settings": settings.model_dump(by_alias=True),
                 "files": files,
             },
             request_id=str(payload.deployment_id or payload.package_id or "spec-runtime"),

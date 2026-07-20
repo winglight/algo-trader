@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -326,7 +327,11 @@ async def test_period_report_llm_uses_cross_strategy_period_template_module() ->
 
     assert result["status"] == "evaluated"
     assert llm.calls[0]["module"] == RUNTIME_PERIOD_DAILY_REPORT_LLM_MODULE
-    assert llm.calls[0]["variables"]["overall"]["netPnl"] == 12.5
+    variables = llm.calls[0]["variables"]
+    assert "overall" not in variables
+    assert "strategies" not in variables
+    attachment = json.loads(variables["files"][0]["content"])
+    assert attachment["overall"]["netPnl"] == 12.5
     assert "performance" not in llm.calls[0]["variables"]
 
 

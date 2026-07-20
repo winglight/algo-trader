@@ -774,6 +774,21 @@ async def generate_trade_log_by_ai(
             llm_files = [
                 {"name": f"{orders_file_base}.csv", "format": "csv", "content": orders_csv},
                 {"name": f"{strategies_file_base}.csv", "format": "csv", "content": strategies_csv},
+                {
+                    "name": "review_context.json",
+                    "format": "json",
+                    "content": json.dumps(
+                        {
+                            "ordersSchema": _ORDERS_SCHEMA_WITH_COMMENT,
+                            "tradeLogsSchema": _TRADE_LOGS_SCHEMA_WITH_COMMENT,
+                            "existingTradeLogs": trade_logs_client_payload,
+                            "currentLog": body.current_log or {},
+                        },
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        default=str,
+                    ),
+                },
             ]
 
             llm_body = {
@@ -792,10 +807,6 @@ async def generate_trade_log_by_ai(
                     "orders_file_name_csv": f"{orders_file_base}.csv",
                     "strategies_file_name_csv": f"{strategies_file_base}.csv",
                     "files": llm_files,
-                    "orders_schema": _ORDERS_SCHEMA_WITH_COMMENT,
-                    "trade_logs_schema": _TRADE_LOGS_SCHEMA_WITH_COMMENT,
-                    "existing_trade_logs": trade_logs_client_payload,
-                    "current_log": body.current_log or {},
                     "violated_plan_options": list(_WEEKLY_VIOLATED_PLAN_OPTIONS),
                     "emotional_factor_options": list(_WEEKLY_EMOTIONAL_FACTOR_OPTIONS),
                 },
