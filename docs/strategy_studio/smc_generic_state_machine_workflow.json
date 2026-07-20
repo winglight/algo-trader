@@ -62,8 +62,9 @@
       "fallbackPolicy": {"whenStrategyRiskMissing": "reject_spec", "whenSameSymbolConflicts": "strategy_overrides_asset", "whenRuleUnsupported": "reject_spec", "emitAuditEvent": true},
       "rules": {
         "preEntry": [
-          {"ruleId": "smc.structure.ready", "type": "feature_predicate_gate", "enabled": true, "params": {"feature": "entryCandidateReady", "operator": "is_true"}},
-          {"ruleId": "smc.stop.distance", "type": "reference_stop_distance_band", "enabled": true, "params": {"reference": "structureExtreme", "minPoints": 1, "maxPoints": 80}}
+          {"ruleId": "smc.structure.ready", "type": "feature_predicate_gate", "enabled": true, "params": {"path": "signal.metadata.setupState", "operator": "eq", "value": "ENTRY_READY"}},
+          {"ruleId": "smc.stop.distance", "type": "reference_stop_distance_band", "enabled": true, "params": {"reference": "structureExtreme", "minPoints": 1, "maxPoints": 80}},
+          {"ruleId": "smc.loss.cooldown", "type": "cooldown_after_realized_loss", "enabled": true, "params": {"seconds": 900}}
         ],
         "order": [
           {"ruleId": "smc.risk.budget", "type": "risk_budget_position_sizing", "enabled": true, "params": {"riskBudget": 200, "pointValue": 2, "minQuantity": 1, "maxQuantity": 1}}
@@ -74,8 +75,7 @@
         ],
         "position": [],
         "account": [
-          {"ruleId": "smc.daily.loss", "type": "period_loss_budget", "enabled": true, "params": {"period": "trading_day", "maxLoss": 600}},
-          {"ruleId": "smc.loss.cooldown", "type": "cooldown_after_realized_loss", "enabled": true, "params": {"cooldownBars": 3}}
+          {"ruleId": "smc.daily.loss", "type": "period_loss_budget", "enabled": true, "params": {"period": "trading_day", "maxLoss": 600}}
         ]
       }
     },
