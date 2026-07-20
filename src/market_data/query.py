@@ -109,17 +109,75 @@ class MarketDataQueryService:
 
     async def availability(
         self, symbol: str, *, timeframe: str | None = None, refresh: bool = False
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any]:
         """Return Redis cache availability metadata for ``symbol``."""
 
         timeframe_value = timeframe or self._default_timeframe
+        normalised_symbol = symbol.strip().upper()
         for item in await self._history_cache.status():
             if (
-                str(item.get("symbol") or "").upper() == symbol.strip().upper()
+                str(item.get("symbol") or "").upper() == normalised_symbol
                 and str(item.get("timeframe") or "").lower() == timeframe_value.lower()
             ):
-                return dict(item)
-        return None
+                bar_count = max(0, int(item.get("bar_count") or 0))
+                raw_status = str(item.get("status") or "").strip().lower()
+                if bar_count <= 0 or raw_status == "empty":
+                    availability_status = "missing"
+                elif raw_status == "degraded":
+                    availability_status = "unknown"
+                else:
+                    availability_status = "ready"
+                return {
+                    "symbol": normalised_symbol,
+                    "data_type": timeframe_value,
+                    # Redis stores one logical list per symbol/timeframe rather than
+                    # disk shards. Preserve the public availability contract while
+                    # reporting whether that logical cache dataset exists.
+                    "file_count": 1 if bar_count > 0 else 0,
+                    "total_size": 0,
+                    "start": item.get("first_bar_at"),
+                    "end": item.get("last_bar_at"),
+                    "status": availability_status,
+                    "suggested_start": None,
+                    "suggested_end": None,
+                    "pending_backfill": False,
+                    "backfill_job_id": None,
+                }
+
+        now = datetime.now(UTC)
+        return {
+            "symbol": normalised_symbol,
+            "data_type": timeframe_value,
+            "file_count": 0,
+            "total_size": 0,
+            "start": None,
+            "end": None,
+            "status": "missing",
+            "suggested_start": (
+                now - self._suggest_backfill_window(timeframe_value)
+            ).isoformat(),
+            "suggested_end": now.isoformat(),
+            "pending_backfill": False,
+            "backfill_job_id": None,
+        }
+
+    @staticmethod
+    def _suggest_backfill_window(timeframe: str) -> timedelta:
+        token = timeframe.strip().lower().removeprefix("bar_")
+        if token.endswith("mo"):
+            unit = "mo"
+        else:
+            unit = token[-1:] if token[:-1].isdigit() else ""
+        windows = {
+            "s": timedelta(hours=6),
+            "m": timedelta(days=2),
+            "h": timedelta(days=14),
+            "d": timedelta(days=90),
+            "w": timedelta(days=180),
+            "mo": timedelta(days=365 * 2),
+            "y": timedelta(days=365 * 10),
+        }
+        return windows.get(unit, timedelta(days=7))
 
     @staticmethod
     def _serialise_record(record: dict[str, Any]) -> dict[str, Any]:

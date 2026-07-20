@@ -10,6 +10,32 @@ from src.market_data.service import MarketDataService
 
 
 @pytest.mark.asyncio
+async def test_shared_market_data_client_does_not_gate_known_endpoint_on_health_probe() -> None:
+    health_attempts = 0
+    subscription_attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal health_attempts, subscription_attempts
+        if request.url.path == "/healthz":
+            health_attempts += 1
+            return httpx.Response(503, json={"status": "critical"})
+        if request.url.path == "/market/subscription":
+            subscription_attempts += 1
+            return httpx.Response(200, json=[])
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = MarketDataServiceClient(
+        "http://market-data-service:8102",
+        transport=httpx.MockTransport(_handler),
+    )
+
+    assert await client.list_subscriptions() == []
+    assert health_attempts == 0
+    assert subscription_attempts == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_get_scanner_parameters_uses_modern_client_api() -> None:
     class _Client:
         async def request_scanner_parameters(self) -> str:

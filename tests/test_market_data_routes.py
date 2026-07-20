@@ -11,9 +11,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
-from src.market_data.query import MarketDataQueryError
+from src.market_data.query import MarketDataQueryError, MarketDataQueryService
 from src.market_data.routes import market as market_routes
-from src.market_data.routes.market import get_historical
+from src.market_data.routes.market import get_availability, get_historical
 from src.market_data.routes.subscription import router as subscription_router
 from src.market_data.routes.system import router as system_router
 from src.market_data.service import (
@@ -24,7 +24,73 @@ from src.market_data.service import (
     RealTimeDataUnavailableError,
     SubscriptionUpsertResult,
 )
+from src.server.market_data import MarketDataAvailability
 from ati_shared_sdk.common.broker import BrokerCapabilityError
+
+
+@pytest.mark.asyncio
+async def test_get_availability_maps_redis_cache_status_to_public_contract() -> None:
+    class _HistoryCacheManager:
+        async def status(self) -> list[dict[str, object]]:
+            return [
+                {
+                    "symbol": "MNQ",
+                    "timeframe": "bar_5m",
+                    "bar_count": 181,
+                    "first_bar_at": "2026-07-19T22:00:00+00:00",
+                    "last_bar_at": "2026-07-20T13:00:00+00:00",
+                }
+            ]
+
+    payload = await get_availability(
+        SimpleNamespace(),
+        symbol="mnq",
+        timeframe="bar_5m",
+        refresh=True,
+        service=MarketDataQueryService(_HistoryCacheManager()),
+        default_timeframe="bar_1m",
+    )
+
+    assert payload == {
+        "symbol": "MNQ",
+        "data_type": "bar_5m",
+        "file_count": 1,
+        "total_size": 0,
+        "start": "2026-07-19T22:00:00+00:00",
+        "end": "2026-07-20T13:00:00+00:00",
+        "status": "ready",
+        "suggested_start": None,
+        "suggested_end": None,
+        "pending_backfill": False,
+        "backfill_job_id": None,
+    }
+    validated = MarketDataAvailability.model_validate(payload)
+    assert validated.file_count == 1
+    assert validated.start == datetime.fromisoformat("2026-07-19T22:00:00+00:00")
+
+
+@pytest.mark.asyncio
+async def test_get_availability_returns_missing_contract_when_cache_target_is_absent() -> None:
+    class _HistoryCacheManager:
+        async def status(self) -> list[dict[str, object]]:
+            return []
+
+    payload = await get_availability(
+        SimpleNamespace(),
+        symbol="MNQ",
+        timeframe="bar_5m",
+        refresh=False,
+        service=MarketDataQueryService(_HistoryCacheManager()),
+        default_timeframe="bar_1m",
+    )
+
+    assert payload["symbol"] == "MNQ"
+    assert payload["data_type"] == "bar_5m"
+    assert payload["file_count"] == 0
+    assert payload["status"] == "missing"
+    assert datetime.fromisoformat(str(payload["suggested_end"])) > datetime.fromisoformat(
+        str(payload["suggested_start"])
+    )
 
 
 class _FakeSubscriptionService:

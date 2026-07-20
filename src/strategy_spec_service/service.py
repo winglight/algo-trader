@@ -929,6 +929,42 @@ class StrategySpecService:
                         snapshots=snapshots,
                         history_snapshots=history_snapshots,
                     ):
+                        recovery_state = self._subscription_recovery_state_for_deployment(
+                            projected
+                        )
+                        recovery_status = str(
+                            recovery_state.get("status") or _SUBSCRIPTION_RECOVERY_NONE
+                        ).strip()
+                        if recovery_status not in {
+                            _SUBSCRIPTION_RECOVERY_NONE,
+                            _SUBSCRIPTION_RECOVERY_RECOVERED,
+                        }:
+                            subscription_ids = [
+                                subscription_id
+                                for binding in list(
+                                    projected.get("subscription_bindings") or []
+                                )
+                                if isinstance(binding, Mapping)
+                                for subscription_id in [
+                                    self._canonical_market_data_subscription_id(binding)
+                                ]
+                                if subscription_id
+                            ]
+                            projected = await self._persist_subscription_recovery_state(
+                                projected,
+                                self._subscription_recovery_payload(
+                                    status=_SUBSCRIPTION_RECOVERY_RECOVERED,
+                                    reason="periodic_snapshot_confirmed_current",
+                                    subscription_ids=subscription_ids,
+                                ),
+                            )
+                            await self._wake_deployment_runtime_for_pending_cached_bars(
+                                projected
+                            )
+                            await self._publish_runtime_update(
+                                projected,
+                                reason="subscription_recovery_confirmed",
+                            )
                         continue
                 if snapshots_available:
                     recovery_status = self._trigger_missing_market_data_subscription_recovery(
