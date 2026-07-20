@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.server.market_data import (
-    BackfillManager,
     MarketDataBarPayload,
     MarketDataKlineResponse,
     MarketDataServiceUnavailable,
@@ -21,7 +20,10 @@ class _Client:
 
 
 @pytest.mark.asyncio
-async def test_get_kline_market_data_enqueues_gap_and_trailing_backfills() -> None:
+async def test_get_kline_market_data_does_not_enqueue_backfills(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "src.server.routes.market.require_service_license", lambda *_args, **_kwargs: None
+    )
     end = datetime(2026, 3, 9, 6, 50, tzinfo=timezone.utc)
     response = MarketDataKlineResponse(
         symbol="MNQ",
@@ -61,14 +63,10 @@ async def test_get_kline_market_data_enqueues_gap_and_trailing_backfills() -> No
         end=end,
     )
     client = _Client(response)
-    manager = BackfillManager()
-    manager.find_job = AsyncMock(return_value=None)  # type: ignore[method-assign]
-    manager.enqueue_backfill = AsyncMock()  # type: ignore[method-assign]
     request = SimpleNamespace(
         app=SimpleNamespace(
             state=SimpleNamespace(
                 market_data_client=client,
-                backfill_manager=manager,
             )
         )
     )
@@ -84,38 +82,25 @@ async def test_get_kline_market_data_enqueues_gap_and_trailing_backfills() -> No
     )
 
     assert payload == response
-    enqueue_calls = manager.enqueue_backfill.await_args_list
-    assert len(enqueue_calls) == 2
-    assert enqueue_calls[0].args[0:4] == (
-        "MNQ",
-        "bar_1m",
-        datetime(2026, 3, 9, 6, 22, tzinfo=timezone.utc),
-        datetime(2026, 3, 9, 6, 30, tzinfo=timezone.utc),
-    )
-    assert enqueue_calls[1].args[0:4] == (
-        "MNQ",
-        "bar_1m",
-        datetime(2026, 3, 9, 6, 31, tzinfo=timezone.utc),
-        end,
-    )
 
 
 @pytest.mark.asyncio
-async def test_get_kline_market_data_returns_empty_payload_when_service_unavailable() -> None:
+async def test_get_kline_market_data_returns_empty_payload_when_service_unavailable(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "src.server.routes.market.require_service_license", lambda *_args, **_kwargs: None
+    )
     end = datetime(2026, 3, 30, 13, 50, tzinfo=timezone.utc)
     client = SimpleNamespace(
         fetch_kline=AsyncMock(
             side_effect=MarketDataServiceUnavailable("Market data service request failed")
         )
     )
-    manager = BackfillManager()
-    manager.find_job = AsyncMock(return_value=None)  # type: ignore[method-assign]
-    manager.enqueue_backfill = AsyncMock()  # type: ignore[method-assign]
     request = SimpleNamespace(
         app=SimpleNamespace(
             state=SimpleNamespace(
                 market_data_client=client,
-                backfill_manager=manager,
             )
         )
     )
@@ -137,4 +122,3 @@ async def test_get_kline_market_data_returns_empty_payload_when_service_unavaila
     assert payload.count == 0
     assert payload.items == []
     assert payload.end == end
-    manager.enqueue_backfill.assert_not_awaited()

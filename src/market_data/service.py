@@ -5056,26 +5056,6 @@ class MarketDataService:
             timeframe,
         )
 
-        if needs_backfill:
-            cached_bars = await self._load_cached_bars(
-                handle, timeframe, start_time, end_time
-            )
-            for cached in cached_bars:
-                timestamp = cached.get("timestamp")
-                if timestamp and timestamp not in existing_timestamps:
-                    existing_timestamps.add(timestamp)
-                    local_bars.append(cached)
-            needs_backfill = _bars_require_backfill(
-                [
-                    _parse_iso_timestamp(record["timestamp"])
-                    for record in local_bars
-                    if record.get("timestamp")
-                ],
-                start_time,
-                end_time,
-                timeframe,
-            )
-
         new_bars: list[dict[str, Any]] = []
         bootstrap_blocked = False
         if needs_backfill:
@@ -5193,14 +5173,11 @@ class MarketDataService:
         simulated_adapter = await self._broker_adapter_is_simulated()
         if history_cache_manager is not None and trimmed_bars and not simulated_adapter:
             with suppress(Exception):
-                await history_cache_manager.append_bars(
+                await history_cache_manager.replace_bars(
                     symbol=handle.config.symbol,
                     timeframe=timeframe,
                     bars=trimmed_bars,
                 )
-
-        if new_bars and not simulated_adapter:
-            await self._persist_bars(handle, new_bars)
 
         if trimmed_bars:
             payload = self._serialize_bar_snapshot(handle, trimmed_bars)
@@ -5329,6 +5306,31 @@ class MarketDataService:
         environment = str(manifest.get("environment") or "").strip().upper()
         return adapter_id == "sim" or environment == "SIMULATED"
 
+    async def _broker_cache_source(self) -> str | None:
+        """Return a lightweight source marker without changing Redis key layout."""
+
+        manifest = self._broker_manifest_cache
+        if manifest is None:
+            client = self._ib_client
+            if client is None:
+                try:
+                    client = await self._ensure_ib_client()
+                except Exception:
+                    return None
+            getter = getattr(client, "get_manifest", None)
+            if not callable(getter):
+                return None
+            try:
+                manifest = await getter()
+            except Exception:
+                return None
+            self._broker_manifest_cache = manifest
+        adapter_id = str(manifest.get("adapter_id") or "").strip().lower()
+        environment = str(manifest.get("environment") or "").strip().lower()
+        if not adapter_id:
+            return None
+        return f"{adapter_id}:{environment}" if environment else adapter_id
+
     async def _broker_uses_realtime_latest_price(self) -> bool:
         """Select the manifest-declared latest-price transport."""
 
@@ -5355,6 +5357,11 @@ class MarketDataService:
 
     async def _resubscribe_active_streams(self) -> None:
         """Restart all live subscriptions after an IB reconnect."""
+
+        # Re-read the broker manifest after a reconnect. Adapter switches reuse
+        # the same Redis keys, so the source marker must reflect the currently
+        # connected adapter before cached datasets are read or overwritten.
+        self._broker_manifest_cache = None
 
         try:
             client = await self._ensure_ib_client()
@@ -5658,8 +5665,6 @@ class MarketDataService:
                 history_tail = list(history)[-12:]
             self._bar_watermarks[handle.config.subscription_id] = timestamp
         simulated_adapter = await self._broker_adapter_is_simulated()
-        if is_new_bar and not simulated_adapter:
-            await self._persist_bars(handle, [bar_dict])
         await self._append_bars_to_redis(handle, [cached_bar], timeframe=timeframe)
         history_cache_manager = getattr(self, "_history_cache_manager", None)
         if history_cache_manager is not None and not simulated_adapter:
@@ -7000,13 +7005,18 @@ class MarketDataService:
             return
         self._mark_persistence_recovered()
 
-    def _redis_cache_ttl(self) -> int | None:
+    def _redis_cache_ttl(self, timeframe: str | None = None) -> int | None:
         ttl = getattr(self.settings, "redis_cache_ttl_seconds", None)
         try:
             ttl_value = int(ttl) if ttl is not None else 0
         except Exception:
-            return None
-        return ttl_value if ttl_value > 0 else None
+            ttl_value = 0
+        ttl_value = max(ttl_value, 7 * 24 * 60 * 60)
+        if timeframe:
+            interval_seconds = max(_timeframe_interval(timeframe).total_seconds(), 1.0)
+            ttl_value = max(ttl_value, int(interval_seconds * 3))
+            ttl_value = min(ttl_value, 30 * 24 * 60 * 60)
+        return ttl_value
 
     def _redis_bar_key(self, config: MarketDataSubscription, timeframe: str) -> str:
         prefix = (self.settings.redis_channel_prefix or "").strip(": ")
@@ -7075,6 +7085,28 @@ class MarketDataService:
             LOGGER.exception("Failed to acquire Redis client for market data caching")
             return None
 
+    async def _redis_bar_source_matches(self, client: Any, key: str) -> bool:
+        if not hasattr(client, "hget"):
+            return True
+        source = await self._broker_cache_source()
+        if source is None:
+            return True
+        try:
+            cached = await client.hget("market:cache:bar_sources", key)
+        except Exception:
+            return False
+        if isinstance(cached, bytes):
+            cached = cached.decode()
+        return str(cached or "") == source
+
+    async def _mark_redis_bar_source(self, client: Any, key: str) -> None:
+        if not hasattr(client, "hset"):
+            return
+        source = await self._broker_cache_source()
+        if source is None:
+            return
+        await client.hset("market:cache:bar_sources", key, source)
+
     async def _load_redis_bars(
         self,
         handle: _SubscriptionHandle,
@@ -7086,6 +7118,8 @@ class MarketDataService:
         if client is None:
             return []
         key = self._redis_bar_key(handle.config, timeframe)
+        if not await self._redis_bar_source_matches(client, key):
+            return []
         limit = self._resolve_redis_bar_limit(handle.config)
         duration = end - start
         interval = _timeframe_interval(timeframe)
@@ -7144,7 +7178,7 @@ class MarketDataService:
 
         key = self._redis_bar_key(handle.config, timeframe)
         limit = self._resolve_redis_bar_limit(handle.config)
-        ttl = self._redis_cache_ttl()
+        ttl = self._redis_cache_ttl(timeframe)
         payloads = [serialize_message(bar) for bar in bars]
         pipe = client.pipeline()
         pipe.delete(key)
@@ -7155,6 +7189,7 @@ class MarketDataService:
             pipe.expire(key, ttl)
         try:
             await pipe.execute()
+            await self._mark_redis_bar_source(client, key)
         except Exception:
             LOGGER.debug(
                 "Failed to write cached bars to Redis for %s", key,
@@ -7175,7 +7210,28 @@ class MarketDataService:
 
         key = self._redis_bar_key(handle.config, timeframe)
         limit = self._resolve_redis_bar_limit(handle.config)
-        ttl = self._redis_cache_ttl()
+        ttl = self._redis_cache_ttl(timeframe)
+        source_matches = await self._redis_bar_source_matches(client, key)
+
+        if not source_matches:
+            payloads = [serialize_message(record) for record in bars_list]
+            pipe = client.pipeline()
+            pipe.delete(key)
+            pipe.rpush(key, *payloads)
+            if limit is not None:
+                pipe.ltrim(key, -limit, -1)
+            if ttl is not None:
+                pipe.expire(key, ttl)
+            try:
+                await pipe.execute()
+                await self._mark_redis_bar_source(client, key)
+            except Exception:
+                LOGGER.debug(
+                    "Failed to replace Redis bars after adapter change for %s",
+                    key,
+                    exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+                )
+            return
 
         last_payload: Any | None = None
         try:
@@ -7250,7 +7306,7 @@ class MarketDataService:
         if client is None:
             return
         key = self._redis_dom_key(handle.config)
-        ttl = self._redis_cache_ttl()
+        ttl = int(getattr(self.settings, "redis_dom_cache_ttl_seconds", 120) or 120)
         payload = serialize_message(snapshot)
         pipe = client.pipeline()
         pipe.rpush(key, payload)
@@ -7268,14 +7324,16 @@ class MarketDataService:
     async def _append_dom_metrics_to_redis(
         self, handle: _SubscriptionHandle, metrics: Mapping[str, Any]
     ) -> None:
-        window = int(getattr(self.settings, "redis_dom_snapshot_window", 0) or 0)
+        window = int(getattr(self.settings, "redis_dom_metrics_window", 100) or 0)
         if window <= 0:
             return
         client = await self._get_redis_client()
         if client is None:
             return
         key = self._redis_dom_metrics_key(handle.config)
-        ttl = self._redis_cache_ttl()
+        ttl = int(
+            getattr(self.settings, "redis_dom_metrics_cache_ttl_seconds", 3600) or 3600
+        )
         payload = serialize_message(metrics)
         pipe = client.pipeline()
         pipe.rpush(key, payload)

@@ -6,22 +6,14 @@ import asyncio
 from datetime import UTC, date, datetime, timedelta, timezone
 import os
 from pathlib import Path
-import shlex
-import subprocess
 import re
 from typing import Any, Awaitable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from scripts.env._env_shared import load_env_file
-from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
 from src.server.market_data import (
-    BackfillJobNotFound,
-    BackfillManager,
     MarketDataCatalog,
-    MarketDataServiceClient,
 )
 from src.server.security import AuthenticatedUser, get_current_user
 
@@ -30,14 +22,10 @@ router = APIRouter(prefix="/data/market", tags=["market-data"])
 
 _ENTITLEMENT_SAFE_ROOTS = ("MNQ", "MES", "M2K", "MYM", "ES", "NQ")
 _INDEX_FUTURE_ROOTS = ("ES", "MES", "NQ", "MNQ", "YM", "MYM", "RTY", "M2K")
-_IB_FUTURE_HISTORY_MAX_DAYS = 730
 
 # 指数期货根符号集合（包含微型与常规合约），用于有效期起始日期对齐
-RUN_BACKFILL_SCRIPT = "scripts/data/run_backfill.py"
-RUN_BACKFILL_MARKER = "run_backfill"
 MARKET_CACHE_COVERAGE_TOPIC = "market_data.cache_coverage"
 MARKET_CACHE_SCAN_TOPIC = "market_data.cache_scan"
-MARKET_BACKFILL_LOG_TOPIC = "market_data.backfill_log"
 
 try:  # pragma: no cover - optional dependency
     import pyarrow.parquet as _pyarrow_parquet
@@ -45,38 +33,6 @@ except Exception:  # pragma: no cover
     _pyarrow_parquet = None  # type: ignore[assignment]
 
 _DAILY_COUNT_CACHE: dict[str, tuple[int, int, dict[str, int]]] = {}
-
-
-class BackfillRequest(BaseModel):
-    symbol: str = Field(..., min_length=1, description="Symbol identifier")
-    data_type: str = Field(..., min_length=1, description="Type of market data")
-    start: datetime = Field(..., description="Inclusive start timestamp")
-    end: datetime = Field(..., description="Inclusive end timestamp")
-    metadata: dict[str, Any] | None = Field(
-        None, description="Optional backfill configuration metadata"
-    )
-
-
-class BackfillHistoryRequest(BaseModel):
-    symbol: str = Field(..., min_length=1, description="Symbol identifier")
-    sec_type: str | None = Field(
-        None, description="Optional security type used to determine the window"
-    )
-    timeframe: str | None = Field(
-        None, description="Historical bar timeframe (defaults to bar_1m)"
-    )
-    start: datetime | None = Field(
-        None, description="Optional start timestamp for run_backfill script"
-    )
-    end: datetime | None = Field(
-        None, description="Optional end timestamp for run_backfill script"
-    )
-    ib_client_id: int | None = Field(
-        None, description="IB client id for run_backfill script"
-    )
-    ib_client_id_fallbacks: list[int] | None = Field(
-        None, description="IB client id fallbacks for run_backfill script"
-    )
 
 
 class CatalogScanRequest(BaseModel):
@@ -672,26 +628,6 @@ def _get_catalog(request: Request) -> MarketDataCatalog:
     return catalog
 
 
-def _get_manager(request: Request) -> BackfillManager:
-    manager = getattr(request.app.state, "backfill_manager", None)
-    if manager is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Backfill manager not configured",
-        )
-    return manager
-
-
-def _get_market_data_client(request: Request) -> MarketDataServiceClient:
-    client = getattr(request.app.state, "market_data_client", None)
-    if client is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Market data service client not configured",
-        )
-    return client
-
-
 def _normalise_symbol(value: str | None) -> str | None:
     if not value:
         return None
@@ -701,13 +637,6 @@ def _normalise_symbol(value: str | None) -> str | None:
 
 def _symbol_root(value: str) -> str:
     return re.sub(r"\d+.*", "", value.upper())
-
-
-def _is_index_future_symbol(value: str) -> bool:
-    token = (value or "").strip().upper()
-    if token.startswith("FUT:"):
-        token = token[4:]
-    return _symbol_root(token) in _INDEX_FUTURE_ROOTS
 
 
 def _resolve_preferred_symbol_from_symbols(
@@ -726,154 +655,6 @@ def _resolve_preferred_symbol_from_symbols(
                 return symbol
 
     return symbols[0]
-
-
-def _ensure_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
-
-
-def _format_timestamp(value: datetime) -> str:
-    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _resolve_backfill_ib_settings(root_dir: Path) -> IBGatewaySettings:
-    env_map: dict[str, str] = {}
-    for relative_path in (
-        "config/broker_runner_service.env",
-        "config/broker_runner_service.env.example",
-    ):
-        path = root_dir / relative_path
-        if path.exists():
-            env_map.update(load_env_file(path))
-            if relative_path == "config/broker_runner_service.env":
-                break
-    env_map.update(os.environ)
-    return IBGatewaySettings.from_env(prefix="BROKER_RUNNER_IB_", env=env_map)
-
-
-def _build_run_backfill_command(
-    *,
-    symbol: str,
-    timeframe: str,
-    start: datetime,
-    end: datetime,
-    ib_host: str,
-    ib_port: int,
-    ib_client_id: int,
-    ib_client_id_fallbacks: list[int],
-) -> list[str]:
-    """Build run_backfill command for scripts/data/run_backfill.py."""
-
-    fallback_value = ",".join(str(value) for value in ib_client_id_fallbacks)
-    return [
-        "python",
-        "-u",
-        RUN_BACKFILL_SCRIPT,
-        "--direct-ib",
-        "--ib-host",
-        ib_host,
-        "--ib-port",
-        str(ib_port),
-        "--symbol",
-        symbol,
-        "--timeframe",
-        timeframe,
-        "--start",
-        _format_timestamp(start),
-        "--end",
-        _format_timestamp(end),
-        "--ib-client-id",
-        str(ib_client_id),
-        "--ib-client-id-fallbacks",
-        fallback_value,
-        "--ib-historical-timeout",
-        "180",
-        "--ib-contract-details-timeout",
-        "30",
-        "--ib-request-pause",
-        "10",
-        "--ib-sub-span-days",
-        "3",
-        "--ib-retry-attempts",
-        "5",
-        "--ib-retry-delay",
-        "10",
-        "--ib-retry-backoff",
-        "2",
-        "--skip-if-cached",
-        "--max-span-days",
-        "7",
-    ]
-
-
-def _launch_run_backfill(command: list[str], *, cwd: Path) -> subprocess.Popen[str]:
-    """Spawn run_backfill command without blocking the request thread."""
-
-    return subprocess.Popen(
-        command,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-        text=True,
-        bufsize=1,
-    )
-
-
-async def _broadcast_backfill_log(
-    request: Request,
-    payload: dict[str, Any],
-) -> None:
-    hub = getattr(request.app.state, "websocket_hub", None)
-    if hub is None:
-        return
-    await hub.broadcast(
-        MARKET_BACKFILL_LOG_TOPIC,
-        {
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            **payload,
-        },
-    )
-
-
-async def _stream_run_backfill_output(
-    request: Request,
-    process: subprocess.Popen[str],
-) -> None:
-    await _broadcast_backfill_log(
-        request,
-        {
-            "pid": process.pid,
-            "event": "started",
-            "message": "run_backfill started",
-        },
-    )
-    stream = process.stdout
-    if stream is not None:
-        while True:
-            line = await asyncio.to_thread(stream.readline)
-            if not line:
-                break
-            await _broadcast_backfill_log(
-                request,
-                {
-                    "pid": process.pid,
-                    "event": "line",
-                    "line": line.rstrip("\n"),
-                },
-            )
-    return_code = await asyncio.to_thread(process.wait)
-    await _broadcast_backfill_log(
-        request,
-        {
-            "pid": process.pid,
-            "event": "exit",
-            "return_code": return_code,
-            "message": "run_backfill completed" if return_code == 0 else "run_backfill failed",
-        },
-    )
 
 
 @router.get("/catalog", summary="List market data directory hierarchy")
@@ -1115,124 +896,6 @@ async def delete_cache_symbols(
     }
 
 
-@router.post(
-    "/backfill",
-    status_code=status.HTTP_202_ACCEPTED,
-    summary="Enqueue a market data backfill job",
-)
-async def enqueue_backfill(
-    request: Request,
-    payload: BackfillRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    manager = _get_manager(request)
-    job = await manager.enqueue_backfill(
-        payload.symbol,
-        payload.data_type,
-        payload.start,
-        payload.end,
-        metadata=payload.metadata,
-    )
-    job_dict = job.to_dict()
-    executed = False
-
-    has_queue = getattr(manager, "has_queue", None)
-    if isinstance(has_queue, bool):
-        queue_configured = has_queue
-    else:
-        queue_configured = getattr(manager, "_queue", None) is not None
-
-    if not queue_configured:
-        client = _get_market_data_client(request)
-
-        async def _run_job() -> None:
-            await manager.run_backfill_job_with_service(job.id, client=client)
-
-        _schedule_background_task(request, _run_job())
-
-    return {"job": job_dict, "executed": executed}
-
-
-@router.post(
-    "/backfill/history",
-    status_code=status.HTTP_202_ACCEPTED,
-    summary="Request a historical market data backfill",
-)
-async def enqueue_history_backfill(
-    request: Request,
-    payload: BackfillHistoryRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> JSONResponse:
-    symbol = payload.symbol.strip()
-    if not symbol:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="symbol must be provided",
-        )
-
-    timeframe = _bar_data_type_from_timeframe(payload.timeframe or "bar_1m")
-    if not timeframe:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only bar timeframes are supported for historical backfill",
-        )
-
-    end = _ensure_utc(payload.end or datetime.now(timezone.utc))
-    start = _ensure_utc(payload.start or (end - timedelta(days=365)))
-    if end <= start:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="end must be greater than start",
-        )
-    if _is_index_future_symbol(symbol):
-        min_start_date = (datetime.now(timezone.utc) - timedelta(days=_IB_FUTURE_HISTORY_MAX_DAYS)).date()
-        if start.date() < min_start_date:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    "IB historical futures bars are limited to the most recent "
-                    f"{_IB_FUTURE_HISTORY_MAX_DAYS // 365} years; choose a start date "
-                    f"on or after {min_start_date.isoformat()}."
-                ),
-            )
-
-    root_dir = Path(__file__).resolve().parents[3]
-    script_path = root_dir / "scripts" / "data" / "run_backfill.py"
-    if not script_path.exists():
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Backfill script not found: {script_path}",
-        )
-
-    backfill_client_id = payload.ib_client_id if payload.ib_client_id is not None else 101
-    fallback_ids = payload.ib_client_id_fallbacks
-    if not fallback_ids:
-        fallback_ids = list(range(backfill_client_id + 1, backfill_client_id + 6))
-
-    settings = _resolve_backfill_ib_settings(root_dir)
-
-    command = _build_run_backfill_command(
-        symbol=symbol,
-        timeframe=timeframe,
-        start=start,
-        end=end,
-        ib_host=settings.host,
-        ib_port=settings.port,
-        ib_client_id=backfill_client_id,
-        ib_client_id_fallbacks=fallback_ids,
-    )
-    process = _launch_run_backfill(command, cwd=root_dir)
-    _schedule_background_task(request, _stream_run_backfill_output(request, process))
-    response_payload = {
-        "started": True,
-        "pid": process.pid,
-        "command": shlex.join(command),
-        "script": RUN_BACKFILL_SCRIPT,
-        "run_backfill": RUN_BACKFILL_MARKER,
-    }
-    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=response_payload)
-
-
 def _schedule_background_task(request: Request, coro: Awaitable[Any]) -> asyncio.Task[Any]:
     background_tasks = getattr(request.app.state, "background_tasks", None)
     if background_tasks is None:
@@ -1250,53 +913,3 @@ def _schedule_background_task(request: Request, coro: Awaitable[Any]) -> asyncio
 
     task.add_done_callback(_cleanup)
     return task
-
-
-@router.get("/backfill", summary="List market data backfill jobs")
-async def list_backfill_jobs(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    manager = _get_manager(request)
-    jobs = await manager.list_jobs()
-    return {"items": [job.to_dict() for job in jobs], "total": len(jobs)}
-
-
-@router.get("/backfill/{job_id}", summary="Get details for a backfill job")
-async def get_backfill_job(
-    job_id: str,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    manager = _get_manager(request)
-    try:
-        job = await manager.get_job(job_id)
-    except BackfillJobNotFound as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Backfill job not found",
-        ) from exc
-    return job.to_dict()
-
-
-@router.post("/backfill/{job_id}/run", summary="Execute a backfill job immediately")
-async def run_backfill_job(
-    job_id: str,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    manager = _get_manager(request)
-    client = _get_market_data_client(request)
-    try:
-        job = await manager.run_backfill_job_with_service(job_id, client=client)
-    except BackfillJobNotFound as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Backfill job not found",
-        ) from exc
-    except RuntimeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    return job.to_dict()

@@ -100,7 +100,7 @@ from .notification_settings import (
     NotificationSettingsManager,
     NotificationSettingsRepository,
 )
-from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
+from .market_data import MarketDataCatalog, MarketDataServiceClient
 from .market_stream import MarketSubscriptionStreamManager
 from .market_subscriptions import (
     MarketSubscriptionCoordinator,
@@ -128,7 +128,6 @@ from ati_shared_sdk.common.service_clients import (
     stop_discovered_service_clients,
 )
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
-from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
 from .docs_ui import configure_docs_ui, configure_redoc_docs
 from .services import (
@@ -1551,10 +1550,8 @@ def create_app(
 
         resources.service_discovery_snapshot = discovery_snapshot
         app.state.service_discovery_snapshot = discovery_snapshot
-        app.state.backfill_runtime_active = True
         await _start_service_client_bootstrap()
         _ensure_runtime_dependencies()
-        await _start_backfill_worker()
 
         async def _warm_strategy_spec_proxy_cache() -> None:
             try:
@@ -1700,8 +1697,6 @@ def create_app(
         except asyncio.CancelledError:
             LOGGER.info("API service lifespan cancelled; shutting down")
         finally:
-            app.state.backfill_runtime_active = False
-            await _stop_backfill_worker()
             service_status_cache_stop.set()
             if service_status_cache_task is not None:
                 service_status_cache_task.cancel()
@@ -1841,7 +1836,6 @@ def create_app(
     app.state.metrics = metrics
     app.state.predictive_model_repository = resources.predictive_model_repository
     app.state.predictive_inference_engine = resources.predictive_inference_engine
-    app.state.backfill_runtime_active = False
 
     hub = resources.websocket_hub or WebSocketHub()
 
@@ -2478,37 +2472,15 @@ def create_app(
 
     app.add_event_handler("startup", _warm_market_catalog)
 
-    backfill_publisher = None
-    if resources.redis_manager is not None:
-        backfill_publisher = PubSubChannel(resources.redis_manager)
-
-    backfill_queue = None
-    if settings.backfill_queue_name:
-        backfill_queue = queue_map.get(settings.backfill_queue_name)
-        if backfill_queue is None:
-            queue_settings = _queue_settings_from_env(
-                settings.backfill_queue_name, os.environ
-            )
-            backfill_queue = TaskQueue(queue_settings)
-            queue_map[settings.backfill_queue_name] = backfill_queue
-    if resources.backfill_manager is None:
-        backfill_manager = BackfillManager(
-            backfill_queue,
-            catalog=catalog,
-            websocket_hub=hub,
-            publisher=backfill_publisher,
-        )
-    else:
-        backfill_manager = resources.backfill_manager
-        backfill_manager.set_websocket_hub(hub)
-        backfill_manager.set_publisher(backfill_publisher)
-    app.state.backfill_manager = backfill_manager
-    resources.backfill_manager = backfill_manager
-    app.state.backfill_publisher = backfill_publisher
+    # Product backfill execution is intentionally disabled.  The maintenance
+    # script remains in the source repository but is not exposed by the API or
+    # started as a runtime worker.
+    app.state.backfill_manager = None
+    resources.backfill_manager = None
+    resources.backfill_worker = None
+    app.state.backfill_publisher = None
 
     from .routes import account as account_routes
-
-    backfill_warning_emitted = False
 
     def _base_url_resolver(
         resolver: ServiceConfigResolver,
@@ -2562,11 +2534,7 @@ def create_app(
                 app.state.market_stream_manager = stream_manager
                 hub.add_disconnect_listener(stream_manager.release_client)
 
-        # Discovery can recover after startup.  Bind and start the backfill
-        # worker then, rather than leaving its configured queue idle.
         _ensure_runtime_dependencies()
-        if getattr(app.state, "backfill_runtime_active", False):
-            await _start_backfill_worker()
 
         strategy_client = clients.get("strategy_client")
         if strategy_client is not None and hasattr(strategy_client, "set_unavailable_handler"):
@@ -2698,18 +2666,8 @@ def create_app(
             name="server-service-client-bootstrap",
         )
 
-    async def _start_backfill_worker() -> None:
-        worker = getattr(app.state, "backfill_worker", None)
-        if worker is not None:
-            await worker.start()
-
-    async def _stop_backfill_worker() -> None:
-        worker = getattr(app.state, "backfill_worker", None)
-        if worker is not None:
-            await worker.stop()
-
     def _ensure_runtime_dependencies() -> None:
-        nonlocal settings, backfill_warning_emitted, backfill_queue
+        nonlocal settings
 
         current_settings = getattr(app.state, "settings", settings)
         if current_settings is not settings:
@@ -2863,37 +2821,7 @@ def create_app(
         if stream_manager is not None:
             hub.add_disconnect_listener(stream_manager.release_client)
 
-        backfill_worker = resources.backfill_worker
-        if (
-            backfill_worker is None
-            and backfill_queue is not None
-            and market_data_client is not None
-            and (
-                market_data_client.base_url
-                or market_data_client.has_base_url_resolver
-            )
-        ):
-            try:
-                backfill_worker = MarketDataBackfillWorker(
-                    backfill_manager,
-                    backfill_queue,
-                    catalog,
-                    market_data_client=market_data_client,
-                )
-            except RuntimeError as exc:
-                LOGGER.warning("Backfill worker disabled: %s", exc)
-                backfill_worker = None
-            else:
-                resources.backfill_worker = backfill_worker
-        elif (
-            backfill_worker is None
-            and settings.backfill_queue_name
-            and (market_data_client is None or not market_data_client.base_url)
-            and not backfill_warning_emitted
-        ):
-            LOGGER.warning("Backfill queue '%s' configured but market-data discovery is unavailable; backfill worker not started", settings.backfill_queue_name)
-            backfill_warning_emitted = True
-        app.state.backfill_worker = backfill_worker
+        app.state.backfill_worker = None
 
         risk_client = resources.risk_client
         risk_resolver_available = (
