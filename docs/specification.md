@@ -233,6 +233,7 @@
 - 需要支持通知弹窗、日志查看弹窗等交互，保证风险事件、策略消息可及时提醒。
 - 短暂操作反馈必须使用页面可视区域右上角 toast，默认 5 秒自动消失，不得把按钮点击、保存、更新、删除、校验等短暂成功/失败提示插入页面布局。
 - 前端提示必须区分系统异常和普通业务失败：网络异常、5xx、未捕获异常、前后端程序错误等系统异常使用 `error` toast，可提供调试信息和提交 issue 入口；workflow 校验失败、表单校验失败、配置不完整、业务规则拒绝、任务状态为 failed 但后端返回可解释 `validationIssues` 或业务错误码的情况，属于普通业务反馈，必须使用 `warning` / `info` toast，不得显示调试信息、复制错误、一键提交 issue 等系统异常操作。
+- 本地交易系统与云端 Strategy Studio 的系统异常 issue 统一提交到 Cloud Platform `POST /cloud/issues`。服务端仅允许已绑定有效云平台会员的用户提交；按稳定错误身份生成全局幂等指纹，相同错误只保留一份；同一用户当日每次成功提交后依次等待 `1、2、4、8…` 分钟才能提交下一个不同错误，并在 UTC 日期切换时重置。重复提交返回 `409 duplicate_issue`，未绑定会员返回 `403 cloud_membership_required`，等待期内返回 `429 issue_rate_limited`（响应同时包含 `Retry-After`、`retryAfterSeconds` 和 `retryAt`）。
 - 所有页面级“状态刷新 / 作业进度 / 运行结果更新”一律经由 WebSocket 或流式推送完成，前端需处理断线重连与节流；不得通过 HTTP 轮询方式持续查询后端状态。
 - 行情、风险、仿真、Strategy Studio 等实时页面在需要刷新数据时，必须优先复用主程序 `/ws/events` 网关与 Redis 推送频道；如需回放或补历史数据，应通过显式接口拉取快照，而不是前端定时轮询。
 - 前端新增 `Strategy Studio` 一级入口页 `/strategy-studio`，页面结构为“左侧策略列表 + 右侧详情标签页”，用于 workflow context 配置、workflow node CRUD、每步 Prompt 模板选择与结果生成、节点输入输出查看、options readiness 检查、策略草稿生成、绑定上线与测试信号发布；真实执行页面仍保留在现有策略中心。
