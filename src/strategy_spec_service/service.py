@@ -4658,6 +4658,7 @@ class StrategySpecService:
                 "eeSpec": exit_engine_spec,
                 "orderSpec": order_spec,
             },
+            runtimeSemanticsSpec=normalized_spec.runtime_semantics_spec,
             simulationSpec=simulation_spec,
             runtimeBindings=normalized_spec.execution_wiring_spec.model_dump(
                 by_alias=True,

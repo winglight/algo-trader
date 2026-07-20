@@ -821,6 +821,78 @@ def test_orders_fill_event_triggers_immediate_refresh() -> None:
     asyncio.run(_run())
 
 
+def test_position_snapshot_publishes_before_market_data_sync_completes() -> None:
+    async def _run() -> None:
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={},
+            metrics={},
+            updated_at=datetime.now(timezone.utc),
+        )
+        position = PositionSnapshot(
+            account="DU123456",
+            contract_id=1,
+            symbol="MES",
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+            position=2.0,
+            avg_cost=5000.0,
+            price_scale=1.0,
+            price_scale_source="test",
+            updated_at=datetime.now(timezone.utc),
+        )
+        sync_started = asyncio.Event()
+        release_sync = asyncio.Event()
+        published = asyncio.Event()
+        lifecycle: list[str] = []
+
+        async def _blocked_sync(_positions: tuple[PositionSnapshot, ...]) -> None:
+            lifecycle.append("sync")
+            sync_started.set()
+            await release_sync.wait()
+
+        async def _capture_publish(
+            published_account: AccountSnapshot,
+            positions: tuple[PositionSnapshot, ...],
+            *,
+            force: bool = False,
+        ) -> None:
+            assert published_account is account
+            assert positions[0].position == 2.0
+            lifecycle.append("publish")
+            published.set()
+
+        service._sync_price_state = _blocked_sync  # type: ignore[method-assign]
+        service._publish = _capture_publish  # type: ignore[method-assign]
+
+        task = asyncio.create_task(
+            service._apply_position_snapshot(
+                account,
+                (position,),
+                refresh_stale_tickers=False,
+                publish=True,
+            )
+        )
+        try:
+            await asyncio.wait_for(published.wait(), timeout=0.5)
+            await asyncio.wait_for(sync_started.wait(), timeout=0.5)
+            assert lifecycle == ["publish", "sync"]
+
+            cached_account, cached_positions = await service._cache.get()
+            assert cached_account is account
+            assert cached_positions[0].position == 2.0
+
+            assert not task.done()
+        finally:
+            release_sync.set()
+            await task
+
+    asyncio.run(_run())
+
+
 def test_market_data_subscription_retries_after_rejection() -> None:
     async def _run() -> None:
         service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
@@ -1155,6 +1227,61 @@ def test_account_summary_event_updates_cached_account_without_refreshing_positio
         assert cached_account.metrics["NetLiquidation"] == 101000.0
         assert cached_account.metrics["AvailableFunds"] == 99000.0
         assert cached_positions[0] is position
+
+    asyncio.run(_run())
+
+
+def test_account_summary_field_burst_publishes_one_merged_snapshot() -> None:
+    async def _run() -> None:
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={},
+            metrics={},
+            updated_at=datetime.now(timezone.utc),
+        )
+        await service._cache.update(account, tuple())
+        published: list[AccountSnapshot] = []
+
+        async def _capture_publish(
+            published_account: AccountSnapshot,
+            _positions: tuple[PositionSnapshot, ...],
+            *,
+            force: bool = False,
+        ) -> None:
+            published.append(published_account)
+
+        service._publish = _capture_publish  # type: ignore[method-assign]
+        try:
+            await service._handle_ib_account_update(
+                [
+                    AccountSummaryItem(
+                        account="DU123456",
+                        tag="NetLiquidation",
+                        value="101000",
+                        currency="USD",
+                    )
+                ]
+            )
+            await service._handle_ib_account_update(
+                [
+                    AccountSummaryItem(
+                        account="DU123456",
+                        tag="AvailableFunds",
+                        value="99000",
+                        currency="USD",
+                    )
+                ]
+            )
+
+            await asyncio.sleep(0.4)
+
+            assert len(published) == 1
+            assert published[0].metrics["NetLiquidation"] == 101000.0
+            assert published[0].metrics["AvailableFunds"] == 99000.0
+        finally:
+            await service.shutdown()
 
     asyncio.run(_run())
 

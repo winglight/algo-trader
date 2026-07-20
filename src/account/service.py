@@ -40,6 +40,7 @@ from .config import AccountServiceSettings
 LOGGER = logging.getLogger(__name__)
 
 _REDIS_PUBLISH_TIMEOUT = 1.0
+_ACCOUNT_UPDATE_PUBLISH_DEBOUNCE_SECONDS = 0.25
 
 if redis_exceptions is not None:  # pragma: no branch - small tuple creation
     _REDIS_FAILURE_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -555,6 +556,9 @@ class AccountDataService:
         self._publisher_stop = asyncio.Event()
         self._orders_fill_listener_task: asyncio.Task[None] | None = None
         self._orders_fill_refresh_task: asyncio.Task[None] | None = None
+        self._account_update_publish_task: asyncio.Task[None] | None = None
+        self._account_update_publish_event = asyncio.Event()
+        self._account_update_publish_pending = False
         self._latest_pnl: dict[str, float] = {}
         self._latest_prices: dict[str, float] = {}
         self._latest_price_updated_at: dict[str, float] = {}
@@ -951,6 +955,12 @@ class AccountDataService:
         await self._stop_market_subscription_retries()
         await self._stop_price_listeners()
         await self._stop_orders_fill_listener()
+        account_update_publish_task = self._account_update_publish_task
+        self._account_update_publish_task = None
+        if account_update_publish_task is not None:
+            account_update_publish_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await account_update_publish_task
         await self._stop_publisher()
         subscribe_refresh_task = self._subscribe_refresh_task
         self._subscribe_refresh_task = None
@@ -1166,10 +1176,14 @@ class AccountDataService:
                         break
                 self._update_position_metrics(snapshot, timestamp=update_timestamp)
         position_snapshots = tuple(position_list)
-        await self._sync_price_state(position_snapshots)
+        # Position quantity is account-critical state.  Persist and publish the
+        # broker snapshot before synchronising the auxiliary market-data
+        # subscriptions: that synchronisation performs network I/O and may be
+        # slow or unavailable, but it must never delay positions.update.
         await self._cache.update(account_snapshot, position_snapshots)
         if publish:
             await self._publish(account_snapshot, position_snapshots)
+        await self._sync_price_state(position_snapshots)
         return position_snapshots
 
     async def _handle_ib_position_update(
@@ -1214,7 +1228,43 @@ class AccountDataService:
                 updated_at=_now(),
             )
         await self._cache.update(account_snapshot, cached_positions)
-        await self._publish(account_snapshot, cached_positions)
+        self._schedule_account_update_publish()
+
+    def _schedule_account_update_publish(self) -> None:
+        self._account_update_publish_pending = True
+        self._account_update_publish_event.set()
+        task = self._account_update_publish_task
+        if task is not None and not task.done():
+            return
+        self._account_update_publish_task = asyncio.create_task(
+            self._account_update_publish_loop(),
+            name="account-summary-update-publisher",
+        )
+
+    async def _account_update_publish_loop(self) -> None:
+        try:
+            while True:
+                await self._account_update_publish_event.wait()
+                self._account_update_publish_event.clear()
+                while True:
+                    try:
+                        await asyncio.wait_for(
+                            self._account_update_publish_event.wait(),
+                            timeout=_ACCOUNT_UPDATE_PUBLISH_DEBOUNCE_SECONDS,
+                        )
+                    except asyncio.TimeoutError:
+                        break
+                    self._account_update_publish_event.clear()
+
+                account, positions = await self._cache.get()
+                if account is not None:
+                    self._account_update_publish_pending = False
+                    await self._publish(account, positions)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception("Account summary update publisher failed")
+            raise
 
     async def refresh(
         self,
@@ -1595,12 +1645,13 @@ class AccountDataService:
             return
         payload = account.to_dict()
         account_signature_payload = {key: value for key, value in payload.items() if key != "updated_at"}
-        await self._publish_if_changed(
-            self._account_channel,
-            payload,
-            account_signature_payload,
-            force=force,
-        )
+        if not self._account_update_publish_pending:
+            await self._publish_if_changed(
+                self._account_channel,
+                payload,
+                account_signature_payload,
+                force=force,
+            )
         positions_updated_at = max(
             (
                 position.updated_at
