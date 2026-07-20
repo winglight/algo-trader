@@ -112,6 +112,8 @@ class _RecoveryAttemptState:
     service_restart_confirmed: bool = False
     last_ib_restart_requested_at: datetime | None = None
     last_ib_restart_reason: str | None = None
+    last_broker_runner_restart_requested_at: datetime | None = None
+    last_broker_runner_restart_reason: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -428,6 +430,10 @@ def _recovery_attempt_state_to_dict(state: _RecoveryAttemptState) -> dict[str, A
             state.last_ib_restart_requested_at
         ),
         "last_ib_restart_reason": state.last_ib_restart_reason,
+        "last_broker_runner_restart_requested_at": _serialize_datetime(
+            state.last_broker_runner_restart_requested_at
+        ),
+        "last_broker_runner_restart_reason": state.last_broker_runner_restart_reason,
     }
 
 
@@ -2713,6 +2719,7 @@ class MarketDataService:
         self._last_service_restart_at: float | None = None
         self._broker_runner_restart_lock = asyncio.Lock()
         self._last_broker_runner_restart_at: float | None = None
+        self._ib_restart_lock = asyncio.Lock()
         self._last_recovery_notification_at: dict[str, datetime] = {}
         self._live_request_locks: dict[_LiveRequestKey, asyncio.Lock] = {}
         self._live_request_claims: dict[_LiveRequestKey, _LiveRequestClaim] = {}
@@ -7585,6 +7592,12 @@ class MarketDataService:
             payload.get("last_ib_restart_requested_at")
         )
         last_ib_reason = payload.get("last_ib_restart_reason")
+        last_broker_runner_requested_at = _parse_iso_timestamp(
+            payload.get("last_broker_runner_restart_requested_at")
+        )
+        last_broker_runner_reason = payload.get(
+            "last_broker_runner_restart_reason"
+        )
         return _RecoveryAttemptState(
             last_service_restart_requested_at=last_requested_at,
             last_service_restart_reason=str(reason) if reason else None,
@@ -7592,6 +7605,14 @@ class MarketDataService:
             service_restart_confirmed=restart_confirmed,
             last_ib_restart_requested_at=last_ib_requested_at,
             last_ib_restart_reason=str(last_ib_reason) if last_ib_reason else None,
+            last_broker_runner_restart_requested_at=(
+                last_broker_runner_requested_at
+            ),
+            last_broker_runner_restart_reason=(
+                str(last_broker_runner_reason)
+                if last_broker_runner_reason
+                else None
+            ),
         )
 
     def _write_recovery_attempt_state(self, state: _RecoveryAttemptState) -> None:
@@ -7617,17 +7638,31 @@ class MarketDataService:
                     service_restart_confirmed=True,
                     last_ib_restart_requested_at=existing.last_ib_restart_requested_at,
                     last_ib_restart_reason=existing.last_ib_restart_reason,
+                    last_broker_runner_restart_requested_at=(
+                        existing.last_broker_runner_restart_requested_at
+                    ),
+                    last_broker_runner_restart_reason=(
+                        existing.last_broker_runner_restart_reason
+                    ),
                 )
             )
 
     async def _clear_recent_service_restart_attempt(self) -> None:
         async with self._recovery_state_lock:
-            path = self._recovery_state_path
             state = self._read_recovery_attempt_state()
             if state.service_restart_pending_escalation:
                 return
-            with suppress(FileNotFoundError):
-                path.unlink()
+            state.last_service_restart_requested_at = None
+            state.last_service_restart_reason = None
+            state.service_restart_confirmed = False
+            if (
+                state.last_ib_restart_requested_at is None
+                and state.last_broker_runner_restart_requested_at is None
+            ):
+                with suppress(FileNotFoundError):
+                    self._recovery_state_path.unlink()
+                return
+            self._write_recovery_attempt_state(state)
 
     async def _clear_service_restart_pending_escalation(self) -> None:
         async with self._recovery_state_lock:
@@ -7635,11 +7670,19 @@ class MarketDataService:
             if (
                 state.last_service_restart_requested_at is None
                 and state.last_ib_restart_requested_at is None
+                and state.last_broker_runner_restart_requested_at is None
             ):
                 with suppress(FileNotFoundError):
                     self._recovery_state_path.unlink()
                 return
             state.service_restart_pending_escalation = False
+            self._write_recovery_attempt_state(state)
+
+    async def _record_broker_runner_restart_attempt(self, *, reason: str) -> None:
+        async with self._recovery_state_lock:
+            state = self._read_recovery_attempt_state()
+            state.last_broker_runner_restart_requested_at = datetime.now(UTC)
+            state.last_broker_runner_restart_reason = reason
             self._write_recovery_attempt_state(state)
 
     async def _record_ib_restart_attempt(self, *, reason: str) -> None:
@@ -8738,19 +8781,48 @@ class MarketDataService:
                 ),
             )
             now = monotonic()
-            if (
-                not force
-                and
-                self._last_broker_runner_restart_at is not None
-                and (now - self._last_broker_runner_restart_at) < cooldown_seconds
-            ):
+            recovery_state = await self._load_recent_service_restart_attempt()
+            persisted_requested_at = (
+                recovery_state.last_broker_runner_restart_requested_at
+            )
+            persisted_elapsed_seconds: float | None = None
+            if persisted_requested_at is not None:
+                persisted_elapsed_seconds = max(
+                    0.0,
+                    (datetime.now(UTC) - persisted_requested_at).total_seconds(),
+                )
+            local_elapsed_seconds = (
+                now - self._last_broker_runner_restart_at
+                if self._last_broker_runner_restart_at is not None
+                else None
+            )
+            in_persistent_cooldown = (
+                persisted_elapsed_seconds is not None
+                and persisted_elapsed_seconds < cooldown_seconds
+            )
+            in_local_cooldown = (
+                local_elapsed_seconds is not None
+                and local_elapsed_seconds < cooldown_seconds
+            )
+            if not force and (in_persistent_cooldown or in_local_cooldown):
+                elapsed_seconds = min(
+                    elapsed
+                    for elapsed in (
+                        persisted_elapsed_seconds,
+                        local_elapsed_seconds,
+                    )
+                    if elapsed is not None
+                )
                 payload = {
-                    "event": "market.broker_runner.restart.cooldown",
+                    "event": "market.broker_runner.restart.persistent_cooldown",
                     "reason": reason,
                     "cooldown_seconds": cooldown_seconds,
                     "next_allowed_in_seconds": round(
-                        cooldown_seconds - (now - self._last_broker_runner_restart_at),
+                        cooldown_seconds - elapsed_seconds,
                         3,
+                    ),
+                    "last_restart_reason": (
+                        recovery_state.last_broker_runner_restart_reason
                     ),
                 }
                 if details:
@@ -8805,6 +8877,7 @@ class MarketDataService:
                     payload["details"] = dict(details)
                 if succeeded:
                     self._last_broker_runner_restart_at = now
+                    await self._record_broker_runner_restart_attempt(reason=reason)
                     LOGGER.error("market.broker_runner.restart_triggered", extra=payload)
                     return True
 
@@ -8822,6 +8895,56 @@ class MarketDataService:
         )
 
     async def _restart_ib_gateway(
+        self,
+        *,
+        reason: str,
+        details: Mapping[str, Any] | None = None,
+        reconnect_client: bool,
+    ) -> bool:
+        async with self._ib_restart_lock:
+            recovery_state = await self._load_recent_service_restart_attempt()
+            last_requested_at = recovery_state.last_ib_restart_requested_at
+            cooldown_seconds = max(
+                1.0,
+                float(
+                    getattr(
+                        self.settings,
+                        "ib_healthcheck_alert_cooldown_seconds",
+                        3600.0,
+                    )
+                    or 3600.0
+                ),
+            )
+            if last_requested_at is not None:
+                elapsed_seconds = max(
+                    0.0,
+                    (datetime.now(UTC) - last_requested_at).total_seconds(),
+                )
+                if elapsed_seconds < cooldown_seconds:
+                    payload: dict[str, Any] = {
+                        "event": "ib.healthcheck.restart.persistent_cooldown",
+                        "reason": reason,
+                        "cooldown_seconds": cooldown_seconds,
+                        "next_allowed_in_seconds": round(
+                            cooldown_seconds - elapsed_seconds,
+                            3,
+                        ),
+                        "last_restart_reason": recovery_state.last_ib_restart_reason,
+                    }
+                    if details:
+                        payload["details"] = dict(details)
+                    LOGGER.error(
+                        "ib.healthcheck.restart_persistent_cooldown",
+                        extra=payload,
+                    )
+                    return False
+            return await self._restart_ib_gateway_locked(
+                reason=reason,
+                details=details,
+                reconnect_client=reconnect_client,
+            )
+
+    async def _restart_ib_gateway_locked(
         self,
         *,
         reason: str,

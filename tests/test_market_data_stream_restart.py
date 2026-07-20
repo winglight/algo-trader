@@ -2305,6 +2305,7 @@ async def test_request_service_restart_uses_backend_restart_url_and_persists_att
 @pytest.mark.asyncio
 async def test_contract_qualification_unavailable_requests_broker_runner_restart(
     monkeypatch,
+    tmp_path,
 ) -> None:
     service = MarketDataService(
         MarketDataServiceSettings(
@@ -2315,6 +2316,7 @@ async def test_contract_qualification_unavailable_requests_broker_runner_restart
             ),
         )
     )
+    service._recovery_state_path = tmp_path / "recovery.json"
     requested: list[tuple[str, dict]] = []
 
     async def _invoke(url, *, timeout, payload):
@@ -2344,6 +2346,37 @@ async def test_contract_qualification_unavailable_requests_broker_runner_restart
             },
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_broker_runner_restart_respects_persistent_cooldown_after_restart(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    recovery_path = tmp_path / "recovery.json"
+    previous = MarketDataService(MarketDataServiceSettings())
+    previous._recovery_state_path = recovery_path
+    await previous._record_broker_runner_restart_attempt(
+        reason="contract_qualification_unavailable"
+    )
+
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            broker_runner_restart_enabled=True,
+            broker_runner_restart_url="http://watchdog/broker-runner/restart",
+        )
+    )
+    service._recovery_state_path = recovery_path
+    invoked = AsyncMock()
+    monkeypatch.setattr("src.market_data.service.invoke_runtime_action", invoked)
+
+    restarted = await service._request_broker_runner_restart(
+        reason="contract_qualification_unavailable",
+        escalate_to_ib_on_cooldown=False,
+    )
+
+    assert restarted is False
+    invoked.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2404,13 +2437,17 @@ async def test_ordered_recovery_forces_broker_runner_restart_past_local_cooldown
 
 
 @pytest.mark.asyncio
-async def test_ib_restart_rebuilds_broker_runner_then_market_data(monkeypatch) -> None:
+async def test_ib_restart_rebuilds_broker_runner_then_market_data(
+    monkeypatch,
+    tmp_path,
+) -> None:
     service = MarketDataService(
         MarketDataServiceSettings(
             ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
             ib_restart_post_restart_grace_seconds=1.0,
         )
     )
+    service._recovery_state_path = tmp_path / "recovery.json"
     ordered_steps: list[str] = []
 
     async def _invoke_ib_restart(*_args, **_kwargs):
@@ -2448,6 +2485,68 @@ async def test_ib_restart_rebuilds_broker_runner_then_market_data(monkeypatch) -
 
     assert recovered is True
     assert ordered_steps == ["ib_gateway", "broker_runner", "market_data"]
+
+
+@pytest.mark.asyncio
+async def test_ib_restart_is_single_flight_and_persistently_cooled_down(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(ib_healthcheck_alert_cooldown_seconds=3600.0)
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    attempts: list[str] = []
+
+    async def _restart_locked(*, reason, details, reconnect_client):
+        attempts.append(reason)
+        await service._record_ib_restart_attempt(reason=reason)
+        entered.set()
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(service, "_restart_ib_gateway_locked", _restart_locked)
+
+    first = asyncio.create_task(
+        service._restart_ib_gateway(
+            reason="qualification_timeout",
+            reconnect_client=True,
+        )
+    )
+    await entered.wait()
+    second = asyncio.create_task(
+        service._restart_ib_gateway(
+            reason="qualification_timeout",
+            reconnect_client=True,
+        )
+    )
+    release.set()
+
+    assert await first is True
+    assert await second is False
+    assert attempts == ["qualification_timeout"]
+
+    restarted_service = MarketDataService(
+        MarketDataServiceSettings(ib_healthcheck_alert_cooldown_seconds=3600.0)
+    )
+    restarted_service._recovery_state_path = service._recovery_state_path
+    locked_restart = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        restarted_service,
+        "_restart_ib_gateway_locked",
+        locked_restart,
+    )
+
+    assert (
+        await restarted_service._restart_ib_gateway(
+            reason="qualification_timeout",
+            reconnect_client=True,
+        )
+        is False
+    )
+    locked_restart.assert_not_awaited()
 
 
 @pytest.mark.asyncio
