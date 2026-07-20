@@ -116,7 +116,7 @@ update_cloud_submodules() {
   run git -C "$cloud_path" submodule sync --recursive
   run git -C "$cloud_path" submodule update --init --recursive
 
-  if git -C "$cloud_path" submodule status --recursive | grep -Eq '^[+\-U]'; then
+  if git -C "$cloud_path" submodule status --recursive | grep -Eq '^[-+U]'; then
     die "cloud submodules do not match their recorded commits"
   fi
 }
