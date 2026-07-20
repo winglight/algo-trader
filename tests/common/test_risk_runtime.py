@@ -45,6 +45,13 @@ _RUNTIME_RISK_SMOKE_PARAMS = {
     "max_margin_usage": {"maxMarginUsagePct": 0.9},
     "global_halt": {},
     "loss_streak_days": {"maxLossStreakDays": 3},
+    "feature_predicate_gate": {"path": "signal.action", "operator": "eq", "value": "BUY"},
+    "reference_stop_distance_band": {"referencePath": "signal.entryPrice", "bufferTicks": 1},
+    "risk_budget_position_sizing": {"riskPct": 0.01},
+    "pending_order_max_age": {"maxBars": 5},
+    "pending_order_reference_invalidation": {"leftPath": "signal.price", "rightPath": "signal.entryPrice", "operator": "lt"},
+    "cooldown_after_realized_loss": {"seconds": 60},
+    "period_loss_budget": {"period": "day", "maxLoss": 1000},
 }
 
 _RUNTIME_RISK_SMOKE_SIGNAL = {
