@@ -85,7 +85,10 @@ update_repo() {
     return 0
   fi
 
-  run git -C "$path" fetch --prune origin "$branch"
+  # Each repository is updated explicitly. Avoid an implicit recursive fetch:
+  # it can fail on an unrelated root submodule before the root commit itself is
+  # available, and it does not update the corresponding submodule worktree.
+  run git -C "$path" fetch --no-recurse-submodules --prune origin "$branch"
   remote_ref="$(git -C "$path" rev-parse "origin/$branch")"
   if [[ "$before" != "$remote_ref" ]]; then
     run git -C "$path" merge --ff-only "$remote_ref"
@@ -93,6 +96,29 @@ update_repo() {
   after="$(repo_head "$path")"
   log "$name head: ${before:0:12} -> ${after:0:12}"
   printf '%s\n' "$after"
+}
+
+update_cloud_submodules() {
+  local cloud_path="$ROOT_DIR/cloud"
+  local sdk_path="$cloud_path/packages/ati-shared-sdk"
+
+  if [[ -d "$sdk_path/.git" || -f "$sdk_path/.git" ]]; then
+    if [[ -n "$(git -C "$sdk_path" status --porcelain)" ]]; then
+      die "cloud SDK submodule has uncommitted changes: $sdk_path"
+    fi
+  fi
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "cloud submodules would be synchronized to their recorded commits"
+    return 0
+  fi
+
+  run git -C "$cloud_path" submodule sync --recursive
+  run git -C "$cloud_path" submodule update --init --recursive
+
+  if git -C "$cloud_path" submodule status --recursive | grep -Eq '^[+\-U]'; then
+    die "cloud submodules do not match their recorded commits"
+  fi
 }
 
 deploy_cloud() {
@@ -115,6 +141,7 @@ main() {
   cloud_before="$(repo_head "$ROOT_DIR/cloud")"
   root_after="$(update_repo root "$ROOT_DIR" main | tail -n 1)"
   cloud_after="$(update_repo cloud "$ROOT_DIR/cloud" main | tail -n 1)"
+  update_cloud_submodules
 
   [[ "$root_before" != "$root_after" || "$cloud_before" != "$cloud_after" ]] && changed=1
   if [[ "$FORCE_DEPLOY" -eq 1 || "$changed" -eq 1 ]]; then
