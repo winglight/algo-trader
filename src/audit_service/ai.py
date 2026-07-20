@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import json
 from typing import Any, Mapping
 
 import httpx
@@ -115,6 +116,11 @@ class AuditAiService:
             }
             for issue in open_issues[:15]
         ]
+        analysis = {
+            "stageSummary": stage_summary,
+            "topErrorEvents": top_error_events,
+            "issueSamples": issue_samples,
+        }
         return {
             "from": from_time.isoformat() if from_time else None,
             "to": to_time.isoformat() if to_time else None,
@@ -122,9 +128,13 @@ class AuditAiService:
             "total_events": len(events),
             "total_errors": total_errors,
             "open_issues": len(open_issues),
-            "stage_summary": stage_summary,
-            "top_error_events": top_error_events,
-            "issue_samples": issue_samples,
+            "files": [
+                {
+                    "name": "audit_analysis.json",
+                    "mime_type": "application/json",
+                    "content": json.dumps(analysis, ensure_ascii=False, separators=(",", ":"), default=str),
+                }
+            ],
         }
 
     def _extract_ai_result(self, result: Mapping[str, Any]) -> tuple[str | None, list[str] | None]:

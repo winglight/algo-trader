@@ -956,12 +956,24 @@ async def generate_screener_ai_conditions(
                 metadata_payload = {}
 
         async def _llm_iterator() -> AsyncIterator[bytes]:
+            context_attachment = {
+                "name": "screener_context.json",
+                "mime_type": "application/json",
+                "content": json.dumps(
+                    {
+                        "currentProfile": payload.current_profile or {},
+                        "filterDefinitions": metadata_payload.get("filterDefinitions", []),
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    default=str,
+                ),
+            }
             result = await llm_service.run(
                 module="screener",
                 variables={
                     "user_input": user_input,
-                    "current_profile": payload.current_profile or {},
-                    "filter_definitions": metadata_payload.get("filterDefinitions", []),
+                    "files": [context_attachment],
                 },
             )
             if result.ok:
