@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from ati_shared_sdk.common.market_data.api import MarketDataSubscriptionResponse
+from ati_shared_sdk.common.schemas import StrategySpecDocument
 from src.strategy_spec_service.service import StrategySpecService
 
 
@@ -66,6 +67,31 @@ def _freeze_service_datetime(monkeypatch: pytest.MonkeyPatch, current: datetime)
             return current.astimezone(tz) if tz else current.replace(tzinfo=None)
 
     monkeypatch.setattr("src.strategy_spec_service.service.datetime", _FixedDateTime)
+
+
+def test_strategy_spec_document_preserves_runtime_semantics_contract() -> None:
+    document = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "trend-tracker", "name": "Trend Tracker"},
+            "runtimeSemanticsSpec": {
+                "schemaVersion": "runtime_semantics.v1",
+                "featureOwner": "stage_graph",
+                "signalOwner": "stage_graph",
+                "riskOwner": "risk_management_spec",
+                "exitOwner": "exit_engine_spec",
+                "orderOwner": "order_spec",
+                "statefulFeatureRuntime": {
+                    "checkpointScope": "deployment_node_partition",
+                    "outOfOrderPolicy": "fail",
+                    "gapPolicy": "require_replay",
+                    "versionMismatchPolicy": "require_replay",
+                },
+            },
+        }
+    )
+
+    assert document.runtime_semantics_spec is not None
+    assert document.runtime_semantics_spec.schema_version == "runtime_semantics.v1"
 
 
 def test_subscription_recovery_interval_uses_shortest_bar_timeframe() -> None:
@@ -1055,6 +1081,70 @@ async def test_background_subscription_sync_wakes_unprocessed_live_push(monkeypa
     assert await service.synchronize_running_market_data_subscriptions() is True
 
     assert calls == [("wake_unprocessed", 8), ("queue_recovery", 8)]
+
+
+@pytest.mark.asyncio
+async def test_periodic_sync_clears_persisted_in_progress_recovery_and_publishes() -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    deployment = {
+        "deployment_id": 8,
+        "package_id": 7,
+        "version_id": 35,
+        "status": "running",
+        "runtime_state": {
+            "subscriptionRecovery": {
+                "status": "in_progress",
+                "updatedAt": (now - timedelta(minutes=10)).isoformat(),
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+    }
+    repository = _RecoveryRepository()
+    repository.deployments = [deployment]
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        market_data_client=_SnapshotMarketDataClient(
+            [{"subscription_id": "MNQ|bar_5m"}]
+        ),
+    )
+    published: list[str] = []
+    woke: list[int] = []
+
+    async def _ensure_runtime_projection(current: dict, **_kwargs):
+        return current
+
+    async def _load_cached_history(*_args, **_kwargs):
+        return {}
+
+    async def _wake(current: dict):
+        woke.append(int(current["deployment_id"]))
+
+    async def _publish(_current: dict, *, reason: str):
+        published.append(reason)
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._load_cached_history_snapshots = _load_cached_history  # type: ignore[method-assign]
+    service._build_live_subscription_summaries = lambda *_args, **_kwargs: []  # type: ignore[method-assign]
+    service._deployment_market_data_subscriptions_current = (  # type: ignore[method-assign]
+        lambda *_args, **_kwargs: True
+    )
+    service._wake_deployment_runtime_for_pending_cached_bars = _wake  # type: ignore[method-assign]
+    service._publish_runtime_update = _publish  # type: ignore[method-assign]
+
+    assert await service.synchronize_running_market_data_subscriptions() is True
+    assert repository.runtime_state is not None
+    recovery = repository.runtime_state["subscriptionRecovery"]
+    assert recovery["status"] == "recovered"
+    assert recovery["reason"] == "periodic_snapshot_confirmed_current"
+    assert woke == [8]
+    assert published == ["subscription_recovery_confirmed"]
 
 
 @pytest.mark.asyncio

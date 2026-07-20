@@ -4502,17 +4502,11 @@ class MarketDataServiceClient:
         expect_mapping: bool = True,
     ) -> Any:
         await self._maybe_refresh_base_url()
-        try:
+        # A degraded health response does not mean cached/read-only endpoints
+        # are unavailable. Do not add the full readiness wait to a request when
+        # a concrete endpoint is already known.
+        if not self._base_url:
             await self._wait_until_ready()
-        except MarketDataServiceUnavailable as exc:
-            if not self._base_url:
-                raise
-            LOGGER.warning(
-                "Market data readiness probe failed for %s %s, proceeding with direct request: %s",
-                method.upper(),
-                path,
-                exc,
-            )
         target_path = path.strip()
         if target_path.startswith("/"):
             target_path = target_path.lstrip("/")

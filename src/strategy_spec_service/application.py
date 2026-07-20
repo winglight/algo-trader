@@ -69,6 +69,7 @@ __all__ = ["app", "create_app"]
 LOGGER = logging.getLogger(__name__)
 _TRUTHY = {"1", "true", "yes", "on"}
 _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS = 5.0
+_DEFAULT_MARKET_DATA_SUBSCRIPTION_CHECK_SECONDS = 30.0
 
 
 def _parse_bool(value: str | None) -> bool | None:
@@ -549,6 +550,32 @@ def create_app(
 
             app.state.resume_running_deployments_task = asyncio.create_task(
                 _resume_running_deployments()
+            )
+
+            async def _synchronize_market_data_subscriptions() -> None:
+                spec_service = app.state.strategy_spec_service
+                while True:
+                    delay = await spec_service.seconds_until_next_market_data_subscription_check(
+                        default_delay_seconds=_DEFAULT_MARKET_DATA_SUBSCRIPTION_CHECK_SECONDS,
+                        min_delay_seconds=1.0,
+                        max_delay_seconds=900.0,
+                    )
+                    await asyncio.sleep(delay)
+                    try:
+                        await spec_service.synchronize_running_market_data_subscriptions()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        LOGGER.exception(
+                            "Failed periodic Strategy Spec market-data subscription synchronization"
+                        )
+
+            # Backend-owned, timeframe-aware checks recover missing/stale
+            # subscriptions and publish runtime updates. The browser continues
+            # to consume pushes and does not poll business endpoints.
+            app.state.market_data_subscription_sync_task = asyncio.create_task(
+                _synchronize_market_data_subscriptions(),
+                name="strategy-spec-market-data-subscription-sync",
             )
         yield
 

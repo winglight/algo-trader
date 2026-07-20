@@ -493,7 +493,7 @@ async def test_strategy_async_orders_client_raises_when_submit_cannot_be_recover
 
 
 @pytest.mark.asyncio
-async def test_server_market_data_client_waits_until_health_ready_before_request() -> None:
+async def test_server_market_data_client_does_not_gate_known_endpoint_on_health_probe() -> None:
     health_attempts = 0
     request_attempts = 0
 
@@ -518,7 +518,7 @@ async def test_server_market_data_client_waits_until_health_ready_before_request
     result = await client.list_subscriptions()
 
     assert isinstance(result, list)
-    assert health_attempts >= 1
+    assert health_attempts == 0
     assert request_attempts == 1
     await client.aclose()
 
@@ -545,8 +545,12 @@ async def test_server_market_data_client_is_ready_returns_true_when_health_ok() 
 
 @pytest.mark.asyncio
 async def test_server_market_data_client_proceeds_when_health_probe_never_ready() -> None:
+    health_attempts = 0
+
     async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal health_attempts
         if request.url.path == "/healthz":
+            health_attempts += 1
             return httpx.Response(200, json={"status": "critical"})
         return httpx.Response(200, json=[])
 
@@ -559,6 +563,7 @@ async def test_server_market_data_client_proceeds_when_health_probe_never_ready(
 
     subscriptions = await client.list_subscriptions()
     assert subscriptions == []
+    assert health_attempts == 0
     await client.aclose()
 
 
