@@ -197,11 +197,20 @@ class OrdersSnapshotBroadcaster:
         now = time.monotonic()
         if now < self._suppress_until:
             return
-        if (
-            self._snapshot_cache is not None
-            and now - self._snapshot_cached_at < self._min_refresh_interval
-        ):
-            return
+        if self._snapshot_cache is not None:
+            refresh_after = self._snapshot_cached_at + self._min_refresh_interval
+            remaining = refresh_after - now
+            if remaining > 0:
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    pass
+                if self._stop_event.is_set():
+                    return
+                # Events received while waiting are all represented by the
+                # authoritative snapshot below. Events arriving during the
+                # request remain set and cause one further trailing refresh.
+                self._refresh_trigger.clear()
         try:
             payload = await self._get_snapshot_payload(filters)
         except Exception as exc:

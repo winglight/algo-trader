@@ -1693,3 +1693,19 @@ transition_count
 10. Shadow 运行通过后，才允许启用 live orders。
 11. Workflow 生成、修改和评估 Prompt 使用同一版本化附件合同，数据库模板与 parser/schema 版本一致。
 12. LLM 评估保持只读，revision 使用 CAS 和人工 apply，任何陈旧或非法候选都不能写回。
+
+## 28. 本地实现与验收记录（2026-07-20）
+
+本轮实现坚持通用能力边界，没有新增 SMC 专用节点或 runner 分支。共享运行时能力落在 Cloud 侧单一 `ati-shared-sdk`，根目录的另一份 SDK 未同时修改。
+
+- FeatureFrame、Window DSL、确定性 State Machine、bounded store/checkpoint、严格 backward ASOF、Signal Rule DSL V2 signalTemplate 已接入统一 node registry、validator 和 workflow engine。
+- StrategySpec 增加 `runtimeSemanticsSpec`，backtest/simulation 提交前执行 capability/ownership compiler；缺失能力直接失败。
+- Risk 新增 feature/reference/risk-budget/pending/cooldown/period-budget evaluator；EE 新增 reference stop、MFE/time/session close；pending limit order 使用显式 candidate -> pending -> filled/cancelled/expired 生命周期。
+- Studio indicator FeatureFrame 输出显式 UTC `end` 和 `is_closed`，5m/1h ASOF 只读取已闭合 context bar。
+- 动态 Studio worker pool 在本地镜像运行时复用 watchdog 的 Cloud 工作区挂载，避免主服务与 worker 的 schema/runtime 版本漂移。
+- 本地 Studio workflow：`wf-3a49aa0608`（版本 2），定义见 `docs/strategy_studio/smc_generic_state_machine_workflow.json`；8 nodes、7 edges，服务端校验 `ok=true`、issues 为空。
+- 最终回测：`sbt_05ec9ce946ca`，状态 `passed`，MNQ 5m + 1h，2026-06-01 至 2026-07-17，共 9,529 bars、188 trades、376 filled orders、PnL 9,627.88、profit factor 2.1925。
+- 最终模拟：`ssim_6395cb58b883`，状态 `completed`，verdict `ready`，confidence 0.84；299 signals、299 risk events（189 allow / 110 block）、153 order events、153 closed trades。退出原因：take-profit 59、stop-loss 87、max-holding 7；平均持仓 15.0719 bars。
+- 自动验证：generic semantics/lifecycle 11 passed；simulation runner 102 passed；backtest runner 89 passed；Cloud Platform 53 passed / 12 skipped；worker-pool 3 passed；Studio frontend lint/build passed。
+
+仍保持安全门禁：该 workflow 为 research/paper-only；尚未完成 Phase 11 要求的至少一个交易周 paper shadow 与 20 条人工 setup trace 审查，因此不得启用 live orders。
