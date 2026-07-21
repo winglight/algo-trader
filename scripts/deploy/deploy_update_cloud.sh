@@ -121,8 +121,60 @@ update_cloud_submodules() {
   fi
 }
 
+verify_production_frontend() {
+  local name="$1" url="$2" html="" attempt
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "$name would be verified as a production bundle at $url"
+    return 0
+  fi
+
+  for attempt in {1..15}; do
+    if html="$(curl -fsS --max-time 5 "$url")"; then
+      break
+    fi
+    sleep 2
+  done
+  [[ -n "$html" ]] || die "$name did not return HTML after deployment: $url"
+
+  if grep -Eq '(/@vite/client|/@react-refresh|/src/[^"[:space:]]+\.(tsx?|jsx?))' <<<"$html"; then
+    die "$name is serving a Vite development page instead of a production build: $url"
+  fi
+  if ! grep -Eq '/assets/[^"[:space:]]+\.(js|css)' <<<"$html"; then
+    die "$name HTML does not reference a production asset bundle: $url"
+  fi
+
+  log "$name production bundle verified: $url"
+}
+
+verify_frontend_build_definitions() {
+  local compose_file="$ROOT_DIR/cloud/docker/docker-compose.cloud-platform.yml"
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "frontend Compose services and production Dockerfiles would be verified"
+    return 0
+  fi
+
+  grep -Fq 'dockerfile: docker/Dockerfile.frontend' "$compose_file" \
+    || die "cloud-frontend is not configured to use Dockerfile.frontend"
+  grep -Fq 'dockerfile: docker/Dockerfile.frontend-studio' "$compose_file" \
+    || die "cloud-frontend-studio is not configured to use Dockerfile.frontend-studio"
+  grep -Fq 'COPY docker/nginx.frontend.conf' "$ROOT_DIR/cloud/docker/Dockerfile.frontend" \
+    || die "Dockerfile.frontend does not contain the Nginx production stage"
+  grep -Fq 'COPY docker/nginx.frontend-studio.conf' "$ROOT_DIR/cloud/docker/Dockerfile.frontend-studio" \
+    || die "Dockerfile.frontend-studio does not contain the Nginx production stage"
+}
+
 deploy_cloud() {
-  run docker compose -f "$ROOT_DIR/cloud/docker/docker-compose.cloud-platform.yml" up -d --build --force-recreate \
+  local compose_file="$ROOT_DIR/cloud/docker/docker-compose.cloud-platform.yml"
+
+  # Build both browser applications explicitly. Their runtime images must be
+  # Nginx production stages; the post-deploy checks below reject Vite dev HTML.
+  verify_frontend_build_definitions
+  run docker compose -f "$compose_file" build \
+    cloud-frontend \
+    cloud-frontend-studio
+  run docker compose -f "$compose_file" up -d --build --force-recreate \
     cloud-platform \
     cloud-studio-market-data \
     cloud-gateway \
@@ -133,6 +185,8 @@ deploy_cloud() {
     cloud-official-site \
     cloud-service-watchdog
   run docker compose -f "$ROOT_DIR/cloud/docker/docker-compose.caddy.yml" up -d --force-recreate
+  verify_production_frontend "Cloud Platform frontend" "http://127.0.0.1:5273/"
+  verify_production_frontend "Strategy Studio frontend" "http://127.0.0.1:5274/"
 }
 
 main() {
