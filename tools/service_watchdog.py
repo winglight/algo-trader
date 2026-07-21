@@ -1281,6 +1281,9 @@ class EventCollector:
         env = os.environ.copy()
         env["STRATEGY_STUDIO_WORKER_POOL_CONTAINER_COUNT"] = str(desired_count)
         env["STRATEGY_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY"] = str(container_concurrency)
+        env["STRATEGY_STUDIO_WORKFLOW_CONTRACT_VERSION"] = str(
+            request_payload.get("workflowContractVersion") or ""
+        ).strip()
         started = time.monotonic()
         try:
             completed = subprocess.run(

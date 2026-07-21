@@ -87,9 +87,9 @@ def test_studio_worker_pool_reconcile_runs_configured_script(tmp_path: Path) -> 
     marker_path = str(marker).replace("'", "'\\''")
     script.write_text(
         "#!/usr/bin/env bash\n"
-        "printf '{\"args\":[\"%s\",\"%s\"],\"count\":\"%s\",\"concurrency\":\"%s\"}' "
+        "printf '{\"args\":[\"%s\",\"%s\"],\"count\":\"%s\",\"concurrency\":\"%s\",\"contract\":\"%s\"}' "
         "\"$1\" \"${2:-}\" \"$STRATEGY_STUDIO_WORKER_POOL_CONTAINER_COUNT\" "
-        f"\"$STRATEGY_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY\" > '{marker_path}'\n",
+        f"\"$STRATEGY_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY\" \"$STRATEGY_STUDIO_WORKFLOW_CONTRACT_VERSION\" > '{marker_path}'\n",
         encoding="utf-8",
     )
     script.chmod(0o755)
@@ -122,6 +122,7 @@ def test_studio_worker_pool_reconcile_runs_configured_script(tmp_path: Path) -> 
             "containerConcurrency": 7,
             "reason": "test",
             "source": "unit",
+            "workflowContractVersion": "strategy-studio.workflow-contract.v2",
         },
     )
 
@@ -132,6 +133,7 @@ def test_studio_worker_pool_reconcile_runs_configured_script(tmp_path: Path) -> 
         "args": ["reconcile", "3"],
         "count": "3",
         "concurrency": "7",
+        "contract": "strategy-studio.workflow-contract.v2",
     }
 
 
