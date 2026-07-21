@@ -5554,7 +5554,7 @@ class StrategySpecService:
             payload=evaluation_payload,
         )
         mark_stage("record_evaluation_event")
-        if trigger is not None:
+        if trigger is not None and workflow_run.status == "completed":
             deployment = await self._record_processed_bar_trigger(deployment, trigger)
             mark_stage("record_processed_trigger")
         if workflow_run.status == "completed":
