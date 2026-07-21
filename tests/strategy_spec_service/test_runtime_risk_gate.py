@@ -2788,6 +2788,101 @@ async def test_runtime_loop_processes_cached_bar_when_subscription_control_plane
 
 
 @pytest.mark.asyncio
+async def test_runtime_loop_does_not_advance_processed_bar_when_workflow_fails(
+    monkeypatch,
+) -> None:
+    deployment = {
+        "deployment_id": 47,
+        "package_id": 3,
+        "version_id": 3,
+        "package_key": "pkg-key",
+        "package_name": "Invalid workflow",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    redis_manager = _FakeRedisManager(
+        {
+            history_cache_bar_key("MNQ", "bar_5m"): [
+                {
+                    "timestamp": "2026-05-19T01:10:00+00:00",
+                    "time": "2026-05-19T01:10:00+00:00",
+                    "end": "2026-05-19T01:15:00+00:00",
+                    "is_closed": True,
+                    "open": 1,
+                    "high": 1,
+                    "low": 1,
+                    "close": 1,
+                    "volume": 1,
+                }
+            ]
+        }
+    )
+    service = StrategySpecService(
+        repository=repository,
+        redis_manager=redis_manager,  # type: ignore[arg-type]
+    )
+
+    async def _ensure_runtime_projection(current: dict):
+        return current
+
+    async def _workflow_run(*_args, **_kwargs):
+        return SimpleNamespace(
+            status="failed",
+            error="workflow validation failed",
+            output=None,
+            validation_issues=[
+                {
+                    "severity": "error",
+                    "path": "nodes[0].config.version",
+                    "message": "missing version",
+                }
+            ],
+        )
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        strategy_spec_service_module.StrategyStudioWorkflowEngine,
+        "run",
+        _workflow_run,
+    )
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-invalid",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+
+    await service._run_deployment_once(47)
+    await service._run_deployment_once(47)
+
+    assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") is None
+    failed_evaluations = [
+        event
+        for event in repository.events
+        if event.get("event_name") == "workflow.evaluated"
+        and event.get("severity") == "error"
+    ]
+    assert len(failed_evaluations) == 2
+
+
+@pytest.mark.asyncio
 async def test_runtime_projection_preserves_existing_subscription_bindings() -> None:
     existing_binding = {
         "subscriptionId": "MNQ|bar_5m",
