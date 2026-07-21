@@ -68,7 +68,7 @@ def build_exit_engine_spec(
     symbols: Iterable[str],
     risk_ratio: float = 2.0,
     atr_period: int = 14,
-    atr_multiplier: float = 2.0,
+    atr_multiple: float = 2.0,
     activate_at_rr: float = 1.0,
     max_holding_minutes: int = 0,
 ) -> dict[str, Any]:
@@ -85,7 +85,7 @@ def build_exit_engine_spec(
         fixed_stop_points=float(defaults["fixedStopPoints"]),
         risk_ratio=risk_ratio,
         atr_period=atr_period,
-        atr_multiplier=atr_multiplier,
+        atr_multiple=atr_multiple,
         activate_at_rr=activate_at_rr,
     ).model_dump(mode="json", by_alias=True, exclude_none=True)
 
@@ -108,7 +108,7 @@ def build_backtest_exit_engine(
             "fixedStopPoints": defaults["fixedStopPoints"],
             "riskRatio": 2.0,
             "atrPeriod": 14,
-            "atrMultiplier": 2.0,
+            "atrMultiple": 2.0,
             "activateAtRR": 1.0,
         },
     }

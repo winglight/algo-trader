@@ -790,16 +790,10 @@ class RiskService:
         for layer_name in ("risk", "profit", "state"):
             rules = getattr(layers, layer_name, ()) if layers is not None else ()
             for rule in rules or ():
-                params = getattr(rule, "params", {})
-                if not isinstance(params, Mapping):
-                    continue
-                if (
-                    str(params.get("unit") or "").strip().lower() == "atr"
-                    or str(params.get("mode") or "").strip().lower()
-                    in {"atr", "atr_multiple", "trail_atr", "trailing_atr"}
-                    or params.get("atrMultiple") is not None
-                    or params.get("atr_multiple") is not None
-                ):
+                if getattr(rule, "enabled", False) and getattr(rule, "rule_id", None) in {
+                    "hard_stop.atr_multiple",
+                    "trailing_stop.atr",
+                }:
                     runtime = getattr(strategy_ee, "runtime", None)
                     return self._normalize_atr_timeframe(
                         getattr(runtime, "timeframe", None)
@@ -5693,77 +5687,31 @@ class RiskService:
             if not getattr(rule, "enabled", False):
                 continue
             rule_id = str(getattr(rule, "rule_id", "") or "").strip()
-            rule_type = str(getattr(rule, "type", "") or "").strip()
             params = getattr(rule, "params", None)
             params_map = dict(params or {}) if isinstance(params, Mapping) else {}
-            if rule_id == "hard_stop.atr_multiple" or rule_type in {"hardStop", "hard_stop"}:
-                value = self._to_float(
-                    params_map.get("value")
-                    or params_map.get("atrMultiplier")
-                    or params_map.get("atrMultiple")
-                    or params_map.get("multiplier")
-                )
-                mode = str(params_map.get("mode") or "").strip()
-                unit = str(params_map.get("unit") or "").strip()
-                if rule_id == "hard_stop.atr_multiple" or mode in {"atr", "atr_multiple"} or unit == "atr":
-                    config["stop_loss_mode"] = "atr"
-                    config["stop_loss_offset"] = value
-                else:
-                    config["stop_loss_mode"] = "offset"
-                    config["stop_loss_offset"] = value
+            if rule_id == "hard_stop.atr_multiple":
+                config["stop_loss_mode"] = "atr"
+                config["stop_loss_offset"] = self._to_float(params_map.get("value"))
+                break
+            if rule_id == "hard_stop.fixed_points":
+                config["stop_loss_mode"] = "offset"
+                config["stop_loss_offset"] = self._to_float(params_map.get("value"))
                 break
 
         for rule in getattr(layers, "profit", []) or []:
             if not getattr(rule, "enabled", False):
                 continue
             rule_id = str(getattr(rule, "rule_id", "") or "").strip()
-            rule_type = str(getattr(rule, "type", "") or "").strip()
             params = getattr(rule, "params", None)
             params_map = dict(params or {}) if isinstance(params, Mapping) else {}
-            rr_value = self._to_float(
-                params_map.get("rr")
-                or params_map.get("riskRewardRatio")
-                or params_map.get("risk_reward_ratio")
-                or params_map.get("rMultiple")
-                or params_map.get("r_multiple")
-            )
-            target_price = self._to_float(
-                params_map.get("targetPrice")
-                or params_map.get("target_price")
-                or params_map.get("price")
-            )
-            take_profit_mode = str(
-                params_map.get("mode")
-                or params_map.get("unit")
-                or params_map.get("takeProfitMode")
-                or params_map.get("take_profit_mode")
-                or ""
-            ).strip()
-            is_take_profit_rule = (
-                rule_id == "take_profit.rr"
-                or rule_id.startswith("take_profit.")
-                or rule_type in {"takeProfit", "take_profit"}
-            )
-            if is_take_profit_rule and rr_value is not None:
+            if rule_id == "take_profit.rr":
+                rr_value = self._to_float(params_map.get("rr"))
                 config["take_profit_mode"] = "rr"
                 config["take_profit_offset"] = rr_value
                 continue
-            if (
-                is_take_profit_rule
-                and target_price is not None
-                and take_profit_mode in {"fixed_price", "fixed", "price", ""}
-            ):
-                config["take_profit_mode"] = "fixed_price"
-                config["take_profit_price"] = target_price
-                continue
             if rule_id == "trailing_stop.atr":
                 config["trailing_enabled"] = True
-                config["trailing_offset"] = self._to_float(
-                    params_map.get("atrMultiplier")
-                    or params_map.get("atrMultiple")
-                    or params_map.get("multiplier")
-                    or params_map.get("value")
-                )
+                config["trailing_offset"] = self._to_float(params_map.get("atrMultiple"))
 
         return {key: value for key, value in config.items() if value is not None}
 
@@ -5833,9 +5781,7 @@ class RiskService:
         )
         rule_value = self._to_float(
             rule_params.get("value")
-            or rule_params.get("points")
-            or rule_params.get("atrMultiplier")
-            or rule_params.get("multiplier")
+            or rule_params.get("atrMultiple")
             or rule_params.get("maxGivebackPercent")
             or rule_params.get("givebackPercent")
         )

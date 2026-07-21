@@ -412,6 +412,18 @@
   - `target_dte_days=7`
 - 若 LLM 改动上述周期，输出中必须显式说明原因，且审计链路应记录该决策。
 
+## 9.3 Strategy Studio 统一退出场景协议
+
+- 回测和模拟中的 `fixed`、`atr`、`trail_atr` 只是用户选择的场景参数，不是独立退出算法；任务创建后必须由 Strategy Studio 后端编译为完整 `ee.v2`，再交给共享 Exit Engine 执行。
+- 客户端不得提交 `inline overrideSpec`。回测请求使用 `exitEngine.source=scenario`、`scenarioType` 和严格校验的 `scenarioParams`；服务端在任务入队前保存 `compiledSpec`，用于执行、审计和结果复现。
+- 三个正式模板为：
+  - `ee_template.fixed_rr`：`R = fixedStopPoints`，`TP distance = R × riskRatio`。
+  - `ee_template.atr_rr`：`R = ATR(atrPeriod) × atrMultiple`，`TP distance = R × riskRatio`。
+  - `ee_template.trail_atr_rr`：初始 SL/TP 与 `atr_rr` 相同；最大有利波动达到 `activateAtRR × R` 后，按 `atrMultiple × ATR` 从有利价格水位单调收紧止损。
+- `riskRatio` 是三种模板唯一的收益风险比字段；不得另外使用 `profitLossRatio`、隐含常量或前端推导。
+- `next_bar_open` 成交必须使用入场前最后一根已完成 K 线的 ATR；不得使用入场 K 线尚未完成的 High/Low 计算初始 SL/TP。
+- 模板编辑器中每个启用的 EE rule 必须展示后端生成的激活条件和价格计算摘要；前端仅展示该摘要，不复制 EE 业务公式。
+
 ## 10. PnL Calendar 验收口径
 以下验收点用于 PnL Calendar 页面与 Trade Log 模块的交付验收，验收时需注明使用的环境、策略 ID、日期区间与用户/账户身份，确保可复现。
 
