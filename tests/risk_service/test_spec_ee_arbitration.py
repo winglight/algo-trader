@@ -462,11 +462,11 @@ def _semantic_take_profit_registry() -> SpecRiskRuntimeRegistry:
                             ],
                             "profit": [
                                 {
-                                    "ruleId": "profit_target.r_multiple",
+                                    "ruleId": "take_profit.rr",
                                     "type": "takeProfit",
                                     "layer": "profit",
                                     "enabled": True,
-                                    "params": {"riskRewardRatio": 2.0},
+                                    "params": {"rr": 2.0},
                                 }
                             ],
                             "state": [],
@@ -610,7 +610,7 @@ async def test_exit_summary_uses_spec_atr_without_asset_level_atr_rule() -> None
 
 
 @pytest.mark.asyncio
-async def test_exit_summary_parses_semantic_take_profit_rr_rule() -> None:
+async def test_exit_summary_parses_canonical_take_profit_rr_rule() -> None:
     store = RiskStateStore(position_epsilon=1e-6)
     await store.update_positions(
         {

@@ -330,7 +330,7 @@ def test_exit_v2_resets_state_when_same_symbol_position_reopens_with_new_entry()
                             "layer": "profit",
                             "type": "trailingStop",
                             "enabled": True,
-                            "params": {"activateAtRR": 0.0, "atrMultiplier": 1.0},
+                            "params": {"activateAtRR": 0.0, "atrMultiple": 1.0},
                         }
                     ],
                 },
@@ -365,7 +365,7 @@ def test_exit_v2_resets_state_when_same_symbol_position_reopens_with_new_entry()
     assert second["explanation"]["entryPrice"] == 29085.5
 
 
-def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
+def test_exit_v2_trailing_atr_uses_canonical_atr_multiple_param() -> None:
     record = _record(
         {
             "schemaVersion": "ee.v2",
@@ -445,7 +445,7 @@ def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
         side="short",
         state_store=state_store,
     )
-    take_profit_move = evaluate_exit_v2(
+    after_trail_stop = evaluate_exit_v2(
         record=record,
         symbol="MNQ",
         quantity=-1,
@@ -465,9 +465,8 @@ def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
     assert lower_stop_move["action"]["type"] == "MOVE_STOP"
     assert lower_stop_move["source"]["ruleId"] == "trailing_stop.atr"
     assert lower_stop_move["action"]["targetPrice"] == 82.5
-    assert take_profit_move["action"]["type"] == "MOVE_TAKE_PROFIT"
-    assert take_profit_move["source"]["ruleId"] == "trailing_stop.atr"
-    assert take_profit_move["action"]["targetPrice"] == 57.5
+    assert after_trail_stop["action"]["type"] == "NO_ACTION"
+    assert after_trail_stop["source"]["ruleId"] is None
 
 
 def test_exit_v2_trailing_atr_uses_bar_low_for_short_watermark() -> None:
@@ -494,7 +493,7 @@ def test_exit_v2_trailing_atr_uses_bar_low_for_short_watermark() -> None:
                             "layer": "profit",
                             "type": "trailingStop",
                             "enabled": True,
-                            "params": {"activateAtRR": 0.0, "atrMultiplier": 2.0},
+                            "params": {"activateAtRR": 0.0, "atrMultiple": 2.0},
                         }
                     ],
                 },
@@ -563,7 +562,7 @@ def test_exit_v2_state_store_is_scoped_by_contract_identity() -> None:
                             "layer": "risk",
                             "type": "hardStop",
                             "enabled": True,
-                            "params": {"atrMultiplier": 1.25},
+                            "params": {"value": 1.25},
                         }
                     ],
                     "profit": [
@@ -572,7 +571,7 @@ def test_exit_v2_state_store_is_scoped_by_contract_identity() -> None:
                             "layer": "profit",
                             "type": "trailingStop",
                             "enabled": True,
-                            "params": {"activateAtRR": 0.5, "atrMultiplier": 0.5},
+                            "params": {"activateAtRR": 0.5, "atrMultiple": 0.5},
                         }
                     ],
                 },
@@ -1097,7 +1096,7 @@ def test_exit_v2_new_opened_at_replaces_same_price_position_state() -> None:
                             "layer": "profit",
                             "type": "trailingStop",
                             "enabled": True,
-                            "params": {"activateAtRR": 1, "atrMultiplier": 1},
+                            "params": {"activateAtRR": 1, "atrMultiple": 1},
                         }
                     ],
                 },

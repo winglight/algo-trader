@@ -791,14 +791,8 @@ def _risk_stop_atr_multiple(record: SpecRuntimeRecord) -> float | None:
         if not rule.enabled:
             continue
         params = dict(rule.params or {})
-        rule_id = str(rule.rule_id or "")
-        rule_type = str(rule.type or "")
-        if rule_id == "hard_stop.atr_multiple" or rule_type in {"hardStop", "hard_stop"}:
-            mode = str(params.get("mode") or "").strip()
-            unit = str(params.get("unit") or "").strip()
-            value = _float_param(params, "value", "atrMultiple", "atr_multiple")
-            if value is not None and (mode == "atr_multiple" or unit == "atr" or rule_id == "hard_stop.atr_multiple"):
-                return value
+        if rule.rule_id == "hard_stop.atr_multiple":
+            return _float_param(params, "value")
     return None
 
 
