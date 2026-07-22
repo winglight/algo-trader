@@ -45,9 +45,10 @@ def test_workflow_prompt_guard_always_applies_trailing_atr_contract() -> None:
         "agents_strategy_studio_v2_workflow_revision",
     )
 
-    assert "SL 距离 = ATR × atrMultiple" in prompt
-    assert "TP 距离 = ATR × atrMultiple × riskRatio" in prompt
-    assert "hardStop ATR value = atrMultiple" in prompt
+    assert "激活前" in prompt
+    assert "takeProfit.params.rr" in prompt
+    assert "追踪 TP 以最新价格为基准" in prompt
+    assert "禁止把 hardStop.value、takeProfit.rr" in prompt
 
 
 @pytest.mark.asyncio
