@@ -8,6 +8,7 @@ from typing import Any, Mapping, Sequence
 
 from ati_shared_sdk.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, ee_signal_context_from_action, evaluate_ee
 from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.risk_ee_spec import resolve_ee_rule_semantic
 from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule
 from ati_shared_sdk.common.schemas.strategy_spec import ExitEngineSpec, RiskManagementSpec
 from src.risk.engine import RiskDecision
@@ -477,9 +478,9 @@ def evaluate_order_v2(
         for rule in spec.rules.get(scope, []):
             if not isinstance(rule, Mapping) or rule.get("enabled") is False:
                 continue
-            rule_type = str(rule.get("type") or rule.get("ruleType") or rule.get("rule_id") or rule.get("ruleId") or "").strip()
+            rule_type = str(rule.get("type") or rule.get("ruleType") or "").strip()
             params = dict(rule.get("params") or rule.get("config") or {}) if isinstance(rule.get("params") or rule.get("config"), Mapping) else {}
-            rule_id = str(rule.get("ruleId") or rule.get("rule_id") or rule_type or f"risk.{scope}.rule").strip()
+            rule_id = str(rule.get("ruleId") or rule.get("rule_id") or "").strip()
             runtime_rule = dict(rule)
             if scope == "order" and rule_type == "max_risk_per_trade" and _float_param(params, "atrMultiple", "atr_multiple") is None:
                 atr_multiple = _risk_stop_atr_multiple(record)
@@ -791,7 +792,7 @@ def _risk_stop_atr_multiple(record: SpecRuntimeRecord) -> float | None:
         if not rule.enabled:
             continue
         params = dict(rule.params or {})
-        if rule.rule_id == "hard_stop.atr_multiple":
+        if resolve_ee_rule_semantic(rule.type, params) == "hard_stop.atr_multiple":
             return _float_param(params, "value")
     return None
 

@@ -375,7 +375,7 @@ def _trailing_registry() -> SpecRiskRuntimeRegistry:
                                     "type": "hardStop",
                                     "layer": "risk",
                                     "enabled": True,
-                                    "params": {"value": 1.5, "orderType": "stop_market"},
+                                    "params": {"mode": "atr_multiple", "unit": "atr", "value": 1.5, "orderType": "stop_market"},
                                 }
                             ],
                             "profit": [
@@ -457,7 +457,7 @@ def _semantic_take_profit_registry() -> SpecRiskRuntimeRegistry:
                                     "type": "hardStop",
                                     "layer": "risk",
                                     "enabled": True,
-                                    "params": {"value": 1.5},
+                                    "params": {"mode": "atr_multiple", "unit": "atr", "value": 1.5},
                                 }
                             ],
                             "profit": [

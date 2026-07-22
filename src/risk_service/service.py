@@ -48,6 +48,7 @@ from ati_shared_sdk.common.order_runner import (
     ExitExecutionIntent,
     build_exit_execution_plan,
 )
+from ati_shared_sdk.common.risk_ee_spec import resolve_ee_rule_semantic
 from src.orders.models import OrderSource, OrderStatus, OrderType
 from ati_shared_sdk.redis_client.manager import RedisClientManager
 from src.risk.engine import (
@@ -790,10 +791,15 @@ class RiskService:
         for layer_name in ("risk", "profit", "state"):
             rules = getattr(layers, layer_name, ()) if layers is not None else ()
             for rule in rules or ():
-                if getattr(rule, "enabled", False) and getattr(rule, "rule_id", None) in {
-                    "hard_stop.atr_multiple",
-                    "trailing_stop.atr",
-                }:
+                rule_id = getattr(rule, "rule_id", None)
+                params = getattr(rule, "params", None)
+                semantic = resolve_ee_rule_semantic(
+                    getattr(rule, "type", None),
+                    params if isinstance(params, Mapping) else None,
+                )
+                if getattr(rule, "enabled", False) and (
+                    semantic in {"hard_stop.atr_multiple", "trailing_stop.atr"}
+                ):
                     runtime = getattr(strategy_ee, "runtime", None)
                     return self._normalize_atr_timeframe(
                         getattr(runtime, "timeframe", None)
@@ -5629,13 +5635,14 @@ class RiskService:
         for layer_name in ("risk", "profit", "state"):
             for rule in getattr(layers, layer_name, []) or []:
                 rule_id = str(getattr(rule, "rule_id", "") or "").strip()
+                params = getattr(rule, "params", None)
+                params_map = dict(params or {}) if isinstance(params, Mapping) else {}
                 if rule_id != ee_rule_id:
                     continue
-                params = getattr(rule, "params", None)
                 return (
                     layer_name,
                     self._to_text(getattr(rule, "type", None)),
-                    dict(params or {}) if isinstance(params, Mapping) else {},
+                    params_map,
                 )
         return None, None, {}
 
@@ -5686,14 +5693,14 @@ class RiskService:
         for rule in getattr(layers, "risk", []) or []:
             if not getattr(rule, "enabled", False):
                 continue
-            rule_id = str(getattr(rule, "rule_id", "") or "").strip()
             params = getattr(rule, "params", None)
             params_map = dict(params or {}) if isinstance(params, Mapping) else {}
-            if rule_id == "hard_stop.atr_multiple":
+            semantic = resolve_ee_rule_semantic(getattr(rule, "type", None), params_map)
+            if semantic == "hard_stop.atr_multiple":
                 config["stop_loss_mode"] = "atr"
                 config["stop_loss_offset"] = self._to_float(params_map.get("value"))
                 break
-            if rule_id == "hard_stop.fixed_points":
+            if semantic == "hard_stop.fixed_points":
                 config["stop_loss_mode"] = "offset"
                 config["stop_loss_offset"] = self._to_float(params_map.get("value"))
                 break
@@ -5701,15 +5708,15 @@ class RiskService:
         for rule in getattr(layers, "profit", []) or []:
             if not getattr(rule, "enabled", False):
                 continue
-            rule_id = str(getattr(rule, "rule_id", "") or "").strip()
             params = getattr(rule, "params", None)
             params_map = dict(params or {}) if isinstance(params, Mapping) else {}
-            if rule_id == "take_profit.rr":
+            semantic = resolve_ee_rule_semantic(getattr(rule, "type", None), params_map)
+            if semantic == "take_profit.rr":
                 rr_value = self._to_float(params_map.get("rr"))
                 config["take_profit_mode"] = "rr"
                 config["take_profit_offset"] = rr_value
                 continue
-            if rule_id == "trailing_stop.atr":
+            if semantic == "trailing_stop.atr":
                 config["trailing_enabled"] = True
                 config["trailing_offset"] = self._to_float(params_map.get("atrMultiple"))
 
@@ -5773,6 +5780,7 @@ class RiskService:
 
         rule_mode = self._to_text(rule_params.get("mode"))
         rule_unit = self._to_text(rule_params.get("unit"))
+        rule_semantic = resolve_ee_rule_semantic(rule_type, rule_params)
         trigger_mode = self._to_text(rule_params.get("triggerMode") or rule_params.get("trigger_mode"))
         monitor_timeframe = self._to_text(
             rule_params.get("monitorTimeframe")
@@ -5814,29 +5822,29 @@ class RiskService:
 
         details: list[str] = []
         threshold_label = "target threshold"
-        if ee_rule_id.startswith("hard_stop.") or (rule_type or "").lower() in {"hardstop", "hard_stop"}:
+        if rule_semantic and rule_semantic.startswith("hard_stop."):
             threshold_label = "hard stop threshold"
-        elif ee_rule_id.startswith("take_profit."):
+        elif rule_semantic and rule_semantic.startswith("take_profit."):
             threshold_label = "take profit threshold"
-        elif ee_rule_id.startswith("partial_take_profit."):
+        elif rule_semantic and rule_semantic.startswith("partial_take_profit."):
             threshold_label = "partial take profit threshold"
-        elif ee_rule_id == "max_unrealized_loss.points":
+        elif rule_semantic == "max_unrealized_loss.points":
             threshold_label = "max loss threshold"
-        elif ee_rule_id == "profit_giveback.percent":
+        elif rule_semantic == "profit_giveback.percent":
             threshold_label = "giveback threshold"
 
         if target_price is not None:
-            if ee_rule_id.startswith("take_profit.") or ee_rule_id.startswith("partial_take_profit."):
+            if rule_semantic and rule_semantic.startswith(("take_profit.", "partial_take_profit.")):
                 comparator = ">=" if side == "long" else "<="
-            elif ee_rule_id == "profit_giveback.percent":
+            elif rule_semantic == "profit_giveback.percent":
                 comparator = "<=" if side == "long" else ">="
-            elif ee_rule_id == "max_unrealized_loss.points":
+            elif rule_semantic == "max_unrealized_loss.points":
                 comparator = "<=" if side == "long" else ">="
             else:
                 comparator = "<=" if side == "long" else ">="
             calculation = ""
             if entry_price is not None:
-                if rule_mode == "atr_multiple" or rule_unit == "atr" or ee_rule_id == "hard_stop.atr_multiple":
+                if rule_semantic == "hard_stop.atr_multiple":
                     if atr_value is not None and rule_value is not None:
                         risk_points = atr_value * rule_value
                         operator = "-" if side == "long" else "+"
@@ -5845,20 +5853,20 @@ class RiskService:
                             f"ATR {self._format_price(atr_value)} * {self._format_price(rule_value)} "
                             f"= {self._format_price(risk_points)} points)"
                         )
-                elif ee_rule_id == "max_unrealized_loss.points" and max_loss_points is not None:
+                elif rule_semantic == "max_unrealized_loss.points" and max_loss_points is not None:
                     operator = "-" if side == "long" else "+"
                     calculation = (
                         f" (entry {self._format_price(entry_price)} {operator} "
                         f"max loss {self._format_price(max_loss_points)} points)"
                     )
-                elif rule_mode == "fixed_points" or rule_unit == "points" or ee_rule_id == "hard_stop.fixed_points":
+                elif rule_semantic == "hard_stop.fixed_points":
                     if rule_value is not None:
                         operator = "-" if side == "long" else "+"
                         calculation = (
                             f" (entry {self._format_price(entry_price)} {operator} "
                             f"{self._format_price(rule_value)} points)"
                         )
-                elif (ee_rule_id.startswith("take_profit.") or ee_rule_id.startswith("partial_take_profit.")) and take_profit_points is not None:
+                elif rule_semantic and rule_semantic.startswith(("take_profit.", "partial_take_profit.")) and take_profit_points is not None:
                     operator = "+" if side == "long" else "-"
                     if initial_risk_points is not None and (rr_value is not None or at_rr is not None):
                         ratio_value = rr_value if rr_value is not None else at_rr
@@ -5872,7 +5880,7 @@ class RiskService:
                             f" (entry {self._format_price(entry_price)} {operator} "
                             f"{self._format_price(take_profit_points)} points)"
                         )
-                elif ee_rule_id == "profit_giveback.percent" and allowed_profit_points is not None:
+                elif rule_semantic == "profit_giveback.percent" and allowed_profit_points is not None:
                     operator = "+" if side == "long" else "-"
                     calculation = (
                         f" (entry {self._format_price(entry_price)} {operator} "
@@ -5888,7 +5896,7 @@ class RiskService:
             )
         if breach_points is not None:
             details.append(f"breach {self._format_price(max(breach_points, 0.0))} points")
-        if ee_rule_id == "profit_giveback.percent":
+        if rule_semantic == "profit_giveback.percent":
             giveback_detail: list[str] = []
             if mfe_points is not None:
                 giveback_detail.append(f"MFE {self._format_price(mfe_points)} points")
@@ -5904,7 +5912,7 @@ class RiskService:
                 giveback_detail.append(f"giveback {self._format_price(giveback_points)} points")
             if giveback_detail:
                 details.append("; ".join(giveback_detail))
-        elif ee_rule_id.startswith("take_profit."):
+        elif rule_semantic and rule_semantic.startswith("take_profit."):
             take_profit_detail: list[str] = []
             if current_rr is not None and rr_value is not None:
                 take_profit_detail.append(f"currentRR {self._format_price(current_rr)} >= rr {self._format_price(rr_value)}")
@@ -5916,7 +5924,7 @@ class RiskService:
                 take_profit_detail.append(f"current profit {self._format_price(unrealized_points)} points")
             if take_profit_detail:
                 details.append("; ".join(take_profit_detail))
-        elif ee_rule_id.startswith("partial_take_profit."):
+        elif rule_semantic and rule_semantic.startswith("partial_take_profit."):
             partial_detail: list[str] = []
             if current_rr is not None and at_rr is not None:
                 partial_detail.append(f"currentRR {self._format_price(current_rr)} >= atRR {self._format_price(at_rr)}")
@@ -5928,7 +5936,7 @@ class RiskService:
                 partial_detail.append(f"target profit {self._format_price(take_profit_points)} points")
             if partial_detail:
                 details.append("; ".join(partial_detail))
-        elif ee_rule_id == "max_unrealized_loss.points":
+        elif rule_semantic == "max_unrealized_loss.points":
             loss_detail: list[str] = []
             if unrealized_points is not None:
                 loss_detail.append(f"current PnL {self._format_price(unrealized_points)} points")
@@ -5936,7 +5944,7 @@ class RiskService:
                 loss_detail.append(f"max loss {self._format_price(max_loss_points)} points")
             if loss_detail:
                 details.append("; ".join(loss_detail))
-        elif ee_rule_id == "time_stop.not_profitable":
+        elif rule_semantic == "time_stop.not_profitable":
             time_detail: list[str] = []
             if holding_bars is not None and max_holding_bars is not None:
                 time_detail.append(f"holdingBars {self._format_price(holding_bars)} >= maxHoldingBars {self._format_price(max_holding_bars)}")
@@ -5944,7 +5952,7 @@ class RiskService:
                 time_detail.append(f"current PnL {self._format_price(unrealized_points)} points <= 0")
             if time_detail:
                 details.append("; ".join(time_detail))
-        elif ee_rule_id == "stale_data.freeze_or_exit":
+        elif rule_semantic == "stale_data.freeze_or_exit":
             stale_detail: list[str] = []
             if data_age_seconds is not None and max_data_age_seconds is not None:
                 stale_detail.append(f"dataAgeSeconds {self._format_price(data_age_seconds)} > maxDataAgeSeconds {self._format_price(max_data_age_seconds)}")
@@ -5961,8 +5969,8 @@ class RiskService:
         if rule_unit:
             params_detail.append(f"unit={rule_unit}")
         if rule_value is not None:
-            label = "maxGivebackPercent" if ee_rule_id == "profit_giveback.percent" else "value"
-            suffix = "%" if ee_rule_id == "profit_giveback.percent" else ""
+            label = "maxGivebackPercent" if rule_semantic == "profit_giveback.percent" else "value"
+            suffix = "%" if rule_semantic == "profit_giveback.percent" else ""
             params_detail.append(f"{label}={self._format_price(rule_value)}{suffix}")
         if rr_value is not None:
             params_detail.append(f"rr={self._format_price(rr_value)}")
@@ -6020,7 +6028,7 @@ class RiskService:
             metrics["confirmed_timeframes"] = ",".join(str(item) for item in confirmed)
         if rule_value is not None:
             metrics["rule_value"] = rule_value
-            if ee_rule_id == "profit_giveback.percent":
+            if rule_semantic == "profit_giveback.percent":
                 metrics["max_giveback_percent"] = rule_value
         if activate_at_rr is not None:
             metrics["activate_at_rr"] = activate_at_rr
@@ -6060,13 +6068,13 @@ class RiskService:
             metrics["giveback_points"] = giveback_points
         if target_price is not None:
             metrics["target_price"] = target_price
-            if ee_rule_id.startswith("hard_stop.") or (rule_type or "").lower() in {"hardstop", "hard_stop"}:
+            if rule_semantic and rule_semantic.startswith("hard_stop."):
                 metrics["stop_threshold"] = target_price
-            if ee_rule_id.startswith("take_profit.") or ee_rule_id.startswith("partial_take_profit."):
+            if rule_semantic and rule_semantic.startswith(("take_profit.", "partial_take_profit.")):
                 metrics["take_profit_threshold"] = target_price
-            if ee_rule_id == "max_unrealized_loss.points":
+            if rule_semantic == "max_unrealized_loss.points":
                 metrics["max_loss_threshold"] = target_price
-            if ee_rule_id == "profit_giveback.percent":
+            if rule_semantic == "profit_giveback.percent":
                 metrics["giveback_threshold"] = target_price
         if breach_points is not None:
             metrics["breach_points"] = max(breach_points, 0.0)

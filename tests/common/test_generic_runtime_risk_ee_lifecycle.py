@@ -39,7 +39,7 @@ def _ee_spec(rules: dict) -> ExitEngineSpec:
 
 def test_ee_reference_stop_time_stop_and_session_flatten() -> None:
     context = EEContext(position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100), risk=EERiskState(effectiveStopPrice=96), stateMetrics=EEStateMetrics(holdingBars=12, holdingSeconds=3600, mfePoints=1))
-    reference = _ee_spec({"risk": [{"ruleId": "hard_stop.reference_price", "layer": "risk", "type": "hardStop", "params": {}}], "profit": [], "state": []})
+    reference = _ee_spec({"risk": [{"ruleId": "rule-1", "layer": "risk", "type": "hardStop", "params": {"mode": "reference_price", "reference": "effectiveStopPrice"}}], "profit": [], "state": []})
     decision = evaluate_ee(reference, context, EEMarketSnapshot(price=99, timestamp="2026-01-05T15:00:00Z", timeframe="5m", isBarClose=True))
     assert decision.action.type == "PLACE_STOP" and decision.action.target_price == 96
     time_stop = _ee_spec({"risk": [{"ruleId": "time_stop.mfe_below_rr", "layer": "risk", "type": "timeStop", "params": {"afterBars": 12, "minMfeRR": 0.5}}], "profit": [], "state": []})
