@@ -194,6 +194,7 @@
 - `runtimeSpecs.eeSpec.strategyEESpec.layers.*[].params.triggerMode` 是退出规则触发时机的规范字段；缺省值为 `realtime_price`，用于保持旧策略兼容。
 - 保护层退出默认实时触发：`hard_stop.*` 与 `take_profit.*` 使用 `triggerMode=realtime_price`。若 broker 支持 OCO 可通过 `orderLink=broker_side_oco_preferred` 表达偏好；当前 IB 链路仍只能由通用 Order Runner 转换为 MKT/LMT，不得生成 broker stop/take-profit/bracket 真实订单。
 - 管理层退出默认分两段：`break_even.after_rr` 的激活与 `trailing_stop.atr` 的 stop level 更新使用 `triggerMode=bar_close_confirmed`；一旦 stop level 写入 `currentStopPrice`，stop 穿越执行仍必须实时触发。
+- `trailing_stop.atr` 是统一的 Trail ATR SL/TP 契约：`params.atrMultiple` 同时定义初始 SL 与激活后 trailing 的 ATR 距离，`params.riskRatio` 定义 TP/SL 比例；`SL distance = ATR × atrMultiple`，`TP distance = ATR × atrMultiple × riskRatio`。规范化后的 companion `hard_stop.atr_multiple.params.value` 必须等于 `atrMultiple`，`take_profit.rr.params.rr` 必须等于 `riskRatio`；共享 live runtime、Cloud backtest、Cloud simulation、模板编辑器及 LLM workflow 生成/修改不得使用不同语义。
 - 策略层退出默认基于确认 bar：`reverse_signal.reduce_then_close` 与 `trend_invalidation.close_confirmed` 使用 `triggerMode=bar_close_confirmed`；`time_stop.not_profitable` 使用 `triggerMode=bar_count` 或 `fixed_time`。
 - 非实时触发规则必须允许设置 `monitorTimeframe`；未设置时，生成/迁移 workflow 必须默认使用 workflow primary timeframe（`executionProfile.timeframe` / `strategyEESpec.runtime.timeframe`）。
 - Risk runtime、Cloud Studio backtest 和 Cloud Studio simulation 必须读取同一份 `runtimeSpecs.eeSpec`。backtest/simulation 每根 primary bar 评估时应作为该 timeframe 的 close confirmed；live runtime 只有收到明确的 confirmed timeframe 上下文时才执行非实时规则。
@@ -427,7 +428,7 @@
 - 三个正式模板为：
   - `ee_template.fixed_rr`：`R = fixedStopPoints`，`TP distance = R × riskRatio`。
   - `ee_template.atr_rr`：`R = ATR(atrPeriod) × atrMultiple`，`TP distance = R × riskRatio`。
-  - `ee_template.trail_atr_rr`：初始 SL/TP 与 `atr_rr` 相同；最大有利波动达到 `activateAtRR × R` 后，按 `atrMultiple × ATR` 从有利价格水位单调收紧止损。
+  - `ee_template.trail_atr_rr`：`trailingStop.params.atrMultiple` 定义初始 `R = ATR(atrPeriod) × atrMultiple`，`trailingStop.params.riskRatio` 定义 `TP distance = R × riskRatio`；最大有利波动达到 `activateAtRR × R` 后，继续按相同的 `atrMultiple × ATR` 从有利价格水位单调收紧止损。
 - `riskRatio` 是三种模板唯一的收益风险比字段；不得另外使用 `profitLossRatio`、隐含常量或前端推导。
 - `next_bar_open` 成交必须使用入场前最后一根已完成 K 线的 ATR；不得使用入场 K 线尚未完成的 High/Low 计算初始 SL/TP。
 - 模板编辑器中每个启用的 EE rule 必须展示后端生成的激活条件和价格计算摘要；前端仅展示该摘要，不复制 EE 业务公式。
@@ -481,6 +482,15 @@
 - Phase 4 真实 mutation 验收使用 `scripts/validation/projectx_provider_canary.py`。默认 `preflight` 只允许 loopback GET 且不得接收 mutation scope。`execute-limit-canary` 必须读取权限为 `0400/0600` 的 exact-scope JSON，并同时校验 account、active contract、template hash、local device、quantity=1、唯一 client ID、明确真实风险确认、quote age≤5 秒、MNQ tick 对齐、距盘口 20–99 ticks 和 `09:30–14:29 America/Chicago` 窗口。固定流程为 exact arm → 单次 bracket limit → 向远离盘口方向 modify 1 tick → cancel → fill check → finally kill switch → flat/no-open-order verification；mutation 禁止自动重发，任意本地异常也不能跳过 kill-switch cleanup。证据只能保存 scope/order 加盐指纹和安全统计。该工具的实现和伪 provider 测试不构成真实 mutation 授权或真实账户验收通过。
 - provider 实时风险使用 provider account + position + ProjectX quote 计算 equity；进入 MLL `$150` liquidation buffer、触发 hard breach 或到 15:08 CT 时自动 engage kill switch、撤单并强平。15:05 CT 后禁止增加风险；stale quote、非 MNQ、quantity>1、非 DAY、未知合约或无法计算风险均拒绝新开仓。
 - 通用 EE runtime 支持 `emergency_exit.account_risk_intent`，由 `EEContext.accountRiskExitIntent` 显式触发；它仍是通用 EE rule，不包含 provider 专用判断。
+
+## 9.5 外部 Python 策略代码加载边界
+
+- 宿主机 `strategies/` 覆盖挂载到容器 `/app/src/strategies` 后，该目录必须按外部代码边界处理；主 API 与 Strategy Service 的启动模块不得顶层导入 `src.strategies.*`，单个策略文件损坏不能阻止登录和健康检查。
+- 策略模板发现、策略文件列表以及用户上传发布必须共用后端校验器。校验顺序为 UTF-8 解码、Python AST 语法检查、独立子进程导入探测、`BaseStrategy` 子类构造和最小接口契约检查；禁止由前端自行判断代码是否有效。
+- 独立探测必须有硬超时，并隔离捕获语法错误、缺失依赖、导入异常、构造异常和卡死。失败文件只记录 `strategy.source.rejected` 结构化事件并从模板/文件结果中排除，不得在主进程中继续导入或注册。
+- 探测通过后必须核对源文件 SHA-256 未变化再加载，避免校验与加载之间文件被替换。运行中相同内容可按 digest 缓存探测结果；内容变化必须重新校验。
+- 用户上传的 Python 策略必须先写入同目录隐藏临时文件，通过同一校验器后再原子替换目标文件；校验失败不得覆盖现有可用策略，也不得留下可被目录扫描加载的临时文件。
+- 该校验用于故障隔离与契约检查，不等同于恶意代码安全沙箱；策略目录的写权限仍只能授予受信任的本机管理员。
 
 ## 10. PnL Calendar 验收口径
 以下验收点用于 PnL Calendar 页面与 Trade Log 模块的交付验收，验收时需注明使用的环境、策略 ID、日期区间与用户/账户身份，确保可复现。
