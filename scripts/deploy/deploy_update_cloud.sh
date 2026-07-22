@@ -98,6 +98,23 @@ update_repo() {
   printf '%s\n' "$after"
 }
 
+update_root_submodules() {
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "root submodules would be synchronized to their recorded commits"
+    return 0
+  fi
+
+  (
+    cd "$ROOT_DIR"
+    run git submodule sync --recursive
+    run git submodule update --init --recursive
+
+    if git submodule status --recursive | grep -Eq '^[-+U]'; then
+      die "root submodules do not match their recorded commits"
+    fi
+  )
+}
+
 update_cloud_submodules() {
   local cloud_path="$ROOT_DIR/cloud"
   local sdk_path="$cloud_path/packages/ati-shared-sdk"
@@ -194,6 +211,7 @@ main() {
   root_before="$(repo_head "$ROOT_DIR")"
   cloud_before="$(repo_head "$ROOT_DIR/cloud")"
   root_after="$(update_repo root "$ROOT_DIR" main | tail -n 1)"
+  update_root_submodules
   cloud_after="$(update_repo cloud "$ROOT_DIR/cloud" main | tail -n 1)"
   update_cloud_submodules
 
