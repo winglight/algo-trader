@@ -13,7 +13,7 @@
 | Phase 0 | ✅ 完成 | 通用 Spec/Task/Fee 模板协议；Topstep 50K Risk/EE/Task/Fee；default 与 Alpaca task/fee；通用 Risk evaluator、账户路径 evaluator 与 shared Fee Engine | shared 模板/规则测试通过；同一 2 MNQ round-turn 在 Backtest、Simulation、ProjectX dry-run 均为 `$2.44`；未知 fee/product 明确拒绝 |
 | Phase 1 | ✅ 完成 | Backtest/Simulation task template 原子 materialize；Risk replay；Prop Firm 定向结论；10,000-path 合规 MC；月度目标成功率优化；Studio UI 模板与报告展示 | Topstep MLL/DLL/consistency、CT session、DST、固定 seed、stress 分布测试通过；Cloud 后端相关测试通过；Studio 前端 lint、TypeScript 与生产构建通过 |
 | Phase 2 | ✅ 完成 | `projectx_topstep` profile；独立 adapter identity；MNQ-only 本地订单/成交/账户；Topstep shared fee；实时 MLL/liquidation buffer、收盘保护；UTC 原子快照、恢复/reset；dry-run 报告和安全模式投影 | Broker Runner/API/profile/dry-run 测试 `47 passed`；跨运行器 fee 验收 `7 passed`；确认 dry-run provider Order/Account 调用次数为 0；主前端与 Studio 前端 check 均通过 |
-| Phase 3 | 🟡 代码与离线验收完成，外部验收待执行 | ProjectX JWT/token renewal、REST account/order/position/trade snapshot、user/market SignalR、strict active MNQ resolver、重连前 reconciliation、只读报告、loopback-only 多日 soak/evidence 工具 | 纳入 ProjectX/Broker Runner/控制面完整回归 `136 passed`；其中 read-only soak 工具 `8 passed`（含本机 HTTP 端到端证据验证）；所有 order mutation 均返回 `read_only_mode` 且未调用 mutation API；仍需使用真实账户完成连续多交易日无未解释差异验收 |
+| Phase 3 | 🟡 代码与离线验收完成，外部验收待执行 | ProjectX JWT/token renewal、REST account/order/position/trade snapshot、user/market SignalR、strict active MNQ resolver、重连前 reconciliation、只读报告、loopback-only 多日 soak/evidence 工具、可执行配置与验收 runbook | 纳入 ProjectX/Broker Runner/控制面完整回归 `136 passed`；其中 read-only soak 工具 `8 passed`（含本机 HTTP 端到端证据验证）；配置手册逐项对照当前 env parser、watchdog/控制面入口和官方 ProjectX URL；所有 order mutation 均返回 `read_only_mode` 且未调用 mutation API；仍需使用真实账户完成连续多交易日无未解释差异验收 |
 | Phase 4 | 🟡 代码与离线验收完成，外部验收待执行 | provider_api 单账户/1 MNQ；bracket/cancel/modify/partial fill/flatten；exact manual arm、kill switch、MLL/收盘保护；dry-run/read-only UI mode switch；Redis/CAS/gate/restart/rollback/recovery；独立 provider mode opt-in operation；只读 preflight/显式真实限价 canary evidence 工具 | ProjectX、控制面与验收工具组合回归 `136 passed`；provider canary 独立 `6 passed`，覆盖默认零 mutation、精确 scope、远离盘口/时段/新鲜 quote、固定 mutation 顺序、脱敏证据和任意本地异常后的 kill switch；真实 provider mutation 尚未执行 |
 
 三种运行边界已经固化：`dry_run` 不构造或调用 provider Order/Position/Account client；`read_only` 只读取 provider 并以稳定 `read_only_mode` 拒绝 mutation；`provider_api` 必须显式配置、经独立模式激活 operation、以 disarmed + kill switch 状态启动，并再次人工 exact-scope arm。本地状态损坏、身份不匹配、配置缺失或 provider 失败均不得降级到其他模式。
@@ -23,6 +23,7 @@
 - 本地主程序相关后端与两套 ProjectX 验收工具组合回归：`136 passed`，覆盖模板/费用、Prop evaluator、ProjectX 三模式、profile、Broker Runner、mode control plane、gate/store、read-only soak 和 provider canary evidence；包括执行模式暂存后出现业务冲突时仍必须恢复上一模式的回归用例。
 - ProjectX read-only 真实环境验收器：`8 passed`，覆盖 profile/mode/connection/MNQ/reconciliation/mutation-zero 失败闭合、初始快照新鲜度、重启代际与加盐指纹证据；本机随机端口 HTTP 端到端运行可生成 `evidence.jsonl` 和原子 `summary.json`，原始账户与合约标识不会进入证据。
 - ProjectX provider canary 验收器：`6 passed`，覆盖只读 preflight 不调用 POST、scope file 权限与 exact confirmation、盘口/时段/quote 边界、arm/order/modify/cancel/kill-switch 固定序列、最终空仓无挂单、脱敏证据，以及非 provider 本地异常仍执行 kill-switch cleanup。
+- ProjectX read-only 配置手册复核：`56 passed`，覆盖当前 profile env parser、registry、read-only adapter 与 soak；手册引用的 21 个 `BROKER_RUNNER_*` 字段均存在于当前 service env 模板/parser，健康、profile validate、report、market snapshot endpoint 与可执行 soak 脚本均已静态核对。REST/RTC/认证地址另与 2026-07-22 ProjectX/Topstep 官方文档核对。
 - Cloud Strategy Studio 与 Shared SDK 的本需求定向回归：`258 passed`；另行隔离复核模板默认值、EE registry 与 account-risk intent 的 `3 passed`。
 - 主前端：broker-runtime 专项测试通过，`./scripts/run/frontend.sh check`（lint + TypeScript + production build）通过。
 - Cloud Studio 前端：`./scripts/run/frontend_studio.sh check`（lint + TypeScript + production build）通过。
@@ -1214,6 +1215,8 @@ scripts/validation/projectx_read_only_soak.py \
 ```
 
 工具只有观察到新的 adapter `connected_since`（或 reconciliation sequence 代际重置）且随后完成更新时间更晚的 REST reconciliation，才把重启计为恢复成功。普通断线默认零容忍；开启宽限也不能跳过身份、模式、mutation-zero 或 reconciliation 检查。证据输出位于 `logs/projectx-read-only/<run-id>/`。TopstepX UI 的余额、持仓、挂单和成交仍需由操作者在同一验收窗口进行独立截图/导出对照；工具不会把 ProjectX REST 自身误当成 UI 独立证据。
+
+完整的凭据获取、service env、inactive probe、受控 adapter 激活、市场流检查、多日 soak、watchdog 重启、UI/Export 对账、失败诊断与回滚步骤见 [ProjectX / Topstep read-only 配置与连续运行验收手册](projectx_topstep_read_only_configuration_runbook.md)。手册中的 REST/RTC 地址已于 2026-07-22 对照 ProjectX 官方 Connection URLs、API-key authentication 与 Topstep API Access 文档核验；实际凭据只能写入 gitignored 且权限为 `0600` 的 `config/broker_runner_service.env`。
 
 ### Phase 4：provider_api opt-in
 
