@@ -8602,10 +8602,19 @@ class MarketDataService:
             "ib_restart": "IB Gateway 重启",
             "service_restart": "market-data 服务重启",
         }.get(action, action)
+        action_text_en = {
+            "ib_restart": "an IB Gateway restart",
+            "service_restart": "a market-data service restart",
+        }.get(action, action)
         reason_text = {
             "ib_market_data_recovery": "IB 行情恢复",
             "persistent_stream_stale": "行情流持续无最新数据",
             "stream_restart_exhausted": "行情流重订阅仍未恢复",
+        }.get(reason, reason)
+        reason_text_en = {
+            "ib_market_data_recovery": "IB market-data recovery",
+            "persistent_stream_stale": "the market-data stream remained stale",
+            "stream_restart_exhausted": "the stream did not recover after resubscription",
         }.get(reason, reason)
         message_parts = [
             f"market-data 自动恢复已升级为{action_text}",
@@ -8615,7 +8624,22 @@ class MarketDataService:
             message_parts.append(f"标的：{symbol}")
         if stream:
             message_parts.append(f"数据流：{stream}")
+        message_parts_en = [
+            f"market-data automatic recovery escalated to {action_text_en}",
+            f"Reason: {reason_text_en}",
+        ]
+        if symbol:
+            message_parts_en.append(f"Symbol: {symbol}")
+        if stream:
+            message_parts_en.append(f"Stream: {stream}")
         title = "市场数据恢复通知"
+        localized_content = {
+            "zh": {"title": title, "message": "。".join(message_parts) + "。"},
+            "en": {
+                "title": "Market Data Recovery Notification",
+                "message": ". ".join(message_parts_en) + ".",
+            },
+        }
         dedupe_key = f"{action}:{reason}:{subscription_id or symbol or stream or 'global'}"
         await self._emit_system_notification(
             title=title,
@@ -8624,6 +8648,7 @@ class MarketDataService:
                 "service": "market_data",
                 "action": action,
                 "reason": reason,
+                "localized_content": localized_content,
                 **(dict(details) if isinstance(details, Mapping) else {}),
             },
             dedupe_key=dedupe_key,

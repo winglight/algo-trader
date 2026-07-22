@@ -1758,6 +1758,22 @@ async def _restart_ib_gateway(
                 if retry_after_seconds is not None
                 else None,
                 "retry_at": retry_at.isoformat() if retry_at is not None else None,
+                "localized_content": {
+                    "zh": {
+                        "title": "IB Gateway 重启被阻止",
+                        "message": (
+                            f"IB Gateway 自动重启被阻止。原因：{blocked_reason}"
+                            + (f"，预计 {retry_after_text} 后重试" if retry_after_text else "")
+                        ),
+                    },
+                    "en": {
+                        "title": "IB Gateway Restart Blocked",
+                        "message": (
+                            f"The automatic IB Gateway restart was blocked. Reason: {blocked_reason}"
+                            + (f". Retry expected in {retry_after_text}" if retry_after_text else "")
+                        ),
+                    },
+                },
             },
         )
         return result
@@ -1771,6 +1787,10 @@ async def _restart_ib_gateway(
     succeeded = bool(result.get("succeeded"))
     detail = str(result.get("detail") or "")
     status_text = "已完成" if succeeded else "未完成"
+    status_text_en = "completed" if succeeded else "failed"
+    message_en = f"The IB Gateway restart {status_text_en}. Reason: {reason}"
+    if detail and not succeeded:
+        message_en = f"{message_en}. Details: {detail}"
     await _publish_watchdog_notification_async(
         title="IB Gateway 重启通知",
         message=(
@@ -1788,6 +1808,16 @@ async def _restart_ib_gateway(
             "container": config.container,
             "detail": detail if detail and not succeeded else None,
             "timestamp": _utc_now().isoformat(),
+            "localized_content": {
+                "zh": {
+                    "title": "IB Gateway 重启通知",
+                    "message": (
+                        f"IB Gateway 重启{status_text}。原因：{reason}"
+                        + (f"。详情：{detail}" if detail and not succeeded else "")
+                    ),
+                },
+                "en": {"title": "IB Gateway Restart Notification", "message": message_en},
+            },
         },
     )
     return result
@@ -2462,6 +2492,16 @@ async def _run_once(
                         "restart_detail": restart_detail,
                         "failure_count": state.restart_count,
                         "timestamp": _utc_now().isoformat(),
+                        "localized_content": {
+                            "zh": {
+                                "title": "服务重启通知",
+                                "message": f"{target.name} 服务由 watchdog 重启已完成。原因：health_check_failed。",
+                            },
+                            "en": {
+                                "title": "Service Restart Notification",
+                                "message": f"The {target.name} service restart by watchdog completed. Reason: health_check_failed.",
+                            },
+                        },
                     },
                 )
             else:
@@ -2488,6 +2528,16 @@ async def _run_once(
                         "source": "service-watchdog",
                         "error": detail,
                         "timestamp": _utc_now().isoformat(),
+                        "localized_content": {
+                            "zh": {
+                                "title": "服务重启通知",
+                                "message": f"{target.name} 服务由 watchdog 重启未完成。原因：health_check_failed。错误：{detail}",
+                            },
+                            "en": {
+                                "title": "Service Restart Notification",
+                                "message": f"The {target.name} service restart by watchdog failed. Reason: health_check_failed. Error: {detail}",
+                            },
+                        },
                     },
                 )
         else:
@@ -2511,6 +2561,22 @@ async def _run_once(
                     "source": "service-watchdog",
                     "error": reason or "unknown error",
                     "timestamp": _utc_now().isoformat(),
+                    "localized_content": {
+                        "zh": {
+                            "title": "服务重启通知",
+                            "message": (
+                                f"{target.name} 服务由 watchdog 重启未完成。"
+                                f"原因：health_check_failed。错误：{reason or 'unknown error'}"
+                            ),
+                        },
+                        "en": {
+                            "title": "Service Restart Notification",
+                            "message": (
+                                f"The {target.name} service restart by watchdog failed. "
+                                f"Reason: health_check_failed. Error: {reason or 'unknown error'}"
+                            ),
+                        },
+                    },
                 },
             )
 

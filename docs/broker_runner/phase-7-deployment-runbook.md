@@ -22,10 +22,11 @@
 5. Alpaca 使用 Paper key；IBKR 使用 Paper account；
 6. 升级前备份 `.env`、`middle/.env` 和数据库数据，但不要删除现有 volume。
 
-## 3. Alpaca 临时安装 artifact 合同
+## 3. Public Broker Runner 插件安装合同
 
-默认 Broker Runner image 不安装 Alpaca。只有用户选择 `alpaca_paper` 时，installer 才构建
-本地派生镜像，固定输入如下：
+`broker-runner-service` 的 GHCR 发布镜像默认只包含 Sim Adapter。Public installer 根据用户
+选择，将 IBKR Paper / Alpaca Paper 插件安装到持久化的 `data/broker-plugins/`，不修改官方
+镜像，也不构建本地派生业务镜像。插件固定输入如下：
 
 | Artifact | 固定值 |
 | --- | --- |
@@ -38,24 +39,24 @@
 | runtime wheels | `alpaca-py`、`pandas`、`pytz`、`requests`、`sseclient-py`、`urllib3`、`charset-normalizer` |
 | SBOM | `/app/sbom/alpaca-paper.spdx.json` |
 
-installer 根据 Docker Engine architecture 选择锁定的 `amd64` 或 `arm64` pandas wheel；其余 wheel
-与 architecture 无关。每个平台实际安装七个 wheel。所有下载 URL、版本和 SHA-256 均来自上述
-lock，且必须能在 SPDX SBOM 中找到对应 checksum。
+installer 根据 Docker Engine architecture 选择锁定的 `amd64` 或 `arm64` wheel。所有下载 URL、
+版本和 SHA-256 均来自上述 lock。插件先安装到临时目录，通过 entry point 与 profile registry
+验证后再原子切换到 `data/broker-plugins/`。业务容器仍使用
+`ghcr.io/winglight/algo-trader/broker-runner-service:<tag>`。
 
 构建使用 `--no-index --no-deps` 安装已校验 wheel，并使用
 `--no-index --no-deps --no-build-isolation` 安装固定 commit 的 adapter source。安装后校验
 `pip check`、真实 `StockHistoricalDataClient` / `TradingClient` import、distribution version、
 entrypoint discovery、profile registry 和 SBOM 文件。只检查 package metadata 不足以证明运行时可用。
 
-验证已构建镜像：
+验证已安装插件：
 
 ```bash
-docker inspect ati-local/broker-runner:latest-alpaca-69aaa90750f9 \
-  --format '{{json .Config.Labels}}'
-
 docker run --rm --entrypoint python \
-  ati-local/broker-runner:latest-alpaca-69aaa90750f9 \
-  -c 'from importlib.metadata import version; from pathlib import Path; assert version("alpaca-py") == "0.43.5"; assert version("algo-trader-broker-adapter-alpaca-paper") == "0.1.0"; assert Path("/app/sbom/alpaca-paper.spdx.json").is_file()'
+  -e PYTHONPATH=/plugins:/app/packages/ati-shared-sdk/src:/app/src \
+  -v "$PWD/data/broker-plugins:/plugins:ro" \
+  ghcr.io/winglight/algo-trader/broker-runner-service:latest \
+  -c 'from importlib.metadata import version; assert version("alpaca-py") == "0.43.5"; assert version("algo-trader-broker-adapter-alpaca-paper") == "0.1.0"'
 ```
 
 任一 archive/wheel checksum、entrypoint 或 SBOM 校验失败时 installer 必须在写入真实 env 前退出。
@@ -112,7 +113,7 @@ ATI_INSTALL_DIR=/opt/ati ATI_ALLOW_UPDATE=1 \
 ## 6. Dry-run
 
 在上述命令末尾增加 `--dry-run`。Dry-run 会执行参数、secret file、Compose、settings、
-profile registry、artifact checksum 和本地派生镜像验证，但不提交 `.env`、不启动中间件或
+profile registry 和临时插件目录内的 Adapter 完整性验证，但不提交 `.env`、不启动中间件或
 业务容器。
 
 ## 7. 旧 Public 安装升级

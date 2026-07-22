@@ -24,6 +24,10 @@ from src.server.logs import (
     LogReader,
     discover_log_files,
 )
+from src.server.notification_localization import (
+    attach_localized_content,
+    build_ib_gateway_restart_content,
+)
 
 router = APIRouter(prefix="/system", tags=["system"])
 LOGGER = logging.getLogger(__name__)
@@ -60,28 +64,23 @@ async def _publish_ib_gateway_restart_notification(
     if manager is None:
         return
     occurred_at = datetime.now(timezone.utc)
-    status_text = "已完成" if succeeded else "未完成"
-    message = (
-        f"IB Gateway 连接组件重启{status_text}。"
-        f"此通知仅表示本地研究/paper 交易连接环境状态变化，不代表任何真实账户交易或资金管理动作。"
-        f"时间：{occurred_at.isoformat()}。原因：{reason}"
+    localized_content = build_ib_gateway_restart_content(
+        succeeded=succeeded, occurred_at=occurred_at, reason=reason, error=error
     )
-    if error:
-        message = f"{message}。错误：{error}"
     try:
         notification = await manager.push(
-            message,
+            localized_content["zh"]["message"],
             level="warning" if not succeeded else "info",
             category="system",
             title="IB Gateway 连接组件通知",
-            metadata={
+            metadata=attach_localized_content({
                 "service": "ib-gateway",
                 "status": "succeeded" if succeeded else "failed",
                 "reason": reason,
                 "error": error if not succeeded else None,
                 "source": source,
                 "timestamp": occurred_at.isoformat(),
-            },
+            }, localized_content),
         )
         hub = getattr(request.app.state, "websocket_hub", None)
         if hub is not None:

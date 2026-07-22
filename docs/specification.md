@@ -84,6 +84,11 @@
   - `service-watchdog` 是唯一允许直接调用 Docker API / docker CLI 对业务容器执行 start、stop、restart 的组件。
   - 主 backend、各业务服务、前端和其他容器不得直接操作 Docker 容器；需要恢复或重启服务时必须通过 `SERVICE_WATCHDOG_URL` 调用 watchdog HTTP action。
   - 主 backend 的 `APP_MANAGED_SERVICES` 可以声明 `restart_mode=watchdog`，但不得要求 backend 持有 `docker_container` / `docker_host` 元数据；容器元数据和 Docker 访问权限集中配置在 watchdog 的 `SERVICE_WATCHDOG_SERVICES`。
+- Public 本地交易系统的 ATI 自有业务镜像必须全部由发布流程构建并发布到 `ghcr.io/winglight/algo-trader/*`：
+  - Public installer 只允许拉取 GHCR 发布镜像，不得在用户机器上执行 `docker build` 或生成 `ati-local/*` 业务镜像。
+  - `public/docker-compose.yml` 中的每个 ATI 自有镜像都必须出现在 `scripts/deploy/build_and_push_public_images.sh` 的发布清单中；动态镜像变量必须校验官方 GHCR repository 边界。
+  - Broker Runner 的 Public GHCR 镜像默认只提供 Sim Adapter。其他 Adapter 必须由 installer 根据用户选择，从锁定来源下载并校验后安装到持久化插件目录；不得修改官方镜像或为插件构建 `ati-local/*` 派生镜像。
+  - Redis、MariaDB、IB Gateway 属于第三方基础设施镜像，必须通过 `public/middle/docker-compose.yml` 的显式 allowlist 管理，不得与 ATI 自有业务镜像规则混淆。
 - 服务间 HTTP 调用约定统一复用 `src/server/service_client_retry.py`：
   - 所有下游客户端必须在请求前执行就绪探测（`await_service_readiness` + `GET /healthz`），仅在服务状态可用后发起业务请求。
   - 请求重试必须走 `request_with_retry`，并使用指数退避（`retry_backoff * 2**attempt`，受 `retry_max_backoff` 上限约束）。

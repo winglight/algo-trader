@@ -1,0 +1,126 @@
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_one_line_installer_explains_how_to_pass_update() -> None:
+    installer = (ROOT / "public" / "scripts" / "install.sh").read_text(encoding="utf-8")
+
+    assert "Rerun the one-line installer with this suffix appended: installer --update" in installer
+    assert (
+        "bash -c \"$(curl -fsSL "
+        "https://raw.githubusercontent.com/winglight/algo-trader-ib/main/scripts/install.sh)\" "
+        "installer --update"
+    ) in installer
+
+
+def test_public_release_update_confirmation_defaults_to_yes() -> None:
+    installer = (ROOT / "public" / "scripts" / "install.sh").read_text(encoding="utf-8")
+
+    assert "Download the latest public release and keep local configuration? [Y/n]: " in installer
+    assert '\"\"|y|yes)' in installer
+
+
+def test_container_update_confirmation_is_explicit_and_defaults_to_yes() -> None:
+    setup = (ROOT / "public" / "setup_and_run.sh").read_text(encoding="utf-8")
+
+    assert "Update actions:" in setup
+    assert "1. Back up MariaDB before changing the running installation." in setup
+    assert "2. Pull the latest GHCR container images." in setup
+    assert "3. Install only the selected Adapter plugins into persistent local storage." in setup
+    assert "4. Recreate the local containers with the updated images and plugins." in setup
+    assert 'CONFIRM_PROMPT="Proceed with the MariaDB backup, plugin installation, and container update?"' in setup
+    assert "CONFIRM_DEFAULT=yes" in setup
+    assert 'prompt_yes_no "$CONFIRM_PROMPT" "$CONFIRM_DEFAULT"' in setup
+
+
+def test_public_installer_uses_the_published_broker_runner_image() -> None:
+    setup = (ROOT / "public" / "setup_and_run.sh").read_text(encoding="utf-8")
+
+    assert 'broker_runner_image="ghcr.io/winglight/algo-trader/broker-runner-service:${tag}"' in setup
+    assert 'env_set "$ROOT_CANDIDATE" BROKER_RUNNER_IMAGE "$broker_runner_image"' in setup
+    assert "services+=(broker-runner-service)" in setup
+    assert 'docker compose -f docker-compose.yml pull "${services[@]}"' in setup
+    assert "pull --ignore-pull-failures" not in setup
+    assert "prepare_selected_adapter_plugins" in setup
+    assert "data/broker-plugins" in setup
+    assert "ati-local/broker-runner" not in setup
+    assert "docker build" not in setup
+    assert 'docker pull "$broker_runner_image"' in setup
+    assert "docker run --rm --pull=never" in setup
+    assert "validate_public_image_reference \"$broker_runner_image\" broker-runner-service" in setup
+    assert "validate_public_image_reference \"$frontend_image\" frontend" in setup
+    assert "pull_application_images\n(cd \"$ROOT_DIR\" && docker compose -f docker-compose.yml up -d)" in setup
+
+
+def test_official_broker_runner_image_only_copies_the_sim_adapter() -> None:
+    build_script = (ROOT / "scripts" / "deploy" / "build_and_push_public_images.sh").read_text(
+        encoding="utf-8"
+    )
+    dockerfile = (ROOT / "docker" / "Dockerfile.broker_runner").read_text(encoding="utf-8")
+
+    assert 'broker-runner-service|docker/Dockerfile.broker_runner' in build_script
+    assert "public-multi-adapter" not in build_script
+    assert "public-multi-adapter" not in dockerfile
+    assert "COPY src/broker_adapters/sim ./src/broker_adapters/sim" in dockerfile
+    assert "COPY src/broker_adapters ./src/broker_adapters" not in dockerfile
+
+
+def test_selected_adapters_are_installed_as_persistent_plugins() -> None:
+    setup = (ROOT / "public" / "setup_and_run.sh").read_text(encoding="utf-8")
+    compose = (ROOT / "public" / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert "Installing selected Adapter plugin: ibkr_paper" in setup
+    assert "Installing selected Adapter plugin: alpaca_paper" in setup
+    assert "activate_prepared_plugins" in setup
+    assert "BROKER_RUNNER_IBKR_PAPER_PROVIDER \"$(contains_profile" in setup
+    assert "BROKER_RUNNER_PLUGIN_PATH" in compose
+    assert "PYTHONPATH:" in compose
+    assert "entries[p].load()" in setup
+    assert 'PREPARED_PLUGIN_DIR="$(mktemp -d "${ROOT_DIR}/data/.broker-plugins.candidate.XXXXXX")"' in setup
+    assert 'mv "$PREPARED_PLUGIN_DIR" "$plugin_dir"' in setup
+    assert 'mv "$PLUGIN_BACKUP_DIR" "${ROOT_DIR}/data/broker-plugins"' in setup
+
+
+def test_all_public_application_images_are_published_by_the_ghcr_release() -> None:
+    compose = (ROOT / "public" / "docker-compose.yml").read_text(encoding="utf-8")
+    build_script = (ROOT / "scripts" / "deploy" / "build_and_push_public_images.sh").read_text(
+        encoding="utf-8"
+    )
+    prune_script = (ROOT / "scripts" / "deploy" / "prune_public_image_versions.sh").read_text(
+        encoding="utf-8"
+    )
+    expected_images = {
+        "backend",
+        "broker-runner-service",
+        "account-service",
+        "orders-service",
+        "market-data-service",
+        "risk-service",
+        "sim-service",
+        "strategy-spec-service",
+        "strategy-service",
+        "frontend",
+    }
+
+    assert "\n    build:" not in compose
+    for image in expected_images:
+        assert f"ghcr.io/winglight/algo-trader/{image}:" in compose
+        assert f'"{image}|' in build_script
+        assert f'"{image}"' in prune_script
+
+
+def test_public_infrastructure_images_have_an_explicit_third_party_allowlist() -> None:
+    compose = (ROOT / "public" / "middle" / "docker-compose.yml").read_text(encoding="utf-8")
+
+    image_lines = {
+        line.strip().removeprefix("image: ")
+        for line in compose.splitlines()
+        if line.strip().startswith("image: ")
+    }
+    assert image_lines == {
+        "redis:7-alpine",
+        "mariadb:11.4",
+        "ghcr.io/gnzsnz/ib-gateway:stable",
+    }
