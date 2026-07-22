@@ -326,10 +326,6 @@ def test_cloud_authorization_headers_reuse_local_license_session(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "ati_shared_sdk.common.license_state.default_license_state_path",
-        lambda: tmp_path / "license_state.json",
-    )
     monkeypatch.setenv("ATI_CLOUD_SESSION_COOKIE_NAME", "cloud_session")
     monkeypatch.setenv("ATI_CLOUD_SESSION_TOKEN", "token-from-bound-local-env")
 
@@ -344,17 +340,13 @@ def test_cloud_authorization_headers_prefer_runtime_access_token(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "ati_shared_sdk.common.license_state.default_license_state_path",
-        lambda: tmp_path / "license_state.json",
-    )
     from ati_shared_sdk.common import license_state
     from ati_shared_sdk.common.license_state import LocalLicenseManager
 
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     manager.save_state(
         {
-            **license_state._default_state(),
+            **license_state._default_state(install_secret="test-install-secret"),
             "cloud_authorization": {
                 "enabled": True,
                 "gateway_url": "http://cloud.test",

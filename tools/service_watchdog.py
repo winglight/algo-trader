@@ -41,6 +41,8 @@ from tools.service_scheduler import (
     run_due_jobs,
 )
 
+_LICENSE_BOOTSTRAP_SERVICES = frozenset({"api", "frontend", "service-watchdog"})
+
 
 DEFAULT_STATE_PATH = "logs/service_watchdog.state.json"
 _STATE_FILE_LOCK = threading.RLock()
@@ -2585,10 +2587,25 @@ async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:
     if targets and all(target.name.strip().lower().startswith("cloud-") for target in targets):
         return
     manager = LocalLicenseManager.default()
-    snapshot = manager.snapshot()
+    try:
+        snapshot = manager.snapshot()
+        redis_unavailable = False
+    except Exception as exc:
+        redis_unavailable = True
+        snapshot = {
+            "license_state": "unavailable",
+            "activation_required": True,
+            "error": type(exc).__name__,
+        }
+        _log("local license Redis state unavailable; enforcing bootstrap-only services")
     for target in targets:
         normalized = _normalize_license_service_name(target.name)
-        if manager.is_service_allowed(normalized, purpose="runtime"):
+        allowed = (
+            normalized in _LICENSE_BOOTSTRAP_SERVICES
+            if redis_unavailable
+            else manager.is_service_allowed(normalized, purpose="runtime")
+        )
+        if allowed:
             continue
         if not target.docker_container:
             continue
@@ -2644,30 +2661,20 @@ async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:
 
 def _license_suspends_service_watchdog() -> tuple[bool, dict[str, Any]]:
     manager = LocalLicenseManager.default()
-    snapshot = manager.snapshot()
+    try:
+        snapshot = manager.snapshot()
+    except Exception as exc:
+        return True, {
+            "license_state": "unavailable",
+            "activation_required": True,
+            "error": type(exc).__name__,
+        }
     license_state = str(snapshot.get("license_state") or "").strip().lower()
     suspended = bool(snapshot.get("activation_required")) or license_state in {
         "expired_hard",
         "revoked",
     }
     return suspended, snapshot
-
-
-async def _restore_license_state_from_redis_cache() -> bool:
-    redis_url = str(os.getenv("REDIS_URL") or "").strip()
-    if not redis_url:
-        return False
-    try:
-        from redis import asyncio as redis_asyncio
-    except Exception:
-        return False
-    client = redis_asyncio.from_url(redis_url, decode_responses=True)
-    try:
-        return await LocalLicenseManager.default().restore_runtime_state_from_cache(client)
-    except Exception:
-        return False
-    finally:
-        await client.aclose()
 
 
 async def _load_dynamic_scheduled_jobs_from_redis() -> list[ScheduledHttpJob] | None:
@@ -2750,10 +2757,14 @@ def _license_allows_target_restart(target: ServiceTarget) -> bool:
 
     if target.name.strip().lower().startswith("cloud-"):
         return True
-    return LocalLicenseManager.default().is_service_allowed(
-        _normalize_license_service_name(target.name),
-        purpose="runtime",
-    )
+    normalized = _normalize_license_service_name(target.name)
+    try:
+        return LocalLicenseManager.default().is_service_allowed(
+            normalized,
+            purpose="runtime",
+        )
+    except Exception:
+        return normalized in _LICENSE_BOOTSTRAP_SERVICES
 
 
 def _reset_service_failure_state_for_license_suspend(states: dict[str, ServiceState]) -> None:
@@ -3192,9 +3203,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     scheduled_jobs,
                     dynamic_scheduled_jobs,
                 )
-            restored_from_cache = await _restore_license_state_from_redis_cache()
-            if restored_from_cache:
-                _log("restored local license state from the valid Redis lease cache")
             await _enforce_license_targets(targets)
             license_suspended, license_snapshot = _license_suspends_service_watchdog()
             if license_suspended:

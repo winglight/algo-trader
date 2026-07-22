@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from ati_shared_sdk.common.license_state import LocalLicenseManager
+from tests.license_redis import make_license_manager
 from src.server.routes import agents as agents_routes
 from src.server.routes import audit as audit_routes
 from src.server.routes import account as account_routes
@@ -64,7 +65,7 @@ def _request_with_license_manager(manager: LocalLicenseManager, method: str = "G
 
 
 def _manager_without_services(tmp_path) -> LocalLicenseManager:
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = make_license_manager(str(tmp_path))
     state = manager.load_state()
     state["license_state"] = "active"
     state["allowed_services"] = []
