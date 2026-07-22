@@ -262,13 +262,12 @@ def _build_system_app(
 ) -> FastAPI:
     app = FastAPI()
     app.include_router(system_router)
-    app.state.market_data_provider = object()
-    app.state.market_data_indexer = object()
     app.state.market_data_service = _FakeHealthService(
         connected=connected,
         stale_stream_count=stale_stream_count,
         snapshot_overrides=snapshot_overrides,
     )
+    app.state.market_data_query = object()
     return app
 
 

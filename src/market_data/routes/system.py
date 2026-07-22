@@ -20,9 +20,14 @@ router = APIRouter(tags=["system"])
 async def health(request: Request) -> JSONResponse:
     """Report service readiness without treating stale streams as full downtime."""
 
-    provider_ready = getattr(request.app.state, "market_data_provider", None) is not None
-    indexer_ready = getattr(request.app.state, "market_data_indexer", None) is not None
     service = getattr(request.app.state, "market_data_service", None)
+    query_service = getattr(request.app.state, "market_data_query", None)
+    # HistoricalDataProvider/LocalDataIndexer were removed from the active
+    # runtime path when market data moved to MarketDataService +
+    # HistoryCacheManager.  Keeping readiness tied to those legacy state
+    # attributes made every production instance permanently return HTTP 503.
+    provider_ready = service is not None
+    indexer_ready = query_service is not None
     upstream = await _resolve_upstream_health(service)
 
     dependencies: dict[str, bool] = {
