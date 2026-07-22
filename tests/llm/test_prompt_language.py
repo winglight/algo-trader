@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
 from ati_shared_sdk.common import user_preferences
-from ati_shared_sdk.llm.service import apply_module_output_guard, apply_prompt_language_instruction
+from ati_shared_sdk.llm.service import LlmPromptTemplateStore, apply_module_output_guard, apply_prompt_language_instruction
 
 
 def test_prompt_language_uses_persisted_default_for_background_runs(monkeypatch, tmp_path) -> None:
@@ -33,3 +37,36 @@ def test_output_guard_does_not_change_unrelated_modules() -> None:
     prompt = "Generate the required payload."
 
     assert apply_module_output_guard(prompt, "strategy_research_workflow") == prompt
+
+
+def test_workflow_prompt_guard_always_applies_trailing_atr_contract() -> None:
+    prompt = apply_module_output_guard(
+        "Modify the workflow.",
+        "agents_strategy_studio_v2_workflow_revision",
+    )
+
+    assert "SL 距离 = ATR × atrMultiple" in prompt
+    assert "TP 距离 = ATR × atrMultiple × riskRatio" in prompt
+    assert "hardStop ATR value = atrMultiple" in prompt
+
+
+@pytest.mark.asyncio
+async def test_prompt_store_persists_builtin_templates_when_config_row_is_missing() -> None:
+    class Repository:
+        saved = []
+
+        async def load(self):
+            return None
+
+        async def save(self, templates):
+            self.saved = list(templates)
+            return "2026-07-22T00:00:00+00:00"
+
+    repository = Repository()
+    store = LlmPromptTemplateStore(Path("unused.json"), repository=repository)  # type: ignore[arg-type]
+
+    await store.initialize()
+
+    modules = {template.module for template in repository.saved}
+    assert "agents_strategy_studio_v2_workflow_generation" in modules
+    assert "agents_strategy_studio_v2_workflow_revision" in modules

@@ -1,4 +1,6 @@
+import os
 from pathlib import Path
+import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +22,54 @@ def test_public_release_update_confirmation_defaults_to_yes() -> None:
 
     assert "Download the latest public release and keep local configuration? [Y/n]: " in installer
     assert '\"\"|y|yes)' in installer
+
+
+def test_public_update_refreshes_official_strategies_and_preserves_custom_files(
+    tmp_path: Path,
+) -> None:
+    installer_path = ROOT / "public" / "scripts" / "install.sh"
+    installer = installer_path.read_text(encoding="utf-8")
+    function_prefix = installer.split("\nprompt_install_dir\n", 1)[0]
+
+    install_dir = tmp_path / "runtime"
+    extracted = tmp_path / "release"
+    env_backup = tmp_path / "env-backup"
+    env_manifest = tmp_path / "env-manifest"
+    runtime_backup = tmp_path / "runtime-backup"
+    for path in (install_dir / "strategies", install_dir / "data", extracted / "strategies", env_backup, runtime_backup):
+        path.mkdir(parents=True, exist_ok=True)
+    env_manifest.write_text("", encoding="utf-8")
+
+    (install_dir / "strategies" / "templates.py").write_text("old managed\n", encoding="utf-8")
+    (install_dir / "strategies" / "custom_alpha.py").write_text("custom\n", encoding="utf-8")
+    (extracted / "strategies" / "templates.py").write_text("new managed\n", encoding="utf-8")
+
+    script = (
+        function_prefix
+        + "\nrun_as_root() { \"$@\"; }\nreplace_install_dir_contents "
+        + "\"$TEST_EXTRACTED\" \"$TEST_ENV_BACKUP\" \"$TEST_ENV_MANIFEST\" \"$TEST_RUNTIME_BACKUP\"\n"
+    )
+    env = {
+        **os.environ,
+        "ATI_INSTALL_DIR": str(install_dir),
+        "TEST_EXTRACTED": str(extracted),
+        "TEST_ENV_BACKUP": str(env_backup),
+        "TEST_ENV_MANIFEST": str(env_manifest),
+        "TEST_RUNTIME_BACKUP": str(runtime_backup),
+    }
+    subprocess.run(
+        ["bash", "-c", script, "installer-test", "--update"],
+        check=True,
+        env=env,
+        cwd=ROOT,
+    )
+
+    assert (install_dir / "strategies" / "templates.py").read_text(encoding="utf-8") == "new managed\n"
+    assert (install_dir / "strategies" / "custom_alpha.py").read_text(encoding="utf-8") == "custom\n"
+    backups = list((install_dir / "data" / "strategy-backups").glob("update-*/templates.py"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == "old managed\n"
+    assert not any(runtime_backup.iterdir())
 
 
 def test_container_update_confirmation_is_explicit_and_defaults_to_yes() -> None:

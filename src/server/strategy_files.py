@@ -13,6 +13,7 @@ from types import ModuleType
 from typing import Any, Iterator
 
 from src.strategy.base import BaseStrategy
+from src.strategy.code_validation import source_matches_validation, validate_strategy_file
 
 from .strategy import StrategyFileEntry, StrategyFileList
 
@@ -101,7 +102,9 @@ def _strategy_metadata_for_module(module: ModuleType, relative_path: str) -> dic
     expected_full = f"{_MODULE_PREFIX.replace('.', '/')}/{expected_suffix}"
     candidates: list[tuple[int, dict[str, Any]]] = []
 
-    for _, cls in inspect.getmembers(module, inspect.isclass):
+    for cls in vars(module).values():
+        if not inspect.isclass(cls):
+            continue
         if cls is BaseStrategy or not issubclass(cls, BaseStrategy):
             continue
         if cls.__module__ != module.__name__:
@@ -193,6 +196,9 @@ def _iter_strategy_files(root: Path) -> Iterator[_StrategyFile]:
             continue
         module_parts = [*_MODULE_PREFIX.split("."), *relative.with_suffix("").parts]
         module = ".".join(module_parts)
+        validation = validate_strategy_file(path, module)
+        if not validation.valid or not source_matches_validation(validation):
+            continue
         module_obj = _safe_import(module)
         metadata = None
         if module_obj is not None:

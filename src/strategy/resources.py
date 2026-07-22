@@ -8067,13 +8067,9 @@ def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
         if normalised:
             return normalised
 
-    try:
-        from src.strategies.candle import CandleSubscriptionStrategy
-    except Exception:  # pragma: no cover - optional dependency
-        CandleSubscriptionStrategy = None  # type: ignore[assignment]
-
-    if CandleSubscriptionStrategy is not None and isinstance(
-        strategy, CandleSubscriptionStrategy
+    if (
+        getattr(strategy, "is_kline_strategy", False)
+        or getattr(strategy, "data_feed_mode", None) == "kline"
     ):
         return frozenset({"bar"})
 
@@ -8211,12 +8207,9 @@ def _resolve_strategy_channels(
     if isinstance(data_layer_channel, str):
         base_channel = data_layer_channel.strip()
         if base_channel:
-            try:
-                from src.strategies.candle import CandleSubscriptionStrategy
-            except Exception:  # pragma: no cover - optional dependency
-                CandleSubscriptionStrategy = None  # type: ignore[assignment]
-            if CandleSubscriptionStrategy is not None and isinstance(
-                strategy, CandleSubscriptionStrategy
+            if (
+                getattr(strategy, "is_kline_strategy", False)
+                or getattr(strategy, "data_feed_mode", None) == "kline"
             ):
                 hints.setdefault(
                     "bar",

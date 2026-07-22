@@ -51,6 +51,7 @@ from .screener_ai import (
 from .screener_service import ScreenerRunSummary, ScreenerService
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
+from .code_validation import source_matches_validation, validate_strategy_file
 from .guardrails import StrategyGuardrailsConfig
 from .orders_client import resolve_strategy_risk_log_path
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateError
@@ -68,7 +69,6 @@ from ati_shared_sdk.common.market_data.api import (
 from ati_shared_sdk.database import StrategyFeedbackRepository
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.logs import LogReader, LogEntry
-from src.strategies.candle import CandleSubscriptionStrategy
 
 try:
     from ati_shared_sdk.llm import (
@@ -102,10 +102,8 @@ _RISK_EVENT_NAMES = {
 _RISK_EVENT_PREFIXES = ("strategy.protective_stop.",)
 _DOM_GUARDRAILS_CONFIG_REDIS_KEY = "strategy:guardrails:config"
 
-_CANDLE_BASE_NAME = CandleSubscriptionStrategy.__name__
-_CANDLE_BASE_PATH = (
-    f"{CandleSubscriptionStrategy.__module__}.{CandleSubscriptionStrategy.__name__}"
-)
+_CANDLE_BASE_NAME = "CandleSubscriptionStrategy"
+_CANDLE_BASE_PATH = "src.strategies.candle.CandleSubscriptionStrategy"
 
 _PARAMETER_DEFINITION_CACHE: dict[tuple[int, str], list[dict[str, Any]]] = {}
 _REGISTRY_REFRESH_INTERVAL_SECONDS = 60.0
@@ -173,7 +171,11 @@ def _instantiate_strategy_class(cls: type[BaseStrategy]) -> BaseStrategy | None:
 
 
 def _resolve_base_metadata(cls: type[BaseStrategy]) -> tuple[str, str] | None:
-    if issubclass(cls, CandleSubscriptionStrategy):
+    if (
+        getattr(cls, "is_kline_strategy", False)
+        or getattr(cls, "data_feed_mode", None) == "kline"
+        or cls.__module__.startswith("src.strategies.candle")
+    ):
         return _CANDLE_BASE_NAME, _CANDLE_BASE_PATH
     return None
 
@@ -224,7 +226,9 @@ def _strategy_metadata_for_module(
 
     candidates: list[tuple[int, dict[str, Any]]] = []
 
-    for _, cls in inspect.getmembers(module, inspect.isclass):
+    for cls in vars(module).values():
+        if not inspect.isclass(cls):
+            continue
         if cls is BaseStrategy or not issubclass(cls, BaseStrategy):
             continue
         if cls.__module__ != module.__name__:
@@ -305,8 +309,14 @@ def _strategy_metadata_for_module(
 
 
 def _resolve_strategy_file_metadata(
-    module: str, relative: Path, package: str
+    module: str, relative: Path, package: str, *, source_path: Path | None = None
 ) -> dict[str, Any] | None:
+    if source_path is None:
+        root = Path(__file__).resolve().parents[2]
+        source_path = root / package.replace(".", "/") / relative
+    validation = validate_strategy_file(source_path, module)
+    if not validation.valid or not source_matches_validation(validation):
+        return None
     module_obj = _safe_import_module(module)
     if module_obj is None:
         return None
@@ -1192,7 +1202,7 @@ def _inject_template_metadata(
     if template is None:
         return
 
-    if issubclass(template, CandleSubscriptionStrategy):
+    if getattr(template, "is_kline_strategy", False) or getattr(template, "data_feed_mode", None) == "kline":
         is_kline = getattr(template, "is_kline_strategy", None)
         if is_kline is not None:
             payload["is_kline_strategy"] = is_kline
@@ -1606,15 +1616,10 @@ def _ensure_screener_template(registry: StrategyRegistry, strategy_type: str | N
         return
     if registry.get_template("screener") is not None:
         return
-    try:
-        from src.strategies.screener import ScreenerStrategy
-    except Exception:
-        LOGGER.exception("Failed to import screener strategy template")
-        return
-    try:
-        registry.register(ScreenerStrategy, identifier="screener")
-    except StrategyRegistrationError:
-        pass
+    LOGGER.warning(
+        "Screener strategy template is unavailable or failed source validation",
+        extra={"event": "strategy.template.unavailable", "strategy_type": "screener"},
+    )
 
 
 def _get_runner(request: Request) -> StrategyRunner:
@@ -1898,7 +1903,12 @@ def _normalise_strategy_files(root: Path, package: str) -> list[dict[str, Any]]:
             continue
         relative = path.relative_to(root)
         module = _module_name_from_relative(relative, package)
-        metadata = _resolve_strategy_file_metadata(module, relative, package)
+        validation = validate_strategy_file(path, module)
+        if not validation.valid or not source_matches_validation(validation):
+            continue
+        metadata = _resolve_strategy_file_metadata(
+            module, relative, package, source_path=path
+        )
         files.append(
             {
                 "path": relative.as_posix(),
@@ -1935,7 +1945,9 @@ def _load_strategy_file_metadata(
         if relative.suffix != ".py":
             return None
         module = _module_name_from_relative(relative, package)
-        return _resolve_strategy_file_metadata(module, relative, package)
+        return _resolve_strategy_file_metadata(
+            module, relative, package, source_path=root / relative
+        )
 
     def _ensure_relative(path_candidate: Path) -> Path | None:
         try:

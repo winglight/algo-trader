@@ -455,7 +455,7 @@ def test_exit_v2_trailing_atr_uses_canonical_atr_multiple_param() -> None:
                             "layer": "profit",
                             "type": "trailingStop",
                             "enabled": True,
-                            "params": {"activateAtRR": 1.0, "atrMultiple": 1.25},
+                            "params": {"activateAtRR": 1.0, "atrMultiple": 1.25, "riskRatio": 2.0},
                         }
                     ],
                 },
@@ -520,7 +520,8 @@ def test_exit_v2_trailing_atr_uses_canonical_atr_multiple_param() -> None:
     assert stop_move["action"]["targetPrice"] == 92.5
     assert initial_tp["action"]["type"] == "PLACE_TAKE_PROFIT"
     assert initial_tp["source"]["ruleId"] == "take_profit.rr"
-    assert initial_tp["action"]["targetPrice"] == 70
+    # Trail ATR owns the unified contract: SL = 1.25 ATR and TP = SL * 2.
+    assert initial_tp["action"]["targetPrice"] == 75
     assert lower_stop_move["action"]["type"] == "MOVE_STOP"
     assert lower_stop_move["source"]["ruleId"] == "trailing_stop.atr"
     assert lower_stop_move["action"]["targetPrice"] == 82.5
