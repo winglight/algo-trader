@@ -15,6 +15,103 @@ from src.server.routes import license as license_routes
 from src.server.security import AuthenticatedUser, get_current_user
 
 
+def test_expired_license_keeps_login_shell_and_projects_membership_reason(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    state = manager.load_state()
+    state.update(
+        {
+            "license_state": "expired_hard",
+            "activation_required": True,
+            "environment_id": "env_expired",
+            "runtime_lease": {
+                "cloud_lease_id": "lease_expired",
+                "expires_at": "2026-07-20T00:00:00+00:00",
+                "offline_hard_deadline_at": "2026-07-21T00:00:00+00:00",
+            },
+        }
+    )
+    manager.save_state(state)
+
+    snapshot = manager.snapshot()
+
+    assert snapshot["onboarding_reason"] == "membership_expired"
+    assert manager.is_service_allowed("api") is True
+    assert manager.is_service_allowed("frontend") is True
+    assert manager.is_service_allowed("orders") is False
+
+
+def test_expired_unbound_trial_projects_trial_ended_reason(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    state = manager.load_state()
+    state.update(
+        {
+            "license_state": "trialing",
+            "activation_required": True,
+            "environment_id": None,
+            "installed_at": "2019-12-30T00:00:00+00:00",
+            "binding_grace_expires_at": "2019-12-31T00:00:00+00:00",
+            "runtime_lease": None,
+            "subscription": {
+                **dict(state.get("subscription") or {}),
+                "status": "trialing",
+                "trial_ends_at": "2020-01-01T00:00:00+00:00",
+            },
+        }
+    )
+    manager.save_state(state)
+    manager.set_boot_install_anchor(
+        {
+            "install_id": state["install_id"],
+            "installed_at": "2019-12-30T00:00:00+00:00",
+            "binding_grace_expires_at": "2019-12-31T00:00:00+00:00",
+        }
+    )
+
+    assert manager.snapshot()["onboarding_reason"] == "trial_ended"
+
+
+def test_unbound_membership_projects_cloud_membership_unbound_reason(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
+    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    state = manager.load_state()
+    state.update(
+        {
+            "license_state": "unbound",
+            "activation_required": True,
+            "environment_id": None,
+            "installed_at": "2019-12-30T00:00:00+00:00",
+            "binding_grace_expires_at": "2019-12-31T00:00:00+00:00",
+            "runtime_lease": None,
+            "subscription": {
+                **dict(state.get("subscription") or {}),
+                "status": "inactive",
+                "trial_ends_at": None,
+            },
+        }
+    )
+    manager.save_state(state)
+    manager.set_boot_install_anchor(
+        {
+            "install_id": state["install_id"],
+            "installed_at": "2019-12-30T00:00:00+00:00",
+            "binding_grace_expires_at": "2019-12-31T00:00:00+00:00",
+        }
+    )
+
+    assert manager.snapshot()["onboarding_reason"] == "cloud_membership_unbound"
+
+
 def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     tmp_path: Path,
     monkeypatch,
