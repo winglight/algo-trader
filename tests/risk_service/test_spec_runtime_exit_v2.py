@@ -519,14 +519,15 @@ def test_exit_v2_trailing_atr_uses_canonical_atr_multiple_param() -> None:
     assert stop_move["source"]["ruleId"] == "trailing_stop.atr"
     assert stop_move["action"]["targetPrice"] == 92.5
     assert initial_tp["action"]["type"] == "PLACE_TAKE_PROFIT"
-    assert initial_tp["source"]["ruleId"] == "take_profit.rr"
-    # Trail ATR owns the unified contract: SL = 1.25 ATR and TP = SL * 2.
-    assert initial_tp["action"]["targetPrice"] == 75
+    assert initial_tp["source"]["ruleId"] == "trailing_stop.atr"
+    # Once activated, Trail ATR replaces the initial TP with latest price - ATR * 1.25 * 2.
+    assert initial_tp["action"]["targetPrice"] == 55
     assert lower_stop_move["action"]["type"] == "MOVE_STOP"
     assert lower_stop_move["source"]["ruleId"] == "trailing_stop.atr"
     assert lower_stop_move["action"]["targetPrice"] == 82.5
-    assert after_trail_stop["action"]["type"] == "NO_ACTION"
-    assert after_trail_stop["source"]["ruleId"] is None
+    assert after_trail_stop["action"]["type"] == "MOVE_TAKE_PROFIT"
+    assert after_trail_stop["source"]["ruleId"] == "trailing_stop.atr"
+    assert after_trail_stop["action"]["targetPrice"] == 45
 
 
 def test_exit_v2_trailing_atr_uses_bar_low_for_short_watermark() -> None:

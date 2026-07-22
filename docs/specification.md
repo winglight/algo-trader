@@ -428,8 +428,8 @@
 - 三个正式模板为：
   - `ee_template.fixed_rr`：`R = fixedStopPoints`，`TP distance = R × riskRatio`。
   - `ee_template.atr_rr`：`R = ATR(atrPeriod) × atrMultiple`，`TP distance = R × riskRatio`。
-  - `ee_template.trail_atr_rr`：`trailingStop.params.atrMultiple` 定义初始 `R = ATR(atrPeriod) × atrMultiple`，`trailingStop.params.riskRatio` 定义 `TP distance = R × riskRatio`；最大有利波动达到 `activateAtRR × R` 后，继续按相同的 `atrMultiple × ATR` 从有利价格水位单调收紧止损。
-- `riskRatio` 是三种模板唯一的收益风险比字段；不得另外使用 `profitLossRatio`、隐含常量或前端推导。
+  - `ee_template.trail_atr_rr`：分为未激活与已激活两个状态。未激活时，`hardStop.params.mode/value` 独立定义初始 SL 与 `1R`，`takeProfit.params.rr` 独立定义入场后立即生效的初始 TP；最大有利波动达到 `trailingStop.params.activateAtRR × 初始 1R` 后，由 Trailing ATR 接管 SL/TP。已激活时，SL 从有利价格水位按 `ATR × trailingStop.params.atrMultiple` 单调收紧，TP 以最新价格为基准按 `ATR × atrMultiple × trailingStop.params.riskRatio` 计算并随最新价格上下更新。
+- `fixed` / `atr` 场景的收益风险比使用 `riskRatio`；`trail_atr` 的激活前收益风险比来自 `takeProfit.params.rr`，激活后的收益风险比来自 `trailingStop.params.riskRatio`。不得使用 `profitLossRatio`、隐含常量或前端推导，也不得强制同步或互相覆盖 Hard Stop、Take Profit RR 与 Trailing ATR 的参数。
 - `next_bar_open` 成交必须使用入场前最后一根已完成 K 线的 ATR；不得使用入场 K 线尚未完成的 High/Low 计算初始 SL/TP。
 - 模板编辑器中每个启用的 EE rule 必须展示后端生成的激活条件和价格计算摘要；前端仅展示该摘要，不复制 EE 业务公式。
 
