@@ -74,13 +74,14 @@ def test_selected_adapters_are_installed_as_persistent_plugins() -> None:
     assert "Installing selected Adapter plugin: ibkr_paper" in setup
     assert "Installing selected Adapter plugin: alpaca_paper" in setup
     assert "activate_prepared_plugins" in setup
+    assert "run_as_root()" in setup
     assert "BROKER_RUNNER_IBKR_PAPER_PROVIDER \"$(contains_profile" in setup
     assert "BROKER_RUNNER_PLUGIN_PATH" in compose
     assert "PYTHONPATH:" in compose
     assert "entries[p].load()" in setup
-    assert 'PREPARED_PLUGIN_DIR="$(mktemp -d "${ROOT_DIR}/data/.broker-plugins.candidate.XXXXXX")"' in setup
-    assert 'mv "$PREPARED_PLUGIN_DIR" "$plugin_dir"' in setup
-    assert 'mv "$PLUGIN_BACKUP_DIR" "${ROOT_DIR}/data/broker-plugins"' in setup
+    assert 'PREPARED_PLUGIN_DIR="$(mktemp -d "${ROOT_DIR}/.broker-plugins.candidate.XXXXXX")"' in setup
+    assert 'run_as_root mv "$PREPARED_PLUGIN_DIR" "$plugin_dir"' in setup
+    assert 'run_as_root mv "$PLUGIN_BACKUP_DIR" "${ROOT_DIR}/data/broker-plugins"' in setup
 
 
 def test_all_public_application_images_are_published_by_the_ghcr_release() -> None:

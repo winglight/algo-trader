@@ -57,6 +57,13 @@ repo_head() {
   git -C "$1" rev-parse HEAD
 }
 
+submodule_state() {
+  # Keep only checkout state, commit and path. Exclude ref descriptions because
+  # a fetch may rename those without changing any checked-out source code.
+  git -C "$1" submodule status --recursive 2>/dev/null \
+    | sed -E 's/^(.)([0-9a-f]+) ([^ ]+).*/\1\2 \3/'
+}
+
 update_repo() {
   local name="$1" path="$2" branch="$3"
   [[ -d "$path/.git" || -f "$path/.git" ]] || die "$name is not a git worktree: $path"
@@ -99,9 +106,23 @@ update_repo() {
 }
 
 update_root_submodules() {
+  local frontend_path="$ROOT_DIR/frontend"
+
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "root submodules would be synchronized to their recorded commits"
     return 0
+  fi
+
+  # Older frontend commits tracked this TypeScript incremental-build cache.
+  # A local production build rewrites it and blocks checkout of the newer
+  # commit where the file is deleted and ignored. Only discard this known
+  # generated worktree change; staged or source changes must still stop Git.
+  if git -C "$frontend_path" ls-files --error-unmatch tsconfig.tsbuildinfo >/dev/null 2>&1 \
+    && ! git -C "$frontend_path" diff --quiet -- tsconfig.tsbuildinfo; then
+    git -C "$frontend_path" diff --cached --quiet -- tsconfig.tsbuildinfo \
+      || die "frontend/tsconfig.tsbuildinfo has staged changes; refusing to discard them"
+    log "Restoring generated frontend/tsconfig.tsbuildinfo before submodule checkout"
+    run git -C "$frontend_path" restore --worktree -- tsconfig.tsbuildinfo
   fi
 
   (
@@ -207,15 +228,22 @@ deploy_cloud() {
 }
 
 main() {
-  local root_before cloud_before root_after cloud_after changed=0
+  local root_before cloud_before root_after cloud_after
+  local submodules_before submodules_after changed=0
   root_before="$(repo_head "$ROOT_DIR")"
   cloud_before="$(repo_head "$ROOT_DIR/cloud")"
+  submodules_before="$(submodule_state "$ROOT_DIR")"
   root_after="$(update_repo root "$ROOT_DIR" main | tail -n 1)"
   update_root_submodules
   cloud_after="$(update_repo cloud "$ROOT_DIR/cloud" main | tail -n 1)"
   update_cloud_submodules
+  submodules_after="$(submodule_state "$ROOT_DIR")"
 
-  [[ "$root_before" != "$root_after" || "$cloud_before" != "$cloud_after" ]] && changed=1
+  if [[ "$root_before" != "$root_after" \
+    || "$cloud_before" != "$cloud_after" \
+    || "$submodules_before" != "$submodules_after" ]]; then
+    changed=1
+  fi
   if [[ "$FORCE_DEPLOY" -eq 1 || "$changed" -eq 1 ]]; then
     deploy_cloud
   else
