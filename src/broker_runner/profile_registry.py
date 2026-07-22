@@ -38,6 +38,15 @@ BUILTIN_PROFILES = {
         settings_namespace="BROKER_RUNNER_IB_",
         environment="PAPER",
     ),
+    "projectx_topstep": AdapterProfileDefinition(
+        profile_id="projectx_topstep",
+        display_name="TopstepX / ProjectX Adapter",
+        plugin_name="projectx_topstep",
+        source_kind="builtin",
+        entrypoint="src.broker_adapters.projectx_topstep:create_adapter",
+        settings_namespace="BROKER_RUNNER_PROJECTX_",
+        environment="PROP_FIRM",
+    ),
 }
 EXTERNAL_PROFILES = {
     "alpaca_paper": AdapterProfileDefinition(

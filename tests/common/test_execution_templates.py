@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+
+from ati_shared_sdk.common.execution_templates import (
+    FEE_PROFILE_ALPACA_US_EQUITY_PAPER,
+    FEE_PROFILE_TOPSTEP_MNQ,
+    RUN_TEMPLATE_ALPACA_PAPER,
+    RUN_TEMPLATE_DEFAULT,
+    RUN_TEMPLATE_TOPSTEP_50K,
+    FeeFill,
+    UnsupportedFeeInstrumentError,
+    UnknownFeeProfileError,
+    calculate_fill_fees,
+    content_hash,
+    get_fee_profiles,
+    get_spec_templates,
+    get_task_templates,
+    resolve_fee_profile,
+    resolve_spec_template,
+)
+from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule
+
+
+def test_versioned_catalog_contains_required_phase_zero_templates() -> None:
+    assert {item.template_id for item in get_task_templates()} == {
+        "run_template.default",
+        "run_template.topstep_50k_combine",
+        "run_template.alpaca_us_equity_paper",
+    }
+    assert {item.template_id for item in get_spec_templates()} == {
+        "risk_template.topstep_50k_combine",
+        "ee_template.topstep_50k_combine",
+    }
+    assert {item.fee_profile_id for item in get_fee_profiles()} == {
+        "fee_profile.ibkr_default.v1",
+        "fee_profile.topstepx.2026_07_20",
+        "fee_profile.alpaca_us_equity_paper.2026_06",
+    }
+    assert RUN_TEMPLATE_DEFAULT.defaults_for("backtest")["execution"]["initialCash"] == 100000
+    assert RUN_TEMPLATE_TOPSTEP_50K.defaults_for("simulation")["execution"]["initialCash"] == 50000
+    assert RUN_TEMPLATE_TOPSTEP_50K.instrument_policy.allowed_roots == ["MNQ"]
+    assert RUN_TEMPLATE_ALPACA_PAPER.instrument_policy.asset_classes == ["STK"]
+
+
+def test_template_hashes_are_stable_and_materialization_is_isolated() -> None:
+    template = resolve_spec_template("risk_template.topstep_50k_combine", version="2026.07.21")
+    expected = content_hash(template.model_dump(by_alias=True, exclude={"template_hash"}, mode="json"))
+    assert template.template_hash == expected
+    materialized = template.materialize()
+    materialized["target"]["symbols"] = ["NQ"]
+    assert resolve_spec_template("risk_template.topstep_50k_combine").spec["target"]["symbols"] == ["MNQ"]
+
+
+def test_topstep_mnq_fee_uses_round_turn_rate_and_rejects_unknown_product() -> None:
+    entry = calculate_fill_fees(
+        FEE_PROFILE_TOPSTEP_MNQ,
+        FeeFill(product="MNQ", assetClass="FUT", side="buy", quantity=2, price=20000),
+    )
+    exit_fill = calculate_fill_fees(
+        FEE_PROFILE_TOPSTEP_MNQ,
+        FeeFill(product="MNQ", assetClass="FUT", side="sell", quantity=2, price=20010),
+    )
+    assert entry.total == Decimal("1.22000000")
+    assert exit_fill.total == Decimal("1.22000000")
+    assert entry.total + exit_fill.total == Decimal("2.44000000")
+    with pytest.raises(UnsupportedFeeInstrumentError):
+        calculate_fill_fees(
+            FEE_PROFILE_TOPSTEP_MNQ,
+            FeeFill(product="NQ", assetClass="FUT", side="buy", quantity=1, price=20000),
+        )
+
+
+def test_alpaca_fee_profile_applies_sell_only_regulatory_fees() -> None:
+    buy = calculate_fill_fees(
+        FEE_PROFILE_ALPACA_US_EQUITY_PAPER,
+        FeeFill(product="AAPL", assetClass="STK", side="buy", quantity=100, price=200),
+    )
+    sell = calculate_fill_fees(
+        FEE_PROFILE_ALPACA_US_EQUITY_PAPER,
+        FeeFill(product="AAPL", assetClass="STK", side="sell", quantity=100, price=200),
+    )
+    assert buy.total == Decimal("0E-8")
+    assert sell.total == Decimal("0.44000000")
+
+
+def test_unknown_fee_profile_is_never_implicitly_free() -> None:
+    with pytest.raises(UnknownFeeProfileError):
+        resolve_fee_profile("fee_profile.missing")
+
+
+def test_generic_equity_floor_and_objective_rules_use_runtime_context() -> None:
+    floor = evaluate_runtime_risk_rule(
+        {"ruleId": "floor", "type": "equity_floor", "params": {"initialBalance": 50000, "amount": 2000, "operator": "lte", "classification": "hard_breach"}},
+        scope="account",
+        signal={},
+        runtime_context={"account": {"realtimeEquityAfterFees": 48000}},
+    )
+    objective = evaluate_runtime_risk_rule(
+        {"ruleId": "target", "type": "period_profit_objective", "params": {"amount": 3000, "window": "evaluation_phase", "classification": "objective"}},
+        scope="account",
+        signal={},
+        runtime_context={"account": {"periodNetPnl": 3100}},
+    )
+    assert floor is not None and floor["decision"] == "block"
+    assert objective is not None and objective["decision"] == "allow"
+    assert objective["metrics"]["objectiveMet"] is True
+
+
+def test_position_limit_is_expressed_with_generic_product_multiplier() -> None:
+    decision = evaluate_runtime_risk_rule(
+        {"ruleId": "position", "type": "position_limit", "params": {"maxMiniEquivalent": 5, "productMultipliers": {"MNQ": 0.1}}},
+        scope="order",
+        signal={"symbol": "MNQ", "quantity": 2},
+        runtime_context={"position": {"miniEquivalent": 4.9}},
+    )
+    assert decision is not None
+    assert decision["decision"] == "block"
+    assert decision["metrics"]["proposedMiniEquivalent"] == pytest.approx(5.1)

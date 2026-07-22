@@ -74,6 +74,13 @@ class AdapterProfileState:
     ) -> dict[str, Any]:
         manifest = manifest or {}
         raw_capabilities = manifest.get("capabilities") if active else None
+        native_capabilities = (
+            raw_capabilities.get("native")
+            if isinstance(raw_capabilities, dict)
+            and isinstance(raw_capabilities.get("native"), dict)
+            else {}
+        )
+        execution_mode = str(native_capabilities.get("executionMode") or "").strip() or None
         capabilities = (
             {
                 str(key): value
@@ -95,5 +102,7 @@ class AdapterProfileState:
             "adapter_version": manifest.get("adapter_version") if active else None,
             "protocol_version": manifest.get("protocol_version") if active else None,
             "capabilities": capabilities,
+            "execution_mode": execution_mode,
+            "dry_run": execution_mode == "dry_run" if execution_mode is not None else None,
             "diagnostic_codes": list(self.diagnostic_codes),
         }

@@ -162,6 +162,165 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
             ),
         }
 
+    if profile_id == "projectx_topstep":
+        prefix = "BROKER_RUNNER_PROJECTX_"
+        execution_mode = str(source.get(f"{prefix}EXECUTION_MODE") or "dry_run").strip().lower()
+        if execution_mode not in {"dry_run", "read_only", "provider_api"}:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                f"{prefix}EXECUTION_MODE must be dry_run, read_only, or provider_api",
+            )
+        market_data_mode = str(
+            source.get(f"{prefix}MARKET_DATA_MODE")
+            or ("local" if execution_mode == "dry_run" else "provider_read_only")
+        ).strip().lower()
+        if market_data_mode not in {"local", "provider_read_only"}:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                f"{prefix}MARKET_DATA_MODE must be local or provider_read_only",
+            )
+        if execution_mode == "dry_run" and market_data_mode != "local":
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                "Phase 2 dry_run supports local market data only",
+            )
+        if execution_mode == "read_only" and market_data_mode != "provider_read_only":
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                "read_only requires provider_read_only market data",
+            )
+        allowed_roots = tuple(
+            item.strip().upper()
+            for item in str(source.get(f"{prefix}ALLOWED_ROOTS") or "MNQ").split(",")
+            if item.strip()
+        )
+        if not allowed_roots or any(root != "MNQ" for root in allowed_roots):
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                f"{prefix}ALLOWED_ROOTS currently permits MNQ only",
+            )
+        settings: dict[str, object] = {
+            "execution_mode": execution_mode,
+            "market_data_mode": market_data_mode,
+            "account": str(source.get(f"{prefix}ACCOUNT") or "TOPSTEP-DRYRUN-50K").strip(),
+            "currency": "USD",
+            "initial_cash": _strict_float(
+                source.get(f"{prefix}INITIAL_CASH"),
+                name=f"{prefix}INITIAL_CASH",
+                default=50_000.0,
+                minimum=1.0,
+            ),
+            "fee_profile_id": "fee_profile.topstepx.2026_07_20",
+            "allowed_roots": allowed_roots,
+            "state_path": str(
+                source.get(f"{prefix}DRY_RUN_STATE_PATH")
+                or "logs/projectx_topstep/dry_run_state.json"
+            ).strip(),
+            "slippage_bps": _strict_float(
+                source.get(f"{prefix}SLIPPAGE_BPS"),
+                name=f"{prefix}SLIPPAGE_BPS",
+                default=0.0,
+                minimum=0.0,
+            ),
+            "seed": _strict_int(
+                source.get(f"{prefix}SEED"),
+                name=f"{prefix}SEED",
+                default=20260721,
+            ),
+        }
+        if not settings["account"]:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                f"{prefix}ACCOUNT cannot be empty",
+            )
+        if execution_mode != "dry_run":
+            explicit_account = str(source.get(f"{prefix}ACCOUNT") or "").strip()
+            api_base_url = str(source.get(f"{prefix}API_BASE_URL") or "").strip()
+            username = str(source.get(f"{prefix}USERNAME") or "").strip()
+            api_key = str(source.get(f"{prefix}API_KEY") or "").strip()
+            if not explicit_account or not api_base_url or not username or not api_key:
+                raise AdapterProfileError(
+                    "broker_profile_configuration_invalid",
+                    f"{prefix}ACCOUNT, {prefix}API_BASE_URL, {prefix}USERNAME and {prefix}API_KEY are required for {execution_mode}",
+                )
+            settings.update(
+                {
+                    "account": explicit_account,
+                    "api_base_url": api_base_url,
+                    "rtc_base_url": str(
+                        source.get(f"{prefix}RTC_BASE_URL") or "https://rtc.topstepx.com"
+                    ).strip(),
+                    "username": username,
+                    "api_key": api_key,
+                    "active_contract_id": str(
+                        source.get(f"{prefix}ACTIVE_CONTRACT_ID") or ""
+                    ).strip(),
+                    "live": parse_strict_bool(
+                        source.get(f"{prefix}LIVE"),
+                        name=f"{prefix}LIVE",
+                        default=False,
+                    ),
+                    "request_timeout_seconds": _strict_float(
+                        source.get(f"{prefix}REQUEST_TIMEOUT_SECONDS"),
+                        name=f"{prefix}REQUEST_TIMEOUT_SECONDS",
+                        default=15.0,
+                        minimum=1.0,
+                        maximum=60.0,
+                    ),
+                }
+            )
+        if execution_mode == "provider_api":
+            from ati_shared_sdk.common.execution_templates import RISK_TOPSTEP_50K
+
+            activation_enabled = parse_strict_bool(
+                source.get(f"{prefix}PROVIDER_API_ACTIVATION_ENABLED"),
+                name=f"{prefix}PROVIDER_API_ACTIVATION_ENABLED",
+                default=False,
+            )
+            local_attested = parse_strict_bool(
+                source.get(f"{prefix}LOCAL_PERSONAL_DEVICE_ATTESTED"),
+                name=f"{prefix}LOCAL_PERSONAL_DEVICE_ATTESTED",
+                default=False,
+            )
+            remote_execution = parse_strict_bool(
+                source.get(f"{prefix}REMOTE_EXECUTION"),
+                name=f"{prefix}REMOTE_EXECUTION",
+                default=False,
+            )
+            device_id = str(source.get(f"{prefix}LOCAL_DEVICE_ID") or "").strip()
+            contract_id = str(settings.get("active_contract_id") or "").strip()
+            template_hash = str(source.get(f"{prefix}TEMPLATE_HASH") or "").strip()
+            equity_floor = _strict_float(
+                source.get(f"{prefix}PROVIDER_EQUITY_FLOOR"),
+                name=f"{prefix}PROVIDER_EQUITY_FLOOR",
+                default=0.0,
+                minimum=0.0,
+            )
+            if (
+                not activation_enabled
+                or not local_attested
+                or remote_execution
+                or not device_id
+                or not contract_id
+                or template_hash != RISK_TOPSTEP_50K.template_hash
+                or equity_floor <= 0
+            ):
+                raise AdapterProfileError(
+                    "broker_profile_configuration_invalid",
+                    "provider_api requires explicit activation, local-device attestation, active contract, current template hash and equity floor",
+                )
+            settings.update(
+                {
+                    "provider_api_activation_enabled": True,
+                    "local_personal_device_attested": True,
+                    "local_device_id": device_id,
+                    "confirmed_account": settings["account"],
+                    "template_hash": template_hash,
+                    "provider_equity_floor": equity_floor,
+                }
+            )
+        return settings
+
     prefix = f"BROKER_RUNNER_{profile_id.upper()}_"
     return {
         key.removeprefix("BROKER_RUNNER_").lower(): value

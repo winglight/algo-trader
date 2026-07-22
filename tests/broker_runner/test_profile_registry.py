@@ -14,6 +14,32 @@ def test_registry_contains_only_enabled_profiles() -> None:
     assert registry.profile_ids == ("sim", "ibkr_paper")
 
 
+def test_registry_exposes_builtin_projectx_topstep_profile() -> None:
+    registry = AdapterProfileRegistry(("projectx_topstep",), {}, discovered={})
+
+    state = registry.state("projectx_topstep")
+    assert state.installed is True
+    assert state.configuration_status == "valid"
+    assert state.definition.entrypoint == "src.broker_adapters.projectx_topstep:create_adapter"
+    assert state.definition.environment == "PROP_FIRM"
+
+
+def test_registry_loads_projectx_read_only_without_falling_back_to_dry_run() -> None:
+    env = {
+        "BROKER_RUNNER_PROJECTX_EXECUTION_MODE": "read_only",
+        "BROKER_RUNNER_PROJECTX_ACCOUNT": "TOPSTEP-123",
+        "BROKER_RUNNER_PROJECTX_API_BASE_URL": "https://api.topstepx.test",
+        "BROKER_RUNNER_PROJECTX_USERNAME": "user-1",
+        "BROKER_RUNNER_PROJECTX_API_KEY": "secret",
+    }
+    registry = AdapterProfileRegistry(("projectx_topstep",), env, discovered={})
+
+    adapter = registry.load("projectx_topstep")
+
+    assert adapter.execution_mode == "read_only"
+    assert adapter.manifest().capabilities.native["executionMode"] == "read_only"
+
+
 def test_invalid_inactive_profile_is_reported_without_blocking_active_profile() -> None:
     registry = AdapterProfileRegistry(
         ("sim", "ibkr_paper"),

@@ -5,6 +5,7 @@ import pytest
 from src.broker_runner.profile_models import AdapterProfileError
 from src.broker_runner.profile_settings import profile_settings
 from src.broker_runner.settings import BrokerRunnerSettings
+from ati_shared_sdk.common.execution_templates import RISK_TOPSTEP_50K
 
 
 def test_legacy_mode_ignores_incomplete_registry_variables() -> None:
@@ -115,5 +116,146 @@ def test_alpaca_profile_settings_are_strict_namespaced_and_complete() -> None:
 def test_alpaca_profile_rejects_incomplete_or_fallback_configuration(env) -> None:
     with pytest.raises(AdapterProfileError) as exc_info:
         profile_settings("alpaca_paper", env)
+
+    assert exc_info.value.code == "broker_profile_configuration_invalid"
+
+
+def test_projectx_topstep_defaults_to_isolated_dry_run_settings() -> None:
+    settings = profile_settings("projectx_topstep", {})
+
+    assert settings == {
+        "execution_mode": "dry_run",
+        "market_data_mode": "local",
+        "account": "TOPSTEP-DRYRUN-50K",
+        "currency": "USD",
+        "initial_cash": 50_000.0,
+        "fee_profile_id": "fee_profile.topstepx.2026_07_20",
+        "allowed_roots": ("MNQ",),
+        "state_path": "logs/projectx_topstep/dry_run_state.json",
+        "slippage_bps": 0.0,
+        "seed": 20260721,
+    }
+
+
+@pytest.mark.parametrize("mode", ["read_only", "provider_api"])
+def test_projectx_provider_modes_require_explicit_credentials(mode: str) -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        profile_settings(
+            "projectx_topstep",
+            {"BROKER_RUNNER_PROJECTX_EXECUTION_MODE": mode},
+        )
+
+    assert exc_info.value.code == "broker_profile_configuration_invalid"
+
+
+def test_projectx_read_only_settings_are_explicit_and_complete() -> None:
+    settings = profile_settings(
+        "projectx_topstep",
+        {
+            "BROKER_RUNNER_PROJECTX_EXECUTION_MODE": "read_only",
+            "BROKER_RUNNER_PROJECTX_ACCOUNT": "TOPSTEP-123",
+            "BROKER_RUNNER_PROJECTX_API_BASE_URL": "https://api.topstepx.test",
+            "BROKER_RUNNER_PROJECTX_RTC_BASE_URL": "https://rtc.topstepx.test",
+            "BROKER_RUNNER_PROJECTX_USERNAME": "user-1",
+            "BROKER_RUNNER_PROJECTX_API_KEY": "secret",
+            "BROKER_RUNNER_PROJECTX_ACTIVE_CONTRACT_ID": "CON.F.US.MNQ.U26",
+            "BROKER_RUNNER_PROJECTX_LIVE": "false",
+        },
+    )
+
+    assert settings["execution_mode"] == "read_only"
+    assert settings["market_data_mode"] == "provider_read_only"
+    assert settings["account"] == "TOPSTEP-123"
+    assert settings["username"] == "user-1"
+    assert settings["api_key"] == "secret"
+    assert settings["active_contract_id"] == "CON.F.US.MNQ.U26"
+    assert settings["live"] is False
+
+
+@pytest.mark.parametrize("value", ["sim", "auto", "true", "dry-run"])
+def test_projectx_rejects_implicit_or_ambiguous_execution_modes(value: str) -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        profile_settings(
+            "projectx_topstep",
+            {"BROKER_RUNNER_PROJECTX_EXECUTION_MODE": value},
+        )
+
+    assert exc_info.value.code == "broker_profile_configuration_invalid"
+
+
+def test_projectx_rejects_instrument_allowlist_wider_than_template() -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        profile_settings(
+            "projectx_topstep",
+            {"BROKER_RUNNER_PROJECTX_ALLOWED_ROOTS": "MNQ,ES"},
+        )
+
+    assert exc_info.value.code == "broker_profile_configuration_invalid"
+
+
+@pytest.mark.parametrize(
+    ("execution_mode", "market_data_mode"),
+    [("dry_run", "provider_read_only"), ("read_only", "local")],
+)
+def test_projectx_rejects_execution_and_market_data_mode_mismatch(
+    execution_mode: str, market_data_mode: str
+) -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        profile_settings(
+            "projectx_topstep",
+            {
+                "BROKER_RUNNER_PROJECTX_EXECUTION_MODE": execution_mode,
+                "BROKER_RUNNER_PROJECTX_MARKET_DATA_MODE": market_data_mode,
+            },
+        )
+
+    assert exc_info.value.code == "broker_profile_configuration_invalid"
+
+
+def test_projectx_provider_api_requires_full_explicit_local_activation_scope() -> None:
+    settings = profile_settings(
+        "projectx_topstep",
+        {
+            "BROKER_RUNNER_PROJECTX_EXECUTION_MODE": "provider_api",
+            "BROKER_RUNNER_PROJECTX_ACCOUNT": "TOPSTEP-123",
+            "BROKER_RUNNER_PROJECTX_API_BASE_URL": "https://api.topstepx.test",
+            "BROKER_RUNNER_PROJECTX_USERNAME": "user-1",
+            "BROKER_RUNNER_PROJECTX_API_KEY": "secret",
+            "BROKER_RUNNER_PROJECTX_ACTIVE_CONTRACT_ID": "CON.F.US.MNQ.U26",
+            "BROKER_RUNNER_PROJECTX_PROVIDER_API_ACTIVATION_ENABLED": "true",
+            "BROKER_RUNNER_PROJECTX_LOCAL_PERSONAL_DEVICE_ATTESTED": "true",
+            "BROKER_RUNNER_PROJECTX_REMOTE_EXECUTION": "false",
+            "BROKER_RUNNER_PROJECTX_LOCAL_DEVICE_ID": "mac-mini-local-1",
+            "BROKER_RUNNER_PROJECTX_TEMPLATE_HASH": str(RISK_TOPSTEP_50K.template_hash),
+            "BROKER_RUNNER_PROJECTX_PROVIDER_EQUITY_FLOOR": "48000",
+        },
+    )
+
+    assert settings["execution_mode"] == "provider_api"
+    assert settings["provider_api_activation_enabled"] is True
+    assert settings["local_personal_device_attested"] is True
+    assert settings["confirmed_account"] == "TOPSTEP-123"
+    assert settings["provider_equity_floor"] == 48000
+
+
+def test_projectx_provider_api_rejects_remote_or_incomplete_activation() -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        profile_settings(
+            "projectx_topstep",
+            {
+                "BROKER_RUNNER_PROJECTX_EXECUTION_MODE": "provider_api",
+                "BROKER_RUNNER_PROJECTX_ACCOUNT": "TOPSTEP-123",
+                "BROKER_RUNNER_PROJECTX_API_BASE_URL": "https://api.topstepx.test",
+                "BROKER_RUNNER_PROJECTX_USERNAME": "user-1",
+                "BROKER_RUNNER_PROJECTX_API_KEY": "secret",
+                "BROKER_RUNNER_PROJECTX_ACTIVE_CONTRACT_ID": "CON.F.US.MNQ.U26",
+                "BROKER_RUNNER_PROJECTX_PROVIDER_API_ACTIVATION_ENABLED": "true",
+                "BROKER_RUNNER_PROJECTX_LOCAL_PERSONAL_DEVICE_ATTESTED": "true",
+                "BROKER_RUNNER_PROJECTX_REMOTE_EXECUTION": "true",
+                "BROKER_RUNNER_PROJECTX_LOCAL_DEVICE_ID": "remote-host",
+                "BROKER_RUNNER_PROJECTX_TEMPLATE_HASH": str(RISK_TOPSTEP_50K.template_hash),
+                "BROKER_RUNNER_PROJECTX_PROVIDER_EQUITY_FLOOR": "48000",
+            },
+        )
 
     assert exc_info.value.code == "broker_profile_configuration_invalid"

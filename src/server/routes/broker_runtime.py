@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -24,6 +24,41 @@ class ActivateRequest(BaseModel):
     override_reason: str | None = None
 
 
+class ProviderArmRequest(BaseModel):
+    account: str
+    contract_id: str
+    template_hash: str
+    quantity: int
+    local_device_id: str
+    confirm: bool
+
+
+class ProviderKillSwitchRequest(BaseModel):
+    reason: str
+
+
+class ProviderFlattenRequest(BaseModel):
+    confirm: bool
+
+
+class ProviderModeDeactivateRequest(BaseModel):
+    confirm: bool
+
+
+class ExecutionModeChangeRequest(BaseModel):
+    execution_mode: Literal["dry_run", "read_only"]
+    confirm: bool
+
+
+class ExecutionModeChangeResponse(BaseModel):
+    profile_id: str
+    previous_execution_mode: str
+    execution_mode: str
+    changed: bool
+    status: str
+    operation_id: str | None = None
+
+
 class BrokerProfileResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -38,6 +73,8 @@ class BrokerProfileResponse(BaseModel):
     adapter_version: str | None = None
     protocol_version: str | None = None
     capabilities: dict[str, Any] | None = None
+    execution_mode: str | None = None
+    dry_run: bool | None = None
     diagnostic_codes: list[str] = Field(default_factory=list)
 
 
@@ -125,6 +162,75 @@ async def list_broker_adapters(request: Request):
         return await _orchestrator(request).list_adapters()
     except BrokerSwitchStoreError as exc:
         raise _system_failure(exc) from exc
+    except Exception as exc:
+        raise _system_failure(exc) from exc
+
+
+@router.get("/broker-provider/status", summary="Get provider_api activation state")
+async def get_broker_provider_status(request: Request):
+    try:
+        return await _orchestrator(request).provider_status()
+    except BrokerSwitchConflict as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except Exception as exc:
+        raise _system_failure(exc) from exc
+
+
+@router.post("/broker-provider/arm", summary="Manually arm provider_api execution")
+async def arm_broker_provider(payload: ProviderArmRequest, request: Request):
+    confirmation = {
+        "account": payload.account,
+        "contractId": payload.contract_id,
+        "templateHash": payload.template_hash,
+        "quantity": payload.quantity,
+        "localDeviceId": payload.local_device_id,
+        "confirm": payload.confirm,
+    }
+    try:
+        return await _orchestrator(request).arm_provider(confirmation)
+    except BrokerSwitchConflict as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except Exception as exc:
+        raise _system_failure(exc) from exc
+
+
+@router.post("/broker-provider/kill-switch", summary="Engage provider_api kill switch")
+async def engage_broker_provider_kill_switch(
+    payload: ProviderKillSwitchRequest, request: Request
+):
+    try:
+        return await _orchestrator(request).engage_provider_kill_switch(payload.reason)
+    except BrokerSwitchConflict as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except Exception as exc:
+        raise _system_failure(exc) from exc
+
+
+@router.post("/broker-provider/flatten", summary="Explicitly flatten provider position")
+async def flatten_broker_provider(payload: ProviderFlattenRequest, request: Request):
+    if payload.confirm is not True:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "broker_provider_flatten_confirmation_required", "message": "confirm=true is required"},
+        )
+    try:
+        return await _orchestrator(request).flatten_provider()
+    except BrokerSwitchConflict as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except Exception as exc:
+        raise _system_failure(exc) from exc
 
 
 @router.post(
@@ -135,6 +241,148 @@ async def list_broker_adapters(request: Request):
 async def validate_broker_adapter(adapter_id: str, request: Request):
     try:
         return await _orchestrator(request).validate(adapter_id)
+    except Exception as exc:
+        raise _system_failure(exc) from exc
+
+
+@router.post(
+    "/broker-adapters/{adapter_id}/execution-mode",
+    response_model=ExecutionModeChangeResponse,
+    summary="Safely change a Prop Firm adapter between dry_run and read_only",
+)
+async def change_broker_execution_mode(
+    adapter_id: str, payload: ExecutionModeChangeRequest, request: Request
+):
+    if payload.confirm is not True:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "broker_execution_mode_confirmation_required",
+                "message": "confirm=true is required to change execution mode",
+            },
+        )
+    try:
+        return await _orchestrator(request).change_execution_mode(
+            profile_id=adapter_id,
+            target_mode=payload.execution_mode,
+            actor=str(getattr(request.state, "username", None) or "local-user"),
+            correlation_id=str(getattr(request.state, "request_id", None) or ""),
+        )
+    except BrokerSwitchConflict as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except BrokerSwitchStoreError as exc:
+        raise _system_failure(exc) from exc
+    except Exception as exc:
+        raise _system_failure(exc) from exc
+
+
+@router.post(
+    "/broker-adapters/{adapter_id}/provider-api/activate",
+    response_model=ExecutionModeChangeResponse,
+    summary="Run the controlled transition into disarmed provider_api mode",
+)
+async def activate_broker_provider_mode(
+    adapter_id: str, payload: ProviderArmRequest, request: Request
+):
+    confirmation = {
+        "account": payload.account,
+        "contractId": payload.contract_id,
+        "templateHash": payload.template_hash,
+        "quantity": payload.quantity,
+        "localDeviceId": payload.local_device_id,
+        "confirm": payload.confirm,
+    }
+    if payload.confirm is not True:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "broker_provider_activation_confirmation_required",
+                "message": "confirm=true is required to activate provider_api mode",
+            },
+        )
+    try:
+        return await _orchestrator(request).change_execution_mode(
+            profile_id=adapter_id,
+            target_mode="provider_api",
+            actor=str(getattr(request.state, "username", None) or "local-user"),
+            correlation_id=str(getattr(request.state, "request_id", None) or ""),
+            allow_provider_api=True,
+            provider_activation_confirmation=confirmation,
+        )
+    except BrokerSwitchConflict as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except BrokerSwitchStoreError as exc:
+        raise _system_failure(exc) from exc
+    except Exception as exc:
+        raise _system_failure(exc) from exc
+
+
+@router.post(
+    "/broker-adapters/{adapter_id}/provider-api/deactivate",
+    response_model=ExecutionModeChangeResponse,
+    summary="Exit provider_api mode after disarming and engaging its kill switch",
+)
+async def deactivate_broker_provider_mode(
+    adapter_id: str, payload: ProviderModeDeactivateRequest, request: Request
+):
+    if payload.confirm is not True:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "broker_provider_deactivation_confirmation_required",
+                "message": "confirm=true is required to exit provider_api mode",
+            },
+        )
+    try:
+        return await _orchestrator(request).change_execution_mode(
+            profile_id=adapter_id,
+            target_mode="read_only",
+            actor=str(getattr(request.state, "username", None) or "local-user"),
+            correlation_id=str(getattr(request.state, "request_id", None) or ""),
+            allow_provider_api=True,
+        )
+    except BrokerSwitchConflict as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except BrokerSwitchStoreError as exc:
+        raise _system_failure(exc) from exc
+    except Exception as exc:
+        raise _system_failure(exc) from exc
+
+
+@router.post(
+    "/broker-execution-mode-changes/{operation_id}/recover",
+    response_model=ExecutionModeChangeResponse,
+    summary="Recover a failed execution-mode change by restoring its previous mode",
+)
+async def recover_broker_execution_mode(
+    operation_id: str, payload: RecoverRequest, request: Request
+):
+    if payload.action != "rollback_previous":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "broker_execution_mode_recovery_action_invalid",
+                "message": "Only rollback_previous is supported",
+            },
+        )
+    try:
+        return await _orchestrator(request).recover_execution_mode(operation_id)
+    except BrokerSwitchConflict as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except BrokerSwitchStoreError as exc:
+        raise _system_failure(exc) from exc
     except Exception as exc:
         raise _system_failure(exc) from exc
 

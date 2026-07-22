@@ -46,10 +46,19 @@ from ati_shared_sdk.common.service_config import (
 from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.redis_client.service_registry import ServiceRegistrar, ServiceRegistrationConfig
+from ati_shared_sdk.common.broker_switch import BrokerSwitchStore, BrokerSwitchStoreError
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _execution_mode_from_manifest(manifest: Mapping[str, Any]) -> str | None:
+    capabilities = manifest.get("capabilities")
+    native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
+    value = native.get("executionMode") if isinstance(native, Mapping) else None
+    normalized = str(value or "").strip()
+    return normalized or None
 
 
 def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
@@ -61,11 +70,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         fallback_module_name="broker_runner",
     )
 
-    profile_registry = (
-        AdapterProfileRegistry(settings.enabled_adapter_ids, env_map)
-        if settings.profile_registry_enabled
-        else None
-    )
+    profile_registry: AdapterProfileRegistry | None = None
     adapter: Any | None = None
     redis_manager: RedisClientManager | None = None
     publisher: PubSubChannel | None = None
@@ -164,10 +169,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         logger_handle = setup_logging(logging_config)
         app.state.logger = logger_handle
         registrar: ServiceRegistrar | None = None
-        nonlocal adapter, stream_manager
+        nonlocal adapter, stream_manager, profile_registry
         if redis_manager is not None:
             await redis_manager.init_pool()
-        if profile_registry is None:
+        if not settings.profile_registry_enabled:
             adapter = load_adapter(
                 settings.adapter_entrypoint,
                 settings.adapter_settings(env_map),
@@ -175,6 +180,23 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             active_profile_id = str(adapter.adapter_id)
         else:
             try:
+                effective_env = dict(env_map)
+                if redis_manager is not None:
+                    mode_store = BrokerSwitchStore(redis_manager)
+                    for profile_id in settings.enabled_adapter_ids:
+                        persisted_mode = await mode_store.read_execution_mode(profile_id)
+                        if persisted_mode is not None:
+                            if profile_id != "projectx_topstep":
+                                raise AdapterProfileError(
+                                    "broker_execution_mode_profile_unsupported",
+                                    f"Persisted execution mode is not supported for {profile_id}",
+                                )
+                            effective_env[
+                                "BROKER_RUNNER_PROJECTX_EXECUTION_MODE"
+                            ] = persisted_mode
+                profile_registry = AdapterProfileRegistry(
+                    settings.enabled_adapter_ids, effective_env
+                )
                 active_profile_id = str(settings.default_adapter_id or "")
                 if redis_manager is not None:
                     store = RedisActiveAdapterSelectionStore(
@@ -185,6 +207,18 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     if selected is not None:
                         active_profile_id = selected
                 adapter = profile_registry.load(active_profile_id)
+            except BrokerSwitchStoreError as exc:
+                wrapped = AdapterProfileError(exc.code, str(exc))
+                LOGGER.error(
+                    "Broker execution-mode startup failed",
+                    extra={
+                        "event": "broker.execution_mode.startup_failed",
+                        "broker.profile_error_code": exc.code,
+                    },
+                )
+                if redis_manager is not None:
+                    await redis_manager.close()
+                raise wrapped from exc
             except AdapterProfileError as exc:
                 LOGGER.error(
                     "Broker adapter profile startup failed",
@@ -372,6 +406,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     "capabilities": _public_capabilities(
                         manifest_payload.get("capabilities")
                     ),
+                    "execution_mode": _execution_mode_from_manifest(manifest_payload),
+                    "dry_run": _execution_mode_from_manifest(manifest_payload) == "dry_run"
+                    if _execution_mode_from_manifest(manifest_payload)
+                    else None,
                     "diagnostic_codes": [],
                 }
             ]
@@ -427,6 +465,303 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         finally:
             if owns_candidate and candidate is not None:
                 await candidate.close()
+
+    @app.post("/broker/profiles/{profile_id}/execution-mode/validate")
+    async def validate_execution_mode(
+        profile_id: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Validate a safe execution-mode target without persisting it."""
+
+        if profile_registry is None:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_profile_registry_disabled",
+                    "message": "Broker profile registry is disabled",
+                },
+            )
+        active_profile_id = str(getattr(app.state, "active_profile_id", ""))
+        if profile_id != "projectx_topstep" or active_profile_id != profile_id:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_execution_mode_profile_unsupported",
+                    "message": "Execution-mode changes require the active projectx_topstep profile",
+                },
+            )
+        target_mode = str(payload.get("execution_mode") or "").strip().lower()
+        provider_confirmation = payload.get("provider_activation_confirmation")
+        if target_mode not in {"dry_run", "read_only", "provider_api"}:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "broker_execution_mode_target_invalid",
+                    "message": "Execution mode must be dry_run, read_only, or provider_api",
+                },
+            )
+        if target_mode == "provider_api" and not isinstance(
+            provider_confirmation, Mapping
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "broker_provider_activation_confirmation_required",
+                    "message": "provider_api validation requires its separate exact-scope activation confirmation",
+                },
+            )
+        current_manifest = dataclass_to_payload(_active_adapter().manifest())
+        current_mode = _execution_mode_from_manifest(current_manifest)
+        if current_mode == target_mode:
+            return {
+                "profile_id": profile_id,
+                "current_execution_mode": current_mode,
+                "target_execution_mode": target_mode,
+                "valid": True,
+                "already_active": True,
+            }
+        current_orders = await _active_adapter().request_open_orders()
+        current_positions = await _active_adapter().get_positions()
+        if current_orders or current_positions:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_execution_mode_not_flat",
+                    "message": "Execution mode cannot change while the active adapter has positions or working orders",
+                },
+            )
+
+        candidate_env = dict(env_map)
+        candidate_env["BROKER_RUNNER_PROJECTX_EXECUTION_MODE"] = target_mode
+        candidate_registry = AdapterProfileRegistry(
+            settings.enabled_adapter_ids, candidate_env
+        )
+        candidate: Any | None = None
+        try:
+            candidate = candidate_registry.load(profile_id)
+            await candidate.start()
+            candidate_manifest = dataclass_to_payload(candidate.manifest())
+            candidate_mode = _execution_mode_from_manifest(candidate_manifest)
+            if candidate_mode != target_mode:
+                raise AdapterProfileError(
+                    "broker_execution_mode_identity_mismatch",
+                    "Validated adapter did not expose the requested execution mode",
+                )
+            connection = dataclass_to_payload(candidate.connection_state_snapshot())
+            connected = bool(
+                connection.get("connected")
+                if isinstance(connection, Mapping)
+                else False
+            )
+            candidate_orders = await candidate.request_open_orders()
+            candidate_positions = await candidate.get_positions()
+            if not connected:
+                raise AdapterProfileError(
+                    "broker_execution_mode_target_not_ready",
+                    "Execution-mode target did not become connected",
+                )
+            if candidate_orders or candidate_positions:
+                raise AdapterProfileError(
+                    "broker_execution_mode_target_not_flat",
+                    "Execution-mode target has positions or working orders",
+                )
+            if target_mode == "provider_api":
+                status_getter = getattr(candidate, "provider_status", None)
+                if not callable(status_getter):
+                    raise AdapterProfileError(
+                        "broker_provider_activation_scope_invalid",
+                        "provider_api candidate does not expose activation status",
+                    )
+                provider_status = dict(status_getter())
+                expected_confirmation = {
+                    "account": provider_status.get("account"),
+                    "contractId": provider_status.get("contractId"),
+                    "templateHash": provider_status.get("templateHash"),
+                    "quantity": 1,
+                    "localDeviceId": provider_status.get("localDeviceId"),
+                    "confirm": True,
+                }
+                if dict(provider_confirmation or {}) != expected_confirmation:
+                    raise AdapterProfileError(
+                        "broker_provider_activation_scope_invalid",
+                        "provider_api activation confirmation does not exactly match the configured scope",
+                    )
+                if (
+                    provider_status.get("armed") is not False
+                    or provider_status.get("killSwitch") is not True
+                ):
+                    raise AdapterProfileError(
+                        "broker_provider_activation_state_invalid",
+                        "provider_api candidate must start disarmed with its kill switch engaged",
+                    )
+            return {
+                "profile_id": profile_id,
+                "current_execution_mode": current_mode,
+                "target_execution_mode": target_mode,
+                "valid": True,
+                "already_active": False,
+                "connection": connection,
+            }
+        except AdapterProfileError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": exc.code, "message": str(exc)},
+            ) from exc
+        finally:
+            if candidate is not None:
+                await candidate.close()
+
+    @app.get("/broker/dry-run/report")
+    async def dry_run_report() -> dict[str, Any]:
+        reporter = getattr(_active_adapter(), "dry_run_report", None)
+        if not callable(reporter):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_dry_run_not_active",
+                    "message": "The active adapter does not provide local dry-run execution",
+                },
+            )
+        return dict(reporter())
+
+    @app.get("/broker/read-only/report")
+    async def read_only_report() -> dict[str, Any]:
+        reporter = getattr(_active_adapter(), "read_only_report", None)
+        if not callable(reporter):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_read_only_not_active",
+                    "message": "The active adapter is not a provider read-only adapter",
+                },
+            )
+        return dict(reporter())
+
+    @app.post("/broker/dry-run/reset")
+    async def reset_dry_run(payload: Mapping[str, Any]) -> dict[str, Any]:
+        if payload.get("confirm") is not True:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "broker_dry_run_reset_confirmation_required",
+                    "message": "confirm=true is required to reset local dry-run state",
+                },
+            )
+        resetter = getattr(_active_adapter(), "reset_local_state", None)
+        reporter = getattr(_active_adapter(), "dry_run_report", None)
+        if not callable(resetter) or not callable(reporter):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_dry_run_not_active",
+                    "message": "The active adapter does not provide local dry-run execution",
+                },
+            )
+        await resetter()
+        return {"reset": True, "report": dict(reporter())}
+
+    @app.get("/broker/provider/status")
+    async def provider_status() -> dict[str, Any]:
+        getter = getattr(_active_adapter(), "provider_status", None)
+        if not callable(getter):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_provider_api_not_active",
+                    "message": "The active adapter is not in provider_api mode",
+                },
+            )
+        return dict(getter())
+
+    @app.post("/broker/provider/arm")
+    async def arm_provider(payload: Mapping[str, Any]) -> dict[str, Any]:
+        arm = getattr(_active_adapter(), "arm_provider_execution", None)
+        if not callable(arm):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_provider_api_not_active",
+                    "message": "The active adapter is not in provider_api mode",
+                },
+            )
+        return dict(await arm(payload))
+
+    @app.post("/broker/provider/kill-switch")
+    async def provider_kill_switch(payload: Mapping[str, Any]) -> dict[str, Any]:
+        engage = getattr(_active_adapter(), "engage_kill_switch", None)
+        if not callable(engage):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_provider_api_not_active",
+                    "message": "The active adapter is not in provider_api mode",
+                },
+            )
+        return dict(await engage(reason=str(payload.get("reason") or "")))
+
+    @app.post("/broker/orders/{order_id}/modify")
+    async def modify_provider_order(order_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        modify = getattr(_active_adapter(), "modify_order", None)
+        if not callable(modify):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_order_modify_not_supported",
+                    "message": "The active adapter does not support order modification",
+                },
+            )
+        allowed = {"quantity", "limit_price", "stop_price"}
+        unknown = set(payload) - allowed
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "broker_order_modify_invalid",
+                    "message": f"Unsupported modify fields: {sorted(unknown)}",
+                },
+            )
+        await modify(
+            order_id,
+            quantity=payload.get("quantity"),
+            limit_price=payload.get("limit_price"),
+            stop_price=payload.get("stop_price"),
+        )
+        return {"modified": True, "order_id": order_id}
+
+    @app.post("/broker/provider/flatten")
+    async def flatten_provider_position(payload: Mapping[str, Any]) -> dict[str, Any]:
+        flatten = getattr(_active_adapter(), "flatten_position", None)
+        if not callable(flatten):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_provider_api_not_active",
+                    "message": "The active adapter is not in provider_api mode",
+                },
+            )
+        if payload.get("confirm") is not True:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "broker_provider_flatten_confirmation_required",
+                    "message": "confirm=true is required",
+                },
+            )
+        await flatten()
+        return {"flatten_requested": True}
+
+    @app.post("/broker/provider/partial-close")
+    async def partial_close_provider_position(payload: Mapping[str, Any]) -> dict[str, Any]:
+        partial = getattr(_active_adapter(), "partial_close_position", None)
+        if not callable(partial):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "broker_provider_api_not_active",
+                    "message": "The active adapter is not in provider_api mode",
+                },
+            )
+        await partial(int(payload.get("quantity") or 0))
+        return {"partial_close_requested": True, "quantity": int(payload.get("quantity") or 0)}
 
     @app.get("/broker/capabilities")
     async def capabilities() -> dict[str, Any]:

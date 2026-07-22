@@ -1,0 +1,250 @@
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+import pytest
+
+from ati_shared_sdk.common.broker.dto import FutureOrderRequest
+from ati_shared_sdk.common.broker.errors import BrokerOrderError
+from src.broker_adapters.projectx_topstep.client import ProjectXGatewayClient
+from src.broker_adapters.projectx_topstep.read_only import ProjectXTopstepReadOnlyAdapter
+
+from .test_projectx_client import FakeTransport, base_responses, client_settings, success
+
+
+class FakeRealtimeConnection:
+    def __init__(self) -> None:
+        self.starts = 0
+        self.closes = 0
+
+    async def start(self) -> None:
+        self.starts += 1
+
+    async def close(self) -> None:
+        self.closes += 1
+
+
+def provider_responses() -> dict[str, list[Any]]:
+    responses = base_responses()
+    responses.update(
+        {
+            "/api/Position/searchOpen": [
+                success(
+                    positions=[
+                        {
+                            "id": 1,
+                            "accountId": 123,
+                            "contractId": "CON.F.US.MNQ.U26",
+                            "creationTimestamp": "2026-07-21T14:00:00Z",
+                            "type": 1,
+                            "size": 2,
+                            "averagePrice": 22000,
+                        }
+                    ]
+                )
+            ],
+            "/api/Order/searchOpen": [
+                success(
+                    orders=[
+                        {
+                            "id": 11,
+                            "accountId": 123,
+                            "contractId": "CON.F.US.MNQ.U26",
+                            "creationTimestamp": "2026-07-21T14:01:00Z",
+                            "updateTimestamp": "2026-07-21T14:01:00Z",
+                            "status": 1,
+                            "type": 1,
+                            "side": 1,
+                            "size": 2,
+                            "fillVolume": 0,
+                            "limitPrice": 22100,
+                        }
+                    ]
+                )
+            ],
+            "/api/Trade/search": [
+                success(
+                    trades=[
+                        {
+                            "id": 21,
+                            "accountId": 123,
+                            "contractId": "CON.F.US.MNQ.U26",
+                            "creationTimestamp": "2026-07-21T13:00:00Z",
+                            "price": 22000,
+                            "profitAndLoss": None,
+                            "fees": 0.61,
+                            "side": 0,
+                            "size": 1,
+                            "voided": False,
+                            "orderId": 10,
+                        }
+                    ]
+                )
+            ],
+        }
+    )
+    return responses
+
+
+def build_adapter() -> tuple[ProjectXTopstepReadOnlyAdapter, FakeTransport, FakeRealtimeConnection]:
+    transport = FakeTransport(provider_responses())
+    client = ProjectXGatewayClient(client_settings(), transport=transport)
+    realtime = FakeRealtimeConnection()
+    adapter = ProjectXTopstepReadOnlyAdapter(
+        {**client_settings(), "execution_mode": "read_only"},
+        client=client,
+        realtime_connections=[realtime],
+    )
+    return adapter, transport, realtime
+
+
+@pytest.mark.asyncio
+async def test_read_only_start_reconciles_provider_snapshots_without_local_orders() -> None:
+    adapter, transport, realtime = build_adapter()
+
+    await adapter.start()
+    report = adapter.read_only_report()
+    positions = await adapter.get_positions()
+    orders = await adapter.request_open_orders()
+
+    assert adapter.connection_state_snapshot().connected is True
+    assert realtime.starts == 1
+    assert report["localSimulatedOrderCount"] == 0
+    assert report["reconciliationSequence"] == 1
+    assert positions[0].symbol == "MNQ"
+    assert positions[0].position == 2
+    assert orders[0].adapter_order_id == "11"
+    assert orders[0].adapter_metadata["native"]["executionMode"] == "read_only"
+    assert {call["path"] for call in transport.calls} >= {
+        "/api/Account/search",
+        "/api/Contract/available",
+        "/api/Position/searchOpen",
+        "/api/Order/searchOpen",
+        "/api/Trade/search",
+    }
+    await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_read_only_report_projection_is_available() -> None:
+    adapter, _, _ = build_adapter()
+    await adapter.start()
+
+    report = adapter.read_only_report()
+
+    assert report["executionMode"] == "read_only"
+    assert report["activeContract"]["activeContract"] is True
+    assert report["providerCallCounts"]["account"] == 1
+    assert report["localSimulatedOrderCount"] == 0
+    await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_read_only_rejects_all_order_mutations_without_order_api_call() -> None:
+    adapter, transport, _ = build_adapter()
+    await adapter.start()
+    before = list(transport.calls)
+
+    with pytest.raises(BrokerOrderError) as place_error:
+        await adapter.place_future_order(
+            FutureOrderRequest(symbol="MNQ", side="BUY", quantity=1, order_type="MKT")
+        )
+    with pytest.raises(BrokerOrderError) as cancel_error:
+        await adapter.cancel_order(11)
+
+    assert place_error.value.code == "read_only_mode"
+    assert cancel_error.value.code == "read_only_mode"
+    assert transport.calls == before
+    assert all(call["path"] not in {"/api/Order/place", "/api/Order/cancel"} for call in transport.calls)
+    assert adapter.read_only_report()["localSimulatedOrderCount"] == 0
+    await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_read_only_user_and_market_events_update_cache_and_handlers() -> None:
+    adapter, _, _ = build_adapter()
+    account_updates = []
+    position_updates = []
+    trade_updates = []
+
+    async def account_handler(items: object) -> None:
+        account_updates.append(items)
+
+    async def position_handler(items: object) -> None:
+        position_updates.append(items)
+
+    async def trade_handler(item: object) -> None:
+        trade_updates.append(item)
+
+    adapter.set_account_update_handler(account_handler)
+    adapter.set_position_update_handler(position_handler)
+    adapter.set_trade_update_handler(trade_handler)
+    await adapter.start()
+    await adapter._handle_realtime_event(
+        "GatewayUserAccount",
+        [{"id": 123, "name": "TOPSTEP-123", "balance": 50100, "canTrade": True}],
+    )
+    await adapter._handle_realtime_event(
+        "GatewayUserPosition",
+        [{"id": 1, "accountId": 123, "contractId": "CON.F.US.MNQ.U26", "type": 1, "size": 0, "averagePrice": 22000}],
+    )
+    await adapter._handle_realtime_event(
+        "GatewayUserOrder",
+        [{"id": 11, "accountId": 123, "contractId": "CON.F.US.MNQ.U26", "status": 2, "size": 2, "fillVolume": 2, "filledPrice": 22100, "updateTimestamp": "2026-07-21T15:00:00Z"}],
+    )
+    await adapter._handle_realtime_event(
+        "GatewayQuote",
+        [{"symbol": "F.US.MNQ", "lastPrice": 22100, "bestBid": 22099.75, "bestAsk": 22100.25, "timestamp": "2026-07-21T15:00:00Z"}],
+    )
+
+    report = adapter.read_only_report()
+    market = await adapter.request_market_snapshot({"symbol": "MNQ"})
+    assert report["account"]["balance"] == 50100
+    assert report["positions"] == []
+    assert report["openOrders"] == []
+    assert market["last"] == 22100
+    assert market["source"] == "projectx.market_hub"
+    assert account_updates
+    assert position_updates
+    assert trade_updates
+    await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_read_only_reconnect_reconciles_before_resubscribe() -> None:
+    responses = provider_responses()
+    for path in ("/api/Position/searchOpen", "/api/Order/searchOpen", "/api/Trade/search"):
+        responses[path].append(responses[path][0])
+    responses["/api/Auth/loginKey"].append(success(token="jwt-token-2"))
+    transport = FakeTransport(responses)
+    client = ProjectXGatewayClient(client_settings(), transport=transport)
+    realtime = FakeRealtimeConnection()
+    adapter = ProjectXTopstepReadOnlyAdapter(
+        {**client_settings(), "execution_mode": "read_only"},
+        client=client,
+        realtime_connections=[realtime],
+    )
+    resubscribed_at: list[int] = []
+
+    async def resubscribe() -> None:
+        resubscribed_at.append(adapter.read_only_report()["reconciliationSequence"])
+
+    adapter.add_resub_task(resubscribe)
+    await adapter.start()
+    await adapter.reconnect(reason="test_disconnect")
+
+    assert adapter.read_only_report()["reconciliationSequence"] == 2
+    assert realtime.starts == 2
+    assert resubscribed_at == [2]
+    await adapter.close()
+
+
+def test_read_only_manifest_exposes_mode_without_credentials() -> None:
+    adapter, _, _ = build_adapter()
+    manifest = adapter.manifest()
+    report = adapter.read_only_report()
+
+    assert manifest.capabilities.native["executionMode"] == "read_only"
+    serialized = repr((manifest, report))
+    assert "secret-key" not in serialized
+    assert "user-1" not in serialized
