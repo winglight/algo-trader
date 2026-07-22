@@ -1,911 +1,1323 @@
-# Topstep Adapter 可行性与多 Prop Firm 风控/蒙特卡罗设计方案
+# Topstep Adapter 与多 Prop Firm 模板、回测、仿真设计方案
 
-> 状态：评估与设计，不包含开发实施  
-> 评估日期：2026-07-19  
-> 适用仓库：`algo-trader` 主程序、本地 Risk / Exit Engine / Simulation，以及 Cloud Strategy Studio 设计态  
-> 规则基线：以文末列出的 Prop firm 官方页面为准；本文不是法律、税务或收益承诺
+> 状态：实施中；Phase 0–2 已完成并通过阶段验收；Phase 3–4 已完成代码与离线验收，等待真实 Topstep 账户运行验收
+> 评估日期：2026-07-21
+> 最近实施更新：2026-07-22
+> 适用范围：Cloud Strategy Studio、本地 Risk / Exit Engine / Orders / Broker Runner / Simulation
+> 规则基线：以文末官方资料为准；本文不是收益承诺或法律、税务建议
 
-## 1. 执行摘要
+## 0. 实施进度与验证记录
 
-### 1.1 总体结论
-
-接入 TopstepX / ProjectX 的技术可行性为 **高**，但生产可用性取决于先完成 prop firm 规则引擎和账户级保护，而不是先完成“能下单”的 adapter。
-
-现有系统已经具备较好的基础：
-
-- Broker Runner 已采用动态 adapter、manifest、capability 和 profile allowlist；
-- Orders 已持久化 `adapter_id`、`adapter_order_id`、`client_order_id` 和 adapter metadata；
-- Risk / EE 已有 `risk.v2`、`ee.v2`、策略级运行时和审计链；
-- Simulation Runner 已能做策略历史回放；
-- 通用 Monte Carlo 已能做交易序列 bootstrap、回撤和执行压力测试。
-
-但还缺少四项关键能力：
-
-1. **Prop firm 规则的版本化领域模型**：当前 `daily_max_loss` / `max_drawdown` 不能准确表达日终 trailing MLL、payout cycle、best-day consistency、动态 scaling plan 等规则。
-2. **账户级实时状态机**：现有 Risk 主要以策略/订单/持仓为中心；prop firm 规则必须以 `provider + account + program phase` 为主键，统一观察所有策略和人工交易。
-3. **盘中净值路径模拟**：只随机重排已平仓 trade PnL 会漏掉未实现 PnL 触碰 MLL/DLL 的 first-passage breach。
-4. **本地设备执行边界**：Topstep 当前禁止 VPS、VPN 和远程服务器发起交易；下单 adapter 必须运行在个人本地设备，Cloud Studio 只能设计、发布和观察，不能直接发单。
-
-因此建议按以下顺序推进：
-
-```text
-规则模板与 PropFirmPolicySpec
-        ↓ compile
-RiskManagementSpecV2 + ExitEngineSpecV2 + Simulation constraints
-        ↓
-历史回放 + 月度 Monte Carlo 合规评估
-        ↓
-ProjectX Practice Account 只读/影子验证
-        ↓
-单账户、单 MNQ、最小仓位受控执行
-```
-
-### 1.2 对三个目标的回答
-
-| 目标 | 可行性 | 推荐实现 |
-|---|---:|---|
-| 基于不同 firm 规则生成 Risk / EE spec | 高 | 新增版本化 `PropFirmPolicySpec` 作为唯一规则源，再编译为现有 `risk.v2` / `ee.v2`；不在 adapter 中重复业务规则 |
-| 蒙特卡罗计算每月违规概率 | 高，但需扩展 | 以“交易日块 bootstrap + 盘中权益路径 + 规则状态机”模拟每条月度路径；输出按规则的 first-passage 概率和置信区间 |
-| 多 firm 配置和默认模板 | 高 | 后端模板注册表 + 数据库发布版本；Topstep/FTMO 官方模板和用户 overlay 分层；模板必须带来源、核验时间和有效期 |
-
-## 2. 重要规则澄清
-
-### 2.1 “违反规则”和“没有完成目标”必须分开
-
-Prop firm 的约束至少有五种不同语义，不能都叫 `violation`：
-
-| 类型 | 例子 | 运行时处理 | 模拟结果 |
+| 阶段 | 状态 | 已实现范围 | 阶段验证 |
 |---|---|---|---|
-| `hard_breach` | Topstep MLL、FTMO Maximum Loss | 提前 buffer 强平并锁定账户；触线即记录 breach | `P(hard breach)` |
-| `compliance_breach` | 超仓、禁用行为、交易时段违规 | 阻断或纠正；记录待 provider review 的违规事实 | `P(compliance breach)` |
-| `session_lock` | Topstep 可选 DLL | 当日撤单、平仓、禁止新开仓；次交易日重置 | `P(session lock)`，不等同账户失败 |
-| `eligibility_objective` | Profit Target、最少交易日、最小盈利日 | 不应强制制造交易；只做进度和到期评估 | `P(objective met)` / `P(not met)` |
-| `consistency_objective` | Topstep best-day ratio | 接近阈值时停止盈利方向的新风险；通常不是立刻销户 | `P(consistency miss)` |
-| `local_guard` | 用户自定月最大盈利、月最小盈利 | 仅为 Algo Trader 内部策略，不得冒充 firm 官方规则 | `P(local guard hit)` |
+| Phase 0 | ✅ 完成 | 通用 Spec/Task/Fee 模板协议；Topstep 50K Risk/EE/Task/Fee；default 与 Alpaca task/fee；通用 Risk evaluator、账户路径 evaluator 与 shared Fee Engine | shared 模板/规则测试通过；同一 2 MNQ round-turn 在 Backtest、Simulation、ProjectX dry-run 均为 `$2.44`；未知 fee/product 明确拒绝 |
+| Phase 1 | ✅ 完成 | Backtest/Simulation task template 原子 materialize；Risk replay；Prop Firm 定向结论；10,000-path 合规 MC；月度目标成功率优化；Studio UI 模板与报告展示 | Topstep MLL/DLL/consistency、CT session、DST、固定 seed、stress 分布测试通过；Cloud 后端相关测试通过；Studio 前端 lint、TypeScript 与生产构建通过 |
+| Phase 2 | ✅ 完成 | `projectx_topstep` profile；独立 adapter identity；MNQ-only 本地订单/成交/账户；Topstep shared fee；实时 MLL/liquidation buffer、收盘保护；UTC 原子快照、恢复/reset；dry-run 报告和安全模式投影 | Broker Runner/API/profile/dry-run 测试 `47 passed`；跨运行器 fee 验收 `7 passed`；确认 dry-run provider Order/Account 调用次数为 0；主前端与 Studio 前端 check 均通过 |
+| Phase 3 | 🟡 代码与离线验收完成，外部验收待执行 | ProjectX JWT/token renewal、REST account/order/position/trade snapshot、user/market SignalR、strict active MNQ resolver、重连前 reconciliation、只读报告、loopback-only 多日 soak/evidence 工具 | 纳入 ProjectX/Broker Runner/控制面完整回归 `136 passed`；其中 read-only soak 工具 `8 passed`（含本机 HTTP 端到端证据验证）；所有 order mutation 均返回 `read_only_mode` 且未调用 mutation API；仍需使用真实账户完成连续多交易日无未解释差异验收 |
+| Phase 4 | 🟡 代码与离线验收完成，外部验收待执行 | provider_api 单账户/1 MNQ；bracket/cancel/modify/partial fill/flatten；exact manual arm、kill switch、MLL/收盘保护；dry-run/read-only UI mode switch；Redis/CAS/gate/restart/rollback/recovery；独立 provider mode opt-in operation；只读 preflight/显式真实限价 canary evidence 工具 | ProjectX、控制面与验收工具组合回归 `136 passed`；provider canary 独立 `6 passed`，覆盖默认零 mutation、精确 scope、远离盘口/时段/新鲜 quote、固定 mutation 顺序、脱敏证据和任意本地异常后的 kill switch；真实 provider mutation 尚未执行 |
 
-用户提出的“每日/月最大亏损、每日/月最大盈利、每月最小盈利”都应支持，但默认模板必须忠实反映 firm：
+三种运行边界已经固化：`dry_run` 不构造或调用 provider Order/Position/Account client；`read_only` 只读取 provider 并以稳定 `read_only_mode` 拒绝 mutation；`provider_api` 必须显式配置、经独立模式激活 operation、以 disarmed + kill switch 状态启动，并再次人工 exact-scope arm。本地状态损坏、身份不匹配、配置缺失或 provider 失败均不得降级到其他模式。
 
-- Topstep 当前有 MLL、可选 DLL、profit target / consistency / payout objectives；
-- Topstep 当前没有通用的“月最大盈利”或“月最小盈利”硬规则；
-- “每日最大盈利”可作为保护 consistency 的内部 guard，但必须标记为 `local_guard`；
-- 月度最小盈利更适合做 `objective` / pace 指标，不能为了达标在月末强制开仓。
+### 0.1 2026-07-22 验证快照
 
-### 2.2 Topstep MLL 的当前语义
+- 本地主程序相关后端与两套 ProjectX 验收工具组合回归：`136 passed`，覆盖模板/费用、Prop evaluator、ProjectX 三模式、profile、Broker Runner、mode control plane、gate/store、read-only soak 和 provider canary evidence；包括执行模式暂存后出现业务冲突时仍必须恢复上一模式的回归用例。
+- ProjectX read-only 真实环境验收器：`8 passed`，覆盖 profile/mode/connection/MNQ/reconciliation/mutation-zero 失败闭合、初始快照新鲜度、重启代际与加盐指纹证据；本机随机端口 HTTP 端到端运行可生成 `evidence.jsonl` 和原子 `summary.json`，原始账户与合约标识不会进入证据。
+- ProjectX provider canary 验收器：`6 passed`，覆盖只读 preflight 不调用 POST、scope file 权限与 exact confirmation、盘口/时段/quote 边界、arm/order/modify/cancel/kill-switch 固定序列、最终空仓无挂单、脱敏证据，以及非 provider 本地异常仍执行 kill-switch cleanup。
+- Cloud Strategy Studio 与 Shared SDK 的本需求定向回归：`258 passed`；另行隔离复核模板默认值、EE registry 与 account-risk intent 的 `3 passed`。
+- 主前端：broker-runtime 专项测试通过，`./scripts/run/frontend.sh check`（lint + TypeScript + production build）通过。
+- Cloud Studio 前端：`./scripts/run/frontend_studio.sh check`（lint + TypeScript + production build）通过。
+- 扩大执行 Cloud Workflow 组合套件最终为 `346 passed / 27 failed`。本需求引入的 EE registry/runtime 缺口和模板断言已修复且定向套件全绿；其余失败集中在既有 Workflow fixture、历史缓存及 timeframe 行为，不作为 Phase 0–4 通过证据，也没有被静默忽略。
+- 当前 `.env` 与 `config/broker_runner_service.env` 未发现 ProjectX credential 配置，因此没有执行真实 Topstep 登录、连续多日对账或 provider mutation；这两项外部验收保持未完成。
 
-截至本评估日期，Topstep 官方说明为：
+## 1. 结论
 
-- 50K / 100K / 150K 的 MLL 金额分别为 2,000 / 3,000 / 4,500 美元；
-- MLL 依据**日终余额**上移，永不下移，并在起始余额处锁定；
-- 盘中用包含未实现 PnL 的实时净值监控，触碰或跌破阈值即触发；
-- XFA 从 0 余额开始，50K XFA 的初始 MLL 为 -2,000，余额达到 2,000 后 MLL 锁定在 0；首次 payout 后 MLL 设为 0。
+TopstepX / ProjectX adapter 技术可行性为 **高**。现有 Broker Runner 的 adapter plugin、manifest、capability、profile allowlist，以及 Risk/EE、Backtest、Simulation 和 Monte Carlo 基础都可以复用。
 
-这意味着对话背景中“MLL 随盘中未实现盈利实时上移”的描述已经不适合作为当前实现依据。模拟器必须分别维护：
+本方案的关键不是新增一套 `PropFirmSpec`，而是建立版本化模板系统：
 
 ```text
-intraday_equity(t)       // 实时 breach 判定
-end_of_day_balance(d)    // 次日 trailing floor 更新依据
-locked_floor             // 达到起始余额/0 后的永久 floor
+Prop Firm Template Bundle
+  ├─ materialize → 通用 risk.v2
+  ├─ materialize → 通用 ee.v2
+  ├─ defaults    → Backtest / Simulation 创建任务
+  ├─ defaults    → 通用 fee profile
+  ├─ constraints → adapter / asset class / symbols
+  └─ report      → firm 通过结论与 MC 概率
 ```
 
-### 2.3 Topstep 交易日不是自然日
+必须遵守以下原则：
 
-Topstep 交易日当前为 `17:00 CT → 次日 15:10 CT`，工作日必须在 15:10 CT 前平仓，官方提示 15:08 CT 后避免新开仓。所有状态聚合必须用 `America/Chicago` 和 firm session calendar，持久化仍使用 UTC。
+1. Risk / EE 编辑弹窗可以显示 Topstep、FTMO 等模板，但模板应用后只产生通用 Risk / EE 设置项，禁止新增 `topstepMll`、`ftmoDailyLoss` 等专用字段。
+2. 同一 firm 可以有多个版本、项目、账户规模和阶段模板。首个模板为 Topstep 50K Trading Combine。
+3. Backtest / Simulation 增加统一任务模板；当前页面默认值固化为 `default` 模板。
+4. Prop Firm 任务模板必须同时设置初始账户、Risk/EE、交易品种限制、费用、滑点、MC 和报告目标。
+5. 报告必须回答：历史任务是否满足要求、未满足哪些规则、通过成功率、不同 MC 结果概率，以及如何提高每月目标成功率。
+6. Prop adapter 增加通用 dry-run 开关。dry-run 在本地自行模拟订单、账户、成交和费用，不调用 Prop Firm Order API 或 Account API。
+7. 费用模型按模板切换：Topstep 使用 Topstep 费用；Alpaca 使用 Alpaca 费用；不得隐式沿用 IBKR 默认值。
 
-“日”、“月”和 “payout cycle”必须是三个独立窗口：
+建议实施顺序：
+
+```text
+通用模板/费用协议
+  → Topstep 50K Risk/EE/Task/Fee 模板
+  → Prop 报告与 Monte Carlo
+  → ProjectX adapter 本地 dry-run
+  → ProjectX read-only 对账
+  → Practice/Combine 受控实盘 API
+```
+
+## 2. 当前实现基线与缺口
+
+### 2.1 可复用能力
+
+- `risk.v2` / `ee.v2` 已存在，Studio 已有 Risk / EE 模板弹窗和后端模板 API。
+- Risk 已支持 `market_close_protection`、订单/仓位/account scopes、统一 arbitration 和 decision trace。
+- Backtest 已有 `StudioBacktestExecutionConfig`，包含 `initialCash`、`defaultQuantity`、`commissionModel`、slippage/fill model。
+- Simulation 已有 template/stages、execution、parameter sweep、post-run MC。
+- shared Monte Carlo 已能进行 trade bootstrap、drawdown、risk of ruin 和 execution stress。
+- Broker Runner 已有 `sim`、`ibkr_paper`、`alpaca_paper` profile 结构，可以增加 `projectx_topstep`。
+
+### 2.2 初始缺口（Phase 0–4 已按下列项目实施）
+
+1. Simulation 的当前默认 `commissionModel` 是 `IBKR_DEFAULT`；Backtest UI 也只提供 IBKR/none。
+2. Backtest request 当前没有通用 task `templateId`；且 `risk.enabled=true` 会被拒绝，无法执行 Prop Firm 账户规则回放。
+3. Simulation template 当前主要选择执行阶段，不会原子地设置 Risk/EE、fee、symbols 和 report profile。
+4. commission runner 只实际识别 `none`、`fixed:*` 和 IBKR；未知模型返回 0，存在严重低估费用风险。
+5. 当前 MC 不按 firm session、trailing floor、consistency、payout cycle 或月度目标计算 first-passage 概率。
+6. adapter profile settings 初始没有通用 `executionMode=dry_run` 和通用 instrument policy。
+7. Alpaca adapter profile 已存在，但缺少与任务创建、费用和品种限制绑定的 Alpaca task template。
+
+这些缺口都必须显式修复；不能把未知 fee model 当成 0，也不能把 Prop Firm task 回退到 IBKR/default。
+
+## 3. Topstep 当前规则基线
+
+### 3.1 50K Trading Combine
+
+截至评估日期，Topstep 官方规则包括：
+
+- 初始名义 balance：50,000 美元；
+- Maximum Loss Limit 金额：2,000 美元；
+- 初始 MLL floor：48,000 美元；
+- MLL 根据**日终 balance**上移，永不下移，最高锁定在 50,000；
+- 盘中用包含未实现 PnL 的实时 equity 监控，触碰或跌破 floor 即触发；
+- profit target：3,000 美元；
+- best trading day / total profit 必须不高于 50%，否则所需总利润上升；
+- 最大仓位：5 mini equivalent；标准 micro:mini 为 10:1；
+- 交易日：`17:00 CT → 次日 15:10 CT`；必须在 15:10 CT 前平仓；
+- 50K 的可选 DLL：1,000 美元；触发 DLL 是当日锁定，不是永久账户失败。
+
+重要修正：MLL 不是按盘中最高未实现盈利实时抬升；它以日终 balance 更新 floor，但盘中 breach 仍按实时 equity 判断。
+
+### 3.2 规则语义不能混用
+
+| classification | 例子 | 处理 | 报告指标 |
+|---|---|---|---|
+| `hard_breach` | MLL、FTMO Maximum Loss | 提前强平并 halt；触线记录 breach | `P(hard breach)` |
+| `compliance_breach` | 超仓、禁用产品、时段违规 | 阻断/纠正并留待 provider review | `P(compliance breach)` |
+| `session_lock` | Topstep DLL | 当日撤单、平仓、禁止新开仓 | `P(session lock)` |
+| `objective` | profit target、consistency、最少交易日 | 只跟踪达成，不强制制造交易 | `P(objective met)` |
+| `local_guard` | 用户自定月最大亏损/盈利、月最小盈利 | Algo Trader 内部保护 | `P(local guard hit)` |
+| `advisory` | 难以自动判定的 prohibited behavior | 告警和人工复核 | exposure / review count |
+
+Topstep 当前没有通用的“月最大盈利”或“月最小盈利”官方硬规则。系统仍要支持这些通用设置，但默认必须标为 disabled local rule，只有用户明确设置后才生效。
+
+### 3.3 时间窗口
+
+必须分别维护：
 
 - `trading_session`：firm 定义的交易日；
-- `calendar_month`：模板指定时区的自然月；
-- `payout_cycle`：从激活/上次 payout 后的下一有效交易日起计算，并按 firm 规则重置。
+- `calendar_month`：模板时区的自然月；
+- `evaluation_phase`：挑战阶段；
+- `payout_cycle`：激活或上次 payout 后的新窗口。
 
-## 3. Topstep Adapter 可行性评估
+交易事件和状态持久化使用 UTC；Topstep session 计算使用 `America/Chicago`。
 
-### 3.1 官方 API 能力与现有系统的映射
+## 4. 通用 Risk / EE 模板设计
 
-ProjectX 当前提供 JWT/API key 登录、REST 下单/改单/撤单、账户/合约/订单/持仓/成交查询、历史 bars，以及 SignalR user/market hubs。实时 user hub 可推送账户余额、订单、持仓和成交；market hub 可推送 quote、trade 和 DOM。
+### 4.1 模板不是新的运行时 Spec
 
-| Algo Trader 需求 | ProjectX 能力 | 结论 |
-|---|---|---|
-| 身份认证 | API key + username 换 JWT；token 有有效期 | 可实现，需要自动续期和密钥隔离 |
-| 合约发现 | contract search / available / by-id，含 tick size/value | 可实现，必须处理 MNQ front-month roll |
-| 下单 | Market、Limit、Stop、Trailing、Join Bid/Ask；支持 bracket 字段 | 可覆盖当前 futures 主路径 |
-| 撤单/改单 | REST cancel / modify | 可覆盖 |
-| 持仓与账户余额 | REST snapshot + user hub 推送 | 可覆盖 reconciliation 和实时 risk state |
-| 成交与费用 | trade search + user hub trade event | 可覆盖 PnL/fee 对账 |
-| 实时行情 | SignalR quote/trade/DOM | 可作为 Topstep 账户的权威实时行情 |
-| 历史行情 | History retrieveBars | 可用于 practice 验证；长期研究仍需明确数据授权和完整性 |
-| Sandbox | Topstep 官方明确当前没有 API sandbox | 是主要交付风险；只能先用 Practice Account 并限制权限/仓位 |
-
-### 3.2 与 Broker Runner 的适配方式
-
-建议新增独立 profile：
+Risk / EE 编辑弹窗按如下层级展示：
 
 ```text
-profile_id: projectx_topstep
-entrypoint: src.broker_adapters.projectx_topstep:create_adapter
-environment: SIMULATED_PROP / LIVE_PROP
+Risk templates
+├─ General
+│  ├─ Minimal Guardrails
+│  └─ Position Loss Controls
+└─ Prop Firm
+   ├─ Topstep 50K Combine — 2026.07.21
+   ├─ Topstep 50K XFA Standard — <future version>
+   └─ Topstep 50K XFA Consistency — <future version>
+
+EE templates
+├─ General
+└─ Prop Firm
+   └─ Topstep 50K Execution Protection — 2026.07.21
 ```
 
-不要修改 `ibkr_paper` adapter。新 adapter 实现现有 Broker SDK contract，并增加 capability extensions：
+选择 Topstep 模板时，后端返回完整 `risk.v2` / `ee.v2`；前端像现有模板一样填入编辑器。运行时不读取 firm 名称来决定语义。
+
+### 4.2 通用模板引用
+
+建议所有模板共用 provenance：
 
 ```json
 {
-  "provider": "topstep",
-  "transport": ["rest", "signalr"],
-  "supportsBracketOnEntry": true,
-  "supportsAccountBalanceStream": true,
-  "supportsProviderRiskSnapshot": false,
-  "requiresLocalPersonalDevice": true,
-  "hasOfficialSandbox": false
+  "templateId": "risk_template.topstep_50k_combine",
+  "templateVersion": "2026.07.21",
+  "templateHash": "sha256:..."
 }
 ```
 
-第一阶段只允许一个 Topstep account 被选为 active execution account。虽然 API 可暴露多个账户，但多账户 copier、跨账户仓位净额和 prohibited conduct 会显著放大合规风险，不应和首版一起开放。
+它不是 Prop Firm 专用设置。模板应用后保存 materialized spec；已保存的 workflow、任务和 deployment 固定使用该 hash，不因默认模板升级而自动变化。
 
-### 3.3 Adapter 的职责边界
+在现有 schema 未增加通用 `templateRef` 字段前，可暂存于 `target.templateRef`；正式实现建议给 Risk/EE 增加所有模板通用的 `templateRef`。
 
-Adapter 负责：
+### 4.3 通用 rule type
 
-- API 认证、token 更新、连接/重连；
-- provider DTO 与 Broker SDK DTO 映射；
-- 订单、成交、持仓、余额和行情事件推送；
-- 幂等 tag、provider order id、错误码和原始 metadata；
-- snapshot + stream reconciliation；
-- `cancel_all`、`flatten` 等受控原语。
-
-Adapter 不负责：
-
-- 判断 MLL / consistency / payout eligibility；
-- 计算月度目标；
-- 自动选择更宽松的 firm 模板；
-- 连接失败时改用 IB 行情或 IB 账户下单；
-- 在 Cloud Studio 或 VPS 代替本地主程序提交订单。
-
-业务规则必须由 Risk Service 的 prop policy runtime 单点拥有，避免 adapter、Risk、Simulation 三套逻辑漂移。
-
-### 3.4 必须解决的技术风险
-
-1. **无正式 sandbox**：所有订单 API 错误均由用户承担。验收必须使用 Practice Account、最小数量、硬编码 live gate 和人工解锁。
-2. **SignalR 状态恢复**：重连后不能只续订事件，必须先抓账户/订单/持仓/trades snapshot，再以事件序列恢复。
-3. **事件乱序和重复**：使用 `(adapter_id, account_id, provider_event_type, provider_id, update_timestamp)` 去重；本地 `client_order_id` 映射到 ProjectX `customTag`。
-4. **账户净值来源**：provider account event 暴露 balance，但 MLL breach 还需要未实现 PnL；必须用 provider quote + provider position 重建实时 equity，并和平台 UI/账户事件做差异告警。
-5. **前月合约切换**：Topstep 要求交易指定 front month；contract resolver 必须以 provider `activeContract` 和 firm 规则为准，禁止仅凭本地月份算法兜底。
-6. **本地执行限制**：下单链仅运行在个人设备；Cloud Gateway / Studio 只能传递已审核 spec/deployment，不保存 API key，不调用 ProjectX order endpoint。
-7. **行情一致性**：Topstep adapter 激活时，Risk 的实时阈值和执行保护必须订阅 ProjectX 行情；不允许静默使用 IB 或缓存旧价。
-8. **极端行情滑点**：内部 liquidation threshold 必须早于 firm floor，并把预估平仓滑点、未完成 bracket 和 pending order 风险纳入 buffer。
-
-### 3.5 可行性评级
-
-| 维度 | 评级 | 说明 |
-|---|---:|---|
-| API 覆盖 | 高 | 核心订单、状态、行情均有正式接口 |
-| 现有架构适配 | 高 | Broker Runner 插件化与 Orders adapter 字段可复用 |
-| 风控准确性 | 中 | 需新增账户级状态机、firm calendar 和 provider equity reconciliation |
-| 测试可控性 | 中低 | 无正式 API sandbox；Practice 不能替代全部 funded 行为 |
-| 运维适配 | 中 | 必须本地运行，不能沿用云 VPS 执行模式 |
-| 综合结论 | **可行，建议实施** | 先规则/模拟，后 adapter；首版限定 TopstepX + 单账户 + MNQ |
-
-## 4. 建议的领域模型
-
-### 4.1 新增 `PropFirmPolicySpec`
-
-不建议把 firm 规则直接散落到 `riskManagementSpec.rules.account[]`。建议在 StrategySpec 中新增正式字段：
-
-```text
-StrategySpecDocument
-├─ riskManagementSpec
-├─ exitEngineSpec
-├─ orderSpec
-├─ simulationSpec
-└─ propFirmPolicySpec   // 新增：版本化规则事实源
-```
-
-`PropFirmPolicySpec` 经后端 compiler 生成或校验：
-
-- `riskManagementSpec`：pre-entry / order / position / account gates；
-- `exitEngineSpec`：持仓级 hard stop、强制 flatten、emergency exit；
-- `orderSpec`：允许订单类型、bracket、reduce-only、滑点保护；
-- `simulationSpec`：session calendar、路径状态、breach/objective metrics。
-
-当前 `RiskManagementSpec` 和 `ExitEngineSpec` 对未知顶层字段会忽略，因此不能未经 schema 修改就把 `programRules` 塞进去，否则序列化后可能丢失。新增字段必须同步主 SDK 与 `cloud/packages/ati-shared-sdk`，并更新 `docs/specification.md`。
-
-### 4.2 顶层结构建议
+继续使用当前 `ruleId/type/enabled/params`：
 
 ```json
 {
-  "schemaVersion": "prop-policy.v1",
-  "policyId": "topstep.combine.50k.2026-07",
-  "provider": "topstep",
-  "program": "trading_combine",
-  "phase": "evaluation",
-  "accountPlan": "50k",
-  "currency": "USD",
-  "templateVersion": 1,
-  "effectiveFrom": "2026-07-01T00:00:00Z",
-  "effectiveTo": null,
-  "verifiedAt": "2026-07-19T00:00:00Z",
-  "sourceRefs": [],
-  "calendar": {},
-  "equityModel": {},
-  "rules": [],
-  "objectives": [],
-  "localGuards": [],
-  "enforcement": {},
-  "simulation": {}
-}
-```
-
-### 4.3 统一 Rule schema
-
-```json
-{
-  "ruleId": "maximum_loss_limit",
-  "kind": "equity_floor",
-  "classification": "hard_breach",
-  "scope": "account",
-  "window": "account_lifetime",
+  "ruleId": "account.equity_floor",
+  "type": "equity_floor",
   "enabled": true,
-  "metric": "realtime_equity_after_fees",
-  "operator": "lte",
-  "threshold": {
-    "mode": "trailing_eod_balance",
+  "params": {
+    "classification": "hard_breach",
+    "metric": "realtime_equity_after_fees",
+    "operator": "lte",
+    "window": "account_lifetime",
+    "thresholdMode": "trailing_eod_balance",
     "amount": 2000,
-    "upperLock": 50000
-  },
-  "resetPolicy": "never",
-  "actions": {
-    "warning": "freeze_new_entries",
-    "critical": "cancel_all_and_flatten",
-    "breach": "halt_account"
-  },
-  "buffers": {
-    "warningAmount": 300,
-    "liquidationAmount": 150,
+    "upperLock": 50000,
+    "warningBufferAmount": 300,
+    "liquidationBufferAmount": 150,
     "includeEstimatedExitCost": true
   }
 }
 ```
 
-### 4.4 必须支持的规则族
-
-| Rule kind | 用途 | Risk / EE 归属 |
-|---|---|---|
-| `equity_floor` | 静态或 trailing 最大亏损，包含未实现 PnL | Risk account；触发时委派 EE/Orders 全平 |
-| `period_loss_limit` | 日/周/月最大亏损 | Risk account / strategy，按窗口重置 |
-| `period_profit_cap` | 日/月最大盈利或 consistency 保护 | Risk pre-entry + account lock；通常为 local guard |
-| `period_profit_objective` | 月最小盈利、profit target | Objective tracker，不主动扩大风险 |
-| `best_period_ratio` | 最佳日 / 总利润一致性 | Risk pre-entry + objective tracker |
-| `minimum_active_periods` | 最少交易日、盈利日 | Objective tracker |
-| `position_limit` | 最大合约数、动态 scaling tiers、micro 权重 | Risk order / position |
-| `session_flatten` | 禁止隔夜、收盘前撤单平仓 | Risk pre-entry + EE emergency state |
-| `news_exposure_limit` | 重大新闻时禁止最大仓位等 | Risk pre-entry / position |
-| `order_rate_limit` | 每日/每周 trades、平台消息限制 | Risk order |
-| `payout_cycle` | payout 后重置 consistency、MLL floor 等 | Account lifecycle state machine |
-| `provider_prohibited_behavior` | stacking、异常成交、unfair technology | 可观测指标 + 人工审核；不能承诺完全自动判定 |
-
-### 4.5 Rule classification 与 action 必须正交
-
-同一个数值阈值在不同 firm 的含义可能不同。例如 Topstep DLL 是 session lock，不是永久失败；FTMO Maximum Daily Loss 是交易目标违规。Rule schema 不能根据名称猜动作，必须显式配置：
+需要补充或扩展的通用类型：
 
 ```text
-classification = hard_breach | compliance_breach | session_lock | objective | local_guard | advisory
-action         = warn | block_entry | cancel_orders | reduce | flatten | lock_session | halt_account
+equity_floor
+period_loss_limit
+period_profit_cap
+period_profit_objective
+best_period_ratio
+minimum_active_periods
+position_limit
+market_close_protection（已有，扩展 session calendar）
+event_exposure_limit
+payout_cycle_gate
 ```
 
-## 5. Risk / EE 编译设计
-
-### 5.1 Compiler 输出
-
-`PropFirmPolicyCompiler` 输入 policy + account binding + strategy spec，输出不可变 deployment bundle：
+禁止使用：
 
 ```text
-CompiledPropDeployment
-├─ propPolicyHash
-├─ riskManagementSpec
-├─ exitEngineSpec
-├─ orderSpec
-├─ simulationRuleSet
-├─ requiredCapabilities
-└─ validationReport
+topstep_mll
+topstep_consistency
+topstep_position_limit
+ftmo_daily_loss
 ```
 
-发布前校验：
+Firm 差异完全由通用参数表达。
 
-- provider/profile 是否匹配；
-- 账户 phase 和模板 phase 是否一致；
-- 所有时区、窗口、reset policy 是否完整；
-- 公式输入能否从 adapter/runtime 获得；
-- firm hard rule 是否被用户 override 放宽；
-- adapter 是否支持要求的 order/stream capability；
-- 模板是否过期或未核验；
-- `warning buffer > liquidation buffer > 0`；
-- 策略级规则不得覆盖账户级 firm hard rule。
-
-任何关键字段缺失必须 `reject_spec`，不得回退到通用 risk 模板。
-
-### 5.2 RiskManagementSpec 扩展规则
-
-建议新增以下 runtime rule type：
-
-```text
-prop_equity_floor
-prop_period_loss_limit
-prop_period_profit_cap
-prop_best_period_ratio
-prop_minimum_active_periods
-prop_position_limit
-prop_session_gate
-prop_news_exposure_limit
-prop_payout_state_gate
-```
-
-arbitration 固定遵守：
-
-```text
-provider hard rule
-> provider session lock
-> user stricter local guard
-> strategy/account ordinary risk
-> strategy signal
-```
-
-用户只允许把内部 buffer 调得更保守，不能把 firm floor、position max、close deadline 调得更宽松。
-
-### 5.3 EE 的边界
-
-账户 MLL 是账户级 Risk，不应伪装成单一策略 EE rule。推荐链路：
-
-```text
-Account Prop Risk State
-  ├─ warning       → freeze all new entries
-  ├─ liquidation   → create account_exit_intent
-  └─ breach        → halt account + immutable audit
-
-account_exit_intent
-  → enumerate all provider positions
-  → cancel all working entry orders
-  → emit per-position reduce-only exit intents
-  → EE arbitration assigns highest priority
-  → Orders executes and reconciles until flat
-```
-
-EE 新增两个 state rule 即可：
-
-- `firm_session_flatten`：在内部 deadline 到达时退出；
-- `firm_account_emergency_exit`：接收账户级风险意图，优先级高于 profit/strategy exit。
-
-平仓失败时禁止 fallback 为“继续交易”。应冻结新开仓、持续 reconcile，并产生系统异常告警。
-
-### 5.4 账户级状态快照
+### 4.4 Topstep 50K materialized Risk template
 
 ```json
 {
-  "provider": "topstep",
-  "accountId": "12345",
-  "policyId": "topstep.combine.50k.2026-07",
-  "asOf": "2026-07-19T14:00:00Z",
-  "balance": 50750.0,
-  "unrealizedPnl": -120.0,
-  "estimatedExitCost": 8.5,
-  "realtimeEquity": 50621.5,
-  "mllFloor": 48750.0,
-  "distanceToFirmFloor": 1871.5,
-  "distanceToInternalLiquidation": 1721.5,
-  "sessionPnl": 210.0,
-  "calendarMonthPnl": 1450.0,
-  "bestDayPnl": 700.0,
-  "consistencyRatio": 0.4828,
-  "tradingDays": 4,
-  "state": "allowed"
+  "schemaVersion": "risk.v2",
+  "riskSpecId": "risk.topstep_50k_combine.2026_07_21",
+  "enabled": true,
+  "mode": "strategy_first",
+  "scope": "strategy",
+  "target": {
+    "symbols": ["MNQ"],
+    "assetClass": "FUT",
+    "templateRef": {
+      "templateId": "risk_template.topstep_50k_combine",
+      "templateVersion": "2026.07.21"
+    }
+  },
+  "rules": {
+    "preEntry": [
+      {
+        "ruleId": "session.market_close",
+        "type": "market_close_protection",
+        "enabled": true,
+        "params": {
+          "timezone": "America/Chicago",
+          "marketCloseTime": "15:10",
+          "marketReopenTime": "17:00",
+          "noEntryBeforeCloseMinutes": 5,
+          "forceCloseBeforeCloseMinutes": 2,
+          "forceClosePosition": true
+        }
+      }
+    ],
+    "order": [
+      {
+        "ruleId": "account.max_position",
+        "type": "position_limit",
+        "enabled": true,
+        "params": {
+          "classification": "compliance_breach",
+          "maxMiniEquivalent": 5,
+          "microToMiniRatio": 10
+        }
+      }
+    ],
+    "position": [],
+    "account": [
+      {
+        "ruleId": "account.maximum_loss_limit",
+        "type": "equity_floor",
+        "enabled": true,
+        "params": {
+          "classification": "hard_breach",
+          "metric": "realtime_equity_after_fees",
+          "thresholdMode": "trailing_eod_balance",
+          "initialBalance": 50000,
+          "amount": 2000,
+          "upperLock": 50000,
+          "operator": "lte",
+          "warningBufferAmount": 300,
+          "liquidationBufferAmount": 150,
+          "includeEstimatedExitCost": true
+        }
+      },
+      {
+        "ruleId": "objective.profit_target",
+        "type": "period_profit_objective",
+        "enabled": true,
+        "params": {
+          "classification": "objective",
+          "window": "evaluation_phase",
+          "amount": 3000
+        }
+      },
+      {
+        "ruleId": "objective.best_day_ratio",
+        "type": "best_period_ratio",
+        "enabled": true,
+        "params": {
+          "classification": "objective",
+          "numeratorPeriod": "trading_session",
+          "denominator": "total_net_profit",
+          "maxRatio": 0.5
+        }
+      },
+      {
+        "ruleId": "optional.daily_loss_limit",
+        "type": "period_loss_limit",
+        "enabled": false,
+        "params": {
+          "classification": "session_lock",
+          "window": "trading_session",
+          "amount": 1000,
+          "action": "flatten_and_lock_session"
+        }
+      },
+      {
+        "ruleId": "local.monthly_min_profit",
+        "type": "period_profit_objective",
+        "enabled": false,
+        "params": {"classification": "local_guard", "window": "calendar_month"}
+      },
+      {
+        "ruleId": "local.monthly_max_loss",
+        "type": "period_loss_limit",
+        "enabled": false,
+        "params": {"classification": "local_guard", "window": "calendar_month"}
+      },
+      {
+        "ruleId": "local.monthly_max_profit",
+        "type": "period_profit_cap",
+        "enabled": false,
+        "params": {"classification": "local_guard", "window": "calendar_month"}
+      }
+    ]
+  },
+  "arbitration": {"decisionPolicy": "most_restrictive", "blockOnCritical": true},
+  "telemetry": {"emitDecisionTrace": true, "emitRuleBreakdown": true}
 }
 ```
 
-状态必须由后端推送到前端；前端不得轮询计算或自行排序/聚合规则状态。
+该首版模板把 target 限定为 MNQ，符合当前产品目标。未来要开放更多 Topstep 产品，必须发布新版本或由管理员显式修改通用 `target.symbols`，adapter 不得自动放宽。
 
-## 6. 默认模板设计
+### 4.5 Topstep 50K materialized EE template
 
-### 6.1 模板分层
+Topstep 官方规则主要属于账户 Risk。EE 只使用通用 emergency exit，不擅自为策略定义无依据的 stop loss：
 
-```text
-Official Template      // 官方规则，用户不可放宽
-  + Account Binding    // 账户、phase、选定 DLL/path、provider 状态
-  + Local Guard Overlay// 用户可配置，必须更保守
-  = Effective Policy
+```json
+{
+  "schemaVersion": "ee.v2",
+  "eeSpecId": "ee.topstep_50k_combine.2026_07_21",
+  "enabled": true,
+  "mode": "strategy_first",
+  "strategyEESpec": {
+    "templateId": "ee_template.topstep_50k_combine.2026_07_21",
+    "scope": "strategy_position",
+    "target": {"symbols": ["MNQ"], "positionScope": "strategy_symbol_position"},
+    "runtime": {
+      "evaluationFrequency": "on_price_update",
+      "timeframe": "1m",
+      "priceSource": "last",
+      "allowIntrabarRiskExit": true,
+      "allowIntrabarProfitUpdate": false
+    },
+    "layers": {
+      "risk": [],
+      "profit": [],
+      "state": [
+        {
+          "ruleId": "emergency_exit.account_risk_intent",
+          "layer": "state",
+          "type": "emergencyExit",
+          "enabled": true,
+          "params": {
+            "trigger": "account_risk_exit_intent",
+            "action": "exit_position",
+            "reduceOnly": true
+          }
+        }
+      ]
+    },
+    "arbitration": {"decisionPolicy": "highest_priority", "riskOverridesProfit": true}
+  }
+}
 ```
 
-每个模板必须包含：
+策略自身仍应配置 hard stop / take profit；模板不能用 firm 名义强行替换策略 EE。
 
-- `effectiveFrom` / `effectiveTo`；
-- `verifiedAt` 和 `reviewDueAt`；
-- 每条规则的官方 source URL；
-- `official`、`derived` 或 `local` 来源标签；
-- 模板 hash 和签名/发布者；
+### 4.6 模板版本与校验
+
+每个模板包含：
+
+- `effectiveFrom/effectiveTo`；
+- `verifiedAt/reviewDueAt`；
+- 官方 `sourceRefs`；
+- `templateHash` 和发布者；
 - 变更 diff 和 migration policy。
 
-禁止把官网抓取作为交易路径的实时依赖。规则更新应由管理员审核后发布新模板版本，旧 deployment 不自动切换；若旧版本超过 review due date，则禁止新部署并告警现有 deployment。
+模板升级创建新版本，不能覆盖旧版本。保存或创建任务前校验：
 
-### 6.2 Topstep 50K Trading Combine 默认模板
+- materialized Risk / EE 能通过现有 schema；
+- runtime、Backtest、Simulation、MC 均支持所有 rule type；
+- 用户不能放宽 official hard rule；
+- fee profile、instrument policy、report profile 均存在且版本固定；
+- 缺少关键字段时拒绝，不回退到 default/IBKR。
 
-下面是设计示例，数值基于本评估日期的官方规则：
+## 5. Backtest / Simulation 任务模板
+
+### 5.1 统一 TaskTemplate
+
+Backtest 和 Simulation 共用模板注册表，不应分别硬编码默认值：
 
 ```json
 {
-  "policyId": "topstep.combine.50k.2026-07",
-  "provider": "topstep",
-  "program": "trading_combine",
-  "phase": "evaluation",
-  "accountPlan": "50k",
-  "calendar": {
-    "timezone": "America/Chicago",
-    "sessionOpen": "17:00:00",
-    "sessionClose": "15:10:00",
-    "internalNoEntryTime": "15:05:00",
-    "internalFlattenTime": "15:08:00",
-    "positionsMustBeFlat": true
+  "templateId": "run_template.topstep_50k_combine",
+  "templateVersion": "2026.07.21",
+  "appliesTo": ["backtest", "simulation"],
+  "riskTemplateRef": {},
+  "eeTemplateRef": {},
+  "executionDefaults": {},
+  "feeProfileRef": {},
+  "instrumentPolicy": {},
+  "monteCarloDefaults": {},
+  "reportProfileRef": {},
+  "optimizationDefaults": {}
+}
+```
+
+任务创建时将所有 defaults materialize 到 request 和 immutable snapshot。报告必须显示 template id/version/hash、fee profile 和用户覆盖项。
+
+### 5.2 `default` 模板
+
+现有页面默认值应保存为显式模板，而不是散落在 Pydantic 和 React：
+
+```json
+{
+  "templateId": "run_template.default",
+  "templateVersion": "1",
+  "defaultsByRunType": {
+    "backtest": {
+      "execution": {
+        "initialCash": 100000,
+        "defaultQuantity": 1,
+        "commissionModel": "IBKR_DEFAULT",
+        "fillModel": "next_bar_open",
+        "flattenAtEnd": true
+      },
+      "monteCarlo": {
+        "enabled": true,
+        "profile": "deployment_readiness",
+        "iterationCount": 2000
+      }
+    },
+    "simulation": {
+      "execution": {
+        "initialCash": 100000,
+        "defaultQuantity": 1,
+        "commissionModel": "IBKR_DEFAULT",
+        "fillModel": "next_bar_open",
+        "slippageTicks": [0, 1, 2]
+      },
+      "monteCarloStress": {
+        "enabled": true,
+        "profile": "execution_readiness",
+        "iterationCount": 1000
+      }
+    }
   },
-  "equityModel": {
-    "initialBalance": 50000,
+  "reportProfileRef": {"profileId": "report_profile.default.v1"}
+}
+```
+
+现有 Backtest schema 的默认 `commissionModel=none`、前端默认 `IBKR_DEFAULT`、Simulation schema 默认 `IBKR_DEFAULT` 存在漂移；实现时必须由后端 template response 单点提供默认值。
+
+### 5.3 Topstep 50K task template
+
+```json
+{
+  "templateId": "run_template.topstep_50k_combine",
+  "templateVersion": "2026.07.21",
+  "appliesTo": ["backtest", "simulation"],
+  "riskTemplateRef": {
+    "templateId": "risk_template.topstep_50k_combine",
+    "templateVersion": "2026.07.21"
+  },
+  "eeTemplateRef": {
+    "templateId": "ee_template.topstep_50k_combine",
+    "templateVersion": "2026.07.21"
+  },
+  "executionDefaults": {
+    "initialCash": 50000,
+    "defaultQuantity": 1,
     "currency": "USD",
-    "includeUnrealizedPnl": true,
-    "includeFees": true,
-    "breachComparison": "lte"
+    "feeProfileId": "fee_profile.topstepx.2026_07_20",
+    "fillModel": "next_bar_open",
+    "slippageTicks": [0, 1, 2, 4],
+    "flattenAtEnd": true
   },
-  "rules": [
-    {
-      "ruleId": "mll",
-      "kind": "equity_floor",
-      "classification": "hard_breach",
-      "threshold": {
-        "mode": "trailing_eod_balance",
-        "amount": 2000,
-        "upperLock": 50000,
-        "movesDown": false
-      }
-    },
-    {
-      "ruleId": "max_position",
-      "kind": "position_limit",
-      "classification": "compliance_breach",
-      "threshold": {
-        "maxMiniEquivalent": 5,
-        "microToMiniRatio": 10
-      }
-    },
-    {
-      "ruleId": "optional_dll",
-      "kind": "period_loss_limit",
-      "classification": "session_lock",
-      "enabled": false,
-      "threshold": {"amount": 1000},
-      "window": "trading_session"
-    }
-  ],
-  "objectives": [
-    {
-      "ruleId": "profit_target",
-      "kind": "period_profit_objective",
-      "threshold": {"amount": 3000},
-      "window": "evaluation_phase"
-    },
-    {
-      "ruleId": "consistency",
-      "kind": "best_period_ratio",
-      "threshold": {"maxRatio": 0.5, "period": "trading_session"},
-      "effectOnMiss": "increase_required_total_profit"
-    }
-  ],
-  "localGuards": [
-    {"ruleId": "daily_profit_cap", "kind": "period_profit_cap", "enabled": false, "window": "trading_session"},
-    {"ruleId": "monthly_loss_cap", "kind": "period_loss_limit", "enabled": false, "window": "calendar_month"},
-    {"ruleId": "monthly_profit_cap", "kind": "period_profit_cap", "enabled": false, "window": "calendar_month"},
-    {"ruleId": "monthly_min_profit", "kind": "period_profit_objective", "enabled": false, "window": "calendar_month"}
-  ]
+  "instrumentPolicy": {
+    "assetClasses": ["FUT"],
+    "allowedRoots": ["MNQ"],
+    "activeContractsOnly": true,
+    "allowOptions": false,
+    "allowStocks": false
+  },
+  "monteCarloDefaults": {
+    "enabled": true,
+    "profile": "prop_firm_compliance",
+    "iterationCount": 10000,
+    "horizonMonths": 12,
+    "methods": ["observed_replay", "day_block_bootstrap", "execution_stress"]
+  },
+  "reportProfileRef": {"profileId": "report_profile.prop_firm_evaluation.v1"},
+  "optimizationDefaults": {
+    "objective": "maximize_prop_monthly_target_success_probability"
+  }
 }
 ```
 
-若用户启用 Daily Profit Cap 保护 consistency，默认值不应硬编码为任意金额，而应由公式生成：
+选择模板时的覆盖顺序：
 
 ```text
-internal_daily_profit_cap
-  = profit_target × best_day_ratio
-  - configured_safety_buffer
-  - estimated_exit_cost
+backend task template defaults
+  < workflow current Risk/EE（仅用户选择 use-current 时）
+  < 用户在任务弹窗中的显式覆盖
 ```
 
-### 6.3 Topstep 50K XFA Consistency 模板
+若用户选择 Prop Firm 模板，不能继续保留之前 IBKR fee 或不兼容 symbols；切换模板必须原子替换所有由旧模板管理的字段，并在提交前展示 diff。
 
-与 Combine 的主要差异：
+### 5.4 Backtest 的特殊改造
 
-- 初始 balance 为 0，初始 MLL floor 为 -2,000；
-- 日终 balance 上移 floor，balance 达 2,000 后 floor 锁定 0；
-- 至少 3 个交易日，每天至少一笔交易；
-- 最大单日净利润 / payout cycle 总净利润必须 `<= 40%`；
-- payout 后 MLL 永久为 0，consistency 和 trading-day count 重置；
-- position limit 由 XFA scaling plan 决定，且新 tier 次 session 才生效；
-- 可选 DLL 的 classification 仍是 session lock。
+当前 Backtest 强制 `risk.enabled=false`，只回放 EE。Prop Firm 模板需要新增标准模式，例如：
 
-Scaling Plan 的完整 tier 值当前官方帮助页以图表/平台状态呈现，首版模板不得凭记忆硬编码。建议在账户激活时要求管理员录入/确认 provider 显示的 tier 表，并将其作为有来源的 `Account Binding`；读取不到当前 tier 时必须阻断新开仓。
+```text
+risk.mode = disabled | strategy_spec | task_template
+```
 
-### 6.4 FTMO 100K 2-Step 示例模板
+当 `task_template` 为 Topstep 时：
 
-多 firm 能力可用 FTMO 2-Step 验证模型通用性：
+- Risk 使用模板 materialized `risk.v2`；
+- 账户状态从 50,000 开始；
+- intraday bar mark-to-market 用于 MLL first-passage；
+- report 记录被 block、flatten、breach 和 objective 状态；
+- 不允许仅在日末用 closed PnL 判断 MLL。
+
+### 5.5 Simulation 的特殊改造
+
+现有 Simulation template 主要决定 stages。建议拆分两个概念：
+
+- `analysisTemplateIds`：deployment readiness / signal diagnostics / execution readiness；
+- `taskTemplateId`：default / Topstep 50K / Alpaca paper 等运行环境默认值。
+
+这样 Topstep task 可以继续选择多个分析阶段，但不会把 firm 模板和 stage 模板混为一谈。
+
+## 6. 通用费用模型与默认费用模板
+
+### 6.1 FeeProfile schema
+
+费用必须是通用 execution 模型，不新增 `topstepFee` 或 `alpacaFee` 字段：
 
 ```json
 {
-  "policyId": "ftmo.challenge.2step.100k.2026-07",
-  "provider": "ftmo",
-  "program": "challenge_2_step",
-  "accountPlan": "100k",
-  "calendar": {"timezone": "Europe/Prague", "dayBoundary": "00:00:00"},
-  "rules": [
+  "feeProfileId": "fee_profile.topstepx.2026_07_20",
+  "version": "2026.07.20",
+  "currency": "USD",
+  "effectiveFrom": "2026-07-20T00:00:00Z",
+  "components": [
     {
-      "ruleId": "maximum_daily_loss",
-      "kind": "period_loss_limit",
-      "classification": "hard_breach",
-      "threshold": {"percentOfInitialCapital": 0.05},
-      "metric": "equity_including_open_pnl_swaps_commissions",
-      "window": "provider_day"
-    },
-    {
-      "ruleId": "maximum_loss",
-      "kind": "equity_floor",
-      "classification": "hard_breach",
-      "threshold": {"mode": "static", "percentOfInitialCapital": 0.10}
+      "type": "product_round_turn",
+      "chargeTiming": "per_side_fill",
+      "productRates": {"MNQ": 1.22}
     }
   ],
-  "objectives": [
-    {"ruleId": "phase1_profit", "kind": "period_profit_objective", "threshold": {"percent": 0.10}},
-    {"ruleId": "phase2_profit", "kind": "period_profit_objective", "threshold": {"percent": 0.05}},
-    {"ruleId": "minimum_trading_days", "kind": "minimum_active_periods", "threshold": {"count": 4}}
-  ]
+  "rounding": {"mode": "currency_minor_unit", "per": "fill_or_provider_rule"},
+  "sourceRefs": [],
+  "unknownProductPolicy": "reject_task"
 }
 ```
 
-该模板用于证明 schema 能表达静态 drawdown、provider midnight 重置和多阶段目标；它不代表现有 Algo Trader 已具备 MT5/cTrader execution adapter。
-
-## 7. 月度 Monte Carlo 合规模拟
-
-### 7.1 模拟目标
-
-对于每个 `strategy + policy template + account plan + quantity policy`，计算：
-
-- 每月发生任一 firm hard breach 的概率；
-- 每月按 rule type 的 breach / session lock 概率；
-- 首次触线时间分布；
-- 月末达到 profit/minimum-days/consistency objective 的概率；
-- 通过 evaluation 的概率和所需交易日分布；
-- 首次 payout 的概率、时间和净 payout 分布；
-- 内部 buffer 先触发但 firm floor 未触发的概率；
-- 交易成本、滑点、断线和退出失败对违规概率的增量；
-- 不同仓位、模板和 local guard 的对比。
-
-### 7.2 为什么不能只 shuffle trade PnL
-
-当前通用 Monte Carlo 的 trade bootstrap 可用于收益分布和普通 drawdown，但 prop firm 需要判断：
+通用 component types 至少支持：
 
 ```text
-在一个持仓仍未平仓时，盘中 equity 是否曾经触碰 firm floor？
+fixed_per_order
+per_contract_per_side
+product_round_turn
+per_share
+notional_rate
+sell_only_per_share
+sell_only_notional_rate
+minimum_per_order
+maximum_per_order
+monthly_fixed_cost（只进入 economics，不进入单笔 fill）
+profit_split（只进入 payout economics）
 ```
 
-因此最低输入粒度应为：
+净 PnL、MLL、daily/monthly target 和 MC 必须使用同一 Fee Engine。未知 profile 或未知 product 必须拒绝任务，禁止返回 0。
 
-- 每个交易日的时间序列；
-- 订单/成交/持仓变化；
-- mark-to-market quote 或至少可重建 intraday MAE 的 bars；
-- commission、fee、slippage；
-- session boundary 和 EOD balance；
-- payout/reset/account lifecycle events。
+### 6.2 Topstep fee profile
 
-只有日 PnL 而没有 intraday path 时，不允许输出“MLL breach probability”。应返回 `blocked: missing_intraday_equity_path`，而不是假设 MLL 只在日末计算。
+TopstepX 官方 2026-07-21 页面列出的 MNQ round-turn 总成本是 **$1.22/contract**，包含交易所费、NFA regulatory fee 和 commission。模板应存整张经审核产品费率表；首版 MNQ 模板至少包含：
 
-### 7.3 推荐采样方法
+当前 runner 的 `IBKR_DEFAULT` 对 micro futures 使用 `$0.62/side`，即 MNQ `$1.24 round-turn`。虽然只差 `$0.02`，仍不得复用：费用来源、版本、生效范围和其他产品费率都不同，而且高换手任务会累计放大误差。
 
-默认使用 **按交易日的 moving-block bootstrap**：
+```json
+{
+  "feeProfileId": "fee_profile.topstepx.2026_07_20",
+  "components": [
+    {
+      "type": "product_round_turn",
+      "productRates": {"MNQ": 1.22},
+      "application": "quantity_times_rate",
+      "allocateToSides": "half_each_side"
+    }
+  ],
+  "economics": {
+    "apiSubscriptionMonthly": 14.50,
+    "includeSubscriptionInTradingPnl": false,
+    "includeSubscriptionInNetEconomics": true
+  }
+}
+```
 
-1. 从历史 Simulation Runner 输出构造完整 `TradingDayBlock`；
-2. block 内保留事件顺序、MAE/MFE、持仓重叠、费用和盘中 equity；
-3. 按 3–10 个交易日的 block 重采样，保留盈利/亏损 streak 和波动聚类；
-4. 按 VIX/ATR/趋势 regime 分层采样，避免平静期样本淹没高波动尾部；
-5. 多 symbol 时以同一 timestamp 的联合 day block 采样，保留相关性；
-6. 对 slippage、latency、fill failure、disconnect 叠加独立且可审计的 stress scenario。
+说明：
 
-不建议默认使用 IID trade shuffle，因为它会破坏：
+- `$1.22` 用于 fill/trade PnL；
+- API 月费、challenge 月费、activation/reset 等不进入账户盘中 equity，但进入最终净经济收益；
+- LFA 的 professional market data 等费用应使用另一个 phase-specific fee profile；
+- Topstep 更新费率时发布新 profile version，不覆盖旧报告。
 
-- 日内多笔交易相关性；
-- 连续亏损日；
-- 波动 regime；
-- session close flatten；
-- best-day consistency；
-- 多策略共享账户的净敞口。
+### 6.3 Alpaca paper task / fee template
 
-### 7.4 单路径状态机
+补充首版 Alpaca 模板：
 
-每个 Monte Carlo path 必须从干净的 `PropAccountPathState` 开始：
+```json
+{
+  "templateId": "run_template.alpaca_us_equity_paper",
+  "templateVersion": "2026.06",
+  "adapterProfileId": "alpaca_paper",
+  "executionDefaults": {
+    "initialCash": 100000,
+    "defaultQuantity": 1,
+    "currency": "USD",
+    "feeProfileId": "fee_profile.alpaca_us_equity_paper.2026_06",
+    "fillModel": "next_bar_open",
+    "slippageTicks": [0, 1, 2]
+  },
+  "instrumentPolicy": {
+    "assetClasses": ["STK"],
+    "allowedSymbolsSource": "cloud_run_constraints_intersection",
+    "allowFutures": false,
+    "allowOptions": false
+  },
+  "reportProfileRef": {"profileId": "report_profile.default.v1"}
+}
+```
+
+Alpaca paper fee profile用于模拟美国股票的直接 Alpaca retail/paper 场景：
+
+```json
+{
+  "feeProfileId": "fee_profile.alpaca_us_equity_paper.2026_06",
+  "components": [
+    {"type": "fixed_per_order", "amount": 0, "label": "base commission"},
+    {
+      "type": "sell_only_notional_rate",
+      "rate": 0.00002060,
+      "label": "SEC fee",
+      "roundUpToCurrencyMinorUnit": true
+    },
+    {
+      "type": "sell_only_per_share",
+      "rate": 0.000195,
+      "maxPerTrade": 9.79,
+      "label": "FINRA TAF",
+      "roundUpToCurrencyMinorUnit": true
+    }
+  ],
+  "unknownAssetPolicy": "reject_task"
+}
+```
+
+Alpaca 官方 fee schedule 可因账户协议、合作方或监管费率变化而不同，因此模板必须标明适用范围并版本化；真实 adapter 账户若配置了不同 commission schedule，必须选择对应 fee profile，不能强制套用零 base commission。
+
+### 6.4 UI 和 runner
+
+任务 UI 不再提供仅有 `IBKR Default / None` 的硬编码 select，而是调用后端 fee profile registry：
+
+```text
+IBKR Default
+TopstepX — effective 2026-07-20
+Alpaca US Equity Paper — effective 2026-06-01
+None（仅 research，Prop Firm 模板禁用）
+```
+
+Backtest Runner、Simulation Runner、local dry-run broker 必须调用同一个 shared `calculate_fees(profile, fill)`。删除“未知 model → 0”语义。
+
+## 7. Prop Firm 报告与 Monte Carlo
+
+### 7.1 报告必须给出针对性结论
+
+Deterministic Backtest / Simulation 报告新增：
+
+```json
+{
+  "propFirmEvaluation": {
+    "templateId": "run_template.topstep_50k_combine",
+    "templateVersion": "2026.07.21",
+    "status": "passed | failed | incomplete | blocked",
+    "requirements": [
+      {"ruleId": "account.maximum_loss_limit", "status": "met", "observed": 487.5, "limit": 2000},
+      {"ruleId": "objective.profit_target", "status": "met", "observed": 3240, "target": 3000},
+      {"ruleId": "objective.best_day_ratio", "status": "failed", "observed": 0.54, "limit": 0.50}
+    ],
+    "fees": {
+      "feeProfileId": "fee_profile.topstepx.2026_07_20",
+      "grossPnl": 3710,
+      "transactionFees": 470,
+      "netPnl": 3240
+    }
+  }
+}
+```
+
+结论必须区分：
+
+- `failed`：发生 hard/compliance breach；
+- `incomplete`：没有 breach，但 profit/minimum-day/consistency objective 未完成；
+- `passed`：在模拟窗口内满足全部 pass requirements；
+- `blocked`：缺少 intraday equity、fee profile、完整 bars 或规则输入，无法判断。
+
+禁止把“总 PnL 为正”写成“满足 Topstep 要求”。
+
+### 7.2 Monte Carlo 模拟目标
+
+对每个 `strategy + task template + fee profile + quantity policy` 输出：
+
+- 每月任一 hard breach 概率；
+- 每月 compliance breach / DLL lock 概率；
+- 每月完成用户 monthly min profit 的概率；
+- 每月不超过 monthly max loss/profit 的概率；
+- evaluation pass probability；
+- consistency met / miss 概率；
+- profit target reached / not reached 概率；
+- 首次 payout 概率和时间分布；
+- fees/slippage/disconnect 导致结果变化的条件概率；
+- 失败原因互斥分组和多规则同时触发概率。
+
+### 7.3 必须使用盘中路径
+
+只 shuffle closed trade PnL 无法回答盘中 equity 是否触碰 MLL。最低输入包括：
+
+- 交易日内的 bar/quote 时间序列；
+- 订单、成交、持仓变化；
+- 未实现 PnL / MAE 路径；
+- fee/slippage/fill failure；
+- session boundary、EOD balance；
+- payout/reset/account lifecycle。
+
+缺少 intraday path 时返回：
+
+```text
+blocked: missing_intraday_equity_path
+```
+
+不得用日末 PnL 近似后仍输出 MLL breach probability。
+
+### 7.4 采样方法
+
+默认采用按交易日 moving-block bootstrap：
+
+1. 从 Simulation Runner 生成完整 `TradingDayBlock`；
+2. block 内保留事件顺序、MAE/MFE、费用和盘中 equity；
+3. 以 3–10 个交易日 block 重采样，保留 streak 和波动聚类；
+4. 按 ATR/VIX/regime 分层；
+5. 多 symbol/strategy 共享账户时联合采样；
+6. 叠加 slippage、latency、fill failure、disconnect stress。
+
+### 7.5 单路径规则状态机
 
 ```text
 for month in simulated_horizon:
   reset calendar-month counters
   for trading_session in sampled_sessions:
-    apply session-open resets and scaling tier effective state
-    for event in intraday event stream:
-      apply order/fill/slippage/fee
-      mark all positions with provider price
+    apply session-open reset
+    for event in intraday stream:
+      apply fill/slippage/fee
+      mark all positions
       calculate realtime equity
-      evaluate rules in strict priority
+      evaluate generic Risk rules
       if internal liquidation threshold hit:
-        simulate cancel/flatten latency and fill cost
+        simulate cancel/flatten latency and exit fee
       if firm threshold touched:
-        record first-passage breach and terminal state
-    calculate locked daily PnL
-    update best-day/consistency/winning-day counters
-    update trailing MLL from EOD balance
-    apply session close and holiday calendar
-  evaluate monthly local objectives
-  evaluate evaluation/payout-cycle objectives independently
+        record first-passage breach
+    lock daily net PnL
+    update best-day/trading-day counters
+    update trailing floor from EOD balance
+  evaluate monthly objectives
+  evaluate evaluation/payout-cycle objectives
 ```
 
-Topstep 50K Combine MLL 的核心公式示例：
+Topstep 50K MLL：
 
 ```text
-initial_floor = 50,000 - 2,000
-
 floor(d) = min(
   50,000,
   max(floor(d-1), end_of_day_balance(d-1) - 2,000)
 )
 
-breach(t) = realtime_equity(t) <= floor(current_session)
+breach(t) = realtime_equity_after_fees(t) <= floor(current_session)
 ```
 
-内部清算线：
-
-```text
-internal_liquidation_floor(t)
-  = firm_floor
-  + configured_liquidation_buffer
-  + estimated_market_exit_cost(t)
-  + pending_order_risk_reserve(t)
-```
-
-### 7.5 与现有 Monte Carlo 的集成
-
-不另建完全独立服务。建议扩展现有 shared MC：
-
-```text
-MonteCarloSourceType += "prop_firm_replay"
-
-MonteCarloInputSet +=
-  propPolicySnapshot
-  tradingDayBlocks
-  accountLifecycle
-  providerExecutionProfile
-
-MonteCarloAnalysisConfig +=
-  horizonMonths
-  blockLengthDays
-  regimeSampling
-  propStress
-```
-
-现有 `run_monte_carlo()` 增加 `_run_prop_firm_compliance()` 分支；规则计算调用与 runtime 相同的纯函数 `evaluate_prop_policy_transition()`，禁止在 MC 内复制公式。
-
-### 7.6 输出 contract
+### 7.6 MC 输出示例
 
 ```json
 {
   "analysisId": "mc_prop_001",
-  "policyId": "topstep.combine.50k.2026-07",
-  "policyHash": "sha256:...",
+  "taskTemplateId": "run_template.topstep_50k_combine",
   "iterationCount": 10000,
   "horizonMonths": 12,
-  "monthlyCompliance": {
-    "anyHardBreachProbability": 0.084,
+  "monthlyOutcomes": {
+    "targetSuccessProbability": 0.41,
+    "hardBreachProbability": 0.084,
     "sessionLockProbability": 0.173,
-    "objectiveMissProbability": 0.291,
-    "confidenceInterval95": [0.078, 0.090]
+    "profitTargetNotReachedProbability": 0.291,
+    "consistencyMissProbability": 0.118,
+    "monthlyLocalTargetMissProbability": 0.36,
+    "confidenceInterval95": [0.398, 0.422]
   },
-  "byRule": [
-    {
-      "ruleId": "mll",
-      "probability": 0.084,
-      "medianFirstPassageTradingDay": 11,
-      "contributionUnderStress": {"slippage": 0.012, "disconnect": 0.004}
-    }
-  ],
-  "objectives": {
-    "evaluationPassProbability": 0.356,
+  "evaluation": {
+    "passProbability": 0.356,
     "medianTradingDaysToPass": 18,
-    "firstPayoutProbabilityWithin60Days": 0.214
+    "p90TradingDaysToPass": 37
   },
+  "stressComparison": [
+    {"scenario": "baseline", "passProbability": 0.356},
+    {"scenario": "slippage_p95", "passProbability": 0.311},
+    {"scenario": "disconnect_and_exit_delay", "passProbability": 0.284}
+  ],
   "economics": {
     "medianGrossPnl": 1840,
-    "medianFees": 420,
+    "medianTransactionFees": 420,
+    "medianProgramCosts": 95,
     "medianNetPayout": 0
-  },
-  "sampleQuality": {
-    "status": "usable",
-    "tradingDays": 180,
-    "completedTrades": 620,
-    "highVolatilityDays": 22
   }
 }
 ```
 
-### 7.7 统计质量与验收标准
+### 7.7 优化方向
 
-建议默认：
+新增 optimization objective：
 
-- 至少 100 个 Monte Carlo iterations 仅用于开发测试；
-- 评估报告默认 10,000，允许 2,000–20,000；
+```text
+maximize_prop_monthly_target_success_probability
+```
+
+候选方案比较的第一目标为：
+
+```text
+maximize P(monthly target success)
+subject to
+  P(hard breach) <= configured maximum
+  P(compliance breach) <= configured maximum
+  expected net economics > configured minimum
+```
+
+报告建议必须来自已运行 candidate 的对比，不能凭空声称某参数会提高成功率。建议可覆盖：
+
+- 降低 quantity；
+- 收紧日内亏损 stop；
+- 限制高费用交易频率；
+- 为 consistency 设置 daily profit cap；
+- 调整 hard stop / trailing / session cutoff；
+- 避开高波动事件窗口；
+- 增加账户 buffer；
+- 选择更低交易成本的受允许产品。
+
+每项建议显示 baseline/candidate 的月度成功率、hard breach 概率、费用和净收益差异。
+
+### 7.8 统计质量
+
+- 开发测试最低 100 iterations；正式报告默认 10,000，允许 2,000–20,000；
 - 至少 60 个完整交易日和 200 笔已完成交易才标记 `usable`；
-- 尾部结论最好有 120+ 交易日和足够高波动样本；
-- 对概率报告 Wilson 或 bootstrap 95% CI；
-- 固定 seed、policy hash、input hash、algorithm version，保证可复现；
-- 同一策略必须同时报告 observed replay、bootstrap 和 stress 三类结果；
-- 当 breach event 少于可辨识下限时，报告上界/不确定性，不写“概率为 0”。
+- 固定 seed、task template hash、Risk/EE hash、fee profile hash、input hash 和 algorithm version；
+- 输出 Wilson/bootstrap 95% CI；
+- 同时报 observed replay、bootstrap、stress；
+- 低频事件不能写概率为 0，应报告统计上界和样本不足。
 
-## 8. 配置、模板和安全边界
+## 8. Prop adapter 品种限制与 dry-run
 
-### 8.1 存储模型
+### 8.1 通用 adapter settings
 
-建议新增后端实体：
+adapter 设置项新增通用字段，不使用 Topstep 专用开关名：
+
+```json
+{
+  "profileId": "projectx_topstep",
+  "executionMode": "dry_run",
+  "dryRun": {
+    "initialCash": 50000,
+    "accountModel": "template",
+    "feeProfileId": "fee_profile.topstepx.2026_07_20",
+    "fillModel": "bar_or_quote",
+    "slippageModel": "template",
+    "seed": 20260721,
+    "persistState": true,
+    "resetPolicy": "manual"
+  },
+  "instrumentPolicy": {
+    "assetClasses": ["FUT"],
+    "allowedRoots": ["MNQ"],
+    "activeContractsOnly": true
+  }
+}
+```
+
+`executionMode` 可选：
+
+- `dry_run`：本地模拟 order/account/fill；
+- `provider_api`：调用真实 provider API；
+- `read_only`：只读 provider 状态，拒绝下单。
+
+UI 用开关展示 Dry-run，但后端保存枚举，避免两个 boolean 组合出非法状态。
+
+已实现 UI 语义为：开启=`dry_run`，关闭=`read_only`。开关提交后由主 API 完成空仓/挂单/策略 preflight、目标探测、Redis CAS、side-effect gate、watchdog restart、manifest mode verification 和依赖刷新；不能直接改浏览器本地状态。`provider_api` 不出现在该开关的可达状态中。
+
+### 8.2 dry-run 的严格边界
+
+当 `executionMode=dry_run`：
+
+- 不调用 ProjectX `Order/*`；
+- 不调用 ProjectX `Position/*`；
+- 不调用 ProjectX `Account/*`；
+- 本地生成模拟 account/order/fill/position IDs；
+- 用模板 initial cash、Risk/EE、fee profile 和 session calendar 更新账户；
+- 订单仍经过 Strategy → Risk → Orders → Broker Runner 标准链路；
+- Orders 记录 `adapter_id=projectx_topstep`、`execution_mode=dry_run` 和本地 adapter order id；
+- provider order id 保持空；
+- dry-run 与真实模式使用相同的通用 rule evaluator 和 Fee Engine。
+
+市场数据有两个显式模式：
+
+```text
+marketDataMode = local | provider_read_only
+```
+
+默认 `local`，完全不依赖 Prop Firm API。`provider_read_only` 仅在用户配置认证并接受只读外部调用时使用；不得静默切换。
+
+### 8.3 为什么不能直接切换到现有 `sim` adapter
+
+选择 `projectx_topstep + dry_run` 而不是普通 `sim` profile，目的是保留：
+
+- Topstep instrument policy；
+- Topstep fee profile；
+- Topstep account/session/risk defaults；
+- 将来 dry-run 与 provider_api 的同 profile 对比；
+- 报告中的目标 adapter identity。
+
+内部可以复用 SimBrokerAdapter 的纯 fill/account engine，但必须通过组合/共享模块复用，不能让 profile identity 漂移。
+
+### 8.4 品种限制
+
+下单前计算允许集合：
+
+```text
+effective_allowed_instruments
+  = adapter capabilities
+  ∩ task template instrumentPolicy
+  ∩ Risk target symbols
+  ∩ Cloud run constraints
+  ∩ provider current permitted/front-month state（provider_api 模式）
+```
+
+任一来源未知时拒绝新开仓。减仓/平仓保留受控通道。
+
+Topstep 首版：
+
+```text
+assetClass = FUT
+root       = MNQ
+contract   = confirmed active front month
+quantity   = integer, default 1 micro
+```
+
+Alpaca 首版：
+
+```text
+assetClass = STK
+symbols    = Cloud allowedAssets 与 adapter 可交易资产交集
+futures    = forbidden
+options    = forbidden（首版模板）
+```
+
+### 8.5 dry-run 对账与升级
+
+dry-run 报告应包含：
+
+- simulated fills、fees、positions 和 equity；
+- Risk/EE trigger trace；
+- firm requirement result；
+- 与同策略 Backtest/Simulation 的差异；
+- 数据源、fill model、fee profile 和 seed。
+
+从 dry-run 切换到 `provider_api` 必须是受控 operation：
+
+1. 校验模板未过期；
+2. 校验 API key、local personal device 和 capabilities；
+3. 校验当前本地 dry-run account flat；
+4. 清除/归档 dry-run working orders；
+5. 只读抓取 provider snapshot；
+6. 人工确认 provider account / phase / symbol；
+7. 默认以 1 MNQ 启用。
+
+对应实现入口：
+
+```text
+POST /runtime/broker-adapters/projectx_topstep/execution-mode
+     # dry_run/read_only only
+POST /runtime/broker-adapters/projectx_topstep/provider-api/activate
+POST /runtime/broker-provider/arm
+POST /runtime/broker-provider/kill-switch
+POST /runtime/broker-adapters/projectx_topstep/provider-api/deactivate
+POST /runtime/broker-execution-mode-changes/{operation_id}/recover
+```
+
+进入 `provider_api` 只完成模式迁移并启动一个 disarmed adapter；它不会隐式 arm。退出前必须先 disarm 且保持 kill switch engaged。模式变更回滚失败时 gate 保持生效，必须通过 recovery operation 恢复并验证 previous mode 后才解锁。
+
+dry-run 状态绝不能上传为 provider account balance，也不能在切换后继续影响真实账户 Risk state。
+
+## 9. Topstep Adapter 可行性与职责
+
+### 9.1 API 映射
+
+ProjectX 提供 API key/JWT、REST order/account/contract/position/trade/history，以及 SignalR user/market hubs。
+
+| 需求 | ProjectX | 结论 |
+|---|---|---|
+| 认证 | username + API key → JWT | 可实现，需要续期和密钥隔离 |
+| 合约 | search/available/by-id，含 tick size/value | 可实现；必须 front-month 校验 |
+| 下单 | Market/Limit/Stop/Trailing/brackets | 可覆盖 futures 主路径 |
+| 状态 | Account/Order/Position/Trade REST + user hub | 可实现 snapshot + stream reconciliation |
+| 行情 | quote/trade/DOM market hub | 可作为 provider_api 权威行情 |
+| Sandbox | Topstep 当前无正式 API sandbox | dry-run 是必需能力，不是可选增强 |
+
+### 9.2 Adapter 职责
+
+Adapter 负责：
+
+- 认证、token、REST/SignalR 连接；
+- provider DTO ↔ Broker SDK DTO；
+- provider_api 模式的订单和状态；
+- dry-run 模式委派本地 execution engine；
+- idempotent tag、事件去重、snapshot reconciliation；
+- instrument policy enforcement 的最后一道 gate。
+
+Adapter 不负责：
+
+- 定义 firm 风控公式；
+- 生成月度目标；
+- 决定 Backtest/Simulation 报告是否通过；
+- 在失败时切换到 IBKR fee、IB 行情或其他 broker；
+- 从 Cloud/VPS 代替本地个人设备下单。
+
+### 9.3 技术风险
+
+1. 无正式 sandbox，因此 provider_api 前必须长期 dry-run 和 read-only。
+2. SignalR 重连后必须 REST snapshot，再恢复订阅；不能只等待增量事件。
+3. provider_api 下实时 equity 需要 balance、positions、provider quote、fees 一致对账。
+4. contract resolver 必须使用确认的 active front month；不能只用本地月份算法。
+5. 本地执行遵守 Topstep 禁止 VPS/VPN/remote server 的当前要求。
+6. 极端行情 liquidation buffer 必须包括 exit slippage、pending order risk 和 fees。
+
+综合评级：API 覆盖高、现有架构适配高、测试可控性因无 sandbox 为中低；加入本地 dry-run 后总体仍建议实施。
+
+## 10. 数据、API 与 UI
+
+### 10.1 注册表与持久化
+
+建议新增通用实体：
 
 | 实体 | 关键字段 | 用途 |
 |---|---|---|
-| `prop_firm_policy_templates` | provider/program/phase/version/effective/source/hash/status | 官方模板注册表 |
-| `prop_firm_account_bindings` | local account/provider account/policy/path/DLL/scaling state | 账户绑定，不保存明文 API key |
-| `prop_firm_policy_deployments` | policy hash/spec hash/deployment/status | 运行时不可变快照 |
-| `prop_firm_account_state` | balance/equity/floor/window counters/as-of | 实时状态投影 |
-| `prop_firm_policy_events` | transition/rule/action/before/after/trace id | 审计和重放 |
-| `prop_firm_mc_reports` | input/policy/algorithm hashes/report | MC 报告 |
+| `spec_template_bundles` | id/version/category/effective/source/hash/status | Risk/EE/task bundle |
+| `execution_fee_profiles` | id/version/components/source/hash | 通用费用模型 |
+| `broker_profile_bindings` | adapter/execution_mode/template/instrument policy | adapter 配置 |
+| `risk_account_state` | account/equity/floors/window counters/as-of | 实时账户投影 |
+| `risk_policy_events` | rule/transition/action/before/after/trace | 审计与重放 |
+| `monte_carlo_reports` | input/spec/fee/template/algorithm hashes | MC 报告 |
 
-表结构属于本地主程序，应更新 `data/algo_trader.sql`，不要写入废弃的 `mariadb_init.sql`。Cloud Studio 只保存设计态模板引用和安全摘要；普通 UI/API 不传完整 workflow 明文。
+本地主程序表更新 `data/algo_trader.sql`；Cloud Studio 表更新 `cloud/data/cloud_platform.sql`。不要创建或引用废弃的 `mariadb_init.sql`。
 
-### 8.2 API key
+### 10.2 模板 API
 
-- 只存本地 `.env` 或安全 secret store；
-- Cloud 不接收、不展示、不代理；
-- 日志、audit、adapter metadata 必须脱敏；
-- token 仅驻留 adapter 进程内存；
-- 支持 key rotation 和立即 revoke；
-- Practice 与 funded/live 使用不同 profile 和显式 activation gate。
-
-### 8.3 UI
-
-Studio / 本地主程序 UI 只展示后端安全投影：
-
-- 当前 provider、program、phase、template version；
-- firm floor、internal floor、distance、session/month/cycle counters；
-- 哪些是 official / local；
-- 模板过期和 capability validation；
-- MC 违规概率、置信区间和主要贡献规则。
-
-保存、校验、运行 MC 等短操作使用右上角 5 秒 toast。Firm 规则校验失败属于可解释业务失败，使用 warning/info toast；adapter 崩溃、5xx、状态不可重建才使用 error toast。
-
-## 9. 运行时故障策略
-
-项目约定禁止隐式 fallback，因此：
-
-| 故障 | 必须行为 |
-|---|---|
-| ProjectX market stream stale | 阻断新开仓；已有仓位按明确 emergency policy 处理 |
-| user stream 断开 | 阻断新开仓，REST snapshot reconciliation 后才恢复 |
-| 无法计算 realtime equity | 阻断新开仓；不得用旧余额假装安全 |
-| Risk Service 不可用 | Orders 拒绝 prop account 的新开仓；保留受控 flatten 通道 |
-| template 过期 | 禁止新部署；现有 deployment 告警并要求人工复核 |
-| scaling tier 未知 | 阻断增加仓位；只允许减仓/平仓 |
-| contract mapping 未确认 | 拒绝下单；不得自动映射到本地猜测合约 |
-| MC 缺少 intraday path | 报告 blocked，不输出 MLL breach 概率 |
-| Cloud 不可用 | 本地已激活 spec 继续执行；Cloud 不能接管下单 |
-
-## 10. 建议实施阶段与验收门槛
-
-本文不实施代码，但建议未来按以下阶段拆分。
-
-### Phase 0：规则与纯函数
-
-- 完成 `prop-policy.v1` schema、模板 registry 和 compiler；
-- 实现 Topstep Combine 50K、XFA Standard、XFA Consistency，及 FTMO 2-Step 示例模板；
-- 用官方示例验证 MLL、DLL、consistency、payout reset；
-- 同一纯 transition evaluator 同时被 runtime 和 simulation 使用。
-
-退出门槛：所有 boundary（等于阈值也算触发）、时区、DST、session/month/cycle reset 测试通过。
-
-### Phase 1：历史回放与 Monte Carlo
-
-- Simulation Runner 产出 TradingDayBlock 和 intraday equity；
-- shared MC 增加 prop compliance 分支；
-- 提供模板、仓位、buffer 对比；
-- 报告 hard breach、session lock、objective miss 和 economics。
-
-退出门槛：固定 seed 可重复；MC 路径与确定性 replay 对同一输入得到相同单路径结果；缺输入时明确 blocked。
-
-### Phase 2：ProjectX 只读 adapter
-
-- 认证、account/contract/order/trade/position snapshots；
-- SignalR user/market stream；
-- 事件持久化、重连 reconciliation、front-month resolver；
-- 对比 TopstepX UI 的 balance、positions、daily PnL 和本地 equity。
-
-退出门槛：连续多个交易日无未解释状态差异；断网/重启后能恢复；无轮询式前端刷新。
-
-### Phase 3：Practice Account 受控下单
-
-- 单账户、MNQ、1 micro；
-- bracket、cancel/modify、partial fill、flatten；
-- risk gate、session flatten、duplicate guard；
-- kill switch 和人工 activation。
-
-退出门槛：重复订单为 0；断线、拒单、部分成交、临近收盘和阈值退出演练通过。
-
-### Phase 4：Funded opt-in
-
-- 仅在 MC 达到人工批准阈值后启用；
-- 本地个人设备运行；
-- 每次模板升级重新审核；
-- 默认禁止多账户 copier 和自动扩大仓位。
-
-## 11. 建议的首版范围
-
-建议首版明确限定：
+建议统一：
 
 ```text
-Provider       = TopstepX / ProjectX
-Account        = 1 个 50K Trading Combine 或 Practice 映射账户
-Instrument     = MNQ front month
-Quantity       = 1 micro
-Execution host = 本地个人设备
-Market source  = ProjectX
-Firm template  = version-pinned
-Simulation     = 至少 10,000 paths + intraday MLL
+GET /strategy-studio/runtime-contracts/spec-templates?kind=risk&category=prop_firm
+GET /strategy-studio/runtime-contracts/spec-templates?kind=ee&category=prop_firm
+GET /strategy-studio/run-templates?runType=backtest
+GET /strategy-studio/run-templates?runType=simulation
+GET /strategy-studio/fee-profiles
+POST /strategy-studio/run-templates/{id}/materialize
+POST /strategy-studio/run-templates/{id}/validate-overrides
+```
+
+业务逻辑全部在后端；前端只展示模板、diff、普通字段和 validation issues。
+
+### 10.3 UI 行为
+
+- Risk/EE 弹窗显示 template version、source、effective date 和官方/本地规则标签。
+- Backtest/Simulation 创建弹窗顶部先选 Task Template。
+- 选择模板后一次性更新 initial cash、Risk/EE、symbols、fee、MC、report/optimization defaults。
+- 用户修改模板字段后显示 `Customized`，但仍保留来源 template hash。
+- 切换模板前展示将被替换的字段；确认后原子更新。
+- 短暂保存/校验结果使用右上角 5 秒 toast。
+- 规则不满足、模板冲突属于 warning/info；5xx、runner 崩溃、状态损坏属于 error。
+- 报告由后端推送更新；前端不得轮询或自行计算成功率。
+
+## 11. 故障策略
+
+项目禁止隐式 fallback：
+
+| 故障 | 行为 |
+|---|---|
+| fee profile 缺失/产品无费率 | 拒绝任务或新开仓；不得按 0 费用 |
+| Risk/EE template 过期 | 禁止新任务/部署；旧任务按 snapshot 可重放 |
+| task template 与 adapter 不匹配 | 拒绝提交 |
+| symbol 不在 effective allowlist | 拒绝新开仓 |
+| provider stream stale | provider_api 模式阻断新开仓并 reconciliation |
+| dry-run 本地 state 损坏 | halt dry-run；不得切到 provider_api |
+| 无法计算 realtime equity | 阻断新开仓 |
+| MC 缺 intraday path | 报告 blocked，不输出 MLL 概率 |
+| Cloud 不可用 | 本地已部署 spec 继续；Cloud 不接管下单 |
+| provider API 不可用 | 不自动改用 dry-run 继续“同一账户”；明确停止 provider execution |
+
+## 12. 实施阶段和验收门槛
+
+### Phase 0：模板与共享协议
+
+**实施状态：已完成（2026-07-21）。**
+
+- 通用 `SpecTemplateBundle`、`TaskTemplate`、`FeeProfile`；
+- `run_template.default`；
+- Topstep 50K Risk/EE/task/fee；
+- Alpaca task/fee；
+- 通用 rule evaluator 和 shared Fee Engine。
+
+验收：同一 fee fill 在 Backtest、Simulation、dry-run 得到相同结果；未知 fee 不会变成 0。
+
+### Phase 1：Backtest / Simulation 与报告
+
+**实施状态：已完成（2026-07-21）。**
+
+- Backtest 支持 task template Risk replay；
+- Simulation 分离 task template 和 analysis templates；
+- Prop Firm deterministic report；
+- prop compliance MC；
+- monthly target success optimization。
+
+验收：Topstep 官方边界、时区、DST、MLL、DLL、consistency 测试通过；固定 seed 可重复。
+
+### Phase 2：ProjectX dry-run
+
+**实施状态：已完成（2026-07-21）。**
+
+- `projectx_topstep` profile；
+- local order/account/fill engine；
+- MNQ allowlist、Topstep fee、Risk/EE；
+- 状态持久化、reset、报告。
+
+验收：确认不调用 Order/Account API；订单、成交、费用、equity、MLL 与离线 Simulation 一致。
+
+### Phase 3：ProjectX read-only
+
+**实施状态：代码与离线协议验收完成；真实 Topstep 账户连续运行验收待执行。**
+
+- 认证、account/contract/order/trade/position snapshots；
+- SignalR streams；
+- front-month resolver；
+- 本地 state 与 TopstepX UI 对账。
+
+验收：连续多个交易日无未解释差异；断网/重启后可恢复。
+
+已增加 fail-closed 验收入口 `scripts/validation/projectx_read_only_soak.py`。它只允许访问 `127.0.0.1/localhost` Broker Runner，不接收 ProjectX credential，不调用 mutation endpoint，并持续验证：
+
+- active profile 必须为 `projectx_topstep` 且 mode 必须为 `read_only`；
+- `/readyz` 必须为连接状态，adapter identity 必须一致；
+- active contract 必须是 active MNQ，tick size/value 必须为 `0.25 / 0.5`；
+- 初始 REST reconciliation 必须新鲜，sequence 不得无解释倒退，history 的 `unexplainedDifferenceCount` 必须始终为 0；
+- `localSimulatedOrderCount`、`order_mutation`、`position_mutation` 必须始终为 0；
+- evidence 只记录账户/合约加盐指纹、数量和统计值，不保存 credential 或原始账户/合约标识。
+
+真实账户切到 read-only 并确认 Broker Runner ready 后，连续多日验收命令为：
+
+```bash
+scripts/validation/projectx_read_only_soak.py \
+  --run-id topstep-ro-YYYYMMDD \
+  --duration-seconds 172800 \
+  --poll-interval-seconds 30
+```
+
+若需要把“重启后恢复”纳入同一次验收，应通过 service-watchdog 人工执行一次 Broker Runner 重启，并显式启用有限窗口：
+
+```bash
+scripts/validation/projectx_read_only_soak.py \
+  --run-id topstep-ro-restart-YYYYMMDD \
+  --duration-seconds 3600 \
+  --poll-interval-seconds 5 \
+  --restart-grace-seconds 120 \
+  --require-restart
+```
+
+工具只有观察到新的 adapter `connected_since`（或 reconciliation sequence 代际重置）且随后完成更新时间更晚的 REST reconciliation，才把重启计为恢复成功。普通断线默认零容忍；开启宽限也不能跳过身份、模式、mutation-zero 或 reconciliation 检查。证据输出位于 `logs/projectx-read-only/<run-id>/`。TopstepX UI 的余额、持仓、挂单和成交仍需由操作者在同一验收窗口进行独立截图/导出对照；工具不会把 ProjectX REST 自身误当成 UI 独立证据。
+
+### Phase 4：provider_api opt-in
+
+**实施状态：代码与离线协议验收完成（2026-07-22）；真实账户 mutation 验收待执行。**
+
+- 单账户、MNQ、1 micro；
+- bracket/cancel/modify/partial fill/flatten；
+- kill switch 和人工 activation；
+- 仅本地个人设备运行。
+
+已落地的安全控制：
+
+- `provider_api` 需要显式 activation flag、local-device attestation、`REMOTE_EXECUTION=false`、confirmed account/active contract、当前 Topstep template hash 与 equity floor；
+- adapter 启动时验证并归档 flat dry-run state，读取 provider snapshot 后保持 disarmed + kill switch engaged；
+- 管理员模式迁移是独立 operation；普通 UI Dry-run 开关只能执行 `dry_run ↔ read_only`；
+- mode operation 使用 Redis CAS、broker switch lock、side-effect gate、watchdog restart、manifest mode verification、dependent refresh 和失败回滚；回滚失败保留 gate，并支持按 operation ID 恢复；
+- 人工 arm 要求 account、contract、template hash、quantity=1、local device id 完全匹配，且 provider 无持仓/挂单并有当前 quote；
+- 订单仅允许 confirmed active MNQ、DAY、quantity=1；按 `customTag/client_order_id` 先对账，mutation 恰好发送一次，不确定结果禁止自动重发；
+- 已知 provider rejection 与网络不确定结果分离；bracket/cancel/modify/partial fill/flatten 均有协议测试；
+- stale quote、15:05 CT 后新增风险、MLL `$150` buffer、hard breach 和 15:08 CT 强平均 fail closed 或自动 engage kill switch。
+
+离线验收：重复订单为 0；断线不确定结果、已知拒单、部分成交、临近收盘、风险阈值和 kill switch 演练通过。真实账户验收仍需在本地个人设备使用授权账户执行最小数量测试，并和 TopstepX UI 对账。
+
+已增加 `scripts/validation/projectx_provider_canary.py`，将真实验收分为两个边界清晰的命令：
+
+1. `preflight` 只执行本机 GET，确认 provider mode 已 disarmed、kill switch engaged、账户空仓无挂单、scope 完整且 MNQ quote 新鲜；它不接收 scope file，也不会调用 POST：
+
+   ```bash
+   scripts/validation/projectx_provider_canary.py preflight \
+     --run-id topstep-provider-preflight-YYYYMMDD
+   ```
+
+2. `execute-limit-canary` 会产生真实 provider mutation，只能在 read-only 多日验收完成且操作者另行明确授权之后执行。scope 必须放在权限为 `0400` 或 `0600` 的非 symlink JSON 文件中，字段必须完整且不能增加未知字段：
+
+   ```json
+   {
+     "account": "<exact-confirmed-account>",
+     "contractId": "<exact-active-MNQ-contract-id>",
+     "templateHash": "<installed-topstep-template-hash>",
+     "localDeviceId": "<attested-local-device-id>",
+     "quantity": 1,
+     "side": "BUY",
+     "limitPrice": 0.0,
+     "clientOrderId": "topstep-canary-YYYYMMDD-01",
+     "stopLossTicks": 40,
+     "takeProfitTicks": 80,
+     "executeProviderMutations": true,
+     "confirmRealOrderRisk": "I_ACCEPT_REAL_MNQ_ORDER_RISK"
+   }
+   ```
+
+   `limitPrice` 不能直接照抄示例；执行时必须与实时 MNQ tick 对齐，并位于 BUY bid 下方或 SELL ask 上方 `20–99 ticks`。工具只允许在 `09:30–14:29 America/Chicago`、quote age 不超过 5 秒时运行：
+
+   ```bash
+   scripts/validation/projectx_provider_canary.py execute-limit-canary \
+     --run-id topstep-provider-canary-YYYYMMDD \
+     --scope-file /absolute/private/path/provider-canary-scope.json
+   ```
+
+真实 canary 的固定流程为 exact arm → 单次 1 MNQ DAY limit（含 stop/take-profit bracket）→ 向远离盘口方向改单 1 tick → 撤单 → 检查未意外成交 → finally kill switch → REST 空仓/无挂单复核。mutation 不自动重发；即使本地证据写入等非 provider 异常发生，`finally` 仍会请求 kill switch。证据位于 `logs/projectx-provider-canary/<run-id>/`，只记录 scope/order 加盐指纹和安全统计，不保存原始 account、contract、device 或 client order ID。限价单仍存在被成交并产生费用或亏损的可能，因此代码与离线测试完成不等于真实 canary 已获授权或已通过。
+
+## 13. 首版范围
+
+```text
+Task template   = Topstep 50K Combine 2026.07.21
+Risk / EE       = 通用 risk.v2 / ee.v2
+Adapter         = projectx_topstep
+Execution       = dry_run（默认）
+Instrument      = MNQ active front month
+Quantity        = 1 micro
+Fee profile     = TopstepX 2026-07-20, MNQ $1.22 RT
+MC              = 10,000 paths + intraday first-passage
+Optimization    = monthly target success probability
 ```
 
 首版不做：
 
-- 多 prop firm execution adapters；
 - 多 Topstep 账户 copier；
-- 自动 payout 请求；
-- Cloud 直接下单；
-- 自动抓官网并立即覆盖生产规则；
-- 无 intraday equity 数据的 MLL 概率估算；
-- 对“unfair technology / real market behavior”做虚假的完全自动合规承诺。
+- 自动 payout；
+- Cloud/VPS 下单；
+- 自动抓官网立即更新生产模板；
+- 缺 intraday path 的 MLL 概率；
+- 未发布的 XFA scaling tier；
+- 对 prohibited behavior 做虚假的完全自动合规承诺。
 
-## 12. 最终建议
+## 14. 仓库改造落点
 
-Topstep adapter 值得接入，因为官方 API 与现有 Broker Runner 的插件化边界匹配，MNQ 也是现有系统的主要交易品种。但 adapter 本身不是项目中最难或风险最高的部分；真正决定是否可用的是：
+- Shared schema / templates：`packages/ati-shared-sdk/src/ati_shared_sdk/common/`
+- Cloud 同步 SDK：`cloud/packages/ati-shared-sdk/src/ati_shared_sdk/common/`
+- Risk template materialization：`cloud/backend/src/strategy_studio_service/service.py`
+- Risk runtime：`packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_runtime.py`
+- EE runtime：`packages/ati-shared-sdk/src/ati_shared_sdk/common/ee_engine.py`
+- Backtest schema/runner：`cloud/backend/src/strategy_studio_service/backtest_schemas.py`、`backtest_runner.py`
+- Simulation schema/runner：`cloud/backend/src/strategy_studio_service/simulation_schemas.py`、`simulation_runner.py`
+- MC：`packages/ati-shared-sdk/src/ati_shared_sdk/common/monte_carlo/`
+- Adapter registry/settings：`src/broker_runner/profile_registry.py`、`profile_settings.py`
+- ProjectX adapter：`src/broker_adapters/projectx_topstep/`
+- Local dry-run execution core：`src/broker_adapters/projectx_topstep/adapter.py` 复用 Sim fill/account engine，但强制独立 adapter identity、Topstep fee/risk/session/state contract
+- Studio Risk/EE UI：`cloud/frontend-studio/src/pages/StudioWorkbenchPage.tsx`
+- Backtest UI：`cloud/frontend-studio/src/pages/StudioBacktestsPage.tsx`
+- Simulation UI：`cloud/frontend-studio/src/pages/StudioSimulationsPage.tsx`
+- 跨模块规格：`docs/specification.md`
 
-1. 规则是否按 provider、program phase、版本和交易日历精确表达；
-2. 账户总净值是否由所有策略/人工交易共同驱动并实时重建；
-3. Monte Carlo 是否模拟盘中 first-passage，而不是只看日末/平仓 PnL；
-4. buffer、强平和断线策略是否在 firm 阈值之前生效；
-5. 规则变化时是否 fail closed，而不是静默沿用过期模板。
-
-推荐正式立项方向为：
-
-```text
-PropFirmPolicySpec + versioned templates
-+ account-level Prop Risk runtime
-+ prop compliance Monte Carlo
-+ ProjectX local adapter
-```
-
-而不是只开发 `projectx_execution_adapter`。只有前三者先通过确定性 replay 和 Monte Carlo 验证后，adapter 才应进入 funded opt-in。
-
-## 13. 仓库基线参考
-
-- `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_ee_spec.py`
-- `packages/ati-shared-sdk/src/ati_shared_sdk/common/risk_runtime.py`
-- `packages/ati-shared-sdk/src/ati_shared_sdk/common/monte_carlo/engine.py`
-- `packages/ati-shared-sdk/src/ati_shared_sdk/common/monte_carlo/schemas.py`
-- `packages/ati-shared-sdk/src/ati_shared_sdk/common/schemas/strategy_spec.py`
-- `src/risk_service/spec_runtime.py`
-- `src/sim_service/schemas.py`
-- `src/broker_runner/plugin_loader.py`
-- `src/broker_runner/profile_registry.py`
-- `src/broker_adapters/ibkr_paper/adapter.py`
-- `docs/strategy_studio/spec_v2_risk_ee_design_plan.md`
-- `docs/strategy_studio/simulation_runner_design.md`
-
-## 14. 官方资料与核验链接
+## 15. 官方资料
 
 ### Topstep / ProjectX
 
@@ -913,20 +1325,20 @@ PropFirmPolicySpec + versioned templates
 - [Topstep Maximum Loss Limit](https://help.topstep.com/en/articles/8284204-what-is-the-maximum-loss-limit)
 - [Topstep Daily Loss Limit](https://help.topstep.com/en/articles/10490293-daily-loss-limit-in-the-trading-combine-and-express-funded-account)
 - [Topstep Consistency](https://help.topstep.com/en/articles/8284208-consistency-at-topstep)
-- [Topstep Express Funded Account Parameters](https://help.topstep.com/en/articles/8284215-express-funded-account-parameters)
-- [Topstep Scaling Plan](https://help.topstep.com/en/articles/8284223-what-is-the-scaling-plan)
-- [Topstep Payout Policy](https://help.topstep.com/en/articles/8284233-topstep-payout-policy)
-- [Topstep Permitted Products and Trading Hours](https://help.topstep.com/en/articles/8284206-when-and-what-products-can-i-trade)
-- [Topstep Prohibited Trading Strategies](https://help.topstep.com/en/articles/10305426-prohibited-trading-strategies-at-topstep)
+- [Topstep Trading Hours and Products](https://help.topstep.com/en/articles/8284206-when-and-what-products-can-i-trade)
+- [Topstep Front Month Contract](https://help.topstep.com/en/articles/8284108-how-to-identify-the-futures-front-month-contract)
+- [TopstepX Commissions and Fees](https://help.topstep.com/en/articles/8284213-topstepx-commissions-and-fees)
 - [TopstepX API Access](https://help.topstep.com/en/articles/11187768-topstepx-api-access)
+- [Topstep Prohibited Trading Strategies](https://help.topstep.com/en/articles/10305426-prohibited-trading-strategies-at-topstep)
 - [ProjectX Authentication](https://gateway.docs.projectx.com/docs/getting-started/authenticate/authenticate-api-key/)
-- [ProjectX Connection URLs](https://gateway.docs.projectx.com/docs/getting-started/connection-urls/)
 - [ProjectX Place Order](https://gateway.docs.projectx.com/docs/api-reference/order/order-place/)
 - [ProjectX Real-time Data](https://gateway.docs.projectx.com/docs/realtime/)
-- [ProjectX Search Trades](https://gateway.docs.projectx.com/docs/api-reference/trade/trade-search/)
 
-### FTMO（用于多 firm schema 验证）
+### Alpaca
+
+- [Alpaca Brokerage Fee Schedule](https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf)
+
+### FTMO（用于验证通用 rule type）
 
 - [FTMO Trading Objectives](https://ftmo.com/en/trading-objectives/)
 - [FTMO Algorithmic Trading / EA Policy](https://ftmo.com/en/faq/which-instruments-can-i-trade-and-what-strategies-am-i-allowed-to-use/)
-- [FTMO Supported Platforms](https://ftmo.com/en/faq/which-platforms-can-i-use-for-trading/)

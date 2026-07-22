@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import suppress
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from urllib.parse import quote
@@ -63,8 +64,40 @@ class HttpBrokerSwitchControl:
         response.raise_for_status()
         return response.json()
 
+    async def _post_json(self, path: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.post(
+                f"{self.broker_runner_url}{path}", json=dict(payload)
+            )
+        if response.status_code >= 400:
+            body = response.json() if response.content else {}
+            detail = body.get("detail") if isinstance(body, dict) else None
+            broker_error = body if isinstance(body, dict) and body.get("code") else detail
+            if isinstance(broker_error, dict):
+                raise BrokerSwitchConflict(
+                    str(broker_error.get("code") or "broker_provider_operation_rejected"),
+                    str(broker_error.get("message") or "Broker provider operation was rejected"),
+                )
+            raise BrokerSwitchConflict(
+                "broker_provider_operation_rejected",
+                "Broker provider operation was rejected",
+            )
+        return dict(response.json())
+
     async def profiles(self) -> dict[str, Any]:
         return dict(await self._get(f"{self.broker_runner_url}/broker/profiles"))
+
+    async def provider_status(self) -> dict[str, Any]:
+        return dict(await self._get(f"{self.broker_runner_url}/broker/provider/status"))
+
+    async def arm_provider(self, confirmation: Mapping[str, Any]) -> dict[str, Any]:
+        return await self._post_json("/broker/provider/arm", confirmation)
+
+    async def engage_provider_kill_switch(self, reason: str) -> dict[str, Any]:
+        return await self._post_json("/broker/provider/kill-switch", {"reason": reason})
+
+    async def flatten_provider(self) -> dict[str, Any]:
+        return await self._post_json("/broker/provider/flatten", {"confirm": True})
 
     async def validate_target(self, target: str) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -75,6 +108,23 @@ class HttpBrokerSwitchControl:
             detail = response.json().get("detail") if response.content else None
             return {"valid": False, "error": detail or "target probe failed"}
         return dict(response.json())
+
+    async def validate_execution_mode(
+        self,
+        profile_id: str,
+        target_mode: str,
+        *,
+        provider_activation_confirmation: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"execution_mode": target_mode}
+        if provider_activation_confirmation is not None:
+            payload["provider_activation_confirmation"] = dict(
+                provider_activation_confirmation
+            )
+        return await self._post_json(
+            f"/broker/profiles/{quote(profile_id, safe='')}/execution-mode/validate",
+            payload,
+        )
 
     async def current_preflight(self, expected_adapter: str) -> list[BrokerSwitchBlocker]:
         blockers: list[BrokerSwitchBlocker] = []
@@ -180,6 +230,27 @@ class HttpBrokerSwitchControl:
             await asyncio.sleep(1.0)
         raise RuntimeError("broker target did not become ready with the expected manifest")
 
+    async def verify_execution_mode(
+        self, expected_profile: str, expected_mode: str
+    ) -> None:
+        deadline = asyncio.get_running_loop().time() + 60.0
+        while asyncio.get_running_loop().time() < deadline:
+            try:
+                ready = await self._get(f"{self.broker_runner_url}/readyz")
+                manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
+                if (
+                    ready.get("status") == "ready"
+                    and str(manifest.get("adapter_id") or "") == expected_profile
+                    and _manifest_execution_mode(manifest) == expected_mode
+                ):
+                    return
+            except Exception:
+                pass
+            await asyncio.sleep(1.0)
+        raise RuntimeError(
+            "broker target did not become ready with the expected execution mode"
+        )
+
     async def refresh_dependents(self) -> None:
         for service in DEPENDENT_SERVICES:
             await self.restart(service)
@@ -224,6 +295,293 @@ class BrokerAdapterSwitchOrchestrator:
         profiles["switch"] = current.to_dict() if current else None
         profiles["gate_active"] = await self.store.read_gate() is not None
         return profiles
+
+    async def provider_status(self) -> dict[str, Any]:
+        return await self.control.provider_status()
+
+    async def arm_provider(self, confirmation: Mapping[str, Any]) -> dict[str, Any]:
+        return await self.control.arm_provider(confirmation)
+
+    async def engage_provider_kill_switch(self, reason: str) -> dict[str, Any]:
+        return await self.control.engage_provider_kill_switch(reason)
+
+    async def flatten_provider(self) -> dict[str, Any]:
+        return await self.control.flatten_provider()
+
+    async def change_execution_mode(
+        self,
+        *,
+        profile_id: str,
+        target_mode: str,
+        actor: str,
+        correlation_id: str,
+        allow_provider_api: bool = False,
+        provider_activation_confirmation: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if profile_id != "projectx_topstep":
+            raise BrokerSwitchConflict(
+                "broker_execution_mode_profile_unsupported",
+                "Execution-mode settings are supported only for projectx_topstep",
+            )
+        safe_targets = {"dry_run", "read_only"}
+        if allow_provider_api:
+            safe_targets.add("provider_api")
+        if target_mode not in safe_targets:
+            raise BrokerSwitchConflict(
+                "broker_execution_mode_target_invalid",
+                "The settings switch supports only dry_run and read_only",
+            )
+        token = f"mode:{profile_id}:{uuid4().hex}"
+        if not await self.store.acquire_lock(token):
+            raise BrokerSwitchConflict(
+                "broker_switch_in_progress",
+                "Another broker adapter or execution-mode change is in progress",
+            )
+        operation_id = f"bmode_{uuid4().hex}"
+        gate_created = False
+        keep_gate = False
+        staged = False
+        previous_persisted: str | None = None
+        previous_mode = ""
+        renewal_task: asyncio.Task[None] | None = None
+        lease_lost = asyncio.Event()
+        try:
+            if await self.store.read_gate() is not None:
+                raise BrokerSwitchConflict(
+                    "broker_switch_in_progress",
+                    "Another broker adapter or execution-mode gate is active",
+                )
+            profiles = await self.control.profiles()
+            if str(profiles.get("active_profile_id") or "") != profile_id:
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_profile_not_active",
+                    "projectx_topstep must be active before its execution mode can change",
+                )
+            state = _profile_state(profiles, profile_id)
+            if state is None:
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_profile_not_active",
+                    "Active projectx_topstep profile state is unavailable",
+                )
+            previous_mode = str(state.get("execution_mode") or "").strip()
+            if previous_mode not in {"dry_run", "read_only", "provider_api"}:
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_current_invalid",
+                    "The active broker did not expose a valid execution mode",
+                )
+            if previous_mode == "provider_api" and not allow_provider_api:
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_provider_api_active",
+                    "provider_api must be disarmed and exited through its dedicated maintenance flow",
+                )
+            if target_mode == "provider_api" and provider_activation_confirmation is None:
+                raise BrokerSwitchConflict(
+                    "broker_provider_activation_confirmation_required",
+                    "provider_api mode activation requires the exact configured scope",
+                )
+            if previous_mode == "provider_api" and target_mode != "provider_api":
+                provider_status = await self.control.provider_status()
+                if (
+                    provider_status.get("armed") is not False
+                    or provider_status.get("killSwitch") is not True
+                ):
+                    raise BrokerSwitchConflict(
+                        "broker_provider_deactivation_not_safe",
+                        "provider_api must be disarmed with the kill switch engaged before mode exit",
+                    )
+            if previous_mode == target_mode:
+                return {
+                    "profile_id": profile_id,
+                    "previous_execution_mode": previous_mode,
+                    "execution_mode": target_mode,
+                    "changed": False,
+                    "status": "already_active",
+                }
+            previous_persisted = await self.store.read_execution_mode(profile_id)
+            if previous_persisted is not None and previous_persisted != previous_mode:
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_changed",
+                    "Persisted execution mode does not match the active adapter",
+                )
+            gate = {
+                "operation_id": operation_id,
+                "operation_type": "execution_mode_change",
+                "profile_id": profile_id,
+                "previous_execution_mode": previous_mode,
+                "target_execution_mode": target_mode,
+                "previous_persisted_mode": previous_persisted,
+                "actor": actor,
+                "correlation_id": correlation_id,
+                "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            }
+            gate_created = await self.store.create_gate(gate)
+            if not gate_created:
+                raise BrokerSwitchConflict(
+                    "broker_switch_in_progress",
+                    "Another broker adapter or execution-mode gate is active",
+                )
+            renewal_task = asyncio.create_task(
+                self._renew_mode_lock(token, lease_lost),
+                name=f"broker-mode-lease:{operation_id}",
+            )
+            blockers = await self.control.current_preflight(profile_id)
+            if blockers:
+                raise BrokerSwitchConflict(blockers[0].code, blockers[0].message)
+            validation = await self.control.validate_execution_mode(
+                profile_id,
+                target_mode,
+                provider_activation_confirmation=provider_activation_confirmation,
+            )
+            if not bool(validation.get("valid")):
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_target_not_ready",
+                    "Execution-mode target validation failed",
+                )
+            if lease_lost.is_set():
+                raise BrokerSwitchConflict(
+                    "broker_switch_in_progress",
+                    "Execution-mode change lock lease was lost during validation",
+                )
+            if await self.store.read_execution_mode(profile_id) != previous_persisted:
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_changed",
+                    "Persisted execution mode changed during validation",
+                )
+            if not await self.store.compare_and_set_execution_mode(
+                profile_id, previous_persisted, target_mode
+            ):
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_changed",
+                    "Execution mode changed concurrently before staging",
+                )
+            staged = True
+            await self.control.restart("broker-runner")
+            await self.control.verify_execution_mode(profile_id, target_mode)
+            await self.control.refresh_dependents()
+            result = {
+                "profile_id": profile_id,
+                "previous_execution_mode": previous_mode,
+                "execution_mode": target_mode,
+                "changed": True,
+                "status": "completed",
+                "operation_id": operation_id,
+            }
+            if self.publish is not None:
+                await self.publish("broker.execution_mode.changed", result)
+            return result
+        except Exception as exc:
+            if isinstance(exc, BrokerSwitchConflict) and not staged:
+                raise
+            if staged:
+                try:
+                    if previous_persisted is None:
+                        restored = await self.store.compare_and_delete_execution_mode(
+                            profile_id, target_mode
+                        )
+                    else:
+                        restored = await self.store.compare_and_set_execution_mode(
+                            profile_id, target_mode, previous_persisted
+                        )
+                    if not restored:
+                        raise RuntimeError("execution-mode rollback CAS failed")
+                    await self.control.restart("broker-runner")
+                    await self.control.verify_execution_mode(profile_id, previous_mode)
+                    await self.control.refresh_dependents()
+                except Exception as rollback_exc:
+                    keep_gate = True
+                    raise BrokerSwitchConflict(
+                        "broker_execution_mode_manual_intervention",
+                        f"Execution-mode change {operation_id} failed and rollback requires manual intervention: {rollback_exc}",
+                    ) from exc
+            raise BrokerSwitchConflict(
+                "broker_execution_mode_change_failed",
+                (
+                    f"Execution-mode change failed and was rolled back: {exc}"
+                    if staged
+                    else f"Execution-mode change failed before staging: {exc}"
+                ),
+            ) from exc
+        finally:
+            if renewal_task is not None:
+                renewal_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await renewal_task
+            if gate_created and not keep_gate:
+                await self.store.clear_gate(operation_id)
+            await self.store.release_lock(token)
+
+    async def recover_execution_mode(self, operation_id: str) -> dict[str, Any]:
+        token = f"mode-recover:{operation_id}:{uuid4().hex}"
+        if not await self.store.acquire_lock(token):
+            raise BrokerSwitchConflict(
+                "broker_switch_in_progress",
+                "Another broker adapter or execution-mode change is in progress",
+            )
+        try:
+            gate = await self.store.read_gate()
+            if (
+                not isinstance(gate, Mapping)
+                or gate.get("operation_type") != "execution_mode_change"
+                or str(gate.get("operation_id") or "") != operation_id
+            ):
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_recovery_not_available",
+                    "No matching execution-mode recovery gate exists",
+                )
+            profile_id = str(gate.get("profile_id") or "")
+            previous_mode = str(gate.get("previous_execution_mode") or "")
+            target_mode = str(gate.get("target_execution_mode") or "")
+            previous_persisted = gate.get("previous_persisted_mode")
+            if previous_persisted is not None:
+                previous_persisted = str(previous_persisted)
+            current_persisted = await self.store.read_execution_mode(profile_id)
+            if current_persisted == target_mode:
+                if previous_persisted is None:
+                    restored = await self.store.compare_and_delete_execution_mode(
+                        profile_id, target_mode
+                    )
+                else:
+                    restored = await self.store.compare_and_set_execution_mode(
+                        profile_id, target_mode, previous_persisted
+                    )
+                if not restored:
+                    raise BrokerSwitchConflict(
+                        "broker_execution_mode_changed",
+                        "Execution-mode recovery CAS failed",
+                    )
+            elif current_persisted != previous_persisted:
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_changed",
+                    "Persisted execution mode no longer matches the failed operation",
+                )
+            await self.control.restart("broker-runner")
+            await self.control.verify_execution_mode(profile_id, previous_mode)
+            await self.control.refresh_dependents()
+            if not await self.store.clear_gate(operation_id):
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_recovery_gate_changed",
+                    "Execution-mode recovery completed but its gate changed concurrently",
+                )
+            result = {
+                "profile_id": profile_id,
+                "previous_execution_mode": target_mode,
+                "execution_mode": previous_mode,
+                "changed": True,
+                "status": "recovered",
+                "operation_id": operation_id,
+            }
+            if self.publish is not None:
+                await self.publish("broker.execution_mode.recovered", result)
+            return result
+        finally:
+            await self.store.release_lock(token)
+
+    async def _renew_mode_lock(self, token: str, lease_lost: asyncio.Event) -> None:
+        while True:
+            await asyncio.sleep(30.0)
+            if not await self.store.renew_lock(token):
+                lease_lost.set()
+                return
 
     async def validate(self, target: str) -> dict[str, Any]:
         profiles = await self.control.profiles()
@@ -539,6 +897,12 @@ def _blocker(code: str, source: str, message: str, details: Mapping[str, Any] | 
 
 def _profile_state(payload: Mapping[str, Any], target: str) -> Mapping[str, Any] | None:
     return next((item for item in payload.get("profiles") or [] if str(item.get("profile_id") or "") == target), None)
+
+
+def _manifest_execution_mode(payload: Mapping[str, Any]) -> str:
+    capabilities = payload.get("capabilities")
+    native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
+    return str(native.get("executionMode") or "").strip() if isinstance(native, Mapping) else ""
 
 
 def _profile_blockers(state: Mapping[str, Any] | None, target: str) -> list[BrokerSwitchBlocker]:

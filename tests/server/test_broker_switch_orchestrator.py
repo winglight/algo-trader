@@ -11,6 +11,7 @@ from ati_shared_sdk.common.broker_switch import (
 )
 from src.server.broker_switch import (
     BrokerAdapterSwitchOrchestrator,
+    BrokerSwitchConflict,
     HttpBrokerSwitchControl,
 )
 
@@ -23,6 +24,7 @@ class _Store:
         self.current = None
         self.lock = None
         self.idempotency = {}
+        self.execution_modes = {}
 
     async def read_selection(self): return self.selection
     async def acquire_lock(self, token):
@@ -56,6 +58,14 @@ class _Store:
     async def release_idempotency(self, key, target, operation_id):
         if self.idempotency.get(key) != (operation_id, target): return False
         self.idempotency.pop(key, None); return True
+    async def read_execution_mode(self, profile_id):
+        return self.execution_modes.get(profile_id)
+    async def compare_and_set_execution_mode(self, profile_id, previous, target):
+        if self.execution_modes.get(profile_id) != previous: return False
+        self.execution_modes[profile_id] = target; return True
+    async def compare_and_delete_execution_mode(self, profile_id, expected):
+        if self.execution_modes.get(profile_id) != expected: return False
+        self.execution_modes.pop(profile_id, None); return True
 
 
 class _Control:
@@ -110,6 +120,44 @@ class _Control:
             raise RuntimeError("dependent refresh failed")
 
 
+class _ModeControl(_Control):
+    def __init__(self, *, fail_refresh_once=False) -> None:
+        super().__init__(fail_refresh_once=fail_refresh_once)
+        self.mode = "dry_run"
+        self.validated_modes = []
+        self.provider_confirmations = []
+        self.verified_modes = []
+        self.provider_state = {"armed": False, "killSwitch": True}
+
+    async def profiles(self):
+        return {
+            "active_profile_id": "projectx_topstep",
+            "profiles": [
+                {
+                    "profile_id": "projectx_topstep",
+                    "enabled": True,
+                    "installed": True,
+                    "configured": True,
+                    "execution_mode": self.mode,
+                }
+            ],
+        }
+
+    async def validate_execution_mode(
+        self, profile_id, target_mode, *, provider_activation_confirmation=None
+    ):
+        self.validated_modes.append((profile_id, target_mode))
+        self.provider_confirmations.append(provider_activation_confirmation)
+        return {"valid": True}
+
+    async def provider_status(self):
+        return dict(self.provider_state)
+
+    async def verify_execution_mode(self, profile_id, expected_mode):
+        self.verified_modes.append((profile_id, expected_mode))
+        self.mode = expected_mode
+
+
 async def _wait_terminal(store: _Store, operation_id: str, orchestrator=None):
     for _ in range(100):
         operation = store.operations[operation_id]
@@ -141,6 +189,179 @@ async def test_switch_success_is_serialized_and_releases_gate() -> None:
     assert control.restarts == ["broker-runner"]
     assert control.verified == ["alpaca_paper"]
     assert [item[0] for item in events][-1] == "broker.adapter.changed"
+
+
+@pytest.mark.asyncio
+async def test_projectx_execution_mode_change_is_gated_persisted_and_verified() -> None:
+    store, control, events = _Store(), _ModeControl(), []
+    store.selection = "projectx_topstep"
+    orchestrator = BrokerAdapterSwitchOrchestrator(
+        store=store,
+        control=control,
+        publish=lambda event, payload: _capture(events, event, payload),
+    )
+
+    result = await orchestrator.change_execution_mode(
+        profile_id="projectx_topstep",
+        target_mode="read_only",
+        actor="tester",
+        correlation_id="corr-mode-1",
+    )
+
+    assert result["status"] == "completed"
+    assert result["execution_mode"] == "read_only"
+    assert store.execution_modes == {"projectx_topstep": "read_only"}
+    assert store.gate is None
+    assert store.lock is None
+    assert control.validated_modes == [("projectx_topstep", "read_only")]
+    assert control.verified_modes == [("projectx_topstep", "read_only")]
+    assert control.restarts == ["broker-runner"]
+    assert events[-1][0] == "broker.execution_mode.changed"
+
+
+@pytest.mark.asyncio
+async def test_projectx_execution_mode_failure_restores_env_default() -> None:
+    store, control = _Store(), _ModeControl(fail_refresh_once=True)
+    store.selection = "projectx_topstep"
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    with pytest.raises(Exception) as exc_info:
+        await orchestrator.change_execution_mode(
+            profile_id="projectx_topstep",
+            target_mode="read_only",
+            actor="tester",
+            correlation_id="corr-mode-2",
+        )
+
+    assert getattr(exc_info.value, "code", None) == "broker_execution_mode_change_failed"
+    assert store.execution_modes == {}
+    assert store.gate is None
+    assert store.lock is None
+    assert control.restarts == ["broker-runner", "broker-runner"]
+    assert control.verified_modes == [
+        ("projectx_topstep", "read_only"),
+        ("projectx_topstep", "dry_run"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_projectx_execution_mode_conflict_after_staging_is_rolled_back() -> None:
+    class _ConflictControl(_ModeControl):
+        async def verify_execution_mode(self, profile_id, expected_mode):
+            if expected_mode == "read_only":
+                raise BrokerSwitchConflict(
+                    "broker_execution_mode_target_not_ready",
+                    "target mode changed during restart",
+                )
+            await super().verify_execution_mode(profile_id, expected_mode)
+
+    store, control = _Store(), _ConflictControl()
+    store.selection = "projectx_topstep"
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    with pytest.raises(BrokerSwitchConflict) as exc_info:
+        await orchestrator.change_execution_mode(
+            profile_id="projectx_topstep",
+            target_mode="read_only",
+            actor="tester",
+            correlation_id="corr-mode-conflict",
+        )
+
+    assert exc_info.value.code == "broker_execution_mode_change_failed"
+    assert store.execution_modes == {}
+    assert store.gate is None
+    assert store.lock is None
+    assert control.restarts == ["broker-runner", "broker-runner"]
+    assert control.verified_modes == [("projectx_topstep", "dry_run")]
+
+
+@pytest.mark.asyncio
+async def test_projectx_provider_mode_requires_separate_scope_and_starts_disarmed() -> None:
+    store, control = _Store(), _ModeControl()
+    store.selection = "projectx_topstep"
+    control.mode = "read_only"
+    confirmation = {
+        "account": "TOPSTEP-123",
+        "contractId": "CON.F.US.MNQ.U26",
+        "templateHash": "sha256:test",
+        "quantity": 1,
+        "localDeviceId": "mac-mini-local-1",
+        "confirm": True,
+    }
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    result = await orchestrator.change_execution_mode(
+        profile_id="projectx_topstep",
+        target_mode="provider_api",
+        actor="tester",
+        correlation_id="corr-provider-mode",
+        allow_provider_api=True,
+        provider_activation_confirmation=confirmation,
+    )
+
+    assert result["execution_mode"] == "provider_api"
+    assert store.execution_modes["projectx_topstep"] == "provider_api"
+    assert control.provider_confirmations == [confirmation]
+    assert control.verified_modes == [("projectx_topstep", "provider_api")]
+
+
+@pytest.mark.asyncio
+async def test_projectx_provider_mode_cannot_exit_while_armed() -> None:
+    store, control = _Store(), _ModeControl()
+    store.selection = "projectx_topstep"
+    store.execution_modes["projectx_topstep"] = "provider_api"
+    control.mode = "provider_api"
+    control.provider_state = {"armed": True, "killSwitch": False}
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    with pytest.raises(Exception) as exc_info:
+        await orchestrator.change_execution_mode(
+            profile_id="projectx_topstep",
+            target_mode="read_only",
+            actor="tester",
+            correlation_id="corr-provider-exit",
+            allow_provider_api=True,
+        )
+
+    assert getattr(exc_info.value, "code", None) == "broker_provider_deactivation_not_safe"
+    assert control.restarts == []
+
+
+@pytest.mark.asyncio
+async def test_execution_mode_manual_intervention_keeps_gate_until_controlled_recovery() -> None:
+    class _ManualRecoveryControl(_ModeControl):
+        def __init__(self) -> None:
+            super().__init__(fail_refresh_once=True)
+            self.fail_previous_verify = True
+
+        async def verify_execution_mode(self, profile_id, expected_mode):
+            if expected_mode == "dry_run" and self.fail_previous_verify:
+                raise RuntimeError("previous mode is not ready")
+            await super().verify_execution_mode(profile_id, expected_mode)
+
+    store, control = _Store(), _ManualRecoveryControl()
+    store.selection = "projectx_topstep"
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    with pytest.raises(Exception) as exc_info:
+        await orchestrator.change_execution_mode(
+            profile_id="projectx_topstep",
+            target_mode="read_only",
+            actor="tester",
+            correlation_id="corr-manual-mode",
+        )
+
+    assert getattr(exc_info.value, "code", None) == "broker_execution_mode_manual_intervention"
+    assert store.gate is not None
+    operation_id = store.gate["operation_id"]
+    control.fail_previous_verify = False
+
+    result = await orchestrator.recover_execution_mode(operation_id)
+
+    assert result["status"] == "recovered"
+    assert result["execution_mode"] == "dry_run"
+    assert store.gate is None
+    assert store.execution_modes == {}
 
 
 @pytest.mark.asyncio

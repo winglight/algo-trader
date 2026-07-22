@@ -424,6 +424,56 @@
 - `next_bar_open` 成交必须使用入场前最后一根已完成 K 线的 ATR；不得使用入场 K 线尚未完成的 High/Low 计算初始 SL/TP。
 - 模板编辑器中每个启用的 EE rule 必须展示后端生成的激活条件和价格计算摘要；前端仅展示该摘要，不复制 EE 业务公式。
 
+## 9.4 Prop Firm 模板、费用与 ProjectX dry-run 协议
+
+- Shared SDK 统一提供版本化 `SpecTemplate`、`TaskTemplate`、`FeeProfile`；Cloud 与本地主程序必须使用同一份协议和内容 hash。
+- 首版模板 ID：
+  - `run_template.default`
+  - `run_template.topstep_50k_combine`
+  - `run_template.alpaca_us_equity_paper`
+  - `fee_profile.topstepx.2026_07_20`
+  - `fee_profile.alpaca_us_equity_paper.2026_06`
+- Risk/EE 模板 materialize 后只能包含通用 `risk.v2` / `ee.v2` rule type；provider 名称只能出现在模板元数据或普通参数值中。
+- Backtest/Simulation 创建任务时由 Strategy Studio 后端原子 materialize task template，设置 execution、Risk/EE、instrument policy、fee、Monte Carlo、report 与 optimization 默认值。前端不得复制模板业务逻辑。
+- fee profile 或 product rate 未知时必须拒绝任务/订单；禁止按 0 费用执行。Backtest、Simulation 和本地 dry-run 使用同一个 shared Fee Engine。
+- Prop Firm 报告必须包含 deterministic firm requirement 结论、hard/session/objective 状态、MC outcome 概率、分位数和月度目标成功率优化方向。缺少 intraday equity path 时报告为 `blocked`，不得虚构 MLL 概率。
+- Broker Runner 内建 profile `projectx_topstep`，其配置使用 `BROKER_RUNNER_PROJECTX_` namespace。`execution_mode` 只能取：
+  - `dry_run`：本地 account/order/fill/fee/risk state；不调用 provider Order/Position/Account API。
+  - `read_only`：只读取 provider snapshot/stream；拒绝下单；不得生成本地模拟成交。
+  - `provider_api`：真实 provider 订单；必须经过后续人工 activation gate。
+- 三种模式均已实现，但使用不同安全入口：普通设置开关只能在 `dry_run` 与 `read_only` 之间切换；`provider_api` 必须使用独立的管理员模式激活 operation，启动后仍保持 disarmed + kill-switch engaged，再由人工精确确认 scope 后 arm。任一模式初始化失败都必须 fail closed，不得回退到 dry-run。
+- Topstep 50K dry-run 首版只允许 `FUT:MNQ`，最大 `5 mini equivalent`；手续费按 MNQ `$1.22` round-turn/contract；MLL 实时使用包含未实现 PnL 和费用的 equity，日终 balance 才抬升 floor。
+- Topstep session 使用 `America/Chicago`：15:05 起阻断增加风险的订单，15:08 起本地 emergency flatten，17:00 重新开市；事件与状态仍以 UTC 持久化。
+- dry-run 状态采用带 schema/adapter/mode/account/fee identity 的原子本地快照。损坏或身份不匹配必须 halt；reset 需要显式 `confirm=true`。
+- Broker Runner 新增：
+  - `GET /broker/dry-run/report`
+  - `POST /broker/dry-run/reset`，body 为 `{ "confirm": true }`
+  - `GET /broker/read-only/report`
+  - `POST /broker/profiles/{profile_id}/execution-mode/validate`（只探测，不持久化；`provider_api` 需要独立精确 scope confirmation）
+  - `GET /broker/provider/status`
+  - `POST /broker/provider/arm`
+  - `POST /broker/provider/kill-switch`
+  - `POST /broker/provider/flatten`
+  - `POST /broker/provider/partial-close`
+  - `POST /broker/orders/{order_id}/modify`
+  - `/broker/profiles` 安全投影增加 `execution_mode` 与 `dry_run`，不得暴露 provider credential 或 capability native secret。
+- `projectx_topstep` 的 OrderResult/TradeUpdate 必须保持 `adapter_id=projectx_topstep`，并在安全 metadata 中记录 `executionMode=dry_run` 与 fee profile；provider order ID 在 dry-run 中不得伪造。
+- ProjectX `read_only` 必须使用显式 account selector、API base URL、username/API key 和 `market_data_mode=provider_read_only`。认证 token 不得进入 manifest、report、日志或前端投影。
+- `read_only` 启动顺序为 authenticate → exact account selection → exact active MNQ resolution → REST reconciliation → user/market SignalR subscribe。SignalR 重连后必须先重新拉取 REST snapshot，再恢复订阅。
+- active MNQ 解析必须同时校验 `symbolId=F.US.MNQ`、`activeContract=true`、name root、tick size `0.25` 和 tick value `0.5`；换月时有多个 active match 必须要求显式 contract ID，禁止本地猜测。
+- `read_only` 的 place/cancel/modify/close 等 mutation 必须返回稳定的 `read_only_mode`，不得创建本地模拟订单，也不得调用 provider mutation endpoint。
+- Phase 3 真实环境验收使用 `scripts/validation/projectx_read_only_soak.py`。工具只能访问 loopback Broker Runner，不能接收 provider credential 或调用 mutation；必须持续校验 active profile/mode/connection、active MNQ 元数据、初始 reconciliation 新鲜度、未解释差异为零、本地模拟订单为零以及 provider mutation count 为零。证据只能保存账户/合约加盐指纹和统计值。需要验证重启恢复时必须显式使用正数 `--restart-grace-seconds` 与 `--require-restart`；只有观察到新 `connected_since`/reconciliation 代际且更新后的 REST snapshot 时间更晚才算成功。TopstepX UI 对照仍是独立人工证据，不能由同源 REST snapshot 替代。
+- ProjectX execution mode 使用 Redis key `broker_runner:execution_mode:{profile_id}` 持久化，并在 Broker Runner 构造 profile registry 之前应用；非法或不支持的持久化值必须阻止启动。
+- 主 API 的安全模式入口为 `POST /runtime/broker-adapters/{adapter_id}/execution-mode`。请求只能指定 `dry_run|read_only` 且必须 `confirm=true`；流程顺序为：获取全局 broker switch lock、建立 side-effect gate、验证当前/目标均为空仓无挂单、目标只读探测、CAS 持久化、watchdog 重启、manifest mode 校验、刷新依赖服务。失败时回滚原模式。
+- `provider_api` 模式只能通过 `POST /runtime/broker-adapters/{adapter_id}/provider-api/activate` 进入，并精确确认 account、active MNQ contract、template hash、quantity=1 和 local device id。退出使用 `.../provider-api/deactivate`，且必须先 disarm 并保持 kill switch engaged。普通 dry-run UI switch 永远不能进入或退出 `provider_api`。
+- execution-mode 回滚自身失败时必须保留 side-effect gate；管理员使用 `POST /runtime/broker-execution-mode-changes/{operation_id}/recover` 恢复 previous mode、重启并验证后，系统才可清除 gate。
+- `provider_api` 首版只允许单账户、已确认 active MNQ、DAY、单笔/最大净仓位 1 micro。所有新订单必须有 1–64 字符唯一 `client_order_id`；下单前先按 `customTag` 对账，mutation 只发送一次，连接不确定结果只允许查询恢复、禁止自动重发。已知 provider rejection 必须返回 `provider_operation_rejected`，不能错误归类为断线重试。
+- provider adapter 启动必须验证并归档 flat dry-run state，校验 provider account/contract/template/equity floor，并保持 disarmed。人工 arm 前还必须确认 provider 无持仓/挂单且存在当前 quote。
+- `GET /broker/provider/status` 在 `provider_api` 模式下可投影当前 MNQ bid/ask/last/timestamp，用于本机 canary 防止提交 marketable/stale 限价；不得包含 token、API key 或 provider credential。
+- Phase 4 真实 mutation 验收使用 `scripts/validation/projectx_provider_canary.py`。默认 `preflight` 只允许 loopback GET 且不得接收 mutation scope。`execute-limit-canary` 必须读取权限为 `0400/0600` 的 exact-scope JSON，并同时校验 account、active contract、template hash、local device、quantity=1、唯一 client ID、明确真实风险确认、quote age≤5 秒、MNQ tick 对齐、距盘口 20–99 ticks 和 `09:30–14:29 America/Chicago` 窗口。固定流程为 exact arm → 单次 bracket limit → 向远离盘口方向 modify 1 tick → cancel → fill check → finally kill switch → flat/no-open-order verification；mutation 禁止自动重发，任意本地异常也不能跳过 kill-switch cleanup。证据只能保存 scope/order 加盐指纹和安全统计。该工具的实现和伪 provider 测试不构成真实 mutation 授权或真实账户验收通过。
+- provider 实时风险使用 provider account + position + ProjectX quote 计算 equity；进入 MLL `$150` liquidation buffer、触发 hard breach 或到 15:08 CT 时自动 engage kill switch、撤单并强平。15:05 CT 后禁止增加风险；stale quote、非 MNQ、quantity>1、非 DAY、未知合约或无法计算风险均拒绝新开仓。
+- 通用 EE runtime 支持 `emergency_exit.account_risk_intent`，由 `EEContext.accountRiskExitIntent` 显式触发；它仍是通用 EE rule，不包含 provider 专用判断。
+
 ## 10. PnL Calendar 验收口径
 以下验收点用于 PnL Calendar 页面与 Trade Log 模块的交付验收，验收时需注明使用的环境、策略 ID、日期区间与用户/账户身份，确保可复现。
 

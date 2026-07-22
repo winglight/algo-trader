@@ -81,6 +81,24 @@ async def test_store_enforces_lock_gate_cas_and_idempotency() -> None:
     assert await store.compare_and_set_selection("ibkr_paper", "alpaca_paper") is False
     assert await store.compare_and_set_selection("sim", "alpaca_paper") is True
 
+    assert await store.read_execution_mode("projectx_topstep") is None
+    assert await store.compare_and_set_execution_mode(
+        "projectx_topstep", None, "dry_run"
+    ) is True
+    assert await store.read_execution_mode("projectx_topstep") == "dry_run"
+    assert await store.compare_and_set_execution_mode(
+        "projectx_topstep", None, "read_only"
+    ) is False
+    assert await store.compare_and_set_execution_mode(
+        "projectx_topstep", "dry_run", "read_only"
+    ) is True
+    assert await store.compare_and_delete_execution_mode(
+        "projectx_topstep", "dry_run"
+    ) is False
+    assert await store.compare_and_delete_execution_mode(
+        "projectx_topstep", "read_only"
+    ) is True
+
     gate = {"operation_id": "op-1", "correlation_id": "corr-1"}
     assert await store.create_gate(gate) is True
     assert await store.create_gate(gate) is False
