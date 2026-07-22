@@ -639,7 +639,10 @@ class StrategySpecService:
             )
         if latest_at is None or latest_at <= processed_at:
             return False
-        return latest_at + interval > now
+        # Ignore exactly one newer bar only while that bar is still open.  If
+        # the gap is larger than one interval, at least one closed bar between
+        # processed_at and latest_at is pending and the runtime must catch up.
+        return latest_at - processed_at <= interval and latest_at + interval > now
 
     @classmethod
     def _history_snapshot_update_due(
@@ -9381,8 +9384,8 @@ class StrategySpecService:
                 await self._persist_subscription_recovery_state(
                     latest,
                     self._subscription_recovery_payload(
-                        status=_SUBSCRIPTION_RECOVERY_RECOVERED,
-                        reason="forced_recovery_completed_without_snapshot",
+                        status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
+                        reason="forced_recovery_requested_without_snapshot",
                         subscription_ids=subscription_ids,
                     ),
                 )
@@ -9422,11 +9425,11 @@ class StrategySpecService:
             await self._persist_subscription_recovery_state(
                 deployment,
                 self._subscription_recovery_payload(
-                    status=_SUBSCRIPTION_RECOVERY_RECOVERED,
+                    status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
                     reason=(
-                        "subscription_restart_completed"
+                        "subscription_restart_requested_waiting_for_data"
                         if force_existing
-                        else "missing_subscription_attach_completed"
+                        else "missing_subscription_attach_requested_waiting_for_data"
                     ),
                     subscription_ids=subscription_ids,
                 ),
@@ -9603,6 +9606,40 @@ class StrategySpecService:
             else:
                 self._queue_market_data_subscription_recovery(deployment)
 
+        if (
+            subscription_snapshots_available
+            and self._deployment_market_data_subscriptions_current(
+                deployment,
+                snapshots=subscription_snapshots,
+                history_snapshots=history_snapshots,
+            )
+        ):
+            recovery_state = self._subscription_recovery_state_for_deployment(deployment)
+            recovery_status = str(
+                recovery_state.get("status") or _SUBSCRIPTION_RECOVERY_NONE
+            ).strip()
+            if recovery_status not in {
+                _SUBSCRIPTION_RECOVERY_NONE,
+                _SUBSCRIPTION_RECOVERY_RECOVERED,
+            }:
+                subscription_ids = [
+                    subscription_id
+                    for binding in list(deployment.get("subscription_bindings") or [])
+                    if isinstance(binding, Mapping)
+                    for subscription_id in [
+                        self._canonical_market_data_subscription_id(binding)
+                    ]
+                    if subscription_id
+                ]
+                deployment = await self._persist_subscription_recovery_state(
+                    deployment,
+                    self._subscription_recovery_payload(
+                        status=_SUBSCRIPTION_RECOVERY_RECOVERED,
+                        reason="runtime_snapshot_confirmed_current",
+                        subscription_ids=subscription_ids,
+                    ),
+                )
+
         subscription_rows, deployment_rows, runtime_rows, signal_rows, risk_rows, order_rows = (
             await runtime_events_future
         )
@@ -9772,6 +9809,11 @@ class StrategySpecService:
                 "processed_update_due",
                 "pushedAt",
                 "pushed_at",
+                "recoveryMessage",
+                "recoveryNextAllowedAt",
+                "recoveryReason",
+                "recoveryStatus",
+                "recoveryUpdatedAt",
                 "refreshedAt",
                 "refreshed_at",
                 "stalenessSeconds",
