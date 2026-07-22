@@ -453,6 +453,38 @@ def test_watchdog_remains_active_during_offline_license_grace(monkeypatch) -> No
     assert snapshot["license_state"] == "grace_offline"
 
 
+def test_redis_failure_suspends_business_watchdog_but_keeps_bootstrap_restarts(
+    monkeypatch,
+) -> None:
+    class _UnavailableManager:
+        def snapshot(self):
+            raise ConnectionError("redis unavailable")
+
+        def is_service_allowed(self, *_args, **_kwargs):
+            raise ConnectionError("redis unavailable")
+
+    monkeypatch.setattr(
+        service_watchdog.LocalLicenseManager,
+        "default",
+        lambda: _UnavailableManager(),
+    )
+
+    suspended, snapshot = service_watchdog._license_suspends_service_watchdog()
+    assert suspended is True
+    assert snapshot["license_state"] == "unavailable"
+
+    api_target = service_watchdog.ServiceTarget(
+        name="api",
+        health_url="http://backend:8000/healthz",
+    )
+    orders_target = service_watchdog.ServiceTarget(
+        name="orders",
+        health_url="http://orders:8101/healthz",
+    )
+    assert service_watchdog._license_allows_target_restart(api_target) is True
+    assert service_watchdog._license_allows_target_restart(orders_target) is False
+
+
 def test_cloud_watchdog_targets_skip_local_license_enforcement(monkeypatch) -> None:
     class _UnexpectedManager:
         def snapshot(self):

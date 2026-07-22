@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from ati_shared_sdk.common.license_state import LocalLicenseManager
+from tests.license_redis import make_license_manager
 from src.server.market_data import (
     MarketDataSubscriptionConfig,
     MarketDataSubscriptionResponse,
@@ -108,13 +109,14 @@ class _FakeLatestPriceClient:
 
 
 def _license_manager_with_market_data(tmp_path) -> LocalLicenseManager:
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = make_license_manager(str(tmp_path))
     state = manager.load_state()
     state["license_state"] = "active"
     state["allowed_services"] = ["market_data"]
+    now = datetime.now(timezone.utc)
     state["runtime_lease"] = {
-        "expires_at": "2026-07-01T00:00:00+00:00",
-        "offline_hard_deadline_at": "2026-07-01T00:00:00+00:00",
+        "expires_at": (now + timedelta(hours=1)).isoformat(),
+        "offline_hard_deadline_at": (now + timedelta(days=1)).isoformat(),
     }
     manager.save_state(state)
     return manager

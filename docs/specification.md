@@ -253,6 +253,7 @@
 
 ## 8.1 云端订阅授权与本地运行控制
 - ATI 云端授权平台负责账号、订阅、试用、环境绑定、EULA 记录、通知与管理员授权；本地运行时不直接依赖 Stripe，而是依赖云端签发的短期运行租约（runtime lease）。
+- 本地授权状态、安装密钥、环境绑定、Cloud session/runtime token 与 runtime lease 只能持久化到 Redis 的固定协议 key `license:local-runtime:state:local`；该 key 与 365 天 TTL 必须由共享 SDK 的代码常量定义，禁止通过环境变量或部署配置改写，也禁止写入 `data/`、`logs/`、源码目录或其他磁盘文件或从历史文件恢复。TTL 在 Redis 读取（`GETEX`）、心跳和任何状态更新（带 `EX` 的 `SET`）时滑动续期；Redis 不可用或状态缺少 `install_secret` 时必须 fail closed，不得启用文件或其他缓存兜底。
 - 云端平台代码必须保持独立项目结构：`cloud/backend` 为 Cloudflare Workers 后端，`cloud/frontend` 为 Cloudflare Pages 前端；不得继续与本地 `src/server` 或本地 `frontend` 混部部署。
 - 授权控制必须同时落在三个位置：
   - 服务注册发现前：服务写入 `services:registry` 前必须通过本地 `license-agent` 授权检查；未授权服务不得注册。
