@@ -46,7 +46,10 @@ from ati_shared_sdk.common.schemas import (
     build_subscription_item_id,
     compute_strategy_spec_hash,
 )
-from ati_shared_sdk.common.risk_ee_spec import validate_strategy_spec_risk_ee
+from ati_shared_sdk.common.risk_ee_spec import (
+    resolve_ee_rule_semantic,
+    validate_strategy_spec_risk_ee,
+)
 from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule
 from ati_shared_sdk.common.strategy_runtime_simulation import (
     RuntimeSimulationDecision,
@@ -2747,13 +2750,11 @@ class StrategySpecService:
         enabled = StrategySpecService._mapping_or_attr(rule, "enabled")
         if enabled is False:
             return False
-        rule_id = str(StrategySpecService._mapping_or_attr(rule, "rule_id", "ruleId") or "")
         rule_type = str(StrategySpecService._mapping_or_attr(rule, "type") or "")
         mode = str(params.get("mode") or "").strip()
         unit = str(params.get("unit") or "").strip()
         return (
-            rule_id == "hard_stop.atr_multiple"
-            or mode in {"atr", "atr_multiple", "trail_atr", "trailing_atr"}
+            mode in {"atr", "atr_multiple", "trail_atr", "trailing_atr"}
             or unit == "atr"
             or rule_type in {"atr", "trail_atr", "trailing_atr"}
         )
@@ -5243,8 +5244,6 @@ class StrategySpecService:
             rule_type = str(
                 rule.get("type")
                 or rule.get("ruleType")
-                or rule.get("rule_id")
-                or rule.get("ruleId")
                 or ""
             ).strip()
             if rule_type != "daily_trade_limit":
@@ -5256,8 +5255,11 @@ class StrategySpecService:
                 max_trades = 0
             if max_trades <= 0:
                 continue
+            rule_id = str(rule.get("ruleId") or rule.get("rule_id") or "").strip()
+            if not rule_id:
+                continue
             return {
-                "ruleId": str(rule.get("ruleId") or rule.get("rule_id") or "daily_trade_limit.default"),
+                "ruleId": rule_id,
                 "type": "daily_trade_limit",
                 "scope": "preEntry",
                 "params": dict(params),
@@ -5855,6 +5857,7 @@ class StrategySpecService:
                     },
                 )
                 continue
+            configured_daily_trade_rule = self._resolve_daily_trade_limit_rule(effective_spec)
             try:
                 daily_trade_limit = await self._evaluate_daily_trade_limit(
                     deployment=deployment,
@@ -5878,7 +5881,7 @@ class StrategySpecService:
                     payload={
                         **risk_payload,
                         "riskDecision": "ERROR",
-                        "ruleId": "daily_trade_limit.default",
+                        "ruleId": configured_daily_trade_rule.get("ruleId") if configured_daily_trade_rule else None,
                         "reason": str(exc),
                     },
                 )
@@ -7445,7 +7448,7 @@ class StrategySpecService:
         next_rules["position"] = [
             *position_rules,
             {
-                "ruleId": "max_symbol_position.default",
+                "ruleId": f"rule-{sum(len(items) for items in next_rules.values() if isinstance(items, list)) + 1}",
                 "type": "max_symbol_position",
                 "enabled": True,
                 "params": {"maxSymbolPosition": max_open},
@@ -7729,17 +7732,18 @@ class StrategySpecService:
         for rule in cls._mapping_list(rules.get(group)):
             if rule.get("enabled") is False:
                 continue
-            if rule.get("type") == rule_type or str(rule.get("ruleId") or "").startswith(rule_type):
+            if rule.get("type") == rule_type:
                 return cls._mapping(rule.get("params"))
         return {}
 
     @classmethod
-    def _ee_rule_params(cls, spec: Mapping[str, Any], layer: str, rule_id: str) -> Mapping[str, Any]:
+    def _ee_rule_params(cls, spec: Mapping[str, Any], layer: str, semantic: str) -> Mapping[str, Any]:
         strategy = cls._mapping(spec.get("strategyEESpec"))
         layers = cls._mapping(strategy.get("layers"))
         for rule in cls._mapping_list(layers.get(layer)):
-            if rule.get("ruleId") == rule_id:
-                return cls._mapping(rule.get("params"))
+            params = cls._mapping(rule.get("params"))
+            if resolve_ee_rule_semantic(rule.get("type"), params) == semantic:
+                return params
         return {}
 
     @staticmethod
@@ -7841,7 +7845,7 @@ class StrategySpecService:
         allowed = "/".join(str(item) for item in allowed_order_types) if isinstance(allowed_order_types, list) else cls._runtime_rule_value(defaults.get("orderType") or current.get("orderType"))
         return [
             f"schema {current.get('schemaVersion') or 'order.v1'}",
-            f"id {current.get('id') or current.get('orderSpecId') or '-'}",
+            f"id {current.get('orderSpecId') or current.get('id') or '-'}",
             f"entry {cls._runtime_rule_value(entry.get('mode') or defaults.get('entryMode'))}",
             f"exit {cls._runtime_rule_value(exit_spec.get('mode') or defaults.get('exitMode') or defaults.get('orderType'))}",
             f"allowed {allowed or '-'}",
@@ -7948,7 +7952,7 @@ class StrategySpecService:
         rules = dict(cls._mapping(current.get("rules")))
         next_group: list[Any] = []
         for rule in cls._mapping_list(rules.get(group)):
-            if rule.get("type") == rule_type or str(rule.get("ruleId") or "").startswith(rule_type):
+            if rule.get("type") == rule_type:
                 next_group.append({**dict(rule), "params": {**dict(cls._mapping(rule.get("params"))), **dict(params)}})
             else:
                 next_group.append(dict(rule))
@@ -7961,7 +7965,7 @@ class StrategySpecService:
         cls,
         spec: Mapping[str, Any],
         layer: str,
-        rule_id: str,
+        semantic: str,
         params: Mapping[str, Any],
     ) -> dict[str, Any]:
         current = dict(spec)
@@ -7969,8 +7973,17 @@ class StrategySpecService:
         layers = dict(cls._mapping(strategy.get("layers")))
         next_layer: list[Any] = []
         for rule in cls._mapping_list(layers.get(layer)):
-            if rule.get("ruleId") == rule_id:
-                next_layer.append({**dict(rule), "params": {**dict(cls._mapping(rule.get("params"))), **dict(params)}})
+            current_params = cls._mapping(rule.get("params"))
+            if resolve_ee_rule_semantic(rule.get("type"), current_params) == semantic:
+                next_layer.append(
+                    {
+                        **dict(rule),
+                        "params": {
+                            **dict(current_params),
+                            **dict(params),
+                        },
+                    }
+                )
             else:
                 next_layer.append(dict(rule))
         layers[layer] = next_layer
@@ -8015,8 +8028,13 @@ class StrategySpecService:
             ee["strategyEESpec"] = strategy
         if editable.ee.hard_stop_value is not None:
             fixed_stop = cls._ee_rule_params(ee, "risk", "hard_stop.fixed_points")
-            rule_id = "hard_stop.fixed_points" if fixed_stop else "hard_stop.atr_multiple"
-            ee = cls._update_ee_rule_params(ee, "risk", rule_id, {"value": editable.ee.hard_stop_value})
+            semantic = "hard_stop.fixed_points" if fixed_stop else "hard_stop.atr_multiple"
+            ee = cls._update_ee_rule_params(
+                ee,
+                "risk",
+                semantic,
+                {"value": editable.ee.hard_stop_value},
+            )
         if editable.ee.take_profit_rr is not None:
             ee = cls._update_ee_rule_params(ee, "profit", "take_profit.rr", {"rr": editable.ee.take_profit_rr})
         if editable.ee.break_even_monitor_timeframe is not None:

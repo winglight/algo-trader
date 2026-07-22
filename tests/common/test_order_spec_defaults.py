@@ -1,7 +1,15 @@
 from __future__ import annotations
 
 from ati_shared_sdk.common.risk_ee_spec import build_default_order_spec
-from ati_shared_sdk.common.schemas import OrderSpec, SimulationSpec
+import pytest
+from pydantic import ValidationError
+
+from ati_shared_sdk.common.schemas import (
+    OrderSpec,
+    SimulationSpec,
+    StrategySpecDocument,
+    is_opaque_strategy_spec_identity,
+)
 from src.risk_service.config import load_risk_service_settings
 
 
@@ -9,6 +17,7 @@ def test_default_order_spec_includes_exit_protection_runner_contract() -> None:
     spec = build_default_order_spec()
 
     assert spec["schemaVersion"] == "order.v2"
+    assert spec["orderSpecId"].startswith("order-spec-")
     assert spec["capabilities"]["allowedOrderTypes"] == ["MKT", "LMT"]
     assert spec["capabilities"]["brokerSupportsStopOrders"] is False
     assert spec["capabilities"]["brokerSupportsTakeProfitOrders"] is False
@@ -51,6 +60,91 @@ def test_default_simulation_spec_shape_is_schema_valid() -> None:
     assert parsed.mode == "shadow"
     assert parsed.enforcement_mode == "shadow"
     assert parsed.model_dump(by_alias=True)["enforcementMode"] == "shadow"
+
+
+def test_strategy_document_assigns_stable_opaque_identities_to_all_four_specs() -> None:
+    payload = {
+        "metadata": {"workflowId": "workflow-identity-test", "name": "Identity Test"},
+        "riskManagementSpec": {"schemaVersion": "risk.v2"},
+        "exitEngineSpec": {
+            "schemaVersion": "ee.v2",
+            "strategyEESpec": {"layers": {"risk": [], "profit": [], "state": []}},
+        },
+        "orderSpec": {"schemaVersion": "order.v2"},
+        "simulationSpec": {"schemaVersion": "simulation.v2", "enabled": False},
+    }
+
+    first = StrategySpecDocument.model_validate(payload).model_dump(by_alias=True, mode="json")
+    second = StrategySpecDocument.model_validate(payload).model_dump(by_alias=True, mode="json")
+
+    identities = (
+        first["riskManagementSpec"]["riskSpecId"],
+        first["exitEngineSpec"]["eeSpecId"],
+        first["orderSpec"]["orderSpecId"],
+        first["simulationSpec"]["simulationSpecId"],
+    )
+    assert identities == (
+        second["riskManagementSpec"]["riskSpecId"],
+        second["exitEngineSpec"]["eeSpecId"],
+        second["orderSpec"]["orderSpecId"],
+        second["simulationSpec"]["simulationSpecId"],
+    )
+    assert len(set(identities)) == 4
+    assert all("fixed" not in identity and "atr" not in identity for identity in identities)
+
+
+def test_strategy_document_migrates_legacy_semantic_top_level_ids_once() -> None:
+    payload = {
+        "metadata": {"workflowId": "workflow-legacy-identity-test", "name": "Legacy Identity Test"},
+        "riskManagementSpec": {"riskSpecId": "risk.template.trend", "schemaVersion": "risk.v2"},
+        "exitEngineSpec": {
+            "eeSpecId": "ee.intraday_trend_atr_trailing",
+            "schemaVersion": "ee.v2",
+            "strategyEESpec": {"layers": {"risk": [], "profit": [], "state": []}},
+        },
+        "orderSpec": {"id": "order.marketable_limit", "schemaVersion": "order.v2"},
+        "simulationSpec": {
+            "simulationSpecId": "simulation.historical_replay",
+            "schemaVersion": "simulation.v2",
+            "enabled": False,
+        },
+    }
+
+    first = StrategySpecDocument.model_validate(payload).model_dump(by_alias=True, mode="json")
+    second = StrategySpecDocument.model_validate(first).model_dump(by_alias=True, mode="json")
+    identities = {
+        "risk": first["riskManagementSpec"]["riskSpecId"],
+        "ee": first["exitEngineSpec"]["eeSpecId"],
+        "order": first["orderSpec"]["orderSpecId"],
+        "simulation": first["simulationSpec"]["simulationSpecId"],
+    }
+
+    assert all(is_opaque_strategy_spec_identity(value, kind) for kind, value in identities.items())
+    assert second["riskManagementSpec"]["riskSpecId"] == identities["risk"]
+    assert second["exitEngineSpec"]["eeSpecId"] == identities["ee"]
+    assert second["orderSpec"]["orderSpecId"] == identities["order"]
+    assert second["simulationSpec"]["simulationSpecId"] == identities["simulation"]
+
+
+def test_order_legacy_id_is_migrated_only_as_identity() -> None:
+    parsed = OrderSpec.model_validate({"schemaVersion": "order.v2", "id": "legacy-order-identity", "mode": "paper"})
+
+    payload = parsed.model_dump(by_alias=True, exclude_none=True)
+    assert payload["orderSpecId"] == "legacy-order-identity"
+    assert "id" not in payload
+    assert payload["mode"] == "paper"
+
+
+def test_simulation_profile_ids_are_unique_and_default_reference_is_valid() -> None:
+    with pytest.raises(ValidationError, match="profileId values must be unique"):
+        SimulationSpec.model_validate(
+            {
+                "profiles": [
+                    {"profileId": "same", "simulationType": "HISTORICAL_REPLAY"},
+                    {"profileId": "same", "simulationType": "COUNTERFACTUAL_BATCH"},
+                ]
+            }
+        )
 
 
 def test_risk_service_ignores_order_runner_exit_protection_env_rollout_settings() -> None:

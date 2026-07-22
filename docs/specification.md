@@ -192,6 +192,8 @@
 - 策略层退出默认基于确认 bar：`reverse_signal.reduce_then_close` 与 `trend_invalidation.close_confirmed` 使用 `triggerMode=bar_close_confirmed`；`time_stop.not_profitable` 使用 `triggerMode=bar_count` 或 `fixed_time`。
 - 非实时触发规则必须允许设置 `monitorTimeframe`；未设置时，生成/迁移 workflow 必须默认使用 workflow primary timeframe（`executionProfile.timeframe` / `strategyEESpec.runtime.timeframe`）。
 - Risk runtime、Cloud Studio backtest 和 Cloud Studio simulation 必须读取同一份 `runtimeSpecs.eeSpec`。backtest/simulation 每根 primary bar 评估时应作为该 timeframe 的 close confirmed；live runtime 只有收到明确的 confirmed timeframe 上下文时才执行非实时规则。
+- 四类策略运行规格的顶层身份字段统一为 `riskSpecId`、`eeSpecId`、`orderSpecId`、`simulationSpecId`。这些值由系统生成、只读、唯一且不承载业务含义；应用或切换模板以及修改 `type`、`mode`、`params` 时必须保持不变，运行时代码不得根据这些 ID 分支。历史上带业务含义或不符合不透明 UUID 格式的四类顶层 ID（包括旧 Order Spec 的 `id`）仅允许在首次规范化时迁移一次，迁移后永久保持不变。
+- Risk/EE 的 `ruleId` 与 Simulation 的 `profileId` 同样仅用于身份、引用、审计和状态关联。规则行为必须由显式 `type` 与 `params`（EE 包括 `mode` / `unit`）决定；仿真 profile 行为必须由 `simulationType`、`dataSource`、`executionModel`、`riskModel`、`exitModel`、`orderModel` 决定。`templateId` 是模板目录引用，不是 SPEC 或 rule 身份，落地后的运行行为不得只依赖 `templateId`。
   - Broker adapter 在下单后拒绝订单时，必须产生订单状态事件与通知告警；临时无原因 `Inactive` 不应误报。
 
 ### 5.4 Strategy Studio Derived Feature 表达式约定

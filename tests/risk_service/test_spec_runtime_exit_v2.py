@@ -45,7 +45,7 @@ def _runtime_record(spec_hash: str, *, deployment_id: int = 8):
                                 "layer": "risk",
                                 "type": "hardStop",
                                 "enabled": True,
-                                "params": {"value": 10},
+                                "params": {"mode": "fixed_points", "unit": "points", "value": 10},
                             }
                         ],
                         "profit": [],
@@ -85,7 +85,7 @@ def _runtime_record_with_identity(
                             "layer": "risk",
                             "type": "hardStop",
                             "enabled": True,
-                            "params": {"value": 10},
+                            "params": {"mode": "fixed_points", "unit": "points", "value": 10},
                         }
                     ],
                     "profit": [],
@@ -314,7 +314,7 @@ def test_exit_v2_resets_state_when_same_symbol_position_reopens_with_new_entry()
                             "layer": "risk",
                             "type": "hardStop",
                             "enabled": True,
-                            "params": {"value": 1.0},
+                            "params": {"mode": "atr_multiple", "unit": "atr", "value": 1.0},
                         }
                     ],
                     "profit": [
@@ -365,6 +365,65 @@ def test_exit_v2_resets_state_when_same_symbol_position_reopens_with_new_entry()
     assert second["explanation"]["entryPrice"] == 29085.5
 
 
+def test_exit_v2_uses_explicit_atr_semantics_and_preserves_opaque_rule_identity() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.legacy-mismatched-hard-stop",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "ee-risk-stable-17",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {
+                                "mode": "atr_multiple",
+                                "unit": "atr",
+                                "value": 1.5,
+                            },
+                        }
+                    ],
+                    "profit": [],
+                },
+            },
+        }
+    )
+    state_store = SpecEEStateStore()
+
+    initial = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=29325.555,
+        market_price=29322.5,
+        atr=23.25,
+        side="long",
+        state_store=state_store,
+    )
+    crossed = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=29325.555,
+        market_price=29290.5,
+        atr=23.25,
+        side="long",
+        state_store=state_store,
+    )
+
+    assert initial["action"]["type"] == "PLACE_STOP"
+    assert initial["action"]["targetPrice"] == 29290.5
+    assert initial["source"]["ruleId"] == "ee-risk-stable-17"
+    assert initial["explanation"]["initialRiskPoints"] == 34.875
+    assert crossed["action"]["type"] == "EXIT_POSITION"
+    assert crossed["action"]["targetPrice"] == 29290.5
+    assert crossed["source"]["ruleId"] == "ee-risk-stable-17"
+
+
 def test_exit_v2_trailing_atr_uses_canonical_atr_multiple_param() -> None:
     record = _record(
         {
@@ -380,7 +439,7 @@ def test_exit_v2_trailing_atr_uses_canonical_atr_multiple_param() -> None:
                             "layer": "risk",
                             "type": "hardStop",
                             "enabled": True,
-                            "params": {"value": 1.5},
+                            "params": {"mode": "atr_multiple", "unit": "atr", "value": 1.5},
                         }
                     ],
                     "profit": [
@@ -484,7 +543,7 @@ def test_exit_v2_trailing_atr_uses_bar_low_for_short_watermark() -> None:
                             "layer": "risk",
                             "type": "hardStop",
                             "enabled": True,
-                            "params": {"value": 3.0},
+                            "params": {"mode": "atr_multiple", "unit": "atr", "value": 3.0},
                         }
                     ],
                     "profit": [
@@ -562,7 +621,7 @@ def test_exit_v2_state_store_is_scoped_by_contract_identity() -> None:
                             "layer": "risk",
                             "type": "hardStop",
                             "enabled": True,
-                            "params": {"value": 1.25},
+                            "params": {"mode": "atr_multiple", "unit": "atr", "value": 1.25},
                         }
                     ],
                     "profit": [
@@ -638,7 +697,7 @@ def test_exit_v2_profit_giveback_explains_threshold_and_params() -> None:
                             "layer": "risk",
                             "type": "hardStop",
                             "enabled": True,
-                            "params": {"value": 1.5},
+                            "params": {"mode": "atr_multiple", "unit": "atr", "value": 1.5},
                         }
                     ],
                     "profit": [
@@ -704,7 +763,7 @@ def test_exit_v2_profit_giveback_requires_mfe_at_least_one_atr_by_default() -> N
                             "layer": "risk",
                             "type": "hardStop",
                             "enabled": True,
-                            "params": {"value": 1.5},
+                            "params": {"mode": "atr_multiple", "unit": "atr", "value": 1.5},
                         }
                     ],
                     "profit": [
@@ -761,7 +820,7 @@ def test_exit_v2_take_profit_rr_explains_threshold_calculation() -> None:
                             "layer": "risk",
                             "type": "hardStop",
                             "enabled": True,
-                            "params": {"value": 10},
+                            "params": {"mode": "fixed_points", "unit": "points", "value": 10},
                         }
                     ],
                     "profit": [
@@ -1162,7 +1221,7 @@ def test_exit_v2_partial_take_profit_explains_ladder_level() -> None:
                             "layer": "risk",
                             "type": "hardStop",
                             "enabled": True,
-                            "params": {"value": 10},
+                            "params": {"mode": "fixed_points", "unit": "points", "value": 10},
                         }
                     ],
                     "profit": [

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ati_shared_sdk.common.ee_engine import SUPPORTED_EE_RULE_IDS
+from ati_shared_sdk.common.ee_engine import SUPPORTED_EE_RULE_SEMANTICS
 from ati_shared_sdk.common.node_semantics_registry import (
     BUSINESS_NODE_SEMANTICS,
     EE_RULE_SEMANTICS,
@@ -40,7 +40,7 @@ def test_runtime_risk_evaluator_supported_rules_are_node_backed() -> None:
 
 def test_supported_ee_rules_are_classified_by_node_semantics_registry() -> None:
     assert set(EE_RULE_SEMANTICS) == set(get_ee_rule_registry())
-    assert set(EE_RULE_SEMANTICS) == set(SUPPORTED_EE_RULE_IDS)
+    assert set(EE_RULE_SEMANTICS) == set(SUPPORTED_EE_RULE_SEMANTICS)
 
 
 def test_workflow_node_backed_rules_reference_known_node_types() -> None:
