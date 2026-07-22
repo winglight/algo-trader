@@ -285,6 +285,10 @@ def test_unlicensed_broker_runner_stop_publishes_binding_notification(monkeypatc
         def should_force_shutdown(self):
             return True
 
+        def is_service_allowed(self, service_name: str, *, purpose: str):
+            assert purpose == "runtime"
+            return service_name in {"api", "frontend", "service_watchdog"}
+
     class _FakeController:
         def __init__(self, *, host: str, timeout: float) -> None:
             assert host == "unix:///var/run/docker.sock"
@@ -327,6 +331,70 @@ def test_unlicensed_broker_runner_stop_publishes_binding_notification(monkeypatc
     assert metadata["normalized_service"] == "broker_runner"
     assert metadata["reason"] == "license_binding_required"
     assert metadata["activation_required"] is True
+
+
+def test_expired_license_keeps_login_shell_running(monkeypatch) -> None:
+    stopped: list[str] = []
+
+    class _FakeManager:
+        def snapshot(self):
+            return {
+                "license_state": "expired_hard",
+                "activation_required": True,
+                "allowed_services": [],
+            }
+
+        def is_service_allowed(self, service_name: str, *, purpose: str):
+            assert purpose == "runtime"
+            return service_name in {"api", "frontend", "service_watchdog"}
+
+    class _FakeController:
+        def __init__(self, *, host: str, timeout: float) -> None:
+            assert host == "unix:///var/run/docker.sock"
+            assert timeout == 5.0
+
+        async def fetch_container_status(self, container: str):
+            return {"exists": True, "running": True}
+
+        async def container_action(self, container: str, action: str):
+            assert action == "stop"
+            stopped.append(container)
+            return {"succeeded": True}
+
+    monkeypatch.setattr(service_watchdog.LocalLicenseManager, "default", lambda: _FakeManager())
+    monkeypatch.setattr(service_watchdog, "DockerRuntimeController", _FakeController)
+    monkeypatch.setattr(
+        service_watchdog,
+        "_publish_watchdog_notification_async",
+        lambda **_kwargs: asyncio.sleep(0),
+    )
+
+    asyncio.run(
+        service_watchdog._enforce_license_targets(
+            [
+                service_watchdog.ServiceTarget(
+                    name="api",
+                    health_url="http://backend:8000/healthz",
+                    docker_container="algo-trader-backend",
+                    docker_host="unix:///var/run/docker.sock",
+                ),
+                service_watchdog.ServiceTarget(
+                    name="frontend",
+                    health_url="http://frontend/",
+                    docker_container="algo-trader-frontend",
+                    docker_host="unix:///var/run/docker.sock",
+                ),
+                service_watchdog.ServiceTarget(
+                    name="orders",
+                    health_url="http://orders:8101/healthz",
+                    docker_container="algo-trader-orders",
+                    docker_host="unix:///var/run/docker.sock",
+                ),
+            ]
+        )
+    )
+
+    assert stopped == ["algo-trader-orders"]
 
 
 def test_watchdog_restart_action_is_blocked_when_binding_is_inactive(monkeypatch) -> None:

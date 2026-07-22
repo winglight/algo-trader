@@ -2586,14 +2586,9 @@ async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:
         return
     manager = LocalLicenseManager.default()
     snapshot = manager.snapshot()
-    force_shutdown = manager.should_force_shutdown()
-    allowed = {
-        _normalize_license_service_name(str(item))
-        for item in snapshot.get("allowed_services") or []
-    }
     for target in targets:
         normalized = _normalize_license_service_name(target.name)
-        if not force_shutdown and normalized in allowed:
+        if manager.is_service_allowed(normalized, purpose="runtime"):
             continue
         if not target.docker_container:
             continue
@@ -2749,8 +2744,8 @@ def _license_allows_target_restart(target: ServiceTarget) -> bool:
     """Return whether watchdog may start/restart this local service.
 
     Cloud Platform targets do not use the local-runtime license state.  For the
-    local stack, retain only the small bootstrap set while a binding is absent so
-    the user can bind again, but never revive a service that enforcement stopped.
+    local stack, retain only the small bootstrap set while a binding is absent or
+    expired so the user can log in, subscribe, and bind again.
     """
 
     if target.name.strip().lower().startswith("cloud-"):

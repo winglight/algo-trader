@@ -260,6 +260,7 @@
 - 本地 `license-agent` 默认并入 `service-watchdog`，而不是新增独立容器；后续如需隔离，可再拆分。
 - 顶部导航中的 `audit`、`studio`、`agents` 按钮必须由 entitlement 驱动显隐；未授权时不显示入口，同时后端仍需返回 `403 feature_not_licensed` 作为硬校验。
 - 本地前端必须提供“初始安装后授权引导页”：当环境处于 `unbound` 或无有效租约时，页面应引导用户登录云端平台、选择试用或订阅、完成支付，并在支付/确认后回到本地继续激活当前环境。
+- 本地授权进入 `expired_hard`、`revoked` 或绑定宽限/试用结束状态时，`service-watchdog` 必须继续保留 `api`、`frontend` 与 `service-watchdog` 三个 bootstrap 服务，确保本地登录和授权恢复入口可用；Broker Runner、Orders、Market Data、Risk、Strategy 等业务与交易服务继续停用。未登录用户必须先进入本地登录页，登录成功后再根据后端 `onboarding_reason`（`membership_expired`、`cloud_membership_unbound`、`trial_ended`）进入 onboarding；前端不得自行推断会员状态。onboarding 必须同时提供前往云平台重新订阅和重新绑定其他云平台会员两种操作。
 - 首装授权引导流程必须串联：本地环境检测 -> 云端登录 -> 云端试用/订阅 -> Checkout（如需要）-> 回跳本地 -> 本地 `license-agent` 获取首个 runtime lease。
 - 计划配置必须支持月付与年付两个计费周期；年付需支持优惠价展示。
 - 新用户默认试用期为 7 天，试用结束后默认自动转为月付订阅；管理员可在后台修改默认试用时长并为单用户延长试用。
