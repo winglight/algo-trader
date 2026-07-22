@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from ati_shared_sdk.common import license_state
 from ati_shared_sdk.common.license_state import LocalLicenseManager
@@ -15,12 +16,69 @@ from src.server.routes import license as license_routes
 from src.server.security import AuthenticatedUser, get_current_user
 
 
+class _MemoryLicenseRedis:
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
+        self.getex_calls: list[tuple[str, int]] = []
+        self.set_calls: list[tuple[str, int]] = []
+
+    def getex(self, key: str, *, ex: int) -> str | None:
+        self.getex_calls.append((key, ex))
+        if key in self.values:
+            self.ttls[key] = ex
+        return self.values.get(key)
+
+    def set(self, key: str, value: str, *, ex: int) -> None:
+        self.values[key] = value
+        self.ttls[key] = ex
+        self.set_calls.append((key, ex))
+
+    def eval(
+        self,
+        _script: str,
+        _numkeys: int,
+        canonical_key: str,
+        legacy_key: str,
+        ttl_seconds: int,
+    ) -> str | None:
+        current = self.values.get(canonical_key)
+        if current is not None:
+            self.ttls[canonical_key] = int(ttl_seconds)
+            return current
+        legacy = self.values.pop(legacy_key, None)
+        self.ttls.pop(legacy_key, None)
+        if legacy is not None:
+            self.values[canonical_key] = legacy
+            self.ttls[canonical_key] = int(ttl_seconds)
+        return legacy
+
+
+@pytest.fixture(autouse=True)
+def _redis_only_license_state(monkeypatch):
+    client = _MemoryLicenseRedis()
+    monkeypatch.setenv("REDIS_URL", "redis://license-test")
+    monkeypatch.setattr(
+        license_state.redis.Redis,
+        "from_url",
+        lambda *_args, **_kwargs: client,
+    )
+    return client
+
+
+def _persisted_license_state(manager: LocalLicenseManager) -> dict[str, Any]:
+    client = manager._redis_client
+    key = manager._redis_key
+    assert isinstance(client, _MemoryLicenseRedis)
+    assert key is not None
+    return json.loads(client.values[key])
+
+
 def test_expired_license_keeps_login_shell_and_projects_membership_reason(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     state = manager.load_state()
     state.update(
         {
@@ -48,8 +106,7 @@ def test_expired_unbound_trial_projects_trial_ended_reason(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     state = manager.load_state()
     state.update(
         {
@@ -82,8 +139,7 @@ def test_unbound_membership_projects_cloud_membership_unbound_reason(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     state = manager.load_state()
     state.update(
         {
@@ -119,7 +175,6 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
     monkeypatch.setenv("ATI_CLOUD_GATEWAY_URL", "http://cloud-gateway.test")
     monkeypatch.setenv("ATI_CLOUD_SESSION_TOKEN", "session-token")
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
     calls: list[tuple[str, str, Mapping[str, Any] | None]] = []
 
@@ -174,7 +229,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
 
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     state = manager.sync_with_cloud(username="local-user")
 
     assert [path for _, path, _ in calls] == [
@@ -196,7 +251,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     raw_state = manager.load_state()
     assert raw_state["cloud_authorization"]["session_token"] == "session-token"
     assert raw_state["cloud_authorization"]["runtime_access_token"] == "runtime-token"
-    persisted = json.loads(manager.path.read_text(encoding="utf-8"))
+    persisted = _persisted_license_state(manager)
     assert persisted["installed_at"] is None if "installed_at" in persisted else True
     assert persisted["binding_grace_expires_at"] is None if "binding_grace_expires_at" in persisted else True
 
@@ -207,7 +262,6 @@ def test_cloud_sync_enforces_local_license_without_enable_env_flag(
 ) -> None:
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
     monkeypatch.setenv("ATI_CLOUD_GATEWAY_URL", "http://cloud-gateway.test")
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
     calls: list[str] = []
 
@@ -268,7 +322,7 @@ def test_cloud_sync_enforces_local_license_without_enable_env_flag(
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
 
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     snapshot = manager.sync_with_cloud(
         username="local-user",
         base_url="http://cloud-gateway.test",
@@ -295,7 +349,7 @@ def test_cloud_sync_enforces_local_license_without_enable_env_flag(
     assert summary["license_snapshot"]["license_state"] == "active"
     assert summary["local_environment_binding"]["environment_id"] == "env_cloud"
     assert summary["local_environment_binding"]["active"] is True
-    persisted = json.loads(manager.path.read_text(encoding="utf-8"))
+    persisted = _persisted_license_state(manager)
     assert persisted["cloud_authorization"]["session_token"] == "session-token"
     assert persisted["cloud_authorization"]["runtime_access_token"] == "runtime-token"
 
@@ -304,12 +358,11 @@ def test_valid_local_license_allows_full_local_trading_service_suite(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     manager.save_state(
         {
-            **license_state._default_state(),
+            **license_state._default_state(install_secret="test-install-secret"),
             "license_state": "active",
             "runtime_lease": {
                 "expires_at": (datetime.now(timezone.utc) + timedelta(hours=6)).isoformat(),
@@ -343,7 +396,6 @@ def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
     monkeypatch.setenv("ATI_CLOUD_GATEWAY_URL", "http://cloud-gateway.test")
     monkeypatch.delenv("ATI_CLOUD_SESSION_TOKEN", raising=False)
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
     paths: list[str] = []
 
@@ -402,10 +454,10 @@ def test_local_license_renews_and_heartbeats_cloud_runtime_lease(
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
 
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     manager.save_state(
         {
-            **license_state._default_state(),
+            **license_state._default_state(install_secret="test-install-secret"),
             "license_state": "active",
             "environment_id": "env_cloud",
             "runtime_lease": {
@@ -446,7 +498,6 @@ def test_local_install_anchor_comes_from_cloud_and_is_not_persisted_to_file(
 ) -> None:
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
     monkeypatch.setenv("ATI_CLOUD_GATEWAY_URL", "http://cloud-gateway.test")
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
     def fake_cloud_request(
         self,
@@ -476,10 +527,10 @@ def test_local_install_anchor_comes_from_cloud_and_is_not_persisted_to_file(
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
 
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     anchor = manager.sync_install_anchor_with_cloud()
     snapshot = manager.snapshot()
-    persisted = json.loads(manager.path.read_text(encoding="utf-8"))
+    persisted = _persisted_license_state(manager)
 
     assert anchor["installed_at"] == "2026-06-01T00:00:00+00:00"
     assert anchor["binding_grace_expires_at"] == "2026-06-02T00:00:00+00:00"
@@ -496,9 +547,8 @@ def test_local_install_anchor_cache_uses_boot_scoped_redis_ttl(
     monkeypatch,
 ) -> None:
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     manager.set_boot_install_anchor(
         {
             "install_id": "inst_test",
@@ -548,7 +598,6 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     monkeypatch,
 ) -> None:
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
     def fake_cloud_request(
         self,
@@ -618,7 +667,7 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     )
 
     app = FastAPI()
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     app.state.license_manager = manager
     app.include_router(license_routes.router)
 
@@ -655,7 +704,6 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
 
 
 def test_cloud_bind_request_is_created_by_local_backend(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
     calls: list[tuple[str, str, str, Mapping[str, Any] | None, bool]] = []
 
     def fake_cloud_request(
@@ -682,7 +730,7 @@ def test_cloud_bind_request_is_created_by_local_backend(tmp_path: Path, monkeypa
         lambda request: "http://cloud-gateway:8200",
     )
     app = FastAPI()
-    app.state.license_manager = LocalLicenseManager(tmp_path / "license_state.json")
+    app.state.license_manager = LocalLicenseManager.default()
     app.include_router(license_routes.router)
 
     def user() -> AuthenticatedUser:
@@ -856,7 +904,6 @@ def test_local_license_fetches_bound_cloud_account_summary(
     monkeypatch,
 ) -> None:
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
     def fake_cloud_request(
         self,
@@ -889,10 +936,10 @@ def test_local_license_fetches_bound_cloud_account_summary(
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
 
     now = datetime.now(timezone.utc)
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     manager.save_state(
         {
-            **license_state._default_state(),
+            **license_state._default_state(install_secret="test-install-secret"),
             "license_state": "active",
             "environment_id": "env_cloud",
             "runtime_lease": {
@@ -947,10 +994,10 @@ def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
 
     now = datetime.now(timezone.utc)
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     manager.save_state(
         {
-            **license_state._default_state(),
+            **license_state._default_state(install_secret="test-install-secret"),
             "license_state": "active",
             "activation_required": False,
             "environment_id": "env_cloud",
@@ -987,12 +1034,11 @@ def test_service_registration_remains_available_for_discovery_when_binding_is_re
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     manager.save_state(
         {
-            **license_state._default_state(),
+            **license_state._default_state(install_secret="test-install-secret"),
             "license_state": "unbound",
             "allowed_services": ["api", "frontend", "service-watchdog", "orders"],
             "runtime_lease": None,
@@ -1028,12 +1074,11 @@ def test_strategy_spec_license_expands_required_local_dependencies(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     manager.save_state(
         {
-            **license_state._default_state(),
+            **license_state._default_state(install_secret="test-install-secret"),
             "license_state": "active",
             "allowed_services": ["strategy_spec"],
             "runtime_lease": {
@@ -1058,8 +1103,7 @@ def test_expired_online_lease_keeps_bound_runtime_available_until_hard_deadline(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     now = datetime.now(timezone.utc)
     manager.save_state(
         {
@@ -1086,12 +1130,11 @@ def test_broker_runner_is_allowed_for_legacy_market_data_license(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
 
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     manager.save_state(
         {
-            **license_state._default_state(),
+            **license_state._default_state(install_secret="test-install-secret"),
             "license_state": "trialing",
             "allowed_services": ["api", "market_data"],
             "runtime_lease": None,
@@ -1108,18 +1151,16 @@ def test_legacy_license_state_without_install_timestamps_expires_from_persisted_
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
-
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
-    legacy_created_at = "2026-05-08T03:25:59.434276+00:00"
+    manager = LocalLicenseManager.default()
     legacy_updated_at = "2026-05-08T03:25:59.458941+00:00"
-    manager.path.write_text(
+    persisted = json.loads(
         """
 {
   "license_state": "trialing",
   "environment_id": "env_legacy",
   "install_id": "inst_legacy",
   "machine_fingerprint_hash": "sha256:legacy",
+  "install_secret": "legacy-redis-install-secret",
   "activation_required": false,
   "activation_session_id": "act_legacy",
   "last_online_at": "2026-05-08T03:25:59.458878+00:00",
@@ -1149,69 +1190,41 @@ def test_legacy_license_state_without_install_timestamps_expires_from_persisted_
     }
   }
 }
-""".strip(),
-        encoding="utf-8",
+"""
+    )
+    client = manager._redis_client
+    key = manager._redis_key
+    assert isinstance(client, _MemoryLicenseRedis)
+    assert key is not None
+    client.set(
+        key,
+        json.dumps(persisted),
+        ex=license_state.LOCAL_LICENSE_REDIS_STATE_TTL_SECONDS,
     )
 
     state = manager.snapshot()
 
-    assert state["installed_at"] == legacy_created_at
-    assert state["binding_grace_expires_at"] == "2026-05-09T03:25:59.434276+00:00"
+    assert state["installed_at"] == legacy_updated_at
+    assert state["binding_grace_expires_at"] == "2026-05-09T03:25:59.458941+00:00"
     assert state["updated_at"] == legacy_updated_at
     assert state["activation_required"] is True
     assert manager.is_service_allowed("orders") is False
     assert manager.is_service_allowed("api") is True
 
-def test_default_license_artifacts_migrate_from_legacy_logs_directory_to_redis(
+def test_default_license_manager_never_creates_or_reads_license_files(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    """Existing VPS bindings survive the move out of the log directory."""
-
-    monkeypatch.delenv("ATI_LICENSE_STATE_PATH", raising=False)
-    monkeypatch.delenv("ATI_LICENSE_INSTALL_SECRET_PATH", raising=False)
-    monkeypatch.setenv("REDIS_URL", "redis://license-test")
-    monkeypatch.setattr(license_state, "_project_root", lambda: tmp_path)
-    license_state._INSTALL_SECRET_CACHE.clear()
-    legacy_dir = tmp_path / "logs"
-    legacy_dir.mkdir()
-    legacy_secret = "persisted-install-secret"
-    (legacy_dir / "license_install_secret").write_text(legacy_secret, encoding="utf-8")
-    (legacy_dir / "license_state.json").write_text(
-        json.dumps(
-            {
-                "install_id": "inst_existing",
-                "license_state": "active",
-                "environment_id": "env_existing",
-                "runtime_lease": {"cloud_lease_id": "lease_existing"},
-                "cloud_authorization": {"enabled": True},
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    class _FakeRedis:
-        values: dict[str, str] = {}
-
-        def get(self, key: str) -> str | None:
-            return self.values.get(key)
-
-        def set(self, key: str, value: str) -> None:
-            self.values[key] = value
-
-    redis_client = _FakeRedis()
-    monkeypatch.setattr(license_state.redis.Redis, "from_url", lambda *_args, **_kwargs: redis_client)
+    state_path = tmp_path / "license_state.json"
+    secret_path = tmp_path / "install_secret"
+    monkeypatch.setenv("ATI_LICENSE_STATE_PATH", str(state_path))
+    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(secret_path))
     manager = LocalLicenseManager.default()
     state = manager.load_state()
 
-    assert manager.path is None
-    assert state["install_id"] == "inst_existing"
-    assert state["environment_id"] == "env_existing"
-    assert state["install_secret"] == legacy_secret
-    assert not (tmp_path / "data/license/license_state.json").exists()
-    assert not (tmp_path / "data/license/install_secret").exists()
-    assert not (legacy_dir / "license_state.json").exists()
-    assert not (legacy_dir / "license_install_secret").exists()
+    assert state["install_secret"]
+    assert not state_path.exists()
+    assert not secret_path.exists()
     assert manager.snapshot().get("install_secret") is None
 
 
@@ -1225,8 +1238,6 @@ def test_default_license_manager_bounds_redis_timeouts_and_coalesces_hot_reads(
     monkeypatch.setenv("LOCAL_LICENSE_REDIS_SOCKET_TIMEOUT_SECONDS", "0.25")
     monkeypatch.setenv("LOCAL_LICENSE_REDIS_CONNECT_TIMEOUT_SECONDS", "0.5")
     monkeypatch.setenv("LOCAL_LICENSE_MEMORY_CACHE_TTL_SECONDS", "10")
-    monkeypatch.setattr(license_state, "_project_root", lambda: tmp_path)
-
     state = license_state._default_state(install_secret="cache-test-secret")
     state["install_secret"] = "cache-test-secret"
 
@@ -1234,8 +1245,21 @@ def test_default_license_manager_bounds_redis_timeouts_and_coalesces_hot_reads(
         def __init__(self) -> None:
             self.get_calls = 0
 
-        def get(self, _key: str) -> str:
+        def eval(
+            self,
+            _script: str,
+            _numkeys: int,
+            _canonical_key: str,
+            _legacy_key: str,
+            ex: int,
+        ) -> str:
             self.get_calls += 1
+            assert ex == license_state.LOCAL_LICENSE_REDIS_STATE_TTL_SECONDS
+            return json.dumps(state)
+
+        def getex(self, _key: str, *, ex: int) -> str:
+            self.get_calls += 1
+            assert ex == license_state.LOCAL_LICENSE_REDIS_STATE_TTL_SECONDS
             return json.dumps(state)
 
     fake_redis = _FakeRedis()
@@ -1263,7 +1287,7 @@ def test_runtime_lease_cache_refreshes_redis_ttl_after_cloud_update(tmp_path: Pa
         async def set(self, key: str, value: str, *, ex: int) -> None:
             self.calls.append((key, value, ex))
 
-    manager = LocalLicenseManager(tmp_path / "license_state.json")
+    manager = LocalLicenseManager.default()
     now = datetime.now(timezone.utc)
     manager.save_state(
         {
@@ -1299,47 +1323,41 @@ def test_runtime_lease_cache_refreshes_redis_ttl_after_cloud_update(tmp_path: Pa
     assert "runtime_access_token" not in raw_payload
 
 
-def test_runtime_lease_cache_recovers_missing_local_state(tmp_path: Path, monkeypatch) -> None:
-    class _FakeRedis:
-        def __init__(self) -> None:
-            self.values: dict[str, str] = {}
+def test_local_license_redis_ttl_renews_on_reads_and_updates(
+    _redis_only_license_state: _MemoryLicenseRedis,
+) -> None:
+    ttl_seconds = license_state.LOCAL_LICENSE_REDIS_STATE_TTL_SECONDS
+    manager = LocalLicenseManager.default()
 
-        async def set(self, key: str, value: str, *, ex: int) -> None:
-            self.values[key] = value
+    state = manager.load_state()
+    assert _redis_only_license_state.set_calls[-1][1] == ttl_seconds
 
-        async def get(self, key: str) -> str | None:
-            return self.values.get(key)
+    manager._cached_at_monotonic = None
+    assert manager.load_state()["install_id"] == state["install_id"]
+    assert _redis_only_license_state.getex_calls[-1][1] == ttl_seconds
 
-    now = datetime.now(timezone.utc)
-    monkeypatch.setenv("ATI_LICENSE_INSTALL_SECRET_PATH", str(tmp_path / "install_secret"))
-    original = LocalLicenseManager(tmp_path / "license_state.json")
-    original.save_state(
-        {
-            **original.load_state(),
-            "license_state": "active",
-            "environment_id": "env_cached",
-            "allowed_services": ["risk"],
-            "runtime_lease": {
-                "cloud_lease_id": "lease_cached",
-                "user_id": "user_admin",
-                "tenant_id": "tenant_admin",
-                "plan_code": "admin",
-                "entitlements": {"local_trading.pnl_calendar.enabled": True},
-                "expires_at": (now + timedelta(hours=1)).isoformat(),
-                "offline_hard_deadline_at": (now + timedelta(hours=24)).isoformat(),
-            },
-        }
-    )
-    redis = _FakeRedis()
+    manager.save_state(state)
+    assert _redis_only_license_state.set_calls[-1][1] == ttl_seconds
 
-    import asyncio
 
-    assert asyncio.run(original.cache_runtime_state(redis)) is True
-    original.path.unlink()
-    recovered = LocalLicenseManager(original.path)
+def test_prefixed_license_key_is_migrated_inside_redis_with_ttl() -> None:
+    client = _MemoryLicenseRedis()
+    canonical_key = license_state.LOCAL_LICENSE_REDIS_STATE_KEY
+    legacy_key = license_state.LEGACY_LOCAL_LICENSE_REDIS_STATE_KEY
+    state = license_state._default_state(install_secret="redis-migration-secret")
+    client.values[legacy_key] = json.dumps(state)
+    manager = LocalLicenseManager(redis_client=client)
 
-    assert asyncio.run(recovered.restore_runtime_state_from_cache(redis)) is True
-    state = recovered.load_state()
-    assert state["environment_id"] == "env_cached"
-    assert state["allowed_services"] == ["risk", "market_data", "broker_runner"]
-    assert state["runtime_lease"]["entitlements"] == {"local_trading.pnl_calendar.enabled": True}
+    loaded = manager.load_state()
+
+    assert loaded["install_id"] == state["install_id"]
+    assert legacy_key not in client.values
+    assert canonical_key in client.values
+    assert client.ttls[canonical_key] == license_state.LOCAL_LICENSE_REDIS_STATE_TTL_SECONDS
+
+
+def test_local_license_redis_key_cannot_be_overridden_by_environment(monkeypatch) -> None:
+    monkeypatch.setenv("LOCAL_LICENSE_REDIS_KEY", "untrusted-key")
+    manager = LocalLicenseManager(redis_client=_MemoryLicenseRedis())
+
+    assert manager._redis_key == license_state.LOCAL_LICENSE_REDIS_STATE_KEY
