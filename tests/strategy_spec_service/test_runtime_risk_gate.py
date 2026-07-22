@@ -333,6 +333,28 @@ def test_effective_risk_ee_summary_uses_effective_spec_hash() -> None:
     assert strategy_ee["target"]["symbols"] == ["MNQ"]
 
 
+def test_runtime_rule_summary_revalidates_declared_legacy_exit_engine() -> None:
+    spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "wf-legacy-ee", "name": "Legacy EE compatibility"},
+            "exitEngineSpec": {
+                "schemaVersion": "ee.v2",
+                "eeSpecId": "ee.legacy",
+                "strategyEESpec": None,
+                "legacyAssetEESpec": {"schemaVersion": "legacy_asset_ee.v1"},
+                "fallbackPolicy": {"whenStrategyEEMissing": "use_legacy_asset_ee"},
+            },
+        }
+    )
+
+    payload = StrategySpecService._runtime_rule_payload_from_spec(spec)
+    normalized = StrategySpecService._spec_with_runtime_rule_payload(spec, payload)
+
+    assert normalized.exit_engine_spec is not None
+    assert normalized.exit_engine_spec.strategy_ee_spec is None
+    assert compute_strategy_spec_hash(normalized)
+
+
 @pytest.mark.asyncio
 async def test_risk_runtime_registration_uses_effective_spec_hash() -> None:
     risk_client = _FakeRiskClient(permitted=True)
