@@ -864,6 +864,30 @@ def test_open_newer_hour_bar_does_not_make_processed_subscription_stale(monkeypa
     assert summaries[0]["payload"]["openNewerBarPending"] is True
 
 
+def test_open_newer_bar_does_not_hide_older_unprocessed_closed_bars() -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime(2026, 7, 21, 15, 47, tzinfo=timezone.utc)
+    processed_at = datetime(2026, 7, 21, 15, 15, tzinfo=timezone.utc)
+    open_bar_at = datetime(2026, 7, 21, 15, 45, tzinfo=timezone.utc)
+    binding = {
+        "subscriptionId": "MNQ|bar_5m",
+        "symbol": "MNQ",
+        "stream": "bars",
+        "timeframe": "5m",
+    }
+
+    assert (
+        service._snapshot_has_only_open_newer_bar(
+            binding,
+            None,
+            processed_at=processed_at,
+            now=now,
+            history_snapshot={"lastBarAt": open_bar_at.isoformat()},
+        )
+        is False
+    )
+
+
 def test_subscription_summary_clamps_processed_time_to_binding_latest_bar() -> None:
     service = StrategySpecService(market_data_client=object())
     now = datetime(2026, 6, 30, 10, 45, tzinfo=timezone.utc)
@@ -1420,3 +1444,7 @@ async def test_missing_subscription_recovery_does_not_restart_existing_stale_str
 
     assert [request.subscription_id for request in client.requests] == ["MNQ|bar_1d"]
     assert client.requests[0].force_restart is False
+    assert repository.runtime_state is not None
+    recovery = repository.runtime_state["subscriptionRecovery"]
+    assert recovery["status"] == "in_progress"
+    assert recovery["reason"] == "missing_subscription_attach_requested_waiting_for_data"

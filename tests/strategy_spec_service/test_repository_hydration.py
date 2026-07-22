@@ -94,3 +94,32 @@ def test_strategy_spec_ignores_unknown_persisted_risk_and_ee_fields() -> None:
     assert "fallbackPolicy" not in payload["riskManagementSpec"]
     assert "legacyAssetEESpec" not in payload["exitEngineSpec"]
     assert "fallbackPolicy" not in payload["exitEngineSpec"]
+
+
+def test_strategy_spec_preserves_declared_legacy_ee_compatibility_across_round_trip(
+) -> None:
+    spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "wf-legacy-ee", "name": "Legacy EE compatibility"},
+            "exitEngineSpec": {
+                "schemaVersion": "ee.v2",
+                "eeSpecId": "ee.legacy",
+                "strategyEESpec": None,
+                "legacyAssetEESpec": {
+                    "schemaVersion": "legacy_asset_ee.v1",
+                    "compatibilityMode": True,
+                },
+                "fallbackPolicy": {"whenStrategyEEMissing": "use_legacy_asset_ee"},
+            },
+        }
+    )
+
+    payload = spec.model_dump(by_alias=True, exclude_none=True, mode="json")
+    restored = StrategySpecDocument.model_validate(payload)
+
+    assert payload["exitEngineSpec"]["legacyAssetEESpec"]["compatibilityMode"] is True
+    assert payload["exitEngineSpec"]["fallbackPolicy"] == {
+        "whenStrategyEEMissing": "use_legacy_asset_ee"
+    }
+    assert restored.exit_engine_spec is not None
+    assert restored.exit_engine_spec.strategy_ee_spec is None
