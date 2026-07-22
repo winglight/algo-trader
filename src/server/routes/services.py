@@ -18,6 +18,10 @@ from src.server.services import (
     ServiceHealthChecker,
     ServiceNotFoundError,
 )
+from src.server.notification_localization import (
+    attach_localized_content,
+    build_service_restart_content,
+)
 
 router = APIRouter(prefix="/services", tags=["services"])
 LOGGER = logging.getLogger(__name__)
@@ -274,28 +278,23 @@ async def _publish_restart_notification(
     ):
         return
     occurred_at = datetime.now(timezone.utc)
-    status_text = "已完成" if succeeded else "未完成"
-    message = (
-        f"{service_name} 服务重启{status_text}。"
-        f"此通知仅表示本地研究、回测、模拟或 paper 交易环境的服务状态变化。"
-        f"时间：{occurred_at.isoformat()}。原因：{reason}"
+    localized_content = build_service_restart_content(
+        service_name=service_name, succeeded=succeeded, occurred_at=occurred_at, reason=reason, error=error
     )
-    if error:
-        message = f"{message}。错误：{error}"
     try:
         notification = await manager.push(
-            message,
+            localized_content["zh"]["message"],
             level="warning" if not succeeded else "info",
             category="system",
             title="服务重启通知",
-            metadata={
+            metadata=attach_localized_content({
                 "service": service_name,
                 "status": "succeeded" if succeeded else "failed",
                 "reason": reason,
                 "error": error if not succeeded else None,
                 "source": source,
                 "timestamp": occurred_at.isoformat(),
-            },
+            }, localized_content),
         )
         hub = getattr(request.app.state, "websocket_hub", None)
         if hub is not None:

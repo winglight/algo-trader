@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from importlib.util import find_spec
 from typing import Any, Iterable, Mapping, Sequence, TYPE_CHECKING
 from uuid import uuid4
+from .notification_localization import infer_legacy_localized_content
 
 if find_spec("database") is not None:  # pragma: no cover - optional package layout
     from ati_shared_sdk.database import BaseRepository
@@ -76,6 +77,12 @@ class Notification:
     def to_dict(self) -> dict[str, Any]:
         """Serialize the notification for API responses."""
 
+        metadata = dict(self.metadata)
+        localized_content = infer_legacy_localized_content(
+            title=self.title, message=self.message, metadata=metadata
+        )
+        if localized_content is not None:
+            metadata["localized_content"] = localized_content
         payload = {
             "id": str(self.id) if self.id is not None else None,
             "message": self.message,
@@ -85,7 +92,7 @@ class Notification:
             "created_at": self.created_at.isoformat(),
             "read": self.read,
             "read_at": self.read_at.isoformat() if self.read_at else None,
-            "metadata": dict(self.metadata),
+            "metadata": metadata,
         }
         return payload
 

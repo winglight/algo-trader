@@ -106,6 +106,9 @@ def test_restart_service_notification_uses_request_reason_and_source(monkeypatch
     assert metadata["reason"] == "stream_recovery_failed"
     assert metadata["source"] == "strategy:auto-recovery"
     assert "错误：" not in str(record["message"])
+    localized = metadata["localized_content"]
+    assert localized["en"]["title"] == "Service Restart Notification"
+    assert "service restart completed" in localized["en"]["message"]
 
 
 def test_restart_service_notification_dedupes_identical_events(monkeypatch) -> None:

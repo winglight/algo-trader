@@ -8,7 +8,8 @@ COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/broker_runner ./src/broker_runner
-COPY src/broker_adapters ./src/broker_adapters
+COPY src/broker_adapters/__init__.py ./src/broker_adapters/__init__.py
+COPY src/broker_adapters/sim ./src/broker_adapters/sim
 COPY src/server ./src/server
 COPY src/ib ./src/ib
 RUN rm -rf ./src/server/routes
@@ -32,19 +33,5 @@ ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
 EXPOSE 8115
 
 CMD ["./scripts/run/backend.sh", "broker_runner"]
-
-# Explicit Phase 4 validation target.  The default image remains the final
-# `runtime` target below and never installs Alpaca.  Build callers must first
-# create a reviewed local wheelhouse; Docker is not allowed to resolve a
-# moving package version from the network.
-FROM broker-runner-base AS alpaca-paper
-COPY dist/adapters/wheelhouse/ /tmp/algo-trader-adapter-wheelhouse/
-RUN python -m pip install \
-    --no-index \
-    --find-links=/tmp/algo-trader-adapter-wheelhouse \
-    "algo-trader-broker-sdk==1.0.0" \
-    "algo-trader-broker-adapter-alpaca-paper==0.1.0" \
-    "alpaca-py==0.43.5" \
-    && rm -rf /tmp/algo-trader-adapter-wheelhouse
 
 FROM broker-runner-base AS runtime
