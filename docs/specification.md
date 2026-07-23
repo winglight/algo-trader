@@ -453,6 +453,8 @@
   - `fee_profile.topstepx.2026_07_20`
   - `fee_profile.alpaca_us_equity_paper.2026_06`
 - Risk/EE 模板 materialize 后只能包含通用 `risk.v2` / `ee.v2` rule type；provider 名称只能出现在模板元数据或普通参数值中。
+- `ee_template.topstep_50k_combine@2026.07.21` 必须物化为可独立执行的完整 EE：通用 `hardStop`、`takeProfit` 与 `emergencyExit(trigger=account_risk_exit_intent)` 各一条。`10 points / 2R` 是可编辑产品基线，不是 Prop Firm 官方阈值；账户级限制仍由 Risk Spec 定义。
+- EE 计算预览必须按当前选中的 `workflowId` 从权威持久化仓库读取工作流上下文；不得依赖单进程草稿缓存，否则多 worker / MariaDB 工作流会错误返回 `Workflow not found`。
 - Backtest/Simulation 创建任务时由 Strategy Studio 后端原子 materialize task template，设置 execution、Risk/EE、instrument policy、fee、Monte Carlo、report 与 optimization 默认值。前端不得复制模板业务逻辑。
 - fee profile 或 product rate 未知时必须拒绝任务/订单；禁止按 0 费用执行。Backtest、Simulation 和本地 dry-run 使用同一个 shared Fee Engine。
 - Prop Firm 报告必须包含 deterministic firm requirement 结论、hard/session/objective 状态、MC outcome 概率、分位数和月度目标成功率优化方向。缺少 intraday equity path 时报告为 `blocked`，不得虚构 MLL 概率。
@@ -492,6 +494,7 @@
 - Phase 4 真实 mutation 验收使用 `scripts/validation/projectx_provider_canary.py`。默认 `preflight` 只允许 loopback GET 且不得接收 mutation scope。`execute-limit-canary` 必须读取权限为 `0400/0600` 的 exact-scope JSON，并同时校验 account、active contract、template hash、local device、quantity=1、唯一 client ID、明确真实风险确认、quote age≤5 秒、MNQ tick 对齐、距盘口 20–99 ticks 和 `09:30–14:29 America/Chicago` 窗口。固定流程为 exact arm → 单次 bracket limit → 向远离盘口方向 modify 1 tick → cancel → fill check → finally kill switch → flat/no-open-order verification；mutation 禁止自动重发，任意本地异常也不能跳过 kill-switch cleanup。证据只能保存 scope/order 加盐指纹和安全统计。该工具的实现和伪 provider 测试不构成真实 mutation 授权或真实账户验收通过。
 - provider 实时风险使用 provider account + position + ProjectX quote 计算 equity；进入 MLL `$150` liquidation buffer、触发 hard breach 或到 15:08 CT 时自动 engage kill switch、撤单并强平。15:05 CT 后禁止增加风险；stale quote、非 MNQ、quantity>1、非 DAY、未知合约或无法计算风险均拒绝新开仓。
 - 通用 EE runtime 支持 `emergency_exit.account_risk_intent`，由 `EEContext.accountRiskExitIntent` 显式触发；它仍是通用 EE rule，不包含 provider 专用判断。
+- `emergency_exit.account_risk_intent` 与 `emergency_exit.engine_or_order_error` 必须按通用 `params.trigger` 区分；普通引擎错误 emergency rule 不得因账户风险 intent 被误触发。
 
 ## 9.5 外部 Python 策略代码加载边界
 

@@ -348,7 +348,7 @@ Firm 差异完全由通用参数表达。
 
 ### 4.5 Topstep 50K materialized EE template
 
-Topstep 官方规则主要属于账户 Risk。EE 只使用通用 emergency exit，不擅自为策略定义无依据的 stop loss：
+Topstep 官方规则主要属于账户 Risk，但 EE 模板必须能够独立执行，不能在任务物化或编辑器应用后只剩一条 emergency exit。`2026.07.21` 首版模板修正后使用现有 Default Layered 的通用 `hardStop=10 points`、`takeProfit=2R` 作为可编辑策略基线，并增加通用账户风险 emergency exit。前两项是产品默认值，不是 Topstep 官方阈值；账户级 MLL、仓位和收盘限制仍只由 Risk Spec 定义。
 
 ```json
 {
@@ -368,11 +368,39 @@ Topstep 官方规则主要属于账户 Risk。EE 只使用通用 emergency exit�
       "allowIntrabarProfitUpdate": false
     },
     "layers": {
-      "risk": [],
-      "profit": [],
+      "risk": [
+        {
+          "ruleId": "rule-1",
+          "layer": "risk",
+          "type": "hardStop",
+          "enabled": true,
+          "params": {
+            "mode": "fixed_points",
+            "value": 10,
+            "unit": "points",
+            "orderType": "stop_market",
+            "triggerMode": "realtime_price"
+          }
+        }
+      ],
+      "profit": [
+        {
+          "ruleId": "rule-2",
+          "layer": "profit",
+          "type": "takeProfit",
+          "enabled": true,
+          "params": {
+            "mode": "risk_reward",
+            "rr": 2,
+            "action": "exit_position",
+            "orderType": "limit",
+            "triggerMode": "realtime_price"
+          }
+        }
+      ],
       "state": [
         {
-          "ruleId": "emergency_exit.account_risk_intent",
+          "ruleId": "rule-3",
           "layer": "state",
           "type": "emergencyExit",
           "enabled": true,
@@ -389,7 +417,7 @@ Topstep 官方规则主要属于账户 Risk。EE 只使用通用 emergency exit�
 }
 ```
 
-策略自身仍应配置 hard stop / take profit；模板不能用 firm 名义强行替换策略 EE。
+用户应基于策略回测修改 hard stop / take profit，不能把模板基线误认为 Topstep 官方参数。所有三条规则仍是通用 EE rule，运行时不读取 provider 名称。
 
 ### 4.6 模板版本与校验
 

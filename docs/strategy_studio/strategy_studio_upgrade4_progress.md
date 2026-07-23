@@ -529,3 +529,27 @@ Backtest evaluation 输出约定：
 仍未完成：
 
 1. 尚未执行浏览器截图/点击级验证；当前环境缺少 Playwright Chromium 二进制。
+
+## 14. 2026-07-23 Topstep EE 完整模板与计算预览修复
+
+用户复测发现应用 Topstep 50K EE 模板后只有 `Emergency exit` 启用，并显示 `Calculation unavailable: Workflow not found`。
+
+根因：
+
+1. `ee_template.topstep_50k_combine@2026.07.21` 的 materialized spec 确实只有一条 `emergencyExit`，Risk/Profit layer 为空；这会同时影响编辑器、backtest 和 simulation，不是单纯前端漏画。
+2. `preview_ee_calculations` 先通过持久化仓库完成 owner 校验，随后却用 `_find_workflow` 再读进程本地 cache；MariaDB 中存在但当前 worker cache 中不存在的 workflow 因此被错误报告为 `Workflow not found`。
+3. 前端预览请求使用 `workflowDraft.workflowId`，没有使用打开 spec editor 时的 canonical `selectedWorkflowId`。
+4. `emergencyExit(trigger=account_risk_exit_intent)` 虽已可执行，但 semantic resolver 仍把它归类成 engine/order error，普通 emergency rule 也会误响应 account risk intent。
+
+修复：
+
+1. 修正 `ee_template.topstep_50k_combine@2026.07.21` 的首版内容：使用通用 `hardStop(10 points)`、`takeProfit(2R)` 和 `emergencyExit(account_risk_exit_intent)`，三个 layer 均有可独立执行的默认保护。
+2. EE 计算预览改为 async，并通过 `_load_authoritative_workflow_for_edit` 读取权威持久化 workflow。
+3. 前端始终使用 `selectedWorkflowId` 请求预览。
+4. account-risk emergency semantic 与 engine/order-error semantic 按 `params.trigger` 分离，运行时仅由对应事件触发。
+
+验证：
+
+1. 根目录 execution template 测试：8 passed。
+2. Cloud Topstep/EE runtime/计算预览针对性测试：13 passed。
+3. `cloud/scripts/run/frontend_studio.sh check`：ESLint、TypeScript 与 Vite production build 通过。
