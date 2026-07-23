@@ -54,6 +54,17 @@ def test_template_hashes_are_stable_and_materialization_is_isolated() -> None:
     assert resolve_spec_template("risk_template.topstep_50k_combine").spec["target"]["symbols"] == ["MNQ"]
 
 
+def test_topstep_ee_template_is_complete_and_uses_generic_rules() -> None:
+    template = resolve_spec_template("ee_template.topstep_50k_combine", version="2026.07.21")
+    layers = template.spec["strategyEESpec"]["layers"]
+
+    assert [rule["type"] for rule in layers["risk"]] == ["hardStop"]
+    assert [rule["type"] for rule in layers["profit"]] == ["takeProfit"]
+    assert [rule["type"] for rule in layers["state"]] == ["emergencyExit"]
+    assert layers["state"][0]["params"]["trigger"] == "account_risk_exit_intent"
+    assert all(not rule["type"].lower().startswith("topstep") for rules in layers.values() for rule in rules)
+
+
 def test_topstep_mnq_fee_uses_round_turn_rate_and_rejects_unknown_product() -> None:
     entry = calculate_fill_fees(
         FEE_PROFILE_TOPSTEP_MNQ,
