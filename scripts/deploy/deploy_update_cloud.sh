@@ -223,13 +223,36 @@ verify_frontend_build_definitions() {
     || die "Dockerfile.frontend-studio does not contain the Nginx production stage"
 }
 
+verify_strategy_studio_image_definitions() {
+  local compose_file="$ROOT_DIR/cloud/docker/docker-compose.cloud-platform.yml"
+  local service_dockerfile="$ROOT_DIR/cloud/docker/Dockerfile.strategy-studio-service"
+  local base_dockerfile="$ROOT_DIR/cloud/docker/Dockerfile.strategy-studio-base"
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "Strategy Studio dependency base and code-only service Dockerfile would be verified"
+    return 0
+  fi
+
+  [[ -f "$base_dockerfile" ]] \
+    || die "Strategy Studio base Dockerfile is missing"
+  grep -Fq 'STRATEGY_STUDIO_BASE_IMAGE' "$compose_file" \
+    || die "Strategy Studio Compose service does not declare STRATEGY_STUDIO_BASE_IMAGE"
+  grep -Fq 'FROM ${STRATEGY_STUDIO_BASE_IMAGE}' "$service_dockerfile" \
+    || die "Strategy Studio service does not use its dependency base image"
+  if grep -Eq '(^|[[:space:]])(pip|apt(-get)?|playwright)[[:space:]]' "$service_dockerfile"; then
+    die "Strategy Studio service Dockerfile installs dependencies; move them to Dockerfile.strategy-studio-base"
+  fi
+}
+
 deploy_cloud() {
   local compose_file="$ROOT_DIR/cloud/docker/docker-compose.cloud-platform.yml"
 
   # Build both browser applications explicitly. Their runtime images must be
   # Nginx production stages; the post-deploy checks below reject Vite dev HTML.
   verify_frontend_build_definitions
-  run docker compose -f "$compose_file" build \
+  verify_strategy_studio_image_definitions
+  run docker compose -f "$compose_file" build --pull \
+    cloud-strategy-studio-service \
     cloud-frontend \
     cloud-frontend-studio
   run docker compose -f "$compose_file" up -d --build --force-recreate \
