@@ -480,7 +480,7 @@ def create_app(
 
         app.state.strategy_spec_service = StrategySpecService(
             repository=repository,
-            cloud_base_url=settings.cloud_studio_base_url,
+            cloud_base_url=settings.cloud_base_url,
             orders_client=orders_client,
             risk_client=risk_client,
             market_data_client=market_data_client,
@@ -518,7 +518,7 @@ def create_app(
 
         if runtime_evaluation_repository is not None:
             evaluation_llm_service = RemoteAgentsLlmService(
-                gateway_url=settings.cloud_studio_base_url
+                gateway_url=settings.cloud_base_url
             )
             app.state.strategy_spec_runtime_evaluation_service = StrategySpecRuntimeEvaluationService(
                 runtime_evaluation_repository,

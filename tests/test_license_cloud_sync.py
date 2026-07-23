@@ -80,7 +80,7 @@ def test_cloud_request_uses_named_runtime_user_agent(monkeypatch) -> None:
 
     def fake_request(method, url, *, content, headers, timeout):  # type: ignore[no-untyped-def]
         assert method == "POST"
-        assert url == "https://ati.broyustudio.com/cloud/local-bind-requests"
+        assert url == "https://ati-gateway.broyustudio.com/cloud/local-bind-requests"
         assert content == b'{"installId": "inst_test"}'
         assert timeout == 10
         captured_headers["accept"] = headers.get("accept")
@@ -92,7 +92,7 @@ def test_cloud_request_uses_named_runtime_user_agent(monkeypatch) -> None:
     LocalLicenseManager.default()._cloud_request(
         "POST",
         "/cloud/local-bind-requests",
-        base_url="https://ati.broyustudio.com",
+        base_url="https://ati-gateway.broyustudio.com",
         json_payload={"installId": "inst_test"},
         require_session_token=False,
     )
@@ -122,15 +122,15 @@ def test_cloud_request_retries_transport_failure_without_changing_domain(monkeyp
     result = LocalLicenseManager.default()._cloud_request(
         "POST",
         "/cloud/local-bind-requests",
-        base_url="https://ati.broyustudio.com",
+        base_url="https://ati-gateway.broyustudio.com",
         json_payload={"installId": "inst_test"},
         require_session_token=False,
     )
 
     assert result == {}
     assert urls == [
-        "https://ati.broyustudio.com/cloud/local-bind-requests",
-        "https://ati.broyustudio.com/cloud/local-bind-requests",
+        "https://ati-gateway.broyustudio.com/cloud/local-bind-requests",
+        "https://ati-gateway.broyustudio.com/cloud/local-bind-requests",
     ]
 
 
@@ -253,7 +253,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         calls.append((method, path, json_payload))
-        assert base_url == "https://ati.broyustudio.com"
+        assert base_url == "https://ati-gateway.broyustudio.com"
         assert session_token == "session-token"
         if path == "/cloud/me/local-environments":
             return {
@@ -302,7 +302,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     assert state["runtime_lease"]["cloud_lease_id"] == "lease_cloud"
     assert "api" in state["allowed_services"]
     assert "agents" in state["allowed_services"]
-    assert state["cloud_authorization"]["gateway_url"] == "https://ati.broyustudio.com"
+    assert state["cloud_authorization"]["gateway_url"] == "https://ati-gateway.broyustudio.com"
     assert state["cloud_authorization"]["session_token"] is None
     assert state["cloud_authorization"]["session_token_present"] is True
     assert state["cloud_authorization"]["runtime_access_token"] is None
@@ -336,7 +336,7 @@ def test_cloud_sync_enforces_local_license_without_enable_env_flag(
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         calls.append(path)
-        assert base_url == "https://ati.broyustudio.com"
+        assert base_url == "https://ati-gateway.broyustudio.com"
         assert session_token == "session-token"
         if path == "/cloud/me/local-environments":
             return {
@@ -570,7 +570,7 @@ def test_local_install_anchor_comes_from_cloud_and_is_not_persisted_to_file(
     ) -> dict[str, Any]:
         assert method == "POST"
         assert path == "/cloud/local-installations/bootstrap"
-        assert base_url == "https://ati.broyustudio.com"
+        assert base_url == "https://ati-gateway.broyustudio.com"
         assert session_token is None
         assert require_session_token is False
         assert json_payload is not None
@@ -667,7 +667,7 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
         session_token: str,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        assert base_url == "https://ati.broyustudio.com"
+        assert base_url == "https://ati-gateway.broyustudio.com"
         assert session_token == "session-token"
         if path == "/cloud/me/local-environments":
             return {
@@ -817,7 +817,11 @@ def test_cloud_bind_request_is_created_by_local_backend(tmp_path: Path, monkeypa
 
     assert response.status_code == 200
     assert response.json()["studioUrl"].startswith("https://ati-studio.broyustudio.com/")
-    assert calls[0][0:3] == ("POST", "/cloud/local-bind-requests", "https://ati.broyustudio.com")
+    assert calls[0][0:3] == (
+        "POST",
+        "/cloud/local-bind-requests",
+        "https://ati-gateway.broyustudio.com",
+    )
     assert calls[0][3] is not None
     assert calls[0][3]["metadata"] == {"localOrigin": "http://localhost:5173"}
     assert calls[0][4] is False
@@ -1030,7 +1034,7 @@ def test_local_license_fetches_bound_cloud_account_summary(
         session_token: str,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        assert base_url == "https://ati.broyustudio.com"
+        assert base_url == "https://ati-gateway.broyustudio.com"
         assert session_token == "stored-session-token"
         assert json_payload is None
         if path == "/cloud/auth/me":
@@ -1079,7 +1083,7 @@ def test_local_license_fetches_bound_cloud_account_summary(
     summary = manager.fetch_cloud_account_summary()
     assert summary["user"]["display_name"] == "Cloud User"
     assert summary["credits"]["balance"] == 1234
-    assert summary["gateway_url"] == "https://ati.broyustudio.com"
+    assert summary["gateway_url"] == "https://ati-gateway.broyustudio.com"
 
 
 def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(

@@ -8,8 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from src.server.license import require_service_license
 from src.server.routes.cloud_gateway import (
+    cloud_gateway_service_url_from_request,
     cloud_session_headers_from_request,
-    cloud_studio_url_from_request,
 )
 from src.server.security import AuthenticatedUser, get_current_user
 
@@ -23,7 +23,7 @@ _GET_CACHE: dict[tuple[str, str], tuple[float, int, bytes, str | None]] = {}
 async def _resolve_service_url(request: Request) -> tuple[str | None, float, str | None]:
     settings = getattr(request.app.state, "settings", None)
     timeout = getattr(settings, "strategy_studio_request_timeout", 10.0)
-    return cloud_studio_url_from_request(request), timeout, None
+    return cloud_gateway_service_url_from_request(request), timeout, None
 
 
 def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
