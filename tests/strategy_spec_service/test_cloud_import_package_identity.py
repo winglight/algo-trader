@@ -209,7 +209,9 @@ async def test_cloud_workflow_list_ignores_internal_platform_url() -> None:
     )
 
     assert response.items == []
-    assert captured_urls == ["https://ati.broyustudio.com/strategy-studio/workflows"]
+    assert captured_urls == [
+        "https://ati-studio.broyustudio.com/strategy-studio/workflows"
+    ]
 
 
 @pytest.mark.asyncio

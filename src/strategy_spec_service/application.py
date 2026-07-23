@@ -16,7 +16,6 @@ from ati_shared_sdk.app_logging.environment import build_logging_config
 from ati_shared_sdk.app_logging.setup import setup_logging
 from ati_shared_sdk.common.audit import build_audit_reporter_from_env
 from ati_shared_sdk.common.audit_middleware import install_audit_http_middleware
-from ati_shared_sdk.common.license_state import default_cloud_gateway_url
 from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
 from ati_shared_sdk.common.llm_types import LlmRunResult
 from ati_shared_sdk.common.service_clients import (
@@ -481,7 +480,7 @@ def create_app(
 
         app.state.strategy_spec_service = StrategySpecService(
             repository=repository,
-            cloud_base_url=settings.cloud_base_url,
+            cloud_base_url=settings.cloud_studio_base_url,
             orders_client=orders_client,
             risk_client=risk_client,
             market_data_client=market_data_client,
@@ -519,7 +518,7 @@ def create_app(
 
         if runtime_evaluation_repository is not None:
             evaluation_llm_service = RemoteAgentsLlmService(
-                gateway_url=settings.cloud_base_url or default_cloud_gateway_url()
+                gateway_url=settings.cloud_studio_base_url
             )
             app.state.strategy_spec_runtime_evaluation_service = StrategySpecRuntimeEvaluationService(
                 runtime_evaluation_repository,

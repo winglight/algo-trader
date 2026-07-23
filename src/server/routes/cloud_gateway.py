@@ -6,6 +6,7 @@ from ati_shared_sdk.common.license_state import (
     default_cloud_gateway_url,
     default_cloud_session_cookie_name,
     default_cloud_session_token,
+    default_cloud_studio_url,
 )
 from src.server.license import get_license_manager
 
@@ -17,6 +18,11 @@ def cloud_gateway_url_from_request(request: Request) -> str:
 
 def cloud_gateway_service_url_from_request(request: Request) -> str:
     return cloud_gateway_url_from_request(request)
+
+
+def cloud_studio_url_from_request(request: Request) -> str:
+    del request
+    return default_cloud_studio_url()
 
 
 def cloud_session_token_from_request(request: Request) -> str:

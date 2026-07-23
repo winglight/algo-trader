@@ -55,7 +55,7 @@ def test_agents_proxy_allows_unauthenticated_action(monkeypatch) -> None:
     call = _FakeAsyncClient.calls[0]
     assert call["method"] == "POST"
     assert call["path"] == "/agents/chat/sessions/session-1/actions/generate"
-    assert call["base_url"] == "https://ati.broyustudio.com"
+    assert call["base_url"] == "https://ati-studio.broyustudio.com"
     kwargs = call["kwargs"]
     assert isinstance(kwargs, dict)
     assert str(kwargs["params"]) == ""

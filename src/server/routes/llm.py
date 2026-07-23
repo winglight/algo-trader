@@ -10,8 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from src.server.license import require_service_license
 from src.server.routes.cloud_gateway import (
-    cloud_gateway_url_from_request,
     cloud_session_headers_from_request,
+    cloud_studio_url_from_request,
 )
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.strategy import StrategyServiceClient, StrategyServiceResponseError
@@ -23,7 +23,7 @@ router = APIRouter(prefix="/llm", tags=["llm"])
 async def _resolve_service_url(request: Request) -> tuple[str | None, float, str | None, bool]:
     settings = getattr(request.app.state, "settings", None)
     timeout = getattr(settings, "agents_request_timeout", 10.0)
-    return cloud_gateway_url_from_request(request), timeout, None, True
+    return cloud_studio_url_from_request(request), timeout, None, True
 
 
 def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:

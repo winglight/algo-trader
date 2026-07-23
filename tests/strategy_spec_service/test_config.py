@@ -10,6 +10,7 @@ def test_strategy_spec_cloud_base_url_ignores_explicit_studio_env() -> None:
     )
 
     assert settings.cloud_base_url == "https://ati.broyustudio.com"
+    assert settings.cloud_studio_base_url == "https://ati-studio.broyustudio.com"
 
 
 def test_strategy_spec_cloud_base_url_ignores_legacy_cloud_env() -> None:
@@ -18,6 +19,7 @@ def test_strategy_spec_cloud_base_url_ignores_legacy_cloud_env() -> None:
     )
 
     assert settings.cloud_base_url == "https://ati.broyustudio.com"
+    assert settings.cloud_studio_base_url == "https://ati-studio.broyustudio.com"
 
 
 def test_strategy_spec_cloud_base_url_allows_deployment_internal_gateway() -> None:
@@ -26,3 +28,4 @@ def test_strategy_spec_cloud_base_url_allows_deployment_internal_gateway() -> No
     )
 
     assert settings.cloud_base_url == "http://cloud-gateway:8200"
+    assert settings.cloud_studio_base_url == "http://cloud-gateway:8200"
