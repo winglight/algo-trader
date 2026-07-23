@@ -1,26 +1,4 @@
-x-local-cloud-hosts: &local-cloud-hosts
-  - "ati.broyustudio.com:172.21.0.20"
-  - "ati-studio.broyustudio.com:172.21.0.20"
-
 services:
-  # Local HTTPS edge. This service exists only in the source-mounted local
-  # compose stack; the VPS continues to use cloud/docker/docker-compose.caddy.yml.
-  # The public cloud names below are overridden only inside peer containers.
-  caddy:
-    image: caddy:2.8-alpine
-    container_name: ati-local-edge-caddy
-    restart: unless-stopped
-    ports:
-      - "443:443"
-    volumes:
-      - ./Caddyfile.local-cloud:/etc/caddy/Caddyfile:ro
-      - ../cloud/certs:/etc/caddy/certs:ro
-      - local-caddy-data:/data
-      - local-caddy-config:/config
-    networks:
-      default:
-        ipv4_address: 172.21.0.20
-
   # Main backend service
   backend:
     build:
@@ -41,11 +19,7 @@ services:
       SERVICE_WATCHDOG_URL: http://service-watchdog:8110
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       OPTIONAL_DISCOVERY_SERVICES: audit,simulation,strategy-spec
-    command: ["/bin/sh", "/app/docker/run_with_local_cloud_tls.sh", "/bin/sh", "-lc", "./docker/replace_localhost.sh /app && ./scripts/run/backend.sh --no-reload api"]
-    extra_hosts: *local-cloud-hosts
-    depends_on:
-      caddy:
-        condition: service_started
+    command: ["/bin/sh", "-lc", "./docker/replace_localhost.sh /app && ./scripts/run/backend.sh --no-reload api"]
     restart: unless-stopped
     networks:
       default:
@@ -64,8 +38,7 @@ services:
     environment:
       BROKER_RUNNER_SERVICE_REGISTRY_HOST: broker-runner-service
       BROKER_RUNNER_IB_QUALIFICATION_TIMEOUT: "8"
-    command: ["/bin/sh", "/app/docker/run_with_local_cloud_tls.sh", "./scripts/run/backend.sh", "--no-reload", "broker_runner"]
-    extra_hosts: *local-cloud-hosts
+    command: ["./scripts/run/backend.sh", "--no-reload", "broker_runner"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8115/healthz', timeout=3).read()"]
       interval: 5s
@@ -89,8 +62,7 @@ services:
       - ../:/app
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-    command: ["/bin/sh", "/app/docker/run_with_local_cloud_tls.sh", "./scripts/run/backend.sh", "--no-reload", "account"]
-    extra_hosts: *local-cloud-hosts
+    command: ["./scripts/run/backend.sh", "--no-reload", "account"]
     depends_on:
       broker-runner-service:
         condition: service_healthy
@@ -111,8 +83,7 @@ services:
       - ../:/app
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-    command: ["/bin/sh", "/app/docker/run_with_local_cloud_tls.sh", "./scripts/run/backend.sh", "--no-reload", "orders"]
-    extra_hosts: *local-cloud-hosts
+    command: ["./scripts/run/backend.sh", "--no-reload", "orders"]
     depends_on:
       broker-runner-service:
         condition: service_healthy
@@ -143,8 +114,7 @@ services:
       MARKET_DATA_BROKER_RUNNER_RESTART_URL: http://service-watchdog:8110/watchdog/actions/services/broker-runner/restart
       MARKET_DATA_IB_RESTART_URL: http://service-watchdog:8110/watchdog/actions/ib-gateway/restart
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-    command: ["/bin/sh", "/app/docker/run_with_local_cloud_tls.sh", "./scripts/run/backend.sh", "--no-reload", "market-data"]
-    extra_hosts: *local-cloud-hosts
+    command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
     depends_on:
       broker-runner-service:
         condition: service_healthy
@@ -165,8 +135,7 @@ services:
       - ../:/app
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-    command: ["/bin/sh", "/app/docker/run_with_local_cloud_tls.sh", "./scripts/run/backend.sh", "--no-reload", "risk"]
-    extra_hosts: *local-cloud-hosts
+    command: ["./scripts/run/backend.sh", "--no-reload", "risk"]
     restart: unless-stopped
     networks:
       default:
@@ -184,8 +153,7 @@ services:
       - ../:/app
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-    command: ["/bin/sh", "/app/docker/run_with_local_cloud_tls.sh", "./scripts/run/backend.sh", "--no-reload", "sim"]
-    extra_hosts: *local-cloud-hosts
+    command: ["./scripts/run/backend.sh", "--no-reload", "sim"]
     restart: unless-stopped
     networks:
       default:
@@ -204,8 +172,7 @@ services:
     environment:
       API_SERVICE_URL: http://backend:8000
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-    command: ["/bin/sh", "/app/docker/run_with_local_cloud_tls.sh", "./scripts/run/backend.sh", "--no-reload", "strategy"]
-    extra_hosts: *local-cloud-hosts
+    command: ["./scripts/run/backend.sh", "--no-reload", "strategy"]
     restart: unless-stopped
     depends_on:
       orders-service:
@@ -227,8 +194,7 @@ services:
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       API_SERVICE_URL: http://backend:8000
-    command: ["/bin/sh", "/app/docker/run_with_local_cloud_tls.sh", "./docker/start_audit_service.sh"]
-    extra_hosts: *local-cloud-hosts
+    command: ["./docker/start_audit_service.sh"]
     restart: unless-stopped
     networks:
       default:
@@ -249,8 +215,7 @@ services:
       ORDERS_SERVICE_URL: http://orders-service:8101
       RISK_SERVICE_URL: http://risk-service:8103
       MARKET_DATA_SERVICE_URL: http://market-data-service:8102
-    command: ["/bin/sh", "/app/docker/run_with_local_cloud_tls.sh", "/bin/sh", "./docker/start_strategy_spec_service.sh"]
-    extra_hosts: *local-cloud-hosts
+    command: ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
     restart: unless-stopped
     networks:
       default:
@@ -271,7 +236,6 @@ services:
     volumes:
       - ../:/app
       - frontend-node-modules:/app/frontend/node_modules
-    extra_hosts: *local-cloud-hosts
     restart: unless-stopped
     depends_on:
       backend:
@@ -290,8 +254,7 @@ services:
       - path: ../config/service_watchdog.env.example
       - path: ../config/service_watchdog.env
         required: false
-    command: ["/bin/sh", "/app/docker/run_with_local_cloud_tls.sh", "python3", "tools/service_watchdog.py"]
-    extra_hosts: *local-cloud-hosts
+    command: ["python3", "tools/service_watchdog.py"]
     ports:
       - "8110:8110"
     volumes:
@@ -334,5 +297,3 @@ networks:
 volumes:
   redis-data:
   frontend-node-modules:
-  local-caddy-data:
-  local-caddy-config:
