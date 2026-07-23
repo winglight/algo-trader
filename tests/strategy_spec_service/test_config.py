@@ -18,3 +18,11 @@ def test_strategy_spec_cloud_base_url_ignores_legacy_cloud_env() -> None:
     )
 
     assert settings.cloud_base_url == "https://ati.broyustudio.com"
+
+
+def test_strategy_spec_cloud_base_url_allows_deployment_internal_gateway() -> None:
+    settings = load_strategy_spec_service_settings(
+        {"ATI_CLOUD_GATEWAY_INTERNAL_URL": "http://cloud-gateway:8200/"}
+    )
+
+    assert settings.cloud_base_url == "http://cloud-gateway:8200"
