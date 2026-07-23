@@ -2576,7 +2576,7 @@ async def test_ib_health_alert_escalates_to_ib_restart_after_recent_service_rest
     invoke_ib_restart.assert_awaited_once_with(
         "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
         reason="ib_market_data_recovery",
-        timeout=10.0,
+        timeout=360.0,
     )
 
 

@@ -14,7 +14,7 @@ import uuid
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -205,7 +205,11 @@ class StrategySpecService:
     ) -> None:
         self._repository = repository
         self._request_timeout = request_timeout
-        self._cloud_base_url = (cloud_base_url or "").strip().rstrip("/") or None
+        # Cloud Platform access from a local runtime has one fixed public origin.
+        # Keep the constructor argument temporarily for call-site compatibility,
+        # but never use it as an endpoint override.
+        del cloud_base_url
+        self._cloud_base_url = default_cloud_gateway_url()
         self._orders_client = orders_client
         self._risk_client = risk_client
         self._market_data_client = market_data_client
@@ -7819,6 +7823,11 @@ class StrategySpecService:
         break_even = cls._ee_rule_params(current, "profit", "break_even.after_rr")
         trailing = cls._ee_rule_params(current, "profit", "trailing_stop.atr")
         hard_stop, hard_stop_params = cls._hard_stop_summary(fixed_stop, percent_stop, atr_stop)
+        trailing_activation_text = (
+            "active immediately"
+            if trailing.get("activateAtRR") == 0
+            else f"activate at {cls._runtime_rule_value(trailing.get('activateAtRR'))}R"
+        )
         return [
             f"schema {current.get('schemaVersion') or 'missing'}",
             f"mode {current.get('mode') or 'unspecified'}",
@@ -7826,7 +7835,11 @@ class StrategySpecService:
             f"hard stop {hard_stop} · {cls._ee_trigger(hard_stop_params, runtime.get('timeframe'))}",
             f"take profit RR {cls._runtime_rule_value(take_profit.get('rr'))} · {cls._ee_trigger(take_profit, runtime.get('timeframe'))}",
             f"break even RR {cls._runtime_rule_value(break_even.get('activateAtRR'))} · {cls._ee_trigger(break_even, runtime.get('timeframe'))}",
-            f"trailing ATR {cls._runtime_rule_value(trailing.get('atrMultiple'))} · update {cls._ee_trigger(trailing, runtime.get('timeframe'))}; stop real-time",
+            (
+                f"trailing ATR {trailing_activation_text} · "
+                f"SL {cls._runtime_rule_value(trailing.get('atrMultiple'))} ATR · TP ratio {cls._runtime_rule_value(trailing.get('riskRatio'))} · "
+                f"update {cls._ee_trigger(trailing, runtime.get('timeframe'))}; stop real-time"
+            ),
             f"time stop bars {cls._runtime_rule_value(time_stop.get('maxHoldingBars'))} · {cls._ee_trigger(time_stop, runtime.get('timeframe'))}",
         ]
 
@@ -10074,6 +10087,7 @@ class StrategySpecService:
         end_time: str | None = None,
         orders_page: int = 1,
         orders_page_size: int = 20,
+        include_all_versions: bool = False,
     ) -> StrategySpecPerformanceDetailResponse:
         deployment = await self.repository.get_deployment(deployment_id)
         if deployment is None:
@@ -10086,6 +10100,7 @@ class StrategySpecService:
             end_time=end_time,
             orders_page=orders_page,
             orders_page_size=orders_page_size,
+            include_all_deployment_versions=include_all_versions,
         )
 
     async def get_deployment_detail(
@@ -10172,6 +10187,9 @@ class StrategySpecService:
         order_runner = pick("order_runner", "orderRunner", "order_runner_exit_protection", "orderRunnerExitProtection")
         return {
             "orderId": int(row.get("id") or 0),
+            "packageVersionId": self._coerce_int(
+                pick("package_version_id", "packageVersionId", "version_id", "versionId")
+            ),
             "positionGroupId": self._coerce_int(pick("position_group_id")),
             "symbol": str(pick("symbol") or ""),
             "side": self._string_or_none(pick("side", "action")),
@@ -10251,11 +10269,13 @@ class StrategySpecService:
         orders_page_size: int = 20,
         include_recent_orders: bool = True,
         include_position_groups: bool = True,
+        include_all_deployment_versions: bool = False,
     ) -> StrategySpecPerformanceDetailResponse:
         package_id = int(package["id"]) if package is not None else int(deployment["package_id"])
         package_row = package or await self.repository.get_package(package_id)
         version_id = int(deployment["version_id"]) if deployment is not None else None
         deployment_id = int(deployment["deployment_id"]) if deployment is not None else None
+        order_version_id = None if include_all_deployment_versions and deployment_id is not None else version_id
         normalized_orders_page = max(1, int(orders_page))
         normalized_orders_page_size = max(1, min(int(orders_page_size), 200))
         page_offset = (normalized_orders_page - 1) * normalized_orders_page_size
@@ -10267,21 +10287,21 @@ class StrategySpecService:
             summary, day_rows, paged_orders, filled_orders_total, position_groups = await asyncio.gather(
                 self.repository.summarize_orders_for_spec(
                     package_id=package_id,
-                    version_id=version_id,
+                    version_id=order_version_id,
                     deployment_id=deployment_id,
                     start_time=start_time,
                     end_time=end_time,
                 ),
                 self.repository.list_order_performance_days(
                     package_id=package_id,
-                    version_id=version_id,
+                    version_id=order_version_id,
                     deployment_id=deployment_id,
                     start_time=start_time,
                     end_time=end_time,
                 ),
                 self.repository.list_orders_for_spec(
                     package_id=package_id,
-                    version_id=version_id,
+                    version_id=order_version_id,
                     deployment_id=deployment_id,
                     start_time=start_time,
                     end_time=end_time,
@@ -10293,7 +10313,7 @@ class StrategySpecService:
                 else asyncio.sleep(0, result=[]),
                 self.repository.count_orders_for_spec(
                     package_id=package_id,
-                    version_id=version_id,
+                    version_id=order_version_id,
                     deployment_id=deployment_id,
                     start_time=start_time,
                     end_time=end_time,
@@ -10303,7 +10323,7 @@ class StrategySpecService:
                 else asyncio.sleep(0, result=0),
                 self.repository.list_position_groups(
                     package_id=package_id,
-                    version_id=version_id,
+                    version_id=order_version_id,
                     deployment_id=deployment_id,
                     limit=200,
                 )
@@ -10330,7 +10350,7 @@ class StrategySpecService:
         else:
             orders = await self._list_all_orders_for_spec(
                 package_id=package_id,
-                version_id=version_id,
+                version_id=order_version_id,
                 deployment_id=deployment_id,
                 start_time=start_time,
                 end_time=end_time,
@@ -10338,7 +10358,7 @@ class StrategySpecService:
             paged_orders = (
                 await self.repository.list_orders_for_spec(
                     package_id=package_id,
-                    version_id=version_id,
+                    version_id=order_version_id,
                     deployment_id=deployment_id,
                     start_time=start_time,
                     end_time=end_time,
@@ -10352,7 +10372,7 @@ class StrategySpecService:
             filled_orders_total = (
                 await self.repository.count_orders_for_spec(
                     package_id=package_id,
-                    version_id=version_id,
+                    version_id=order_version_id,
                     deployment_id=deployment_id,
                     start_time=start_time,
                     end_time=end_time,
@@ -10364,7 +10384,7 @@ class StrategySpecService:
             position_groups = (
                 await self.repository.list_position_groups(
                     package_id=package_id,
-                    version_id=version_id,
+                    version_id=order_version_id,
                     deployment_id=deployment_id,
                     limit=200,
                 )
@@ -10455,6 +10475,7 @@ class StrategySpecService:
         recent_orders = [
             StrategySpecPerformanceOrderSummary(
                 orderId=int(item["orderId"]),
+                packageVersionId=item.get("packageVersionId"),
                 positionGroupId=item.get("positionGroupId"),
                 symbol=str(item.get("symbol") or ""),
                 side=item.get("side"),
@@ -11040,30 +11061,13 @@ class StrategySpecService:
         return self._cloud_base_url
 
     def _resolve_cloud_base_url(self, explicit_value: str | None) -> str:
-        candidate = (explicit_value or "").strip().rstrip("/")
-        if candidate:
-            return self._normalize_cloud_gateway_base_url(candidate)
-        if self._cloud_base_url:
-            return self._normalize_cloud_gateway_base_url(self._cloud_base_url)
-        context = LocalLicenseManager.default().cloud_authorization_context()
-        context_gateway_url = str(context.get("gateway_url") or "").strip().rstrip("/")
-        return self._normalize_cloud_gateway_base_url(context_gateway_url or default_cloud_gateway_url())
+        del explicit_value
+        return default_cloud_gateway_url()
 
     @staticmethod
     def _normalize_cloud_gateway_base_url(value: str) -> str:
-        candidate = value.strip().rstrip("/")
-        if not candidate:
-            return candidate
-        try:
-            parsed = urlsplit(candidate)
-        except ValueError:
-            return candidate
-        hostname = (parsed.hostname or "").lower()
-        if hostname == "cloud-platform":
-            return urlunsplit((parsed.scheme or "http", "cloud-gateway:8200", parsed.path.rstrip("/"), "", ""))
-        if hostname in {"127.0.0.1", "localhost"} and (parsed.port == 8201):
-            return urlunsplit((parsed.scheme or "http", f"{hostname}:8200", parsed.path.rstrip("/"), "", ""))
-        return candidate
+        del value
+        return default_cloud_gateway_url()
 
     def _cloud_authorization_headers(self) -> dict[str, str]:
         context = LocalLicenseManager.default().cloud_authorization_context()

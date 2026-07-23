@@ -431,15 +431,16 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         *,
         report_id: str,
         recommendation: str,
+        llm_log_id: str | None,
         report: Mapping[str, Any],
     ) -> dict[str, Any] | None:
         await self.execute(
             f"""
             UPDATE {_REPORT_TABLE}
-            SET recommendation = ?, report_json = ?
+            SET recommendation = ?, llm_log_id = ?, report_json = ?
             WHERE report_id = ?
             """,
-            (recommendation, _dump(report), report_id),
+            (recommendation, llm_log_id, _dump(report), report_id),
         )
         return await self.get_report(report_id)
 
@@ -449,15 +450,16 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         report_id: str,
         final_recommendation: str,
         llm_status: str,
+        llm_log_id: str | None,
         report: Mapping[str, Any],
     ) -> dict[str, Any] | None:
         await self.execute(
             f"""
             UPDATE {_PERIOD_REPORT_TABLE}
-            SET final_recommendation = ?, llm_status = ?, report_json = ?
+            SET final_recommendation = ?, llm_status = ?, llm_log_id = ?, report_json = ?
             WHERE report_id = ?
             """,
-            (final_recommendation, llm_status, _dump(report), report_id),
+            (final_recommendation, llm_status, llm_log_id, _dump(report), report_id),
         )
         return await self.get_period_report(report_id)
 

@@ -56,7 +56,6 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimePeriodReportSummary,
     StrategySpecRuntimeRecommendationResponse,
     StrategySpecRuntimeReportTaskRunListResponse,
-    StrategySpecRuntimeReportGenerateRequest,
     StrategySpecRuntimeReportListResponse,
     StrategySpecRuntimeReportSummary,
 )
@@ -103,7 +102,8 @@ def _get_evaluation_service(request: Request) -> StrategySpecRuntimeEvaluationSe
 
 
 def _cloud_base_url_from_request(request: Request) -> str | None:
-    return str(request.headers.get("x-ati-cloud-gateway-url") or "").strip() or None
+    del request
+    return None
 
 
 @router.get("/healthz")
@@ -870,23 +870,6 @@ async def save_runtime_evaluation_baseline(
     return await _get_evaluation_service(request).save_baseline(deployment_id, payload)
 
 
-@router.post(
-    "/spec/runtime/reports/generate",
-    response_model=StrategySpecRuntimePeriodReportSummary,
-)
-async def generate_runtime_period_report(
-    payload: StrategySpecRuntimePeriodReportGenerateRequest,
-    request: Request,
-) -> StrategySpecRuntimePeriodReportSummary:
-    try:
-        with remote_agents_llm_context(request.headers):
-            return await _get_evaluation_service(request).generate_period_report(payload)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-
-
 @router.post("/spec/runtime/reports/scheduled/run")
 async def run_scheduled_runtime_reports(request: Request) -> dict[str, object]:
     try:
@@ -992,6 +975,21 @@ async def get_runtime_period_report(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
 
 
+@router.post(
+    "/spec/runtime/reports/{report_id}/llm-evaluation",
+    response_model=StrategySpecRuntimePeriodReportSummary,
+)
+async def evaluate_runtime_period_report_with_llm(
+    report_id: str,
+    request: Request,
+) -> StrategySpecRuntimePeriodReportSummary:
+    try:
+        with remote_agents_llm_context(request.headers):
+            return await _get_evaluation_service(request).evaluate_period_report_with_llm(report_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
+
+
 @router.put(
     "/spec/runtime/reports/{report_id}/manual-llm-evaluation",
     response_model=StrategySpecRuntimePeriodReportSummary,
@@ -1007,25 +1005,6 @@ async def save_runtime_period_report_manual_llm_evaluation(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-@router.post(
-    "/spec/runtime/evaluation/reports/generate",
-    response_model=StrategySpecRuntimeReportSummary,
-    status_code=status.HTTP_201_CREATED,
-)
-async def generate_runtime_evaluation_report(
-    payload: StrategySpecRuntimeReportGenerateRequest,
-    request: Request,
-) -> StrategySpecRuntimeReportSummary:
-    try:
-        return await _get_evaluation_service(request).generate_report(payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @router.get(
@@ -1060,6 +1039,21 @@ async def get_runtime_evaluation_report(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
 
 
+@router.post(
+    "/spec/runtime/evaluation/reports/{report_id}/llm-evaluation",
+    response_model=StrategySpecRuntimeReportSummary,
+)
+async def evaluate_runtime_evaluation_report_with_llm(
+    report_id: str,
+    request: Request,
+) -> StrategySpecRuntimeReportSummary:
+    try:
+        with remote_agents_llm_context(request.headers):
+            return await _get_evaluation_service(request).evaluate_report_with_llm(report_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
+
+
 @router.put(
     "/spec/runtime/evaluation/reports/{report_id}/manual-llm-evaluation",
     response_model=StrategySpecRuntimeReportSummary,
@@ -1089,21 +1083,6 @@ async def get_runtime_evaluation_drift(
         return await _get_evaluation_service(request).get_drift(deployment_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
-
-
-@router.post(
-    "/spec/deployments/{deployment_id}/evaluation/evaluate",
-    response_model=StrategySpecRuntimeReportSummary,
-    status_code=status.HTTP_201_CREATED,
-)
-async def evaluate_runtime_deployment(
-    deployment_id: int,
-    request: Request,
-) -> StrategySpecRuntimeReportSummary:
-    with remote_agents_llm_context(request.headers):
-        return await _get_evaluation_service(request).generate_report(
-            StrategySpecRuntimeReportGenerateRequest(deploymentId=deployment_id, periodType="daily", includeLlm=True)
-        )
 
 
 @router.get(

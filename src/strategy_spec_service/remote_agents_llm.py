@@ -13,7 +13,6 @@ from ati_shared_sdk.common.license_state import (
     default_cloud_session_token,
 )
 
-_CLOUD_GATEWAY_URL: ContextVar[str | None] = ContextVar("strategy_spec_cloud_gateway_url", default=None)
 _CLOUD_SESSION_TOKEN: ContextVar[str | None] = ContextVar("strategy_spec_cloud_session_token", default=None)
 _CLOUD_SESSION_COOKIE_NAME: ContextVar[str | None] = ContextVar(
     "strategy_spec_cloud_session_cookie_name",
@@ -23,23 +22,20 @@ _CLOUD_SESSION_COOKIE_NAME: ContextVar[str | None] = ContextVar(
 
 @contextmanager
 def remote_agents_llm_context(headers: Mapping[str, str]) -> Iterator[None]:
-    gateway_url = str(headers.get("x-ati-cloud-gateway-url") or "").strip() or None
     session_token = str(headers.get("x-ati-cloud-session-token") or "").strip() or None
     cookie_name = str(headers.get("x-ati-cloud-session-cookie-name") or "").strip() or None
-    gateway_token = _CLOUD_GATEWAY_URL.set(gateway_url)
     session_token_token = _CLOUD_SESSION_TOKEN.set(session_token)
     cookie_name_token = _CLOUD_SESSION_COOKIE_NAME.set(cookie_name)
     try:
         yield
     finally:
-        _CLOUD_GATEWAY_URL.reset(gateway_token)
         _CLOUD_SESSION_TOKEN.reset(session_token_token)
         _CLOUD_SESSION_COOKIE_NAME.reset(cookie_name_token)
 
 
 class RemoteAgentsLlmService:
     def __init__(self, *, gateway_url: str | None = None, timeout_seconds: float = 300.0) -> None:
-        self._gateway_url = (gateway_url or "").strip().rstrip("/") or None
+        del gateway_url
         self._timeout_seconds = max(float(timeout_seconds), 1.0)
 
     async def run(
@@ -52,7 +48,7 @@ class RemoteAgentsLlmService:
         max_attempts: int | None = None,
         timeout_seconds: int | None = None,
     ) -> LlmRunResult:
-        gateway_url = (_CLOUD_GATEWAY_URL.get() or self._gateway_url or default_cloud_gateway_url()).rstrip("/")
+        gateway_url = default_cloud_gateway_url()
         session_token = _CLOUD_SESSION_TOKEN.get() or default_cloud_session_token()
         cookie_name = _CLOUD_SESSION_COOKIE_NAME.get() or default_cloud_session_cookie_name()
         if not gateway_url:

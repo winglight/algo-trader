@@ -160,7 +160,7 @@ def test_select_remote_workflow_version_prefers_active_latest_marker_over_highes
 
 
 @pytest.mark.asyncio
-async def test_cloud_workflow_list_accepts_explicit_gateway_url_and_auth_headers() -> None:
+async def test_cloud_workflow_list_ignores_explicit_gateway_url_and_uses_auth_headers() -> None:
     service = StrategySpecService(cloud_base_url="http://remote-cloud.test")
     captured_urls: list[str] = []
     captured_cookie: list[str | None] = []
@@ -188,14 +188,15 @@ async def test_cloud_workflow_list_accepts_explicit_gateway_url_and_auth_headers
     )
 
     assert len(response.items) == 1
-    assert captured_urls == ["http://127.0.0.1:8200/strategy-studio/workflows"]
+    assert captured_urls == ["https://ati.broyustudio.com/strategy-studio/workflows"]
     assert captured_cookie == ["cloud_session=bound-token"]
 
 
 @pytest.mark.asyncio
-async def test_cloud_workflow_list_rewrites_platform_url_to_gateway() -> None:
+async def test_cloud_workflow_list_ignores_internal_platform_url() -> None:
     service = StrategySpecService()
     captured_urls: list[str] = []
+    service._cloud_authorization_headers = lambda: {}  # type: ignore[method-assign]
 
     async def _fetch_json(client, url, *, error_prefix):  # type: ignore[no-untyped-def]
         captured_urls.append(url)
@@ -208,7 +209,7 @@ async def test_cloud_workflow_list_rewrites_platform_url_to_gateway() -> None:
     )
 
     assert response.items == []
-    assert captured_urls == ["http://cloud-gateway:8200/strategy-studio/workflows"]
+    assert captured_urls == ["https://ati.broyustudio.com/strategy-studio/workflows"]
 
 
 @pytest.mark.asyncio
@@ -236,7 +237,7 @@ async def test_cloud_workflow_list_keeps_items_without_context_identity() -> Non
     assert response.items[0].workflow_id == "workflow-without-source-context"
 
 
-def test_cloud_workflow_list_route_uses_gateway_header() -> None:
+def test_cloud_workflow_list_route_ignores_gateway_header() -> None:
     app = FastAPI()
     service = _CloudWorkflowListService()
     app.state.strategy_spec_service = service
@@ -249,7 +250,7 @@ def test_cloud_workflow_list_route_uses_gateway_header() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"items": []}
-    assert service.cloud_base_url == "http://127.0.0.1:8200"
+    assert service.cloud_base_url is None
     assert service.cloud_request_headers is not None
     assert service.cloud_request_headers["x-ati-cloud-gateway-url"] == "http://127.0.0.1:8200"
 

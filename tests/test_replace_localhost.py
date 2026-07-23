@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 
 
-def test_replace_localhost_handles_cloud_gateway_and_strategy_spec_env(tmp_path: Path) -> None:
+def test_replace_localhost_removes_cloud_endpoint_overrides(tmp_path: Path) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     root_env = tmp_path / ".env"
@@ -23,9 +23,5 @@ def test_replace_localhost_handles_cloud_gateway_and_strategy_spec_env(tmp_path:
         text=True,
     )
 
-    assert "ATI_CLOUD_GATEWAY_URL=http://cloud-gateway:8200" in root_env.read_text(
-        encoding="utf-8"
-    )
-    assert "STRATEGY_SPEC_CLOUD_GATEWAY_URL=http://cloud-gateway:8200" in spec_env.read_text(
-        encoding="utf-8"
-    )
+    assert "CLOUD_GATEWAY_URL" not in root_env.read_text(encoding="utf-8")
+    assert "STRATEGY_SPEC_CLOUD_GATEWAY_URL" not in spec_env.read_text(encoding="utf-8")

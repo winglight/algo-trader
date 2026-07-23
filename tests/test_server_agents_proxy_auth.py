@@ -43,6 +43,8 @@ def _build_app() -> FastAPI:
 def test_agents_proxy_allows_unauthenticated_action(monkeypatch) -> None:
     _FakeAsyncClient.calls = []
     monkeypatch.setattr("src.server.routes.agents.httpx.AsyncClient", _FakeAsyncClient)
+    monkeypatch.setattr("src.server.routes.agents.require_service_license", lambda *args, **kwargs: None)
+    monkeypatch.setattr("src.server.routes.agents.cloud_session_headers_from_request", lambda request: {})
 
     with TestClient(_build_app()) as client:
         response = client.post("/agents/chat/sessions/session-1/actions/generate")
@@ -53,7 +55,7 @@ def test_agents_proxy_allows_unauthenticated_action(monkeypatch) -> None:
     call = _FakeAsyncClient.calls[0]
     assert call["method"] == "POST"
     assert call["path"] == "/agents/chat/sessions/session-1/actions/generate"
-    assert call["base_url"] == "http://agents-service:8113"
+    assert call["base_url"] == "https://ati.broyustudio.com"
     kwargs = call["kwargs"]
     assert isinstance(kwargs, dict)
     assert str(kwargs["params"]) == ""

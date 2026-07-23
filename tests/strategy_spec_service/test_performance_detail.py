@@ -39,6 +39,7 @@ class _PerformanceRepository:
         return [
             {
                 "id": 101,
+                "package_version_id": 9,
                 "symbol": "MNQ",
                 "status": "filled",
                 "quantity": 1,
@@ -105,6 +106,7 @@ async def test_get_deployment_performance_omits_infinite_profit_factor() -> None
 
     assert detail.profit_factor is None
     assert detail.realized_pnl == 125.5
+    assert detail.recent_orders[0].package_version_id == 9
     assert '"profitFactor":null' in detail.model_dump_json(by_alias=True)
 
 

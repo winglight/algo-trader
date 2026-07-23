@@ -12,6 +12,7 @@ from src.strategy_spec_service.runtime_evaluation_schemas import (
     StrategySpecRuntimeEvaluationSettings,
     StrategySpecRuntimeManualLlmEvaluationRequest,
     StrategySpecRuntimePeriodReportSummary,
+    StrategySpecRuntimeReportGenerateRequest,
 )
 from src.strategy_spec_service.runtime_evaluation_scheduler import (
     StrategySpecRuntimeEvaluationScheduler,
@@ -69,6 +70,15 @@ class _Repo:
 class _SpecService:
     async def list_deployments(self) -> Any:
         return SimpleNamespace(items=[SimpleNamespace(status="running", deployment_id=101)])
+
+    async def get_version(self, version_id: int) -> Any:
+        return SimpleNamespace(
+            model_dump=lambda **_kwargs: {
+                "id": version_id,
+                "versionLabel": f"local-{version_id}",
+                "remoteVersionLabel": f"studio-{version_id}",
+            }
+        )
 
 
 class _CapturingLlm:
@@ -312,6 +322,26 @@ def test_llm_performance_payload_moves_recent_orders_to_attachment() -> None:
 
 
 @pytest.mark.asyncio
+async def test_single_strategy_report_llm_uses_current_report_attachment_only() -> None:
+    llm = _CapturingLlm()
+    service = StrategySpecRuntimeEvaluationService(_Repo(), spec_service=_SpecService(), llm_service=llm)  # type: ignore[arg-type]
+
+    await service._evaluate_with_llm(  # noqa: SLF001
+        payload=StrategySpecRuntimeReportGenerateRequest(deploymentId=101, periodType="daily"),
+        performance={"netPnl": 12.5, "recentOrders": [{"orderId": 1, "packageVersionId": 42}]},
+        drift={"driftType": "random_variation"},
+        recommendation="observe",
+        settings=StrategySpecRuntimeEvaluationSettings(),
+    )
+
+    variables = llm.calls[0]["variables"]
+    assert set(variables) == {"periodType", "files"}
+    assert [item["name"] for item in variables["files"]] == ["current_report.json"]
+    attachment = json.loads(variables["files"][0]["content"])
+    assert attachment["performance"]["recentOrders"][0]["packageVersionId"] == 42
+
+
+@pytest.mark.asyncio
 async def test_period_report_llm_uses_cross_strategy_period_template_module() -> None:
     llm = _CapturingLlm()
     service = StrategySpecRuntimeEvaluationService(_Repo(), spec_service=_SpecService(), llm_service=llm)  # type: ignore[arg-type]
@@ -330,9 +360,100 @@ async def test_period_report_llm_uses_cross_strategy_period_template_module() ->
     variables = llm.calls[0]["variables"]
     assert "overall" not in variables
     assert "strategies" not in variables
+    assert variables["files"][0]["name"] == "current_report.json"
     attachment = json.loads(variables["files"][0]["content"])
     assert attachment["overall"]["netPnl"] == 12.5
     assert "performance" not in llm.calls[0]["variables"]
+
+
+@pytest.mark.asyncio
+async def test_report_strategy_versions_use_versions_recorded_on_orders() -> None:
+    service = StrategySpecRuntimeEvaluationService(_Repo(), spec_service=_SpecService())  # type: ignore[arg-type]
+
+    versions = await service._resolve_order_strategy_versions(  # noqa: SLF001
+        [
+            {"orderId": 1, "packageVersionId": 42},
+            {"orderId": 2, "packageVersionId": 41},
+            {"orderId": 3, "packageVersionId": 42},
+        ]
+    )
+
+    assert versions == [
+        {
+            "versionId": 41,
+            "versionLabel": "studio-41",
+            "localVersionLabel": "local-41",
+            "orderCount": 1,
+        },
+        {
+            "versionId": 42,
+            "versionLabel": "studio-42",
+            "localVersionLabel": "local-42",
+            "orderCount": 2,
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_existing_period_report_enriches_versions_from_period_order_evidence() -> None:
+    class StoredReportRepo:
+        async def get_period_report(self, report_id: str) -> dict[str, Any] | None:
+            if report_id != "stored-report":
+                return None
+            return {
+                "reportId": report_id,
+                "schemaVersion": "spec-runtime-report-v1",
+                "periodType": "daily",
+                "period": {
+                    "label": "2026-07-21",
+                    "periodStart": "2026-07-21T04:00:00+00:00",
+                    "periodEnd": "2026-07-22T04:00:00+00:00",
+                },
+                "periodLabel": "2026-07-21",
+                "status": "completed",
+                "dataStatus": "has_trades",
+                "tradeCount": 1,
+                "strategyCount": 1,
+                "netPnl": 1.0,
+                "finalRecommendation": "observe",
+                "llmStatus": "not_requested",
+                "llmLogId": None,
+                "overall": {},
+                "strategies": [{"deploymentId": 101, "strategyName": "TrendTracker"}],
+                "comparison": {},
+                "localAnalysis": {},
+                "llmEvaluation": {},
+                "appendix": {},
+                "createdAt": "2026-07-22T05:00:00+00:00",
+            }
+
+    class StoredReportSpecService(_SpecService):
+        async def get_deployment_performance(self, *_args: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(
+                model_dump=lambda **_dump_kwargs: {
+                    "deploymentId": 101,
+                    "packageId": 7,
+                    "packageKey": "trend-tracker",
+                    "packageName": "TrendTracker",
+                    "deploymentStatus": "running",
+                    "tradeCount": 1,
+                    "ordersTotal": 1,
+                    "recentOrders": [{"orderId": 1, "symbol": "MNQ", "packageVersionId": 42}],
+                }
+            )
+
+    service = StrategySpecRuntimeEvaluationService(StoredReportRepo(), spec_service=StoredReportSpecService())  # type: ignore[arg-type]
+
+    report = await service.get_period_report("stored-report")
+
+    assert report.strategies[0]["strategyVersions"] == [
+        {
+            "versionId": 42,
+            "versionLabel": "studio-42",
+            "localVersionLabel": "local-42",
+            "orderCount": 1,
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -375,9 +496,11 @@ def test_execution_quality_report_compares_protected_and_unprotected_slippage() 
             "strategyName": "TrendTracker",
             "deploymentId": 8,
             "symbol": "MNQ",
+            "strategyVersions": [{"versionId": 42, "versionLabel": "studio-v42"}],
             "orders": [
                 {
                     "orderId": 7750,
+                    "packageVersionId": 42,
                     "symbol": "MNQ",
                     "intentType": "exit",
                     "filledQuantity": 4,
@@ -397,6 +520,7 @@ def test_execution_quality_report_compares_protected_and_unprotected_slippage() 
                 },
                 {
                     "orderId": 7751,
+                    "packageVersionId": 42,
                     "symbol": "MNQ",
                     "intentType": "exit",
                     "filledQuantity": 4,
@@ -430,3 +554,4 @@ def test_execution_quality_report_compares_protected_and_unprotected_slippage() 
     assert summary["unprotectedAvgActualAdversePoints"] == 17.5
     assert summary["estimatedSavedPointsVsUnprotected"] == 16.5
     assert report["weeklyTrendReport"]["byTriggerTimeframe"][0]["key"] == "1m"
+    assert report["dailyReport"]["byStrategy"][0]["key"] == "TrendTracker · studio-v42"
