@@ -22,9 +22,9 @@ ensure_ssh() {
   fi
 }
 
-USER_HOST="ubuntu@147.135.37.200"
+USER_HOST="ubuntu@144.217.243.52"
 PORTS=(4003 4004 8000 7800 3306 6379 5901)
-PIDFILE="${HOME}/.ssh/portmap_147.135.37.200.pid"
+PIDFILE="${HOME}/.ssh/portmap_144.217.243.52.pid"
 
 kill_pids() {
   local pids="$1"

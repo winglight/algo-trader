@@ -160,7 +160,7 @@ def test_select_remote_workflow_version_prefers_active_latest_marker_over_highes
 
 
 @pytest.mark.asyncio
-async def test_cloud_workflow_list_ignores_explicit_gateway_url_and_uses_auth_headers() -> None:
+async def test_cloud_workflow_list_uses_startup_gateway_and_ignores_request_override() -> None:
     service = StrategySpecService(cloud_base_url="http://remote-cloud.test")
     captured_urls: list[str] = []
     captured_cookie: list[str | None] = []
@@ -188,7 +188,7 @@ async def test_cloud_workflow_list_ignores_explicit_gateway_url_and_uses_auth_he
     )
 
     assert len(response.items) == 1
-    assert captured_urls == ["https://ati.broyustudio.com/strategy-studio/workflows"]
+    assert captured_urls == ["http://remote-cloud.test/strategy-studio/workflows"]
     assert captured_cookie == ["cloud_session=bound-token"]
 
 

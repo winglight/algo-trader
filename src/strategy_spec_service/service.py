@@ -205,11 +205,14 @@ class StrategySpecService:
     ) -> None:
         self._repository = repository
         self._request_timeout = request_timeout
-        # Cloud Platform access from a local runtime has one fixed public origin.
-        # Keep the constructor argument temporarily for call-site compatibility,
-        # but never use it as an endpoint override.
-        del cloud_base_url
-        self._cloud_base_url = default_cloud_gateway_url()
+        # Browser-facing Cloud URLs stay fixed. A co-located deployment may
+        # provide the Cloud Gateway's internal service URL at process startup so
+        # server-to-server calls do not traverse an edge challenge. Request
+        # headers and callback payloads are never allowed to override it.
+        self._cloud_base_url = (
+            str(cloud_base_url or default_cloud_gateway_url()).strip().rstrip("/")
+            or default_cloud_gateway_url()
+        )
         self._orders_client = orders_client
         self._risk_client = risk_client
         self._market_data_client = market_data_client
@@ -11018,12 +11021,11 @@ class StrategySpecService:
 
     def _resolve_cloud_base_url(self, explicit_value: str | None) -> str:
         del explicit_value
-        return default_cloud_gateway_url()
+        return self._cloud_base_url
 
     @staticmethod
     def _normalize_cloud_gateway_base_url(value: str) -> str:
-        del value
-        return default_cloud_gateway_url()
+        return value.strip().rstrip("/") or default_cloud_gateway_url()
 
     def _cloud_authorization_headers(self) -> dict[str, str]:
         context = LocalLicenseManager.default().cloud_authorization_context()
