@@ -107,9 +107,23 @@ update_repo() {
 
 update_root_submodules() {
   local frontend_path="$ROOT_DIR/frontend"
+  local submodule_path
+  local -a root_submodule_paths=()
+
+  # cloud is updated as an independent repository by update_repo() below. A
+  # plain recursive update here would check it out at the recorded gitlink and
+  # detach HEAD, making the subsequent branch-only fast-forward fail.
+  while IFS= read -r submodule_path; do
+    [[ "$submodule_path" == "cloud" ]] && continue
+    root_submodule_paths+=("$submodule_path")
+  done < <(
+    git -C "$ROOT_DIR" config -f .gitmodules --get-regexp '^submodule\..*\.path$' \
+      | awk '{print $2}'
+  )
+  ((${#root_submodule_paths[@]} > 0)) || die "no non-cloud root submodules found"
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    log "root submodules would be synchronized to their recorded commits"
+    log "non-cloud root submodules would be synchronized to their recorded commits"
     return 0
   fi
 
@@ -128,10 +142,10 @@ update_root_submodules() {
   (
     cd "$ROOT_DIR"
     run git submodule sync --recursive
-    run git submodule update --init --recursive
+    run git submodule update --init --recursive -- "${root_submodule_paths[@]}"
 
-    if git submodule status --recursive | grep -Eq '^[-+U]'; then
-      die "root submodules do not match their recorded commits"
+    if git submodule status --recursive -- "${root_submodule_paths[@]}" | grep -Eq '^[-+U]'; then
+      die "non-cloud root submodules do not match their recorded commits"
     fi
   )
 }
@@ -156,6 +170,12 @@ update_cloud_submodules() {
 
   if git -C "$cloud_path" submodule status --recursive | grep -Eq '^[-+U]'; then
     die "cloud submodules do not match their recorded commits"
+  fi
+}
+
+verify_all_submodules() {
+  if git -C "$ROOT_DIR" submodule status --recursive | grep -Eq '^[-+U]'; then
+    die "submodules do not match their recorded commits after repository updates"
   fi
 }
 
@@ -237,6 +257,7 @@ main() {
   update_root_submodules
   cloud_after="$(update_repo cloud "$ROOT_DIR/cloud" main | tail -n 1)"
   update_cloud_submodules
+  verify_all_submodules
   submodules_after="$(submodule_state "$ROOT_DIR")"
 
   if [[ "$root_before" != "$root_after" \
