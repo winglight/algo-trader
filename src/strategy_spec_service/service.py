@@ -20,7 +20,10 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import ValidationError
 
-from ati_shared_sdk.common.license_state import LocalLicenseManager, default_cloud_gateway_url
+from ati_shared_sdk.common.license_state import (
+    LocalLicenseManager,
+    default_cloud_studio_url,
+)
 from ati_shared_sdk.common.strategy_bundle_signing import (
     sign_release_metadata,
     verify_release_metadata_signature,
@@ -210,8 +213,8 @@ class StrategySpecService:
         # server-to-server calls do not traverse an edge challenge. Request
         # headers and callback payloads are never allowed to override it.
         self._cloud_base_url = (
-            str(cloud_base_url or default_cloud_gateway_url()).strip().rstrip("/")
-            or default_cloud_gateway_url()
+            str(cloud_base_url or default_cloud_studio_url()).strip().rstrip("/")
+            or default_cloud_studio_url()
         )
         self._orders_client = orders_client
         self._risk_client = risk_client
@@ -11025,7 +11028,7 @@ class StrategySpecService:
 
     @staticmethod
     def _normalize_cloud_gateway_base_url(value: str) -> str:
-        return value.strip().rstrip("/") or default_cloud_gateway_url()
+        return value.strip().rstrip("/") or default_cloud_studio_url()
 
     def _cloud_authorization_headers(self) -> dict[str, str]:
         context = LocalLicenseManager.default().cloud_authorization_context()

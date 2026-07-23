@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Mapping
 
 from ati_shared_sdk.common.env_shared import parse_env_file
-from ati_shared_sdk.common.license_state import default_cloud_gateway_url
+from ati_shared_sdk.common.license_state import (
+    default_cloud_gateway_url,
+    default_cloud_studio_url,
+)
 
 __all__ = [
     "StrategySpecServiceSettings",
@@ -45,6 +48,7 @@ class StrategySpecServiceSettings:
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
     cloud_base_url: str | None = default_cloud_gateway_url()
+    cloud_studio_base_url: str | None = default_cloud_studio_url()
     service_discovery_enabled: bool = True
     service_discovery_registry_key: str = "services:registry"
     orders_service_url: str | None = None
@@ -234,6 +238,10 @@ def load_strategy_spec_service_settings(
         cloud_base_url=(
             env_map.get("ATI_CLOUD_GATEWAY_INTERNAL_URL")
             or default_cloud_gateway_url()
+        ).strip().rstrip("/"),
+        cloud_studio_base_url=(
+            env_map.get("ATI_CLOUD_GATEWAY_INTERNAL_URL")
+            or default_cloud_studio_url()
         ).strip().rstrip("/"),
         service_discovery_enabled=_coerce_bool(
             env_map.get("SERVICE_DISCOVERY_ENABLED"),
