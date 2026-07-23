@@ -8,9 +8,9 @@ import httpx
 
 from ati_shared_sdk.common.llm_types import LlmRunResult
 from ati_shared_sdk.common.license_state import (
+    default_cloud_gateway_url,
     default_cloud_session_cookie_name,
     default_cloud_session_token,
-    default_cloud_studio_url,
 )
 
 _CLOUD_SESSION_TOKEN: ContextVar[str | None] = ContextVar("strategy_spec_cloud_session_token", default=None)
@@ -48,7 +48,7 @@ class RemoteAgentsLlmService:
         max_attempts: int | None = None,
         timeout_seconds: int | None = None,
     ) -> LlmRunResult:
-        gateway_url = default_cloud_studio_url()
+        gateway_url = default_cloud_gateway_url()
         session_token = _CLOUD_SESSION_TOKEN.get() or default_cloud_session_token()
         cookie_name = _CLOUD_SESSION_COOKIE_NAME.get() or default_cloud_session_cookie_name()
         if not gateway_url:
