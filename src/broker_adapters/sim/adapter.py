@@ -198,6 +198,11 @@ class SimBrokerAdapter:
             supports_scanner=False,
             supports_options=False,
             supports_futures=True,
+            default_asset_class="FUT",
+            symbol_examples={
+                "FUT": ["MNQ", "MES", "M2K"],
+                "STK": ["AAPL", "TSLA", "NVDA"],
+            },
             native={"symbols": sorted(self._instruments)},
         )
 

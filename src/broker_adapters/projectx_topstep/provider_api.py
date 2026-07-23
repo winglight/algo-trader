@@ -109,6 +109,8 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
             supports_scanner=False,
             supports_options=False,
             supports_futures=True,
+            default_asset_class="FUT",
+            symbol_examples={"FUT": ["MNQ", "MES", "M2K"]},
             native={
                 "symbols": ["MNQ"],
                 "executionMode": "provider_api",

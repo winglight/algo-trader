@@ -16,3 +16,4 @@ def test_generate_strategy_env_uses_docker_risk_service_hostname(
     content = output.read_text(encoding="utf-8")
 
     assert 'STRATEGY_RISK_BASE_URL="http://risk-service:8103"' in content
+    assert "STRATEGY_AUTO_SEED_PUBLIC_TEMPLATES=true" in content

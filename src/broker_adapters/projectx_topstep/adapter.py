@@ -154,6 +154,8 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
             supports_scanner=False,
             supports_options=False,
             supports_futures=True,
+            default_asset_class="FUT",
+            symbol_examples={"FUT": ["MNQ", "MES", "M2K"]},
             native={
                 "symbols": ["MNQ"],
                 "executionMode": self.execution_mode,
@@ -568,4 +570,3 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
     @staticmethod
     def _serialize_position(position: SimPosition) -> dict[str, Any]:
         return asdict(position)
-

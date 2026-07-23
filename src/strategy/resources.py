@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import hashlib
 import inspect
 import logging
 import re
@@ -75,6 +76,7 @@ from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.database import StrategyFeedbackRepository
 from ati_shared_sdk.common.audit import AuditEventReporter
+from ati_shared_sdk.common.broker.asset_capability import normalize_asset_class
 from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
 from ati_shared_sdk.common.predictive_runtime import FusionConfig
 from ati_shared_sdk.common.market_data.bootstrap import (
@@ -209,6 +211,105 @@ def _build_public_template_seed_config(
         file_path=file_path,
         primary_symbol=primary_symbol,
     )
+
+
+def _strategy_seed_asset_class(
+    instance: BaseStrategy,
+    *,
+    symbol: str,
+    parameters: Mapping[str, Any],
+) -> str | None:
+    for key in (
+        "primary_sec_type",
+        "sec_type",
+        "sectype",
+        "secType",
+        "asset_class",
+        "assetClass",
+    ):
+        asset_class = normalize_asset_class(parameters.get(key))
+        if asset_class:
+            return asset_class
+    symbol_text = str(symbol or "").strip().upper()
+    if not symbol_text:
+        return None
+    if _extract_future_root(symbol_text) in _INDEX_FUTURE_METADATA:
+        return "FUT"
+    if symbol_text.endswith(("USDT", "USDC")):
+        return "CRYPTO"
+    resolver = getattr(instance, "_resolve_instrument", None)
+    if callable(resolver):
+        try:
+            _exchange, sec_type = resolver(symbol_text)
+        except Exception:
+            sec_type = None
+        asset_class = normalize_asset_class(sec_type)
+        if asset_class:
+            return asset_class
+    return "STK"
+
+
+def _adapt_public_template_seed_config(
+    config: StrategyConfigModel,
+    *,
+    instance: BaseStrategy,
+    broker_manifest: Mapping[str, Any],
+) -> StrategyConfigModel:
+    capabilities = broker_manifest.get("capabilities")
+    if not isinstance(capabilities, Mapping):
+        raise ValueError(
+            "broker manifest capabilities are required for strategy template import"
+        )
+    environment = str(capabilities.get("environment") or "").strip().upper()
+    if environment == "SIMULATED":
+        return config
+    supported_assets = {
+        normalize_asset_class(asset_class)
+        for asset_class in capabilities.get("asset_classes", ())
+        if normalize_asset_class(asset_class)
+    }
+    parameters = dict(config.parameters)
+    symbol = str(parameters.get("symbol") or config.primary_symbol or "").strip().upper()
+    asset_class = _strategy_seed_asset_class(
+        instance,
+        symbol=symbol,
+        parameters=parameters,
+    )
+    if not asset_class or asset_class in supported_assets:
+        return config
+
+    default_asset_class = normalize_asset_class(capabilities.get("default_asset_class"))
+    raw_examples = capabilities.get("symbol_examples")
+    examples = raw_examples if isinstance(raw_examples, Mapping) else {}
+    raw_symbols = examples.get(default_asset_class)
+    recommended_symbols = (
+        [
+            str(item).strip().upper()
+            for item in raw_symbols
+            if str(item).strip()
+        ]
+        if isinstance(raw_symbols, Sequence)
+        and not isinstance(raw_symbols, (str, bytes, bytearray))
+        else []
+    )
+    if default_asset_class not in supported_assets or not recommended_symbols:
+        raise ValueError(
+            f"active broker does not support {asset_class} and provides no configured replacement symbols"
+        )
+    selection_index = int(
+        hashlib.sha1(config.strategy_type.encode("utf-8")).hexdigest()[:8],
+        16,
+    ) % len(recommended_symbols)
+    replacement_symbol = recommended_symbols[selection_index]
+    parameters["symbol"] = replacement_symbol
+    parameters["sec_type"] = default_asset_class
+    return config.model_copy(
+        update={
+            "parameters": parameters,
+            "primary_symbol": replacement_symbol,
+        }
+    )
+
 
 _MARKET_DATA_OWNER_ID = "strategy-service"
 _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP = 20.0
@@ -6833,7 +6934,11 @@ class StrategyServiceResources:
         await self.refresh_risk_settings()
         return loaded
 
-    async def seed_public_strategy_templates(self) -> list[str]:
+    async def seed_public_strategy_templates(
+        self,
+        *,
+        broker_manifest: Mapping[str, Any],
+    ) -> list[str]:
         """Persist public package strategy templates that are available locally."""
 
         if self.repository is None:
@@ -6854,6 +6959,23 @@ class StrategyServiceResources:
                 continue
             config = _build_public_template_seed_config(identifier, template_cls)
             if config is None:
+                continue
+            try:
+                instance = template_cls(name=identifier)
+                config = _adapt_public_template_seed_config(
+                    config,
+                    instance=instance,
+                    broker_manifest=broker_manifest,
+                )
+            except Exception:
+                LOGGER.exception(
+                    "Failed to adapt public strategy template '%s' to the active broker",
+                    identifier,
+                    extra={
+                        "event": "strategy.public_template.adapter_adaptation_failed",
+                        "strategy_type": identifier,
+                    },
+                )
                 continue
             try:
                 record = await self.repository.save(config)

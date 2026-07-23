@@ -10,9 +10,11 @@
       ],
       "adapter_name": "ibkr_paper",
       "asset_classes": [
+        "CRYPTO",
         "FUT",
         "STK"
       ],
+      "default_asset_class": "FUT",
       "environment": "PAPER",
       "market_data_streams": [
         "historical_bars",
@@ -33,6 +35,22 @@
       "supports_replace": false,
       "supports_scanner": true,
       "supports_shorting": true,
+      "symbol_examples": {
+        "CRYPTO": [
+          "BTCUSD",
+          "ETHUSD"
+        ],
+        "FUT": [
+          "MNQ",
+          "MES",
+          "M2K"
+        ],
+        "STK": [
+          "AAPL",
+          "TSLA",
+          "NVDA"
+        ]
+      },
       "time_in_force": [
         "DAY",
         "GTC"
@@ -58,6 +76,7 @@
         "FUT",
         "STK"
       ],
+      "default_asset_class": "FUT",
       "environment": "SIMULATED",
       "market_data_streams": [
         "historical_bars",
@@ -99,6 +118,18 @@
       "supports_replace": false,
       "supports_scanner": false,
       "supports_shorting": true,
+      "symbol_examples": {
+        "FUT": [
+          "MNQ",
+          "MES",
+          "M2K"
+        ],
+        "STK": [
+          "AAPL",
+          "TSLA",
+          "NVDA"
+        ]
+      },
       "time_in_force": [
         "DAY",
         "GTC"

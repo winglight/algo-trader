@@ -23,6 +23,8 @@ class BrokerCapabilities:
     supports_scanner: bool = False
     supports_options: bool = False
     supports_futures: bool = False
+    default_asset_class: str | None = None
+    symbol_examples: dict[str, list[str]] = field(default_factory=dict)
     native: dict[str, Any] = field(default_factory=dict)
 
 

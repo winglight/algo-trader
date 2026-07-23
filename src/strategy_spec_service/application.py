@@ -450,33 +450,28 @@ def create_app(
         app.state.risk_client = None
         app.state.market_data_client = None
 
-        capability_gate_enabled = str(
-            os.environ.get("BROKER_ASSET_CAPABILITY_GATE_ENABLED", "false")
-        ).strip().lower() in _TRUTHY
-        broker_capability_provider = None
-        if capability_gate_enabled:
-            broker_config_resolver = ServiceConfigResolver(
-                "broker-runner",
-                discovery=client_bootstrap.discovery,
-                explicit_base_url=os.environ.get("BROKER_RUNNER_SERVICE_URL"),
-                metadata_keys=("broker_runner_base_url", "rest_base_url", "api_url", "url"),
-            )
-            broker_capability_client = BrokerRunnerClient(
-                broker_config_resolver,
-                timeout=5.0,
-            )
+        broker_config_resolver = ServiceConfigResolver(
+            "broker-runner",
+            discovery=client_bootstrap.discovery,
+            explicit_base_url=os.environ.get("BROKER_RUNNER_SERVICE_URL"),
+            metadata_keys=("broker_runner_base_url", "rest_base_url", "api_url", "url"),
+        )
+        broker_capability_client = BrokerRunnerClient(
+            broker_config_resolver,
+            timeout=5.0,
+        )
 
-            async def _broker_capability_provider() -> tuple[str, Mapping[str, object]]:
-                assert broker_capability_client is not None
-                manifest = await broker_capability_client.get_manifest()
-                adapter_id = str(manifest.get("adapter_id") or "").strip()
-                capabilities = manifest.get("capabilities")
-                if not adapter_id or not isinstance(capabilities, Mapping):
-                    raise RuntimeError("broker manifest capabilities are unavailable")
-                return adapter_id, capabilities
+        async def _broker_capability_provider() -> tuple[str, Mapping[str, object]]:
+            assert broker_capability_client is not None
+            manifest = await broker_capability_client.get_manifest()
+            adapter_id = str(manifest.get("adapter_id") or "").strip()
+            capabilities = manifest.get("capabilities")
+            if not adapter_id or not isinstance(capabilities, Mapping):
+                raise RuntimeError("broker manifest capabilities are unavailable")
+            return adapter_id, capabilities
 
-            broker_capability_provider = _broker_capability_provider
-            app.state.broker_capability_client = broker_capability_client
+        broker_capability_provider = _broker_capability_provider
+        app.state.broker_capability_client = broker_capability_client
 
         app.state.strategy_spec_service = StrategySpecService(
             repository=repository,

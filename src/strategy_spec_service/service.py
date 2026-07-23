@@ -59,7 +59,10 @@ from ati_shared_sdk.common.strategy_runtime_simulation import (
     evaluate_strategy_runtime_simulation,
 )
 from ati_shared_sdk.common.broker.contracts import ContractParams, IBContractFactory
-from ati_shared_sdk.common.broker.asset_capability import require_broker_capability
+from ati_shared_sdk.common.broker.asset_capability import (
+    normalize_asset_class,
+    require_broker_capability,
+)
 from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
 from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
 from ati_shared_sdk.common.market_data.api import MarketDataHistoryCacheSyncRequest
@@ -78,6 +81,7 @@ from .repository import StrategySpecRepository
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
 from .schemas import (
     StrategySpecBundleSaveResponse,
+    StrategySpecBrokerCompatibility,
     StrategySpecCloudWorkflowImportRequest,
     StrategySpecCloudWorkflowListResponse,
     StrategySpecCloudWorkflowSummary,
@@ -179,6 +183,12 @@ class CloudAuthorizationRequiredError(RuntimeError):
 
 class CloudAuthorizationForbiddenError(RuntimeError):
     """Raised when the bound cloud account is authenticated but not allowed."""
+
+
+class BrokerCompatibilityAcknowledgementRequired(ValueError):
+    def __init__(self, compatibility: StrategySpecBrokerCompatibility) -> None:
+        super().__init__("broker_adapter_compatibility_acknowledgement_required")
+        self.compatibility = compatibility
 
 
 class StrategySpecService:
@@ -8266,14 +8276,117 @@ class StrategySpecService:
         visit(value)
         return result
 
+    @staticmethod
+    def _capability_symbol_examples(
+        capabilities: Mapping[str, Any],
+    ) -> dict[str, list[str]]:
+        raw_examples = capabilities.get("symbol_examples")
+        if not isinstance(raw_examples, Mapping):
+            return {}
+        examples: dict[str, list[str]] = {}
+        for raw_asset_class, raw_symbols in raw_examples.items():
+            asset_class = normalize_asset_class(raw_asset_class)
+            if not asset_class or not isinstance(raw_symbols, Sequence) or isinstance(
+                raw_symbols,
+                (str, bytes, bytearray),
+            ):
+                continue
+            symbols = [
+                str(symbol).strip().upper()
+                for symbol in raw_symbols
+                if str(symbol).strip()
+            ]
+            if symbols:
+                examples[asset_class] = list(dict.fromkeys(symbols))
+        return examples
+
+    @classmethod
+    def _build_broker_compatibility(
+        cls,
+        *,
+        adapter_id: str,
+        capabilities: Mapping[str, Any],
+        requested_asset_classes: Iterable[str],
+        requested_symbols: Iterable[str],
+    ) -> StrategySpecBrokerCompatibility:
+        supported_assets = sorted(
+            {
+                normalize_asset_class(asset_class)
+                for asset_class in capabilities.get("asset_classes", ())
+                if normalize_asset_class(asset_class)
+            }
+        )
+        requested_assets = sorted(
+            {
+                normalize_asset_class(asset_class)
+                for asset_class in requested_asset_classes
+                if normalize_asset_class(asset_class)
+            }
+        )
+        environment = str(capabilities.get("environment") or "UNKNOWN").strip().upper()
+        unsupported_assets = set(requested_assets).difference(supported_assets)
+        compatible = None if not requested_assets else not unsupported_assets
+        if environment == "SIMULATED":
+            compatible = True
+            unsupported_assets.clear()
+        symbol_examples = cls._capability_symbol_examples(capabilities)
+        default_asset_class = normalize_asset_class(
+            capabilities.get("default_asset_class")
+        )
+        if default_asset_class not in supported_assets:
+            default_asset_class = next(
+                (asset for asset in supported_assets if symbol_examples.get(asset)),
+                None,
+            )
+        recommended_symbols = (
+            list(symbol_examples.get(default_asset_class, ()))
+            if unsupported_assets and default_asset_class
+            else []
+        )
+        return StrategySpecBrokerCompatibility(
+            adapterId=adapter_id,
+            environment=environment,
+            supportedAssetClasses=supported_assets,
+            requestedAssetClasses=requested_assets,
+            requestedSymbols=sorted(
+                {
+                    str(symbol).strip().upper()
+                    for symbol in requested_symbols
+                    if str(symbol).strip()
+                }
+            ),
+            compatible=compatible,
+            requiresSymbolChange=bool(unsupported_assets),
+            defaultAssetClass=default_asset_class,
+            recommendedSymbols=recommended_symbols,
+        )
+
+    async def _strategy_spec_broker_compatibility(
+        self,
+        spec: StrategySpecDocument,
+    ) -> StrategySpecBrokerCompatibility | None:
+        provider = self._broker_capability_provider
+        if provider is None:
+            return None
+        adapter_id, capabilities = await provider()
+        return self._build_broker_compatibility(
+            adapter_id=adapter_id,
+            capabilities=capabilities,
+            requested_asset_classes=self._collect_declared_asset_classes(spec),
+            requested_symbols=(
+                subscription.symbol
+                for subscription in spec.data_subscription_spec.subscriptions
+            ),
+        )
+
     async def _validate_deployment_broker_capability(
         self, deployment: Mapping[str, Any]
     ) -> None:
         provider = self._broker_capability_provider
         if provider is None:
             return
-        adapter_id, capabilities = await provider()
-        if adapter_id != "alpaca_paper":
+        _adapter_id, capabilities = await provider()
+        if str(capabilities.get("environment") or "").strip().upper() == "SIMULATED":
             return
         version_id = int(deployment.get("version_id") or 0)
         if version_id <= 0:
@@ -8284,9 +8397,7 @@ class StrategySpecService:
         assets.update(self._collect_declared_asset_classes(deployment.get("runtime_override")))
         assets.update(self._collect_declared_asset_classes(deployment.get("subscription_bindings")))
         if not assets:
-            raise ValueError(
-                "Strategy Spec asset class is required when Alpaca Paper is active"
-            )
+            return
         for asset_class in sorted(assets):
             require_broker_capability(capabilities, asset_class=asset_class)
 
@@ -10586,11 +10697,23 @@ class StrategySpecService:
         if not isinstance(raw_items, list):
             raise RuntimeError("cloud workflow list payload is invalid")
         items: list[StrategySpecCloudWorkflowSummary] = []
+        adapter_id: str | None = None
+        capabilities: Mapping[str, Any] | None = None
+        if self._broker_capability_provider is not None:
+            adapter_id, capabilities = await self._broker_capability_provider()
         for raw_item in raw_items:
             if not isinstance(raw_item, dict):
                 continue
             try:
-                items.append(StrategySpecCloudWorkflowSummary.model_validate(raw_item))
+                item = StrategySpecCloudWorkflowSummary.model_validate(raw_item)
+                if adapter_id and capabilities is not None:
+                    item.adapter_compatibility = self._build_broker_compatibility(
+                        adapter_id=adapter_id,
+                        capabilities=capabilities,
+                        requested_asset_classes=item.requested_asset_classes,
+                        requested_symbols=item.requested_symbols,
+                    )
+                items.append(item)
             except ValidationError:
                 continue
         return StrategySpecCloudWorkflowListResponse(items=items)
@@ -10637,6 +10760,13 @@ class StrategySpecService:
             )
 
         normalized_spec = StrategySpecDocument.model_validate(spec_payload)
+        compatibility = await self._strategy_spec_broker_compatibility(normalized_spec)
+        if (
+            compatibility is not None
+            and compatibility.requires_symbol_change
+            and not request.acknowledge_adapter_compatibility
+        ):
+            raise BrokerCompatibilityAcknowledgementRequired(compatibility)
         remote_workflow = StrategySpecCloudWorkflowSummary.model_validate(
             {
                 **workflow_payload,

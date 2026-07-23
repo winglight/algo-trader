@@ -62,6 +62,7 @@ from .runtime_evaluation_schemas import (
 from .remote_agents_llm import remote_agents_llm_context
 from .runtime_evaluation_service import StrategySpecRuntimeEvaluationService
 from .service import (
+    BrokerCompatibilityAcknowledgementRequired,
     CloudAuthorizationForbiddenError,
     CloudAuthorizationRequiredError,
     StrategySpecService,
@@ -235,6 +236,17 @@ async def import_cloud_workflow(
         ) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except BrokerCompatibilityAcknowledgementRequired as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "broker_adapter_compatibility_acknowledgement_required",
+                "compatibility": exc.compatibility.model_dump(
+                    by_alias=True,
+                    mode="json",
+                ),
+            },
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except RuntimeError as exc:
