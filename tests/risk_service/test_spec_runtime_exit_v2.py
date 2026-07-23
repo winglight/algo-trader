@@ -608,6 +608,62 @@ def test_exit_v2_trailing_atr_uses_bar_low_for_short_watermark() -> None:
     assert repeated_exit["action"]["targetPrice"] == 29096.0
 
 
+def test_local_runtime_executes_standalone_immediate_trailing_atr_template() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.immediate.trailing",
+            "enabled": True,
+            "strategyEESpec": {
+                "templateId": "ee_template.trail_atr_rr",
+                "scope": "strategy_position",
+                "runtime": {"timeframe": "5m"},
+                "layers": {
+                    "risk": [],
+                    "profit": [
+                        {
+                            "ruleId": "trailing_stop.atr",
+                            "layer": "profit",
+                            "type": "trailingStop",
+                            "enabled": True,
+                            "params": {
+                                "activateAtRR": 0,
+                                "atrMultiple": 1,
+                                "riskRatio": 2,
+                                "monotonic": True,
+                                "triggerMode": "bar_close_confirmed",
+                                "monitorTimeframe": "5m",
+                            },
+                        }
+                    ],
+                },
+            },
+        }
+    )
+    state_store = SpecEEStateStore()
+    inputs = {
+        "record": record,
+        "symbol": "MNQ",
+        "quantity": 1,
+        "avg_cost": 100,
+        "market_price": 100,
+        "atr": 10,
+        "side": "long",
+        "state_store": state_store,
+        "market_timeframe": "5m",
+        "is_bar_close": True,
+        "confirmed_timeframes": ("5m",),
+    }
+
+    stop = evaluate_exit_v2(**inputs)
+    take_profit = evaluate_exit_v2(**inputs)
+
+    assert stop["action"]["type"] == "PLACE_STOP"
+    assert stop["action"]["targetPrice"] == 90
+    assert take_profit["action"]["type"] == "PLACE_TAKE_PROFIT"
+    assert take_profit["action"]["targetPrice"] == 120
+
+
 def test_exit_v2_state_store_is_scoped_by_contract_identity() -> None:
     record = _record(
         {

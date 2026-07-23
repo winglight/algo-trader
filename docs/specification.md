@@ -35,7 +35,8 @@
 - Phase 8 的正式 control-plane OpenAPI 包含 `GET /runtime/broker-adapters`、target `validate`、`activate`、operation 查询和 `recover` 的显式响应 schema。真实 E2E 必须使用单步、fail-closed 驱动与脱敏 evidence；Paper 操作固定 allowlist 和数量上限，unknown outcome 只能按 client order ID 对账，禁止盲目重发。Market Data 的 Broker Runner cooldown 升级恢复必须在释放 restart lock 后执行 Gateway→Runner→Market Data 有序链路，避免递归获取同一锁。
 - Phase 6 主程序顶部栏 adapter selector 由 `VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED` 独立控制且默认关闭。关闭或控制面不可用时只显示当前 adapter 的只读 badge；开启后，profile 顺序、可选状态、blocker 与 operation 终态均以后端脱敏投影为准，前端不得自行计算交易安全条件。普通 UI 的 activate body 固定为 `{}`，不得映射或发送 credential、account、`authorized_overrides`、`override_reason` 或 position override。每次确认只生成一个稳定 `Idempotency-Key`；进度只消费主 WebSocket 的 `broker.adapter.switch.*` / `broker.adapter.changed`，首次连接与每次真实重连仅执行一次 REST reconciliation，禁止 operation polling。业务拒绝使用 warning/info toast，网络、5xx 与协议错误使用 error toast。frontend 容器只能由 service-watchdog 固定 allowlist 重启。
 - Strategy Studio 服务提供 `cloud/scripts/env/generate_service_env.py strategy_studio` 与 `cloud/cloud/config/strategy_studio_service.env.example`，用于生成独立工作台服务环境；运行时不得加载根目录 `.env`，必须在 `cloud/config/strategy_studio_service.env` 或进程环境中显式提供 `REDIS_URL` 与 `MARIADB_URL`。工作区、workflow、binding 与 run 数据均存储在 MariaDB，不再读取 `STRATEGY_STUDIO_WORKSPACE_PATH` 或 `STRATEGY_STUDIO_TEMPLATE_PATH`。市场数据地址通过 Redis 服务发现解析，关键变量包括 `STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT`、`STRATEGY_STUDIO_SIGNAL_CHANNEL` 与服务注册/发现配置。
-- Strategy Spec 服务的 `/spec-runtime` 云端 workflow 导入必须通过 `STRATEGY_SPEC_STUDIO_BASE_URL` 显式配置云端 Studio 地址；不得通过 Redis 服务发现或本地 compose 服务注册自动推断 Studio 地址。旧 `STRATEGY_SPEC_CLOUD_BASE_URL` 仅保留为兼容读取，不再写入 env 模板。
+- 本地交易系统访问云平台 API、会员绑定、授权同步、续租、Agents 和云端 Studio API 时，唯一入口为代码内固定的 `https://ati.broyustudio.com`；不得通过 env、请求参数、回调字段、Redis 历史状态、服务发现或容器地址覆盖。
+- 本地交易系统在浏览器中打开云端 Studio 时，唯一入口为代码内固定的 `https://ati-studio.broyustudio.com`；本地开发模式同样不得改用 localhost 或其他地址。
 - Orders 服务提供 `scripts/env/generate_orders_env.py` 脚本与 `config/orders_service.env.example` 模板，涵盖 `ORDERS_*`、`REDIS_URL`、`ORDERS_DATABASE_DSN` 及 Broker Runner 地址/发现变量，部署前应基于模板复制并调整。旧 `IB_*` 变量不得作为 Orders 运行时 broker 连接配置。
 - Risk 服务依赖以下环境变量：`RISK_APP_NAME`、`RISK_APP_VERSION`、`RISK_APP_DEBUG`、`RISK_DOCS_URL`、`RISK_REDOC_URL`、`RISK_OPENAPI_URL`、`RISK_CORS_ENABLED`、`RISK_CORS_ALLOW_ORIGINS`、`RISK_CORS_ALLOW_METHODS`、`RISK_CORS_ALLOW_HEADERS`、`RISK_REQUEST_ID_HEADER`、`RISK_ALERTS_CHANNEL`、`RISK_METRICS_CHANNEL`、`RISK_PUBLISH_METRICS`、`RISK_EVENT_HISTORY_LIMIT`、`RISK_PERFORMANCE_METRICS`；如需定制风控事件发布或统计维度，可在部署环境中覆盖这些变量。
 - 风险引擎支持通过环境变量调整追踪止损与告警等级：`RISK_TRAILING_COOLDOWN`、`RISK_DEFAULT_REDUCE_FRACTION`、`RISK_VIOLATION_EVENT_LEVEL`、`RISK_WARNING_EVENT_LEVEL`、`RISK_INFO_EVENT_LEVEL`。
@@ -194,7 +195,7 @@
 - `runtimeSpecs.eeSpec.strategyEESpec.layers.*[].params.triggerMode` 是退出规则触发时机的规范字段；缺省值为 `realtime_price`，用于保持旧策略兼容。
 - 保护层退出默认实时触发：`hard_stop.*` 与 `take_profit.*` 使用 `triggerMode=realtime_price`。若 broker 支持 OCO 可通过 `orderLink=broker_side_oco_preferred` 表达偏好；当前 IB 链路仍只能由通用 Order Runner 转换为 MKT/LMT，不得生成 broker stop/take-profit/bracket 真实订单。
 - 管理层退出默认分两段：`break_even.after_rr` 的激活与 `trailing_stop.atr` 的 stop level 更新使用 `triggerMode=bar_close_confirmed`；一旦 stop level 写入 `currentStopPrice`，stop 穿越执行仍必须实时触发。
-- `trailing_stop.atr` 只在激活后接管动态 SL/TP：`params.atrMultiple` 定义追踪 SL 的 ATR 距离，`params.riskRatio` 独立定义激活后的 TP/SL 比例；`trailing SL distance = ATR × atrMultiple`，`trailing TP distance = ATR × atrMultiple × trailingStop.params.riskRatio`。激活前的 `hard_stop.params.value` 与 `take_profit.params.rr` 是两项独立规则，不得与 Trailing ATR 参数同步、互相覆盖或用其中一个缺失值推导另一个；缺少任何必填参数必须校验失败。
+- `trailing_stop.atr` 在自身激活条件满足时负责动态 SL/TP：`activateAtRR=0` 表示从开仓立即激活且不读取 `initialR`；大于 0 时才由独立 Hard Stop 建立的运行时 `initialR` 判断延迟激活。`params.atrMultiple` 定义追踪 SL 的 ATR 距离，`params.riskRatio` 独立定义 TP/SL 距离比例；`trailing SL distance = ATR × atrMultiple`，`trailing TP distance = ATR × atrMultiple × trailingStop.params.riskRatio`。各规则参数不得同步、互相覆盖或作为兄弟规则缺失值来源。
 - 策略层退出默认基于确认 bar：`reverse_signal.reduce_then_close` 与 `trend_invalidation.close_confirmed` 使用 `triggerMode=bar_close_confirmed`；`time_stop.not_profitable` 使用 `triggerMode=bar_count` 或 `fixed_time`。
 - 非实时触发规则必须允许设置 `monitorTimeframe`；未设置时，生成/迁移 workflow 必须默认使用 workflow primary timeframe（`executionProfile.timeframe` / `strategyEESpec.runtime.timeframe`）。
 - Risk runtime、Cloud Studio backtest 和 Cloud Studio simulation 必须读取同一份 `runtimeSpecs.eeSpec`。backtest/simulation 每根 primary bar 评估时应作为该 timeframe 的 close confirmed；live runtime 只有收到明确的 confirmed timeframe 上下文时才执行非实时规则。
@@ -428,10 +429,10 @@
 - 客户端不得提交 `inline overrideSpec`。回测请求使用 `exitEngine.source=scenario`、`scenarioType` 和严格校验的 `scenarioParams`；服务端在任务入队前保存 `compiledSpec`，用于执行、审计和结果复现。
 - 三个正式模板为：
   - `ee_template.fixed_rr`：`R = fixedStopPoints`，`TP distance = R × riskRatio`。
-  - `ee_template.atr_rr`：`R = ATR(atrPeriod) × atrMultiple`，`TP distance = R × riskRatio`。
-  - `ee_template.trail_atr_rr`：分为未激活与已激活两个状态。未激活时，`hardStop.params.mode/value` 独立定义初始 SL 与 `1R`，`takeProfit.params.rr` 独立定义入场后立即生效的初始 TP；最大有利波动达到 `trailingStop.params.activateAtRR × 初始 1R` 后，由 Trailing ATR 接管 SL/TP。已激活时，SL 从有利价格水位按 `ATR × trailingStop.params.atrMultiple` 单调收紧，TP 以最新价格为基准按 `ATR × atrMultiple × trailingStop.params.riskRatio` 计算并随最新价格上下更新。
-- `fixed` / `atr` 场景的收益风险比使用场景参数 `riskRatio`。`trail_atr` 必须分别提供 `riskRatio`（仅写入激活前的 `takeProfit.params.rr`）与 `trailingRiskRatio`（仅写入激活后的 `trailingStop.params.riskRatio`）；二者不得互为默认值或缺失值来源。不得使用 `profitLossRatio`、隐含常量或前端推导，也不得强制同步或互相覆盖 Hard Stop、Take Profit RR 与 Trailing ATR 的参数。
-- EE 参数采用规则局部作用域：每个 `layers.*[]` 规则只能读取自己的 `params`。跨规则依赖必须由规范明确声明，目前允许的 RR 引用仅是 `take_profit.rr`、`break_even.activateAtRR`、`trailing_stop.activateAtRR`、partial TP `atRR` 和 profit-giveback 激活条件读取 Hard Stop 建立的 `initialR`；这不允许读取另一个规则的配置字段。任何未声明的跨规则复制、回退、同名字段推导或前端合并显示均属于无效实现。
+  - `ee_template.atr_rr`：默认 `atrMultiple=1`；`R = ATR(atrPeriod) × atrMultiple`，`TP distance = R × riskRatio`。
+  - `ee_template.trail_atr_rr`：只启用一条 `trailing_stop.atr` 规则，默认 `activateAtRR=0`、`atrMultiple=1`、`riskRatio=2`，从开仓起立即负责 SL/TP。SL 从有利价格水位按 `ATR × atrMultiple` 单调收紧；TP 以最新价格为基准按 `ATR × atrMultiple × riskRatio` 计算并随最新价格上下更新。该模板不生成 Hard Stop 或 Take Profit RR 规则。
+- `fixed`、`atr`、`trail_atr` 场景统一使用场景参数 `riskRatio`；它只写入当前场景实际生成的 RR 规则。`trail_atr` 中该值只写入 `trailingStop.params.riskRatio`。不得使用 `profitLossRatio`、隐含常量或前端推导。
+- EE 参数采用规则局部作用域：每个 `layers.*[]` 规则只能读取自己的 `params`。跨规则依赖必须由规范明确声明；其中 `trailingStop.activateAtRR=0` 不读取 `initialR`，只有 `activateAtRR>0` 时才读取独立 Hard Stop 建立的运行时 `initialR`。其他允许读取 `initialR` 的 RR 规则包括 `take_profit.rr`、`break_even.activateAtRR`、partial TP `atRR` 和 profit-giveback 激活条件。任何未声明的跨规则复制、回退、同名字段推导或前端合并显示均属于无效实现。
 - `next_bar_open` 成交必须使用入场前最后一根已完成 K 线的 ATR；不得使用入场 K 线尚未完成的 High/Low 计算初始 SL/TP。
 - 模板编辑器中每个启用的 EE rule 必须展示后端生成的激活条件和价格计算摘要；前端仅展示该摘要，不复制 EE 业务公式。
 

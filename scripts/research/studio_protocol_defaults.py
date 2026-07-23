@@ -67,10 +67,9 @@ def build_exit_engine_spec(
     timeframe: str,
     symbols: Iterable[str],
     risk_ratio: float = 2.0,
-    trailing_risk_ratio: float = 2.0,
     atr_period: int = 14,
-    atr_multiple: float = 2.0,
-    activate_at_rr: float = 1.0,
+    atr_multiple: float = 1.0,
+    activate_at_rr: float = 0.0,
     max_holding_minutes: int = 0,
 ) -> dict[str, Any]:
     if exit_type == "spec" or exit_type not in EXIT_SCENARIO_TYPES:
@@ -85,7 +84,6 @@ def build_exit_engine_spec(
         timeframe=timeframe,
         fixed_stop_points=float(defaults["fixedStopPoints"]),
         risk_ratio=risk_ratio,
-        trailing_risk_ratio=trailing_risk_ratio,
         atr_period=atr_period,
         atr_multiple=atr_multiple,
         activate_at_rr=activate_at_rr,
@@ -110,8 +108,8 @@ def build_backtest_exit_engine(
             "fixedStopPoints": defaults["fixedStopPoints"],
             "riskRatio": 2.0,
             "atrPeriod": 14,
-            "atrMultiple": 2.0,
-            "activateAtRR": 1.0,
+            "atrMultiple": 1.0,
+            "activateAtRR": 0.0 if exit_type == "trail_atr" else 1.0,
         },
     }
 

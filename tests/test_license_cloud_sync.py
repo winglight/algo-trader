@@ -74,6 +74,41 @@ def _persisted_license_state(manager: LocalLicenseManager) -> dict[str, Any]:
     return json.loads(client.values[key])
 
 
+def test_cloud_request_uses_named_runtime_user_agent(monkeypatch) -> None:
+    captured_headers: dict[str, str | None] = {}
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b"{}"
+
+    def fake_urlopen(request, *, timeout: int):  # type: ignore[no-untyped-def]
+        assert timeout == 10
+        captured_headers["accept"] = request.get_header("Accept")
+        captured_headers["user_agent"] = request.get_header("User-agent")
+        return _Response()
+
+    monkeypatch.setattr(license_state.urllib.request, "urlopen", fake_urlopen)
+
+    LocalLicenseManager.default()._cloud_request(
+        "POST",
+        "/cloud/local-bind-requests",
+        base_url="https://ati.broyustudio.com",
+        json_payload={"installId": "inst_test"},
+        require_session_token=False,
+    )
+
+    assert captured_headers == {
+        "accept": "application/json",
+        "user_agent": "ATI-Local-Trading/1.0",
+    }
+
+
 def test_expired_license_keeps_login_shell_and_projects_membership_reason(
     tmp_path: Path,
     monkeypatch,
@@ -193,7 +228,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         calls.append((method, path, json_payload))
-        assert base_url == "http://cloud-gateway.test"
+        assert base_url == "https://ati.broyustudio.com"
         assert session_token == "session-token"
         if path == "/cloud/me/local-environments":
             return {
@@ -242,7 +277,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     assert state["runtime_lease"]["cloud_lease_id"] == "lease_cloud"
     assert "api" in state["allowed_services"]
     assert "agents" in state["allowed_services"]
-    assert state["cloud_authorization"]["gateway_url"] == "http://cloud-gateway.test"
+    assert state["cloud_authorization"]["gateway_url"] == "https://ati.broyustudio.com"
     assert state["cloud_authorization"]["session_token"] is None
     assert state["cloud_authorization"]["session_token_present"] is True
     assert state["cloud_authorization"]["runtime_access_token"] is None
@@ -276,7 +311,7 @@ def test_cloud_sync_enforces_local_license_without_enable_env_flag(
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         calls.append(path)
-        assert base_url == "http://cloud-gateway.test"
+        assert base_url == "https://ati.broyustudio.com"
         assert session_token == "session-token"
         if path == "/cloud/me/local-environments":
             return {
@@ -325,7 +360,6 @@ def test_cloud_sync_enforces_local_license_without_enable_env_flag(
     manager = LocalLicenseManager.default()
     snapshot = manager.sync_with_cloud(
         username="local-user",
-        base_url="http://cloud-gateway.test",
         session_token="session-token",
     )
 
@@ -511,7 +545,7 @@ def test_local_install_anchor_comes_from_cloud_and_is_not_persisted_to_file(
     ) -> dict[str, Any]:
         assert method == "POST"
         assert path == "/cloud/local-installations/bootstrap"
-        assert base_url == "http://cloud-gateway.test"
+        assert base_url == "https://ati.broyustudio.com"
         assert session_token is None
         assert require_session_token is False
         assert json_payload is not None
@@ -608,7 +642,7 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
         session_token: str,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        assert base_url == "http://cloud-gateway.test"
+        assert base_url == "https://ati.broyustudio.com"
         assert session_token == "session-token"
         if path == "/cloud/me/local-environments":
             return {
@@ -724,11 +758,6 @@ def test_cloud_bind_request_is_created_by_local_backend(tmp_path: Path, monkeypa
         }
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
-    monkeypatch.setattr(
-        license_routes,
-        "cloud_gateway_service_url_from_request",
-        lambda request: "http://cloud-gateway:8200",
-    )
     app = FastAPI()
     app.state.license_manager = LocalLicenseManager.default()
     app.include_router(license_routes.router)
@@ -744,8 +773,8 @@ def test_cloud_bind_request_is_created_by_local_backend(tmp_path: Path, monkeypa
     )
 
     assert response.status_code == 200
-    assert response.json()["studioUrl"].startswith("https://studio.example.test/")
-    assert calls[0][0:3] == ("POST", "/cloud/local-bind-requests", "http://cloud-gateway:8200")
+    assert response.json()["studioUrl"].startswith("https://ati-studio.broyustudio.com/")
+    assert calls[0][0:3] == ("POST", "/cloud/local-bind-requests", "https://ati.broyustudio.com")
     assert calls[0][3] is not None
     assert calls[0][3]["metadata"] == {"localOrigin": "http://localhost:5173"}
     assert calls[0][4] is False
@@ -914,7 +943,7 @@ def test_local_license_fetches_bound_cloud_account_summary(
         session_token: str,
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        assert base_url == "https://ati-gateway.broyustudio.com"
+        assert base_url == "https://ati.broyustudio.com"
         assert session_token == "stored-session-token"
         assert json_payload is None
         if path == "/cloud/auth/me":
@@ -963,7 +992,7 @@ def test_local_license_fetches_bound_cloud_account_summary(
     summary = manager.fetch_cloud_account_summary()
     assert summary["user"]["display_name"] == "Cloud User"
     assert summary["credits"]["balance"] == 1234
-    assert summary["gateway_url"] == "https://ati-gateway.broyustudio.com"
+    assert summary["gateway_url"] == "https://ati.broyustudio.com"
 
 
 def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(

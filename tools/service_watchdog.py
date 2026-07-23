@@ -447,6 +447,14 @@ class IBGatewayWatchdogConfig:
     restart_cooldown_seconds: float
     post_restart_grace_seconds: float
     skip_us_equity_market_hours: bool = True
+    readiness_host: str = "ib-gateway"
+    readiness_vnc_port: int = 5900
+    readiness_api_port: int = 4004
+    readiness_timeout_seconds: float = 120.0
+    readiness_probe_interval_seconds: float = 5.0
+    readiness_probe_timeout_seconds: float = 5.0
+    readiness_stable_successes: int = 3
+    restart_attempts: int = 2
 
 
 @dataclass(frozen=True)
@@ -479,6 +487,7 @@ class EventCollector:
         self._ib_gateway_watchdog = ib_gateway_watchdog
         self._studio_worker_pool = studio_worker_pool
         self._lock = threading.Lock()
+        self._studio_worker_pool_action_lock = threading.Lock()
         self._queue: deque[dict[str, Any]] = deque()
         self._queue_path = Path(config.queue_path).expanduser()
         self._server: ThreadingHTTPServer | None = None
@@ -1249,6 +1258,20 @@ class EventCollector:
         *,
         action: str,
     ) -> dict[str, Any]:
+        with self._studio_worker_pool_action_lock:
+            return self._run_studio_worker_pool_action_locked(
+                config,
+                payload,
+                action=action,
+            )
+
+    def _run_studio_worker_pool_action_locked(
+        self,
+        config: StudioWorkerPoolConfig,
+        payload: Any,
+        *,
+        action: str,
+    ) -> dict[str, Any]:
         if action not in {"reconcile", "restart"}:
             raise ValueError(f"unsupported studio worker pool action: {action}")
         request_payload = payload if isinstance(payload, Mapping) else {}
@@ -1601,6 +1624,15 @@ def _build_ib_gateway_watchdog_config_from_env(
         except ValueError:
             return default
 
+    def _parse_int(name: str, default: int) -> int:
+        raw = env.get(name)
+        if raw is None or not str(raw).strip():
+            return default
+        try:
+            return int(raw)
+        except ValueError:
+            return default
+
     return IBGatewayWatchdogConfig(
         enabled=enabled and bool(container),
         container=container,
@@ -1615,6 +1647,33 @@ def _build_ib_gateway_watchdog_config_from_env(
         ),
         skip_us_equity_market_hours=_env_truthy(
             env.get("SERVICE_WATCHDOG_IB_GATEWAY_SKIP_US_EQUITY_MARKET_HOURS") or "1"
+        ),
+        readiness_host=(
+            env.get("SERVICE_WATCHDOG_IB_GATEWAY_READINESS_HOST") or container
+        ).strip(),
+        readiness_vnc_port=max(
+            1, _parse_int("SERVICE_WATCHDOG_IB_GATEWAY_VNC_PORT", 5900)
+        ),
+        readiness_api_port=max(
+            1, _parse_int("SERVICE_WATCHDOG_IB_GATEWAY_API_PORT", 4004)
+        ),
+        readiness_timeout_seconds=max(
+            10.0,
+            _parse_float("SERVICE_WATCHDOG_IB_GATEWAY_READINESS_TIMEOUT_SECONDS", 120.0),
+        ),
+        readiness_probe_interval_seconds=max(
+            0.2,
+            _parse_float("SERVICE_WATCHDOG_IB_GATEWAY_READINESS_INTERVAL_SECONDS", 5.0),
+        ),
+        readiness_probe_timeout_seconds=max(
+            0.2,
+            _parse_float("SERVICE_WATCHDOG_IB_GATEWAY_READINESS_PROBE_TIMEOUT_SECONDS", 5.0),
+        ),
+        readiness_stable_successes=max(
+            1, _parse_int("SERVICE_WATCHDOG_IB_GATEWAY_READINESS_STABLE_SUCCESSES", 3)
+        ),
+        restart_attempts=max(
+            1, _parse_int("SERVICE_WATCHDOG_IB_GATEWAY_RESTART_ATTEMPTS", 2)
         ),
     )
 
@@ -1706,6 +1765,134 @@ def _ib_gateway_restart_allowed(
     return True, None, None
 
 
+async def _probe_vnc_endpoint(host: str, port: int, timeout: float) -> tuple[bool, str | None]:
+    writer: asyncio.StreamWriter | None = None
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host=host, port=port),
+            timeout=timeout,
+        )
+        banner = await asyncio.wait_for(reader.readexactly(12), timeout=timeout)
+        if not banner.startswith(b"RFB "):
+            return False, f"unexpected VNC banner: {banner!r}"
+        return True, None
+    except Exception as exc:
+        return False, str(exc)
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+
+async def _probe_ib_api_endpoint(host: str, port: int, timeout: float) -> tuple[bool, str | None]:
+    """Complete the IB API version handshake without opening a client session."""
+    writer: asyncio.StreamWriter | None = None
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host=host, port=port),
+            timeout=timeout,
+        )
+        version_range = b"v100..178"
+        writer.write(b"API\0" + len(version_range).to_bytes(4, "big") + version_range)
+        await asyncio.wait_for(writer.drain(), timeout=timeout)
+        size_bytes = await asyncio.wait_for(reader.readexactly(4), timeout=timeout)
+        payload_size = int.from_bytes(size_bytes, "big")
+        if payload_size <= 0 or payload_size > 4096:
+            return False, f"invalid IB API handshake size: {payload_size}"
+        payload = await asyncio.wait_for(reader.readexactly(payload_size), timeout=timeout)
+        server_version = payload.split(b"\0", 1)[0]
+        if not server_version.isdigit():
+            return False, f"invalid IB API handshake payload: {payload[:80]!r}"
+        return True, None
+    except Exception as exc:
+        return False, str(exc)
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+
+async def _wait_for_ib_gateway_ready(
+    config: IBGatewayWatchdogConfig,
+    controller: DockerRuntimeController,
+) -> dict[str, Any]:
+    deadline = time.monotonic() + config.readiness_timeout_seconds
+    stable_successes = 0
+    attempts = 0
+    last_detail = "IB Gateway readiness checks have not started"
+
+    while time.monotonic() < deadline:
+        attempts += 1
+        try:
+            status = await controller.fetch_container_status(config.container)
+        except Exception as exc:
+            stable_successes = 0
+            last_detail = f"container inspection failed: {exc}"
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                await asyncio.sleep(min(config.readiness_probe_interval_seconds, remaining))
+            continue
+        if status.get("running") is not True:
+            stable_successes = 0
+            last_detail = f"container is not running (status={status.get('status')})"
+        else:
+            vnc_result, api_result = await asyncio.gather(
+                _probe_vnc_endpoint(
+                    config.readiness_host,
+                    config.readiness_vnc_port,
+                    config.readiness_probe_timeout_seconds,
+                ),
+                _probe_ib_api_endpoint(
+                    config.readiness_host,
+                    config.readiness_api_port,
+                    config.readiness_probe_timeout_seconds,
+                ),
+            )
+            vnc_ok, vnc_error = vnc_result
+            api_ok, api_error = api_result
+            if vnc_ok and api_ok:
+                stable_successes += 1
+                last_detail = (
+                    "container, VNC and IB API are ready "
+                    f"({stable_successes}/{config.readiness_stable_successes} stable checks)"
+                )
+                if stable_successes >= config.readiness_stable_successes:
+                    return {
+                        "ready": True,
+                        "attempts": attempts,
+                        "stable_successes": stable_successes,
+                        "detail": last_detail,
+                    }
+            else:
+                stable_successes = 0
+                failures = []
+                if not vnc_ok:
+                    failures.append(f"VNC: {vnc_error}")
+                if not api_ok:
+                    failures.append(f"IB API: {api_error}")
+                last_detail = "; ".join(failures)
+
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            await asyncio.sleep(min(config.readiness_probe_interval_seconds, remaining))
+
+    return {
+        "ready": False,
+        "attempts": attempts,
+        "stable_successes": stable_successes,
+        "detail": (
+            f"IB Gateway was not fully ready after {config.readiness_timeout_seconds:.1f}s: "
+            f"{last_detail}"
+        ),
+    }
+
+
 async def _restart_ib_gateway(
     config: IBGatewayWatchdogConfig,
     *,
@@ -1780,11 +1967,29 @@ async def _restart_ib_gateway(
         )
         return result
 
-    controller = DockerRuntimeController(
-        host=config.docker_host,
-        timeout=config.restart_timeout,
-    )
-    result = await controller.container_action(config.container, "restart")
+    controller = DockerRuntimeController(host=config.docker_host, timeout=config.restart_timeout)
+    result: dict[str, Any] = {}
+    readiness: dict[str, Any] | None = None
+    attempts_used = 0
+    for restart_attempt in range(1, config.restart_attempts + 1):
+        attempts_used = restart_attempt
+        result = dict(await controller.container_action(config.container, "restart"))
+        if not result.get("succeeded"):
+            break
+        readiness = await _wait_for_ib_gateway_ready(config, controller)
+        if readiness.get("ready"):
+            result["detail"] = str(readiness.get("detail") or "IB Gateway is ready")
+            break
+        result["succeeded"] = False
+        result["detail"] = str(readiness.get("detail") or "IB Gateway readiness failed")
+        if restart_attempt < config.restart_attempts:
+            _log(
+                "ib gateway readiness failed; retrying container restart "
+                f"(attempt={restart_attempt}/{config.restart_attempts} detail={result['detail']})"
+            )
+    result["restart_attempts"] = attempts_used
+    if readiness is not None:
+        result["readiness"] = readiness
     result["reason"] = reason
     succeeded = bool(result.get("succeeded"))
     detail = str(result.get("detail") or "")
@@ -3146,6 +3351,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"(container={ib_gateway_watchdog.container}, "
             f"max_uptime={ib_gateway_watchdog.max_uptime_seconds:.1f}s, "
             f"cooldown={ib_gateway_watchdog.restart_cooldown_seconds:.1f}s, "
+            f"readiness_timeout={ib_gateway_watchdog.readiness_timeout_seconds:.1f}s, "
+            f"stable_checks={ib_gateway_watchdog.readiness_stable_successes}, "
+            f"restart_attempts={ib_gateway_watchdog.restart_attempts}, "
             f"skip_us_equity_hours={ib_gateway_watchdog.skip_us_equity_market_hours})"
         )
     if studio_worker_pool_config.enabled:
@@ -3352,6 +3560,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "ib_gateway_watchdog_container": ib_gateway_watchdog.container,
                         "ib_gateway_watchdog_max_uptime_seconds": ib_gateway_watchdog.max_uptime_seconds,
                         "ib_gateway_watchdog_restart_cooldown_seconds": ib_gateway_watchdog.restart_cooldown_seconds,
+                        "ib_gateway_readiness_timeout_seconds": ib_gateway_watchdog.readiness_timeout_seconds,
+                        "ib_gateway_readiness_stable_successes": ib_gateway_watchdog.readiness_stable_successes,
+                        "ib_gateway_restart_attempts": ib_gateway_watchdog.restart_attempts,
                         "scheduled_jobs_enabled": bool(scheduled_jobs),
                         "scheduled_jobs": [job.name for job in scheduled_jobs],
                     },

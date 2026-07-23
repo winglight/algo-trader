@@ -58,7 +58,6 @@ def _default_content() -> str:
         "STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_HOST": (
             defaults.service_registry_docker_host or ""
         ),
-        "STRATEGY_SPEC_CLOUD_GATEWAY_URL": defaults.cloud_base_url or "",
         "STRATEGY_SPEC_CLOUD_SERVICE_SHARED_SECRET": defaults.cloud_service_shared_secret or "",
         "STRATEGY_SPEC_RUNTIME_HEARTBEAT_INTERVAL_SECONDS": (
             defaults.runtime_heartbeat_interval_seconds

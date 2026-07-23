@@ -552,6 +552,7 @@ class StrategySpecPerformanceOrderSummary(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     order_id: int = Field(alias="orderId")
+    package_version_id: int | None = Field(default=None, alias="packageVersionId")
     position_group_id: int | None = Field(default=None, alias="positionGroupId")
     symbol: str
     side: str | None = None

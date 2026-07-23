@@ -724,7 +724,9 @@ async def stop_ib_gateway(request: Request) -> dict[str, object]:
 @router.post("/runtime/ib-gateway/restart", summary="Restart ib-gateway container")
 async def restart_ib_gateway(request: Request) -> dict[str, object]:
     settings = request.app.state.settings
-    timeout = float(getattr(settings, "service_restart_timeout", 5.0))
+    # IB Gateway may need several minutes to finish GUI login and expose both
+    # VNC and the native API. Keep this request alive for watchdog readiness.
+    timeout = max(float(getattr(settings, "service_restart_timeout", 120.0)), 360.0)
     payload_dict: dict[str, object] = {}
     try:
         payload_dict = await request.json()

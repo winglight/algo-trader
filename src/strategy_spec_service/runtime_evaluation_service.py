@@ -470,7 +470,77 @@ class StrategySpecRuntimeEvaluationService:
         report = await self._repository.get_period_report(report_id)
         if report is None:
             raise KeyError(report_id)
+        strategies = list(report.get("strategies") or [])
+        if any(isinstance(item, dict) and not item.get("strategyVersions") for item in strategies):
+            period = dict(report.get("period") or {})
+            period_start = self._parse_dt(str(period.get("periodStart") or ""))
+            period_end = self._parse_dt(str(period.get("periodEnd") or ""))
+            deployment_ids = [
+                int(item["deploymentId"])
+                for item in strategies
+                if isinstance(item, dict) and item.get("deploymentId") is not None
+            ]
+            current_rows = await self._collect_strategy_performance(
+                deployment_ids,
+                period_start=period_start,
+                period_end=period_end,
+                package_ids=set(),
+            )
+            versions_by_deployment = {
+                int(item["deploymentId"]): item.get("strategyVersions") or []
+                for item in current_rows
+                if item.get("deploymentId") is not None
+            }
+            report["strategies"] = [
+                {
+                    **item,
+                    "strategyVersions": versions_by_deployment.get(int(item["deploymentId"]), []),
+                }
+                if isinstance(item, dict) and item.get("deploymentId") is not None and not item.get("strategyVersions")
+                else item
+                for item in strategies
+            ]
         return StrategySpecRuntimePeriodReportSummary.model_validate(report)
+
+    async def evaluate_period_report_with_llm(
+        self,
+        report_id: str,
+    ) -> StrategySpecRuntimePeriodReportSummary:
+        current = await self._repository.get_period_report(report_id)
+        report = await self._repository.get_period_report_payload(report_id)
+        if current is None or report is None:
+            raise KeyError(report_id)
+        enriched = await self.get_period_report(report_id)
+        report["strategies"] = enriched.strategies
+        local_analysis = dict(report.get("localAnalysis") or {})
+        evaluation = await self._evaluate_period_report_with_llm(
+            period_type=str(report.get("periodType") or current.get("periodType") or "daily"),
+            period=dict(report.get("period") or {}),
+            overall=dict(report.get("overall") or {}),
+            strategies=list(report.get("strategies") or []),
+            comparison=dict(report.get("comparison") or {}),
+            local_analysis=local_analysis,
+        )
+        llm_status = str(evaluation.get("status") or "llm_request_failed")
+        final_recommendation = str(
+            evaluation.get("finalRecommendation")
+            or local_analysis.get("recommendation")
+            or current.get("finalRecommendation")
+            or "observe"
+        )
+        report["llmEvaluation"] = evaluation
+        report["llmStatus"] = llm_status
+        report["finalRecommendation"] = final_recommendation
+        updated = await self._repository.update_period_report_manual_llm_evaluation(
+            report_id=report_id,
+            final_recommendation=final_recommendation,
+            llm_status=llm_status,
+            llm_log_id=evaluation.get("llmLogId"),
+            report=report,
+        )
+        if updated is None:
+            raise KeyError(report_id)
+        return StrategySpecRuntimePeriodReportSummary.model_validate(updated)
 
     async def save_period_report_manual_llm_evaluation(
         self,
@@ -491,6 +561,7 @@ class StrategySpecRuntimeEvaluationService:
             report_id=report_id,
             final_recommendation=payload.recommendation,
             llm_status="manual_evaluated",
+            llm_log_id=None,
             report=report,
         )
         if updated is None:
@@ -580,8 +651,29 @@ class StrategySpecRuntimeEvaluationService:
             end_time=period_end.isoformat(),
             orders_page=1,
             orders_page_size=50,
+            include_all_versions=True,
         )
         perf = performance.model_dump(by_alias=True)
+        recent_orders = list(perf.get("recentOrders") or [])
+        orders_total = int(perf.get("ordersTotal") or len(recent_orders))
+        next_page = 2
+        while len(recent_orders) < orders_total:
+            page = await self._spec_service.get_deployment_performance(
+                payload.deployment_id,
+                start_time=period_start.isoformat(),
+                end_time=period_end.isoformat(),
+                orders_page=next_page,
+                orders_page_size=200,
+                include_all_versions=True,
+            )
+            page_orders = list(page.model_dump(by_alias=True).get("recentOrders") or [])
+            if not page_orders:
+                break
+            recent_orders.extend(page_orders)
+            next_page += 1
+        perf["recentOrders"] = recent_orders
+        perf["strategyName"] = perf.get("packageName") or perf.get("packageKey")
+        perf["strategyVersions"] = await self._resolve_order_strategy_versions(recent_orders)
         if int(perf.get("tradeCount") or 0) <= 0:
             raise RuntimeError("No SPEC paper trades in the selected period; report generation skipped")
         drift = await self._build_drift(payload.deployment_id, perf, settings=settings)
@@ -840,7 +932,53 @@ class StrategySpecRuntimeEvaluationService:
         report = await self._repository.get_report(report_id)
         if report is None:
             raise KeyError(report_id)
+        report_payload = dict(report.get("report") or {})
+        performance = dict(report_payload.get("performance") or {})
+        if not performance.get("strategyVersions") and report.get("deploymentId") is not None:
+            rows = await self._collect_strategy_performance(
+                [int(report["deploymentId"])],
+                period_start=self._parse_dt(str(report.get("periodStart") or "")),
+                period_end=self._parse_dt(str(report.get("periodEnd") or "")),
+                package_ids=set(),
+            )
+            if rows:
+                performance["strategyName"] = performance.get("packageName") or rows[0].get("strategyName")
+                performance["strategyVersions"] = rows[0].get("strategyVersions") or []
+                report_payload["performance"] = performance
+                report["report"] = report_payload
         return StrategySpecRuntimeReportSummary.model_validate(report)
+
+    async def evaluate_report_with_llm(self, report_id: str) -> StrategySpecRuntimeReportSummary:
+        current = await self._repository.get_report(report_id)
+        if current is None:
+            raise KeyError(report_id)
+        enriched = await self.get_report(report_id)
+        report = dict(enriched.report)
+        llm_status, llm_log_id, evaluation, llm_error = await self._evaluate_saved_report_with_llm(
+            period_type=str(current.get("periodType") or "daily"),
+            report=report,
+            request_id=report_id,
+        )
+        report["llmStatus"] = llm_status
+        report["llmEvaluation"] = evaluation
+        if llm_error:
+            report["llmError"] = llm_error
+        else:
+            report.pop("llmError", None)
+        recommendation = str(
+            (evaluation or {}).get("recommendation")
+            or current.get("recommendation")
+            or "observe"
+        )
+        updated = await self._repository.update_report_manual_llm_evaluation(
+            report_id=report_id,
+            recommendation=recommendation,
+            llm_log_id=llm_log_id,
+            report=report,
+        )
+        if updated is None:
+            raise KeyError(report_id)
+        return StrategySpecRuntimeReportSummary.model_validate(updated)
 
     async def save_report_manual_llm_evaluation(
         self,
@@ -858,6 +996,7 @@ class StrategySpecRuntimeEvaluationService:
         updated = await self._repository.update_report_manual_llm_evaluation(
             report_id=report_id,
             recommendation=payload.recommendation,
+            llm_log_id=None,
             report=report,
         )
         if updated is None:
@@ -1124,6 +1263,7 @@ class StrategySpecRuntimeEvaluationService:
                     end_time=period_end.isoformat(),
                     orders_page=1,
                     orders_page_size=200,
+                    include_all_versions=True,
                 )
             except KeyError:
                 return None
@@ -1138,6 +1278,7 @@ class StrategySpecRuntimeEvaluationService:
                     end_time=period_end.isoformat(),
                     orders_page=next_page,
                     orders_page_size=200,
+                    include_all_versions=True,
                 )
                 page_payload = page.model_dump(by_alias=True)
                 page_orders = list(page_payload.get("recentOrders") or [])
@@ -1174,6 +1315,7 @@ class StrategySpecRuntimeEvaluationService:
                 "packageKey": payload.get("packageKey"),
                 "strategyName": payload.get("packageName") or payload.get("packageKey") or f"Deployment {deployment_id}",
                 "versionLabel": payload.get("versionLabel"),
+                "strategyVersions": await self._resolve_order_strategy_versions(recent_orders),
                 "status": payload.get("deploymentStatus"),
                 "symbol": symbol,
                 "tradeCount": int(payload.get("tradeCount") or 0),
@@ -1196,6 +1338,43 @@ class StrategySpecRuntimeEvaluationService:
 
         loaded = await asyncio.gather(*(load_one(deployment_id) for deployment_id in deployment_ids))
         return [item for item in loaded if item is not None]
+
+    async def _resolve_order_strategy_versions(self, orders: list[Any]) -> list[dict[str, Any]]:
+        counts: dict[int, int] = {}
+        for order in orders:
+            if not isinstance(order, dict):
+                continue
+            version_id = self._coerce_positive_int(order.get("packageVersionId"))
+            if version_id is None:
+                continue
+            counts[version_id] = counts.get(version_id, 0) + 1
+        if not counts:
+            return []
+        version_ids = sorted(counts)
+        versions = await asyncio.gather(*(self._spec_service.get_version(version_id) for version_id in version_ids))
+        output: list[dict[str, Any]] = []
+        for version_id, version in zip(version_ids, versions):
+            if version is None:
+                output.append({"versionId": version_id, "versionLabel": None, "orderCount": counts[version_id]})
+                continue
+            payload = version.model_dump(by_alias=True)
+            output.append(
+                {
+                    "versionId": version_id,
+                    "versionLabel": payload.get("remoteVersionLabel") or payload.get("versionLabel"),
+                    "localVersionLabel": payload.get("versionLabel"),
+                    "orderCount": counts[version_id],
+                }
+            )
+        return output
+
+    @staticmethod
+    def _coerce_positive_int(value: Any) -> int | None:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if parsed > 0 else None
 
     def _build_overall(self, strategies: list[dict[str, Any]]) -> dict[str, Any]:
         trade_count = sum(int(item.get("tradeCount") or 0) for item in strategies)
@@ -1365,7 +1544,7 @@ class StrategySpecRuntimeEvaluationService:
                 "category": "order_runner_execution_quality",
                 "title": "Daily Execution Quality",
                 "summary": cls._summarize_execution_quality(rows),
-                "byStrategy": cls._group_execution_quality(rows, "strategyName"),
+                "byStrategy": cls._group_execution_quality(rows, "strategyDisplayName"),
                 "byRule": cls._group_execution_quality(rows, "eeRuleId"),
                 "byOrderSpec": cls._group_execution_quality(rows, "orderSpecId"),
                 "orders": rows[:200],
@@ -1427,10 +1606,25 @@ class StrategySpecRuntimeEvaluationService:
             or "unspecified"
         )
         executed_at = str(order.get("executedAt") or order.get("updatedAt") or "")
+        strategy_name = str(strategy.get("strategyName") or metadata.get("strategyName") or metadata.get("strategy") or "Unknown")
+        order_version_id = cls._coerce_positive_int(order.get("packageVersionId"))
+        version_label = next(
+            (
+                str(item.get("versionLabel") or "").strip()
+                for item in strategy.get("strategyVersions") or []
+                if isinstance(item, dict)
+                and cls._coerce_positive_int(item.get("versionId")) == order_version_id
+                and str(item.get("versionLabel") or "").strip()
+            ),
+            None,
+        )
         return {
             "orderId": order.get("orderId"),
             "symbol": symbol,
-            "strategyName": str(strategy.get("strategyName") or metadata.get("strategyName") or metadata.get("strategy") or "Unknown"),
+            "strategyName": strategy_name,
+            "strategyVersionId": order_version_id,
+            "strategyVersionLabel": version_label,
+            "strategyDisplayName": f"{strategy_name} · {version_label}" if version_label else strategy_name,
             "deploymentId": strategy.get("deploymentId"),
             "orderSpecId": order_spec_id,
             "eeRuleId": ee_rule_id,
@@ -1638,8 +1832,10 @@ class StrategySpecRuntimeEvaluationService:
                 "outputSchema": "SpecRuntimeReportLlmEvaluationV1",
                 "files": [
                     self._json_attachment(
-                        "runtime_period_analysis.json",
+                        "current_report.json",
                         {
+                            "schemaVersion": "spec-runtime-report-v1",
+                            "periodType": period_type,
                             "period": period,
                             "overall": overall,
                             "strategies": strategies,
@@ -1661,6 +1857,39 @@ class StrategySpecRuntimeEvaluationService:
         payload.setdefault("finalRecommendation", local_analysis.get("recommendation") or "observe")
         payload.setdefault("error", None)
         return payload
+
+    async def _evaluate_saved_report_with_llm(
+        self,
+        *,
+        period_type: str,
+        report: dict[str, Any],
+        request_id: str,
+    ) -> tuple[str, str | None, dict[str, Any] | None, str | None]:
+        if self._llm_service is None:
+            return "llm_not_configured", None, None, "LLM service is not configured"
+        module = (
+            "strategy_spec_runtime_daily_report"
+            if period_type == "daily"
+            else "strategy_spec_runtime_periodic_report"
+        )
+        report_attachment = dict(report)
+        report_attachment.pop("llmEvaluation", None)
+        report_attachment.pop("llmError", None)
+        report_attachment["llmStatus"] = "evaluation_requested"
+        result = await self._llm_service.run(
+            module=module,
+            template_id=None,
+            variables={
+                "periodType": period_type,
+                "files": [self._json_attachment("current_report.json", report_attachment)],
+            },
+            request_id=request_id,
+        )
+        if not result.ok:
+            return "llm_request_failed", result.log_id, None, result.error or "LLM request failed"
+        if not isinstance(result.json_payload, dict):
+            return "llm_parse_failed", result.log_id, None, "LLM response did not contain a JSON object"
+        return "evaluated", result.log_id, dict(result.json_payload), None
 
     @staticmethod
     def _delta(current: Any, previous: Any) -> float | None:
@@ -1791,18 +2020,19 @@ class StrategySpecRuntimeEvaluationService:
             if payload.period_type == "daily"
             else "strategy_spec_runtime_periodic_report"
         )
-        prompt_performance, files = self._performance_prompt_payload(performance)
-        files.append(
+        files = [
             self._json_attachment(
-                "runtime_evaluation.json",
+                "current_report.json",
                 {
-                    "performance": prompt_performance,
+                    "schemaVersion": "spec-runtime-evaluation-report-v1",
+                    "periodType": payload.period_type,
+                    "performance": performance,
                     "drift": drift,
                     "recommendation": recommendation,
                     "settings": settings.model_dump(by_alias=True),
                 },
             )
-        )
+        ]
         result = await self._llm_service.run(
             module=module,
             template_id=None,

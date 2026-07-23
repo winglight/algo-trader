@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
@@ -135,6 +137,58 @@ def test_studio_worker_pool_reconcile_runs_configured_script(tmp_path: Path) -> 
         "concurrency": "7",
         "contract": "strategy-studio.workflow-contract.v2",
     }
+
+
+def test_studio_worker_pool_actions_are_serialized(tmp_path: Path) -> None:
+    collector = service_watchdog.EventCollector(
+        service_watchdog.CollectorConfig(
+            enabled=True,
+            host="127.0.0.1",
+            port=0,
+            max_buffer=100,
+            flush_batch_size=10,
+            forward_timeout=1.0,
+            audit_service_url="",
+            queue_path=str(tmp_path / "queue.jsonl"),
+        ),
+    )
+    config = service_watchdog.StudioWorkerPoolConfig(
+        enabled=True,
+        script_path=str(tmp_path / "unused.sh"),
+        cwd=str(tmp_path),
+        timeout=5.0,
+    )
+    state_lock = threading.Lock()
+    active_calls = 0
+    max_active_calls = 0
+
+    def _run_locked(_config, _payload, *, action: str):
+        nonlocal active_calls, max_active_calls
+        with state_lock:
+            active_calls += 1
+            max_active_calls = max(max_active_calls, active_calls)
+        time.sleep(0.05)
+        with state_lock:
+            active_calls -= 1
+        return {"succeeded": True, "action": action}
+
+    collector._run_studio_worker_pool_action_locked = _run_locked  # type: ignore[method-assign]
+    results: list[dict[str, object]] = []
+
+    def _invoke(action: str) -> None:
+        results.append(collector._run_studio_worker_pool_action(config, {}, action=action))
+
+    threads = [
+        threading.Thread(target=_invoke, args=("reconcile",)),
+        threading.Thread(target=_invoke, args=("restart",)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert max_active_calls == 1
+    assert {str(result["action"]) for result in results} == {"reconcile", "restart"}
 
 
 def test_studio_worker_pool_reconcile_stops_when_pool_disabled(tmp_path: Path) -> None:
@@ -528,7 +582,16 @@ def test_ib_gateway_restart_notification_preserves_reason(monkeypatch) -> None:
     async def _fake_notify(**kwargs):  # type: ignore[no-untyped-def]
         notifications.append(kwargs)
 
+    async def _ready(_config, _controller):  # type: ignore[no-untyped-def]
+        return {
+            "ready": True,
+            "attempts": 3,
+            "stable_successes": 3,
+            "detail": "container, VNC and IB API are ready",
+        }
+
     monkeypatch.setattr(service_watchdog, "DockerRuntimeController", _FakeController)
+    monkeypatch.setattr(service_watchdog, "_wait_for_ib_gateway_ready", _ready)
     monkeypatch.setattr(service_watchdog, "_publish_watchdog_notification_async", _fake_notify)
 
     result = asyncio.run(
@@ -556,6 +619,104 @@ def test_ib_gateway_restart_notification_preserves_reason(monkeypatch) -> None:
     assert metadata["reason"] == "ib_competing_live_session"
     assert metadata["source"] == "market-data:auto-recovery"
     assert metadata["detail"] is None
+
+
+def test_ib_gateway_restart_retries_when_readiness_fails(monkeypatch) -> None:
+    restart_calls: list[str] = []
+    readiness_results = iter(
+        [
+            {"ready": False, "attempts": 10, "detail": "VNC unavailable"},
+            {
+                "ready": True,
+                "attempts": 4,
+                "stable_successes": 3,
+                "detail": "container, VNC and IB API are ready",
+            },
+        ]
+    )
+
+    class _FakeController:
+        def __init__(self, *, host: str, timeout: float) -> None:
+            pass
+
+        async def container_action(self, container: str, action: str):
+            restart_calls.append(f"{container}:{action}")
+            return {"succeeded": True, "status_code": 204, "detail": "restarted"}
+
+    async def _ready(_config, _controller):  # type: ignore[no-untyped-def]
+        return next(readiness_results)
+
+    async def _fake_notify(**_kwargs):  # type: ignore[no-untyped-def]
+        return None
+
+    monkeypatch.setattr(service_watchdog, "DockerRuntimeController", _FakeController)
+    monkeypatch.setattr(service_watchdog, "_wait_for_ib_gateway_ready", _ready)
+    monkeypatch.setattr(service_watchdog, "_publish_watchdog_notification_async", _fake_notify)
+
+    result = asyncio.run(
+        service_watchdog._restart_ib_gateway(
+            service_watchdog.IBGatewayWatchdogConfig(
+                enabled=True,
+                container="ib-gateway",
+                docker_host="unix:///var/run/docker.sock",
+                restart_timeout=5.0,
+                max_uptime_seconds=0.0,
+                restart_cooldown_seconds=0.0,
+                post_restart_grace_seconds=0.0,
+                skip_us_equity_market_hours=False,
+                restart_attempts=2,
+            ),
+            reason="manual restart",
+        )
+    )
+
+    assert result["succeeded"] is True
+    assert result["restart_attempts"] == 2
+    assert result["readiness"]["ready"] is True
+    assert restart_calls == ["ib-gateway:restart", "ib-gateway:restart"]
+
+
+def test_wait_for_ib_gateway_ready_requires_stable_vnc_and_api(monkeypatch) -> None:
+    class _FakeController:
+        async def fetch_container_status(self, container: str):
+            return {"exists": True, "running": True, "status": "running"}
+
+    vnc_calls = 0
+    api_calls = 0
+
+    async def _vnc(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        nonlocal vnc_calls
+        vnc_calls += 1
+        return True, None
+
+    async def _api(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        nonlocal api_calls
+        api_calls += 1
+        return True, None
+
+    monkeypatch.setattr(service_watchdog, "_probe_vnc_endpoint", _vnc)
+    monkeypatch.setattr(service_watchdog, "_probe_ib_api_endpoint", _api)
+
+    config = service_watchdog.IBGatewayWatchdogConfig(
+        enabled=True,
+        container="ib-gateway",
+        docker_host="unix:///var/run/docker.sock",
+        restart_timeout=5.0,
+        max_uptime_seconds=0.0,
+        restart_cooldown_seconds=0.0,
+        post_restart_grace_seconds=0.0,
+        readiness_timeout_seconds=1.0,
+        readiness_probe_interval_seconds=0.001,
+        readiness_stable_successes=3,
+    )
+    result = asyncio.run(
+        service_watchdog._wait_for_ib_gateway_ready(config, _FakeController())
+    )
+
+    assert result["ready"] is True
+    assert result["stable_successes"] == 3
+    assert vnc_calls == 3
+    assert api_calls == 3
 
 
 def test_restore_states_resets_persisted_failures_by_default() -> None:
@@ -1030,6 +1191,11 @@ def test_ib_gateway_watchdog_restarts_when_uptime_exceeded(monkeypatch) -> None:
     monkeypatch.setattr(service_watchdog, "DockerRuntimeController", _FakeController)
     monkeypatch.setattr(service_watchdog, "_utc_now", lambda: now)
     monkeypatch.setattr(service_watchdog, "_us_equity_market_open", lambda now=None: False)
+
+    async def _ready(_config, _controller):  # type: ignore[no-untyped-def]
+        return {"ready": True, "attempts": 3, "stable_successes": 3, "detail": "ready"}
+
+    monkeypatch.setattr(service_watchdog, "_wait_for_ib_gateway_ready", _ready)
 
     config = service_watchdog.IBGatewayWatchdogConfig(
         enabled=True,

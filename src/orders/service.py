@@ -559,7 +559,7 @@ class OrderExecutionService:
             try:
                 result = await invoke_runtime_action(
                     url,
-                    timeout=5.0,
+                    timeout=360.0,
                     payload={
                         "reason": f"orders_ib_gateway_failure:{context}",
                         "source": "orders:auto-recovery",

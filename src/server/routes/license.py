@@ -13,7 +13,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from src.server.license import get_license_manager
-from src.server.routes.cloud_gateway import cloud_gateway_service_url_from_request
 from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["license"])
@@ -40,7 +39,6 @@ class OnboardingCompleteRequest(BaseModel):
 
 class CloudLicenseSyncRequest(BaseModel):
     cloud_session_token: str = Field(..., min_length=1)
-    cloud_gateway_url: str | None = None
     cloud_runtime_token: str | None = None
     cloud_runtime_token_expires_at: str | None = None
 
@@ -387,7 +385,6 @@ async def sync_cloud_license(
     manager = get_license_manager(request)
     manager.sync_with_cloud(
         username=user.username,
-        base_url=payload.cloud_gateway_url,
         session_token=payload.cloud_session_token,
         runtime_access_token=payload.cloud_runtime_token,
         runtime_access_token_expires_at=payload.cloud_runtime_token_expires_at,
@@ -416,7 +413,6 @@ async def create_cloud_bind_request(
     del user
     try:
         bind_request = get_license_manager(request).create_cloud_local_bind_request(
-            base_url=cloud_gateway_service_url_from_request(request),
             local_origin=payload.local_origin,
         )
     except ValueError as exc:

@@ -115,7 +115,6 @@ def load_strategy_spec_service_example_defaults() -> dict[str, str]:
         "STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_HOST": (
             defaults.service_registry_docker_host or ""
         ),
-        "STRATEGY_SPEC_CLOUD_GATEWAY_URL": defaults.cloud_base_url or "",
         "SERVICE_DISCOVERY_ENABLED": (
             "true" if defaults.service_discovery_enabled else "false"
         ),
@@ -232,15 +231,7 @@ def load_strategy_spec_service_settings(
             )
             or None
         ),
-        cloud_base_url=(
-            env_map.get("CLOUD_GATEWAY_URL")
-            or env_map.get("ATI_CLOUD_GATEWAY_URL")
-            or env_map.get("STRATEGY_SPEC_CLOUD_GATEWAY_URL")
-            or env_map.get("STRATEGY_SPEC_STUDIO_BASE_URL")
-            or env_map.get("STRATEGY_SPEC_CLOUD_BASE_URL")
-            or defaults.cloud_base_url
-            or None
-        ),
+        cloud_base_url=default_cloud_gateway_url(),
         service_discovery_enabled=_coerce_bool(
             env_map.get("SERVICE_DISCOVERY_ENABLED"),
             default=defaults.service_discovery_enabled,
