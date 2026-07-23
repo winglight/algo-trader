@@ -194,7 +194,7 @@
 - `runtimeSpecs.eeSpec.strategyEESpec.layers.*[].params.triggerMode` 是退出规则触发时机的规范字段；缺省值为 `realtime_price`，用于保持旧策略兼容。
 - 保护层退出默认实时触发：`hard_stop.*` 与 `take_profit.*` 使用 `triggerMode=realtime_price`。若 broker 支持 OCO 可通过 `orderLink=broker_side_oco_preferred` 表达偏好；当前 IB 链路仍只能由通用 Order Runner 转换为 MKT/LMT，不得生成 broker stop/take-profit/bracket 真实订单。
 - 管理层退出默认分两段：`break_even.after_rr` 的激活与 `trailing_stop.atr` 的 stop level 更新使用 `triggerMode=bar_close_confirmed`；一旦 stop level 写入 `currentStopPrice`，stop 穿越执行仍必须实时触发。
-- `trailing_stop.atr` 是统一的 Trail ATR SL/TP 契约：`params.atrMultiple` 同时定义初始 SL 与激活后 trailing 的 ATR 距离，`params.riskRatio` 定义 TP/SL 比例；`SL distance = ATR × atrMultiple`，`TP distance = ATR × atrMultiple × riskRatio`。规范化后的 companion `hard_stop.atr_multiple.params.value` 必须等于 `atrMultiple`，`take_profit.rr.params.rr` 必须等于 `riskRatio`；共享 live runtime、Cloud backtest、Cloud simulation、模板编辑器及 LLM workflow 生成/修改不得使用不同语义。
+- `trailing_stop.atr` 只在激活后接管动态 SL/TP：`params.atrMultiple` 定义追踪 SL 的 ATR 距离，`params.riskRatio` 独立定义激活后的 TP/SL 比例；`trailing SL distance = ATR × atrMultiple`，`trailing TP distance = ATR × atrMultiple × trailingStop.params.riskRatio`。激活前的 `hard_stop.params.value` 与 `take_profit.params.rr` 是两项独立规则，不得与 Trailing ATR 参数同步、互相覆盖或用其中一个缺失值推导另一个；缺少任何必填参数必须校验失败。
 - 策略层退出默认基于确认 bar：`reverse_signal.reduce_then_close` 与 `trend_invalidation.close_confirmed` 使用 `triggerMode=bar_close_confirmed`；`time_stop.not_profitable` 使用 `triggerMode=bar_count` 或 `fixed_time`。
 - 非实时触发规则必须允许设置 `monitorTimeframe`；未设置时，生成/迁移 workflow 必须默认使用 workflow primary timeframe（`executionProfile.timeframe` / `strategyEESpec.runtime.timeframe`）。
 - Risk runtime、Cloud Studio backtest 和 Cloud Studio simulation 必须读取同一份 `runtimeSpecs.eeSpec`。backtest/simulation 每根 primary bar 评估时应作为该 timeframe 的 close confirmed；live runtime 只有收到明确的 confirmed timeframe 上下文时才执行非实时规则。
@@ -430,7 +430,8 @@
   - `ee_template.fixed_rr`：`R = fixedStopPoints`，`TP distance = R × riskRatio`。
   - `ee_template.atr_rr`：`R = ATR(atrPeriod) × atrMultiple`，`TP distance = R × riskRatio`。
   - `ee_template.trail_atr_rr`：分为未激活与已激活两个状态。未激活时，`hardStop.params.mode/value` 独立定义初始 SL 与 `1R`，`takeProfit.params.rr` 独立定义入场后立即生效的初始 TP；最大有利波动达到 `trailingStop.params.activateAtRR × 初始 1R` 后，由 Trailing ATR 接管 SL/TP。已激活时，SL 从有利价格水位按 `ATR × trailingStop.params.atrMultiple` 单调收紧，TP 以最新价格为基准按 `ATR × atrMultiple × trailingStop.params.riskRatio` 计算并随最新价格上下更新。
-- `fixed` / `atr` 场景的收益风险比使用 `riskRatio`；`trail_atr` 的激活前收益风险比来自 `takeProfit.params.rr`，激活后的收益风险比来自 `trailingStop.params.riskRatio`。不得使用 `profitLossRatio`、隐含常量或前端推导，也不得强制同步或互相覆盖 Hard Stop、Take Profit RR 与 Trailing ATR 的参数。
+- `fixed` / `atr` 场景的收益风险比使用场景参数 `riskRatio`。`trail_atr` 必须分别提供 `riskRatio`（仅写入激活前的 `takeProfit.params.rr`）与 `trailingRiskRatio`（仅写入激活后的 `trailingStop.params.riskRatio`）；二者不得互为默认值或缺失值来源。不得使用 `profitLossRatio`、隐含常量或前端推导，也不得强制同步或互相覆盖 Hard Stop、Take Profit RR 与 Trailing ATR 的参数。
+- EE 参数采用规则局部作用域：每个 `layers.*[]` 规则只能读取自己的 `params`。跨规则依赖必须由规范明确声明，目前允许的 RR 引用仅是 `take_profit.rr`、`break_even.activateAtRR`、`trailing_stop.activateAtRR`、partial TP `atRR` 和 profit-giveback 激活条件读取 Hard Stop 建立的 `initialR`；这不允许读取另一个规则的配置字段。任何未声明的跨规则复制、回退、同名字段推导或前端合并显示均属于无效实现。
 - `next_bar_open` 成交必须使用入场前最后一根已完成 K 线的 ATR；不得使用入场 K 线尚未完成的 High/Low 计算初始 SL/TP。
 - 模板编辑器中每个启用的 EE rule 必须展示后端生成的激活条件和价格计算摘要；前端仅展示该摘要，不复制 EE 业务公式。
 

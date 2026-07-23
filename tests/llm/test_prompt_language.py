@@ -48,6 +48,8 @@ def test_workflow_prompt_guard_always_applies_trailing_atr_contract() -> None:
     assert "激活前" in prompt
     assert "takeProfit.params.rr" in prompt
     assert "追踪 TP 以最新价格为基准" in prompt
+    assert "每条规则的 params 都是局部作用域" in prompt
+    assert "只有规范明确声明的 RR 规则可以读取运行时 initialR" in prompt
     assert "禁止把 hardStop.value、takeProfit.rr" in prompt
 
 
