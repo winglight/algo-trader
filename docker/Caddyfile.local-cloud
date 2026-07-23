@@ -1,0 +1,30 @@
+{
+    admin off
+    auto_https off
+}
+
+(cloudflare_origin_tls) {
+    tls /etc/caddy/certs/cloudflare-origin.pem /etc/caddy/certs/cloudflare-origin.key
+}
+
+(proxy_headers) {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+}
+
+ati.broyustudio.com {
+    import cloudflare_origin_tls
+    import proxy_headers
+    reverse_proxy cloud-frontend:5273 {
+        header_up Host localhost:5273
+    }
+}
+
+ati-studio.broyustudio.com {
+    import cloudflare_origin_tls
+    import proxy_headers
+    reverse_proxy cloud-frontend-studio:80
+}

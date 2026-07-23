@@ -3109,7 +3109,30 @@ async def test_runtime_records_processed_timestamps_for_loaded_workflow_timefram
         ],
     }
     repository = _RuntimeTriggerRepository(deployment)
-    service = StrategySpecService(repository=repository)
+    redis_manager = _FakeRedisManager(
+        {
+            history_cache_bar_key("MNQ", "bar_5m"): [
+                {
+                    "timestamp": "2026-05-19T14:50:00+00:00",
+                    "time": "2026-05-19T14:50:00+00:00",
+                    "end": "2026-05-19T14:55:00+00:00",
+                    "is_closed": True,
+                }
+            ],
+            history_cache_bar_key("MNQ", "bar_1h"): [
+                {
+                    "timestamp": "2026-05-19T13:00:00+00:00",
+                    "time": "2026-05-19T13:00:00+00:00",
+                    "end": "2026-05-19T14:00:00+00:00",
+                    "is_closed": True,
+                }
+            ],
+        }
+    )
+    service = StrategySpecService(
+        repository=repository,
+        redis_manager=redis_manager,  # type: ignore[arg-type]
+    )
     workflow = SimpleNamespace(
         execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
         nodes=[

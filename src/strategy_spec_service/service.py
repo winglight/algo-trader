@@ -3109,39 +3109,6 @@ class StrategySpecService:
             return [closed[-1]]
         return []
 
-    async def _load_latest_closed_cached_bar(
-        self,
-        *,
-        symbol: str,
-        timeframe: str,
-    ) -> dict[str, Any] | None:
-        bars = await self._history_bar_cache.read_bars(
-            symbol=symbol,
-            timeframe=timeframe,
-            limit=5,
-        )
-        if not bars:
-            return None
-        now = datetime.now(timezone.utc)
-        interval = self._timeframe_interval_delta(timeframe)
-        if interval is None:
-            return None
-        for bar in reversed(bars):
-            if not isinstance(bar, Mapping):
-                continue
-            if bar.get("is_closed") is not True:
-                continue
-            timestamp_at = self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
-            end_at = self._parse_utc_datetime(bar.get("end"))
-            if timestamp_at is None or end_at is None:
-                continue
-            if end_at > now:
-                continue
-            if timestamp_at + interval != end_at:
-                continue
-            return dict(bar)
-        return None
-
     async def _record_processed_bar_trigger(
         self,
         deployment: dict[str, Any],
@@ -3224,17 +3191,6 @@ class StrategySpecService:
                     break
             if latest_end_at is None:
                 continue
-            cached_latest_bar = await self._load_latest_closed_cached_bar(
-                symbol=symbol,
-                timeframe=timeframe,
-            )
-            cached_latest_end_at = (
-                self._parse_utc_datetime(cached_latest_bar.get("end"))
-                if isinstance(cached_latest_bar, Mapping)
-                else None
-            )
-            if cached_latest_end_at is not None and latest_end_at > cached_latest_end_at:
-                latest_end_at = cached_latest_end_at
             for binding in bindings:
                 binding_symbol = str(binding.get("symbol") or "").strip().upper()
                 binding_timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))

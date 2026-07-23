@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-import os
+import asyncio
+import json
 import logging
+import os
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Awaitable, Callable
 from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.server.license import get_license_manager
@@ -102,7 +105,11 @@ def _snapshot_payload(request: Request) -> dict[str, Any]:
     }
 
 
-async def publish_license_snapshot(request: Request) -> dict[str, Any]:
+async def publish_license_snapshot(
+    request: Request,
+    *,
+    broadcast: bool = True,
+) -> dict[str, Any]:
     payload = _snapshot_payload(request)
     redis_client = getattr(request.app.state, "redis_client", None)
     if redis_client is not None:
@@ -111,22 +118,36 @@ async def publish_license_snapshot(request: Request) -> dict[str, Any]:
         except Exception:
             LOGGER.warning("Failed to refresh the Redis license lease cache", exc_info=True)
     hub = getattr(request.app.state, "websocket_hub", None)
-    if hub is not None:
-      await hub.broadcast("license.snapshot", payload)
+    if broadcast and hub is not None:
+        await hub.broadcast("license.snapshot", payload)
     return payload
 
 
 LOCAL_RUNTIME_SERVICE_RECOVERY_ORDER: tuple[tuple[str, str], ...] = (
     ("broker_runner", "broker-runner"),
+    ("market_data", "market-data"),
     ("account", "account"),
     ("orders", "orders"),
-    ("market_data", "market-data"),
     ("risk", "risk"),
     ("strategy", "strategy"),
     ("audit", "audit"),
     ("simulation", "simulation"),
     ("strategy_spec", "strategy-spec"),
 )
+
+LOCAL_RUNTIME_SERVICE_HEALTH_URLS: dict[str, str] = {
+    "broker-runner": "http://broker-runner-service:8115/readyz",
+    "market-data": "http://market-data-service:8102/healthz",
+    "account": "http://account-service:8100/healthz",
+    "orders": "http://orders-service:8101/healthz",
+    "risk": "http://risk-service:8103/healthz",
+    "strategy": "http://strategy-service:8104/healthz",
+    "audit": "http://audit-service:8109/healthz",
+    "simulation": "http://simulation-service:8111/healthz",
+    "strategy-spec": "http://strategy-spec-service:8114/healthz",
+}
+
+RecoveryProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 def _watchdog_response_detail(body: Any, fallback_text: str = "") -> str | None:
@@ -142,7 +163,89 @@ def _watchdog_response_detail(body: Any, fallback_text: str = "") -> str | None:
     return fallback_text or None
 
 
-async def _recover_local_runtime_services_after_cloud_sync(snapshot: dict[str, Any]) -> dict[str, Any] | None:
+def _runtime_service_health_url(request: Request | None, service_name: str) -> str:
+    if request is not None:
+        settings = getattr(request.app.state, "settings", None)
+        for service in getattr(settings, "managed_services", ()) or ():
+            normalized_name = str(getattr(service, "name", "") or "").strip().lower().replace("_", "-")
+            health_url = str(getattr(service, "health_url", "") or "").strip()
+            if normalized_name != service_name or not health_url:
+                continue
+            if service_name == "broker-runner" and health_url.endswith("/healthz"):
+                return f"{health_url[:-len('/healthz')]}/readyz"
+            return health_url
+    return LOCAL_RUNTIME_SERVICE_HEALTH_URLS[service_name]
+
+
+def _service_health_is_ready(service_name: str, response: httpx.Response, body: Any) -> bool:
+    if not 200 <= response.status_code < 300 or not isinstance(body, dict):
+        return False
+    service_status = str(body.get("status") or "").strip().lower()
+    if service_name == "broker-runner":
+        connection = body.get("connection")
+        return (
+            service_status == "ready"
+            and isinstance(connection, dict)
+            and connection.get("connected") is True
+        )
+    if service_name == "market-data":
+        dependencies = body.get("dependencies")
+        upstream = body.get("upstream")
+        if not isinstance(dependencies, dict) or not isinstance(upstream, dict):
+            return False
+        local_ready = dependencies.get("provider") is True and dependencies.get("indexer") is True
+        broker_ready = (
+            upstream.get("ib_connection_required") is not True
+            or upstream.get("ib_connected") is True
+        )
+        return local_ready and broker_ready
+    return service_status in {"ok", "healthy"}
+
+
+async def _wait_for_runtime_service_ready(
+    request: Request | None,
+    service_name: str,
+    *,
+    timeout_seconds: float = 90.0,
+) -> dict[str, Any]:
+    health_url = _runtime_service_health_url(request, service_name)
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
+    last_detail = "service readiness check has not completed"
+    async with httpx.AsyncClient(timeout=4.0) as client:
+        while asyncio.get_running_loop().time() < deadline:
+            try:
+                response = await client.get(health_url)
+                try:
+                    body = response.json()
+                except ValueError:
+                    body = {"detail": response.text}
+                if _service_health_is_ready(service_name, response, body):
+                    return {
+                        "succeeded": True,
+                        "health_url": health_url,
+                        "health": body,
+                    }
+                last_detail = (
+                    _watchdog_response_detail(body, response.text)
+                    or f"readiness status {response.status_code}"
+                )
+            except httpx.HTTPError as exc:
+                last_detail = str(exc)
+            await asyncio.sleep(1.0)
+    return {
+        "succeeded": False,
+        "reason": "service_readiness_timeout",
+        "detail": last_detail,
+        "health_url": health_url,
+    }
+
+
+async def _recover_local_runtime_services_after_cloud_sync(
+    snapshot: dict[str, Any],
+    *,
+    request: Request | None = None,
+    progress_callback: RecoveryProgressCallback | None = None,
+) -> dict[str, Any] | None:
     allowed_services = {str(item).strip() for item in snapshot.get("allowed_services") or []}
     recovery_targets = [
         service_name
@@ -172,8 +275,20 @@ async def _recover_local_runtime_services_after_cloud_sync(snapshot: dict[str, A
         "source": "license.cloud.sync",
     }
     results: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(timeout=8.0) as client:
-        for service_name in recovery_targets:
+    total = len(recovery_targets)
+    async with httpx.AsyncClient(timeout=130.0) as client:
+        for index, service_name in enumerate(recovery_targets):
+            if progress_callback is not None:
+                await progress_callback(
+                    {
+                        "type": "progress",
+                        "phase": "restarting",
+                        "service": service_name,
+                        "completed": index,
+                        "total": total,
+                        "progress": 10 + round(index / total * 85),
+                    }
+                )
             endpoint = f"{watchdog_url.rstrip('/')}/watchdog/actions/services/{quote(service_name, safe='')}/restart"
             try:
                 response = await client.post(endpoint, json=payload)
@@ -187,7 +302,7 @@ async def _recover_local_runtime_services_after_cloud_sync(snapshot: dict[str, A
                         "detail": str(exc),
                     }
                 )
-                continue
+                break
             try:
                 body = response.json()
             except ValueError:
@@ -204,6 +319,30 @@ async def _recover_local_runtime_services_after_cloud_sync(snapshot: dict[str, A
                     "watchdog": body,
                 }
             )
+            if not succeeded:
+                break
+            readiness = await _wait_for_runtime_service_ready(request, service_name)
+            results[-1]["readiness"] = readiness
+            if not readiness.get("succeeded"):
+                results[-1].update(
+                    {
+                        "succeeded": False,
+                        "reason": readiness.get("reason"),
+                        "detail": readiness.get("detail"),
+                    }
+                )
+                break
+            if progress_callback is not None:
+                await progress_callback(
+                    {
+                        "type": "progress",
+                        "phase": "ready",
+                        "service": service_name,
+                        "completed": index + 1,
+                        "total": total,
+                        "progress": 10 + round((index + 1) / total * 85),
+                    }
+                )
     failed = [item for item in results if item.get("succeeded") is False]
     return {
         "service": "local-runtime",
@@ -383,14 +522,21 @@ async def sync_cloud_license(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     manager = get_license_manager(request)
-    manager.sync_with_cloud(
+    await asyncio.to_thread(
+        manager.sync_with_cloud,
         username=user.username,
         session_token=payload.cloud_session_token,
         runtime_access_token=payload.cloud_runtime_token,
         runtime_access_token_expires_at=payload.cloud_runtime_token_expires_at,
     )
-    snapshot = await publish_license_snapshot(request)
-    snapshot["runtime_recovery"] = await _recover_local_runtime_services_after_cloud_sync(snapshot)
+    snapshot = await publish_license_snapshot(request, broadcast=False)
+    snapshot["runtime_recovery"] = await _recover_local_runtime_services_after_cloud_sync(
+        snapshot,
+        request=request,
+    )
+    hub = getattr(request.app.state, "websocket_hub", None)
+    if hub is not None:
+        await hub.broadcast("license.snapshot", snapshot)
     return snapshot
 
 
@@ -401,6 +547,126 @@ async def sync_cloud_license_compat(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     return await sync_cloud_license(payload, request, user)
+
+
+def _ndjson_line(payload: dict[str, Any]) -> bytes:
+    return f"{json.dumps(payload, ensure_ascii=False)}\n".encode()
+
+
+@router.post(
+    "/license/cloud/sync-stream",
+    summary="Bind this environment and stream ordered runtime recovery progress",
+)
+async def sync_cloud_license_stream(
+    payload: CloudLicenseSyncRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StreamingResponse:
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+    async def report_progress(event: dict[str, Any]) -> None:
+        await queue.put(event)
+
+    async def run_recovery() -> None:
+        try:
+            await queue.put(
+                {
+                    "type": "progress",
+                    "phase": "binding",
+                    "progress": 3,
+                    "completed": 0,
+                    "total": 0,
+                }
+            )
+            manager = get_license_manager(request)
+            await asyncio.to_thread(
+                manager.sync_with_cloud,
+                username=user.username,
+                session_token=payload.cloud_session_token,
+                runtime_access_token=payload.cloud_runtime_token,
+                runtime_access_token_expires_at=payload.cloud_runtime_token_expires_at,
+            )
+            snapshot = await publish_license_snapshot(request, broadcast=False)
+            await queue.put(
+                {
+                    "type": "progress",
+                    "phase": "license_ready",
+                    "progress": 10,
+                    "completed": 0,
+                    "total": 0,
+                }
+            )
+            recovery = await _recover_local_runtime_services_after_cloud_sync(
+                snapshot,
+                request=request,
+                progress_callback=report_progress,
+            )
+            snapshot["runtime_recovery"] = recovery
+            hub = getattr(request.app.state, "websocket_hub", None)
+            if hub is not None:
+                await hub.broadcast("license.snapshot", snapshot)
+            if recovery and recovery.get("succeeded") is False:
+                await queue.put(
+                    {
+                        "type": "error",
+                        "phase": "failed",
+                        "progress": 100,
+                        "detail": recovery.get("detail") or recovery.get("reason"),
+                        "snapshot": snapshot,
+                    }
+                )
+            else:
+                await queue.put(
+                    {
+                        "type": "complete",
+                        "phase": "complete",
+                        "progress": 100,
+                        "snapshot": snapshot,
+                    }
+                )
+        except Exception as exc:
+            LOGGER.exception("Cloud license streaming recovery failed")
+            await queue.put(
+                {
+                    "type": "error",
+                    "phase": "failed",
+                    "progress": 100,
+                    "detail": str(exc),
+                }
+            )
+
+    async def event_stream():
+        task = asyncio.create_task(run_recovery())
+        try:
+            while True:
+                event = await queue.get()
+                yield _ndjson_line(event)
+                if event.get("type") in {"complete", "error"}:
+                    break
+        finally:
+            if task.done():
+                task.result()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@compat_router.post(
+    "/license/cloud/sync-stream",
+    summary="Bind this environment and stream ordered runtime recovery progress",
+)
+async def sync_cloud_license_stream_compat(
+    payload: CloudLicenseSyncRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StreamingResponse:
+    return await sync_cloud_license_stream(payload, request, user)
 
 
 @router.post("/license/cloud/bind-request", summary="Create a Cloud Studio local binding request")

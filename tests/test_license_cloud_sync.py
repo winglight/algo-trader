@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 
 from ati_shared_sdk.common import license_state
@@ -77,23 +78,16 @@ def _persisted_license_state(manager: LocalLicenseManager) -> dict[str, Any]:
 def test_cloud_request_uses_named_runtime_user_agent(monkeypatch) -> None:
     captured_headers: dict[str, str | None] = {}
 
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args: object) -> None:
-            return None
-
-        def read(self) -> bytes:
-            return b"{}"
-
-    def fake_urlopen(request, *, timeout: int):  # type: ignore[no-untyped-def]
+    def fake_request(method, url, *, content, headers, timeout):  # type: ignore[no-untyped-def]
+        assert method == "POST"
+        assert url == "https://ati.broyustudio.com/cloud/local-bind-requests"
+        assert content == b'{"installId": "inst_test"}'
         assert timeout == 10
-        captured_headers["accept"] = request.get_header("Accept")
-        captured_headers["user_agent"] = request.get_header("User-agent")
-        return _Response()
+        captured_headers["accept"] = headers.get("accept")
+        captured_headers["user_agent"] = headers.get("user-agent")
+        return license_state.httpx.Response(200, json={})
 
-    monkeypatch.setattr(license_state.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(license_state.httpx, "request", fake_request)
 
     LocalLicenseManager.default()._cloud_request(
         "POST",
@@ -107,6 +101,37 @@ def test_cloud_request_uses_named_runtime_user_agent(monkeypatch) -> None:
         "accept": "application/json",
         "user_agent": "ATI-Local-Trading/1.0",
     }
+
+
+def test_cloud_request_retries_transport_failure_without_changing_domain(monkeypatch) -> None:
+    urls: list[str] = []
+
+    def fake_request(method, url, **kwargs):  # type: ignore[no-untyped-def]
+        del method, kwargs
+        urls.append(url)
+        if len(urls) == 1:
+            raise license_state.httpx.ConnectError(
+                "temporary TLS failure",
+                request=license_state.httpx.Request("POST", url),
+            )
+        return license_state.httpx.Response(200, json={})
+
+    monkeypatch.setattr(license_state.httpx, "request", fake_request)
+    monkeypatch.setattr(license_state.time, "sleep", lambda _seconds: None)
+
+    result = LocalLicenseManager.default()._cloud_request(
+        "POST",
+        "/cloud/local-bind-requests",
+        base_url="https://ati.broyustudio.com",
+        json_payload={"installId": "inst_test"},
+        require_session_token=False,
+    )
+
+    assert result == {}
+    assert urls == [
+        "https://ati.broyustudio.com/cloud/local-bind-requests",
+        "https://ati.broyustudio.com/cloud/local-bind-requests",
+    ]
 
 
 def test_expired_license_keeps_login_shell_and_projects_membership_reason(
@@ -679,7 +704,7 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
 
     recovery_calls: list[dict[str, Any]] = []
 
-    async def fake_recover(snapshot: dict[str, Any]) -> dict[str, Any]:
+    async def fake_recover(snapshot: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
         recovery_calls.append(snapshot)
         return {
             "service": "local-runtime",
@@ -735,6 +760,24 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     assert payload["runtime_recovery"]["services"][0]["service"] == "market-data"
     assert recovery_calls
     assert recovery_calls[0]["environment_id"] == "env_route"
+
+    stream_response = TestClient(app).post(
+        "/license/cloud/sync-stream",
+        json={"cloud_session_token": "session-token"},
+    )
+    assert stream_response.status_code == 200
+    stream_events = [
+        json.loads(line)
+        for line in stream_response.text.splitlines()
+        if line.strip()
+    ]
+    assert [event["type"] for event in stream_events] == [
+        "progress",
+        "progress",
+        "complete",
+    ]
+    assert stream_events[-1]["snapshot"]["environment_id"] == "env_route"
+    assert stream_events[-1]["snapshot"]["runtime_recovery"]["succeeded"] is True
 
 
 def test_cloud_bind_request_is_created_by_local_backend(tmp_path: Path, monkeypatch) -> None:
@@ -792,7 +835,7 @@ def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeyp
 
     class FakeAsyncClient:
         def __init__(self, *, timeout: float) -> None:
-            assert timeout == 8.0
+            assert timeout == 130.0
 
         async def __aenter__(self):
             return self
@@ -807,6 +850,16 @@ def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeyp
     monkeypatch.setenv("SERVICE_WATCHDOG_URL", "http://service-watchdog:8110")
     monkeypatch.setattr(license_routes.httpx, "AsyncClient", FakeAsyncClient)
 
+    async def fake_wait_for_ready(request, service_name):  # type: ignore[no-untyped-def]
+        del request
+        return {"succeeded": True, "health_url": f"http://{service_name}/healthz"}
+
+    monkeypatch.setattr(
+        license_routes,
+        "_wait_for_runtime_service_ready",
+        fake_wait_for_ready,
+    )
+
     import asyncio
 
     result = asyncio.run(
@@ -815,7 +868,10 @@ def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeyp
                 "allowed_services": [
                     "api",
                     "broker_runner",
+                    "market_data",
                     "account",
+                    "orders",
+                    "risk",
                     "simulation",
                     "audit",
                     "strategy_spec",
@@ -828,53 +884,71 @@ def test_cloud_sync_recovery_delegates_local_runtime_restart_to_watchdog(monkeyp
     assert result["service"] == "local-runtime"
     assert result["attempted"] is True
     assert result["succeeded"] is True
-    assert requests == [
-        (
-            "http://service-watchdog:8110/watchdog/actions/services/broker-runner/restart",
-            {
-                "reason": "license_cloud_sync_completed",
-                "source": "license.cloud.sync",
-            },
-        ),
-        (
-            "http://service-watchdog:8110/watchdog/actions/services/account/restart",
-            {
-                "reason": "license_cloud_sync_completed",
-                "source": "license.cloud.sync",
-            },
-        ),
-        (
-            "http://service-watchdog:8110/watchdog/actions/services/audit/restart",
-            {
-                "reason": "license_cloud_sync_completed",
-                "source": "license.cloud.sync",
-            },
-        ),
-        (
-            "http://service-watchdog:8110/watchdog/actions/services/simulation/restart",
-            {
-                "reason": "license_cloud_sync_completed",
-                "source": "license.cloud.sync",
-            },
-        ),
-        (
-            "http://service-watchdog:8110/watchdog/actions/services/strategy-spec/restart",
-            {
-                "reason": "license_cloud_sync_completed",
-                "source": "license.cloud.sync",
-            },
-        )
+    assert [
+        url.removeprefix(
+            "http://service-watchdog:8110/watchdog/actions/services/"
+        ).removesuffix("/restart")
+        for url, _payload in requests
+    ] == [
+        "broker-runner",
+        "market-data",
+        "account",
+        "orders",
+        "risk",
+        "audit",
+        "simulation",
+        "strategy-spec",
     ]
+    assert all(
+        payload == {
+            "reason": "license_cloud_sync_completed",
+            "source": "license.cloud.sync",
+        }
+        for _url, payload in requests
+    )
     assert [item["service"] for item in result["services"]] == [
         "broker-runner",
+        "market-data",
         "account",
+        "orders",
+        "risk",
         "audit",
         "simulation",
         "strategy-spec",
     ]
 
 
+def test_runtime_recovery_requires_connected_broker_adapter() -> None:
+    disconnected = httpx.Response(
+        503,
+        json={"status": "not_ready", "connection": {"connected": False}},
+    )
+    connected = httpx.Response(
+        200,
+        json={"status": "ready", "connection": {"connected": True}},
+    )
+
+    assert (
+        license_routes._service_health_is_ready(
+            "broker-runner",
+            disconnected,
+            disconnected.json(),
+        )
+        is False
+    )
+    assert (
+        license_routes._service_health_is_ready(
+            "broker-runner",
+            connected,
+            connected.json(),
+        )
+        is True
+    )
+
+
 def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> None:
+    requested_services: list[str] = []
+
     class FakeResponse:
         text = ""
 
@@ -893,7 +967,7 @@ def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> No
 
     class FakeAsyncClient:
         def __init__(self, *, timeout: float) -> None:
-            assert timeout == 8.0
+            assert timeout == 130.0
 
         async def __aenter__(self):
             return self
@@ -902,6 +976,8 @@ def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> No
             return False
 
         async def post(self, url: str, *, json: Mapping[str, Any]):
+            del json
+            requested_services.append(url.rsplit("/", 2)[-2])
             if url.endswith("/account/restart"):
                 return FakeResponse("account", 503)
             return FakeResponse("broker-runner", 200)
@@ -909,11 +985,21 @@ def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> No
     monkeypatch.setenv("SERVICE_WATCHDOG_URL", "http://service-watchdog:8110")
     monkeypatch.setattr(license_routes.httpx, "AsyncClient", FakeAsyncClient)
 
+    async def fake_wait_for_ready(request, service_name):  # type: ignore[no-untyped-def]
+        del request
+        return {"succeeded": True, "health_url": f"http://{service_name}/healthz"}
+
+    monkeypatch.setattr(
+        license_routes,
+        "_wait_for_runtime_service_ready",
+        fake_wait_for_ready,
+    )
+
     import asyncio
 
     result = asyncio.run(
         license_routes._recover_local_runtime_services_after_cloud_sync(
-            {"allowed_services": ["api", "broker_runner", "account"]}
+            {"allowed_services": ["api", "broker_runner", "account", "risk"]}
         )
     )
 
@@ -926,6 +1012,7 @@ def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> No
     assert result["services"][0]["succeeded"] is True
     assert result["services"][1]["service"] == "account"
     assert result["services"][1]["status_code"] == 503
+    assert requested_services == ["broker-runner", "account"]
 
 
 def test_local_license_fetches_bound_cloud_account_summary(
