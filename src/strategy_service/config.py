@@ -81,7 +81,7 @@ class StrategyServiceSettings:
     market_timezone: str = "UTC"
     strategy_source_dir: str = "src/strategies"
     strategy_package: str = "src.strategies"
-    auto_seed_public_templates: bool = False
+    auto_seed_public_templates: bool = True
     screener_results_channel: str = "strategy.screener"
     screener_metadata_cache_path: str | None = str(
         (Path.home() / ".cache" / "algo-trader" / "screener_metadata.json")

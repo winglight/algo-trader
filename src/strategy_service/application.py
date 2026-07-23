@@ -959,18 +959,17 @@ def create_app(
         capability_gate_enabled = str(
             os.environ.get("BROKER_ASSET_CAPABILITY_GATE_ENABLED", "false")
         ).strip().lower() in _TRUTHY
-        if capability_gate_enabled:
-            broker_config_resolver = ServiceConfigResolver(
-                "broker-runner",
-                discovery=discovery_for_resolvers,
-                metadata_keys=("broker_runner_base_url", "rest_base_url", "api_url", "url"),
-                explicit_base_url=os.environ.get("BROKER_RUNNER_SERVICE_URL"),
-            )
-            broker_capability_client = BrokerRunnerClient(
-                broker_config_resolver,
-                timeout=5.0,
-            )
-            app.state.broker_capability_client = broker_capability_client
+        broker_config_resolver = ServiceConfigResolver(
+            "broker-runner",
+            discovery=discovery_for_resolvers,
+            metadata_keys=("broker_runner_base_url", "rest_base_url", "api_url", "url"),
+            explicit_base_url=os.environ.get("BROKER_RUNNER_SERVICE_URL"),
+        )
+        broker_capability_client = BrokerRunnerClient(
+            broker_config_resolver,
+            timeout=5.0,
+        )
+        app.state.broker_capability_client = broker_capability_client
 
         async def _validate_strategy_broker_capability(strategy: Any) -> None:
             client = broker_capability_client
@@ -982,20 +981,32 @@ def create_app(
                 raise StrategyRegistrationError(
                     "Broker manifest is unavailable; strategy start is blocked"
                 ) from exc
-            if str(manifest.get("adapter_id") or "").strip() != "alpaca_paper":
-                return
             capabilities = manifest.get("capabilities")
             if not isinstance(capabilities, Mapping):
                 raise StrategyRegistrationError(
-                    "Alpaca broker capabilities are unavailable; strategy start is blocked"
+                    "Broker capabilities are unavailable; strategy start is blocked"
                 )
+            if str(capabilities.get("environment") or "").strip().upper() == "SIMULATED":
+                return
             runtime_config = getattr(strategy, "runtime_config", None)
             sec_type = getattr(strategy, "sec_type", None) or getattr(
                 runtime_config, "primary_sec_type", None
             )
             if not str(sec_type or "").strip():
+                symbol = str(
+                    getattr(strategy, "symbol", None)
+                    or getattr(runtime_config, "primary_symbol", None)
+                    or ""
+                ).strip()
+                resolver = getattr(strategy, "_resolve_instrument", None)
+                if symbol and callable(resolver):
+                    try:
+                        _exchange, sec_type = resolver(symbol)
+                    except Exception:
+                        sec_type = None
+            if not str(sec_type or "").strip():
                 raise StrategyRegistrationError(
-                    "Strategy asset class is required when Alpaca Paper is active"
+                    "Strategy asset class is required for broker capability validation"
                 )
             try:
                 require_broker_capability(capabilities, asset_class=str(sec_type))
@@ -1486,7 +1497,12 @@ def create_app(
                 return True
             try:
                 if getattr(settings, "auto_seed_public_templates", False):
-                    await resources.seed_public_strategy_templates()
+                    if broker_capability_client is None:
+                        raise RuntimeError("broker capability client is unavailable")
+                    broker_manifest = await broker_capability_client.get_manifest()
+                    await resources.seed_public_strategy_templates(
+                        broker_manifest=broker_manifest,
+                    )
                 loaded = await resources.load_persisted_strategies()
             except Exception as exc:
                 LOGGER.exception("Failed to load persisted strategies: %s", exc)

@@ -215,6 +215,29 @@ class StrategySpecCloudReleaseMetadata(BaseModel):
     bundle_download_url: str | None = Field(default=None, alias="bundleDownloadUrl")
 
 
+class StrategySpecBrokerCompatibility(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    adapter_id: str = Field(alias="adapterId")
+    environment: str
+    supported_asset_classes: list[str] = Field(
+        default_factory=list,
+        alias="supportedAssetClasses",
+    )
+    requested_asset_classes: list[str] = Field(
+        default_factory=list,
+        alias="requestedAssetClasses",
+    )
+    requested_symbols: list[str] = Field(default_factory=list, alias="requestedSymbols")
+    compatible: bool | None = None
+    requires_symbol_change: bool = Field(default=False, alias="requiresSymbolChange")
+    default_asset_class: str | None = Field(default=None, alias="defaultAssetClass")
+    recommended_symbols: list[str] = Field(
+        default_factory=list,
+        alias="recommendedSymbols",
+    )
+
+
 class StrategySpecCloudWorkflowSummary(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
@@ -229,6 +252,15 @@ class StrategySpecCloudWorkflowSummary(BaseModel):
     bound_strategy_name: str | None = Field(default=None, alias="boundStrategyName")
     online: bool = False
     updated_at: str | None = Field(default=None, alias="updatedAt")
+    requested_symbols: list[str] = Field(default_factory=list, alias="requestedSymbols")
+    requested_asset_classes: list[str] = Field(
+        default_factory=list,
+        alias="requestedAssetClasses",
+    )
+    adapter_compatibility: StrategySpecBrokerCompatibility | None = Field(
+        default=None,
+        alias="adapterCompatibility",
+    )
 
 
 class StrategySpecCloudWorkflowListResponse(BaseModel):
@@ -242,6 +274,10 @@ class StrategySpecCloudWorkflowImportRequest(BaseModel):
 
     workflow_id: str = Field(alias="workflowId")
     overwrite_existing: bool = Field(default=False, alias="overwriteExisting")
+    acknowledge_adapter_compatibility: bool = Field(
+        default=False,
+        alias="acknowledgeAdapterCompatibility",
+    )
 
 
 class StrategySpecDeploymentCreateRequest(BaseModel):
