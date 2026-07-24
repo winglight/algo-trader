@@ -34,8 +34,20 @@ def cloud_session_headers_from_request(request: Request) -> dict[str, str]:
 
 
 def cloud_context_headers_from_request(request: Request) -> dict[str, str]:
-    token = cloud_session_token_from_request(request)
+    manager = get_license_manager(request)
+    context = manager.cloud_authorization_context()
+    cloud_headers = context.get("headers")
     headers: dict[str, str] = {}
+    authorization = (
+        str(cloud_headers.get("Authorization") or "").strip()
+        if isinstance(cloud_headers, dict)
+        else ""
+    )
+    if authorization:
+        headers["x-ati-cloud-authorization"] = authorization
+        return headers
+
+    token = str(context.get("session_token") or default_cloud_session_token()).strip()
     if token:
         headers["x-ati-cloud-session-token"] = token
         headers["x-ati-cloud-session-cookie-name"] = default_cloud_session_cookie_name()

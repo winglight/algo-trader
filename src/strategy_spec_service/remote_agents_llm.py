@@ -18,24 +18,31 @@ _CLOUD_SESSION_COOKIE_NAME: ContextVar[str | None] = ContextVar(
     "strategy_spec_cloud_session_cookie_name",
     default=None,
 )
+_CLOUD_AUTHORIZATION: ContextVar[str | None] = ContextVar(
+    "strategy_spec_cloud_authorization",
+    default=None,
+)
 
 
 @contextmanager
 def remote_agents_llm_context(headers: Mapping[str, str]) -> Iterator[None]:
     session_token = str(headers.get("x-ati-cloud-session-token") or "").strip() or None
     cookie_name = str(headers.get("x-ati-cloud-session-cookie-name") or "").strip() or None
+    authorization = str(headers.get("x-ati-cloud-authorization") or "").strip() or None
     session_token_token = _CLOUD_SESSION_TOKEN.set(session_token)
     cookie_name_token = _CLOUD_SESSION_COOKIE_NAME.set(cookie_name)
+    authorization_token = _CLOUD_AUTHORIZATION.set(authorization)
     try:
         yield
     finally:
+        _CLOUD_AUTHORIZATION.reset(authorization_token)
         _CLOUD_SESSION_TOKEN.reset(session_token_token)
         _CLOUD_SESSION_COOKIE_NAME.reset(cookie_name_token)
 
 
 class RemoteAgentsLlmService:
     def __init__(self, *, gateway_url: str | None = None, timeout_seconds: float = 300.0) -> None:
-        del gateway_url
+        self._gateway_url = str(gateway_url or "").strip().rstrip("/") or default_cloud_gateway_url()
         self._timeout_seconds = max(float(timeout_seconds), 1.0)
 
     async def run(
@@ -48,18 +55,22 @@ class RemoteAgentsLlmService:
         max_attempts: int | None = None,
         timeout_seconds: int | None = None,
     ) -> LlmRunResult:
-        gateway_url = default_cloud_gateway_url()
+        gateway_url = self._gateway_url
+        authorization = _CLOUD_AUTHORIZATION.get()
         session_token = _CLOUD_SESSION_TOKEN.get() or default_cloud_session_token()
         cookie_name = _CLOUD_SESSION_COOKIE_NAME.get() or default_cloud_session_cookie_name()
         if not gateway_url:
             return self._failed(module=module, error="Cloud gateway URL is not configured")
-        if not session_token:
-            return self._failed(module=module, error="Cloud session token is not configured")
         headers = {
             "Accept": "application/json",
             "Content-Type": "application/json",
-            "cookie": f"{cookie_name}={session_token}",
         }
+        if authorization:
+            headers["Authorization"] = authorization
+        elif session_token:
+            headers["cookie"] = f"{cookie_name}={session_token}"
+        else:
+            return self._failed(module=module, error="Cloud authorization is not configured")
         payload = {
             "module": module,
             "template_id": template_id,

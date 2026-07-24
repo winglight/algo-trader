@@ -33,8 +33,8 @@ from .runtime_evaluation_schemas import (
 from .service import StrategySpecService
 
 REPORT_TIMEZONE = "America/New_York"
-RUNTIME_PERIOD_DAILY_REPORT_LLM_MODULE = "strategy_spec_runtime_period_daily_report"
-RUNTIME_PERIOD_PERIODIC_REPORT_LLM_MODULE = "strategy_spec_runtime_period_periodic_report"
+RUNTIME_PERIOD_DAILY_REPORT_LLM_MODULE = "strategy_spec_runtime_daily_report"
+RUNTIME_PERIOD_PERIODIC_REPORT_LLM_MODULE = "strategy_spec_runtime_periodic_report"
 _REPORT_TZ = ZoneInfo(REPORT_TIMEZONE)
 _WEEKDAY_BY_NAME = {
     "MON": 0,
@@ -225,16 +225,6 @@ class StrategySpecRuntimeEvaluationService:
             "confidenceScore": None,
             "error": None,
         }
-        if payload.include_llm:
-            llm_evaluation = await self._evaluate_period_report_with_llm(
-                period_type=payload.period_type,
-                period=period,
-                overall=overall,
-                strategies=ranked_strategies,
-                comparison=comparison,
-                local_analysis=local_analysis,
-            )
-
         final_recommendation = str(
             llm_evaluation.get("finalRecommendation")
             or local_analysis.get("recommendation")
@@ -692,19 +682,6 @@ class StrategySpecRuntimeEvaluationService:
             "settings": settings.model_dump(by_alias=True),
             "period": period_metadata,
         }
-        llm_log_id: str | None = None
-        if payload.include_llm:
-            llm_status, llm_log_id, llm_evaluation, llm_error = await self._evaluate_with_llm(
-                payload=payload,
-                performance=perf,
-                drift=drift.model_dump(by_alias=True),
-                recommendation=recommendation,
-                settings=settings,
-            )
-            report["llmStatus"] = llm_status
-            report["llmEvaluation"] = llm_evaluation
-            if llm_error:
-                report["llmError"] = llm_error
         await self._repository.save_daily_performance(
             {
                 "performance_id": f"perf_{payload.deployment_id}_{period_start.date().isoformat()}",
@@ -733,7 +710,7 @@ class StrategySpecRuntimeEvaluationService:
                 "period_end": period_end.replace(tzinfo=None),
                 "recommendation": recommendation,
                 "drift_type": drift.drift_type,
-                "llm_log_id": llm_log_id,
+                "llm_log_id": None,
                 "report": report,
             }
         )
@@ -791,7 +768,7 @@ class StrategySpecRuntimeEvaluationService:
                         periodType=period_type,
                         periodStart=period_start.isoformat(),
                         periodEnd=period_end.isoformat(),
-                        includeLlm=settings.llm_enabled,
+                        includeLlm=False,
                     )
                 )
             except RuntimeError as exc:
@@ -866,7 +843,7 @@ class StrategySpecRuntimeEvaluationService:
                             periodStart=period_start.isoformat(),
                             periodEnd=period_end.isoformat(),
                             deploymentId=deployment_id,
-                            includeLlm=settings.llm_enabled,
+                            includeLlm=False,
                         )
                     )
                 except RuntimeError as exc:

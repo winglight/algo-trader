@@ -11,6 +11,7 @@ import pytest
 from src.strategy_spec_service.runtime_evaluation_schemas import (
     StrategySpecRuntimeEvaluationSettings,
     StrategySpecRuntimeManualLlmEvaluationRequest,
+    StrategySpecRuntimePeriodReportGenerateRequest,
     StrategySpecRuntimePeriodReportSummary,
     StrategySpecRuntimeReportGenerateRequest,
 )
@@ -36,7 +37,7 @@ class _Repo:
         self.task_runs: list[dict[str, Any]] = []
 
     async def load_settings(self) -> tuple[StrategySpecRuntimeEvaluationSettings, str | None]:
-        return StrategySpecRuntimeEvaluationSettings(dailyReportTime="01:00", llmEnabled=False), None
+        return StrategySpecRuntimeEvaluationSettings(dailyReportTime="01:00", llmEnabled=True), None
 
     async def claim_scheduled_execution(
         self,
@@ -100,7 +101,12 @@ class _CapturingLlm:
 
 
 class _TestService(StrategySpecRuntimeEvaluationService):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.generated_payloads: list[Any] = []
+
     async def generate_period_report(self, payload: Any) -> Any:
+        self.generated_payloads.append(payload)
         return self._period_report_model(payload.period_type, payload.period_start, payload.period_end)
 
     @staticmethod
@@ -284,6 +290,8 @@ async def test_scheduled_runner_claims_each_due_period_only_once() -> None:
 
     assert len(first) >= 1
     assert second == []
+    assert service.generated_payloads
+    assert all(payload.include_llm is False for payload in service.generated_payloads)
     assert len(repository.task_runs) == 1
     assert repository.task_runs[0]["generated_count"] == len(first)
     assert repository.task_runs[0]["details"]["reports"][0]["reportType"] == "period"
@@ -298,6 +306,11 @@ def test_scheduler_waits_until_next_day_after_due_time() -> None:
     )
 
     assert sleep_seconds == 24 * 60 * 60
+
+
+def test_report_generation_llm_flags_default_to_false() -> None:
+    assert StrategySpecRuntimeReportGenerateRequest().include_llm is False
+    assert StrategySpecRuntimePeriodReportGenerateRequest().include_llm is False
 
 
 def test_llm_performance_payload_moves_recent_orders_to_attachment() -> None:
@@ -357,6 +370,7 @@ async def test_period_report_llm_uses_cross_strategy_period_template_module() ->
 
     assert result["status"] == "evaluated"
     assert llm.calls[0]["module"] == RUNTIME_PERIOD_DAILY_REPORT_LLM_MODULE
+    assert llm.calls[0]["module"] == "strategy_spec_runtime_daily_report"
     variables = llm.calls[0]["variables"]
     assert "overall" not in variables
     assert "strategies" not in variables
@@ -471,6 +485,7 @@ async def test_periodic_period_report_llm_uses_dedicated_periodic_module() -> No
     )
 
     assert llm.calls[0]["module"] == RUNTIME_PERIOD_PERIODIC_REPORT_LLM_MODULE
+    assert llm.calls[0]["module"] == "strategy_spec_runtime_periodic_report"
 
 
 def test_manual_llm_payload_marks_manual_source() -> None:

@@ -19,13 +19,14 @@ def test_prompt_language_uses_persisted_default_for_background_runs(monkeypatch,
 
     prompt = apply_prompt_language_instruction("Summarize the signal.", {})
 
-    assert prompt.startswith("Respond in Chinese.")
+    assert prompt.startswith("请使用中文回答。")
 
 
 def test_strategy_intent_output_guard_forbids_unescaped_quotes_in_json_text() -> None:
     prompt = apply_module_output_guard(
         "Generate the required strategy intent.",
         "agents_strategy_studio_v2_intent",
+        {"user_language": "zh"},
     )
 
     assert "JSON.parse" in prompt
@@ -43,6 +44,7 @@ def test_workflow_prompt_guard_always_applies_trailing_atr_contract() -> None:
     prompt = apply_module_output_guard(
         "Modify the workflow.",
         "agents_strategy_studio_v2_workflow_revision",
+        {"user_language": "zh"},
     )
 
     assert "标准 trail_atr_rr 模板只启用 trailingStop" in prompt
@@ -50,6 +52,29 @@ def test_workflow_prompt_guard_always_applies_trailing_atr_contract() -> None:
     assert "追踪 TP 以最新价格为基准" in prompt
     assert "每条规则的 params 都是局部作用域" in prompt
     assert "只有规范明确声明的 RR 规则可以读取运行时 initialR" in prompt
+
+
+def test_strict_json_output_guard_uses_english_for_english_prompt() -> None:
+    prompt = apply_module_output_guard(
+        "Return the simulation evaluation.",
+        "strategy_simulation_evaluation",
+        {"user_language": "en"},
+    )
+
+    assert "JSON output integrity (mandatory)" in prompt
+    assert "JSON 输出完整性" not in prompt
+    assert "禁止 Markdown" not in prompt
+
+
+def test_workflow_contract_guard_uses_english_for_english_prompt() -> None:
+    prompt = apply_module_output_guard(
+        "Modify the workflow.",
+        "agents_strategy_studio_v2_workflow_revision",
+        {"user_language": "en"},
+    )
+
+    assert "Trail ATR semantics (mandatory)" in prompt
+    assert "Trail ATR 语义" not in prompt
 
 
 @pytest.mark.asyncio

@@ -31,7 +31,11 @@ class StrategySpecRuntimeEvaluationSettings(BaseModel):
     daily_report_time: str = Field(default="01:00", alias="dailyReportTime")
     weekly_report_day: str = Field(default="MON", alias="weeklyReportDay")
     monthly_report_day: str = Field(default="LAST_TRADING_DAY", alias="monthlyReportDay")
-    llm_enabled: bool = Field(default=True, alias="llmEnabled")
+    llm_enabled: bool = Field(
+        default=False,
+        alias="llmEnabled",
+        description="Deprecated compatibility flag. Report generation never invokes LLM automatically.",
+    )
     min_paper_trades_for_judgement: int = Field(default=30, alias="minPaperTradesForJudgement")
     drift_thresholds: StrategySpecRuntimeDriftThresholds = Field(default_factory=StrategySpecRuntimeDriftThresholds, alias="driftThresholds")
     baseline: StrategySpecRuntimeBaselineSettings = Field(default_factory=StrategySpecRuntimeBaselineSettings)
@@ -101,7 +105,11 @@ class StrategySpecRuntimeReportGenerateRequest(BaseModel):
     package_id: str | None = Field(default=None, alias="packageId")
     period_start: str | None = Field(default=None, alias="periodStart")
     period_end: str | None = Field(default=None, alias="periodEnd")
-    include_llm: bool = Field(default=True, alias="includeLlm")
+    include_llm: bool = Field(
+        default=False,
+        alias="includeLlm",
+        description="Deprecated compatibility flag. Generate the report locally, then request LLM evaluation explicitly.",
+    )
 
 
 class StrategySpecRuntimeReportSummary(BaseModel):
@@ -161,7 +169,11 @@ class StrategySpecRuntimePeriodReportGenerateRequest(BaseModel):
     period_type: Literal["daily", "weekly", "monthly"] = Field(default="daily", alias="periodType")
     period_start: str | None = Field(default=None, alias="periodStart")
     period_end: str | None = Field(default=None, alias="periodEnd")
-    include_llm: bool = Field(default=True, alias="includeLlm")
+    include_llm: bool = Field(
+        default=False,
+        alias="includeLlm",
+        description="Deprecated compatibility flag. Generate the report locally, then request LLM evaluation explicitly.",
+    )
     scope: StrategySpecRuntimePeriodReportScope = Field(default_factory=StrategySpecRuntimePeriodReportScope)
 
 

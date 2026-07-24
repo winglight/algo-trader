@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import pytest
+
+from src.strategy_spec_service.remote_agents_llm import (
+    RemoteAgentsLlmService,
+    remote_agents_llm_context,
+)
+
+
+class _FakeAsyncClient:
+    calls: list[dict[str, Any]] = []
+
+    def __init__(self, *, timeout: float) -> None:
+        self.timeout = timeout
+
+    async def __aenter__(self) -> "_FakeAsyncClient":
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        return None
+
+    async def post(self, url: str, **kwargs: object) -> httpx.Response:
+        self.calls.append({"url": url, "kwargs": kwargs})
+        return httpx.Response(
+            200,
+            json={
+                "ok": True,
+                "json": {"summary": "ok"},
+                "model": "test-model",
+                "log_id": "llm-log-1",
+            },
+            request=httpx.Request("POST", url),
+        )
+
+
+@pytest.mark.asyncio
+async def test_remote_agents_llm_uses_forwarded_runtime_authorization(monkeypatch) -> None:
+    _FakeAsyncClient.calls = []
+    monkeypatch.setattr(
+        "src.strategy_spec_service.remote_agents_llm.httpx.AsyncClient",
+        _FakeAsyncClient,
+    )
+    service = RemoteAgentsLlmService(gateway_url="http://cloud-gateway:8200/")
+
+    with remote_agents_llm_context(
+        {"x-ati-cloud-authorization": "Bearer runtime-token"}
+    ):
+        result = await service.run(module="strategy_spec_runtime_daily_report", variables={})
+
+    assert result.ok is True
+    assert _FakeAsyncClient.calls == [
+        {
+            "url": "http://cloud-gateway:8200/agents/llm/run",
+            "kwargs": {
+                "json": {
+                    "module": "strategy_spec_runtime_daily_report",
+                    "template_id": None,
+                    "variables": {},
+                    "request_id": None,
+                },
+                "headers": {
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer runtime-token",
+                },
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_remote_agents_llm_reports_missing_authorization(monkeypatch) -> None:
+    monkeypatch.delenv("ATI_CLOUD_SESSION_TOKEN", raising=False)
+    service = RemoteAgentsLlmService()
+
+    result = await service.run(module="strategy_spec_runtime_daily_report", variables={})
+
+    assert result.ok is False
+    assert result.error == "Cloud authorization is not configured"
