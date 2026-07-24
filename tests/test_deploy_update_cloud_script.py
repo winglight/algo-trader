@@ -78,6 +78,17 @@ def test_deploy_script_refreshes_the_home_entrypoint_from_committed_source() -> 
     assert main.index("update_repo root") < main.index("refresh_deploy_entrypoint")
 
 
+def test_newly_cloned_website_triggers_the_first_deployment() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    main = source[source.index("main()") :]
+
+    assert "website_present=0" in main
+    assert 'if [[ -d "$WEBSITE_DIR/.git" || -f "$WEBSITE_DIR/.git" ]]' in main
+    assert main.index("website_present=1") < main.index("ensure_website_repo")
+    assert 'website_before="$([[ "$website_present" -eq 1 ]]' in main
+    assert '"$website_before" != "$website_after"' in main
+
+
 def test_runtime_log_prune_keeps_today_and_deletes_older_rotations(tmp_path: Path) -> None:
     script = Path("scripts/maintenance/prune_vps_runtime_logs.sh")
     log_root = tmp_path / "logs"

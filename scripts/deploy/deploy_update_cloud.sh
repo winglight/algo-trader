@@ -115,7 +115,7 @@ ensure_website_repo() {
   [[ ! -e "$WEBSITE_DIR" ]] || die "website path exists and is not a git worktree: $WEBSITE_DIR"
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "official website would be cloned from $WEBSITE_REPOSITORY_URL on $WEBSITE_BRANCH"
-    return 1
+    return 0
   fi
   run git clone --branch "$WEBSITE_BRANCH" --single-branch \
     "$WEBSITE_REPOSITORY_URL" "$WEBSITE_DIR"
@@ -383,9 +383,12 @@ deploy_cloud() {
 main() {
   local root_before cloud_before sdk_before ib_before website_before
   local root_after cloud_after sdk_after ib_after website_after
-  local submodules_before submodules_after changed=0 website_present=1
+  local submodules_before submodules_after changed=0 website_present=0
   ensure_external_repo_links
-  ensure_website_repo || website_present=0
+  if [[ -d "$WEBSITE_DIR/.git" || -f "$WEBSITE_DIR/.git" ]]; then
+    website_present=1
+  fi
+  ensure_website_repo
   root_before="$(repo_head "$ROOT_DIR")"
   cloud_before="$(repo_head "$CLOUD_DIR")"
   sdk_before="$(repo_head "$SDK_DIR")"
