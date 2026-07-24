@@ -1,15 +1,6 @@
 [submodule "frontend"]
 	path = frontend
 	url = git@github.com:winglight/ati-frontend.git
-[submodule "cloud"]
-	path = cloud
-	url = git@github.com:winglight/ati-cloud.git
-[submodule "public"]
-	path = public
-	url = git@github.com:winglight/algo-trader-ib.git
 [submodule "adapters"]
 	path = adapters
 	url = git@github.com:winglight/algo-trader-broker-adapters
-[submodule "packages/ati-shared-sdk"]
-	path = packages/ati-shared-sdk
-	url = git@github.com:winglight/ati-shared-sdk.git
