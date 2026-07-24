@@ -4,6 +4,11 @@ IFS=$'\n\t'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+SDK_DIR="${ATI_SHARED_SDK_DIR:-$(cd "${PROJECT_ROOT}/.." && pwd)/ati-shared-sdk}"
+[[ -f "${SDK_DIR}/pyproject.toml" ]] || {
+  echo "ATI shared SDK not found: ${SDK_DIR}" >&2
+  exit 1
+}
 cd "$PROJECT_ROOT"
 
 OWNER="${GHCR_USERNAME:-winglight}"
@@ -205,6 +210,7 @@ for item in "${services[@]}"; do
     args+=(-t "$latest")
   fi
   if [ "$image" != "frontend" ]; then
+    args+=(--build-context "ati_shared_sdk=${SDK_DIR}")
     args+=(--build-arg "BASE_IMAGE=${BASE_IMAGE}")
   else
     args+=(--build-arg "APP_VERSION=${TAG}")

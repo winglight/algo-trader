@@ -2,7 +2,11 @@
 set -euo pipefail
 IFS=$'\n\t'
 
-ROOT_DIR="${ROOT_DIR:-$HOME/algo-trader}"
+WORKSPACE_DIR="${WORKSPACE_DIR:-$HOME/algo-trader-intelligence}"
+ROOT_DIR="${ROOT_DIR:-$WORKSPACE_DIR/algo-trader}"
+CLOUD_DIR="${CLOUD_DIR:-$WORKSPACE_DIR/cloud}"
+SDK_DIR="${SDK_DIR:-$WORKSPACE_DIR/ati-shared-sdk}"
+IB_DIR="${IB_DIR:-$WORKSPACE_DIR/algo-trader-ib}"
 LOG_DIR="${DEPLOY_LOG_DIR:-$HOME/deploy-logs}"
 LOCK_FILE="${DEPLOY_LOCK_FILE:-$HOME/.deploy_update.lock}"
 DRY_RUN=0
@@ -18,9 +22,10 @@ usage() {
   cat <<'USAGE'
 Usage: deploy_update_cloud.sh [--dry-run] [--force-deploy] [--skip-git]
 
-Fast-forwards the root and cloud repositories on main, then redeploys only the
-cloud platform and edge proxy. It never updates or restarts the public/local
-trading installation; use the public installer's --update mode for that stack.
+Fast-forwards the root, cloud, shared SDK and IB repositories on main, verifies
+their workspace links, then redeploys only the cloud platform and edge proxy
+when root, cloud or SDK code changed. It never restarts the public/local trading
+installation; use the public installer's --update mode for that stack.
 
 Options:
   --dry-run       Show planned git and Docker actions.
@@ -58,10 +63,44 @@ repo_head() {
 }
 
 submodule_state() {
+  local submodule_path
+  local -a submodule_paths=()
+
+  while IFS= read -r submodule_path; do
+    case "$submodule_path" in
+      cloud|public|packages/ati-shared-sdk) continue ;;
+    esac
+    submodule_paths+=("$submodule_path")
+  done < <(
+    git -C "$ROOT_DIR" config -f .gitmodules --get-regexp '^submodule\..*\.path$' \
+      | awk '{print $2}'
+  )
+  ((${#submodule_paths[@]} > 0)) || return 0
+
   # Keep only checkout state, commit and path. Exclude ref descriptions because
   # a fetch may rename those without changing any checked-out source code.
-  git -C "$1" submodule status --recursive 2>/dev/null \
+  git -C "$ROOT_DIR" submodule status --recursive -- "${submodule_paths[@]}" 2>/dev/null \
     | sed -E 's/^(.)([0-9a-f]+) ([^ ]+).*/\1\2 \3/'
+}
+
+ensure_repo_link() {
+  local name="$1" link_path="$2" target_path="$3" relative_target="$4"
+  [[ -d "$target_path/.git" || -f "$target_path/.git" ]] \
+    || die "$name target is not a git worktree: $target_path"
+
+  if [[ -L "$link_path" ]]; then
+    [[ "$(realpath "$link_path")" == "$(realpath "$target_path")" ]] \
+      || die "$name link points to the wrong target: $link_path -> $(readlink "$link_path")"
+    return 0
+  fi
+  [[ ! -e "$link_path" ]] || die "$name link path exists and is not a symlink: $link_path"
+  run ln -s "$relative_target" "$link_path"
+}
+
+ensure_external_repo_links() {
+  ensure_repo_link "root shared SDK" "$ROOT_DIR/packages/ati-shared-sdk" "$SDK_DIR" "../../ati-shared-sdk"
+  ensure_repo_link "cloud shared SDK" "$CLOUD_DIR/packages/ati-shared-sdk" "$SDK_DIR" "../../ati-shared-sdk"
+  ensure_repo_link "public IB repository" "$ROOT_DIR/public" "$IB_DIR" "../algo-trader-ib"
 }
 
 update_repo() {
@@ -110,11 +149,13 @@ update_root_submodules() {
   local submodule_path
   local -a root_submodule_paths=()
 
-  # cloud is updated as an independent repository by update_repo() below. A
-  # plain recursive update here would check it out at the recorded gitlink and
-  # detach HEAD, making the subsequent branch-only fast-forward fail.
+  # Cloud, public and the SDK are independent repositories. Older root commits
+  # may still list them in .gitmodules, so never hand those paths to submodule
+  # update, which would replace links with detached checkouts.
   while IFS= read -r submodule_path; do
-    [[ "$submodule_path" == "cloud" ]] && continue
+    case "$submodule_path" in
+      cloud|public|packages/ati-shared-sdk) continue ;;
+    esac
     root_submodule_paths+=("$submodule_path")
   done < <(
     git -C "$ROOT_DIR" config -f .gitmodules --get-regexp '^submodule\..*\.path$' \
@@ -150,31 +191,8 @@ update_root_submodules() {
   )
 }
 
-update_cloud_submodules() {
-  local cloud_path="$ROOT_DIR/cloud"
-  local sdk_path="$cloud_path/packages/ati-shared-sdk"
-
-  if [[ -d "$sdk_path/.git" || -f "$sdk_path/.git" ]]; then
-    if [[ -n "$(git -C "$sdk_path" status --porcelain)" ]]; then
-      die "cloud SDK submodule has uncommitted changes: $sdk_path"
-    fi
-  fi
-
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    log "cloud submodules would be synchronized to their recorded commits"
-    return 0
-  fi
-
-  run git -C "$cloud_path" submodule sync --recursive
-  run git -C "$cloud_path" submodule update --init --recursive
-
-  if git -C "$cloud_path" submodule status --recursive | grep -Eq '^[-+U]'; then
-    die "cloud submodules do not match their recorded commits"
-  fi
-}
-
 verify_all_submodules() {
-  if git -C "$ROOT_DIR" submodule status --recursive | grep -Eq '^[-+U]'; then
+  if submodule_state | grep -Eq '^[-+U]'; then
     die "submodules do not match their recorded commits after repository updates"
   fi
 }
@@ -206,10 +224,10 @@ verify_production_frontend() {
 }
 
 verify_frontend_build_definitions() {
-  local compose_file="$ROOT_DIR/cloud/docker/docker-compose.cloud-platform.yml"
-  local frontend_dockerfile="$ROOT_DIR/cloud/docker/Dockerfile.frontend"
-  local studio_dockerfile="$ROOT_DIR/cloud/docker/Dockerfile.frontend-studio"
-  local base_dockerfile="$ROOT_DIR/cloud/docker/Dockerfile.frontend-build-base"
+  local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
+  local frontend_dockerfile="$CLOUD_DIR/docker/Dockerfile.frontend"
+  local studio_dockerfile="$CLOUD_DIR/docker/Dockerfile.frontend-studio"
+  local base_dockerfile="$CLOUD_DIR/docker/Dockerfile.frontend-build-base"
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "frontend Compose services and production Dockerfiles would be verified"
@@ -224,15 +242,19 @@ verify_frontend_build_definitions() {
     || die "cloud-frontend does not declare its dependency base image"
   grep -Fq 'CLOUD_FRONTEND_STUDIO_BUILD_BASE_IMAGE' "$compose_file" \
     || die "cloud-frontend-studio does not declare its dependency base image"
+  grep -Fq 'ati_shared_sdk: ../../ati-shared-sdk' "$compose_file" \
+    || die "Cloud Compose does not declare the external shared SDK build context"
+  grep -Fq 'algo_trader_tools: ../../algo-trader/tools' "$compose_file" \
+    || die "Cloud watchdog does not declare the root tools build context"
   [[ -f "$base_dockerfile" ]] \
     || die "Cloud frontend dependency base Dockerfile is missing"
   grep -Fq 'COPY docker/nginx.frontend.conf' "$frontend_dockerfile" \
     || die "Dockerfile.frontend does not contain the Nginx production stage"
   grep -Fq 'COPY docker/nginx.frontend-studio.conf' "$studio_dockerfile" \
     || die "Dockerfile.frontend-studio does not contain the Nginx production stage"
-  grep -Fq 'proxy_pass http://cloud-gateway:8200' "$ROOT_DIR/cloud/docker/nginx.frontend.conf" \
+  grep -Fq 'proxy_pass http://cloud-gateway:8200' "$CLOUD_DIR/docker/nginx.frontend.conf" \
     || die "Cloud frontend Nginx does not proxy API requests to Cloud Gateway"
-  grep -Fq 'proxy_pass http://cloud-gateway:8200' "$ROOT_DIR/cloud/docker/nginx.frontend-studio.conf" \
+  grep -Fq 'proxy_pass http://cloud-gateway:8200' "$CLOUD_DIR/docker/nginx.frontend-studio.conf" \
     || die "Studio frontend Nginx does not proxy API requests to Cloud Gateway"
   if grep -Eq '(^|[[:space:]])npm[[:space:]]+(ci|install)([[:space:]]|$)' \
       "$frontend_dockerfile" "$studio_dockerfile"; then
@@ -241,9 +263,9 @@ verify_frontend_build_definitions() {
 }
 
 verify_strategy_studio_image_definitions() {
-  local compose_file="$ROOT_DIR/cloud/docker/docker-compose.cloud-platform.yml"
-  local service_dockerfile="$ROOT_DIR/cloud/docker/Dockerfile.strategy-studio-service"
-  local base_dockerfile="$ROOT_DIR/cloud/docker/Dockerfile.strategy-studio-base"
+  local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
+  local service_dockerfile="$CLOUD_DIR/docker/Dockerfile.strategy-studio-service"
+  local base_dockerfile="$CLOUD_DIR/docker/Dockerfile.strategy-studio-base"
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "Strategy Studio dependency base and code-only service Dockerfile would be verified"
@@ -256,13 +278,17 @@ verify_strategy_studio_image_definitions() {
     || die "Strategy Studio Compose service does not declare STRATEGY_STUDIO_BASE_IMAGE"
   grep -Fq 'FROM ${STRATEGY_STUDIO_BASE_IMAGE}' "$service_dockerfile" \
     || die "Strategy Studio service does not use its dependency base image"
+  grep -Fq 'COPY --from=ati_shared_sdk' "$service_dockerfile" \
+    || die "Strategy Studio service does not copy the external shared SDK context"
+  grep -Fq 'COPY --from=ati_shared_sdk' "$base_dockerfile" \
+    || die "Strategy Studio base does not read the external shared SDK context"
   if grep -Eq '(^|[[:space:]])(pip|apt(-get)?|playwright)[[:space:]]' "$service_dockerfile"; then
     die "Strategy Studio service Dockerfile installs dependencies; move them to Dockerfile.strategy-studio-base"
   fi
 }
 
 deploy_cloud() {
-  local compose_file="$ROOT_DIR/cloud/docker/docker-compose.cloud-platform.yml"
+  local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
 
   # Build both browser applications explicitly. Their runtime images must be
   # Nginx production stages; the post-deploy checks below reject Vite dev HTML.
@@ -282,28 +308,38 @@ deploy_cloud() {
     cloud-frontend-studio \
     cloud-official-site \
     cloud-service-watchdog
-  run docker compose -f "$ROOT_DIR/cloud/docker/docker-compose.caddy.yml" up -d --force-recreate
+  run docker compose -f "$CLOUD_DIR/docker/docker-compose.caddy.yml" up -d --force-recreate
   verify_production_frontend "Cloud Platform frontend" "http://127.0.0.1:5273/"
   verify_production_frontend "Strategy Studio frontend" "http://127.0.0.1:5274/"
 }
 
 main() {
-  local root_before cloud_before root_after cloud_after
+  local root_before cloud_before sdk_before ib_before
+  local root_after cloud_after sdk_after ib_after
   local submodules_before submodules_after changed=0
+  ensure_external_repo_links
   root_before="$(repo_head "$ROOT_DIR")"
-  cloud_before="$(repo_head "$ROOT_DIR/cloud")"
+  cloud_before="$(repo_head "$CLOUD_DIR")"
+  sdk_before="$(repo_head "$SDK_DIR")"
+  ib_before="$(repo_head "$IB_DIR")"
   submodules_before="$(submodule_state "$ROOT_DIR")"
   root_after="$(update_repo root "$ROOT_DIR" main | tail -n 1)"
   update_root_submodules
-  cloud_after="$(update_repo cloud "$ROOT_DIR/cloud" main | tail -n 1)"
-  update_cloud_submodules
+  sdk_after="$(update_repo shared-sdk "$SDK_DIR" main | tail -n 1)"
+  cloud_after="$(update_repo cloud "$CLOUD_DIR" main | tail -n 1)"
+  ib_after="$(update_repo public-ib "$IB_DIR" main | tail -n 1)"
+  ensure_external_repo_links
   verify_all_submodules
   submodules_after="$(submodule_state "$ROOT_DIR")"
 
   if [[ "$root_before" != "$root_after" \
     || "$cloud_before" != "$cloud_after" \
+    || "$sdk_before" != "$sdk_after" \
     || "$submodules_before" != "$submodules_after" ]]; then
     changed=1
+  fi
+  if [[ "$ib_before" != "$ib_after" ]]; then
+    log "public IB repository changed; cloud deployment remains unaffected"
   fi
   if [[ "$FORCE_DEPLOY" -eq 1 || "$changed" -eq 1 ]]; then
     deploy_cloud

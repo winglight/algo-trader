@@ -33,7 +33,7 @@
 - 主程序：`src/server`（API 网关、聚合与 WebSocket 推送）
 - 服务目录：`src/<service>`（如 `src/market_data`、`src/orders`、`src/risk_service`、`src/strategy_service`）
 - 通用集成模块：`packages/ati-shared-sdk/src/ati_shared_sdk/app_logging`、`src/config`、`packages/ati-shared-sdk/src/ati_shared_sdk/data_layer`、`packages/ati-shared-sdk/src/ati_shared_sdk/database`、`packages/ati-shared-sdk/src/ati_shared_sdk/queue_manager`、`packages/ati-shared-sdk/src/ati_shared_sdk/redis_client`、`src/parquet_io`、`src/ib`
-- Cloud Studio / Agents 真实业务代码：`cloud/frontend-studio`（Studio 前端）、`cloud/backend/src/strategy_studio_service`（Studio 后端）、`cloud/backend/src/agents_service`（Agents 后端）；`cloud/frontend` 是云平台管理/入口前端，`cloud/backend/src` 只包含 Cloud Platform / Gateway。
+- Cloud Studio / Agents 真实业务代码位于同级 `../cloud` 仓库：`../cloud/frontend-studio`（Studio 前端）、`../cloud/backend/src/strategy_studio_service`（Studio 后端）、`../cloud/backend/src/agents_service`（Agents 后端）。共享 SDK 位于同级 `../ati-shared-sdk`，本仓库通过 `packages/ati-shared-sdk` 软链接访问。
 - 依赖规则：主程序与各服务仅依赖通用模块；主程序与服务之间、服务之间禁止直接代码依赖
 - 其他重要约定，参考文档：docs/specification.md
 

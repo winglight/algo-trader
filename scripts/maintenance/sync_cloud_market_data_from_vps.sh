@@ -2,9 +2,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-LOCAL_DIR="${LOCAL_DIR:-${ROOT_DIR}/cloud/data/studio-market-data}"
+WORKSPACE_DIR="${WORKSPACE_DIR:-$(cd "${ROOT_DIR}/.." && pwd)}"
+LOCAL_DIR="${LOCAL_DIR:-${WORKSPACE_DIR}/cloud/data/studio-market-data}"
 REMOTE_SSH_TARGET="${REMOTE_SSH_TARGET:-ubuntu@144.217.243.52}"
-REMOTE_DIR="${REMOTE_DIR:-/home/ubuntu/algo-trader/cloud/data/studio-market-data}"
+REMOTE_DIR="${REMOTE_DIR:-/home/ubuntu/algo-trader-intelligence/cloud/data/studio-market-data}"
 SSH_PORT="${SSH_PORT:-22}"
 SSH_STRICT_HOST_KEY_CHECKING="${SSH_STRICT_HOST_KEY_CHECKING:-accept-new}"
 DRY_RUN=0
@@ -15,9 +16,9 @@ Usage:
   ./scripts/maintenance/sync_cloud_market_data_from_vps.sh [--dry-run]
 
 Environment overrides:
-  LOCAL_DIR                         Local destination directory. Default: <repo>/cloud/data/studio-market-data
+  LOCAL_DIR                         Local destination directory. Default: <workspace>/cloud/data/studio-market-data
   REMOTE_SSH_TARGET                 Remote SSH target. Default: ubuntu@144.217.243.52
-  REMOTE_DIR                        Remote source directory. Default: /home/ubuntu/algo-trader/cloud/data/studio-market-data
+  REMOTE_DIR                        Remote source directory. Default: /home/ubuntu/algo-trader-intelligence/cloud/data/studio-market-data
   SSH_PORT                          SSH port. Default: 22
   SSH_STRICT_HOST_KEY_CHECKING      SSH strict host key checking mode. Default: accept-new
 

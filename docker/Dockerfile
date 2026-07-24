@@ -4,7 +4,7 @@ FROM ${BASE_IMAGE}
 # Set working directory
 WORKDIR /app
 
-COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py

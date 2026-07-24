@@ -3,7 +3,7 @@ FROM ${BASE_IMAGE}
 
 WORKDIR /app
 
-COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 
 ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 ARG PIP_TRUSTED_HOST=mirrors.aliyun.com

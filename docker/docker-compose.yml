@@ -1,14 +1,21 @@
+x-ati-shared-sdk-build-contexts: &ati-shared-sdk-build-contexts
+  ati_shared_sdk: ../../ati-shared-sdk
+
+x-ati-shared-sdk-volume: &ati-shared-sdk-volume ../../ati-shared-sdk:/app/packages/ati-shared-sdk:ro
+
 services:
   # Main backend service
   backend:
     build:
       context: ..
       dockerfile: docker/Dockerfile
+      additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-backend
     ports:
       - "8000:8000"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
     environment:
       # A bound local runtime must renew its cloud-issued lease through the
       # gateway.  Without this monitor, an otherwise valid binding transitions
@@ -30,11 +37,13 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.broker_runner
+      additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-broker-runner
     ports:
       - "8115:8115"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
     environment:
       BROKER_RUNNER_SERVICE_REGISTRY_HOST: broker-runner-service
       BROKER_RUNNER_IB_QUALIFICATION_TIMEOUT: "8"
@@ -55,11 +64,13 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.account
+      additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-account
     ports:
       - "8100:8100"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     command: ["./scripts/run/backend.sh", "--no-reload", "account"]
@@ -76,11 +87,13 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.orders
+      additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-orders
     ports:
       - "8101:8101"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     command: ["./scripts/run/backend.sh", "--no-reload", "orders"]
@@ -97,11 +110,13 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.market_data
+      additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-market-data
     ports:
       - "8102:8102"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
     environment:
       MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD: "6"
       MARKET_DATA_STREAM_WATCHDOG_STALE_RESTART_AFTER_SECONDS: "600"
@@ -128,11 +143,13 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.risk
+      additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-risk
     ports:
       - "8103:8103"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     command: ["./scripts/run/backend.sh", "--no-reload", "risk"]
@@ -146,11 +163,13 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.sim
+      additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-sim
     ports:
       - "8111:8111"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     command: ["./scripts/run/backend.sh", "--no-reload", "sim"]
@@ -164,11 +183,13 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.strategy
+      additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-strategy
     ports:
       - "8104:8104"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
     environment:
       API_SERVICE_URL: http://backend:8000
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
@@ -186,11 +207,13 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.audit-service
+      additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-audit
     ports:
       - "8109:8109"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       API_SERVICE_URL: http://backend:8000
@@ -205,11 +228,13 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.strategy-spec-service
+      additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-strategy-spec
     ports:
       - "8114:8114"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       ORDERS_SERVICE_URL: http://orders-service:8101
@@ -235,6 +260,7 @@ services:
       - "5173:5173"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
       - frontend-node-modules:/app/frontend/node_modules
     restart: unless-stopped
     depends_on:
@@ -249,6 +275,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
+      additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-service-watchdog
     env_file:
       - path: ../config/service_watchdog.env.example
@@ -259,6 +286,7 @@ services:
       - "8110:8110"
     volumes:
       - ../:/app
+      - *ati-shared-sdk-volume
       - ../logs:/app/logs
       - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped

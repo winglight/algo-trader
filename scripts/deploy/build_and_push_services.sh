@@ -4,6 +4,11 @@ IFS=$'\n\t'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+SDK_DIR="${ATI_SHARED_SDK_DIR:-$(cd "${PROJECT_ROOT}/.." && pwd)/ati-shared-sdk}"
+[[ -f "${SDK_DIR}/pyproject.toml" ]] || {
+  echo "ATI shared SDK not found: ${SDK_DIR}" >&2
+  exit 1
+}
 cd "$PROJECT_ROOT"
 
 USERNAME=""
@@ -160,6 +165,7 @@ for i in "${!services[@]}"; do
   ghcr_prune_tag_versions "$USERNAME" "algo-trader/${svc}" "$TAG" "$PRUNE_KEEP"
   docker buildx build \
     --platform "$PLATFORMS" \
+    --build-context "ati_shared_sdk=${SDK_DIR}" \
     -f "$df" \
     -t "$image" \
     -t "$image_latest" \
