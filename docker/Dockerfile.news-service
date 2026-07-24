@@ -2,7 +2,7 @@ FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 
 WORKDIR /app
 
-COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 
 ARG INSTALL_NEWS_CRAWLER_DEPS=0
 

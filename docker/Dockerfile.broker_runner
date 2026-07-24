@@ -3,7 +3,7 @@ FROM ${BASE_IMAGE} AS broker-runner-base
 
 WORKDIR /app
 
-COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py

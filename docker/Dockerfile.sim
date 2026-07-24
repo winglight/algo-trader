@@ -7,7 +7,7 @@ ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/src \
     LOG_DIR=/app/logs \
     DATA_DIR=/app/data
 
-COPY packages/ati-shared-sdk ./packages/ati-shared-sdk
+COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
