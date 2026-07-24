@@ -151,7 +151,7 @@ POST /spec/runtime/reports/generate
   "periodType": "daily",
   "periodStart": null,
   "periodEnd": null,
-  "includeLlm": true,
+  "includeLlm": false,
   "scope": {
     "deploymentIds": [],
     "packageIds": [],
@@ -164,7 +164,7 @@ POST /spec/runtime/reports/generate
 
 1. `periodStart` 和 `periodEnd` 为空时，后端解析上一个已完成周期。
 2. `scope.deploymentIds` 为空表示全部符合条件的 deployment。
-3. `includeLlm=false` 时只生成本地分析报告。
+3. 报告生成始终只执行本地分析，不自动调用 LLM。`includeLlm` 仅为旧客户端兼容字段，传入 `true` 也不会触发 LLM。
 4. 若无交易，返回 `skipped`。
 
 响应：
@@ -393,6 +393,8 @@ GET /spec/runtime/reports/preview?period_type=daily&period_start=...&period_end=
 ```
 
 ### 7.5 LLM Evaluation
+
+LLM Evaluation 只能通过报告页的 `Evaluate with LLM` 按钮或对应显式 API 触发。定时生成、手动生成和报告持久化流程均不得自动调用 LLM。
 
 ```json
 {

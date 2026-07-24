@@ -298,8 +298,8 @@ async def test_phase5_runtime_reports_drift_and_llm_status_use_real_mariadb_and_
         assert weekly.period_type == "weekly"
         assert weekly.drift_type == "execution_drift"
         assert weekly.recommendation == "pause"
-        assert weekly.llm_log_id == "phase5-llm-log"
-        assert weekly.report["llmStatus"] == "llm_request_failed"
+        assert weekly.llm_log_id is None
+        assert weekly.report["llmStatus"] == "not_requested"
         assert weekly.report["manualActionSuggestions"]
 
         monthly = await service.generate_report(
