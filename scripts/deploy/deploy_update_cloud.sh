@@ -7,6 +7,10 @@ ROOT_DIR="${ROOT_DIR:-$WORKSPACE_DIR/algo-trader}"
 CLOUD_DIR="${CLOUD_DIR:-$WORKSPACE_DIR/cloud}"
 SDK_DIR="${SDK_DIR:-$WORKSPACE_DIR/ati-shared-sdk}"
 IB_DIR="${IB_DIR:-$WORKSPACE_DIR/algo-trader-ib}"
+WEBSITE_DIR="${WEBSITE_DIR:-$WORKSPACE_DIR/winglight.github.io}"
+WEBSITE_REPOSITORY_URL="${WEBSITE_REPOSITORY_URL:-git@github.com:winglight/winglight.github.io.git}"
+WEBSITE_BRANCH="${WEBSITE_BRANCH:-V2}"
+RUNTIME_LOG_PRUNE_CRON_FILE="${RUNTIME_LOG_PRUNE_CRON_FILE:-/etc/cron.d/ati-local-runtime-log-prune}"
 LOG_DIR="${DEPLOY_LOG_DIR:-$HOME/deploy-logs}"
 LOCK_FILE="${DEPLOY_LOCK_FILE:-$HOME/.deploy_update.lock}"
 DRY_RUN=0
@@ -22,9 +26,10 @@ usage() {
   cat <<'USAGE'
 Usage: deploy_update_cloud.sh [--dry-run] [--force-deploy] [--skip-git]
 
-Fast-forwards the root, cloud, shared SDK and IB repositories on main, verifies
-their workspace links, then redeploys only the cloud platform and edge proxy
-when root, cloud or SDK code changed. It never restarts the public/local trading
+Fast-forwards the root, cloud, shared SDK and IB repositories on main and the
+official website on V2, verifies their workspace layout, then redeploys the cloud
+platform, official website and edge proxy when a deployment dependency changed.
+It never restarts the public/local trading
 installation; use the public installer's --update mode for that stack.
 
 Options:
@@ -101,6 +106,37 @@ ensure_external_repo_links() {
   ensure_repo_link "root shared SDK" "$ROOT_DIR/packages/ati-shared-sdk" "$SDK_DIR" "../../ati-shared-sdk"
   ensure_repo_link "cloud shared SDK" "$CLOUD_DIR/packages/ati-shared-sdk" "$SDK_DIR" "../../ati-shared-sdk"
   ensure_repo_link "public IB repository" "$ROOT_DIR/public" "$IB_DIR" "../algo-trader-ib"
+}
+
+ensure_website_repo() {
+  if [[ -d "$WEBSITE_DIR/.git" || -f "$WEBSITE_DIR/.git" ]]; then
+    return 0
+  fi
+  [[ ! -e "$WEBSITE_DIR" ]] || die "website path exists and is not a git worktree: $WEBSITE_DIR"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "official website would be cloned from $WEBSITE_REPOSITORY_URL on $WEBSITE_BRANCH"
+    return 1
+  fi
+  run git clone --branch "$WEBSITE_BRANCH" --single-branch \
+    "$WEBSITE_REPOSITORY_URL" "$WEBSITE_DIR"
+}
+
+remote_branch_head() {
+  local repository_url="$1" branch="$2"
+  git ls-remote "$repository_url" "refs/heads/$branch" | awk 'NR == 1 {print $1}'
+}
+
+refresh_deploy_entrypoint() {
+  local source="$ROOT_DIR/scripts/deploy/deploy_update_cloud.sh"
+  local target="${DEPLOY_ENTRYPOINT:-$HOME/deploy_update.sh}"
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "deployment entrypoint would be refreshed at $target"
+    return 0
+  fi
+  if [[ ! -f "$target" ]] || ! cmp -s "$source" "$target"; then
+    run install -m 0755 "$source" "$target"
+  fi
 }
 
 update_repo() {
@@ -287,6 +323,35 @@ verify_strategy_studio_image_definitions() {
   fi
 }
 
+install_runtime_log_prune_task() {
+  local prune_script="$ROOT_DIR/scripts/maintenance/prune_vps_runtime_logs.sh"
+  local state_dir="$HOME/.local/state"
+  local temp_cron current_crontab filtered_crontab
+
+  [[ -x "$prune_script" ]] || die "runtime log prune script is missing or not executable: $prune_script"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "root cron would be installed at $RUNTIME_LOG_PRUNE_CRON_FILE"
+    return 0
+  fi
+
+  mkdir -p "$state_dir"
+  temp_cron="$(mktemp)"
+  printf '%s\n' \
+    'SHELL=/bin/bash' \
+    'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
+    "30 0 * * * root $prune_script >> $state_dir/prune-ati-local-runtime-logs.log 2>&1" \
+    >"$temp_cron"
+  run sudo install -o root -g root -m 0644 "$temp_cron" "$RUNTIME_LOG_PRUNE_CRON_FILE"
+  rm -f "$temp_cron"
+
+  current_crontab="$(crontab -l 2>/dev/null || true)"
+  filtered_crontab="$(grep -v '# ati-local-runtime-log-prune' <<<"$current_crontab" || true)"
+  if [[ "$current_crontab" != "$filtered_crontab" ]]; then
+    printf '%s\n' "$filtered_crontab" | crontab -
+    log "Removed obsolete ubuntu-user runtime log prune cron entry"
+  fi
+}
+
 deploy_cloud() {
   local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
 
@@ -297,7 +362,8 @@ deploy_cloud() {
   run docker compose -f "$compose_file" build --pull \
     cloud-strategy-studio-service \
     cloud-frontend \
-    cloud-frontend-studio
+    cloud-frontend-studio \
+    cloud-official-site
   run docker compose -f "$compose_file" up -d --build --force-recreate \
     cloud-platform \
     cloud-studio-market-data \
@@ -311,23 +377,34 @@ deploy_cloud() {
   run docker compose -f "$CLOUD_DIR/docker/docker-compose.caddy.yml" up -d --force-recreate
   verify_production_frontend "Cloud Platform frontend" "http://127.0.0.1:5273/"
   verify_production_frontend "Strategy Studio frontend" "http://127.0.0.1:5274/"
+  verify_production_frontend "BroYu Studio official website" "http://127.0.0.1:5272/"
 }
 
 main() {
-  local root_before cloud_before sdk_before ib_before
-  local root_after cloud_after sdk_after ib_after
-  local submodules_before submodules_after changed=0
+  local root_before cloud_before sdk_before ib_before website_before
+  local root_after cloud_after sdk_after ib_after website_after
+  local submodules_before submodules_after changed=0 website_present=1
   ensure_external_repo_links
+  ensure_website_repo || website_present=0
   root_before="$(repo_head "$ROOT_DIR")"
   cloud_before="$(repo_head "$CLOUD_DIR")"
   sdk_before="$(repo_head "$SDK_DIR")"
   ib_before="$(repo_head "$IB_DIR")"
+  website_before="$([[ "$website_present" -eq 1 ]] && repo_head "$WEBSITE_DIR" || true)"
   submodules_before="$(submodule_state "$ROOT_DIR")"
   root_after="$(update_repo root "$ROOT_DIR" main | tail -n 1)"
+  refresh_deploy_entrypoint
   update_root_submodules
   sdk_after="$(update_repo shared-sdk "$SDK_DIR" main | tail -n 1)"
   cloud_after="$(update_repo cloud "$CLOUD_DIR" main | tail -n 1)"
   ib_after="$(update_repo public-ib "$IB_DIR" main | tail -n 1)"
+  if [[ "$website_present" -eq 1 ]]; then
+    website_after="$(update_repo official-website "$WEBSITE_DIR" "$WEBSITE_BRANCH" | tail -n 1)"
+  else
+    website_after="$(remote_branch_head "$WEBSITE_REPOSITORY_URL" "$WEBSITE_BRANCH")"
+    [[ -n "$website_after" ]] || die "Unable to resolve official website branch $WEBSITE_BRANCH"
+  fi
+  install_runtime_log_prune_task
   ensure_external_repo_links
   verify_all_submodules
   submodules_after="$(submodule_state "$ROOT_DIR")"
@@ -335,7 +412,8 @@ main() {
   if [[ "$root_before" != "$root_after" \
     || "$cloud_before" != "$cloud_after" \
     || "$sdk_before" != "$sdk_after" \
-    || "$submodules_before" != "$submodules_after" ]]; then
+    || "$submodules_before" != "$submodules_after" \
+    || "$website_before" != "$website_after" ]]; then
     changed=1
   fi
   if [[ "$ib_before" != "$ib_after" ]]; then

@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+import os
 from pathlib import Path
 import subprocess
 
@@ -17,6 +19,8 @@ def test_cloud_deploy_script_builds_and_verifies_both_frontends() -> None:
     assert "cloud-frontend-studio" in build_block
     assert 'verify_production_frontend "Cloud Platform frontend" "http://127.0.0.1:5273/"' in source
     assert 'verify_production_frontend "Strategy Studio frontend" "http://127.0.0.1:5274/"' in source
+    assert 'verify_production_frontend "BroYu Studio official website" "http://127.0.0.1:5272/"' in source
+    assert "cloud-official-site" in build_block
     assert "verify_frontend_build_definitions" in source
     assert "Dockerfile.frontend does not contain the Nginx production stage" in source
     assert "Dockerfile.frontend-studio does not contain the Nginx production stage" in source
@@ -42,6 +46,8 @@ def test_external_repositories_are_updated_on_main_and_links_are_verified() -> N
     assert 'update_repo shared-sdk "$SDK_DIR" main' in main
     assert 'update_repo cloud "$CLOUD_DIR" main' in main
     assert 'update_repo public-ib "$IB_DIR" main' in main
+    assert 'update_repo official-website "$WEBSITE_DIR" "$WEBSITE_BRANCH"' in main
+    assert 'WEBSITE_BRANCH="${WEBSITE_BRANCH:-V2}"' in source
     assert main.count("ensure_external_repo_links") == 2
     assert 'ati_shared_sdk: ../../ati-shared-sdk' in source
 
@@ -51,3 +57,46 @@ def test_all_submodules_are_verified_after_cloud_update() -> None:
     main = source[source.index("main()") :]
 
     assert main.index('update_repo cloud "$CLOUD_DIR" main') < main.index("verify_all_submodules")
+
+
+def test_deploy_script_installs_root_owned_runtime_log_prune_cron() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+
+    assert "install_runtime_log_prune_task" in source
+    assert "/etc/cron.d/ati-local-runtime-log-prune" in source
+    assert "root $prune_script" in source
+    assert "# ati-local-runtime-log-prune" in source
+    assert "prune_vps_runtime_logs.sh" in source
+
+
+def test_deploy_script_refreshes_the_home_entrypoint_from_committed_source() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    main = source[source.index("main()") :]
+
+    assert "refresh_deploy_entrypoint" in source
+    assert 'target="${DEPLOY_ENTRYPOINT:-$HOME/deploy_update.sh}"' in source
+    assert main.index("update_repo root") < main.index("refresh_deploy_entrypoint")
+
+
+def test_runtime_log_prune_keeps_today_and_deletes_older_rotations(tmp_path: Path) -> None:
+    script = Path("scripts/maintenance/prune_vps_runtime_logs.sh")
+    log_root = tmp_path / "logs"
+    service_dir = log_root / "orders_service"
+    service_dir.mkdir(parents=True)
+    today = datetime.now(timezone.utc).date().isoformat()
+    current = service_dir / f"orders_service.log.{today}"
+    expired = service_dir / "orders_service.log.2020-01-01"
+    unrelated = service_dir / "orders_service.log"
+    for path in (current, expired, unrelated):
+        path.write_text("test\n", encoding="utf-8")
+
+    env = {
+        **os.environ,
+        "ATI_RUNTIME_LOG_ROOT": str(log_root),
+        "ATI_RUNTIME_LOG_PRUNE_LOCK": str(tmp_path / "prune.lock"),
+    }
+    subprocess.run([str(script)], check=True, env=env)
+
+    assert current.exists()
+    assert unrelated.exists()
+    assert not expired.exists()

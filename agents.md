@@ -245,3 +245,34 @@
   - 在 `Order Flow Studio` 中点击节点、执行校验、执行场景试跑
   - 在 `概率仿真` 中确认 `Market Price` 有值，并触发一次仿真
   - 在 `Sim Runs` 中确认出现最近仿真记录
+
+## 当前多仓库工作区
+
+所有相关仓库固定为同级目录，禁止重新复制或嵌套 Cloud、SDK、IB/public、官网仓库：
+
+```text
+algo-trader-intelligence/
+  algo-trader/          # 当前仓库，本地 Runtime
+  cloud/                # Cloud Platform / Gateway / Studio / Agents / 产品网站
+  ati-shared-sdk/       # 共享 SDK，必须保持 main
+  algo-trader-ib/       # public/ 的真实仓库
+  winglight.github.io/  # broyustudio.com 官网，发布分支 V2
+```
+
+本仓库的链接：
+
+- `packages/ati-shared-sdk -> ../../ati-shared-sdk`
+- `public -> ../algo-trader-ib`
+
+Cloud 的链接：
+
+- `../cloud/packages/ati-shared-sdk -> ../../ati-shared-sdk`
+
+网站边界：
+
+- ATI 产品网站：`../cloud/frontend`，生产域名 `ati.broyustudio.com`
+- Cloud Studio：`../cloud/frontend-studio`，生产域名 `ati-studio.broyustudio.com`
+- BroYu Studio 官网：`../winglight.github.io`，生产域名 `broyustudio.com`
+- `../cloud/official-site` 是旧单页，不再是官网真实源码
+
+VPS 更新只能先在对应仓库本地提交并推送，再运行 `scripts/deploy/deploy_update_cloud.sh`；不得直接修改 VPS 工作区文件。
