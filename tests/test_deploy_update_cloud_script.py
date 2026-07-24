@@ -91,6 +91,7 @@ def test_newly_cloned_website_triggers_the_first_deployment() -> None:
 
 def test_runtime_log_prune_keeps_today_and_deletes_older_rotations(tmp_path: Path) -> None:
     script = Path("scripts/maintenance/prune_vps_runtime_logs.sh")
+    assert "/run/lock/prune-ati-local-runtime-logs.lock" in script.read_text(encoding="utf-8")
     log_root = tmp_path / "logs"
     service_dir = log_root / "orders_service"
     service_dir.mkdir(parents=True)

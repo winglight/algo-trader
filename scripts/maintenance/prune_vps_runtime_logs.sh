@@ -3,7 +3,7 @@ set -euo pipefail
 
 readonly LOG_ROOT="${ATI_RUNTIME_LOG_ROOT:-/home/ubuntu/ati-local-runtime/logs}"
 readonly TODAY_UTC="$(date -u +%F)"
-readonly LOCK_FILE="${ATI_RUNTIME_LOG_PRUNE_LOCK:-/tmp/prune-ati-local-runtime-logs.lock}"
+readonly LOCK_FILE="${ATI_RUNTIME_LOG_PRUNE_LOCK:-/run/lock/prune-ati-local-runtime-logs.lock}"
 
 if [[ ! -d "$LOG_ROOT" ]]; then
   printf 'Log directory does not exist: %s\n' "$LOG_ROOT" >&2
