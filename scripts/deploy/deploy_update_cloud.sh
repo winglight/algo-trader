@@ -207,6 +207,9 @@ verify_production_frontend() {
 
 verify_frontend_build_definitions() {
   local compose_file="$ROOT_DIR/cloud/docker/docker-compose.cloud-platform.yml"
+  local frontend_dockerfile="$ROOT_DIR/cloud/docker/Dockerfile.frontend"
+  local studio_dockerfile="$ROOT_DIR/cloud/docker/Dockerfile.frontend-studio"
+  local base_dockerfile="$ROOT_DIR/cloud/docker/Dockerfile.frontend-build-base"
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "frontend Compose services and production Dockerfiles would be verified"
@@ -217,10 +220,24 @@ verify_frontend_build_definitions() {
     || die "cloud-frontend is not configured to use Dockerfile.frontend"
   grep -Fq 'dockerfile: docker/Dockerfile.frontend-studio' "$compose_file" \
     || die "cloud-frontend-studio is not configured to use Dockerfile.frontend-studio"
-  grep -Fq 'COPY docker/nginx.frontend.conf' "$ROOT_DIR/cloud/docker/Dockerfile.frontend" \
+  grep -Fq 'CLOUD_FRONTEND_BUILD_BASE_IMAGE' "$compose_file" \
+    || die "cloud-frontend does not declare its dependency base image"
+  grep -Fq 'CLOUD_FRONTEND_STUDIO_BUILD_BASE_IMAGE' "$compose_file" \
+    || die "cloud-frontend-studio does not declare its dependency base image"
+  [[ -f "$base_dockerfile" ]] \
+    || die "Cloud frontend dependency base Dockerfile is missing"
+  grep -Fq 'COPY docker/nginx.frontend.conf' "$frontend_dockerfile" \
     || die "Dockerfile.frontend does not contain the Nginx production stage"
-  grep -Fq 'COPY docker/nginx.frontend-studio.conf' "$ROOT_DIR/cloud/docker/Dockerfile.frontend-studio" \
+  grep -Fq 'COPY docker/nginx.frontend-studio.conf' "$studio_dockerfile" \
     || die "Dockerfile.frontend-studio does not contain the Nginx production stage"
+  grep -Fq 'proxy_pass http://cloud-gateway:8200' "$ROOT_DIR/cloud/docker/nginx.frontend.conf" \
+    || die "Cloud frontend Nginx does not proxy API requests to Cloud Gateway"
+  grep -Fq 'proxy_pass http://cloud-gateway:8200' "$ROOT_DIR/cloud/docker/nginx.frontend-studio.conf" \
+    || die "Studio frontend Nginx does not proxy API requests to Cloud Gateway"
+  if grep -Eq '(^|[[:space:]])npm[[:space:]]+(ci|install)([[:space:]]|$)' \
+      "$frontend_dockerfile" "$studio_dockerfile"; then
+    die "Frontend service Dockerfiles install dependencies; move them to Dockerfile.frontend-build-base"
+  fi
 }
 
 verify_strategy_studio_image_definitions() {

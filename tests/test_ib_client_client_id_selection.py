@@ -289,9 +289,37 @@ async def test_competing_live_session_event_does_not_trigger_reconnect() -> None
 
 
 @pytest.mark.asyncio
-async def test_1102_event_does_not_trigger_reconnect() -> None:
+async def test_1102_event_triggers_reconnect_when_client_is_still_disconnected() -> None:
     ib = _FakeIB([])
     client = IBAsyncClient(IBGatewaySettings(client_id=20))
+    client._connected.set()
+    scheduled: list[str | None] = []
+    states: list[tuple[str, dict]] = []
+
+    async def fake_schedule_reconnect(*, reason: str | None = None) -> None:
+        scheduled.append(reason)
+
+    client._schedule_reconnect = fake_schedule_reconnect  # type: ignore[method-assign]
+    client.add_connection_listener(lambda state, payload: states.append((state, dict(payload))))
+    client._install_core_listeners_once(ib)
+    ib.errorEvent.emit(
+        -1,
+        1102,
+        "Connectivity between IBKR and Trader Workstation has been restored - data maintained.",
+        None,
+    )
+    await asyncio.sleep(0)
+
+    assert scheduled == ["ib_error_1102_disconnected"]
+    assert states == []
+
+
+@pytest.mark.asyncio
+async def test_1102_event_reports_restored_when_client_is_connected() -> None:
+    ib = _FakeIB([])
+    ib._connected = True
+    client = IBAsyncClient(IBGatewaySettings(client_id=20))
+    client._connected.set()
     scheduled: list[str | None] = []
     states: list[tuple[str, dict]] = []
 
