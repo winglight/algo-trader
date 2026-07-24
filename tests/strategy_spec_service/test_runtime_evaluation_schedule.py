@@ -381,6 +381,40 @@ async def test_period_report_llm_uses_cross_strategy_period_template_module() ->
 
 
 @pytest.mark.asyncio
+async def test_period_report_llm_rejects_unrelated_json_object() -> None:
+    class UnrelatedJsonLlm:
+        async def run(self, **_kwargs: Any) -> Any:
+            return SimpleNamespace(
+                ok=True,
+                log_id="llm-log-unrelated",
+                json_payload={
+                    "site_name": "Unrelated provider status",
+                    "registration_enabled": True,
+                },
+                error=None,
+            )
+
+    service = StrategySpecRuntimeEvaluationService(
+        _Repo(),
+        spec_service=_SpecService(),
+        llm_service=UnrelatedJsonLlm(),
+    )  # type: ignore[arg-type]
+
+    result = await service._evaluate_period_report_with_llm(  # noqa: SLF001
+        period_type="daily",
+        period={"label": "2026-06-15"},
+        overall={"netPnl": 12.5, "tradeCount": 3},
+        strategies=[],
+        comparison={},
+        local_analysis={"recommendation": "observe"},
+    )
+
+    assert result["status"] == "llm_parse_failed"
+    assert result["llmLogId"] == "llm-log-unrelated"
+    assert result["error"] == "LLM response did not match SpecRuntimeReportLlmEvaluationV1"
+
+
+@pytest.mark.asyncio
 async def test_report_strategy_versions_use_versions_recorded_on_orders() -> None:
     service = StrategySpecRuntimeEvaluationService(_Repo(), spec_service=_SpecService())  # type: ignore[arg-type]
 

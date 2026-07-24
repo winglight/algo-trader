@@ -45,6 +45,9 @@ class RemoteAgentsLlmService:
         self._gateway_url = str(gateway_url or "").strip().rstrip("/") or default_cloud_gateway_url()
         self._timeout_seconds = max(float(timeout_seconds), 1.0)
 
+    def can_run_without_request_context(self) -> bool:
+        return bool(default_cloud_session_token())
+
     async def run(
         self,
         *,
