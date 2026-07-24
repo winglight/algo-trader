@@ -5,6 +5,7 @@ from typing import Any
 import httpx
 import pytest
 
+from ati_shared_sdk.llm.service import _builtin_prompt_templates
 from src.strategy_spec_service.remote_agents_llm import (
     RemoteAgentsLlmService,
     remote_agents_llm_context,
@@ -35,6 +36,13 @@ class _FakeAsyncClient:
             },
             request=httpx.Request("POST", url),
         )
+
+
+def test_shared_llm_templates_include_runtime_report_modules() -> None:
+    modules = {template.module for template in _builtin_prompt_templates()}
+
+    assert "strategy_spec_runtime_daily_report" in modules
+    assert "strategy_spec_runtime_periodic_report" in modules
 
 
 @pytest.mark.asyncio
