@@ -23,6 +23,7 @@ from ati_shared_sdk.common.service_clients import (
     DiscoveredServiceClientSpec,
     stop_discovered_service_clients,
 )
+from ati_shared_sdk.common.discovery import ServiceInstance
 from ati_shared_sdk.common.service_config import (
     ServiceConfigMetadata,
     ServiceRestConfig,
@@ -69,6 +70,21 @@ LOGGER = logging.getLogger(__name__)
 _TRUTHY = {"1", "true", "yes", "on"}
 _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS = 5.0
 _DEFAULT_MARKET_DATA_SUBSCRIPTION_CHECK_SECONDS = 30.0
+
+
+async def _resolve_bootstrapped_service(
+    bootstrap: DiscoveredServiceClientBootstrap,
+    service_name: str,
+) -> ServiceInstance | None:
+    """Resolve a service after giving deferred Redis discovery a chance to bind."""
+
+    discovery = bootstrap.discovery
+    if discovery is None:
+        await bootstrap.ensure_once()
+        discovery = bootstrap.discovery
+    if discovery is None:
+        return None
+    return await discovery.get_service(service_name)
 
 
 def _parse_bool(value: str | None) -> bool | None:
@@ -450,9 +466,15 @@ def create_app(
         app.state.risk_client = None
         app.state.market_data_client = None
 
+        async def _resolve_broker_service(service_name: str) -> ServiceInstance | None:
+            return await _resolve_bootstrapped_service(
+                client_bootstrap,
+                service_name,
+            )
+
         broker_config_resolver = ServiceConfigResolver(
             "broker-runner",
-            discovery=client_bootstrap.discovery,
+            resolver=_resolve_broker_service,
             explicit_base_url=os.environ.get("BROKER_RUNNER_SERVICE_URL"),
             metadata_keys=("broker_runner_base_url", "rest_base_url", "api_url", "url"),
         )
