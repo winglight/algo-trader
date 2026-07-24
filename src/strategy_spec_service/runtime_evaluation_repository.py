@@ -444,6 +444,43 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         )
         return await self.get_report(report_id)
 
+    async def queue_report_llm_evaluation(
+        self,
+        *,
+        report_id: str,
+        report: Mapping[str, Any],
+    ) -> tuple[dict[str, Any] | None, bool]:
+        result = await self.execute(
+            f"""
+            UPDATE {_REPORT_TABLE}
+            SET llm_log_id = NULL, report_json = ?
+            WHERE report_id = ?
+              AND COALESCE(
+                JSON_UNQUOTE(JSON_EXTRACT(report_json, '$.llmStatus')),
+                ''
+              ) NOT IN ('evaluation_queued', 'evaluation_running')
+            """,
+            (_dump(report), report_id),
+        )
+        queued = int(result.rowcount or 0) > 0
+        return await self.get_report(report_id), queued
+
+    async def list_pending_report_llm_evaluations(self) -> list[str]:
+        rows = await self.fetch_all(
+            f"""
+            SELECT report_id
+            FROM {_REPORT_TABLE}
+            WHERE JSON_UNQUOTE(JSON_EXTRACT(report_json, '$.llmStatus'))
+                  IN ('evaluation_queued', 'evaluation_running')
+            ORDER BY created_at ASC, id ASC
+            """
+        )
+        return [
+            str(row["report_id"])
+            for row in rows
+            if str(row.get("report_id") or "").strip()
+        ]
+
     async def update_period_report_manual_llm_evaluation(
         self,
         *,
@@ -462,6 +499,42 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
             (final_recommendation, llm_status, llm_log_id, _dump(report), report_id),
         )
         return await self.get_period_report(report_id)
+
+    async def queue_period_report_llm_evaluation(
+        self,
+        *,
+        report_id: str,
+        report: Mapping[str, Any],
+    ) -> tuple[dict[str, Any] | None, bool]:
+        result = await self.execute(
+            f"""
+            UPDATE {_PERIOD_REPORT_TABLE}
+            SET llm_status = 'evaluation_queued', llm_log_id = NULL, report_json = ?
+            WHERE report_id = ?
+              AND (
+                llm_status IS NULL
+                OR llm_status NOT IN ('evaluation_queued', 'evaluation_running')
+              )
+            """,
+            (_dump(report), report_id),
+        )
+        queued = int(result.rowcount or 0) > 0
+        return await self.get_period_report(report_id), queued
+
+    async def list_pending_period_report_llm_evaluations(self) -> list[str]:
+        rows = await self.fetch_all(
+            f"""
+            SELECT report_id
+            FROM {_PERIOD_REPORT_TABLE}
+            WHERE llm_status IN ('evaluation_queued', 'evaluation_running')
+            ORDER BY created_at ASC, id ASC
+            """
+        )
+        return [
+            str(row["report_id"])
+            for row in rows
+            if str(row.get("report_id") or "").strip()
+        ]
 
     async def get_task_run(self, run_id: str) -> dict[str, Any] | None:
         row = await self.fetch_one(f"SELECT * FROM {_TASK_RUN_TABLE} WHERE run_id = ?", (run_id,))

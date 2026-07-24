@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import statistics
 from datetime import UTC, date, datetime, time, timedelta
@@ -24,6 +25,7 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimePeriodReportListItem,
     StrategySpecRuntimePeriodReportPreviewResponse,
     StrategySpecRuntimePeriodReportSummary,
+    StrategySpecRuntimeLlmEvaluationPayload,
     StrategySpecRuntimeReportCatalogItem,
     StrategySpecRuntimeManualLlmEvaluationRequest,
     StrategySpecRuntimeReportTaskRunSummary,
@@ -55,6 +57,8 @@ _POINT_VALUE_BY_ROOT = {
     "RTY": 50.0,
     "YM": 5.0,
 }
+LOGGER = logging.getLogger(__name__)
+_PENDING_LLM_STATUSES = {"evaluation_queued", "evaluation_running"}
 
 
 class RuntimeEvaluationLlmService(Protocol):
@@ -80,6 +84,8 @@ class StrategySpecRuntimeEvaluationService:
         self._repository = repository
         self._spec_service = spec_service
         self._llm_service = llm_service
+        self._period_llm_tasks: dict[str, asyncio.Task[None]] = {}
+        self._report_llm_tasks: dict[str, asyncio.Task[None]] = {}
 
     async def get_settings(self) -> tuple[StrategySpecRuntimeEvaluationSettings, str | None]:
         return await self._repository.load_settings()
@@ -460,6 +466,8 @@ class StrategySpecRuntimeEvaluationService:
         report = await self._repository.get_period_report(report_id)
         if report is None:
             raise KeyError(report_id)
+        if str(report.get("llmStatus") or "") in _PENDING_LLM_STATUSES:
+            self._schedule_period_llm_evaluation(report_id)
         strategies = list(report.get("strategies") or [])
         if any(isinstance(item, dict) and not item.get("strategyVersions") for item in strategies):
             period = dict(report.get("period") or {})
@@ -532,11 +540,303 @@ class StrategySpecRuntimeEvaluationService:
             raise KeyError(report_id)
         return StrategySpecRuntimePeriodReportSummary.model_validate(updated)
 
+    async def request_period_report_llm_evaluation(
+        self,
+        report_id: str,
+    ) -> StrategySpecRuntimePeriodReportSummary:
+        current = await self._repository.get_period_report(report_id)
+        report = await self._repository.get_period_report_payload(report_id)
+        if current is None or report is None:
+            raise KeyError(report_id)
+        llm_status = str(current.get("llmStatus") or "")
+        if llm_status in _PENDING_LLM_STATUSES:
+            self._schedule_period_llm_evaluation(report_id)
+            return StrategySpecRuntimePeriodReportSummary.model_validate(current)
+
+        local_analysis = dict(report.get("localAnalysis") or {})
+        report["llmStatus"] = "evaluation_queued"
+        report["llmEvaluation"] = self._pending_period_llm_evaluation(
+            status="evaluation_queued",
+            final_recommendation=str(
+                current.get("finalRecommendation")
+                or local_analysis.get("recommendation")
+                or "observe"
+            ),
+        )
+        queued_report, queued = await self._repository.queue_period_report_llm_evaluation(
+            report_id=report_id,
+            report=report,
+        )
+        if queued_report is None:
+            raise KeyError(report_id)
+        if queued:
+            self._schedule_period_llm_evaluation(report_id)
+        return StrategySpecRuntimePeriodReportSummary.model_validate(queued_report)
+
+    async def resume_pending_llm_evaluations(self) -> None:
+        can_resume = getattr(
+            self._llm_service,
+            "can_run_without_request_context",
+            None,
+        )
+        if callable(can_resume) and not can_resume():
+            LOGGER.info(
+                "Pending SPEC Runtime LLM evaluations will resume on the next "
+                "authenticated report request"
+            )
+            return
+        period_report_ids = (
+            await self._repository.list_pending_period_report_llm_evaluations()
+        )
+        for report_id in period_report_ids:
+            self._schedule_period_llm_evaluation(report_id)
+        report_ids = await self._repository.list_pending_report_llm_evaluations()
+        for report_id in report_ids:
+            self._schedule_report_llm_evaluation(report_id)
+
+    async def shutdown(self) -> None:
+        tasks = [
+            *self._period_llm_tasks.values(),
+            *self._report_llm_tasks.values(),
+        ]
+        self._period_llm_tasks.clear()
+        self._report_llm_tasks.clear()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _schedule_period_llm_evaluation(self, report_id: str) -> None:
+        current = self._period_llm_tasks.get(report_id)
+        if current is not None and not current.done():
+            return
+        task = asyncio.create_task(
+            self._run_period_llm_evaluation(report_id),
+            name=f"strategy-spec-period-llm-evaluation:{report_id}",
+        )
+        self._period_llm_tasks[report_id] = task
+        task.add_done_callback(
+            lambda completed, queued_report_id=report_id: self._period_llm_task_done(
+                queued_report_id,
+                completed,
+            )
+        )
+
+    def _schedule_report_llm_evaluation(self, report_id: str) -> None:
+        current = self._report_llm_tasks.get(report_id)
+        if current is not None and not current.done():
+            return
+        task = asyncio.create_task(
+            self._run_report_llm_evaluation(report_id),
+            name=f"strategy-spec-report-llm-evaluation:{report_id}",
+        )
+        self._report_llm_tasks[report_id] = task
+        task.add_done_callback(
+            lambda completed, queued_report_id=report_id: self._report_llm_task_done(
+                queued_report_id,
+                completed,
+            )
+        )
+
+    def _period_llm_task_done(
+        self,
+        report_id: str,
+        task: asyncio.Task[None],
+    ) -> None:
+        if self._period_llm_tasks.get(report_id) is task:
+            self._period_llm_tasks.pop(report_id, None)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            LOGGER.error(
+                "SPEC Runtime report LLM evaluation task failed for %s",
+                report_id,
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+    def _report_llm_task_done(
+        self,
+        report_id: str,
+        task: asyncio.Task[None],
+    ) -> None:
+        if self._report_llm_tasks.get(report_id) is task:
+            self._report_llm_tasks.pop(report_id, None)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            LOGGER.error(
+                "SPEC Runtime legacy report LLM evaluation task failed for %s",
+                report_id,
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+    async def _run_period_llm_evaluation(self, report_id: str) -> None:
+        try:
+            await self._update_period_llm_pending_status(
+                report_id,
+                status="evaluation_running",
+            )
+            await self.evaluate_period_report_with_llm(report_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception(
+                "Failed to evaluate SPEC Runtime report %s with LLM",
+                report_id,
+            )
+            await self._persist_period_llm_task_failure(report_id, exc)
+
+    async def _run_report_llm_evaluation(self, report_id: str) -> None:
+        try:
+            await self._update_report_llm_pending_status(
+                report_id,
+                status="evaluation_running",
+            )
+            await self.evaluate_report_with_llm(report_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception(
+                "Failed to evaluate legacy SPEC Runtime report %s with LLM",
+                report_id,
+            )
+            await self._persist_report_llm_task_failure(report_id, exc)
+
+    async def _update_report_llm_pending_status(
+        self,
+        report_id: str,
+        *,
+        status: str,
+    ) -> None:
+        current = await self._repository.get_report(report_id)
+        if current is None:
+            raise KeyError(report_id)
+        report = dict(current.get("report") or {})
+        report["llmStatus"] = status
+        report["llmEvaluation"] = None
+        report.pop("llmError", None)
+        updated = await self._repository.update_report_manual_llm_evaluation(
+            report_id=report_id,
+            recommendation=str(current.get("recommendation") or "observe"),
+            llm_log_id=None,
+            report=report,
+        )
+        if updated is None:
+            raise KeyError(report_id)
+
+    async def _persist_report_llm_task_failure(
+        self,
+        report_id: str,
+        error: Exception,
+    ) -> None:
+        current = await self._repository.get_report(report_id)
+        if current is None:
+            return
+        report = dict(current.get("report") or {})
+        report["llmStatus"] = "llm_request_failed"
+        report["llmEvaluation"] = None
+        report["llmError"] = str(error) or type(error).__name__
+        await self._repository.update_report_manual_llm_evaluation(
+            report_id=report_id,
+            recommendation=str(current.get("recommendation") or "observe"),
+            llm_log_id=None,
+            report=report,
+        )
+
+    async def _update_period_llm_pending_status(
+        self,
+        report_id: str,
+        *,
+        status: str,
+    ) -> None:
+        current = await self._repository.get_period_report(report_id)
+        report = await self._repository.get_period_report_payload(report_id)
+        if current is None or report is None:
+            raise KeyError(report_id)
+        local_analysis = dict(report.get("localAnalysis") or {})
+        final_recommendation = str(
+            current.get("finalRecommendation")
+            or local_analysis.get("recommendation")
+            or "observe"
+        )
+        report["llmStatus"] = status
+        report["llmEvaluation"] = self._pending_period_llm_evaluation(
+            status=status,
+            final_recommendation=final_recommendation,
+        )
+        updated = await self._repository.update_period_report_manual_llm_evaluation(
+            report_id=report_id,
+            final_recommendation=final_recommendation,
+            llm_status=status,
+            llm_log_id=None,
+            report=report,
+        )
+        if updated is None:
+            raise KeyError(report_id)
+
+    async def _persist_period_llm_task_failure(
+        self,
+        report_id: str,
+        error: Exception,
+    ) -> None:
+        current = await self._repository.get_period_report(report_id)
+        report = await self._repository.get_period_report_payload(report_id)
+        if current is None or report is None:
+            return
+        local_analysis = dict(report.get("localAnalysis") or {})
+        final_recommendation = str(
+            current.get("finalRecommendation")
+            or local_analysis.get("recommendation")
+            or "observe"
+        )
+        report["llmStatus"] = "llm_request_failed"
+        report["llmEvaluation"] = {
+            **self._pending_period_llm_evaluation(
+                status="llm_request_failed",
+                final_recommendation=final_recommendation,
+            ),
+            "error": str(error) or type(error).__name__,
+        }
+        await self._repository.update_period_report_manual_llm_evaluation(
+            report_id=report_id,
+            final_recommendation=final_recommendation,
+            llm_status="llm_request_failed",
+            llm_log_id=None,
+            report=report,
+        )
+
+    @staticmethod
+    def _pending_period_llm_evaluation(
+        *,
+        status: str,
+        final_recommendation: str,
+    ) -> dict[str, Any]:
+        return {
+            "status": status,
+            "llmLogId": None,
+            "summary": None,
+            "strengths": [],
+            "weaknesses": [],
+            "riskWarnings": [],
+            "strategyComments": [],
+            "actionPlan": [],
+            "finalRecommendation": final_recommendation,
+            "confidenceScore": None,
+            "error": None,
+        }
+
     async def save_period_report_manual_llm_evaluation(
         self,
         report_id: str,
         payload: StrategySpecRuntimeManualLlmEvaluationRequest,
     ) -> StrategySpecRuntimePeriodReportSummary:
+        task = self._period_llm_tasks.pop(report_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         current = await self._repository.get_period_report(report_id)
         if current is None:
             raise KeyError(report_id)
@@ -910,6 +1210,8 @@ class StrategySpecRuntimeEvaluationService:
         if report is None:
             raise KeyError(report_id)
         report_payload = dict(report.get("report") or {})
+        if str(report_payload.get("llmStatus") or "") in _PENDING_LLM_STATUSES:
+            self._schedule_report_llm_evaluation(report_id)
         performance = dict(report_payload.get("performance") or {})
         if not performance.get("strategyVersions") and report.get("deploymentId") is not None:
             rows = await self._collect_strategy_performance(
@@ -957,11 +1259,40 @@ class StrategySpecRuntimeEvaluationService:
             raise KeyError(report_id)
         return StrategySpecRuntimeReportSummary.model_validate(updated)
 
+    async def request_report_llm_evaluation(
+        self,
+        report_id: str,
+    ) -> StrategySpecRuntimeReportSummary:
+        current = await self._repository.get_report(report_id)
+        if current is None:
+            raise KeyError(report_id)
+        report = dict(current.get("report") or {})
+        llm_status = str(report.get("llmStatus") or "")
+        if llm_status in _PENDING_LLM_STATUSES:
+            self._schedule_report_llm_evaluation(report_id)
+            return StrategySpecRuntimeReportSummary.model_validate(current)
+        report["llmStatus"] = "evaluation_queued"
+        report["llmEvaluation"] = None
+        report.pop("llmError", None)
+        queued_report, queued = await self._repository.queue_report_llm_evaluation(
+            report_id=report_id,
+            report=report,
+        )
+        if queued_report is None:
+            raise KeyError(report_id)
+        if queued:
+            self._schedule_report_llm_evaluation(report_id)
+        return StrategySpecRuntimeReportSummary.model_validate(queued_report)
+
     async def save_report_manual_llm_evaluation(
         self,
         report_id: str,
         payload: StrategySpecRuntimeManualLlmEvaluationRequest,
     ) -> StrategySpecRuntimeReportSummary:
+        task = self._report_llm_tasks.pop(report_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         current = await self._repository.get_report(report_id)
         if current is None:
             raise KeyError(report_id)
@@ -1828,11 +2159,14 @@ class StrategySpecRuntimeEvaluationService:
             return {"status": "llm_request_failed", "llmLogId": result.log_id, "summary": None, "strengths": [], "weaknesses": [], "riskWarnings": [], "strategyComments": [], "actionPlan": [], "finalRecommendation": local_analysis.get("recommendation") or "observe", "confidenceScore": None, "error": result.error or "LLM request failed"}
         if not isinstance(result.json_payload, dict):
             return {"status": "llm_parse_failed", "llmLogId": result.log_id, "summary": None, "strengths": [], "weaknesses": [], "riskWarnings": [], "strategyComments": [], "actionPlan": [], "finalRecommendation": local_analysis.get("recommendation") or "observe", "confidenceScore": None, "error": "LLM response did not contain a JSON object"}
-        payload = dict(result.json_payload)
-        payload.setdefault("status", "evaluated")
-        payload.setdefault("llmLogId", result.log_id)
-        payload.setdefault("finalRecommendation", local_analysis.get("recommendation") or "observe")
-        payload.setdefault("error", None)
+        try:
+            validated = StrategySpecRuntimeLlmEvaluationPayload.model_validate(
+                result.json_payload
+            )
+        except ValueError:
+            return {"status": "llm_parse_failed", "llmLogId": result.log_id, "summary": None, "strengths": [], "weaknesses": [], "riskWarnings": [], "strategyComments": [], "actionPlan": [], "finalRecommendation": local_analysis.get("recommendation") or "observe", "confidenceScore": None, "error": "LLM response did not match SpecRuntimeReportLlmEvaluationV1"}
+        payload = validated.model_dump(by_alias=True)
+        payload["llmLogId"] = result.log_id
         return payload
 
     async def _evaluate_saved_report_with_llm(

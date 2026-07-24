@@ -982,7 +982,8 @@ async def get_runtime_period_report(
     request: Request,
 ) -> StrategySpecRuntimePeriodReportSummary:
     try:
-        return await _get_evaluation_service(request).get_period_report(report_id)
+        with remote_agents_llm_context(request.headers):
+            return await _get_evaluation_service(request).get_period_report(report_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
 
@@ -990,6 +991,7 @@ async def get_runtime_period_report(
 @router.post(
     "/spec/runtime/reports/{report_id}/llm-evaluation",
     response_model=StrategySpecRuntimePeriodReportSummary,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def evaluate_runtime_period_report_with_llm(
     report_id: str,
@@ -997,7 +999,9 @@ async def evaluate_runtime_period_report_with_llm(
 ) -> StrategySpecRuntimePeriodReportSummary:
     try:
         with remote_agents_llm_context(request.headers):
-            return await _get_evaluation_service(request).evaluate_period_report_with_llm(report_id)
+            return await _get_evaluation_service(request).request_period_report_llm_evaluation(
+                report_id
+            )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
 
@@ -1046,7 +1050,8 @@ async def get_runtime_evaluation_report(
     request: Request,
 ) -> StrategySpecRuntimeReportSummary:
     try:
-        return await _get_evaluation_service(request).get_report(report_id)
+        with remote_agents_llm_context(request.headers):
+            return await _get_evaluation_service(request).get_report(report_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
 
@@ -1054,6 +1059,7 @@ async def get_runtime_evaluation_report(
 @router.post(
     "/spec/runtime/evaluation/reports/{report_id}/llm-evaluation",
     response_model=StrategySpecRuntimeReportSummary,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def evaluate_runtime_evaluation_report_with_llm(
     report_id: str,
@@ -1061,7 +1067,9 @@ async def evaluate_runtime_evaluation_report_with_llm(
 ) -> StrategySpecRuntimeReportSummary:
     try:
         with remote_agents_llm_context(request.headers):
-            return await _get_evaluation_service(request).evaluate_report_with_llm(report_id)
+            return await _get_evaluation_service(request).request_report_llm_evaluation(
+                report_id
+            )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
 

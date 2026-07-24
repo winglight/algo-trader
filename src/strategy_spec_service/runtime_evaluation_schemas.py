@@ -148,6 +148,32 @@ class StrategySpecRuntimeManualLlmEvaluationRequest(BaseModel):
         return value
 
 
+class StrategySpecRuntimeLlmEvaluationPayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    status: Literal["evaluated"] = "evaluated"
+    llm_log_id: str | None = Field(default=None, alias="llmLogId")
+    summary: str = Field(min_length=1)
+    strengths: list[str] = Field(default_factory=list)
+    weaknesses: list[str] = Field(default_factory=list)
+    risk_warnings: list[str] = Field(default_factory=list, alias="riskWarnings")
+    strategy_comments: list[dict[str, Any]] = Field(default_factory=list, alias="strategyComments")
+    action_plan: list[str] = Field(default_factory=list, alias="actionPlan")
+    final_recommendation: Literal["keep", "observe", "optimize", "pause", "retire"] = Field(
+        alias="finalRecommendation"
+    )
+    confidence_score: float = Field(alias="confidenceScore", ge=0, le=1)
+    error: None = None
+
+    @field_validator("summary")
+    @classmethod
+    def _validate_llm_summary(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("summary must not be empty")
+        return text
+
+
 class StrategySpecRuntimeReportListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 

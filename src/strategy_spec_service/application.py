@@ -258,6 +258,7 @@ def create_app(
         app.state.strategy_spec_service = None
         app.state.strategy_spec_repository = None
         app.state.strategy_spec_runtime_evaluation_service = None
+        app.state.resume_pending_llm_evaluations_task = None
         app.state.llm_service = None
         app.state.resume_running_deployments_task = None
         app.state.market_data_subscription_sync_task = None
@@ -542,6 +543,10 @@ def create_app(
                 spec_service=app.state.strategy_spec_service,
                 llm_service=evaluation_llm_service,
             )
+            app.state.resume_pending_llm_evaluations_task = asyncio.create_task(
+                app.state.strategy_spec_runtime_evaluation_service.resume_pending_llm_evaluations(),
+                name="strategy-spec-resume-pending-llm-evaluations",
+            )
         if repository is not None:
             async def _warm_package_list_cache() -> None:
                 try:
@@ -611,6 +616,25 @@ def create_app(
                 await resume_task
             except asyncio.CancelledError:
                 pass
+        resume_llm_task = getattr(
+            app.state,
+            "resume_pending_llm_evaluations_task",
+            None,
+        )
+        if isinstance(resume_llm_task, asyncio.Task):
+            if not resume_llm_task.done():
+                resume_llm_task.cancel()
+            try:
+                await resume_llm_task
+            except asyncio.CancelledError:
+                pass
+        evaluation_service = getattr(
+            app.state,
+            "strategy_spec_runtime_evaluation_service",
+            None,
+        )
+        if isinstance(evaluation_service, StrategySpecRuntimeEvaluationService):
+            await evaluation_service.shutdown()
         sync_task = getattr(app.state, "market_data_subscription_sync_task", None)
         if isinstance(sync_task, asyncio.Task):
             if not sync_task.done():
