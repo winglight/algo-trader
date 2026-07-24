@@ -3314,13 +3314,31 @@ class IBAsyncClient:
                     msg,
                 )
             elif code == 1102:
-                LOGGER.info("IB connectivity restored with data maintained (code 1102): %s", msg)
-                self._notify_connection_state(
-                    "restored",
-                    reconnect_reason="ib_error_1102",
-                    code=code,
-                    message=str(msg),
-                )
+                connected = False
+                with suppress(Exception):
+                    connected = bool(self._connected.is_set() and ib.isConnected())
+                if not connected:
+                    LOGGER.warning(
+                        "IB reported connectivity restored with data maintained (code 1102), "
+                        "but the client is still disconnected; scheduling reconnect: %s",
+                        msg,
+                    )
+                    asyncio.create_task(
+                        self._schedule_reconnect(
+                            reason="ib_error_1102_disconnected"
+                        )
+                    )
+                else:
+                    LOGGER.info(
+                        "IB connectivity restored with data maintained (code 1102): %s",
+                        msg,
+                    )
+                    self._notify_connection_state(
+                        "restored",
+                        reconnect_reason="ib_error_1102",
+                        code=code,
+                        message=str(msg),
+                    )
             else:
                 LOGGER.debug("IB error %s: %s", code, msg)
 
