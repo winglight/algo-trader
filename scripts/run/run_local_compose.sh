@@ -3,7 +3,7 @@ set -euo pipefail
 IFS=$'\n\t'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 COMPOSE_BASE="${PROJECT_ROOT}/docker/docker-compose.yml"
 TMP_DIR="${PROJECT_ROOT}/docker/tmp"
 LOCAL_ENV="${TMP_DIR}/.env.container"
