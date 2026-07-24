@@ -141,6 +141,7 @@ for file in "${FILES_TO_PROCESS[@]}"; do
     sedi 's|localhost:8102|market-data-service:8102|g' "$file"
     sedi 's|localhost:8103|risk-service:8103|g' "$file"
     sedi 's|localhost:8104|strategy-service:8104|g' "$file"
+    sedi 's|localhost:8115|broker-runner-service:8115|g' "$file"
     
     sedi 's|127.0.0.1:8000|backend:8000|g' "$file"
     sedi 's|127.0.0.1:8100|account-service:8100|g' "$file"
@@ -148,6 +149,7 @@ for file in "${FILES_TO_PROCESS[@]}"; do
     sedi 's|127.0.0.1:8102|market-data-service:8102|g' "$file"
     sedi 's|127.0.0.1:8103|risk-service:8103|g' "$file"
     sedi 's|127.0.0.1:8104|strategy-service:8104|g' "$file"
+    sedi 's|127.0.0.1:8115|broker-runner-service:8115|g' "$file"
 
     # Infrastructure
     sedi 's|localhost:6379|redis:6379|g' "$file"
