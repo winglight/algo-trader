@@ -276,4 +276,9 @@ Cloud 的链接：
 - BroYu Studio 官网：`../winglight.github.io`，生产域名 `broyustudio.com`
 - `../cloud/official-site` 是旧单页，不再是官网真实源码
 
-VPS 更新只能先在对应仓库本地提交并推送，再运行 `scripts/deploy/deploy_update_cloud.sh`；不得直接修改 VPS 工作区文件。
+## VPS 代码修改与部署纪律
+
+- 严禁直接在 VPS 工作区内修改任何受 Git 管理的代码、脚本或配置文件，也不得在 VPS 上实施临时热修后继续保留未提交改动。
+- 所有代码变更必须先在本地对应仓库完成，经过必要测试后提交到 Git，并推送到远程仓库。
+- 远程仓库推送成功后，才可登录 VPS 执行更新脚本获取并部署最新代码；Cloud 更新使用 `scripts/deploy/deploy_update_cloud.sh`（VPS 入口为 `~/deploy_update.sh`）。
+- VPS 仅用于部署、运行、日志查看和只读排查。若排查发现 VPS 工作区存在代码改动，必须先停止更新，确认改动来源并将需要保留的内容迁回本地走正常提交、推送流程；不得直接覆盖或绕过工作区检查。
