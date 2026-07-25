@@ -4,7 +4,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from ati_shared_sdk.common.license_state import LocalLicenseManager
@@ -21,6 +22,7 @@ from src.server.routes import strategy as strategy_routes
 from src.server.routes import strategy_spec as strategy_spec_routes
 from src.server.routes import strategy_studio as strategy_studio_routes
 from src.server.license import is_service_licensed
+from src.server.middleware import MembershipAccessMiddleware
 from src.server.security import AuthenticatedUser
 
 
@@ -76,6 +78,63 @@ def _manager_without_services(tmp_path) -> LocalLicenseManager:
     }
     manager.save_state(state)
     return manager
+
+
+def _manager_with_expired_membership(tmp_path) -> LocalLicenseManager:
+    manager = make_license_manager(str(tmp_path))
+    state = manager.load_state()
+    state.update({
+        "license_state": "expired_hard",
+        "activation_required": True,
+        "allowed_services": [],
+        "environment_id": "env_expired",
+        "runtime_lease": {
+            "cloud_lease_id": "lease_expired",
+            "expires_at": "2020-01-01T00:00:00+00:00",
+            "offline_hard_deadline_at": "2020-01-02T00:00:00+00:00",
+        },
+        "subscription": {
+            **dict(state.get("subscription") or {}),
+            "status": "inactive",
+            "trial_ends_at": None,
+        },
+    })
+    manager.save_state(state)
+    return manager
+
+
+def test_membership_middleware_returns_one_expired_code_for_business_routes(tmp_path) -> None:
+    app = FastAPI()
+    app.state.license_manager = _manager_with_expired_membership(tmp_path)
+    app.add_middleware(MembershipAccessMiddleware)
+
+    @app.get("/orders")
+    async def protected_route() -> dict[str, bool]:
+        return {"ok": True}
+
+    with TestClient(app) as client:
+        response = client.get("/orders")
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "cloud_membership_expired"
+    assert response.json()["detail"]["code"] == "cloud_membership_expired"
+    assert response.json()["detail"]["onboardingReason"] == "membership_expired"
+
+
+def test_membership_middleware_keeps_onboarding_and_binding_routes_available(tmp_path) -> None:
+    app = FastAPI()
+    app.state.license_manager = _manager_with_expired_membership(tmp_path)
+    app.add_middleware(MembershipAccessMiddleware)
+
+    @app.post("/api/license/cloud/bind-request")
+    async def recovery_route() -> dict[str, bool]:
+        return {"ok": True}
+
+    with TestClient(app) as client:
+        response = client.post("/api/license/cloud/bind-request")
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
 
 
 def test_license_gate_refreshes_cloud_runtime_lease_before_denying(tmp_path, monkeypatch) -> None:
