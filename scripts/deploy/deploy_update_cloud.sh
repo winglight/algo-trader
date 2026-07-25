@@ -259,6 +259,43 @@ verify_production_frontend() {
   log "$name production bundle verified: $url"
 }
 
+verify_waffo_payment_adapter() {
+  local attempt
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "Waffo payment adapter product mappings would be verified"
+    return 0
+  fi
+
+  for attempt in {1..15}; do
+    if docker exec cloud-waffo-payment node -e '
+      const requiredPlans = ["research", "pro"];
+      const requiredCredits = ["credits_500", "credits_1000", "credits_3000", "credits_6000"];
+      fetch("http://127.0.0.1:8117/internal/readiness", {
+        headers: {"x-cloud-service-secret": process.env.CLOUD_SERVICE_SHARED_SECRET ?? ""},
+      }).then(async (response) => {
+        const payload = await response.json();
+        const mappings = payload.productMappings ?? {};
+        const plans = mappings.plans ?? {};
+        const creditPackages = mappings.creditPackages ?? {};
+        const ready = response.ok
+          && payload.checkoutConfigured === true
+          && payload.webhookConfigured === true
+          && payload.catalogConfigured === true
+          && requiredPlans.every((code) => typeof plans[code] === "string" && plans[code].length > 0)
+          && requiredCredits.every((code) => typeof creditPackages[code] === "string" && creditPackages[code].length > 0);
+        process.exit(ready ? 0 : 1);
+      }).catch(() => process.exit(1));
+    '; then
+      log "Waffo payment adapter checkout, webhook and product mappings verified"
+      return 0
+    fi
+    sleep 2
+  done
+
+  die "Waffo payment adapter did not expose complete checkout product mappings after deployment"
+}
+
 verify_frontend_build_definitions() {
   local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
   local frontend_dockerfile="$CLOUD_DIR/docker/Dockerfile.frontend"
@@ -366,6 +403,7 @@ deploy_cloud() {
     cloud-official-site
   run docker compose -f "$compose_file" up -d --build --force-recreate \
     cloud-platform \
+    cloud-waffo-payment \
     cloud-studio-market-data \
     cloud-gateway \
     cloud-strategy-studio-service \
@@ -375,6 +413,7 @@ deploy_cloud() {
     cloud-official-site \
     cloud-service-watchdog
   run docker compose -f "$CLOUD_DIR/docker/docker-compose.caddy.yml" up -d --force-recreate
+  verify_waffo_payment_adapter
   verify_production_frontend "Cloud Platform frontend" "http://127.0.0.1:5273/"
   verify_production_frontend "Strategy Studio frontend" "http://127.0.0.1:5274/"
   verify_production_frontend "BroYu Studio official website" "http://127.0.0.1:5272/"

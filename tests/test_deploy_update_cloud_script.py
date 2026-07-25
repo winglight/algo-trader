@@ -29,6 +29,23 @@ def test_cloud_deploy_script_builds_and_verifies_both_frontends() -> None:
     assert "production asset bundle" in source
 
 
+def test_cloud_deploy_script_recreates_and_verifies_waffo_payment_adapter() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    deploy_block = source[source.index("deploy_cloud()") : source.index("main()")]
+    recreate_block = deploy_block[
+        deploy_block.index('run docker compose -f "$compose_file" up')
+        : deploy_block.index('run docker compose -f "$CLOUD_DIR/docker/docker-compose.caddy.yml"')
+    ]
+
+    assert "cloud-waffo-payment" in recreate_block
+    assert "verify_waffo_payment_adapter" in source
+    assert deploy_block.index("verify_waffo_payment_adapter") < deploy_block.index(
+        'verify_production_frontend "Cloud Platform frontend"'
+    )
+    assert "productMappings" in source
+    assert "credits_6000" in source
+
+
 def test_external_repositories_are_not_updated_as_submodules() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
     root_update = source[source.index("update_root_submodules()") : source.index("verify_all_submodules()")]
