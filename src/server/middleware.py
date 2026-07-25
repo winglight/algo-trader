@@ -32,6 +32,7 @@ __all__ = [
     "AuthMiddleware",
     "CredentialedWildcardCORSMiddleware",
     "DemoModeMiddleware",
+    "MembershipAccessMiddleware",
 ]
 
 LOGGER = logging.getLogger(__name__)
@@ -127,6 +128,70 @@ class DemoModeMiddleware(BaseHTTPMiddleware):
                 "detail": DEMO_MODE_BLOCKED_DETAIL,
                 "code": "demo_mode_read_only",
             },
+        )
+
+
+class MembershipAccessMiddleware(BaseHTTPMiddleware):
+    """Apply one local membership gate to every business API request."""
+
+    _recovery_prefixes = (
+        "/auth",
+        "/license",
+        "/app/subscription",
+        "/admin/license",
+        "/admin/plans",
+        "/admin/stripe",
+        "/admin/waiting-list",
+        "/docs",
+        "/redoc",
+    )
+    _recovery_paths = frozenset({
+        "/",
+        "/healthz",
+        "/login",
+        "/logout",
+        "/openapi.json",
+    })
+
+    @classmethod
+    def _is_recovery_request(cls, path: str, method: str) -> bool:
+        if method.upper() in {"HEAD", "OPTIONS"}:
+            return True
+        if path in cls._recovery_paths:
+            return True
+        return _starts_with_any(path, cls._recovery_prefixes)
+
+    async def dispatch(self, request, call_next):  # type: ignore[override]
+        path = _normalize_request_path(request.url.path)
+        if self._is_recovery_request(path, request.method):
+            return await call_next(request)
+
+        manager = getattr(request.app.state, "license_manager", None)
+        if manager is None or not callable(getattr(manager, "snapshot", None)):
+            return await call_next(request)
+        snapshot = manager.snapshot()
+        if not bool(snapshot.get("activation_required")):
+            return await call_next(request)
+
+        onboarding_reason = str(snapshot.get("onboarding_reason") or "")
+        error_code = (
+            "cloud_membership_expired"
+            if onboarding_reason == "membership_expired"
+            else "cloud_membership_required"
+        )
+        message = (
+            "The Cloud membership bound to this local environment has expired or is invalid."
+            if error_code == "cloud_membership_expired"
+            else "An active Cloud membership must be bound to this local environment."
+        )
+        detail = {
+            "code": error_code,
+            "message": message,
+            "onboardingReason": onboarding_reason or None,
+        }
+        return JSONResponse(
+            status_code=403,
+            content={"detail": detail, "code": error_code},
         )
 
 
