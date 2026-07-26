@@ -74,6 +74,7 @@ from .middleware import (
     AuthMiddleware,
     CredentialedWildcardCORSMiddleware,
     DemoModeMiddleware,
+    LocalFeatureEntitlementMiddleware,
     MembershipAccessMiddleware,
     RequestIdMiddleware,
 )
@@ -3129,6 +3130,7 @@ def create_app(
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(DemoModeMiddleware)
     app.add_middleware(MembershipAccessMiddleware)
+    app.add_middleware(LocalFeatureEntitlementMiddleware)
     install_audit_http_middleware(app, service="api", reporter=audit_reporter)
     if not settings.allow_anonymous_access:
         app.add_middleware(
