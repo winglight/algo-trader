@@ -1107,6 +1107,13 @@ class OrderRepository(BaseRepository):
         if query.order_source and "order_source" in available:
             conditions.append("order_source = ?")
             params.append(query.order_source.value)
+        if query.position_effects and "position_effect" in available:
+            placeholders = ", ".join("?" for _ in query.position_effects)
+            conditions.append(f"position_effect IN ({placeholders})")
+            params.extend(
+                effect.value if isinstance(effect, PositionEffect) else str(effect)
+                for effect in query.position_effects
+            )
         if query.rule_id and "rule_id" in available:
             conditions.append("rule_id = ?")
             params.append(query.rule_id)

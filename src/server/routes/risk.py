@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime
 from typing import Mapping
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 
 from src.server.risk import (
     GlobalRiskHaltDiagnosticsResponse,
@@ -39,6 +41,10 @@ from src.server.risk import (
     RiskServiceUnavailable,
 )
 from src.server.license import require_service_license
+from src.server.orders import (
+    OrderServiceResponseError,
+    OrderServiceUnavailable,
+)
 from src.server.security import AuthenticatedUser, get_current_user
 
 __all__ = ["router", "compat_router"]
@@ -55,6 +61,16 @@ def _get_risk_client(request: Request) -> RiskServiceClient:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Risk service client is not configured",
+        )
+    return client
+
+
+def _get_orders_client(request: Request):
+    client = getattr(request.app.state, "orders_client", None)
+    if client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Orders service client is not configured",
         )
     return client
 
@@ -86,14 +102,37 @@ async def _maybe_fetch_guardrails(request: Request) -> dict[str, object] | None:
     return dict(payload) if isinstance(payload, dict) else None
 
 
-@router.get("/rules", response_model=RiskRuleListResponse, summary="List risk rules")
+@router.get(
+    "/rules",
+    response_model=RiskRuleListResponse,
+    response_model_exclude={
+        "items": {
+            "__all__": {
+                "stop_loss_price",
+                "take_profit_price",
+                "price_scale",
+                "price_scale_source",
+                "max_loss_percent",
+                "auto_trailing",
+            }
+        }
+    },
+    summary="List risk rules",
+)
 async def list_risk_rules(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> RiskRuleListResponse:
     client = _get_risk_client(request)
     try:
-        return await client.list_rules()
+        rules = await client.list_rules()
+        return RiskRuleListResponse(
+            items=[
+                rule
+                for rule in rules.items
+                if not _is_disabled_legacy_global_rule(rule)
+            ]
+        )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -369,6 +408,26 @@ async def get_risk_spec_summary(
     return RiskSpecSummaryResponse.model_validate(payload)
 
 
+@router.get("/spec-counts", summary="Get compact risk Spec rule counts")
+async def get_risk_spec_counts(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> JSONResponse:
+    client = _get_risk_client(request)
+    try:
+        counts, guardrails = await asyncio.gather(
+            client.get_spec_counts(),
+            _maybe_fetch_guardrails(request),
+        )
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    payload = dict(counts)
+    payload["guardrails_loaded"] = guardrails is not None
+    return JSONResponse(content=payload)
+
+
 @router.get(
     "/events",
     response_model=RiskEventsResponse,
@@ -407,13 +466,48 @@ async def get_exit_summary(
     limit: int | None = Query(100, ge=1, le=500),
     include_details: bool = Query(False, alias="include_details"),
     user: AuthenticatedUser = Depends(get_current_user),
-) -> ExitSummaryResponse:
+) -> ExitSummaryResponse | JSONResponse:
     client = _get_risk_client(request)
     try:
-        return await client.exit_summary(
+        summary = await client.exit_summary(
             symbol=symbol,
             limit=limit,
             include_details=include_details,
+        )
+        if include_details:
+            return summary
+        compact_settings = {
+            "rule_id", "active_rule_id", "enabled", "rule_type", "exit_mode", "template_id"
+        }
+        compact_runtime = {
+            "local_symbol", "contract_id", "stop_loss_price", "take_profit_price", "atr_value"
+        }
+        compact_stats = {
+            "strategy_signals_processed", "exit_price_updates",
+            "triggered_orders", "intercepted_orders",
+        }
+        return JSONResponse(
+            content={
+                "items": [
+                    {
+                        "symbol": item.symbol,
+                        "settings": {
+                            key: value for key, value in item.settings.items()
+                            if key in compact_settings and value is not None
+                        },
+                        "runtime": {
+                            key: value for key, value in item.runtime.items()
+                            if key in compact_runtime and value is not None
+                        },
+                        "stats": {
+                            key: value for key, value in item.stats.items()
+                            if key in compact_stats
+                        },
+                    }
+                    for item in summary.items
+                ],
+                "timestamp": summary.timestamp,
+            }
         )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
@@ -422,6 +516,161 @@ async def get_exit_summary(
         ) from exc
     except RiskServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+@router.get("/exit/page-overview", summary="Get the exact compact payload for the Exit Engine page")
+async def get_exit_page_overview(
+    request: Request,
+    start: datetime | None = Query(None),
+    end: datetime | None = Query(None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> JSONResponse:
+    risk_client = _get_risk_client(request)
+    orders_client = _get_orders_client(request)
+    order_params: dict[str, object] = {
+        "page": 1,
+        "page_size": 1,
+        "position_effect": ["CLOSE", "REDUCE", "REVERSE"],
+    }
+    if start is not None:
+        order_params["start"] = start.isoformat()
+    if end is not None:
+        order_params["end"] = end.isoformat()
+    try:
+        overview, exit_orders, guardrails = await asyncio.gather(
+            risk_client.exit_page_overview(
+                start=start.isoformat() if start else None,
+                end=end.isoformat() if end else None,
+            ),
+            orders_client.list_orders(order_params),
+            _maybe_fetch_guardrails(request),
+        )
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except OrderServiceResponseError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    payload = dict(overview)
+    metrics = dict(payload.get("metrics") or {})
+    metrics["triggered_orders"] = exit_orders.total
+    payload["metrics"] = metrics
+    spec = dict(payload.get("spec") or {})
+    spec["guardrails_loaded"] = guardrails is not None
+    payload["spec"] = spec
+    return JSONResponse(content=payload)
+
+
+@router.get("/exit/logs", summary="List Exit Engine logs with server-side pagination")
+async def get_exit_logs(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    start: datetime | None = Query(None),
+    end: datetime | None = Query(None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> JSONResponse:
+    client = _get_risk_client(request)
+    try:
+        payload = await client.list_exit_logs(
+            page=page,
+            page_size=page_size,
+            start=start.isoformat() if start else None,
+            end=end.isoformat() if end else None,
+        )
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return JSONResponse(content=dict(payload))
+
+
+@router.get("/exit/orders", summary="List persisted closing orders with server-side filtering")
+async def get_exit_orders(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    start: datetime | None = Query(None),
+    end: datetime | None = Query(None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> JSONResponse:
+    client = _get_orders_client(request)
+    params: dict[str, object] = {
+        "page": page,
+        "page_size": page_size,
+        "position_effect": ["CLOSE", "REDUCE", "REVERSE"],
+    }
+    if start is not None:
+        params["start"] = start.isoformat()
+    if end is not None:
+        params["end"] = end.isoformat()
+    try:
+        result = await client.list_orders(params)
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except OrderServiceResponseError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    items = []
+    for order in result.items:
+        raw = order.model_dump(mode="json")
+        metadata = raw.get("adapter_metadata")
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        action = raw.get("action") or metadata.get("action") or raw.get("position_effect")
+        reason = (
+            metadata.get("exit_reason")
+            or metadata.get("reason")
+            or metadata.get("trigger_reason")
+            or raw.get("notes")
+            or action
+        )
+        items.append(
+            {
+                "timestamp": raw.get("executed_at") or raw.get("updated_at") or raw.get("created_at"),
+                "symbol": raw.get("symbol"),
+                "rule_id": raw.get("rule_id"),
+                "action": action,
+                "quantity": raw.get("quantity"),
+                "order_id": raw.get("id"),
+                "status": raw.get("status"),
+                "pnl": raw.get("pnl") if raw.get("pnl") is not None else raw.get("realized_pnl"),
+                "commission": raw.get("commission"),
+                "strategy": raw.get("strategy_name") or raw.get("strategy"),
+                "reason": reason,
+                "details": {
+                    "position_effect": raw.get("position_effect"),
+                    "source": raw.get("order_source"),
+                    "rule_id": raw.get("rule_id"),
+                },
+            }
+        )
+    return JSONResponse(
+        content={
+            "items": items,
+            "total": result.total,
+            "page": result.page,
+            "page_size": result.page_size,
+            "has_next": result.has_next,
+        }
+    )
+
+
+@router.get("/exit/simulation-overview", summary="Get compact Exit Simulation console metrics")
+async def get_exit_simulation_overview(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> JSONResponse:
+    client = _get_risk_client(request)
+    try:
+        payload = await client.exit_simulation_overview()
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return JSONResponse(content=dict(payload))
 
 
 @router.get(

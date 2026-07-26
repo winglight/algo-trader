@@ -1805,6 +1805,10 @@ async def list_orders(
         description="Filter by order source",
         alias="source",
     ),
+    position_effect: List[PositionEffect] = Query(
+        default_factory=list,
+        description="Filter by machine-readable position effect",
+    ),
     rule_id: str | None = Query(
         None,
         description="Filter by originating risk rule identifier",
@@ -1837,6 +1841,7 @@ async def list_orders(
         order_spec_id=order_spec_id,
         metrics_owner_id=metrics_owner_id,
         order_source=order_source,
+        position_effects=position_effect or None,
         rule_id=rule_id,
         created_from=start,
         created_to=end,
