@@ -202,3 +202,30 @@ async def get_risk_spec_summary(
         haltDiagnostics=await _load_halt_diagnostics(request),
         simulationSettings=await _load_simulation_settings(request),
     )
+
+
+@router.get("/spec-counts", summary="Get compact risk Spec rule counts")
+async def get_risk_spec_counts(request: Request) -> dict[str, object]:
+    service = getattr(request.app.state, "risk_service", None)
+    if service is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Risk service unavailable",
+        )
+    counts = {
+        "strategy_rules": 0,
+        "asset_rules": 0,
+        "global_rules": 0,
+        "exit_templates": 0,
+    }
+    for rule in await service.list_rules():
+        rule_type = (rule.rule_type or "").strip().lower()
+        if rule_type == "exit_template":
+            counts["exit_templates"] += 1
+        else:
+            counts[f"{_scope_for_rule(rule)}_rules"] += 1
+    return {
+        "spec_version": "risk-spec/v0",
+        **counts,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }

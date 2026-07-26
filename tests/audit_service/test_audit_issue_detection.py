@@ -185,6 +185,17 @@ def test_issue_detection_and_resolve() -> None:
         assert issue["status"] == "open"
         assert issue["event_id"] == "issue-evt-1"
 
+        outside_range = client.get(
+            "/audit/issues",
+            params={
+                "status": "open",
+                "from": "2099-01-01T00:00:00Z",
+                "to": "2099-01-02T00:00:00Z",
+            },
+        )
+        assert outside_range.status_code == 200
+        assert outside_range.json() == {"items": [], "total": 0}
+
         resolve_response = client.post(f"/audit/issues/{issue['id']}/resolve")
         assert resolve_response.status_code == 200
         resolved = resolve_response.json()["issue"]

@@ -883,6 +883,12 @@ class RiskServiceClient:
             raise RiskServiceResponseError(502, "Risk service returned an unexpected Spec summary payload")
         return RiskSpecSummaryResponse.model_validate(payload)
 
+    async def get_spec_counts(self) -> Mapping[str, Any]:
+        payload = await self._request("GET", "/risk/spec-counts")
+        if not isinstance(payload, Mapping):
+            raise RiskServiceResponseError(502, "Risk service returned invalid Spec counts")
+        return payload
+
     async def list_events(self, *, limit: int | None = None) -> RiskEventsResponse:
         params = {"limit": limit} if limit is not None else None
         payload = await self._request("GET", "/risk/events", params=params)
@@ -930,6 +936,50 @@ class RiskServiceClient:
             params["include_details"] = "true"
         payload = await self._request("GET", "/risk/exit/summary", params=params or None)
         return ExitSummaryResponse.model_validate(payload or {})
+
+    async def exit_page_overview(
+        self,
+        *,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> Mapping[str, Any]:
+        params = {
+            key: value
+            for key, value in {"start": start, "end": end}.items()
+            if value is not None
+        }
+        payload = await self._request(
+            "GET",
+            "/risk/exit/page-overview",
+            params=params or None,
+        )
+        if not isinstance(payload, Mapping):
+            raise RiskServiceResponseError(502, "Risk service returned an invalid Exit overview")
+        return payload
+
+    async def list_exit_logs(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> Mapping[str, Any]:
+        params: dict[str, object] = {"page": page, "page_size": page_size}
+        if start is not None:
+            params["start"] = start
+        if end is not None:
+            params["end"] = end
+        payload = await self._request("GET", "/risk/exit/logs", params=params)
+        if not isinstance(payload, Mapping):
+            raise RiskServiceResponseError(502, "Risk service returned an invalid Exit log page")
+        return payload
+
+    async def exit_simulation_overview(self) -> Mapping[str, Any]:
+        payload = await self._request("GET", "/risk/exit/simulation-overview")
+        if not isinstance(payload, Mapping):
+            raise RiskServiceResponseError(502, "Risk service returned an invalid simulation overview")
+        return payload
 
     async def list_exit_intents(
         self,

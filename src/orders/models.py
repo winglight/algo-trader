@@ -517,6 +517,7 @@ class OrderQuery:
     metrics_owner_id: str | None = None
     attributed_strategy_id: str | None = None
     order_source: OrderSource | None = None
+    position_effects: Sequence[PositionEffect] | None = None
     rule_id: str | None = None
     account: str | None = None
     created_from: datetime | None = None

@@ -3146,11 +3146,254 @@ class RiskService:
             recent_intents = list(
                 await self.list_strategy_intents(symbol=normalized_symbol, limit=limit)
             )
+        else:
+            compact_settings = (
+                "rule_id",
+                "active_rule_id",
+                "enabled",
+                "rule_type",
+                "exit_mode",
+                "template_id",
+            )
+            compact_runtime = (
+                "local_symbol",
+                "contract_id",
+                "stop_loss_price",
+                "take_profit_price",
+                "atr_value",
+            )
+            compact_stats = (
+                "strategy_signals_processed",
+                "exit_price_updates",
+                "triggered_orders",
+                "intercepted_orders",
+            )
+            items = [
+                {
+                    "symbol": item["symbol"],
+                    "settings": {
+                        key: item["settings"].get(key)
+                        for key in compact_settings
+                        if item["settings"].get(key) is not None
+                    },
+                    "runtime": {
+                        key: item["runtime"].get(key)
+                        for key in compact_runtime
+                        if item["runtime"].get(key) is not None
+                    },
+                    "stats": {
+                        key: item["stats"].get(key, 0)
+                        for key in compact_stats
+                    },
+                }
+                for item in items
+            ]
         return {
             "items": items,
-            "logs": recent_logs,
-            "orders": recent_orders,
-            "intents": recent_intents,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            **(
+                {
+                    "logs": recent_logs,
+                    "orders": recent_orders,
+                    "intents": recent_intents,
+                }
+                if include_details
+                else {}
+            ),
+        }
+
+    @staticmethod
+    def _exit_record_in_range(
+        item: Mapping[str, Any],
+        *,
+        start: datetime | None,
+        end: datetime | None,
+    ) -> bool:
+        raw = item.get("timestamp")
+        if not raw:
+            return False
+        try:
+            value = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        if start is not None and start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        if end is not None and end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        if start is not None and value < start:
+            return False
+        if end is not None and value >= end:
+            return False
+        return True
+
+    async def exit_page_overview(
+        self,
+        *,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> Mapping[str, Any]:
+        """Build the exact, aggregate payload consumed by the Exit Engine page."""
+        summary = await self.exit_engine_summary(include_details=True, limit=1)
+        async with self._lock:
+            all_intents = list(self._exit_intents)
+            logs = [
+                item
+                for item in self._exit_logs
+                if self._exit_record_in_range(item, start=start, end=end)
+            ]
+            intents = [
+                item
+                for item in all_intents
+                if self._exit_record_in_range(item, start=start, end=end)
+            ]
+            orders = [
+                item
+                for item in self._exit_orders
+                if self._exit_record_in_range(item, start=start, end=end)
+            ]
+
+        def event_count(*tokens: str) -> int:
+            return sum(
+                1
+                for item in logs
+                if any(token in str(item.get("event") or "").lower() for token in tokens)
+            )
+
+        signal_sources: dict[str, dict[str, Any]] = {}
+        for item in reversed(all_intents):
+            symbol = self._normalize_symbol(str(item.get("symbol") or ""))
+            if not symbol:
+                continue
+            source = signal_sources.setdefault(symbol, {"strategies": [], "action": None})
+            strategy_id = str(item.get("strategy_id") or "").strip()
+            if strategy_id and strategy_id not in source["strategies"]:
+                source["strategies"].append(strategy_id)
+            if source["action"] is None and item.get("action"):
+                source["action"] = item.get("action")
+
+        rules = list(self.engine.list_rules())
+        counts = {"asset_rules": 0, "global_rules": 0, "exit_templates": 0}
+        for rule in rules:
+            rule_type = str(rule.rule_type or "").strip().lower()
+            if rule_type == "exit_template":
+                counts["exit_templates"] += 1
+            elif rule_type == "strategy_exit" or rule.symbol is not None:
+                counts["asset_rules"] += 1
+            elif rule_type not in {"strategy_spec", "strategy"}:
+                counts["global_rules"] += 1
+
+        runtime_fields = {
+            "position_qty",
+            "avg_cost",
+            "market_price",
+            "atr_value",
+            "atr_timeframe",
+            "stop_loss_price",
+            "take_profit_price",
+        }
+        page_items = [
+            {
+                "symbol": item["symbol"],
+                "settings": item["settings"],
+                "runtime": {
+                    key: value
+                    for key, value in item["runtime"].items()
+                    if key in runtime_fields
+                },
+                "stats": {
+                    "triggered_orders": item["stats"].get("triggered_orders", 0),
+                    "intercepted_orders": item["stats"].get("intercepted_orders", 0),
+                },
+            }
+            for item in summary["items"]
+        ]
+
+        return {
+            "items": page_items,
+            "metrics": {
+                "strategy_signals": max(
+                    len(intents),
+                    event_count("strategy.intent"),
+                ),
+                "exit_updates": event_count("update", "price", "settings"),
+                "triggered_orders": len(orders),
+                "intercepted_orders": event_count("intercept"),
+                "blocked_orders": event_count("block", "reject", "ignored"),
+            },
+            "signal_sources": signal_sources,
+            "spec": {
+                "spec_version": "risk-spec/v0",
+                **counts,
+            },
+            "timestamp": summary.get("timestamp"),
+        }
+
+    async def list_exit_logs_page(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> Mapping[str, Any]:
+        async with self._lock:
+            items = [
+                item
+                for item in reversed(self._exit_logs)
+                if self._exit_record_in_range(item, start=start, end=end)
+            ]
+        total = len(items)
+        offset = (page - 1) * page_size
+        return {
+            "items": items[offset : offset + page_size],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_next": offset + page_size < total,
+        }
+
+    async def exit_simulation_overview(self) -> Mapping[str, Any]:
+        """Return simulation-console counters and its small comparison sample."""
+        summary = await self.exit_engine_summary(include_details=False)
+        async with self._lock:
+            intents = list(self._exit_intents)
+
+        def is_dry_run(item: Mapping[str, Any]) -> bool:
+            simulation = item.get("simulation")
+            return bool(
+                isinstance(simulation, Mapping)
+                and (
+                    simulation.get("dry_run")
+                    or simulation.get("dryRun")
+                    or simulation.get("mode") == "dry_run"
+                )
+            )
+
+        def has_order(item: Mapping[str, Any]) -> bool:
+            order = item.get("order")
+            return isinstance(order, Mapping) and bool(order)
+
+        recent_intents = list(reversed(intents[-12:]))
+        symbols = {
+            str(item.get("symbol") or "").strip().upper()
+            for item in summary.get("items", [])
+            if str(item.get("symbol") or "").strip()
+        }
+        symbols.update(
+            str(item.get("symbol") or "").strip().upper()
+            for item in intents
+            if str(item.get("symbol") or "").strip()
+        )
+        return {
+            "active_symbols": sorted(symbols),
+            "metrics": {
+                "dry_run_intents": sum(1 for item in intents if is_dry_run(item)),
+                "executed_intents": sum(1 for item in intents if has_order(item)),
+                "exec_plan_ready": sum(1 for item in intents if item.get("exec_plan_id")),
+            },
+            "recent_intents": recent_intents,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 

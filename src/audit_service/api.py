@@ -1793,25 +1793,37 @@ async def explain_funnel(
     repository = _get_repository(request)
     events = await repository.query_events(from_time=from_time, to_time=to_time, strategy_id=strategy_id)
 
-    strategy_total = sum(1 for event in events if event.stage in {"strategy", "strategy_pipeline"})
-    market_total = sum(1 for event in events if event.stage in {"market_data", "market_data_pipeline"})
+    def _aggregate() -> tuple[
+        int,
+        int,
+        Counter[tuple[str, str]],
+        Counter[tuple[str, str]],
+    ]:
+        strategy_route_counts: Counter[tuple[str, str]] = Counter()
+        market_route_counts: Counter[tuple[str, str]] = Counter()
+        strategy_total = 0
+        market_total = 0
+        for event in events:
+            route = _coerce_route(event.params.get("route"))
+            key = (event.service, route)
+            if event.stage in {"strategy", "strategy_pipeline"}:
+                strategy_total += 1
+                strategy_route_counts[key] += 1
+            elif event.stage in {"market_data", "market_data_pipeline"}:
+                market_total += 1
+                market_route_counts[key] += 1
+        return strategy_total, market_total, strategy_route_counts, market_route_counts
+
+    strategy_total, market_total, strategy_route_counts, market_route_counts = await asyncio.to_thread(
+        _aggregate
+    )
     ratio = round(strategy_total / market_total, 6) if market_total > 0 else None
 
-    strategy_route_counts: Counter[tuple[str, str]] = Counter()
-    market_route_counts: Counter[tuple[str, str]] = Counter()
-    for event in events:
-        route = _coerce_route(event.params.get("route"))
-        key = (event.service, route)
-        if event.stage in {"strategy", "strategy_pipeline"}:
-            strategy_route_counts[key] += 1
-        elif event.stage in {"market_data", "market_data_pipeline"}:
-            market_route_counts[key] += 1
-
     def _top_routes(counter: Counter[tuple[str, str]]) -> list[AuditStageRouteMetric]:
-        items: list[AuditStageRouteMetric] = []
-        for (service, route), total in counter.most_common(5):
-            items.append(AuditStageRouteMetric(service=service, route=route, total=int(total)))
-        return items
+        return [
+            AuditStageRouteMetric(service=service, route=route, total=int(total))
+            for (service, route), total in counter.most_common(5)
+        ]
 
     api_url = str(getattr(request.app.state, "audit_api_service_url", "") or "").strip().rstrip("/")
     api_timeout_seconds = getattr(request.app.state, "audit_api_timeout_seconds", 2.0)
@@ -1867,9 +1879,17 @@ async def list_issues(
     status_filter: str | None = Query(None, alias="status"),
     severity: str | None = Query(None),
     stage: str | None = Query(None),
+    from_time: datetime | None = Query(None, alias="from"),
+    to_time: datetime | None = Query(None, alias="to"),
 ) -> AuditIssueListResponse:
     repository = _get_repository(request)
-    items = await repository.list_issues(status=status_filter, severity=severity, stage=stage)
+    items = await repository.list_issues(
+        status=status_filter,
+        severity=severity,
+        stage=stage,
+        from_time=from_time,
+        to_time=to_time,
+    )
     return AuditIssueListResponse(items=items, total=len(items))
 
 

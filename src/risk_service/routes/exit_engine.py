@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import logging
 import json
@@ -472,20 +473,61 @@ def _get_service(request: Request):
     return service
 
 
-@router.get("/summary", summary="Get per-symbol Exit Engine status and metrics")
+@router.get(
+    "/summary",
+    response_model=ExitEngineSummaryResponse,
+    summary="Get per-symbol Exit Engine status and metrics",
+)
 async def summary(
     request: Request,
     symbol: str | None = Query(None, description="Optional symbol filter"),
     limit: int = Query(100, ge=1, le=500),
     include_details: bool = Query(False, alias="include_details"),
-) -> ExitEngineSummaryResponse:
+) -> ExitEngineSummaryResponse | JSONResponse:
     service = _get_service(request)
     payload = await service.exit_engine_summary(
         symbol=symbol,
         limit=limit,
         include_details=include_details,
     )
+    if not include_details:
+        return JSONResponse(content=dict(payload))
     return ExitEngineSummaryResponse.model_validate(payload)
+
+
+@router.get("/page-overview", summary="Get the compact Exit Engine page overview")
+async def page_overview(
+    request: Request,
+    start: datetime | None = Query(None),
+    end: datetime | None = Query(None),
+) -> dict[str, object]:
+    service = _get_service(request)
+    return dict(await service.exit_page_overview(start=start, end=end))
+
+
+@router.get("/logs", summary="List Exit Engine logs with server-side pagination")
+async def list_logs(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    start: datetime | None = Query(None),
+    end: datetime | None = Query(None),
+) -> dict[str, object]:
+    service = _get_service(request)
+    return dict(
+        await service.list_exit_logs_page(
+            page=page,
+            page_size=page_size,
+            start=start,
+            end=end,
+        )
+    )
+
+
+@router.get("/simulation-overview", summary="Get compact Exit Simulation console metrics")
+async def simulation_overview(request: Request) -> dict[str, object]:
+    service = _get_service(request)
+    return dict(await service.exit_simulation_overview())
 
 
 @router.get("/templates", summary="List exit templates")
