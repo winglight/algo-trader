@@ -32,6 +32,7 @@ __all__ = [
     "AuthMiddleware",
     "CredentialedWildcardCORSMiddleware",
     "DemoModeMiddleware",
+    "LocalFeatureEntitlementMiddleware",
     "MembershipAccessMiddleware",
 ]
 
@@ -192,6 +193,63 @@ class MembershipAccessMiddleware(BaseHTTPMiddleware):
         return JSONResponse(
             status_code=403,
             content={"detail": detail, "code": error_code},
+        )
+
+
+class LocalFeatureEntitlementMiddleware(BaseHTTPMiddleware):
+    """Enforce local feature-page entitlements on their backing APIs."""
+
+    _feature_by_prefix = (
+        ("/risk/exit", "local_trading.exit_rules.enabled", "Exit Engine"),
+        ("/system/logs", "local_trading.logs.enabled", "Logs"),
+        ("/spec/runtime/reports", "local_trading.reports.enabled", "Strategy reports"),
+        ("/spec/runtime/evaluation/reports", "local_trading.reports.enabled", "Strategy reports"),
+        ("/spec/runtime/evaluation/settings", "local_trading.reports.enabled", "Strategy reports"),
+        ("/spec/runtime/report-catalog", "local_trading.reports.enabled", "Strategy reports"),
+        ("/specs/runtime/reports", "local_trading.reports.enabled", "Strategy reports"),
+        ("/specs/runtime/evaluation/reports", "local_trading.reports.enabled", "Strategy reports"),
+        ("/specs/runtime/evaluation/settings", "local_trading.reports.enabled", "Strategy reports"),
+        ("/specs/runtime/report-catalog", "local_trading.reports.enabled", "Strategy reports"),
+        ("/spec", "local_trading.spec_runtime.enabled", "SPEC Runtime"),
+        ("/specs", "local_trading.spec_runtime.enabled", "SPEC Runtime"),
+    )
+
+    async def dispatch(self, request, call_next):  # type: ignore[override]
+        if request.method.upper() in {"HEAD", "OPTIONS"}:
+            return await call_next(request)
+        path = _normalize_request_path(request.url.path)
+        required = next(
+            (
+                (entitlement, label)
+                for prefix, entitlement, label in self._feature_by_prefix
+                if path == prefix or path.startswith(f"{prefix}/")
+            ),
+            None,
+        )
+        if required is None:
+            return await call_next(request)
+        manager = getattr(request.app.state, "license_manager", None)
+        if manager is None or not callable(getattr(manager, "snapshot", None)):
+            return await call_next(request)
+        snapshot = manager.snapshot()
+        lease = snapshot.get("runtime_lease")
+        if isinstance(lease, dict) and (
+            lease.get("is_admin") is True
+            or (lease.get("user_id") == "user_admin" and lease.get("tenant_id") == "tenant_admin")
+        ):
+            return await call_next(request)
+        entitlements = lease.get("entitlements") if isinstance(lease, dict) else None
+        entitlement, label = required
+        if isinstance(entitlements, dict) and entitlements.get(entitlement) is True:
+            return await call_next(request)
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": {
+                    "code": "subscription_required",
+                    "feature": label,
+                }
+            },
         )
 
 

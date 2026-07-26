@@ -55,7 +55,7 @@ def require_service_license(request: Request, service_name: str, *, label: str |
 
 
 def require_runtime_entitlement(request: Request, entitlement: str, *, label: str | None = None) -> None:
-    """Enforce Pro-only local capabilities from the cloud-issued runtime lease."""
+    """Enforce a local capability from the cloud-issued runtime lease."""
     snapshot = get_license_snapshot(request)
     lease = snapshot.get("runtime_lease")
     if isinstance(lease, dict) and (
@@ -68,5 +68,5 @@ def require_runtime_entitlement(request: Request, entitlement: str, *, label: st
         return
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail={"code": "subscription_required", "feature": label or entitlement, "requiredPlan": "pro"},
+        detail={"code": "subscription_required", "feature": label or entitlement},
     )

@@ -22,7 +22,7 @@ from src.server.routes import strategy as strategy_routes
 from src.server.routes import strategy_spec as strategy_spec_routes
 from src.server.routes import strategy_studio as strategy_studio_routes
 from src.server.license import is_service_licensed
-from src.server.middleware import MembershipAccessMiddleware
+from src.server.middleware import LocalFeatureEntitlementMiddleware, MembershipAccessMiddleware
 from src.server.security import AuthenticatedUser
 
 
@@ -135,6 +135,66 @@ def test_membership_middleware_keeps_onboarding_and_binding_routes_available(tmp
 
     assert response.status_code == 200
     assert response.json() == {"ok": True}
+
+
+@pytest.mark.parametrize(
+    ("path", "entitlement"),
+    [
+        ("/api/risk/exit/evaluate", "local_trading.exit_rules.enabled"),
+        ("/api/system/logs", "local_trading.logs.enabled"),
+        ("/api/specs/packages", "local_trading.spec_runtime.enabled"),
+        ("/api/spec/runtime/evaluation/reports/generate", "local_trading.reports.enabled"),
+        ("/api/spec/runtime/evaluation/settings", "local_trading.reports.enabled"),
+        ("/api/spec/runtime/report-catalog", "local_trading.reports.enabled"),
+    ],
+)
+def test_local_feature_middleware_enforces_backing_api_entitlements(
+    path: str,
+    entitlement: str,
+) -> None:
+    app = FastAPI()
+    runtime_lease = {
+        "tenant_id": "tenant_member",
+        "user_id": "user_member",
+        "entitlements": {},
+    }
+    app.state.license_manager = SimpleNamespace(snapshot=lambda: {"runtime_lease": runtime_lease})
+    app.add_middleware(LocalFeatureEntitlementMiddleware)
+
+    @app.get("/{route:path}")
+    async def protected_route(route: str) -> dict[str, str]:
+        return {"route": route}
+
+    with TestClient(app) as client:
+        denied = client.get(path)
+        runtime_lease["entitlements"][entitlement] = True
+        allowed = client.get(path)
+
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "subscription_required"
+    assert allowed.status_code == 200
+
+
+def test_local_feature_middleware_keeps_cloud_admin_access() -> None:
+    app = FastAPI()
+    app.state.license_manager = SimpleNamespace(
+        snapshot=lambda: {
+            "runtime_lease": {
+                "is_admin": True,
+                "entitlements": {},
+            }
+        }
+    )
+    app.add_middleware(LocalFeatureEntitlementMiddleware)
+
+    @app.get("/system/logs")
+    async def logs_route() -> dict[str, bool]:
+        return {"ok": True}
+
+    with TestClient(app) as client:
+        response = client.get("/system/logs")
+
+    assert response.status_code == 200
 
 
 def test_license_gate_refreshes_cloud_runtime_lease_before_denying(tmp_path, monkeypatch) -> None:
