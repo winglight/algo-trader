@@ -19,6 +19,7 @@ if find_spec("app_logging") is not None:
     from ati_shared_sdk.app_logging.context import ContextRequestIdManager
 else:  # pragma: no cover - fallback when executed as part of the src package
     from ati_shared_sdk.app_logging.context import ContextRequestIdManager
+from .license import subscription_upgrade_detail
 from .security import (
     AuthenticatedUser,
     InvalidTokenError,
@@ -245,10 +246,10 @@ class LocalFeatureEntitlementMiddleware(BaseHTTPMiddleware):
         return JSONResponse(
             status_code=403,
             content={
-                "detail": {
-                    "code": "subscription_required",
-                    "feature": label,
-                }
+                "detail": subscription_upgrade_detail(
+                    feature=label,
+                    entitlement=entitlement,
+                )
             },
         )
 

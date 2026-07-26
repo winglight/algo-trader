@@ -14,7 +14,34 @@ __all__ = [
     "is_service_licensed",
     "require_service_license",
     "require_runtime_entitlement",
+    "subscription_upgrade_detail",
 ]
+
+RESEARCH_ENTITLEMENTS = {
+    "local_trading.enabled",
+    "local_trading.exit_rules.enabled",
+    "local_trading.logs.enabled",
+    "local_trading.monitoring.enabled",
+    "local_trading.risk.enabled",
+}
+
+
+def subscription_upgrade_detail(
+    *,
+    feature: str,
+    entitlement: str | None = None,
+    required_plan: str | None = None,
+) -> dict[str, Any]:
+    target_plan = required_plan or (
+        "research" if entitlement in RESEARCH_ENTITLEMENTS else "pro"
+    )
+    return {
+        "code": "cloud_subscription_upgrade_required",
+        "message": f"{feature} is not included in your current membership. Choose a plan to continue.",
+        "feature": feature,
+        "requiredPlan": target_plan,
+        "entitlement": entitlement,
+    }
 
 
 def get_license_manager(request: Request) -> LocalLicenseManager:
@@ -48,9 +75,14 @@ def is_service_licensed(request: Request, service_name: str) -> bool:
 def require_service_license(request: Request, service_name: str, *, label: str | None = None) -> None:
     if is_service_licensed(request, service_name):
         return
+    feature = label or service_name.replace("_", " ")
+    required_plan = "pro" if service_name in {"audit", "simulation", "strategy_spec"} else "research"
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail=f"{label or service_name} feature_not_licensed",
+        detail=subscription_upgrade_detail(
+            feature=feature,
+            required_plan=required_plan,
+        ),
     )
 
 
@@ -68,5 +100,8 @@ def require_runtime_entitlement(request: Request, entitlement: str, *, label: st
         return
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail={"code": "subscription_required", "feature": label or entitlement},
+        detail=subscription_upgrade_detail(
+            feature=label or entitlement,
+            entitlement=entitlement,
+        ),
     )
