@@ -171,7 +171,8 @@ def test_local_feature_middleware_enforces_backing_api_entitlements(
         allowed = client.get(path)
 
     assert denied.status_code == 403
-    assert denied.json()["detail"]["code"] == "subscription_required"
+    assert denied.json()["detail"]["code"] == "cloud_subscription_upgrade_required"
+    assert denied.json()["detail"]["entitlement"] == entitlement
     assert allowed.status_code == 200
 
 
@@ -232,13 +233,13 @@ def _test_user() -> AuthenticatedUser:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("route", "path", "expected_detail"),
+    ("route", "path"),
     [
-        (agents_routes._proxy_request, "agents", "agents feature_not_licensed"),
-        (audit_routes._proxy_request, "events", "audit feature_not_licensed"),
-        (llm_routes._proxy_request, "", "agents feature_not_licensed"),
-        (strategy_spec_routes._proxy_request, "spec/packages", "strategy spec feature_not_licensed"),
-        (strategy_studio_routes._proxy_request, "strategy-studio/context", "studio feature_not_licensed"),
+        (agents_routes._proxy_request, "agents"),
+        (audit_routes._proxy_request, "events"),
+        (llm_routes._proxy_request, ""),
+        (strategy_spec_routes._proxy_request, "spec/packages"),
+        (strategy_studio_routes._proxy_request, "strategy-studio/context"),
     ],
 )
 async def test_proxy_routes_require_local_license(
@@ -246,7 +247,6 @@ async def test_proxy_routes_require_local_license(
     monkeypatch: pytest.MonkeyPatch,
     route,
     path: str,
-    expected_detail: str,
 ) -> None:
     request = _request_with_license_manager(_manager_without_services(tmp_path))
 
@@ -257,7 +257,7 @@ async def test_proxy_routes_require_local_license(
             await route(request, path)
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == expected_detail
+    assert exc_info.value.detail["code"] == "cloud_subscription_upgrade_required"
 
 
 def test_simulation_client_requires_local_license(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -267,7 +267,8 @@ def test_simulation_client_requires_local_license(tmp_path, monkeypatch: pytest.
         simulation_routes._get_simulation_client(request)
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "simulation feature_not_licensed"
+    assert exc_info.value.detail["code"] == "cloud_subscription_upgrade_required"
+    assert exc_info.value.detail["requiredPlan"] == "pro"
 
 
 @pytest.mark.asyncio
@@ -278,23 +279,23 @@ async def test_account_routes_require_local_license(tmp_path, monkeypatch: pytes
         await account_routes._get_account_client(request)
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "account feature_not_licensed"
+    assert exc_info.value.detail["code"] == "cloud_subscription_upgrade_required"
+    assert exc_info.value.detail["requiredPlan"] == "research"
 
 
 @pytest.mark.parametrize(
-    ("getter", "expected_detail"),
+    "getter",
     [
-        (orders_routes._get_orders_client, "orders feature_not_licensed"),
-        (market_routes._get_market_client, "market data feature_not_licensed"),
-        (risk_routes._get_risk_client, "risk feature_not_licensed"),
-        (strategy_routes._get_strategy_client, "strategy feature_not_licensed"),
+        orders_routes._get_orders_client,
+        market_routes._get_market_client,
+        risk_routes._get_risk_client,
+        strategy_routes._get_strategy_client,
     ],
 )
 def test_core_trading_service_clients_require_local_license(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     getter,
-    expected_detail: str,
 ) -> None:
     request = _request_with_license_manager(_manager_without_services(tmp_path))
 
@@ -302,4 +303,5 @@ def test_core_trading_service_clients_require_local_license(
         getter(request)
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == expected_detail
+    assert exc_info.value.detail["code"] == "cloud_subscription_upgrade_required"
+    assert exc_info.value.detail["requiredPlan"] == "research"
