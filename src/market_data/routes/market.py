@@ -112,6 +112,7 @@ def _coerce_query_timeframe(value: str | None, default: str) -> str:
 
 
 _FALLBACK_REASONS = {
+    "cache_miss",
     "dataset_missing",
     "dataset_empty",
     "window_empty",

@@ -1327,10 +1327,18 @@ async def test_get_historical_schedules_backfill_when_latest_window_missing_from
 
     class _QueryService:
         async def fetch_range(self, symbol: str, *, timeframe: str | None = None, start: datetime | None = None, end: datetime | None = None) -> list[dict[str, object]]:
-            raise MarketDataQueryError("missing", status_code=HTTPStatus.NOT_FOUND, reason="window_empty")
+            raise MarketDataQueryError("missing", status_code=HTTPStatus.NOT_FOUND, reason="cache_miss")
 
     provider = SimpleNamespace(cache_bars=AsyncMock())
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(resources=SimpleNamespace(provider=provider))))
+    history_cache_manager = SimpleNamespace(store_bars=AsyncMock())
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                resources=SimpleNamespace(provider=provider),
+                history_cache_manager=history_cache_manager,
+            )
+        )
+    )
 
     schedule_backfill = AsyncMock()
 
@@ -1373,6 +1381,11 @@ async def test_get_historical_schedules_backfill_when_latest_window_missing_from
     assert payload["items"][0]["close"] == 200.5
     assert payload["items"][0]["timeframe"] == "bar_5m"
     provider.cache_bars.assert_not_awaited()
+    history_cache_manager.store_bars.assert_awaited_once()
+    cache_call = history_cache_manager.store_bars.await_args.kwargs
+    assert cache_call["symbol"] == "AAPL"
+    assert cache_call["timeframe"] == "bar_5m"
+    assert cache_call["bars"][0]["timestamp"] == now - timedelta(minutes=10)
     schedule_backfill.assert_not_awaited()
 
 
