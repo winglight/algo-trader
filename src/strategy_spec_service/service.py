@@ -4060,6 +4060,7 @@ class StrategySpecService:
         snapshots = await self._load_market_data_subscription_snapshots_for_bindings(
             subscription_bindings,
             owner_id=self._deployment_owner_id(deployment_id),
+            cache_ttl_seconds=None if force else 60.0,
         )
         if snapshots is None:
             if force:
@@ -8550,6 +8551,7 @@ class StrategySpecService:
         bindings: Iterable[Mapping[str, Any]] | None,
         *,
         owner_id: str | None = None,
+        cache_ttl_seconds: float | None = 60.0,
     ) -> dict[str, dict[str, Any]] | None:
         if self._market_data_client is None:
             return {}
@@ -8575,7 +8577,7 @@ class StrategySpecService:
                     streams=sorted(streams) or None,
                     owner_ids=owner_ids,
                     fields=("subscribers", "diagnostics"),
-                    cache_ttl_seconds=60.0 if subscription_ids else None,
+                    cache_ttl_seconds=cache_ttl_seconds if subscription_ids else None,
                 ),
                 timeout=_MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS,
             )
@@ -9472,6 +9474,7 @@ class StrategySpecService:
             snapshots = await self._load_market_data_subscription_snapshots_for_bindings(
                 subscription_bindings,
                 owner_id=self._deployment_owner_id(deployment_id),
+                cache_ttl_seconds=None,
             )
             if snapshots is None:
                 LOGGER.warning(
@@ -9648,6 +9651,7 @@ class StrategySpecService:
             await self._load_market_data_subscription_snapshots_for_bindings(
                 list(deployment.get("subscription_bindings") or []),
                 owner_id=self._deployment_owner_id(int(deployment.get("deployment_id") or 0)),
+                cache_ttl_seconds=None if recover_market_data else 60.0,
             )
             if should_load_subscription_snapshots
             else {}
@@ -9679,6 +9683,7 @@ class StrategySpecService:
                             owner_id=self._deployment_owner_id(
                                 int(deployment.get("deployment_id") or 0)
                             ),
+                            cache_ttl_seconds=None,
                         )
                     )
                     subscription_snapshots = loaded_subscription_snapshots or {}

@@ -4289,12 +4289,12 @@ async def test_force_ensure_market_data_subscriptions_starts_when_snapshots_unav
     assert subscription_client.list_kwargs["subscription_ids"] == ["MNQ|bar_5m", "MNQ"]
     assert subscription_client.list_kwargs["streams"] == ["bars"]
     assert subscription_client.list_kwargs["owner_ids"] == ["spec-deployment:43"]
-    assert subscription_client.list_kwargs["cache_ttl_seconds"] == 60.0
+    assert subscription_client.list_kwargs["cache_ttl_seconds"] is None
     assert len(subscription_client.started) == 1
     request = subscription_client.started[0]
     assert request.subscription_id == "MNQ|bar_5m"
     assert request.bar_timeframe == "5m"
-    assert request.force_restart is False
+    assert request.force_restart is True
     assert updated["runtime_state"]["subscriptionsEnsuredAt"]
 
 
@@ -5130,6 +5130,7 @@ async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription
         recover_market_data=True,
     )
 
+    assert market_data_client.list_kwargs["cache_ttl_seconds"] is None
     assert response.subscription[0].payload["subscriptionId"] == "MNQ|bar_5m"
     assert response.subscription[0].payload["status"] in {"missing", "idle", "active", "stale"}
     if response.subscription[0].payload["status"] in {"missing", "idle", "stale"}:
@@ -5248,6 +5249,7 @@ async def test_runtime_log_groups_default_read_does_not_recover_market_data_subs
     response = await service.get_runtime_log_groups(47, limit=4)
 
     assert response.subscription[0].payload["subscriptionId"] == "MNQ|bar_5m"
+    assert market_data_client.list_kwargs["cache_ttl_seconds"] == 60.0
     assert market_data_client.started == []
     assert service._subscription_recovery_tasks == {}
 
