@@ -35,6 +35,68 @@ def test_bootstrap_history_timeout_prefers_historical_timeout_over_watchdog() ->
     assert service._bootstrap_history_timeout_seconds() == 180.0
 
 
+@pytest.mark.asyncio
+async def test_broker_manifest_declared_realtime_price_stream_is_used() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    service._broker_manifest_cache = {
+        "capabilities": {
+            "market_data_streams": [
+                "historical_bars",
+                "realtime_price",
+                "tick_by_tick",
+            ],
+            "native": {},
+        }
+    }
+
+    assert await service._broker_uses_realtime_latest_price() is True
+
+
+@pytest.mark.asyncio
+async def test_latest_price_heartbeat_republishes_without_restarting_stream(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        enable_latest_price=True,
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=False,
+    )
+    handle = _SubscriptionHandle(service, config, object())
+    handle.ticker_task = asyncio.create_task(asyncio.Event().wait())
+    owner_state = SubscriptionFeatureState()
+    owner_state.add_reference("account-service", config)
+    service._subscriptions["MNQ"] = handle
+    service._subscription_owners["MNQ"] = {"account-service": owner_state}
+    service._stream_push_marks["MNQ"] = {
+        "latest_price": datetime.now(timezone.utc) - timedelta(seconds=6)
+    }
+    service._latest_price["MNQ"] = {
+        "subscription_id": "MNQ",
+        "symbol": "MNQ",
+        "price": 28140.75,
+        "observed_at": (
+            datetime.now(timezone.utc) - timedelta(seconds=6)
+        ).isoformat(),
+    }
+    publish = AsyncMock()
+    monkeypatch.setattr(service, "_publish", publish)
+
+    await service._publish_latest_price_heartbeats()
+
+    publish.assert_awaited_once()
+    heartbeat_payload = publish.await_args.args[1]
+    assert heartbeat_payload["price"] == 28140.75
+    assert heartbeat_payload["heartbeat"] is True
+    assert (
+        datetime.now(timezone.utc)
+        - service._stream_push_marks["MNQ"]["latest_price"]
+    ).total_seconds() < 1
+    await service.shutdown()
+
+
 def test_live_bar_stream_duration_uses_small_runtime_window() -> None:
     assert _live_bar_stream_duration("bar_1m") == "86400 S"
     assert _live_bar_stream_duration("bar_5m") == "86400 S"
@@ -859,7 +921,7 @@ async def test_stream_watchdog_restarts_latest_price_only_streams() -> None:
 
 
 @pytest.mark.asyncio
-async def test_stream_watchdog_restarts_latest_price_when_source_timestamp_is_stale() -> None:
+async def test_stream_watchdog_keeps_latest_price_when_last_received_time_is_fresh() -> None:
     service = MarketDataService(
         MarketDataServiceSettings(latest_price_max_delay_seconds=30.0)
     )
@@ -898,8 +960,7 @@ async def test_stream_watchdog_restarts_latest_price_when_source_timestamp_is_st
 
     await service._check_stream_activity(timeout_seconds=30.0)
 
-    restart_stream.assert_awaited_once()
-    assert restart_stream.await_args.args[1] == "latest_price"
+    restart_stream.assert_not_awaited()
 
 
 def test_stream_watchdog_does_not_poll_at_latest_price_delay_rate() -> None:
@@ -1257,6 +1318,74 @@ async def test_upsert_subscription_attaches_same_symbol_timeframe_to_existing_st
 
 
 @pytest.mark.asyncio
+async def test_duplicate_latest_price_start_is_idempotent_and_repairs_only_when_stale(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+
+    async def _fake_resolve_contract(_config):
+        return SimpleNamespace(conId=1)
+
+    async def _fake_start(self, *, start_bars: bool = True) -> None:
+        self.started_at = monotonic()
+        self.ticker_task = asyncio.create_task(asyncio.Event().wait())
+
+    restart_stream = AsyncMock()
+    monkeypatch.setattr(service, "_resolve_contract", _fake_resolve_contract)
+    monkeypatch.setattr(service, "_ensure_bootstrap_task", Mock())
+    monkeypatch.setattr("src.market_data.service._SubscriptionHandle.start", _fake_start)
+    monkeypatch.setattr(service, "_restart_stream", restart_stream)
+
+    def _request() -> MarketDataSubscription:
+        return MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_dom=False,
+            enable_ticker=False,
+            enable_latest_price=True,
+            enable_bars=False,
+            metadata={"source": "account-service"},
+        )
+
+    await service.upsert_subscription(
+        _request(),
+        owner_id="account-service::latest_price::account-service",
+    )
+    service._stream_push_marks["MNQ"] = {
+        "latest_price": datetime.now(timezone.utc)
+    }
+
+    healthy = await service.upsert_subscription(
+        _request(),
+        owner_id="account-service::latest_price::account-service",
+    )
+
+    assert healthy.created_new_stream is False
+    restart_stream.assert_not_awaited()
+    owner_state = service._subscription_owners["MNQ"][
+        "account-service::latest_price::account-service"
+    ]
+    assert owner_state.reference_count == 1
+
+    service._stream_push_marks["MNQ"]["latest_price"] = (
+        datetime.now(timezone.utc) - timedelta(seconds=11)
+    )
+    stale = await service.upsert_subscription(
+        _request(),
+        owner_id="account-service::latest_price::account-service",
+    )
+
+    assert stale.created_new_stream is False
+    restart_stream.assert_awaited_once_with(
+        service._subscriptions["MNQ"],
+        "latest_price",
+    )
+    assert owner_state.reference_count == 1
+    await service.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_upsert_subscription_force_restart_wins_over_metadata_change(monkeypatch) -> None:
     service = MarketDataService(MarketDataServiceSettings())
     start_calls: list[str] = []
@@ -1577,7 +1706,7 @@ async def test_health_snapshot_reports_stale_latest_price_stream(monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_health_snapshot_reports_stale_latest_price_source_timestamp(monkeypatch) -> None:
+async def test_health_snapshot_uses_last_received_time_not_source_timestamp(monkeypatch) -> None:
     service = MarketDataService(
         MarketDataServiceSettings(
             stream_watchdog_timeout=30.0,
@@ -1615,10 +1744,7 @@ async def test_health_snapshot_reports_stale_latest_price_source_timestamp(monke
 
     snapshot = await service.health_snapshot()
 
-    assert snapshot["stale_stream_count"] == 1
-    stale_stream = snapshot["stale_streams"][0]
-    assert stale_stream["stream"] == "latest_price"
-    assert stale_stream["staleness_seconds"] >= 300.0
+    assert snapshot["stale_stream_count"] == 0
 
 
 @pytest.mark.asyncio
@@ -1832,6 +1958,23 @@ def test_subscription_feature_state_keeps_distinct_bar_timeframes_for_same_sourc
 
     assert len(attachments) == 2
     assert {attachment.timeframe for attachment in attachments} == {"bar_5m", "bar_1h"}
+
+
+def test_subscription_feature_state_reuses_same_owner_without_source_metadata() -> None:
+    state = SubscriptionFeatureState()
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        enable_latest_price=True,
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=False,
+    )
+
+    state.add_reference("account-service::latest_price::default", config)
+    state.add_reference("account-service::latest_price::default", config)
+
+    assert state.reference_count == 1
+    assert state.latest_price == 1
 
 
 def test_subscription_feature_state_disables_matching_bar_timeframe_only() -> None:
@@ -2872,6 +3015,98 @@ async def test_persistent_stale_latest_price_uses_stream_only_recovery(monkeypat
     assert escalated is False
     restart_ib.assert_not_awaited()
     request_service_restart.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stale_latest_price_snapshot_fallback_publishes_and_resets_attempts(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        local_symbol="MNQU6",
+        enable_latest_price=True,
+        enable_ticker=False,
+        enable_dom=False,
+        enable_bars=False,
+    )
+    handle = _SubscriptionHandle(service=service, config=config, contract=object())
+    payload = {
+        "subscription_id": "MNQ",
+        "symbol": "MNQ",
+        "local_symbol": "MNQU6",
+        "price": 28065.0,
+        "observed_at": "2026-07-27T15:20:00+00:00",
+    }
+    fetch_snapshot = AsyncMock(return_value=payload)
+    publish = AsyncMock()
+    mark_stream_push = AsyncMock()
+    monkeypatch.setattr(service, "_fetch_latest_price_snapshot", fetch_snapshot)
+    monkeypatch.setattr(service, "_publish", publish)
+    monkeypatch.setattr(service, "_mark_stream_push", mark_stream_push)
+    service._stream_resubscribe_attempts["MNQ"] = {"latest_price": 5}
+
+    recovered = await service._recover_stale_latest_price_from_snapshot(handle)
+
+    assert recovered is True
+    publish.assert_awaited_once_with(
+        config.latest_price_channel_name(service.settings),
+        payload,
+    )
+    mark_stream_push.assert_awaited_once_with("MNQ", "latest_price")
+    assert "MNQ" not in service._stream_resubscribe_attempts
+
+    deferred = await service._recover_stale_latest_price_from_snapshot(handle)
+
+    assert deferred is True
+    fetch_snapshot.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_latest_price_restart_exhaustion_escalates_to_service_restart(
+    monkeypatch,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_restart_threshold=1,
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+        )
+    )
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_latest_price=True,
+        enable_ticker=False,
+        enable_dom=False,
+        enable_bars=False,
+    )
+    stop_ticker = AsyncMock(return_value=True)
+    start_ticker = Mock()
+    handle = SimpleNamespace(
+        config=config,
+        stop_ticker_stream=stop_ticker,
+        ensure_ticker_stream_started=start_ticker,
+    )
+    request_service_restart = AsyncMock(return_value=True)
+    monkeypatch.setattr(service, "_request_service_restart", request_service_restart)
+
+    await service._restart_stream(handle, "latest_price")
+
+    request_service_restart.assert_awaited_once_with(
+        reason="stream_restart_exhausted",
+        details={
+            "subscription_id": "MNQ",
+            "symbol": "MNQ",
+            "stream": "latest_price",
+            "attempts": 1,
+        },
+    )
+    stop_ticker.assert_not_awaited()
+    start_ticker.assert_not_called()
 
 
 @pytest.mark.asyncio

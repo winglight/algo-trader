@@ -578,6 +578,7 @@ class AccountDataService:
         self._market_data_subscriptions: dict[str, _MarketDataSubscriptionRecord] = {}
         self._market_data_failure_state: dict[str, tuple[int, float]] = {}
         self._market_data_retry_tasks: dict[str, asyncio.Task[None]] = {}
+        self._market_data_stale_recovery_at: dict[str, float] = {}
         self._market_data_resync_task: asyncio.Task[None] | None = None
         self._market_data_resync_stop = asyncio.Event()
         self._autonomous_watchdog_task: asyncio.Task[None] | None = None
@@ -1092,10 +1093,13 @@ class AccountDataService:
             except AccountDataUnavailable as exc:
                 refresh_error = exc
             if refreshed is not None:
+                await self._refresh_position_latest_prices(refreshed[1])
                 return refreshed
 
         account, positions = await self._cache.get()
         if account is not None:
+            if refresh:
+                await self._refresh_position_latest_prices(positions)
             return account, positions
 
         try:
@@ -1184,6 +1188,8 @@ class AccountDataService:
         if publish:
             await self._publish(account_snapshot, position_snapshots)
         await self._sync_price_state(position_snapshots)
+        if refresh_stale_tickers:
+            await self._refresh_position_latest_prices(position_snapshots)
         return position_snapshots
 
     async def _handle_ib_position_update(
@@ -1475,7 +1481,7 @@ class AccountDataService:
         position_snapshots = await self._apply_position_snapshot(
             account_snapshot,
             position_list,
-            refresh_stale_tickers=True,
+            refresh_stale_tickers=False,
             publish=False,
         )
         return account_snapshot, position_snapshots
@@ -1575,11 +1581,31 @@ class AccountDataService:
                 continue
             records.append(record)
         payload_items = [record.to_payload() for record in records]
+        now_monotonic = time.monotonic()
+        listener_diagnostics: dict[str, dict[str, Any]] = {}
+        for symbol in sorted(self._positions_by_symbol):
+            task = self._price_listener_tasks.get(symbol)
+            marks = [
+                self._latest_price_updated_at[price_key]
+                for snapshot in self._positions_by_symbol.get(symbol, ())
+                for price_key in self._price_cache_keys_for_snapshot(snapshot)
+                if price_key in self._latest_price_updated_at
+            ]
+            listener_diagnostics[symbol] = {
+                "active": bool(task is not None and not task.done()),
+                "disabled": self._price_listener_disabled,
+                "last_price_received_seconds_ago": (
+                    round(max(0.0, now_monotonic - max(marks)), 3)
+                    if marks
+                    else None
+                ),
+            }
         return {
             "owner_id": owner,
             "count": len(payload_items),
             "updated_at": _now().isoformat(),
             "items": payload_items,
+            "price_listeners": listener_diagnostics,
         }
 
     def _build_subscription_metadata(
@@ -1952,7 +1978,10 @@ class AccountDataService:
         await self._publish(account, positions)
 
     async def _sync_market_data_subscriptions(
-        self, snapshot_map: Mapping[str, tuple[PositionSnapshot, ...]]
+        self,
+        snapshot_map: Mapping[str, tuple[PositionSnapshot, ...]],
+        *,
+        recover_stale_symbols: set[str] | None = None,
     ) -> None:
         async with self._market_data_sync_lock:
             if self._market_data_subscriptions:
@@ -2066,6 +2095,9 @@ class AccountDataService:
                         source="account-service",
                         streams=stream_keys,
                         metadata=metadata,
+                        replay_cached_request=bool(
+                            recover_stale_symbols and key in recover_stale_symbols
+                        ),
                     )
                 except Exception:
                     LOGGER.exception(
@@ -2133,6 +2165,17 @@ class AccountDataService:
                 record = self._market_data_subscriptions.get(key)
                 metadata = metadata_by_symbol.get(key, {"source": "account-service"})
                 source_symbol = normalized_symbols.get(key, key)
+                if (
+                    recover_stale_symbols is not None
+                    and record is not None
+                    and key not in recover_stale_symbols
+                ):
+                    self._market_data_subscriptions[key] = replace(
+                        record,
+                        symbol=record.symbol or source_symbol,
+                        metadata=dict(metadata),
+                    )
+                    continue
                 ensured_record = await _ensure_latest_price_stream(
                     key,
                     source_symbol=source_symbol,
@@ -2189,6 +2232,7 @@ class AccountDataService:
                 finally:
                     self._market_data_subscriptions.pop(key, None)
                     self._market_data_failure_state.pop(key, None)
+                    self._market_data_stale_recovery_at.pop(key, None)
 
     async def _sync_price_state(
         self, positions: Sequence[PositionSnapshot]
@@ -2219,6 +2263,51 @@ class AccountDataService:
         if self._pubsub is None:
             return
         await self._ensure_price_listeners(symbol_keys)
+
+    async def _refresh_position_latest_prices(
+        self,
+        positions: Sequence[PositionSnapshot],
+    ) -> None:
+        """Actively fetch one fresh price for an explicit account refresh."""
+
+        helper = self._market_data_helper
+        if helper is None:
+            return
+        seen: set[str] = set()
+        for snapshot in positions:
+            symbol = self._normalise_symbol(snapshot.symbol)
+            if symbol is None or symbol in seen:
+                continue
+            seen.add(symbol)
+            record = self._market_data_subscriptions.get(symbol)
+            try:
+                payload = await asyncio.wait_for(
+                    helper.fetch_latest_price(
+                        symbol=symbol,
+                        subscription_id=record.subscription_id if record else None,
+                        force_refresh=True,
+                    ),
+                    timeout=max(
+                        0.25,
+                        min(2.0, float(self._settings.market_data_rest_timeout)),
+                    ),
+                )
+            except Exception:
+                LOGGER.warning(
+                    "Failed to actively refresh latest price for %s",
+                    symbol,
+                    exc_info=True,
+                )
+                continue
+            enriched_payload = dict(payload)
+            enriched_payload.setdefault("symbol", symbol)
+            if snapshot.contract_id is not None:
+                enriched_payload.setdefault("contract_id", snapshot.contract_id)
+            if snapshot.local_symbol:
+                enriched_payload.setdefault("local_symbol", snapshot.local_symbol)
+            if snapshot.sec_type:
+                enriched_payload.setdefault("sec_type", snapshot.sec_type)
+            await self._apply_price_update(symbol, enriched_payload)
 
     async def _ensure_price_listeners(self, symbols: set[str]) -> None:
         if self._pubsub is None or self._price_listener_disabled:
@@ -2346,6 +2435,7 @@ class AccountDataService:
         async with self._price_state_lock:
             self._latest_prices[price_key] = price
             self._latest_price_updated_at[price_key] = time.monotonic()
+            self._market_data_stale_recovery_at.pop(symbol_key, None)
             price_updated_at = (
                 _coerce_datetime(
                     payload.get("observed_at")
@@ -2578,7 +2668,11 @@ class AccountDataService:
         )
 
     async def _market_data_resync_loop(self) -> None:
-        interval = max(1.0, float(self._settings.subscription_poll_interval))
+        stale_after = max(
+            0.1,
+            float(self._settings.market_data_stale_after_seconds),
+        )
+        interval = max(0.05, min(1.0, stale_after / 2.0))
         try:
             while not self._market_data_resync_stop.is_set():
                 try:
@@ -2594,8 +2688,42 @@ class AccountDataService:
                     snapshot_map = dict(self._positions_by_symbol)
                 if not snapshot_map:
                     continue
+                now_monotonic = time.monotonic()
+                stale_symbols: set[str] = set()
+                async with self._price_state_lock:
+                    for symbol, snapshots in snapshot_map.items():
+                        marks = [
+                            self._latest_price_updated_at[price_key]
+                            for snapshot in snapshots
+                            for price_key in self._price_cache_keys_for_snapshot(snapshot)
+                            if price_key in self._latest_price_updated_at
+                        ]
+                        if marks and now_monotonic - max(marks) <= stale_after:
+                            self._market_data_stale_recovery_at.pop(symbol, None)
+                            continue
+                        record = self._market_data_subscriptions.get(symbol)
+                        if not marks and record is not None:
+                            requested_age = max(
+                                0.0,
+                                (_now() - record.requested_at).total_seconds(),
+                            )
+                            if requested_age <= stale_after:
+                                continue
+                        last_recovery = self._market_data_stale_recovery_at.get(symbol)
+                        if (
+                            last_recovery is not None
+                            and now_monotonic - last_recovery < stale_after
+                        ):
+                            continue
+                        self._market_data_stale_recovery_at[symbol] = now_monotonic
+                        stale_symbols.add(symbol)
+                if not stale_symbols:
+                    continue
                 try:
-                    await self._sync_market_data_subscriptions(snapshot_map)
+                    await self._sync_market_data_subscriptions(
+                        snapshot_map,
+                        recover_stale_symbols=stale_symbols,
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception:

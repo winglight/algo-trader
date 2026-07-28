@@ -194,6 +194,7 @@ class _AlwaysReadyMarketDataHelper:
     def __init__(self) -> None:
         self.ensure_calls = 0
         self.release_calls = 0
+        self.fetch_price_calls = 0
         self.ensure_requests: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
     async def ensure_subscription(self, *args, **kwargs) -> SubscriptionEnsureResult:
@@ -209,6 +210,16 @@ class _AlwaysReadyMarketDataHelper:
 
     async def release_subscription(self, *args, **kwargs) -> None:
         self.release_calls += 1
+
+    async def fetch_latest_price(self, **kwargs) -> dict[str, object]:
+        self.fetch_price_calls += 1
+        return {
+            "subscription_id": kwargs.get("subscription_id") or kwargs["symbol"],
+            "symbol": kwargs["symbol"],
+            "contract_id": 1,
+            "price": 5050.25,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        }
 
 
 class _CapturingPubSub:
@@ -380,6 +391,96 @@ def test_account_releases_latest_price_subscription_when_market_closes() -> None
         assert helper.ensure_calls == 1
         assert helper.release_calls == 1
         assert service.get_market_data_subscriptions()["count"] == 0
+
+    asyncio.run(_run())
+
+
+def test_account_subscription_recovery_is_driven_by_price_staleness() -> None:
+    async def _run() -> None:
+        helper = _AlwaysReadyMarketDataHelper()
+        service = AccountDataService(
+            AccountServiceSettings(market_data_stale_after_seconds=0.1),
+            ib_client_factory=None,
+        )
+        service.configure_market_data_helper(helper, owner_id="account-service")
+        service._market_data_subscription_open = lambda *_args, **_kwargs: (True, None)  # type: ignore[method-assign]
+        position = PositionSnapshot(
+            account="DU123456",
+            contract_id=1,
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+            position=0.0,
+            avg_cost=0.0,
+            price_scale=1.0,
+            price_scale_source="test",
+            local_symbol="MNQU6",
+        )
+
+        await service._sync_price_state((position,))
+        assert helper.ensure_calls == 1
+        service._start_market_data_resync_loop()
+
+        for price in (5000.0, 5000.25, 5000.5, 5000.75):
+            await service._apply_price_update(
+                "MNQ",
+                {
+                    "symbol": "MNQ",
+                    "contract_id": 1,
+                    "local_symbol": "MNQU6",
+                    "price": price,
+                },
+            )
+            await asyncio.sleep(0.04)
+
+        assert helper.ensure_calls == 1
+
+        await asyncio.sleep(0.14)
+
+        assert helper.ensure_calls == 2
+        assert helper.ensure_requests[-1][1]["replay_cached_request"] is True
+        await service.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_explicit_position_refresh_forces_one_latest_price_snapshot() -> None:
+    async def _run() -> None:
+        helper = _AlwaysReadyMarketDataHelper()
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        service.configure_market_data_helper(helper, owner_id="account-service")
+        service._market_data_subscription_open = lambda *_args, **_kwargs: (True, None)  # type: ignore[method-assign]
+        account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={},
+            metrics={},
+            updated_at=datetime.now(timezone.utc),
+        )
+        position = PositionSnapshot(
+            account="DU123456",
+            contract_id=1,
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+            position=0.0,
+            avg_cost=0.0,
+            price_scale=1.0,
+            price_scale_source="test",
+        )
+
+        positions = await service._apply_position_snapshot(
+            account,
+            (position,),
+            refresh_stale_tickers=True,
+            publish=False,
+        )
+
+        assert helper.fetch_price_calls == 1
+        assert positions[0].mark_price == 5050.25
+        await service.shutdown()
 
     asyncio.run(_run())
 
