@@ -1094,6 +1094,9 @@ class _FakeRedisClient:
             stop = end + 1
         return values[start:stop]
 
+    async def expire(self, _key: str, _seconds: int):
+        return True
+
 
 class _FakeRedisManager:
     def __init__(self, lists: dict[str, list[dict[str, object]]] | None = None) -> None:
@@ -1549,7 +1552,7 @@ async def test_build_workflow_runtime_inputs_keeps_last_closed_higher_timeframe_
 
 
 @pytest.mark.asyncio
-async def test_build_workflow_runtime_inputs_accepts_current_daily_cache_timestamp() -> None:
+async def test_build_workflow_runtime_inputs_uses_latest_closed_daily_boundary() -> None:
     now = datetime(2026, 7, 9, 13, 40, tzinfo=timezone.utc)
     cache_key = history_cache_bar_key("MNQ", "bar_1d")
     redis_manager = _FakeRedisManager(
@@ -1567,6 +1570,7 @@ async def test_build_workflow_runtime_inputs_accepts_current_daily_cache_timesta
                 {
                     "timestamp": "2026-07-08T04:00:00+00:00",
                     "time": "2026-07-08T04:00:00+00:00",
+                    "start": "2026-07-08T00:00:00+00:00",
                     "end": "2026-07-09T00:00:00+00:00",
                     "is_closed": True,
                     "open": 29387.0,
@@ -1578,6 +1582,9 @@ async def test_build_workflow_runtime_inputs_accepts_current_daily_cache_timesta
                 {
                     "timestamp": "2026-07-09T04:00:00+00:00",
                     "time": "2026-07-09T04:00:00+00:00",
+                    "start": "2026-07-09T00:00:00+00:00",
+                    "end": "2026-07-10T00:00:00+00:00",
+                    "is_closed": True,
                     "open": 29410.0,
                     "high": 29582.5,
                     "low": 29395.0,
@@ -1605,7 +1612,14 @@ async def test_build_workflow_runtime_inputs_accepts_current_daily_cache_timesta
         end_at=now,
     )
 
-    assert inputs["mnq_1d_bars"][-1]["timestamp"] == "2026-07-09T04:00:00+00:00"
+    assert inputs["mnq_1d_bars"][-1]["timestamp"] == "2026-07-08T04:00:00+00:00"
+    assert (
+        service._latest_closed_workflow_bar_end(
+            inputs["mnq_1d_bars"],
+            timeframe="1d",
+        )
+        == datetime(2026, 7, 9, 0, 0, tzinfo=timezone.utc)
+    )
 
 
 @pytest.mark.asyncio
