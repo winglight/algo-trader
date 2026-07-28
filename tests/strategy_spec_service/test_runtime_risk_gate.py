@@ -3323,6 +3323,66 @@ async def test_runtime_records_processed_timestamps_from_workflow_node_outputs()
 
 
 @pytest.mark.asyncio
+async def test_runtime_records_newer_node_output_over_stale_workflow_input() -> None:
+    deployment = {
+        "deployment_id": 53,
+        "runtime_state": {},
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    service = StrategySpecService(repository=repository)
+    workflow = SimpleNamespace(
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="1h"),
+        nodes=[
+            SimpleNamespace(
+                node_id="mnq_1h_bars",
+                type="source.market_bars",
+                config={"symbol": "MNQ", "timeframe": "1h"},
+            )
+        ],
+    )
+
+    updated = await service._record_processed_workflow_bars(
+        deployment,
+        workflow=workflow,  # type: ignore[arg-type]
+        workflow_inputs={
+            "mnq_1h_bars": [
+                {
+                    "timestamp": "2026-05-19T07:00:00+00:00",
+                    "end": "2026-05-19T08:00:00+00:00",
+                    "is_closed": True,
+                }
+            ]
+        },
+        workflow_node_runs=[
+            SimpleNamespace(
+                node_id="mnq_1h_bars",
+                output={
+                    "bars": [
+                        {
+                            "timestamp": "2026-05-19T08:00:00+00:00",
+                            "end": "2026-05-19T09:00:00+00:00",
+                            "is_closed": True,
+                        }
+                    ]
+                },
+            )
+        ],
+    )
+
+    assert updated["runtime_state"]["lastProcessedBarTimestamps"] == {
+        "MNQ|bar_1h": "2026-05-19T09:00:00+00:00",
+    }
+
+
+@pytest.mark.asyncio
 async def test_runtime_loop_does_not_synthesize_missing_next_bar_from_previous_bar() -> None:
     deployment = {
         "deployment_id": 36,

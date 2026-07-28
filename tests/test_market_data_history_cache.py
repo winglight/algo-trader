@@ -112,9 +112,9 @@ def test_history_cache_normalise_preserves_bar_close_metadata() -> None:
 def test_history_cache_ttl_is_bounded_by_strategy_window_policy() -> None:
     manager = HistoryCacheManager(redis_manager=None, ttl_seconds=1)
 
-    assert manager._ttl_for_timeframe("bar_5m") == 7 * 24 * 60 * 60
-    assert manager._ttl_for_timeframe("bar_1d") == 7 * 24 * 60 * 60
-    assert manager._ttl_for_timeframe("bar_1w") == 21 * 24 * 60 * 60
+    assert manager._ttl_for_timeframe("bar_5m") == 30 * 24 * 60 * 60
+    assert manager._ttl_for_timeframe("bar_1d") == 30 * 24 * 60 * 60
+    assert manager._ttl_for_timeframe("bar_1w") == 30 * 24 * 60 * 60
     assert manager._ttl_for_timeframe("bar_1mo") == 30 * 24 * 60 * 60
 
 
@@ -197,6 +197,51 @@ async def test_history_cache_sync_can_skip_warm_probe() -> None:
     assert calls == []
     assert manager._tasks == set()
     assert redis_bar_key("MNQ", "bar_5m") not in redis.lists
+
+
+@pytest.mark.asyncio
+async def test_overlapping_range_targets_share_active_warm_task() -> None:
+    redis = _FakeRedis()
+    manager = HistoryCacheManager(redis_manager=_FakeRedisManager(redis), fetcher=None)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[tuple[str, str]] = []
+
+    async def _warm(symbol: str, timeframe: str) -> None:
+        calls.append((symbol, timeframe))
+        started.set()
+        await release.wait()
+
+    manager._warm_target = _warm  # type: ignore[method-assign]
+    first = HistoryCacheTarget(
+        symbol="MNQ",
+        timeframe="bar_5m",
+        metadata={
+            "startTime": "2026-01-01T00:00:00+00:00",
+            "endTime": "2026-01-10T00:00:00+00:00",
+        },
+    )
+    second = HistoryCacheTarget(
+        symbol="MNQ",
+        timeframe="bar_5m",
+        metadata={
+            "startTime": "2026-01-05T00:00:00+00:00",
+            "endTime": "2026-01-20T00:00:00+00:00",
+        },
+    )
+
+    await manager.sync_targets([first], owner_id="run:1")
+    await started.wait()
+    await manager.sync_targets([second], owner_id="run:2")
+    release.set()
+    await asyncio.gather(*list(manager._tasks))
+
+    assert calls == [("MNQ", "bar_5m")]
+    start, end = await manager._desired_range(
+        redis, symbol="MNQ", timeframe="bar_5m"
+    )
+    assert start is not None and start.isoformat() == "2026-01-01T00:00:00+00:00"
+    assert end is not None and end.isoformat() == "2026-01-20T00:00:00+00:00"
 
 
 @pytest.mark.asyncio

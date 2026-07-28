@@ -792,6 +792,66 @@ def test_recoverable_subscription_ignores_stale_history_when_subscriber_is_curre
     assert recoverable == []
 
 
+def test_empty_push_with_expired_daily_history_forces_restart_and_bypasses_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime(2026, 7, 21, 14, 0, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    deployment = {
+        "deployment_id": 8,
+        "status": "running",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1d",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_1d": {
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "subscribed_at": (now - timedelta(hours=2)).isoformat(),
+                    "pushed_at": None,
+                }
+            ],
+        }
+    }
+    history_snapshots = {
+        "MNQ|bar_1d": {
+            "count": 300,
+            "lastBarAt": (now - timedelta(days=3)).isoformat(),
+        }
+    }
+    queued: list[dict[str, bool]] = []
+
+    def _queue(_deployment, **kwargs):
+        queued.append(dict(kwargs))
+        return "queued"
+
+    service._queue_market_data_subscription_recovery = _queue  # type: ignore[method-assign]
+
+    result = service._trigger_missing_historical_bars_recovery(
+        deployment,
+        snapshots=snapshots,
+        history_snapshots=history_snapshots,
+    )
+    recoverable = service._recoverable_market_data_subscription_bindings(
+        deployment,
+        subscription_bindings=list(deployment["subscription_bindings"]),
+        snapshots=snapshots,
+        history_snapshots=history_snapshots,
+    )
+
+    assert result == "queued"
+    assert recoverable == deployment["subscription_bindings"]
+    assert queued == [{"bypass_cooldown": True, "force_existing": True}]
+
+
 def test_open_newer_hour_bar_does_not_make_processed_subscription_stale(monkeypatch: pytest.MonkeyPatch) -> None:
     service = StrategySpecService(market_data_client=object())
     now = datetime(2026, 7, 10, 15, 20, tzinfo=timezone.utc)

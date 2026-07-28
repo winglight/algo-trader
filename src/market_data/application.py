@@ -451,6 +451,14 @@ def create_app(
         if history_cache_manager is None:
             history_cache_manager = HistoryCacheManager(
                 redis_manager=active_redis_manager,
+                max_bars=getattr(
+                    market_settings, "redis_bar_cache_max_records", None
+                )
+                or 500_000,
+                ttl_seconds=getattr(
+                    market_settings, "redis_cache_ttl_seconds", None
+                )
+                or 2_592_000,
                 fetcher=market_service.fetch_direct_bars,
             )
             resources.history_cache_manager = history_cache_manager
