@@ -948,6 +948,99 @@ def test_open_newer_bar_does_not_hide_older_unprocessed_closed_bars() -> None:
     )
 
 
+def test_recent_live_push_has_processing_grace_before_marking_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime(2026, 7, 28, 2, 0, 12, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    processed_at = datetime(2026, 7, 28, 1, 55, tzinfo=timezone.utc)
+    pushed_at = datetime(2026, 7, 28, 2, 0, tzinfo=timezone.utc)
+    deployment = {
+        "deployment_id": 8,
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_5m": processed_at.isoformat(),
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+    }
+
+    summaries = service._build_live_subscription_summaries(
+        deployment,
+        snapshots={
+            "MNQ|bar_5m": {
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:8",
+                        "pushed_at": pushed_at.isoformat(),
+                    }
+                ]
+            }
+        },
+    )
+
+    assert summaries[0]["event_name"] == "subscription.active"
+    assert summaries[0]["payload"]["status"] == "active"
+    assert summaries[0]["payload"]["processedUpdateDue"] is False
+    assert summaries[0]["payload"]["processingGraceActive"] is True
+    assert summaries[0]["payload"]["reasonCode"] is None
+    assert summaries[0]["payload"]["reason"] is None
+
+
+def test_unprocessed_live_push_is_marked_stale_after_processing_grace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime(2026, 7, 28, 2, 0, 45, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    processed_at = datetime(2026, 7, 28, 1, 55, tzinfo=timezone.utc)
+    pushed_at = datetime(2026, 7, 28, 2, 0, tzinfo=timezone.utc)
+    deployment = {
+        "deployment_id": 8,
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_5m": processed_at.isoformat(),
+            }
+        },
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+    }
+
+    summaries = service._build_live_subscription_summaries(
+        deployment,
+        snapshots={
+            "MNQ|bar_5m": {
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:8",
+                        "pushed_at": pushed_at.isoformat(),
+                    }
+                ]
+            }
+        },
+    )
+
+    assert summaries[0]["event_name"] == "subscription.stale"
+    assert summaries[0]["payload"]["status"] == "stale"
+    assert summaries[0]["payload"]["processedUpdateDue"] is True
+    assert summaries[0]["payload"]["processingGraceActive"] is False
+    assert summaries[0]["payload"]["reasonCode"] == "live_push_unprocessed"
+
+
 def test_subscription_summary_clamps_processed_time_to_binding_latest_bar() -> None:
     service = StrategySpecService(market_data_client=object())
     now = datetime(2026, 6, 30, 10, 45, tzinfo=timezone.utc)

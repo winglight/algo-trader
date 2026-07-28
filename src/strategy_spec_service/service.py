@@ -145,6 +145,7 @@ _MARKET_DATA_SUBSCRIPTION_RECOVERY_MIN_SECONDS = 60.0
 _MARKET_DATA_SUBSCRIPTION_RECOVERY_MAX_SECONDS = 900.0
 _MARKET_DATA_SUBSCRIPTION_RECOVERY_INTERVAL_FACTOR = 0.6
 _UNPROCESSED_LIVE_PUSH_RUNTIME_RECOVERY_COOLDOWN_SECONDS = 30.0
+_LIVE_PUSH_PROCESSING_GRACE_SECONDS = 30.0
 _SUBSCRIPTION_RECOVERY_STATE_KEY = "subscriptionRecovery"
 _SUBSCRIPTION_RECOVERY_NONE = "none"
 _SUBSCRIPTION_RECOVERY_QUEUED = "queued"
@@ -3291,27 +3292,51 @@ class StrategySpecService:
         for bar in bars:
             if not isinstance(bar, Mapping):
                 continue
-            if bar.get("is_closed") is False:
-                continue
-            timestamp_at = self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
-            end_at = self._parse_utc_datetime(bar.get("end"))
-            if timestamp_at is None:
-                continue
-            inferred_end_at = False
+            end_at = self._closed_workflow_bar_end(
+                bar,
+                timeframe=timeframe,
+                now=now,
+                interval=interval,
+            )
             if end_at is None:
-                # Workflow/query bar payloads use the bar-open timestamp and
-                # do not always carry an explicit end.  Persisting the open as
-                # the processed watermark leaves every non-primary timeframe
-                # one interval behind even though its node just completed.
-                end_at = timestamp_at + interval
-                inferred_end_at = True
-            if end_at > now:
-                continue
-            if not inferred_end_at and timestamp_at + interval != end_at:
                 continue
             if latest_end_at is None or end_at > latest_end_at:
                 latest_end_at = end_at
         return latest_end_at
+
+    def _closed_workflow_bar_end(
+        self,
+        bar: Mapping[str, Any],
+        *,
+        timeframe: str,
+        now: datetime,
+        interval: timedelta | None = None,
+    ) -> datetime | None:
+        if bar.get("is_closed") is False:
+            return None
+        resolved_interval = interval or self._timeframe_interval_delta(timeframe)
+        if resolved_interval is None:
+            return None
+        timestamp_at = self._parse_utc_datetime(bar.get("timestamp") or bar.get("time"))
+        start_at = self._parse_utc_datetime(bar.get("start"))
+        end_at = self._parse_utc_datetime(bar.get("end"))
+        boundary_start_at = start_at or timestamp_at
+        if boundary_start_at is None:
+            return None
+        if end_at is None:
+            # Workflow/query payloads normally use the bar-open timestamp and
+            # do not always carry an explicit end.
+            end_at = boundary_start_at + resolved_interval
+        elif boundary_start_at + resolved_interval != end_at:
+            return None
+        normalized_now = (
+            now.replace(tzinfo=timezone.utc)
+            if now.tzinfo is None
+            else now.astimezone(timezone.utc)
+        )
+        if end_at > normalized_now:
+            return None
+        return end_at
 
     async def _record_bootstrap_evaluated(
         self,
@@ -4400,8 +4425,10 @@ class StrategySpecService:
                         symbol=symbol,
                         timeframe=timeframe,
                         start=start,
-                        end=end,
-                        limit=lookback_bars,
+                        # IB daily bars can carry a provider timestamp later
+                        # than their explicit close boundary. Read the cache
+                        # tail first, then filter by the actual bar close.
+                        limit=lookback_bars + 2,
                     ),
                     timeout=_WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS,
                 )
@@ -4439,6 +4466,19 @@ class StrategySpecService:
             config = dict(getattr(node, "config", None) or {}) if node is not None else {}
             timeframe = str(config.get("timeframe") or default_timeframe or "").strip()
             if timeframe:
+                bars = [
+                    dict(bar)
+                    for bar in bars
+                    if isinstance(bar, Mapping)
+                    and self._closed_workflow_bar_end(
+                        bar,
+                        timeframe=timeframe,
+                        now=end,
+                    )
+                    is not None
+                ]
+                if not bars:
+                    continue
                 latest_end_at = self._latest_closed_workflow_bar_end(
                     bars,
                     timeframe=_normalize_runtime_timeframe(timeframe) or timeframe,
@@ -8852,6 +8892,20 @@ class StrategySpecService:
                     cached_history if isinstance(cached_history, Mapping) else None
                 ),
             )
+            processing_grace_active = (
+                stream == "bars"
+                and latest_bar_at is None
+                and pushed_at is not None
+                and processed_at is not None
+                and pushed_at > processed_at
+                and (
+                    (interval := self._timeframe_interval_delta(timeframe or ""))
+                    is not None
+                    and pushed_at - processed_at <= interval
+                )
+                and (now_utc - pushed_at).total_seconds()
+                < _LIVE_PUSH_PROCESSING_GRACE_SECONDS
+            )
             # A processing alert must compare the processed closed bar with
             # the latest closed bar, not with wall-clock time.  Between bar
             # closes (and during delayed broker pushes) a successfully
@@ -8877,6 +8931,7 @@ class StrategySpecService:
                     )
                 )
                 and not open_newer_bar_pending
+                and not processing_grace_active
             )
             history_update_due = self._history_snapshot_update_due(
                 binding,
@@ -8960,7 +9015,9 @@ class StrategySpecService:
             effective_recovery_status = recovery_status
             if status == "active" and recovery_status != _SUBSCRIPTION_RECOVERY_RECOVERED:
                 effective_recovery_status = _SUBSCRIPTION_RECOVERY_NONE
+            reason_code: str | None = None
             if stream == "bars" and not market_open:
+                reason_code = "market_closed"
                 next_open_text = next_market_open_at.isoformat() if next_market_open_at else "unknown"
                 reason = (
                     f"{timeframe or 'bars'} 市场当前关闭，订阅延迟检查已暂停；"
@@ -8977,7 +9034,17 @@ class StrategySpecService:
                     update_due=source_update_due or processed_update_due,
                     recovery_status=effective_recovery_status,
                 )
+                if reason is not None:
+                    if not snapshots_available:
+                        reason_code = "snapshot_unavailable"
+                    elif snapshot is None:
+                        reason_code = "subscription_missing"
+                    elif historical_count <= 0 and not has_live_push:
+                        reason_code = "history_unavailable_no_push"
+                    elif historical_count > 0 and not has_live_push:
+                        reason_code = "history_loaded_no_push"
             if reason is None and stream == "bars" and history_update_due:
+                reason_code = "history_cache_stale"
                 last_bar_at = (
                     cached_history.get("lastBarAt")
                     if isinstance(cached_history, Mapping)
@@ -8994,6 +9061,7 @@ class StrategySpecService:
                 and processed_latest_bar_pending
                 and has_live_push
             ):
+                reason_code = "live_push_unprocessed"
                 reason = (
                     f"{timeframe or 'bars'} 已收到 market-data 实时 push，"
                     "但 deployment 尚未处理到最新 bar；系统会唤醒运行循环补跑。"
@@ -9046,6 +9114,7 @@ class StrategySpecService:
                         "processedUpdateDue": processed_latest_bar_pending,
                         "historyUpdateDue": history_update_due,
                         "openNewerBarPending": open_newer_bar_pending,
+                        "processingGraceActive": processing_grace_active,
                         "marketOpen": market_open if stream == "bars" else None,
                         "nextMarketOpenAt": (
                             next_market_open_at.isoformat()
@@ -9053,6 +9122,7 @@ class StrategySpecService:
                             else None
                         ),
                         "status": status,
+                        "reasonCode": reason_code,
                         "reason": reason,
                         "recoveryStatus": effective_recovery_status,
                         "recoveryReason": (
@@ -9951,6 +10021,8 @@ class StrategySpecService:
                 "last_pushed_at",
                 "processedUpdateDue",
                 "processed_update_due",
+                "processingGraceActive",
+                "processing_grace_active",
                 "pushedAt",
                 "pushed_at",
                 "recoveryMessage",
@@ -9960,6 +10032,8 @@ class StrategySpecService:
                 "recoveryUpdatedAt",
                 "refreshedAt",
                 "refreshed_at",
+                "reasonCode",
+                "reason_code",
                 "stalenessSeconds",
                 "staleness_seconds",
                 "stream",
