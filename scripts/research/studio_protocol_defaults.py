@@ -249,33 +249,21 @@ def build_order_spec(*, symbols: Iterable[str]) -> dict[str, Any]:
 
 
 def build_simulation_spec(*, symbols: Iterable[str], timeframe: str) -> dict[str, Any]:
+    # Symbols, timeframes, execution costs, slippage, and runtime-spec stages
+    # belong to the Simulation run request. The workflow spec only carries
+    # defaults that are consumed by Studio optimization or the shared
+    # pre-order runtime guard.
+    del symbols, timeframe
     return {
+        "schemaVersion": "simulation.v2",
         "enabled": True,
-        "defaultProfileId": "default_historical_replay",
-        "profiles": [
-            {
-                "profileId": "default_historical_replay",
-                "name": "Default Historical Replay",
-                "simulationType": "HISTORICAL_REPLAY",
-                "dataSource": {
-                    "type": "HISTORICAL_BARS",
-                    "subscriptionRefs": [
-                        {"symbol": symbol, "stream": "bars", "timeframe": timeframe}
-                        for symbol in [str(item).strip().upper() for item in symbols if str(item).strip()]
-                    ],
-                    "lookbackDays": 60,
-                },
-                "executionModel": {
-                    "fillModel": "NEXT_BAR_OPEN",
-                    "slippageModel": "FIXED_TICKS",
-                    "fixedSlippageTicks": 1,
-                    "commissionModel": "IBKR_DEFAULT",
-                },
-                "riskModel": {"useRiskSpec": True},
-                "exitModel": {"useEESpec": True},
-                "orderModel": {"useOrderSpec": True},
-            }
-        ],
+        "targets": {},
+        "runtime": {
+            "enabled": True,
+            "mode": "shadow",
+            "thresholds": {},
+            "degrade": {},
+        },
     }
 
 
