@@ -1470,6 +1470,10 @@ async def get_latest_price(
         True,
         description="Request a broker snapshot when no cached latest price is available",
     ),
+    force_refresh: bool = Query(
+        False,
+        description="Actively request a fresh broker price instead of returning cached data.",
+    ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
     subscription_id_value = (
@@ -1489,7 +1493,7 @@ async def get_latest_price(
         if subscription_id_value:
             latest = await service.get_latest_price(
                 subscription_id_value,
-                force_refresh=False,
+                force_refresh=force_refresh,
                 snapshot=snapshot,
             )
             if latest is None and snapshot:

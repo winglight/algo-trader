@@ -256,6 +256,36 @@ async def test_ensure_subscription_reuses_cached_source_without_extra_reference(
 
 
 @pytest.mark.asyncio
+async def test_ensure_subscription_replays_cached_request_only_when_explicitly_asked() -> None:
+    bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
+    client = _TickerClient()
+    bootstrapper._client = client  # type: ignore[assignment]
+
+    first = await bootstrapper.ensure_subscription(
+        owner_id="account-service",
+        symbol="M2K",
+        timeframe=None,
+        source="account-service",
+        streams=("latest_price",),
+    )
+    second = await bootstrapper.ensure_subscription(
+        owner_id="account-service",
+        symbol="M2K",
+        timeframe=None,
+        source="account-service",
+        streams=("latest_price",),
+        replay_cached_request=True,
+    )
+
+    key = _SubscriptionKey(owner_id="account-service", symbol="M2K", timeframe=None)
+    assert first.success is True
+    assert second.success is True
+    assert second.attempts == 1
+    assert client.start_calls == ["account-service", "account-service"]
+    assert bootstrapper._subscriptions[key].count == 1
+
+
+@pytest.mark.asyncio
 async def test_ensure_subscription_force_restart_replays_cached_source_without_extra_reference() -> None:
     bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
     client = _TickerClient()

@@ -90,7 +90,7 @@ _SYSTEM_NOTIFICATION_REDIS_KEY = "notifications:system"
 _SYSTEM_NOTIFICATION_EVENT_CHANNEL = "notifications"
 _SYSTEM_NOTIFICATION_TTL_SECONDS = 24 * 60 * 60
 _SYSTEM_NOTIFICATION_MAX_SIZE = 500
-_LATEST_PRICE_BAR_TIMEFRAME = "bar_1s"
+_LATEST_PRICE_BAR_TIMEFRAME = "bar_5s"
 
 
 @dataclass(slots=True)
@@ -829,7 +829,7 @@ def _build_latest_price_payload_from_bar(
         "timestamp": bar.get("end") or bar.get("timestamp") or payload.get("timestamp"),
         "observed_at": (observed_at or datetime.now(UTC)).isoformat(),
         "price": price,
-        "price_source": "bar_close_1s" if price is not None else None,
+        "price_source": "bar_close_5s" if price is not None else None,
         "bid": None,
         "ask": None,
         "last": price,
@@ -847,7 +847,7 @@ def _build_latest_price_payload_from_bar(
 
 def _latest_price_bar_config(config: MarketDataSubscription) -> MarketDataSubscription:
     metadata = dict(config.metadata or {})
-    metadata.setdefault("latest_price_source", "bar_close_1s")
+    metadata.setdefault("latest_price_source", "bar_close_5s")
     return replace(
         config,
         enable_bars=True,
@@ -897,14 +897,11 @@ def _latest_price_effective_staleness_seconds(
         return None
     observed_at = _parse_iso_timestamp(payload.get("observed_at"))
     source_timestamp = _parse_iso_timestamp(payload.get("timestamp"))
-    candidates: list[float] = []
     if observed_at is not None:
-        candidates.append(max(0.0, (now - observed_at).total_seconds()))
+        return max(0.0, (now - observed_at).total_seconds())
     if source_timestamp is not None:
-        candidates.append(max(0.0, (now - source_timestamp).total_seconds()))
-    if not candidates:
-        return None
-    return max(candidates)
+        return max(0.0, (now - source_timestamp).total_seconds())
+    return None
 
 
 def _normalise_error_text(value: Any) -> str:
@@ -1369,11 +1366,6 @@ class SubscriptionFeatureState:
         )
         name = _derive_owner_name(owner_id, metadata_mapping) or owner_id
         source = _derive_attachment_source(owner_id, metadata_mapping, name)
-        explicit_source_provided = False
-        for key in ("source", "strategy_id", "strategyId", "strategyID"):
-            if _normalise_string(metadata_mapping.get(key)):
-                explicit_source_provided = True
-                break
         timeframe_hint = _normalise_string(
             metadata_mapping.get("timeframe")
             or metadata_mapping.get("bar_timeframe")
@@ -1382,20 +1374,17 @@ class SubscriptionFeatureState:
             or getattr(config, "timeframe", None)
         )
         target_index: int | None = None
-        if explicit_source_provided and source is not None:
-            for index in range(len(self._references) - 1, -1, -1):
-                candidate = self._references[index]
-                if candidate.owner_id != owner_id:
-                    continue
-                if _normalise_string(candidate.source) != _normalise_string(source):
-                    continue
-                if bool(config.enable_bars):
-                    candidate_timeframe = candidate.timeframe
-                    if timeframe_hint or candidate_timeframe:
-                        if candidate_timeframe != timeframe_hint:
-                            continue
-                    target_index = index
-                    break
+        for index in range(len(self._references) - 1, -1, -1):
+            candidate = self._references[index]
+            if candidate.owner_id != owner_id:
+                continue
+            if bool(config.enable_bars):
+                candidate_timeframe = candidate.timeframe
+                if timeframe_hint or candidate_timeframe:
+                    if candidate_timeframe != timeframe_hint:
+                        continue
+            target_index = index
+            break
         if target_index is None:
             now = datetime.now(UTC)
             attachment = _OwnerAttachment(
@@ -2706,6 +2695,7 @@ class MarketDataService:
         self._stream_stale_log_marks: dict[str, dict[str, datetime]] = {}
         self._stream_deferred_log_marks: dict[str, dict[str, datetime]] = {}
         self._stream_stale_escalation_marks: dict[str, dict[str, datetime]] = {}
+        self._latest_price_snapshot_fallback_marks: dict[str, datetime] = {}
         self._stream_stale_restart_disabled_symbols = frozenset(
             str(symbol).strip().upper()
             for symbol in getattr(
@@ -3275,6 +3265,7 @@ class MarketDataService:
         owner_key = _normalise_owner_id(owner_id)
         subscription_id = config.subscription_id
         requested_bars = bool(config.enable_bars)
+        requested_latest_price = bool(config.enable_latest_price)
         if subscription_id in self._dom_unsupported:
             config.enable_dom = False
 
@@ -3392,6 +3383,15 @@ class MarketDataService:
                     self._subscription_owners[subscription_id] = baseline_owners
                     if force_restart:
                         plan_action = "restart"
+                    elif (
+                        not upgrade_features
+                        and requested_latest_price
+                        and self._latest_price_stream_needs_recovery(
+                            existing_handle,
+                            stale_after_seconds=10.0,
+                        )
+                    ):
+                        plan_action = "recover_stale_latest_price"
                     elif not upgrade_features and not metadata_changed:
                         self._ensure_handle_streams(existing_handle)
                         self._ensure_stream_watchdog()
@@ -3423,6 +3423,17 @@ class MarketDataService:
                 upgrade_handle,
                 start_bars="bars" not in upgrade_features,
             )
+            self._ensure_stream_watchdog()
+            return SubscriptionUpsertResult(
+                subscription_id=subscription_id,
+                created_new_stream=False,
+            )
+
+        if (
+            plan_action == "recover_stale_latest_price"
+            and upgrade_handle is not None
+        ):
+            await self._restart_stream(upgrade_handle, "latest_price")
             self._ensure_stream_watchdog()
             return SubscriptionUpsertResult(
                 subscription_id=subscription_id,
@@ -3548,6 +3559,31 @@ class MarketDataService:
         return SubscriptionUpsertResult(
             subscription_id=subscription_id,
             created_new_stream=created_new_stream,
+        )
+
+    def _latest_price_stream_needs_recovery(
+        self,
+        handle: _SubscriptionHandle,
+        *,
+        stale_after_seconds: float,
+    ) -> bool:
+        """Decide whether an idempotent start needs to repair the live stream."""
+
+        task = handle.ticker_task
+        if task is None or task.done():
+            return True
+        last_push = self._stream_push_marks.get(
+            handle.config.subscription_id,
+            {},
+        ).get("latest_price")
+        if last_push is not None:
+            return (
+                datetime.now(UTC) - last_push
+            ).total_seconds() > stale_after_seconds
+        started_at = handle.stream_started_at("latest_price")
+        return bool(
+            started_at is not None
+            and monotonic() - started_at > stale_after_seconds
         )
 
     async def remove_subscription(
@@ -3878,10 +3914,21 @@ class MarketDataService:
         force_refresh: bool = False,
         snapshot: bool | None = None,
     ) -> Mapping[str, Any] | None:
+        async with self._state_lock:
+            payload = self._latest_price.get(subscription_id)
+            cached_payload = dict(payload) if payload is not None else None
         if not force_refresh:
-            async with self._state_lock:
-                payload = self._latest_price.get(subscription_id)
-                return dict(payload) if payload is not None else None
+            return cached_payload
+        if cached_payload is not None:
+            observed_at = _parse_iso_timestamp(
+                cached_payload.get("observed_at")
+                or cached_payload.get("timestamp")
+            )
+            if (
+                observed_at is not None
+                and (datetime.now(UTC) - observed_at).total_seconds() <= 10.0
+            ):
+                return cached_payload
 
         config, is_active = await self._get_subscription_config(subscription_id)
         if config is None or not config.symbol:
@@ -5348,12 +5395,22 @@ class MarketDataService:
         if not isinstance(capabilities, Mapping):
             return False
         native = capabilities.get("native")
-        if not isinstance(native, Mapping):
-            return False
-        return (
-            str(native.get("latestPriceStream") or "").strip().lower()
+        if (
+            isinstance(native, Mapping)
+            and str(native.get("latestPriceStream") or "").strip().lower()
             == "realtime_price"
-        )
+        ):
+            return True
+        declared_streams = capabilities.get("market_data_streams")
+        if isinstance(declared_streams, Sequence) and not isinstance(
+            declared_streams,
+            (str, bytes, bytearray),
+        ):
+            return any(
+                str(stream or "").strip().lower() == "realtime_price"
+                for stream in declared_streams
+            )
+        return False
 
     async def _resubscribe_active_streams(self) -> None:
         """Restart all live subscriptions after an IB reconnect."""
@@ -7958,6 +8015,7 @@ class MarketDataService:
             while True:
                 await asyncio.sleep(self._watchdog_sleep_interval(interval))
                 await self._cleanup_expired_websocket_owners()
+                await self._publish_latest_price_heartbeats()
                 await self._check_stream_activity(timeout_seconds=timeout)
                 await self._cleanup_passive_records()
         except asyncio.CancelledError:
@@ -7973,6 +8031,47 @@ class MarketDataService:
             if any(bool(getattr(state, "latest_price", 0)) for state in owners.values()):
                 return True
         return False
+
+    async def _publish_latest_price_heartbeats(self) -> None:
+        """Keep subscribers informed while a live stream is healthy but unchanged."""
+
+        now = datetime.now(UTC)
+        heartbeat_interval = 5.0
+        pending: list[tuple[_SubscriptionHandle, dict[str, Any]]] = []
+        async with self._subscriptions_lock:
+            for subscription_id, handle in self._subscriptions.items():
+                if not bool(getattr(handle.config, "enable_latest_price", False)):
+                    continue
+                task = handle.ticker_task
+                if task is None or task.done():
+                    continue
+                last_push = self._stream_push_marks.get(subscription_id, {}).get(
+                    "latest_price"
+                )
+                if (
+                    last_push is not None
+                    and (now - last_push).total_seconds() < heartbeat_interval
+                ):
+                    continue
+                cached = self._latest_price.get(subscription_id)
+                if not isinstance(cached, Mapping):
+                    continue
+                payload = dict(cached)
+                payload["observed_at"] = now.isoformat()
+                payload["heartbeat"] = True
+                pending.append((handle, payload))
+
+        for handle, payload in pending:
+            async with self._state_lock:
+                self._latest_price[handle.config.subscription_id] = dict(payload)
+            await self._publish(
+                handle.config.latest_price_channel_name(self.settings),
+                payload,
+            )
+            await self._mark_stream_push(
+                handle.config.subscription_id,
+                "latest_price",
+            )
 
     async def _cleanup_expired_websocket_owners(self) -> None:
         ttl = getattr(self.settings, "websocket_owner_ttl_seconds", 90.0) or 0.0
@@ -8247,6 +8346,8 @@ class MarketDataService:
                                     **latest_price_details,
                                 },
                             )
+                        if await self._recover_stale_latest_price_from_snapshot(handle):
+                            continue
                     escalated = await self._escalate_persistent_stale_stream(
                         handle,
                         stream,
@@ -8334,6 +8435,82 @@ class MarketDataService:
         details["reason"] = reason
         details["staleness_seconds"] = round(staleness_seconds, 3) if staleness_seconds is not None else None
         return details
+
+    async def _recover_stale_latest_price_from_snapshot(
+        self,
+        handle: _SubscriptionHandle,
+    ) -> bool:
+        """Publish a one-shot price when the live latest-price stream is stale."""
+
+        config = handle.config
+        now = datetime.now(UTC)
+        retry_interval = max(
+            30.0,
+            float(
+                getattr(self.settings, "latest_price_max_delay_seconds", 60.0)
+                or 60.0
+            ),
+        )
+        last_attempt_at = self._latest_price_snapshot_fallback_marks.get(
+            config.subscription_id
+        )
+        if last_attempt_at is not None:
+            elapsed = max(0.0, (now - last_attempt_at).total_seconds())
+            if elapsed < retry_interval:
+                return True
+        self._latest_price_snapshot_fallback_marks[config.subscription_id] = now
+        try:
+            payload = await self._fetch_latest_price_snapshot(
+                config=config,
+                is_active=True,
+                symbol=config.symbol,
+                sec_type=config.sec_type,
+                exchange=config.exchange,
+                currency=config.currency,
+                local_symbol=config.local_symbol,
+            )
+        except Exception:
+            LOGGER.warning(
+                "Latest-price snapshot fallback failed for %s",
+                config.subscription_id,
+                exc_info=True,
+                extra={
+                    "event": "market.subscription.latest_price_snapshot_fallback_failed",
+                    "subscription_id": config.subscription_id,
+                    "symbol": config.symbol,
+                },
+            )
+            return False
+
+        price = payload.get("price") if isinstance(payload, Mapping) else None
+        if (
+            not isinstance(price, (int, float))
+            or not math.isfinite(float(price))
+            or float(price) <= 0.0
+        ):
+            return False
+
+        latest_price_payload = dict(payload)
+        await self._publish(
+            config.latest_price_channel_name(self.settings),
+            latest_price_payload,
+        )
+        await self._mark_stream_push(config.subscription_id, "latest_price")
+        attempts = self._stream_resubscribe_attempts.get(config.subscription_id)
+        if attempts is not None:
+            attempts.pop("latest_price", None)
+            if not attempts:
+                self._stream_resubscribe_attempts.pop(config.subscription_id, None)
+        LOGGER.info(
+            "market.subscription.latest_price_snapshot_fallback_recovered",
+            extra={
+                "event": "market.subscription.latest_price_snapshot_fallback_recovered",
+                "subscription_id": config.subscription_id,
+                "symbol": config.symbol,
+                "price": float(price),
+            },
+        )
+        return True
 
     def _active_streams_for_handle(
         self,
@@ -9447,9 +9624,56 @@ class MarketDataService:
                         "symbol": handle.config.symbol,
                         "stream": stream,
                         "attempts": attempt_number,
-                        "reason": "stream_only_recovery",
+                        "reason": "service_recovery_required",
                     },
                 )
+                competing_session = self._competing_live_session_snapshot()
+                if competing_session is not None:
+                    LOGGER.warning(
+                        "market.subscription.stream_restart_exhausted_competing_session",
+                        extra={
+                            "event": "market.subscription.stream_restart_exhausted_competing_session",
+                            "subscription_id": subscription_id,
+                            "symbol": handle.config.symbol,
+                            "stream": stream,
+                            "attempts": attempt_number,
+                            "competing_symbol": competing_session.get("symbol"),
+                        },
+                    )
+                    await self._restart_ib_gateway(
+                        reason="ib_market_data_recovery",
+                        details={
+                            "subscription_id": subscription_id,
+                            "symbol": handle.config.symbol,
+                            "stream": stream,
+                            "attempts": attempt_number,
+                            "source": "stream_watchdog",
+                            "competing_symbol": competing_session.get("symbol"),
+                            "competing_stream": competing_session.get("stream"),
+                        },
+                        reconnect_client=True,
+                    )
+                    return
+                invoked = await self._request_service_restart(
+                    reason="stream_restart_exhausted",
+                    details={
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "stream": stream,
+                        "attempts": attempt_number,
+                    },
+                )
+                if invoked:
+                    return
+                recent_service_restart = await self._has_recent_service_restart_attempt()
+                if recent_service_restart:
+                    await self._handle_ib_health_alert(
+                        RuntimeError(
+                            "stale stream persisted after recent market-data service restart "
+                            f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
+                        )
+                    )
+                    return
             else:
                 competing_session = self._competing_live_session_snapshot()
                 if competing_session is not None:
