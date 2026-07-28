@@ -7899,29 +7899,16 @@ class StrategySpecService:
     @classmethod
     def _summarize_simulation_spec(cls, spec: Mapping[str, Any] | None) -> list[str]:
         current = cls._mapping(spec)
-        profiles = cls._mapping_list(current.get("profiles"))
-        default_profile_id = str(current.get("defaultProfileId") or "")
-        first_profile = next(
-            (item for item in profiles if str(item.get("profileId") or "") == default_profile_id),
-            profiles[0] if profiles else {},
-        )
-        data_source = cls._mapping(first_profile.get("dataSource"))
-        execution_model = cls._mapping(first_profile.get("executionModel"))
-        risk_model = cls._mapping(first_profile.get("riskModel"))
-        exit_model = cls._mapping(first_profile.get("exitModel"))
-        order_model = cls._mapping(first_profile.get("orderModel"))
+        targets = cls._mapping(current.get("targets"))
+        runtime = cls._mapping(current.get("runtime"))
+        thresholds = cls._mapping(runtime.get("thresholds"))
         return [
             f"enabled {cls._runtime_rule_value(current.get('enabled', False))}",
-            f"mode {cls._runtime_rule_value(current.get('mode') or current.get('enforcementMode') or 'shadow')}",
-            f"default profile {cls._runtime_rule_value(current.get('defaultProfileId'))}",
-            f"profile {cls._runtime_rule_value(first_profile.get('name') or first_profile.get('profileId'))}",
-            f"type {cls._runtime_rule_value(first_profile.get('simulationType'))}",
-            f"data {cls._runtime_rule_value(data_source.get('type'))}",
-            f"fill {cls._runtime_rule_value(execution_model.get('fillModel'))}",
-            f"slippage {cls._runtime_rule_value(execution_model.get('slippageModel'))}",
-            f"risk {cls._runtime_rule_value(risk_model.get('useRiskSpec', False))}",
-            f"EE {cls._runtime_rule_value(exit_model.get('useEESpec', False))}",
-            f"order {cls._runtime_rule_value(order_model.get('useOrderSpec', False))}",
+            f"target signals/day {cls._runtime_rule_value(targets.get('targetSignalsPerDay'))}",
+            f"pre-order mode {cls._runtime_rule_value(runtime.get('mode') or 'shadow')}",
+            f"max p(loss) {cls._runtime_rule_value(thresholds.get('maxPLoss'))}",
+            f"min fill probability {cls._runtime_rule_value(thresholds.get('minFillProbability'))}",
+            f"max expected slippage {cls._runtime_rule_value(thresholds.get('maxExpectedSlippage'))}",
         ]
 
     @classmethod
