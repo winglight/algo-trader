@@ -789,11 +789,23 @@ class StrategySpecService:
             pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
             subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
             source_reference_at = pushed_at or subscribed_at
-            if self._bar_binding_update_due(
+            source_update_due = self._bar_binding_update_due(
                 binding,
                 reference_at=source_reference_at,
                 now=now,
-            ) and pushed_at is not None:
+            )
+            history_update_due = self._history_snapshot_update_due(
+                binding,
+                history_snapshot if isinstance(history_snapshot, Mapping) else None,
+                now=now,
+            )
+            if (
+                pushed_at is None
+                and history_update_due
+            ) or (
+                pushed_at is not None
+                and source_update_due
+            ):
                 recoverable.append(dict(binding))
         return recoverable
 
@@ -3199,12 +3211,15 @@ class StrategySpecService:
                 workflow_inputs.get(node.node_id),
                 node_run_outputs.get(node.node_id),
             ):
-                latest_end_at = self._latest_closed_workflow_bar_end(
+                candidate_end_at = self._latest_closed_workflow_bar_end(
                     bars_candidate,
                     timeframe=timeframe,
                 )
-                if latest_end_at is not None:
-                    break
+                if (
+                    candidate_end_at is not None
+                    and (latest_end_at is None or candidate_end_at > latest_end_at)
+                ):
+                    latest_end_at = candidate_end_at
             if latest_end_at is None:
                 continue
             for binding in bindings:
@@ -9280,6 +9295,7 @@ class StrategySpecService:
         if deployment_id <= 0:
             return _SUBSCRIPTION_RECOVERY_NONE
         owner_id = self._deployment_owner_id(deployment_id)
+        now = datetime.now(timezone.utc)
         for binding in list(deployment.get("subscription_bindings") or []):
             if not isinstance(binding, Mapping):
                 continue
@@ -9301,17 +9317,36 @@ class StrategySpecService:
                 continue
             pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
             subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
+            history = history_snapshots.get(subscription_id)
+            history_expired_without_push = (
+                pushed_at is None
+                and self._history_snapshot_update_due(
+                    binding,
+                    history if isinstance(history, Mapping) else None,
+                    now=now,
+                )
+            )
+            if history_expired_without_push:
+                return self._queue_market_data_subscription_recovery(
+                    deployment,
+                    bypass_cooldown=True,
+                    force_existing=True,
+                )
             if not self._bar_binding_update_due(
                 binding,
                 reference_at=pushed_at or subscribed_at,
-                now=datetime.now(timezone.utc),
+                now=now,
             ):
                 continue
-            history = history_snapshots.get(subscription_id)
             if (
                 pushed_at is None
                 and isinstance(history, Mapping)
                 and int(history.get("count") or 0) > 0
+                and not self._history_snapshot_update_due(
+                    binding,
+                    history,
+                    now=now,
+                )
             ):
                 continue
             return self._queue_market_data_subscription_recovery(deployment)

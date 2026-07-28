@@ -19,8 +19,9 @@ LOGGER = logging.getLogger(__name__)
 _TARGETS_HASH_KEY = "market:history_cache:targets"
 _STATUS_HASH_KEY = "market:history_cache:status"
 _BAR_KEY_PREFIX = "market:history_cache:bars"
-_DEFAULT_MAX_BARS = 1000
-_DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60
+_DEFAULT_MAX_BARS = 500_000
+_DEFAULT_RECENT_WARM_BARS = 1000
+_DEFAULT_TTL_SECONDS = 30 * 24 * 60 * 60
 _MAX_TTL_SECONDS = 30 * 24 * 60 * 60
 
 
@@ -61,6 +62,16 @@ def _parse_timestamp(value: Any) -> datetime | None:
             return None
         return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     return None
+
+
+def _requested_range(metadata: Any) -> tuple[datetime | None, datetime | None]:
+    if not isinstance(metadata, Mapping):
+        return None, None
+    start = _parse_timestamp(metadata.get("startTime") or metadata.get("start_time"))
+    end = _parse_timestamp(metadata.get("endTime") or metadata.get("end_time"))
+    if start is None or end is None or end < start:
+        return None, None
+    return start.astimezone(UTC), end.astimezone(UTC)
 
 
 def _timeframe_interval(timeframe: str) -> timedelta:
@@ -269,6 +280,29 @@ class HistoryCacheManager:
         existing = self._warm_tasks_by_key.get(key)
         if existing is not None and not existing.done():
             return False
+        requested_start, requested_end = _requested_range(target.metadata)
+        if requested_start is not None and requested_end is not None:
+            status_values = {
+                raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key): value
+                for raw_key, value in (await client.hgetall(_STATUS_HASH_KEY)).items()
+            }
+            raw_status = status_values.get(key)
+            if raw_status:
+                try:
+                    status = json.loads(raw_status)
+                except (TypeError, json.JSONDecodeError):
+                    status = {}
+                covered_start = _parse_timestamp(status.get("covered_start"))
+                covered_end = _parse_timestamp(status.get("covered_end"))
+                if (
+                    covered_start is not None
+                    and covered_end is not None
+                    and covered_start <= requested_start
+                    and covered_end >= requested_end
+                    and status.get("status") in {"ready", "empty"}
+                ):
+                    return False
+            return True
         try:
             bar_count = int(
                 await client.llen(redis_bar_key(target.symbol, target.timeframe)) or 0
@@ -346,6 +380,8 @@ class HistoryCacheManager:
             return []
         key = redis_bar_key(symbol, timeframe)
         payloads = await client.lrange(key, 0, -1)
+        if payloads:
+            await client.expire(key, self._ttl_for_timeframe(timeframe))
         start_utc = start.astimezone(UTC) if start and start.tzinfo else start.replace(tzinfo=UTC) if start else None
         end_utc = end.astimezone(UTC) if end and end.tzinfo else end.replace(tzinfo=UTC) if end else None
         bars: list[dict[str, Any]] = []
@@ -456,37 +492,87 @@ class HistoryCacheManager:
         if client is None:
             return
         async with self._lock:
-            now = datetime.now(UTC)
-            interval = _timeframe_interval(timeframe)
-            start = now - (interval * (self._max_bars + 5))
-            records: list[dict[str, Any]] = []
-            source = "broker"
-            if len(records) < self._max_bars and self._fetcher is not None:
-                try:
-                    fetched = await self._fetcher(symbol, timeframe=timeframe, start=start, end=now)
-                    records = _merge_bars(records, fetched, max_bars=self._max_bars, symbol=symbol)
-                except Exception as exc:
-                    await self._write_status(
-                        client,
-                        symbol=symbol,
-                        timeframe=timeframe,
-                        status="degraded",
-                        reason=str(exc),
-                        source=source,
-                        bars=len(records),
+            covered_start: datetime | None = None
+            covered_end: datetime | None = None
+            while True:
+                requested_start, requested_end = await self._desired_range(
+                    client, symbol=symbol, timeframe=timeframe
+                )
+                now = datetime.now(UTC)
+                start = requested_start or (
+                    now
+                    - (
+                        _timeframe_interval(timeframe)
+                        * (min(self._max_bars, _DEFAULT_RECENT_WARM_BARS) + 5)
                     )
+                )
+                end = requested_end or now
+                if (
+                    covered_start is not None
+                    and covered_end is not None
+                    and covered_start <= start
+                    and covered_end >= end
+                ):
                     return
+                records: list[dict[str, Any]] = []
+                source = "broker"
+                if self._fetcher is not None:
+                    try:
+                        fetched = await self._fetcher(
+                            symbol, timeframe=timeframe, start=start, end=end
+                        )
+                        records = _merge_bars(
+                            records,
+                            fetched,
+                            max_bars=self._max_bars,
+                            symbol=symbol,
+                        )
+                    except Exception as exc:
+                        await self._write_status(
+                            client,
+                            symbol=symbol,
+                            timeframe=timeframe,
+                            status="degraded",
+                            reason=str(exc),
+                            source=source,
+                            bars=len(records),
+                            covered_start=covered_start,
+                            covered_end=covered_end,
+                        )
+                        return
 
-            await self._write_bars(client, symbol=symbol, timeframe=timeframe, incoming=records)
-            await self._write_status(
-                client,
-                symbol=symbol,
-                timeframe=timeframe,
-                status="ready" if records else "empty",
-                reason=None,
-                source=source,
-                bars=len(records),
-            )
+                await self._write_bars(
+                    client, symbol=symbol, timeframe=timeframe, incoming=records
+                )
+                covered_start = (
+                    start
+                    if covered_start is None
+                    else min(covered_start, start)
+                )
+                covered_end = end if covered_end is None else max(covered_end, end)
+                await self._write_status(
+                    client,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    status="ready" if records else "empty",
+                    reason=None,
+                    source=source,
+                    bars=len(records),
+                    covered_start=covered_start,
+                    covered_end=covered_end,
+                )
+                latest_start, latest_end = await self._desired_range(
+                    client, symbol=symbol, timeframe=timeframe
+                )
+                if (
+                    latest_start is None
+                    or latest_end is None
+                    or (
+                        covered_start <= latest_start
+                        and covered_end >= latest_end
+                    )
+                ):
+                    return
 
     async def _write_bars(
         self,
@@ -525,12 +611,16 @@ class HistoryCacheManager:
         reason: str | None,
         source: str,
         bars: int,
+        covered_start: datetime | None = None,
+        covered_end: datetime | None = None,
     ) -> None:
         payload = {
             "status": status,
             "reason": reason,
             "source": source,
             "bars": bars,
+            "covered_start": covered_start.isoformat() if covered_start else None,
+            "covered_end": covered_end.isoformat() if covered_end else None,
             "updated_at": datetime.now(UTC).isoformat(),
         }
         await client.hset(
@@ -538,6 +628,29 @@ class HistoryCacheManager:
             target_key(symbol, timeframe),
             json.dumps(payload, separators=(",", ":")),
         )
+
+    async def _desired_range(
+        self,
+        client: Any,
+        *,
+        symbol: str,
+        timeframe: str,
+    ) -> tuple[datetime | None, datetime | None]:
+        targets = await self._load_targets(client)
+        payload = targets.get(target_key(symbol, timeframe), {})
+        starts: list[datetime] = []
+        ends: list[datetime] = []
+        owners = payload.get("owners")
+        if isinstance(owners, Mapping):
+            for owner in owners.values():
+                metadata = owner.get("metadata") if isinstance(owner, Mapping) else None
+                start, end = _requested_range(metadata)
+                if start is not None and end is not None:
+                    starts.append(start)
+                    ends.append(end)
+        if not starts or not ends:
+            return None, None
+        return min(starts), max(ends)
 
     async def _load_targets(self, client: Any) -> dict[str, dict[str, Any]]:
         raw = await client.hgetall(_TARGETS_HASH_KEY)
