@@ -435,6 +435,34 @@ async def test_spec_trailing_ignores_bar_extremes_from_before_position_open() ->
     assert decision["explanation"]["highWatermark"] == pytest.approx(28706.5)
 
 
+@pytest.mark.asyncio
+async def test_spec_hard_stop_ignores_market_snapshot_from_before_position_open() -> None:
+    opened_at = datetime(2026, 7, 28, 5, 40, 11, tzinfo=timezone.utc)
+    service = RiskService(
+        RiskServiceSettings(),
+        spec_runtime_registry=_fixed_points_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+
+    record, decision, trace_id = await service._evaluate_spec_exit_decision(
+        PositionRiskContext(
+            symbol="MNQ",
+            quantity=-1,
+            avg_cost=27891.25,
+            market_price=27994.75,
+            market_timestamp=datetime(2026, 7, 28, 5, 35, tzinfo=timezone.utc),
+            position_opened_at=opened_at,
+            market_timeframe="5m",
+            is_bar_close=True,
+            confirmed_timeframes=("5m",),
+        )
+    )
+
+    assert record is not None
+    assert trace_id is not None
+    assert decision is None
+
+
 def _semantic_take_profit_registry() -> SpecRiskRuntimeRegistry:
     registry = SpecRiskRuntimeRegistry()
     registry.register(

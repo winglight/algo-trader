@@ -42,7 +42,8 @@ Backtest:
 
 Simulation Runner:
 
-- Evaluates behavior of StrategySpec layers: signal, Risk, Exit Engine, Order Spec, and simulation profile.
+- Evaluates behavior of StrategySpec layers: signal, Risk, Exit Engine, and task-level simulation execution assumptions.
+- Never reads or applies workflow Order Spec; Order Spec is reserved for real trading.
 - Produces event-level diagnostics and recommended parameter changes.
 - Must explain which layer changed an outcome and why.
 - Must support runtime decision support using the same simulation contracts.
@@ -197,13 +198,12 @@ Outputs:
 - actual signal events stored in MariaDB;
 - signal metrics computed only from replayed events.
 
-### Phase 2: StrategySpec Risk/EE/Order Simulation
+### Phase 2: StrategySpec Risk/EE and Task Execution Simulation
 
 Stages:
 
 - `risk_policy_replay`
 - `exit_engine_replay`
-- `order_spec_replay`
 - `asset_execution_simulation`
 - `position_state_replay`
 
@@ -585,17 +585,11 @@ Order diagnostics:
 - Runner now loads real historical bars from `HistoricalDataProvider`.
 - Runner now executes workflow replay and has direct historical replay support for TrendTracker-style `decision.signal_rule_engine` workflows when workflow output only exposes latest signal wrappers.
 - TrendTracker 2.1 Pro direct replay currently evaluates HMA/price/ADX/RSI/volume rule conditions from real bars and attaches a simulated trend-guardrail `preEntryRisk` decision.
-- Downstream EE/Order/asset simulation now consumes only Risk-allowed signals; blocked signals remain in signal/risk diagnostics but no longer create order candidates.
+- Downstream EE and asset simulation consumes only Risk-allowed signals; blocked signals remain in signal/risk diagnostics but no longer create order candidates.
 - Exit Engine replay now calls the shared `evaluate_ee` evaluator when an `eeSpec` is available and records per-bar EE decisions for simulated open positions.
 - Runner now builds one consolidated report with baseline metrics, candidate comparison slots, Risk coverage, order asset simulation diagnostics, and recommendation types.
 - Asset-level order estimates are now produced through the database-backed local `SimulationService.estimate` path. Order events include `simRunId` and `execPlanId`, and the service persists corresponding rows in `sim_runs`, `sim_results`, and `exec_plans`.
-- Order Spec replay now fails explicitly when `runtimeSpecs.orderSpec.enabled=false`; when enabled it applies `defaults.orderType`, `defaults.timeInForce`, `defaults.allowLiveOrders`, `defaults.requiresHumanReview`, `mode/orderMode/orderModes`, `channel`, `riskGuards.maxSlippageTicks`, and `riskGuards.rejectIfStaleQuoteSeconds` into order events and the asset-level simulation request payload.
-- Order Spec replay now emits `orderPricing` for entry order pricing decisions:
-  - no explicit `entry` section with market order -> `entryMode=MARKET`, no `limitPrice`, effective entry is the historical signal price;
-  - `entry.limitFormula=last` -> limit price uses the historical signal price proxy;
-  - `entry.limitFormula=bid_ask_mid` or `best_bid_or_offer` requires bid/ask fields on the signal;
-  - when bid/ask fields are unavailable, `entry.fallback=REPRICE_ONCE` falls back to the historical signal price and marks `fallbackApplied=true`;
-  - when bid/ask fields are unavailable and fallback rejects, the order event is stored as `rejected_by_order_spec` and asset-level simulation is not called.
+- Simulation order events are derived exclusively from the Simulation task request: fill model, slippage, fees, quantity, and task execution sweeps. Changing or disabling workflow Order Spec must produce the same Simulation result for an otherwise identical request.
 - The create dialog now exposes parameter candidate mode: auto-generated candidates, custom JSON candidates, or disabled sweep.
 - The backend request schema now validates custom `parameterSweep.candidates` structure. Candidates must be an array of objects; `id` cannot be blank; `nodeOverrides` must be an object keyed by nonblank workflow node id; each override patch must be an object.
 

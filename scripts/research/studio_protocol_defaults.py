@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Iterable
 
-from ati_shared_sdk.common.risk_ee_spec import build_exit_scenario_ee_spec
+from ati_shared_sdk.common.risk_ee_spec import build_default_order_spec, build_exit_scenario_ee_spec
 
 
 EXIT_SCENARIO_TYPES = ("spec", "fixed", "atr", "trail_atr")
@@ -182,77 +182,16 @@ def build_minimal_risk_spec(*, workflow_id: str, symbols: Iterable[str], asset_c
 
 def build_order_spec(*, symbols: Iterable[str]) -> dict[str, Any]:
     defaults = asset_defaults(symbols)
-    return {
-        "schemaVersion": "order.v2",
-        "id": "order_spec.marketable_limit_exit_protection",
-        "type": "NON_OPTION_ORDER_SPEC",
-        "enabled": True,
-        "mode": "paper_or_research_only",
-        "defaults": {
-            "orderType": "limit",
-            "timeInForce": "DAY",
-            "allowLiveOrders": False,
-            "requiresHumanReview": True,
-        },
-        "capabilities": {
-            "allowedOrderTypes": ["MKT", "LMT"],
-            "brokerSupportsStopOrders": False,
-            "brokerSupportsTakeProfitOrders": False,
-        },
-        "entry": {"mode": "MARKETABLE_LIMIT", "limitFormula": "bid_ask_mid", "fallback": "REPRICE_ONCE"},
-        "exit": {"mode": "MARKETABLE_LIMIT", "limitFormula": "bid_ask_mid", "fallback": "REPRICE_ONCE"},
-        "riskGuards": {"maxSlippageTicks": 1, "rejectIfStaleQuoteSeconds": 10},
-        "exitProtection": {
-            "enabled": True,
-            "scope": "strategy_symbol_position",
-            "tickSize": defaults["tickSize"],
-            "trigger": {
-                "mode": "pre_cross",
-                "priceSource": "bid_ask",
-                "preExitTicks": 4,
-                "staleQuoteRejectMs": 1000,
-            },
-            "execution": {
-                "primaryOrderType": "LMT",
-                "limitPolicy": "marketable_limit",
-                "maxInitialSlippageTicks": 8,
-                "retry": {
-                    "enabled": True,
-                    "timeoutMs": 400,
-                    "maxAttempts": 3,
-                    "widenTicksPerAttempt": 4,
-                    "cancelBeforeReplace": True,
-                },
-                "marketFallback": {
-                    "enabled": False,
-                    "requiresHumanReview": False,
-                    "afterAttempts": 3,
-                    "afterElapsedMs": 1500,
-                },
-            },
-            "fastMarketGuard": {
-                "enabled": True,
-                "lookbackMs": 1000,
-                "maxAdverseTicks": 12,
-                "action": "wide_limit",
-                "wideLimitSlippageTicks": 20,
-            },
-            "failurePolicy": {
-                "freezeNewEntriesUntilFlat": True,
-                "emitAuditEvent": True,
-                "blockOnMissingQuote": True,
-                "blockOnUnsupportedOrderType": True,
-            },
-            "telemetry": {"emitExecutionTrace": True, "emitAttemptEvents": True},
-        },
-    }
+    spec = build_default_order_spec()
+    spec["exitProtection"]["tickSize"] = defaults["tickSize"]
+    return spec
 
 
 def build_simulation_spec(*, symbols: Iterable[str], timeframe: str) -> dict[str, Any]:
     # Symbols, timeframes, execution costs, slippage, and runtime-spec stages
     # belong to the Simulation run request. The workflow spec only carries
-    # defaults that are consumed by Studio optimization or the shared
-    # pre-order runtime guard.
+    # defaults consumed by Studio optimization or the shared pre-order
+    # runtime guard. Live Order Spec is deliberately excluded.
     del symbols, timeframe
     return {
         "schemaVersion": "simulation.v2",

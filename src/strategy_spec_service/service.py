@@ -1866,7 +1866,7 @@ class StrategySpecService:
                             payload,
                         ):
                             self._log_bar_wakeup_match(deployment_id, payload)
-                            await self._run_deployment_for_bar_wakeup(deployment_id)
+                            await self._signal_deployment_for_bar_wakeup(deployment_id)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -1915,6 +1915,22 @@ class StrategySpecService:
     def _wake_deployment_runtime(self, deployment_id: int) -> None:
         event = self._deployment_wakeup_events.setdefault(deployment_id, asyncio.Event())
         event.set()
+
+    async def _signal_deployment_for_bar_wakeup(self, deployment_id: int) -> None:
+        """Wake the deployment without blocking the Redis pub/sub consumer.
+
+        Strategy evaluation may take longer than the gap between two bar
+        pushes. Running it inline in the listener prevents the listener from
+        consuming the next push and turns strategy runtime latency into
+        subscription latency. The deployment loop already serializes runs and
+        coalesces wakeups through its event, so the listener only needs to make
+        sure that loop exists and signal it.
+        """
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None or str(deployment.get("status") or "") != "running":
+            return
+        await self._ensure_runtime_task(deployment_id)
+        self._wake_deployment_runtime(deployment_id)
 
     async def _run_deployment_for_bar_wakeup(self, deployment_id: int) -> None:
         deployment = await self.repository.get_deployment(deployment_id)

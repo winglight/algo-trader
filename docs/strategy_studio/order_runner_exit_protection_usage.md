@@ -4,6 +4,8 @@
 
 减少止损退出时从触发价到成交价之间的额外损失。由于 IB 当前只允许使用 `MKT` / `LMT`，系统不会提交 broker stop / take-profit / bracket 真实订单；止盈止损仍由 EE 表达为退出意图，再由通用 Order Runner 按 `order.v2.exitProtection` 编译为 `LMT` 或经人工批准后的 `MKT`。
 
+Order Spec 只适用于真实交易。Run Workflow、Backtest 与 Simulation 不读取它；历史成交模型、手续费与模拟滑点由各任务请求独立配置。Studio 仅提供三种业务模式：默认市价单、限制最大追价的可成交限价单、以及允许等待或不成交的被动挂单。
+
 ## Spec 配置
 
 Order Spec 必须使用 `order.v2`，并包含以下关键字段：
@@ -11,7 +13,7 @@ Order Spec 必须使用 `order.v2`，并包含以下关键字段：
 ```json
 {
   "schemaVersion": "order.v2",
-  "mode": "paper_or_research_only",
+  "mode": "live_only",
   "defaults": {
     "orderType": "limit",
     "timeInForce": "DAY",

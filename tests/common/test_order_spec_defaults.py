@@ -13,15 +13,20 @@ from ati_shared_sdk.common.schemas import (
 from src.risk_service.config import load_risk_service_settings
 
 
-def test_default_order_spec_includes_exit_protection_runner_contract() -> None:
+def test_default_order_spec_is_live_only_market_execution() -> None:
     spec = build_default_order_spec()
 
     assert spec["schemaVersion"] == "order.v2"
     assert spec["orderSpecId"].startswith("order-spec-")
+    assert spec["templateId"] == "order_template.market"
+    assert spec["mode"] == "live_only"
+    assert spec["defaults"]["orderType"] == "market"
+    assert spec["entry"] == {"mode": "MARKET", "fallback": "REJECT_IF_NO_PRICE"}
+    assert spec["exit"] == {"mode": "MARKET", "fallback": "REJECT_IF_NO_PRICE"}
     assert spec["capabilities"]["allowedOrderTypes"] == ["MKT", "LMT"]
     assert spec["capabilities"]["brokerSupportsStopOrders"] is False
     assert spec["capabilities"]["brokerSupportsTakeProfitOrders"] is False
-    assert spec["exitProtection"]["enabled"] is True
+    assert spec["exitProtection"]["enabled"] is False
     assert spec["exitProtection"]["trigger"]["preExitTicks"] == 4
     assert spec["exitProtection"]["execution"]["primaryOrderType"] == "LMT"
     assert spec["exitProtection"]["execution"]["marketFallback"]["enabled"] is False
@@ -48,7 +53,7 @@ def test_default_simulation_spec_shape_is_schema_valid() -> None:
                 },
                 "riskModel": {"useRiskSpec": True},
                 "exitModel": {"useEESpec": True},
-                "orderModel": {"useOrderSpec": True},
+                "orderModel": {"useOrderSpec": False},
             }
         ],
     }

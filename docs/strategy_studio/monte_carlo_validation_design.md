@@ -5,7 +5,7 @@
 Cloud Studio 当前已经有两条不同语义的验证路径：
 
 - Backtest：以历史窗口为输入，产出交易列表、权益曲线、回撤曲线、交易指标、报告、对比指标和 AI evaluation。
-- Simulation：以同一个 StrategySpec V2 为输入，执行 historical replay、Risk/Exit Engine/Order Spec、asset execution simulation、parameter sweep，并产出事件级诊断、verdict、confidence、recommendation patch。
+- Simulation：以同一个 StrategySpec V2 为输入，执行 historical replay、Risk/Exit Engine、任务级 asset execution simulation、parameter sweep，并产出事件级诊断、verdict、confidence、recommendation patch。workflow Order Spec 仅用于真实交易，不参与 Simulation。
 
 Monte Carlo 不应替代 Backtest 或 Simulation，也不应在前端临时拼装结论。建议新增一个共享的后处理与压力测试模块：`Monte Carlo Analysis`。它在 Backtest 或 Simulation run 完成后读取已经持久化的交易、权益、订单/风险/执行事件，生成可复现的随机实验、稳健性评估和可执行建议。
 
