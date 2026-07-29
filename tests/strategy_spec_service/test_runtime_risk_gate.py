@@ -5471,6 +5471,34 @@ async def test_runtime_loop_waits_for_bar_wakeup_without_polling() -> None:
 
 
 @pytest.mark.asyncio
+async def test_bar_wakeup_signal_does_not_run_workflow_inline() -> None:
+    deployment = {
+        "deployment_id": 23,
+        "status": "running",
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    service = StrategySpecService(repository=repository)
+    calls: list[tuple[str, int]] = []
+
+    async def _ensure_runtime_task(deployment_id: int) -> None:
+        calls.append(("ensure", deployment_id))
+
+    def _wake_runtime(deployment_id: int) -> None:
+        calls.append(("wake", deployment_id))
+
+    async def _run_once(deployment_id: int) -> None:
+        calls.append(("run", deployment_id))
+
+    service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
+    service._wake_deployment_runtime = _wake_runtime  # type: ignore[method-assign]
+    service._run_deployment_once = _run_once  # type: ignore[method-assign]
+
+    await service._signal_deployment_for_bar_wakeup(23)  # noqa: SLF001
+
+    assert calls == [("ensure", 23), ("wake", 23)]
+
+
+@pytest.mark.asyncio
 async def test_bar_payload_matches_running_deployment_subscription() -> None:
     deployment = {
         "deployment_id": 23,

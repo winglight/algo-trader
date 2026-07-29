@@ -6437,10 +6437,33 @@ class RiskService:
         record = self._resolve_spec_exit_record_for_position(context)
         if record is None:
             return None, None, None
-        await self._restore_spec_ee_state(record=record, context=context)
         side = "long" if context.quantity > 0 else "short"
         decision_trace_id = f"spec-ee:{record.strategy_id}:{uuid4().hex[:12]}"
         opened_at = self._spec_position_opened_at(context)
+        if (
+            context.is_bar_close
+            and opened_at is not None
+            and context.market_timestamp is not None
+            and context.market_timestamp <= opened_at
+        ):
+            # A quote/bar captured before this position existed cannot prove
+            # that a stop was crossed after entry. Subscription refreshes can
+            # replay the most recent cached bar immediately after a fill.
+            LOGGER.info(
+                "Skipping Strategy spec EE evaluation with pre-entry market snapshot | "
+                "symbol=%s market_timestamp=%s position_opened_at=%s",
+                context.symbol,
+                context.market_timestamp.isoformat(),
+                opened_at.isoformat(),
+                extra={
+                    "event": "risk.spec_ee.pre_entry_market_snapshot",
+                    "symbol": context.symbol,
+                    "market_timestamp": context.market_timestamp.isoformat(),
+                    "position_opened_at": opened_at.isoformat(),
+                },
+            )
+            return record, None, decision_trace_id
+        await self._restore_spec_ee_state(record=record, context=context)
         market_high = context.market_high
         market_low = context.market_low
         if (

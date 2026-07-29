@@ -81,6 +81,7 @@ async def test_latest_price_heartbeat_republishes_without_restarting_stream(
             datetime.now(timezone.utc) - timedelta(seconds=6)
         ).isoformat(),
     }
+    original_observed_at = service._latest_price["MNQ"]["observed_at"]
     publish = AsyncMock()
     monkeypatch.setattr(service, "_publish", publish)
 
@@ -90,6 +91,8 @@ async def test_latest_price_heartbeat_republishes_without_restarting_stream(
     heartbeat_payload = publish.await_args.args[1]
     assert heartbeat_payload["price"] == 28140.75
     assert heartbeat_payload["heartbeat"] is True
+    assert heartbeat_payload["observed_at"] == original_observed_at
+    assert heartbeat_payload["heartbeat_at"] != original_observed_at
     assert (
         datetime.now(timezone.utc)
         - service._stream_push_marks["MNQ"]["latest_price"]
@@ -102,6 +105,45 @@ def test_live_bar_stream_duration_uses_small_runtime_window() -> None:
     assert _live_bar_stream_duration("bar_5m") == "86400 S"
     assert _live_bar_stream_duration("bar_1h") == "86400 S"
     assert _live_bar_stream_duration("bar_1d") == "2 W"
+
+
+@pytest.mark.asyncio
+async def test_stream_watchdog_continues_after_transient_pass_failure(monkeypatch) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_interval=0.25,
+            stream_watchdog_timeout=1.0,
+        )
+    )
+    cleanup_calls = 0
+    resumed = asyncio.Event()
+
+    async def _cleanup_expired_websocket_owners() -> None:
+        nonlocal cleanup_calls
+        cleanup_calls += 1
+        if cleanup_calls == 1:
+            raise RuntimeError("temporary cleanup failure during market break")
+        resumed.set()
+
+    monkeypatch.setattr(
+        service,
+        "_cleanup_expired_websocket_owners",
+        _cleanup_expired_websocket_owners,
+    )
+    monkeypatch.setattr(service, "_publish_latest_price_heartbeats", AsyncMock())
+    monkeypatch.setattr(service, "_check_stream_activity", AsyncMock())
+    monkeypatch.setattr(service, "_cleanup_passive_records", AsyncMock())
+    monkeypatch.setattr(service, "_watchdog_sleep_interval", lambda _interval: 0.01)
+
+    task = asyncio.create_task(service._stream_activity_watchdog())
+    try:
+        await asyncio.wait_for(resumed.wait(), timeout=0.2)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    assert cleanup_calls >= 2
 
 
 def test_broker_runner_read_timeout_is_recoverable_unavailable() -> None:

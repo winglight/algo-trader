@@ -8011,17 +8011,23 @@ class MarketDataService:
         timeout = float(getattr(self.settings, "stream_watchdog_timeout", 30.0) or 30.0)
         interval = max(interval, 0.25)
         timeout = max(timeout, 1.0)
-        try:
-            while True:
+        while True:
+            try:
                 await asyncio.sleep(self._watchdog_sleep_interval(interval))
                 await self._cleanup_expired_websocket_owners()
                 await self._publish_latest_price_heartbeats()
                 await self._check_stream_activity(timeout_seconds=timeout)
                 await self._cleanup_passive_records()
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # pragma: no cover - defensive monitoring
-            LOGGER.exception("Stream activity watchdog encountered an error")
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # pragma: no cover - defensive monitoring
+                # A transient cleanup, heartbeat, or broker error must not kill
+                # the only loop responsible for detecting stale subscriptions.
+                # In particular, an error during the daily market break must
+                # not leave streams dormant after the market reopens.
+                LOGGER.exception(
+                    "Stream activity watchdog pass failed; continuing monitoring"
+                )
 
     def _watchdog_sleep_interval(self, default_interval: float) -> float:
         return max(default_interval, 1.0)
@@ -8057,7 +8063,11 @@ class MarketDataService:
                 if not isinstance(cached, Mapping):
                     continue
                 payload = dict(cached)
-                payload["observed_at"] = now.isoformat()
+                # A heartbeat proves that the stream task is alive, not that the
+                # cached quote was observed again. Advancing ``observed_at``
+                # here makes downstream freshness checks treat an unchanged,
+                # potentially stale price as live forever.
+                payload["heartbeat_at"] = now.isoformat()
                 payload["heartbeat"] = True
                 pending.append((handle, payload))
 
