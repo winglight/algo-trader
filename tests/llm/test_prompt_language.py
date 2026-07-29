@@ -40,18 +40,14 @@ def test_output_guard_does_not_change_unrelated_modules() -> None:
     assert apply_module_output_guard(prompt, "strategy_research_workflow") == prompt
 
 
-def test_workflow_prompt_guard_always_applies_trailing_atr_contract() -> None:
+def test_workflow_prompt_guard_keeps_trailing_atr_contract_in_attachment() -> None:
     prompt = apply_module_output_guard(
         "Modify the workflow.",
         "agents_strategy_studio_v2_workflow_revision",
         {"user_language": "zh"},
     )
 
-    assert "标准 trail_atr_rr 模板只启用 trailingStop" in prompt
-    assert "activateAtRR=0、atrMultiple=1、riskRatio=2" in prompt
-    assert "追踪 TP 以最新价格为基准" in prompt
-    assert "每条规则的 params 都是局部作用域" in prompt
-    assert "只有规范明确声明的 RR 规则可以读取运行时 initialR" in prompt
+    assert prompt == "Modify the workflow."
 
 
 def test_strict_json_output_guard_uses_english_for_english_prompt() -> None:
@@ -66,15 +62,14 @@ def test_strict_json_output_guard_uses_english_for_english_prompt() -> None:
     assert "禁止 Markdown" not in prompt
 
 
-def test_workflow_contract_guard_uses_english_for_english_prompt() -> None:
+def test_workflow_contract_guard_does_not_append_english_rules() -> None:
     prompt = apply_module_output_guard(
         "Modify the workflow.",
         "agents_strategy_studio_v2_workflow_revision",
         {"user_language": "en"},
     )
 
-    assert "Trail ATR semantics (mandatory)" in prompt
-    assert "Trail ATR 语义" not in prompt
+    assert prompt == "Modify the workflow."
 
 
 @pytest.mark.asyncio
