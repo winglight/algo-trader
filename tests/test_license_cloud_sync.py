@@ -1150,6 +1150,135 @@ def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(
     assert state["runtime_lease"]["cloud_lease_id"] == "lease_cloud"
 
 
+def test_cloud_heartbeat_detects_explicit_unbind_and_requires_onboarding_immediately(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
+
+    def fake_cloud_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        base_url: str,
+        session_token: str,
+        runtime_access_token: str | None = None,
+        json_payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        assert method == "POST"
+        assert path == "/cloud/license/runtime-lease/lease_cloud/heartbeat"
+        assert session_token == "cloud-session"
+        assert runtime_access_token is None
+        raise PermissionError('cloud_request_failed:403:{"detail":"lease_inactive"}')
+
+    monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
+    now = datetime.now(timezone.utc)
+    manager = LocalLicenseManager.default()
+    manager.save_state(
+        {
+            **license_state._default_state(install_secret="test-install-secret"),
+            "license_state": "active",
+            "activation_required": False,
+            "environment_id": "env_cloud",
+            "runtime_lease": {
+                "sub": "env_cloud",
+                "cloud_lease_id": "lease_cloud",
+                "user_id": "user_cloud",
+                "tenant_id": "tenant_cloud",
+                "expires_at": (now + timedelta(hours=6)).isoformat(),
+                "offline_hard_deadline_at": (now + timedelta(days=7)).isoformat(),
+            },
+            "allowed_services": ["core", "market_data"],
+            "cloud_authorization": {
+                "enabled": True,
+                "environment_id": "env_cloud",
+                "runtime_lease_id": "lease_cloud",
+                "session_token": "cloud-session",
+                "runtime_access_token": "runtime-token",
+            },
+        }
+    )
+
+    snapshot = manager.heartbeat_runtime_lease()
+
+    assert snapshot["license_state"] == "unbound"
+    assert snapshot["activation_required"] is True
+    assert snapshot["onboarding_reason"] == "cloud_membership_unbound"
+    assert snapshot["environment_id"] is None
+    assert snapshot["runtime_lease"] is None
+    assert snapshot["allowed_services"] == []
+    assert snapshot["cloud_authorization"]["enabled"] is False
+    assert snapshot["cloud_authorization"]["last_error"] == "cloud_environment_unbound"
+
+
+def test_cloud_revalidation_detects_revoked_environment_without_offline_grace(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
+
+    def fake_cloud_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        base_url: str,
+        session_token: str,
+        runtime_access_token: str | None = None,
+        json_payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        assert method == "GET"
+        assert path == "/cloud/me/local-environments"
+        assert session_token == "cloud-session"
+        assert runtime_access_token is None
+        return {
+            "items": [
+                {
+                    "id": "env_cloud",
+                    "status": "revoked",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
+    now = datetime.now(timezone.utc)
+    manager = LocalLicenseManager.default()
+    manager.save_state(
+        {
+            **license_state._default_state(install_secret="test-install-secret"),
+            "license_state": "active",
+            "activation_required": False,
+            "environment_id": "env_cloud",
+            "runtime_lease": {
+                "sub": "env_cloud",
+                "cloud_lease_id": "lease_cloud",
+                "user_id": "user_cloud",
+                "tenant_id": "tenant_cloud",
+                "expires_at": (now + timedelta(hours=6)).isoformat(),
+                "offline_hard_deadline_at": (now + timedelta(days=7)).isoformat(),
+            },
+            "allowed_services": ["core", "market_data"],
+            "cloud_authorization": {
+                "enabled": True,
+                "environment_id": "env_cloud",
+                "runtime_lease_id": "lease_cloud",
+                "session_token": "cloud-session",
+                "runtime_access_token": "runtime-token",
+            },
+        }
+    )
+
+    snapshot = manager.revalidate_cloud_binding()
+
+    assert snapshot["license_state"] == "unbound"
+    assert snapshot["activation_required"] is True
+    assert snapshot["onboarding_reason"] == "cloud_membership_unbound"
+    assert snapshot["cloud_unbound_at"]
+    assert snapshot["environment_id"] is None
+    assert snapshot["runtime_lease"] is None
+
+
 def test_service_registration_remains_available_for_discovery_when_binding_is_recoverable(
     tmp_path: Path,
     monkeypatch,
