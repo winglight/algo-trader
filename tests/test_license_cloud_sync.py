@@ -950,7 +950,7 @@ def test_runtime_recovery_requires_connected_broker_adapter() -> None:
     )
 
 
-def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> None:
+def test_cloud_sync_recovery_exposes_watchdog_restart_failure_without_blocking_other_services(monkeypatch) -> None:
     requested_services: list[str] = []
 
     class FakeResponse:
@@ -1016,7 +1016,10 @@ def test_cloud_sync_recovery_exposes_watchdog_restart_failure(monkeypatch) -> No
     assert result["services"][0]["succeeded"] is True
     assert result["services"][1]["service"] == "account"
     assert result["services"][1]["status_code"] == 503
-    assert requested_services == ["broker-runner", "account"]
+    assert requested_services[0] == "broker-runner"
+    assert set(requested_services[1:]) == {"account", "risk"}
+    assert result["services"][2]["service"] == "risk"
+    assert result["services"][2]["succeeded"] is True
 
 
 def test_local_license_fetches_bound_cloud_account_summary(

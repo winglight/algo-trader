@@ -274,75 +274,100 @@ async def _recover_local_runtime_services_after_cloud_sync(
         "reason": "license_cloud_sync_completed",
         "source": "license.cloud.sync",
     }
-    results: list[dict[str, Any]] = []
     total = len(recovery_targets)
+    completed = 0
+    progress_lock = asyncio.Lock()
+
     async with httpx.AsyncClient(timeout=130.0) as client:
-        for index, service_name in enumerate(recovery_targets):
+        async def recover_service(service_name: str) -> dict[str, Any]:
+            nonlocal completed
             if progress_callback is not None:
+                async with progress_lock:
+                    completed_before_restart = completed
                 await progress_callback(
                     {
                         "type": "progress",
                         "phase": "restarting",
                         "service": service_name,
-                        "completed": index,
+                        "completed": completed_before_restart,
                         "total": total,
-                        "progress": 10 + round(index / total * 85),
+                        "progress": 10 + round(completed_before_restart / total * 85),
                     }
                 )
             endpoint = f"{watchdog_url.rstrip('/')}/watchdog/actions/services/{quote(service_name, safe='')}/restart"
             try:
                 response = await client.post(endpoint, json=payload)
             except httpx.HTTPError as exc:
-                results.append(
-                    {
-                        "service": service_name,
-                        "attempted": True,
-                        "succeeded": False,
-                        "reason": "watchdog_request_failed",
-                        "detail": str(exc),
-                    }
-                )
-                break
+                return {
+                    "service": service_name,
+                    "attempted": True,
+                    "succeeded": False,
+                    "reason": "watchdog_request_failed",
+                    "detail": str(exc),
+                }
             try:
                 body = response.json()
             except ValueError:
                 body = {"detail": response.text}
             succeeded = 200 <= response.status_code < 300
-            results.append(
-                {
-                    "service": service_name,
-                    "attempted": True,
-                    "succeeded": succeeded,
-                    "reason": None if succeeded else "watchdog_restart_failed",
-                    "detail": _watchdog_response_detail(body, response.text),
-                    "status_code": response.status_code,
-                    "watchdog": body,
-                }
-            )
+            result = {
+                "service": service_name,
+                "attempted": True,
+                "succeeded": succeeded,
+                "reason": None if succeeded else "watchdog_restart_failed",
+                "detail": _watchdog_response_detail(body, response.text),
+                "status_code": response.status_code,
+                "watchdog": body,
+            }
             if not succeeded:
-                break
+                return result
             readiness = await _wait_for_runtime_service_ready(request, service_name)
-            results[-1]["readiness"] = readiness
+            result["readiness"] = readiness
             if not readiness.get("succeeded"):
-                results[-1].update(
+                result.update(
                     {
                         "succeeded": False,
                         "reason": readiness.get("reason"),
                         "detail": readiness.get("detail"),
                     }
                 )
-                break
+                return result
             if progress_callback is not None:
-                await progress_callback(
-                    {
-                        "type": "progress",
-                        "phase": "ready",
-                        "service": service_name,
-                        "completed": index + 1,
-                        "total": total,
-                        "progress": 10 + round((index + 1) / total * 85),
-                    }
-                )
+                async with progress_lock:
+                    completed += 1
+                    completed_after_ready = completed
+                    await progress_callback(
+                        {
+                            "type": "progress",
+                            "phase": "ready",
+                            "service": service_name,
+                            "completed": completed_after_ready,
+                            "total": total,
+                            "progress": 10 + round(completed_after_ready / total * 85),
+                        }
+                    )
+            return result
+
+        # Broker Runner is the only hard prerequisite, so attempt it first.
+        # Afterwards start all other licensed services together; even when one
+        # health check fails, every remaining container receives a restart.
+        results_by_service: dict[str, dict[str, Any]] = {}
+        if "broker-runner" in recovery_targets:
+            broker_result = await recover_service("broker-runner")
+            results_by_service["broker-runner"] = broker_result
+        parallel_targets = [
+            service_name
+            for service_name in recovery_targets
+            if service_name != "broker-runner"
+        ]
+        parallel_results = await asyncio.gather(
+            *(recover_service(service_name) for service_name in parallel_targets)
+        )
+        results_by_service.update(
+            (str(result["service"]), result) for result in parallel_results
+        )
+
+    results = [results_by_service[service_name] for service_name in recovery_targets]
     failed = [item for item in results if item.get("succeeded") is False]
     return {
         "service": "local-runtime",
