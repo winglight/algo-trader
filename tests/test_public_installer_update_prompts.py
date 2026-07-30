@@ -85,6 +85,16 @@ def test_container_update_confirmation_is_explicit_and_defaults_to_yes() -> None
     assert 'prompt_yes_no "$CONFIRM_PROMPT" "$CONFIRM_DEFAULT"' in setup
 
 
+def test_public_update_preserves_existing_admin_username() -> None:
+    setup = (ROOT / "public" / "setup_and_run.sh").read_text(encoding="utf-8")
+
+    assert 'CURRENT_ADMIN_USERNAME="$(read_env_value "${ROOT_DIR}/.env" ADMIN_USERNAME)"' in setup
+    assert 'CURRENT_ADMIN_USERNAME="${CURRENT_ADMIN_USERNAME:-ati-local-user}"' in setup
+    assert 'env_set "$ROOT_CANDIDATE" ADMIN_USERNAME "$CURRENT_ADMIN_USERNAME"' in setup
+    assert 'echo "  username: ${CURRENT_ADMIN_USERNAME}"' in setup
+    assert 'env_set "$ROOT_CANDIDATE" ADMIN_USERNAME ati-local-user' not in setup
+
+
 def test_public_installer_uses_the_published_broker_runner_image() -> None:
     setup = (ROOT / "public" / "setup_and_run.sh").read_text(encoding="utf-8")
 

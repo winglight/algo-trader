@@ -222,7 +222,7 @@ def test_simulation_monte_carlo_generates_execution_stress() -> None:
     )
 
     payload = report.model_dump(mode="json", by_alias=True)
-    assert report.verdict in {"ready", "watch", "not_ready"}
+    assert report.verdict in {"passed", "failed", "insufficient_evidence"}
     assert report.compare_metrics["status"] == "completed"
     assert payload["executionStress"]["scenarios"]
     assert payload["executionStress"]["worstScenario"]["commissionMultiplier"] == 2.0
@@ -316,8 +316,8 @@ def test_backtest_batch_monte_carlo_detects_overfit_and_combines_evidence() -> N
             batchRuns=batch_runs,
             metadata={
                 "componentEvidence": {
-                    "backtestMc": [{"sourceRunId": "sbt_batch_2", "analysisId": "mc_child", "verdict": "ready", "reliabilityScore": 0.8}],
-                    "simulationMc": [{"sourceRunId": "sim_1", "analysisId": "mc_sim", "verdict": "watch", "reliabilityScore": 0.62}],
+                    "backtestMc": [{"sourceRunId": "sbt_batch_2", "analysisId": "mc_child", "verdict": "passed"}],
+                    "simulationMc": [{"sourceRunId": "sim_1", "analysisId": "mc_sim", "verdict": "insufficient_evidence"}],
                 }
             },
         ),
@@ -330,5 +330,5 @@ def test_backtest_batch_monte_carlo_detects_overfit_and_combines_evidence() -> N
     assert payload["overfit"]["risk"] in {"medium", "high"}
     assert payload["overfit"]["plateau"]["status"] == "fragile"
     assert payload["overfit"]["window"]["status"] == "fragile"
-    assert payload["overfit"]["combinedEvidence"]["verdict"] == "watch"
+    assert payload["overfit"]["combinedEvidence"]["verdict"] == "insufficient_evidence"
     assert any(item["type"] == "overfit_analysis" for item in report.recommendations)

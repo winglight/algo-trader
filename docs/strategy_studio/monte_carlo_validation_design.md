@@ -62,7 +62,7 @@ Backtest run 完成后，用户可点击 `Run Monte Carlo`，也可以在创建 
 - Cost Stress：滑点、手续费、延迟、成交失败组合下的 PnL/DD/ruin 变化。
 - Position Sizing：建议仓位、最大合约数/股数、建议 risk per trade。
 - Intraday Stop Rules：日内最大亏损、连续亏损、日内最大交易次数、cooldown 建议。
-- Live Observation Verdict：`continue_observation`、`paper_only`、`stop_and_refactor`。
+- MC Evidence Verdict：`passed`、`failed`、`insufficient_evidence`；系统给出证据结论，是否继续由用户决定。
 
 ### Simulation Report 增加 MC/Stress Section
 
@@ -282,7 +282,6 @@ CREATE TABLE IF NOT EXISTS studio_monte_carlo_runs (
     input_hash VARCHAR(128) NOT NULL,
     algorithm_version VARCHAR(64) NOT NULL,
     verdict VARCHAR(64) NULL,
-    reliability_score DOUBLE NULL,
     error_message TEXT NULL,
     created_at DATETIME NOT NULL,
     started_at DATETIME NULL,
@@ -405,10 +404,9 @@ Simulation 创建请求示例：
   "config": {
     "seed": 20260613,
     "iterationCount": 5000,
-    "algorithmVersion": "mc.v1"
+    "algorithmVersion": "mc.v2"
   },
-  "verdict": "paper_observe",
-  "reliabilityScore": 0.72,
+  "verdict": "failed",
   "sampleQuality": {
     "status": "usable",
     "tradeCount": 132,
@@ -478,7 +476,7 @@ Backtest 横评表格需要增加 MC 产出的绩效相关字段，但不展示�
   "mc": {
     "status": "completed",
     "analysisId": "mc_abc123",
-    "reliabilityScore": 0.72,
+    "verdict": "failed",
     "sampleStatus": "usable",
     "tradeCount": 132,
     "originalPnlPercentile": 0.78,
@@ -580,9 +578,9 @@ Backtest 横评表格需要增加 MC 产出的绩效相关字段，但不展示�
 
 建议映射：
 
-- `continue_observation`：MC reliability usable，p95 DD 可接受，ruin probability 低，Simulation execution stress 未阻断。
-- `paper_only`：收益有边际但成本或 drawdown 敏感，需要继续 paper 观察。
-- `stop_and_refactor`：样本不足、MC 后 expectancy CI 跨明显负值、破产概率高、成本压力后失效、参数高度脆弱。
+- `passed`：所有必需的实际 Gate 均通过；系统展示证据，是否继续由用户决定。
+- `insufficient_evidence`：至少一项必需计算缺少可用样本或尚未评估。
+- `failed`：expectancy CI、P95 回撤、破产概率、成本压力、市场状态或参数稳健性至少一项失败。
 
 ## 前端设计
 
