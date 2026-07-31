@@ -590,6 +590,36 @@ class BrokerAdapterSwitchOrchestrator:
         if not blockers:
             probe = await self.control.validate_target(target)
             blockers.extend(_target_probe_blockers(probe))
+        current = await self.store.read_selection()
+        if not current:
+            current = str(profiles.get("active_profile_id") or "")
+        if current == target:
+            blockers.append(
+                _blocker(
+                    "broker_switch_target_not_available",
+                    "profile",
+                    "Target adapter is already active",
+                )
+            )
+        if current:
+            blockers.extend(await self.control.current_preflight(current))
+        else:
+            blockers.append(
+                _blocker(
+                    "broker_switch_preflight_unavailable",
+                    "selection",
+                    "Current adapter selection is unavailable",
+                )
+            )
+        gate = await self.store.read_gate()
+        if gate is not None:
+            blockers.append(
+                _blocker(
+                    "broker_switch_in_progress",
+                    "gate",
+                    "Another broker adapter switch is already in progress",
+                )
+            )
         return {"adapter_id": target, "valid": not blockers, "blockers": [item.to_dict() for item in blockers]}
 
     async def get_operation(self, operation_id: str) -> BrokerSwitchOperation | None:

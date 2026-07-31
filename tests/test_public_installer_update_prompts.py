@@ -114,6 +114,25 @@ def test_public_installer_uses_the_published_broker_runner_image() -> None:
     assert "pull_application_images\n(cd \"$ROOT_DIR\" && docker compose -f docker-compose.yml up -d)" in setup
 
 
+def test_public_installer_shows_non_password_credential_input() -> None:
+    setup = (ROOT / "public" / "setup_and_run.sh").read_text(encoding="utf-8")
+
+    assert 'prompt_value "IBKR Paper username" "$CURRENT_IB_USER" 0' in setup
+    assert 'prompt_value "Alpaca Paper API key ID" "$CURRENT_ALPACA_KEY" 0' in setup
+    assert 'resolve_secret "$CURRENT_IB_PASSWORD"' in setup
+    assert 'resolve_secret "$CURRENT_ALPACA_SECRET"' in setup
+
+
+def test_public_installer_applies_selected_adapter_to_persisted_runtime_state() -> None:
+    setup = (ROOT / "public" / "setup_and_run.sh").read_text(encoding="utf-8")
+
+    assert "Existing Redis active selection will be preserved." not in setup
+    assert "redis-cli --raw GET broker_runner:active_adapter_id" in setup
+    assert "redis-cli SET broker_runner:active_adapter_id" in setup
+    assert '"$INITIAL_ADAPTER" >/dev/null' in setup
+    assert 'if [ "$ACTIVE_ADAPTER_SELECTION_CAPTURED" = "1" ]; then' in setup
+
+
 def test_official_broker_runner_image_only_copies_the_sim_adapter() -> None:
     build_script = (ROOT / "scripts" / "deploy" / "build_and_push_public_images.sh").read_text(
         encoding="utf-8"
