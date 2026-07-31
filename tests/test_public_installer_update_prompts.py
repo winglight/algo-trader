@@ -90,7 +90,7 @@ def test_public_update_preserves_existing_admin_username() -> None:
 
     assert 'CURRENT_ADMIN_USERNAME="$(read_env_value "${ROOT_DIR}/.env" ADMIN_USERNAME)"' in setup
     assert 'CURRENT_ADMIN_USERNAME="${CURRENT_ADMIN_USERNAME:-ati-local-user}"' in setup
-    assert 'env_set "$ROOT_CANDIDATE" ADMIN_USERNAME "$CURRENT_ADMIN_USERNAME"' in setup
+    assert 'env_set_quoted "$ROOT_CANDIDATE" ADMIN_USERNAME "$CURRENT_ADMIN_USERNAME"' in setup
     assert 'echo "  username: ${CURRENT_ADMIN_USERNAME}"' in setup
     assert 'env_set "$ROOT_CANDIDATE" ADMIN_USERNAME ati-local-user' not in setup
 
@@ -119,6 +119,10 @@ def test_public_installer_shows_non_password_credential_input() -> None:
 
     assert 'prompt_masked_value "IBKR Paper username" "$CURRENT_IB_USER"' in setup
     assert 'prompt_masked_value "Alpaca Paper API key ID" "$CURRENT_ALPACA_KEY"' in setup
+    assert 'env_set_quoted "$MIDDLE_CANDIDATE" TWS_USERID "$IB_USER"' in setup
+    assert 'env_set_quoted "$ROOT_CANDIDATE" BROKER_RUNNER_ALPACA_API_KEY_ID "$ALPACA_KEY"' in setup
+    assert 'env_set "$ROOT_CANDIDATE" BROKER_RUNNER_PROFILE_REGISTRY_ENABLED true' in setup
+    assert 'env_set_quoted "$ROOT_CANDIDATE" BROKER_RUNNER_PROFILE_REGISTRY_ENABLED' not in setup
     assert 'resolve_secret "$CURRENT_IB_PASSWORD"' in setup
     assert 'resolve_secret "$CURRENT_ALPACA_SECRET"' in setup
 
@@ -166,7 +170,7 @@ def test_installer_env_writer_quotes_and_round_trips_special_characters(
     value = 'ib$user&name "quoted" C:\\trade\\path #tag'
     script = """
 source "$INSTALLER_LIB"
-env_set "$ENV_FILE" SPECIAL "$SPECIAL_VALUE"
+env_set_quoted "$ENV_FILE" SPECIAL "$SPECIAL_VALUE"
 read_env_value "$ENV_FILE" SPECIAL
 """
 
@@ -187,6 +191,32 @@ read_env_value "$ENV_FILE" SPECIAL
     assert env_file.read_text(encoding="utf-8") == (
         "UNCHANGED=value\n"
         'SPECIAL="ib$$user&name \\"quoted\\" C:\\\\trade\\\\path #tag"\n'
+    )
+
+
+def test_installer_keeps_typed_runtime_settings_unquoted(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        'BROKER_RUNNER_PROFILE_REGISTRY_ENABLED="false"\n',
+        encoding="utf-8",
+    )
+    script = """
+source "$INSTALLER_LIB"
+env_set "$ENV_FILE" BROKER_RUNNER_PROFILE_REGISTRY_ENABLED true
+"""
+
+    subprocess.run(
+        ["bash", "-c", script],
+        check=True,
+        env={
+            **os.environ,
+            "INSTALLER_LIB": str(ROOT / "public" / "scripts" / "installer_lib.sh"),
+            "ENV_FILE": str(env_file),
+        },
+    )
+
+    assert env_file.read_text(encoding="utf-8") == (
+        "BROKER_RUNNER_PROFILE_REGISTRY_ENABLED=true\n"
     )
 
 
