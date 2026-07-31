@@ -8,7 +8,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from ati_shared_sdk.common.market_data.api import MarketDataServiceResponseError, MarketDataServiceUnavailable
+from ati_shared_sdk.common.market_data.api import (
+    MarketDataHistoryCacheTarget,
+    MarketDataServiceResponseError,
+    MarketDataServiceUnavailable,
+)
 from ati_shared_sdk.common.schemas import (
     StrategyPackageBundle,
     StrategyPackageManifest,
@@ -2019,6 +2023,108 @@ async def test_record_workflow_runtime_events_keeps_node_summaries() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("compact_payload", [True, False])
+async def test_runtime_log_groups_only_returns_focused_signal_fields(
+    compact_payload: bool,
+) -> None:
+    deployment = _deployment_row(deployment_id=71, status="stopped")
+    repository = _RuntimeLogPublishRepository(deployment)
+    shared_summary = {
+        "action": "HOLD",
+        "reason": "trendtracker_spacing_or_threshold_blocked",
+        "symbol": "M2K",
+        "confidence": 0.32,
+        "entryPrice": 2973.5,
+        "signals": 0,
+        "decisionMeta": {
+            "engine": "workflow_engine_trendtracker",
+            "runtimeSignals": 0,
+            "signals": 60,
+        },
+        "ruleTrace": {
+            "acceptedSignals": [
+                {"index": index, "side": "BUY"} for index in range(60)
+            ],
+        },
+    }
+    await repository.record_event(
+        package_id=4,
+        version_id=7,
+        deployment_id=71,
+        run_id="run-71",
+        node_id="execution_trade_signal_batch",
+        event_scope="runtime",
+        event_type="runtime",
+        event_name="workflow.node_completed",
+        trace_type="workflow_node",
+        trace_id="run-71:signal-node",
+        severity="info",
+        payload={
+            "nodeId": "execution_trade_signal_batch",
+            "nodeType": "execution.trade_signal_batch",
+            "timestamp": "2026-07-31T07:45:02.044245+00:00",
+            "summary": shared_summary,
+            "trace": {"large": "must not be returned by the log groups API"},
+        },
+        occurred_at="2026-07-31T07:45:02.044245+00:00",
+    )
+    await repository.record_event(
+        package_id=4,
+        version_id=7,
+        deployment_id=71,
+        run_id="run-71",
+        event_scope="runtime",
+        event_type="signal",
+        event_name="signal.not_generated",
+        trace_type="signal",
+        trace_id="run-71:no-signal",
+        severity="info",
+        payload={
+            "workflowId": "wf-c8f80adbb1",
+            "summary": {
+                **shared_summary,
+                "timestamp": "2026-07-31T07:40:00+00:00",
+            },
+            "ruleTrace": {"large": "must not be returned by the log groups API"},
+        },
+        occurred_at="2026-07-31T07:45:02.044245+00:00",
+    )
+
+    response = await StrategySpecService(repository=repository).get_runtime_log_groups(
+        71,
+        limit=4,
+        compact_payload=compact_payload,
+    )
+
+    assert set(response.processing[0].payload) == {
+        "action",
+        "reason",
+        "symbol",
+        "confidence",
+        "entryPrice",
+        "signalCount",
+        "nodeId",
+        "nodeType",
+        "timestamp",
+        "decisionMeta",
+    }
+    assert response.processing[0].payload["signalCount"] == 0
+    assert set(response.signal[0].payload) == {
+        "action",
+        "reason",
+        "symbol",
+        "confidence",
+        "entryPrice",
+        "signalCount",
+        "workflowId",
+        "timestamp",
+        "decisionMeta",
+    }
+    assert response.signal[0].payload["workflowId"] == "wf-c8f80adbb1"
+    assert response.signal[0].payload["decisionMeta"]["signals"] == 60
+
+
+@pytest.mark.asyncio
 async def test_record_workflow_runtime_events_writes_risk_node_log() -> None:
     repository = _FakeRepository()
     service = StrategySpecService(repository=repository)
@@ -3958,8 +4064,31 @@ async def test_resume_running_deployments_skips_market_data_start_when_snapshot_
 
     await service.resume_running_deployments()
 
-    assert calls == ["project", "runtime"]
+    assert calls == ["project", "history", "runtime"]
     assert subscription_client.include_historical is False
+
+
+@pytest.mark.asyncio
+async def test_history_cache_target_sync_schedules_direct_market_data_warm() -> None:
+    requests: list[object] = []
+
+    class _HistoryCacheClient:
+        async def sync_history_cache_targets(self, request: object) -> None:
+            requests.append(request)
+
+    service = StrategySpecService(market_data_client=_HistoryCacheClient())
+    service._build_history_cache_targets = lambda *_args, **_kwargs: [  # type: ignore[method-assign]
+        MarketDataHistoryCacheTarget(symbol="MNQ", timeframe="1d")
+    ]
+
+    await service._sync_history_cache_targets(
+        {"deployment_id": 2, "version_id": 3},
+        SimpleNamespace(),
+    )
+
+    assert len(requests) == 1
+    assert requests[0].wait_for_warm is True
+    assert requests[0].owner_id == "spec-deployment:2"
 
 
 @pytest.mark.asyncio
@@ -4203,7 +4332,7 @@ async def test_synchronize_running_market_data_subscriptions_accepts_owner_snaps
 
     assert await service.synchronize_running_market_data_subscriptions() is True
     assert ensured == []
-    assert history_syncs == []
+    assert history_syncs == [32]
 
 
 @pytest.mark.asyncio

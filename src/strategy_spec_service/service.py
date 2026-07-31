@@ -58,7 +58,11 @@ from ati_shared_sdk.common.strategy_runtime_simulation import (
     RuntimeSimulationDecision,
     evaluate_strategy_runtime_simulation,
 )
-from ati_shared_sdk.common.broker.contracts import ContractParams, IBContractFactory
+from ati_shared_sdk.common.broker.contracts import (
+    ContractParams,
+    IBContractFactory,
+    infer_security_type,
+)
 from ati_shared_sdk.common.broker.asset_capability import (
     normalize_asset_class,
     require_broker_capability,
@@ -368,6 +372,12 @@ class StrategySpecService:
                     )
                     await self._ensure_runtime_task(deployment_id)
                     continue
+                # Target sync is also the command that asks Market Data to
+                # query a missing history range and populate Redis.  A live
+                # subscriber alone does not prove that the workflow's initial
+                # history is available, so keep this idempotent sync ahead of
+                # the live-subscription shortcut.
+                await self._sync_history_cache_targets(deployment)
                 if (
                     subscription_snapshots is not None
                     and self._deployment_market_data_subscriptions_current(
@@ -377,7 +387,6 @@ class StrategySpecService:
                 ):
                     await self._ensure_runtime_task(deployment_id)
                     continue
-                await self._sync_history_cache_targets(deployment)
                 await self._ensure_market_data_subscriptions(
                     deployment,
                     collect_history_snapshot=False,
@@ -516,6 +525,14 @@ class StrategySpecService:
                 if history_snapshots is not None
                 else None
             )
+            if (
+                history_snapshots is not None
+                and (
+                    not isinstance(history_snapshot, Mapping)
+                    or int(history_snapshot.get("count") or 0) <= 0
+                )
+            ):
+                return False
             history_update_due = self._history_snapshot_update_due(
                 binding,
                 history_snapshot if isinstance(history_snapshot, Mapping) else None,
@@ -934,6 +951,10 @@ class StrategySpecService:
                     dict(deployment),
                     project_events=False,
                 )
+                # Re-sync every running target before evaluating subscriber
+                # health.  This is idempotent when Redis is ready and retries
+                # a prior degraded direct-history query when it is not.
+                await self._sync_history_cache_targets(projected)
                 if not list(projected.get("subscription_bindings") or []):
                     await self._ensure_market_data_subscriptions(
                         projected,
@@ -1387,7 +1408,10 @@ class StrategySpecService:
         request = MarketDataHistoryCacheSyncRequest(
             owner_id=self._deployment_owner_id(deployment_id),
             remove_missing=True,
-            wait_for_warm=False,
+            # Despite the legacy field name, Market Data returns immediately;
+            # True schedules its direct historical query in the background.
+            # False only registers the target and leaves an empty Redis cache.
+            wait_for_warm=True,
             targets=targets,
         )
         try:
@@ -8445,14 +8469,14 @@ class StrategySpecService:
         if version_id <= 0:
             raise ValueError("deployment version is required for broker capability validation")
         bundle = await self._get_version_bundle_or_raise(version_id)
-        assets: set[str] = set()
-        assets.update(self._collect_declared_asset_classes(bundle.normalized_spec))
-        assets.update(self._collect_declared_asset_classes(deployment.get("runtime_override")))
-        assets.update(self._collect_declared_asset_classes(deployment.get("subscription_bindings")))
-        if not assets:
+        symbol = self._resolve_deployment_symbol(
+            bundle,
+            self._string_or_none(deployment.get("symbol_override")),
+        )
+        if not symbol:
             return
-        for asset_class in sorted(assets):
-            require_broker_capability(capabilities, asset_class=asset_class)
+        asset_class = infer_security_type(symbol, None, {})
+        require_broker_capability(capabilities, asset_class=asset_class)
 
     async def stop_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
         await self._cancel_startup_bootstrap_task(deployment_id)
@@ -9922,6 +9946,13 @@ class StrategySpecService:
                     )
         processing_rows = processing_rows[:normalized_limit]
 
+        processing_rows = [
+            self._sanitize_runtime_log_event_row(row) for row in processing_rows
+        ]
+        signal_rows = [
+            self._sanitize_runtime_log_event_row(row) for row in signal_rows
+        ]
+
         if compact_payload:
             subscription_response_rows = [
                 self._compact_runtime_event_row(row) for row in subscription_response_rows
@@ -9971,15 +10002,98 @@ class StrategySpecService:
     def _compact_runtime_event_row(cls, row: Mapping[str, Any]) -> dict[str, Any]:
         compacted = dict(row)
         payload = row.get("payload")
-        compacted["payload"] = (
-            cls._compact_runtime_event_payload(
-                str(row.get("event_type") or ""),
-                payload,
+        if isinstance(payload, Mapping):
+            focused_payload = cls._focused_signal_event_payload(row, payload)
+            compacted["payload"] = (
+                focused_payload
+                if focused_payload is not None
+                else cls._compact_runtime_event_payload(
+                    str(row.get("event_type") or ""),
+                    payload,
+                )
             )
-            if isinstance(payload, Mapping)
-            else {}
-        )
+        else:
+            compacted["payload"] = {}
         return compacted
+
+    @classmethod
+    def _sanitize_runtime_log_event_row(
+        cls,
+        row: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        payload = row.get("payload")
+        if not isinstance(payload, Mapping):
+            return row
+        focused_payload = cls._focused_signal_event_payload(row, payload)
+        if focused_payload is None:
+            return row
+        sanitized = dict(row)
+        sanitized["payload"] = focused_payload
+        return sanitized
+
+    @classmethod
+    def _focused_signal_event_payload(
+        cls,
+        row: Mapping[str, Any],
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        event_name = str(row.get("event_name") or "").strip().lower()
+        node_id = str(payload.get("nodeId") or row.get("node_id") or "").strip()
+        node_type = str(payload.get("nodeType") or "").strip().lower()
+        is_trade_signal_node = event_name == "workflow.node_completed" and (
+            node_id == "execution_trade_signal_batch"
+            or node_type == "execution.trade_signal_batch"
+        )
+        is_not_generated = event_name == "signal.not_generated"
+        if not is_trade_signal_node and not is_not_generated:
+            return None
+
+        summary = payload.get("summary")
+        decision = payload.get("decision")
+        sources = [
+            source
+            for source in (payload, summary, decision)
+            if isinstance(source, Mapping)
+        ]
+        fields = [
+            ("action", ("action",)),
+            ("reason", ("reason",)),
+            ("symbol", ("symbol",)),
+            ("confidence", ("confidence",)),
+            ("entryPrice", ("entryPrice",)),
+            ("signalCount", ("signalCount", "signals")),
+            (
+                "nodeId" if is_trade_signal_node else "workflowId",
+                ("nodeId",) if is_trade_signal_node else ("workflowId",),
+            ),
+            *((("nodeType", ("nodeType",)),) if is_trade_signal_node else ()),
+            ("timestamp", ("timestamp",)),
+            ("decisionMeta", ("decisionMeta",)),
+        ]
+        focused: dict[str, Any] = {}
+        for output_key, aliases in fields:
+            found = False
+            for alias in aliases:
+                for source in sources:
+                    if alias not in source:
+                        continue
+                    value = source[alias]
+                    if value is None:
+                        continue
+                    if output_key == "signalCount" and isinstance(
+                        value, (Mapping, Sequence)
+                    ) and not isinstance(value, (str, bytes)):
+                        continue
+                    focused[output_key] = (
+                        dict(value) if isinstance(value, Mapping) else value
+                    )
+                    found = True
+                    break
+                if found:
+                    break
+        if is_trade_signal_node and "nodeId" not in focused and node_id:
+            focused["nodeId"] = node_id
+        return focused
 
     @classmethod
     def _compact_runtime_event_payload(

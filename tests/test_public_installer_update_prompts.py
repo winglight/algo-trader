@@ -133,6 +133,38 @@ def test_public_installer_applies_selected_adapter_to_persisted_runtime_state() 
     assert 'if [ "$ACTIVE_ADAPTER_SELECTION_CAPTURED" = "1" ]; then' in setup
 
 
+def test_installer_env_writer_quotes_and_round_trips_special_characters(
+    tmp_path: Path,
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("UNCHANGED=value\nSPECIAL=old\n", encoding="utf-8")
+    value = 'ib$user&name "quoted" C:\\trade\\path #tag'
+    script = """
+source "$INSTALLER_LIB"
+env_set "$ENV_FILE" SPECIAL "$SPECIAL_VALUE"
+read_env_value "$ENV_FILE" SPECIAL
+"""
+
+    result = subprocess.run(
+        ["bash", "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "INSTALLER_LIB": str(ROOT / "public" / "scripts" / "installer_lib.sh"),
+            "ENV_FILE": str(env_file),
+            "SPECIAL_VALUE": value,
+        },
+    )
+
+    assert result.stdout == value
+    assert env_file.read_text(encoding="utf-8") == (
+        "UNCHANGED=value\n"
+        'SPECIAL="ib$$user&name \\"quoted\\" C:\\\\trade\\\\path #tag"\n'
+    )
+
+
 def test_official_broker_runner_image_only_copies_the_sim_adapter() -> None:
     build_script = (ROOT / "scripts" / "deploy" / "build_and_push_public_images.sh").read_text(
         encoding="utf-8"

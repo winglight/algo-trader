@@ -20,6 +20,17 @@ ALPACA_CAPABILITIES = {
 }
 
 
+def _bundle_with_primary_symbol(symbol: str):
+    return SimpleNamespace(
+        normalized_spec=SimpleNamespace(
+            data_subscription_spec=SimpleNamespace(
+                subscriptions=[SimpleNamespace(symbol=symbol)]
+            )
+        ),
+        manifest=SimpleNamespace(universe_spec={}),
+    )
+
+
 def test_collect_declared_asset_classes_reads_normalized_nested_contracts() -> None:
     payload = {
         "dataSubscriptionSpec": {
@@ -39,13 +50,7 @@ async def test_alpaca_rejects_future_spec_before_deployment_start(monkeypatch) -
         return "alpaca_paper", ALPACA_CAPABILITIES
 
     service = StrategySpecService(broker_capability_provider=provider)
-    bundle = SimpleNamespace(
-        normalized_spec={
-            "dataSubscriptionSpec": {
-                "subscriptions": [{"symbol": "MNQ", "secType": "FUT"}]
-            }
-        }
-    )
+    bundle = _bundle_with_primary_symbol("MNQ")
 
     async def get_bundle(_version_id: int):
         return bundle
@@ -68,30 +73,92 @@ async def test_alpaca_accepts_explicit_stock_spec(monkeypatch) -> None:
     service = StrategySpecService(broker_capability_provider=provider)
 
     async def get_bundle(_version_id: int):
-        return SimpleNamespace(normalized_spec={"contract": {"secType": "STK"}})
+        return _bundle_with_primary_symbol("MNQ")
 
     monkeypatch.setattr(service, "_get_version_bundle_or_raise", get_bundle)
 
     await service._validate_deployment_broker_capability(
-        {"version_id": 8, "runtime_override": {}, "subscription_bindings": []}
+        {
+            "version_id": 8,
+            "symbol_override": "AAPL",
+            "runtime_override": {},
+            "subscription_bindings": [],
+        }
     )
 
 
 @pytest.mark.asyncio
-async def test_adapter_allows_legacy_spec_without_asset_declaration(monkeypatch) -> None:
+async def test_adapter_infers_stock_from_deployment_symbol(monkeypatch) -> None:
     async def provider():
         return "alpaca_paper", ALPACA_CAPABILITIES
 
     service = StrategySpecService(broker_capability_provider=provider)
 
     async def get_bundle(_version_id: int):
-        return SimpleNamespace(normalized_spec={"symbol": "AAPL"})
+        return _bundle_with_primary_symbol("AAPL")
 
     monkeypatch.setattr(service, "_get_version_bundle_or_raise", get_bundle)
 
     await service._validate_deployment_broker_capability(
         {"version_id": 9, "runtime_override": {}, "subscription_bindings": []}
     )
+
+
+@pytest.mark.asyncio
+async def test_non_option_workflow_family_does_not_conflict_with_future_symbol(
+    monkeypatch,
+) -> None:
+    async def provider():
+        return "ibkr_paper", {
+            "environment": "PAPER",
+            "asset_classes": ["FUT", "STK"],
+        }
+
+    service = StrategySpecService(broker_capability_provider=provider)
+
+    async def get_bundle(_version_id: int):
+        return _bundle_with_primary_symbol("AAPL")
+
+    monkeypatch.setattr(service, "_get_version_bundle_or_raise", get_bundle)
+
+    await service._validate_deployment_broker_capability(
+        {
+            "version_id": 10,
+            "symbol_override": "MNQ",
+            "runtime_override": {
+                "workflowConfig": {"assetFamily": "NON_OPTION"},
+            },
+            "subscription_bindings": [
+                {
+                    "symbol": "MNQ",
+                    "metadata": {"assetClass": "NON_OPTION"},
+                }
+            ],
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_future_only_adapter_rejects_stock_deployment_symbol(monkeypatch) -> None:
+    async def provider():
+        return "future_only", {
+            "environment": "PAPER",
+            "asset_classes": ["FUT"],
+        }
+
+    service = StrategySpecService(broker_capability_provider=provider)
+
+    async def get_bundle(_version_id: int):
+        return _bundle_with_primary_symbol("MNQ")
+
+    monkeypatch.setattr(service, "_get_version_bundle_or_raise", get_bundle)
+
+    with pytest.raises(BrokerCapabilityError) as exc:
+        await service._validate_deployment_broker_capability(
+            {"version_id": 11, "symbol_override": "AAPL"}
+        )
+
+    assert exc.value.details["requested_asset_class"] == "STK"
 
 
 def test_simulated_adapter_keeps_unsupported_workflow_symbols_unchanged() -> None:
