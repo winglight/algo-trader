@@ -117,10 +117,35 @@ def test_public_installer_uses_the_published_broker_runner_image() -> None:
 def test_public_installer_shows_non_password_credential_input() -> None:
     setup = (ROOT / "public" / "setup_and_run.sh").read_text(encoding="utf-8")
 
-    assert 'prompt_value "IBKR Paper username" "$CURRENT_IB_USER" 0' in setup
-    assert 'prompt_value "Alpaca Paper API key ID" "$CURRENT_ALPACA_KEY" 0' in setup
+    assert 'prompt_masked_value "IBKR Paper username" "$CURRENT_IB_USER"' in setup
+    assert 'prompt_masked_value "Alpaca Paper API key ID" "$CURRENT_ALPACA_KEY"' in setup
     assert 'resolve_secret "$CURRENT_IB_PASSWORD"' in setup
     assert 'resolve_secret "$CURRENT_ALPACA_SECRET"' in setup
+
+
+def test_installer_masks_existing_username_and_key_defaults_without_losing_values() -> None:
+    script = """
+source "$INSTALLER_LIB"
+mask_prompt_value "vhdazq6"
+printf '\\n'
+mask_prompt_value "PKV"
+printf '\\n'
+printf '\\n' | prompt_masked_value "Username" "vhdazq6"
+"""
+
+    result = subprocess.run(
+        ["bash", "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "INSTALLER_LIB": str(ROOT / "public" / "scripts" / "installer_lib.sh"),
+        },
+    )
+
+    assert result.stdout == "vh*****\nPK*\nvhdazq6"
+    assert "dazq6" not in result.stderr
 
 
 def test_public_installer_applies_selected_adapter_to_persisted_runtime_state() -> None:
