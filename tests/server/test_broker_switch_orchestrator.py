@@ -171,6 +171,48 @@ async def _wait_terminal(store: _Store, operation_id: str, orchestrator=None):
 
 
 @pytest.mark.asyncio
+async def test_validate_reports_full_switch_preflight_with_counts() -> None:
+    store = _Store()
+    control = _Control(
+        blockers=[
+            BrokerSwitchBlocker(
+                code="broker_switch_deployment_running",
+                source="strategy-spec",
+                message="Strategy Spec deployments are running",
+                details={"count": 1},
+            )
+        ]
+    )
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    result = await orchestrator.validate("alpaca_paper")
+
+    assert result["valid"] is False
+    assert result["blockers"] == [
+        {
+            "code": "broker_switch_deployment_running",
+            "source": "strategy-spec",
+            "message": "Strategy Spec deployments are running",
+            "details": {"count": 1},
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_validate_passes_when_target_and_full_preflight_are_ready() -> None:
+    store, control = _Store(), _Control()
+    orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
+
+    result = await orchestrator.validate("alpaca_paper")
+
+    assert result == {
+        "adapter_id": "alpaca_paper",
+        "valid": True,
+        "blockers": [],
+    }
+
+
+@pytest.mark.asyncio
 async def test_switch_success_is_serialized_and_releases_gate() -> None:
     store, control, events = _Store(), _Control(), []
     orchestrator = BrokerAdapterSwitchOrchestrator(

@@ -186,12 +186,6 @@ class CloudAuthorizationForbiddenError(RuntimeError):
     """Raised when the bound cloud account is authenticated but not allowed."""
 
 
-class BrokerCompatibilityAcknowledgementRequired(ValueError):
-    def __init__(self, compatibility: StrategySpecBrokerCompatibility) -> None:
-        super().__init__("broker_adapter_compatibility_acknowledgement_required")
-        self.compatibility = compatibility
-
-
 class StrategySpecService:
     """Provide bundle persistence and cloud update checks."""
 
@@ -10877,13 +10871,6 @@ class StrategySpecService:
             )
 
         normalized_spec = StrategySpecDocument.model_validate(spec_payload)
-        compatibility = await self._strategy_spec_broker_compatibility(normalized_spec)
-        if (
-            compatibility is not None
-            and compatibility.requires_symbol_change
-            and not request.acknowledge_adapter_compatibility
-        ):
-            raise BrokerCompatibilityAcknowledgementRequired(compatibility)
         remote_workflow = StrategySpecCloudWorkflowSummary.model_validate(
             {
                 **workflow_payload,

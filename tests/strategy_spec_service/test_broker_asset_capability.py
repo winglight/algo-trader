@@ -5,11 +5,12 @@ from types import SimpleNamespace
 import pytest
 
 from ati_shared_sdk.common.broker.errors import BrokerCapabilityError
-from src.strategy_spec_service.schemas import StrategySpecCloudWorkflowImportRequest
-from src.strategy_spec_service.service import (
-    BrokerCompatibilityAcknowledgementRequired,
-    StrategySpecService,
+from src.strategy_spec_service.schemas import (
+    StrategySpecCloudWorkflowImportRequest,
+    StrategySpecImportResponse,
+    StrategySpecImportSummary,
 )
+from src.strategy_spec_service.service import StrategySpecService
 
 
 ALPACA_CAPABILITIES = {
@@ -152,60 +153,74 @@ def test_stock_only_adapter_recommends_manifest_symbols_for_future_workflow() ->
 
 
 @pytest.mark.asyncio
-async def test_cloud_import_requires_dynamic_adapter_compatibility_acknowledgement() -> None:
+async def test_cloud_import_does_not_block_on_adapter_incompatibility(monkeypatch) -> None:
     async def provider():
-        return (
-            "stock_only_adapter",
-            {
-                "environment": "PAPER",
-                "asset_classes": ["STK"],
-                "default_asset_class": "STK",
-                "symbol_examples": {"STK": ["AAPL", "TSLA", "NVDA"]},
-            },
-        )
+        raise AssertionError("adapter compatibility must not gate cloud import")
 
-    service = StrategySpecService(broker_capability_provider=provider)
+    repository = SimpleNamespace(get_package_by_key=lambda _key: None)
+    service = StrategySpecService(
+        repository=repository,  # type: ignore[arg-type]
+        broker_capability_provider=provider,
+    )
 
     async def fetch_json(_client, url, *, error_prefix):  # type: ignore[no-untyped-def]
         if "/strategy-studio/spec?" in url:
             return {
                 "metadata": {"workflowId": "smc", "name": "SMC"},
                 "dataSubscriptionSpec": {
-                    "subscriptions": [
-                        {
-                            "subscriptionId": "bars-mnq-5m",
-                            "symbol": "MNQ",
-                            "stream": "bars",
-                            "timeframe": "5m",
-                            "metadata": {"assetClass": "FUT"},
-                        }
-                    ]
+                    "subscriptions": [{
+                        "subscriptionId": "bars-mnq-5m",
+                        "symbol": "MNQ",
+                        "stream": "bars",
+                        "timeframe": "5m",
+                        "metadata": {"assetClass": "FUT"},
+                    }]
                 },
             }
         return {
-            "workflow": {
-                "workflowId": "smc",
-                "name": "SMC Generic State Machine",
-            },
+            "workflow": {"workflowId": "smc", "name": "SMC"},
             "activeVersionNumber": 1,
         }
 
     async def runtime_baseline(**_kwargs):  # type: ignore[no-untyped-def]
         return None
 
-    service._fetch_json = fetch_json  # type: ignore[method-assign]
-    service._fetch_remote_workflow_runtime_baseline = runtime_baseline  # type: ignore[method-assign]
-    service._cloud_authorization_headers_for_request = (  # type: ignore[method-assign]
-        lambda _headers: {"authorization": "Bearer test"}
-    )
-
-    with pytest.raises(BrokerCompatibilityAcknowledgementRequired) as exc:
-        await service.import_cloud_workflow(
-            StrategySpecCloudWorkflowImportRequest(workflowId="smc"),
-            cloud_base_url="http://cloud-gateway:8200",
-            cloud_request_headers={"authorization": "Bearer test"},
+    async def import_bundle(_request, **_kwargs):  # type: ignore[no-untyped-def]
+        return StrategySpecImportResponse(
+            ok=True,
+            accepted=True,
+            summary=StrategySpecImportSummary(
+                packageKey="smc-v1",
+                versionLabel="v1",
+                schemaVersion="spec.v2",
+                specHash="test-spec-hash",
+                compatibilityReportCount=0,
+            ),
         )
 
-    assert exc.value.compatibility.adapter_id == "stock_only_adapter"
-    assert exc.value.compatibility.requested_asset_classes == ["FUT"]
-    assert exc.value.compatibility.recommended_symbols == ["AAPL", "TSLA", "NVDA"]
+    expected = SimpleNamespace(ok=True)
+
+    async def build_response(**_kwargs):  # type: ignore[no-untyped-def]
+        return expected
+
+    async def package_missing(_key):  # type: ignore[no-untyped-def]
+        return None
+
+    monkeypatch.setattr(repository, "get_package_by_key", package_missing)
+    monkeypatch.setattr(service, "_fetch_json", fetch_json)
+    monkeypatch.setattr(service, "_fetch_remote_workflow_runtime_baseline", runtime_baseline)
+    monkeypatch.setattr(
+        service,
+        "_cloud_authorization_headers_for_request",
+        lambda _headers: {"authorization": "Bearer test"},
+    )
+    monkeypatch.setattr(service, "import_bundle", import_bundle)
+    monkeypatch.setattr(service, "_build_bundle_save_response", build_response)
+
+    response = await service.import_cloud_workflow(
+        StrategySpecCloudWorkflowImportRequest(workflowId="smc"),
+        cloud_base_url="http://cloud-gateway:8200",
+        cloud_request_headers={"authorization": "Bearer test"},
+    )
+
+    assert response is expected
