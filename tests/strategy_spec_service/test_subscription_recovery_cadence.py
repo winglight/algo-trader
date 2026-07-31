@@ -750,6 +750,51 @@ def test_current_subscription_requires_fresh_history_snapshot(monkeypatch: pytes
     )
 
 
+def test_current_subscription_rejects_empty_history_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = StrategySpecService(market_data_client=object())
+    now = datetime(2026, 7, 31, 8, 5, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    deployment = {
+        "deployment_id": 2,
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1d",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_1d": {
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:2",
+                    "subscribed_at": (now - timedelta(hours=2)).isoformat(),
+                    "pushed_at": None,
+                }
+            ],
+        }
+    }
+
+    assert (
+        service._deployment_market_data_subscriptions_current(
+            deployment,
+            snapshots=snapshots,
+            history_snapshots={
+                "MNQ|bar_1d": {
+                    "count": 0,
+                    "firstBarAt": None,
+                    "lastBarAt": None,
+                }
+            },
+        )
+        is False
+    )
+
+
 def test_recoverable_subscription_ignores_stale_history_when_subscriber_is_current(monkeypatch: pytest.MonkeyPatch) -> None:
     service = StrategySpecService(market_data_client=object())
     now = datetime(2026, 7, 10, 15, 0, tzinfo=timezone.utc)
@@ -1257,7 +1302,11 @@ async def test_background_subscription_sync_wakes_unprocessed_live_push(monkeypa
 
     assert await service.synchronize_running_market_data_subscriptions() is True
 
-    assert calls == [("wake_unprocessed", 8), ("queue_recovery", 8)]
+    assert calls == [
+        ("sync_history", 8),
+        ("wake_unprocessed", 8),
+        ("queue_recovery", 8),
+    ]
 
 
 @pytest.mark.asyncio

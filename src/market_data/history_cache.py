@@ -184,9 +184,9 @@ class HistoryCacheManager:
         existing = await self._load_targets(client)
         existing_keys = set(existing)
         raw_status_values = await client.hgetall(_STATUS_HASH_KEY)
-        status_keys = {
-            key.decode() if isinstance(key, bytes) else str(key)
-            for key in (raw_status_values or {})
+        status_values = {
+            key.decode() if isinstance(key, bytes) else str(key): value
+            for key, value in (raw_status_values or {}).items()
         }
         now = datetime.now(UTC).isoformat()
 
@@ -243,7 +243,7 @@ class HistoryCacheManager:
                     client,
                     target,
                     existing_keys=existing_keys,
-                    status_keys=status_keys,
+                    status_values=status_values,
                 )
                 if should_warm:
                     self.ensure_warm(target.symbol, target.timeframe)
@@ -274,7 +274,7 @@ class HistoryCacheManager:
         target: HistoryCacheTarget,
         *,
         existing_keys: set[str],
-        status_keys: set[str],
+        status_values: Mapping[str, Any],
     ) -> bool:
         key = target.key
         existing = self._warm_tasks_by_key.get(key)
@@ -314,7 +314,16 @@ class HistoryCacheManager:
             return False
         if key not in existing_keys:
             return True
-        return key not in status_keys
+        raw_status = status_values.get(key)
+        if raw_status is None:
+            return True
+        try:
+            status = json.loads(raw_status)
+        except (TypeError, json.JSONDecodeError):
+            return False
+        # A direct historical query failure is recoverable.  Keeping the
+        # degraded marker must not permanently suppress later target syncs.
+        return isinstance(status, Mapping) and status.get("status") == "degraded"
 
     async def append_bars(
         self,
