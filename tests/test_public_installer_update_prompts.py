@@ -194,6 +194,40 @@ read_env_value "$ENV_FILE" SPECIAL
     )
 
 
+def test_installer_preserves_admin_username_with_spaces_around_assignment(
+    tmp_path: Path,
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        'ADMIN_USERNAME = "local$$operator"\nUNCHANGED=value\n',
+        encoding="utf-8",
+    )
+    script = """
+source "$INSTALLER_LIB"
+CURRENT_ADMIN_USERNAME="$(read_env_value "$ENV_FILE" ADMIN_USERNAME)"
+env_set_quoted "$ENV_FILE" ADMIN_USERNAME "$CURRENT_ADMIN_USERNAME"
+printf '%s' "$CURRENT_ADMIN_USERNAME"
+"""
+
+    result = subprocess.run(
+        ["bash", "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "INSTALLER_LIB": str(ROOT / "public" / "scripts" / "installer_lib.sh"),
+            "ENV_FILE": str(env_file),
+        },
+    )
+
+    assert result.stdout == "local$operator"
+    assert env_file.read_text(encoding="utf-8") == (
+        "UNCHANGED=value\n"
+        'ADMIN_USERNAME="local$$operator"\n'
+    )
+
+
 def test_installer_keeps_typed_runtime_settings_unquoted(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
