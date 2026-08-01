@@ -52,6 +52,18 @@ _RUNTIME_RISK_SMOKE_PARAMS = {
     "pending_order_reference_invalidation": {"leftPath": "signal.price", "rightPath": "signal.entryPrice", "operator": "lt"},
     "cooldown_after_realized_loss": {"seconds": 60},
     "period_loss_budget": {"period": "day", "maxLoss": 1000},
+    "equity_floor": {"initialBalance": 100000, "amount": 1000},
+    "period_loss_limit": {"window": "day", "amount": 1000},
+    "period_profit_cap": {"window": "day", "amount": 1000},
+    "period_profit_objective": {"window": "day", "amount": 1000},
+    "best_period_ratio": {"maxRatio": 0.5},
+    "minimum_active_periods": {"period": "day", "minimum": 5},
+    "position_limit": {
+        "defaultMultiplier": 1,
+        "maxMiniEquivalent": 10,
+    },
+    "event_exposure_limit": {"maxExposure": 1000},
+    "payout_cycle_gate": {"window": "payout_cycle"},
 }
 
 _RUNTIME_RISK_SMOKE_SIGNAL = {
