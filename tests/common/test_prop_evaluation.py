@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from ati_shared_sdk.common.execution_templates import RISK_TOPSTEP_50K
-from ati_shared_sdk.common.prop_evaluation import AccountRuleState, evaluate_account_path, run_prop_compliance_monte_carlo
+from ati_shared_sdk.common.execution_templates import RISK_TOPSTEP_50K, RUN_TEMPLATE_TOPSTEP_50K
+from ati_shared_sdk.common.prop_evaluation import AccountRuleState, evaluate_account_path, run_prop_compliance_monte_carlo, run_prop_program_lifecycle_monte_carlo
 
 
 def _point(timestamp: str, equity: float) -> dict[str, object]:
@@ -141,3 +141,34 @@ def test_incremental_account_state_flattens_on_mll_and_resets_only_session_lock(
     assert dll.new_session_lock is True and dll.action == "flatten_and_lock_session"
     assert next_session.session_locked is False
     assert hard.new_hard_breach is True and hard.action == "flatten_and_halt"
+
+
+def test_topstep_lifecycle_mc_reports_combine_payout_and_cost_decisions() -> None:
+    start = datetime(2026, 1, 5, 15, tzinfo=UTC)
+    path = []
+    equity = 50000.0
+    for index, pnl in enumerate([350, 250, -100, 500, 200, 400, -150, 300] * 4):
+        path.append({"timestamp": start + timedelta(days=index), "equity": equity + min(pnl, 0)})
+        equity += pnl
+        path.append({"timestamp": start + timedelta(days=index, hours=3), "equity": equity})
+
+    result = run_prop_program_lifecycle_monte_carlo(
+        equity_path=path,
+        initial_balance=50000,
+        program_config=RUN_TEMPLATE_TOPSTEP_50K.program_analysis_defaults,
+        iteration_count=200,
+        seed=11,
+    )
+
+    assert result["status"] == "completed"
+    assert 0 <= result["combine"]["passProbability"] <= 1
+    assert {"standard", "consistency"} == set(result["payoutPaths"])
+    assert result["economics"]["standard"]["paths"]["standard"]["projectXApiMonthly"] == 14.5
+    assert result["recommendation"]["preferredPurchasePlan"] in result["economics"]
+    assert result["definitions"]["probabilityScope"].startswith("one purchase attempt")
+    assert [item["months"] for item in result["timeBuckets"]] == [1, 2, 4, 5, 6, 9, 12]
+    six_months = next(item for item in result["timeBuckets"] if item["months"] == 6)
+    assert six_months["tradingSessions"] == 126
+    standard_cost = six_months["plans"]["standard"]["costIfCombinePassesInThisMonth"]
+    assert standard_cost["total"] == 6 * 49 + 149 + 6 * 14.5
+    assert set(six_months["payoutPaths"]) == {"standard", "consistency"}
