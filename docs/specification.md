@@ -455,7 +455,7 @@
 - Risk/EE 模板 materialize 后只能包含通用 `risk.v2` / `ee.v2` rule type；provider 名称只能出现在模板元数据或普通参数值中。
 - `ee_template.topstep_50k_combine@2026.07.21` 必须物化为可独立执行的完整 EE：通用 `hardStop`、`takeProfit` 与 `emergencyExit(trigger=account_risk_exit_intent)` 各一条。`10 points / 2R` 是可编辑产品基线，不是 Prop Firm 官方阈值；账户级限制仍由 Risk Spec 定义。
 - EE 计算预览必须按当前选中的 `workflowId` 从权威持久化仓库读取工作流上下文；不得依赖单进程草稿缓存，否则多 worker / MariaDB 工作流会错误返回 `Workflow not found`。
-- Backtest/Simulation 创建任务时由 Strategy Studio 后端原子 materialize task template，设置 execution、Risk/EE、instrument policy、fee、Monte Carlo、report 与 optimization 默认值。前端不得复制模板业务逻辑。
+- Backtest/Simulation 创建任务时由 Strategy Studio 后端原子 materialize task template。任务模板的 Risk 在存在时强制应用；EE 默认保持工作流策略设置，只有用户显式选择模板 EE 时才覆盖。execution、instrument policy、fee、Monte Carlo、report 与 optimization 默认值仍来自任务模板，前端不得复制模板业务逻辑。
 - fee profile 或 product rate 未知时必须拒绝任务/订单；禁止按 0 费用执行。Backtest、Simulation 和本地 dry-run 使用同一个 shared Fee Engine。
 - Prop Firm 报告必须包含 deterministic firm requirement 结论、hard/session/objective 状态、MC outcome 概率、分位数和月度目标成功率优化方向。缺少 intraday equity path 时报告为 `blocked`，不得虚构 MLL 概率。
 - Broker Runner 内建 profile `projectx_topstep`，其配置使用 `BROKER_RUNNER_PROJECTX_` namespace。`execution_mode` 只能取：

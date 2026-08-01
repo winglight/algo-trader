@@ -348,7 +348,7 @@ Firm 差异完全由通用参数表达。
 
 ### 4.5 Topstep 50K materialized EE template
 
-Topstep 官方规则主要属于账户 Risk，但 EE 模板必须能够独立执行，不能在任务物化或编辑器应用后只剩一条 emergency exit。`2026.07.21` 首版模板修正后使用现有 Default Layered 的通用 `hardStop=10 points`、`takeProfit=2R` 作为可编辑策略基线，并增加通用账户风险 emergency exit。前两项是产品默认值，不是 Topstep 官方阈值；账户级 MLL、仓位和收盘限制仍只由 Risk Spec 定义。
+Topstep 官方规则主要属于账户 Risk。任务模板默认强制应用 Topstep Risk，但保持工作流自己的 EE；只有用户显式选择模板 EE 时，才使用下述可独立执行的完整 EE。`2026.07.21` 模板使用通用 `hardStop=10 points`、`takeProfit=2R` 作为可编辑基线，并增加通用账户风险 emergency exit。前两项不是 Topstep 官方阈值；账户级 MLL、仓位和收盘限制仍只由 Risk Spec 定义。
 
 ```json
 {
@@ -417,7 +417,7 @@ Topstep 官方规则主要属于账户 Risk，但 EE 模板必须能够独立执
 }
 ```
 
-用户应基于策略回测修改 hard stop / take profit，不能把模板基线误认为 Topstep 官方参数。所有三条规则仍是通用 EE rule，运行时不读取 provider 名称。
+模板 EE 仅供显式 opt-in。用户应基于策略回测修改 hard stop / take profit，不能把模板基线误认为 Topstep 官方参数。所有三条规则仍是通用 EE rule，运行时不读取 provider 名称。
 
 ### 4.6 模板版本与校验
 

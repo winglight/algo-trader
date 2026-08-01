@@ -42,6 +42,8 @@ def test_versioned_catalog_contains_required_phase_zero_templates() -> None:
     assert RUN_TEMPLATE_DEFAULT.defaults_for("backtest")["execution"]["initialCash"] == 100000
     assert RUN_TEMPLATE_TOPSTEP_50K.defaults_for("simulation")["execution"]["initialCash"] == 50000
     assert RUN_TEMPLATE_TOPSTEP_50K.instrument_policy.allowed_roots == ["MNQ"]
+    assert RUN_TEMPLATE_TOPSTEP_50K.template_version == "2026.07.21"
+    assert RUN_TEMPLATE_TOPSTEP_50K.program_analysis_defaults["projectXApiMonthly"] == 14.5
     assert RUN_TEMPLATE_ALPACA_PAPER.instrument_policy.asset_classes == ["STK"]
 
 
