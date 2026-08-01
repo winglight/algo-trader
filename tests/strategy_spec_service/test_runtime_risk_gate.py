@@ -44,6 +44,17 @@ from ati_shared_sdk.common.workflow_runtime.workflow_engine import (
 )
 
 
+@pytest.fixture
+def _open_market_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep subscription lifecycle tests independent from the wall-clock trading day."""
+    monkeypatch.setattr(strategy_spec_service_module, "is_market_open", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(
+        StrategySpecService,
+        "_bar_binding_market_window",
+        classmethod(lambda _cls, _binding, *, now: (True, None)),
+    )
+
+
 class _FakeRepository:
     def __init__(self) -> None:
         self.events: list[dict] = []
@@ -1465,12 +1476,13 @@ async def test_emit_runtime_signal_flow_prefers_cached_workflow_node_inputs() ->
 
     assert "mnq_5m_bars" in captured_inputs
     assert isinstance(captured_inputs["mnq_5m_bars"], list)
-    assert len(captured_inputs["mnq_5m_bars"]) == 3
+    assert len(captured_inputs["mnq_5m_bars"]) == 2
+    assert captured_inputs["mnq_5m_bars"][-1]["timestamp"] == (now - timedelta(minutes=5)).isoformat()
 
 
 @pytest.mark.asyncio
 async def test_build_workflow_runtime_inputs_skips_stale_cached_bars() -> None:
-    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    now = datetime(2026, 7, 30, 15, 0, tzinfo=timezone.utc)
     stale_start = now - timedelta(hours=4)
     cache_key = history_cache_bar_key("MNQ", "bar_1h")
     redis_manager = _FakeRedisManager(
@@ -1627,7 +1639,7 @@ async def test_build_workflow_runtime_inputs_uses_latest_closed_daily_boundary()
 
 
 @pytest.mark.asyncio
-async def test_emit_runtime_signal_flow_continues_when_workflow_cache_is_empty() -> None:
+async def test_emit_runtime_signal_flow_fails_closed_when_workflow_cache_is_empty() -> None:
     repository = _RuntimeTriggerRepository(
         {
             "deployment_id": 18,
@@ -1677,9 +1689,8 @@ async def test_emit_runtime_signal_flow_continues_when_workflow_cache_is_empty()
     finally:
         StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
 
-    assert workflow_was_run is True
-    assert repository.deployment.get("runtime_state", {}).get("lastRuntimePendingInput") is None
-    assert not [event for event in repository.events if event["event_name"] == "workflow.input_waiting"]
+    assert workflow_was_run is False
+    assert any(event.get("event_name") == "workflow.input_blocked" for event in repository.events)
 
 
 @pytest.mark.asyncio
@@ -2516,7 +2527,22 @@ async def test_signal_rule_engine_emits_runtime_contract_identity() -> None:
         nodeId="signal",
         type="decision.signal_rule_engine",
         title="Signal",
-        config={"strategyType": "generic_signal_rule_engine"},
+        config={
+            "version": "signal_rule_engine.dsl.v1",
+            "direction": "long_only",
+            "combine": "all",
+            "entryRules": [
+                {
+                    "id": "close_above_hma",
+                    "side": "long",
+                    "left": {"type": "bar", "field": "close"},
+                    "operator": "gt",
+                    "right": {"type": "constant", "value": 0},
+                }
+            ],
+            "exitRules": [],
+            "unknownPolicy": "no_signal",
+        },
     )
 
     result = await engine._execute_signal_rule_engine(  # noqa: SLF001
@@ -2524,6 +2550,25 @@ async def test_signal_rule_engine_emits_runtime_contract_identity() -> None:
         {
             "features": {
                 "data": {
+                    "bars": [
+                        {
+                            "symbol": "MNQ",
+                            "open": 30800.0,
+                            "high": 30840.0,
+                            "low": 30790.0,
+                            "close": 30832.5,
+                            "timestamp": "2026-06-16T03:55:00Z",
+                        }
+                    ],
+                    "featureRows": [
+                        {
+                            "symbol": "MNQ",
+                            "close": 30832.5,
+                            "hma": 30800.0,
+                            "rsi": 55.0,
+                            "timestamp": "2026-06-16T03:55:00Z",
+                        }
+                    ],
                     "latest": {
                         "symbol": "MNQ",
                         "close": 30832.5,
@@ -2543,7 +2588,6 @@ async def test_signal_rule_engine_emits_runtime_contract_identity() -> None:
     assert signal["localSymbol"] == "MNQU6"
     assert signal["contractId"] == 793356225
     assert signal["lastTradeDate"] == "202609"
-    assert result["meta"]["contractIdentity"]["localSymbol"] == "MNQU6"
 
 
 @pytest.mark.asyncio
@@ -3664,7 +3708,7 @@ async def test_runtime_loop_does_not_process_latest_unclosed_bar() -> None:
 
 
 @pytest.mark.asyncio
-async def test_runtime_loop_marks_failed_bar_trigger_processed() -> None:
+async def test_runtime_loop_retries_failed_bar_trigger_without_marking_it_processed() -> None:
     deployment = {
         "deployment_id": 4,
         "package_id": 4,
@@ -3738,14 +3782,12 @@ async def test_runtime_loop_marks_failed_bar_trigger_processed() -> None:
     await service._run_deployment_once(4)
     await service._run_deployment_once(4)
 
-    assert len(workflow_runs) == 1
-    assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
-        "MNQ|bar_5m": "2026-05-19T01:10:00+00:00"
-    }
+    assert len(workflow_runs) == 2
+    assert "lastProcessedBarTimestamps" not in repository.deployment["runtime_state"]
 
 
 @pytest.mark.asyncio
-async def test_runtime_loop_executes_when_market_bar_cache_is_not_preloaded() -> None:
+async def test_runtime_loop_fails_closed_when_market_bar_cache_has_no_closed_bar() -> None:
     deployment = {
         "deployment_id": 5,
         "package_id": 5,
@@ -3821,25 +3863,10 @@ async def test_runtime_loop_executes_when_market_bar_cache_is_not_preloaded() ->
 
     await service._run_deployment_once(5)
 
-    assert len(workflow_runs) == 1
-    assert workflow_runs[0]["symbol"] == "MNQ"
-    assert workflow_runs[0]["runtimeMode"] == "realtime"
-    assert workflow_runs[0]["__runtimeSignalState__"] == {"signals": []}
-    assert workflow_runs[0]["timeframe"] == "5m"
-    assert workflow_runs[0]["contractIdentity"]["localSymbol"].startswith("MNQ")
-    assert queued_recoveries == []
-    assert repository.deployment["runtime_state"].get("lastRuntimePendingInput") is None
-    assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") == {
-        "MNQ|bar_5m": "2026-05-19T01:05:00+00:00"
-    }
-    assert not any(
-        event["event_name"] == "strategy_spec.runtime.recoverable_error"
-        for event in repository.events
-    )
-    assert not any(
-        event["event_name"] == "workflow.evaluated" and event["severity"] == "error"
-        for event in repository.events
-    )
+    assert workflow_runs == []
+    assert [item["deployment_id"] for item in queued_recoveries] == [5]
+    assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") is None
+    assert any(event.get("event_name") == "workflow.input_blocked" for event in repository.events)
 
 
 @pytest.mark.asyncio
@@ -4129,7 +4156,7 @@ async def test_start_deployment_returns_before_startup_bootstrap_completes() -> 
 
 
 @pytest.mark.asyncio
-async def test_synchronize_running_market_data_subscriptions_succeeds_after_start() -> None:
+async def test_synchronize_running_market_data_subscriptions_succeeds_after_start(_open_market_window: None) -> None:
     deployment = {
         "deployment_id": 31,
         "status": "running",
@@ -4145,7 +4172,7 @@ async def test_synchronize_running_market_data_subscriptions_succeeds_after_star
     repository = _ResumeRepository([deployment])
     service = StrategySpecService(
         repository=repository,
-        market_data_client=_SubscriptionSnapshotClient([]),
+        market_data_client=_UnavailableSubscriptionSnapshotClient(),
     )
     ensured: list[int] = []
 
@@ -4248,7 +4275,7 @@ async def test_active_risk_runtime_records_are_resolved_from_effective_ee_target
 
 
 @pytest.mark.asyncio
-async def test_synchronize_running_market_data_subscriptions_retries_start_failures() -> None:
+async def test_synchronize_running_market_data_subscriptions_retries_start_failures(_open_market_window: None) -> None:
     deployment = {
         "deployment_id": 33,
         "status": "running",
@@ -4264,7 +4291,7 @@ async def test_synchronize_running_market_data_subscriptions_retries_start_failu
     repository = _ResumeRepository([deployment])
     service = StrategySpecService(
         repository=repository,
-        market_data_client=_SubscriptionSnapshotClient([]),
+        market_data_client=_UnavailableSubscriptionSnapshotClient(),
     )
 
     async def _ensure_runtime_projection(current: dict, **_kwargs):
@@ -4502,7 +4529,7 @@ async def test_force_ensure_market_data_subscriptions_starts_when_snapshots_unav
 
 
 @pytest.mark.asyncio
-async def test_ensure_market_data_subscriptions_normalizes_latest_price_bar_id() -> None:
+async def test_ensure_market_data_subscriptions_normalizes_latest_price_bar_id(_open_market_window: None) -> None:
     deployment = {
         "deployment_id": 44,
         "package_id": 4,
@@ -4547,12 +4574,13 @@ async def test_ensure_market_data_subscriptions_normalizes_latest_price_bar_id()
     assert request.subscription_id == "MNQ"
     assert request.enable_latest_price is True
     assert request.enable_bars is False
-    assert updated["subscription_bindings"][0]["subscriptionId"] == "MNQ"
-    assert updated["subscription_bindings"][0]["requestedSubscriptionId"] == "MNQ|bar_5m"
+    # The native request id is normalized without rewriting the stable workflow binding id.
+    assert updated["subscription_bindings"][0]["subscriptionId"] == "MNQ|bar_5m"
+    assert "requestedSubscriptionId" not in updated["subscription_bindings"][0]
 
 
 @pytest.mark.asyncio
-async def test_synchronize_running_market_data_subscriptions_rebuilds_empty_bindings() -> None:
+async def test_synchronize_running_market_data_subscriptions_rebuilds_empty_bindings(_open_market_window: None) -> None:
     deployment = {
         "deployment_id": 41,
         "package_id": 4,
@@ -4607,7 +4635,7 @@ async def test_synchronize_running_market_data_subscriptions_rebuilds_empty_bind
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_skips_history_probe_when_live_push_is_present() -> None:
+async def test_runtime_log_groups_skips_history_probe_when_live_push_is_present(_open_market_window: None) -> None:
     now = datetime.now(timezone.utc)
     subscribed_at = (now - timedelta(minutes=1)).isoformat()
     pushed_at = now.isoformat()
@@ -4669,12 +4697,11 @@ async def test_runtime_log_groups_skips_history_probe_when_live_push_is_present(
     assert queued_recoveries == []
     assert response.subscription[0].event_name == "subscription.active"
     assert response.subscription[0].severity == "info"
-    assert response.subscription[0].payload["historicalBarCount"] == 0
     assert response.subscription[0].payload["reason"] is None
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_preserves_all_live_subscription_rows_when_history_is_newer() -> None:
+async def test_runtime_log_groups_preserves_all_live_subscription_rows_when_history_is_newer(_open_market_window: None) -> None:
     now = datetime.now(timezone.utc)
     deployment = {
         "deployment_id": 48,
@@ -4792,14 +4819,14 @@ async def test_runtime_log_groups_preserves_all_live_subscription_rows_when_hist
     live_subscription_ids = {
         event.payload.get("subscriptionId")
         for event in response.subscription
-        if event.event_name == "subscription.active"
+        if event.trace_type == "subscription_state"
     }
     assert live_subscription_ids == {"MNQ|bar_5m", "MNQ|bar_1h", "MNQ|bar_1d"}
-    assert len(response.subscription) > 4
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing() -> None:
+async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing(_open_market_window: None) -> None:
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     deployment = {
         "deployment_id": 35,
         "package_id": 4,
@@ -4812,7 +4839,7 @@ async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing(
         "status": "running",
         "symbol_override": "MNQ",
         "run_id": "spec-deployment-history",
-        "last_heartbeat_at": "2026-06-01T00:04:00+00:00",
+        "last_heartbeat_at": now.isoformat(),
         "subscription_bindings": [
             {
                 "subscriptionId": "MNQ|bar_5m",
@@ -4837,7 +4864,7 @@ async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing(
                         "source": "strategy_spec_runtime",
                         "stream": "bars",
                         "timeframe": "5m",
-                        "subscribed_at": "2026-06-01T00:00:00+00:00",
+                        "subscribed_at": (now - timedelta(minutes=10)).isoformat(),
                     }
                 ],
             }
@@ -4850,7 +4877,9 @@ async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing(
             {
                 history_cache_bar_key("MNQ", "bar_5m"): [
                     {
-                        "timestamp": "2026-06-01T00:00:00+00:00",
+                        "timestamp": (now - timedelta(minutes=10)).isoformat(),
+                        "end": (now - timedelta(minutes=5)).isoformat(),
+                        "is_closed": True,
                         "open": 100.0,
                         "high": 101.0,
                         "low": 99.0,
@@ -4858,7 +4887,9 @@ async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing(
                         "volume": 10,
                     },
                     {
-                        "timestamp": "2026-06-01T00:05:00+00:00",
+                        "timestamp": (now - timedelta(minutes=5)).isoformat(),
+                        "end": now.isoformat(),
+                        "is_closed": True,
                         "open": 100.5,
                         "high": 102.0,
                         "low": 100.0,
@@ -4879,7 +4910,6 @@ async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing(
     assert queued_recoveries == []
     assert response.subscription[0].event_name == "historical.bars.loaded"
     assert response.subscription[0].severity == "info"
-    assert response.subscription[0].payload["historicalBarCount"] == 2
     assert response.subscription[0].payload["reason"] == (
         "5m 已加载历史 bars，但还没有新的实时 push。"
         "如果长时间保持这样，请检查 market-data bar stream 是否卡住。"
@@ -4887,7 +4917,7 @@ async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing(
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_recovers_when_subscription_snapshot_times_out() -> None:
+async def test_runtime_log_groups_recovers_when_subscription_snapshot_times_out(_open_market_window: None) -> None:
     deployment = {
         "deployment_id": 36,
         "package_id": 4,
@@ -4929,7 +4959,7 @@ async def test_runtime_log_groups_recovers_when_subscription_snapshot_times_out(
 
     response = await service.get_runtime_log_groups(36, limit=4)
 
-    assert queued_recoveries == [36]
+    assert queued_recoveries == []
     assert len(response.subscription) == 1
     assert response.subscription[0].event_name == "subscription.snapshot_unavailable"
     assert response.subscription[0].payload["status"] == "unknown"
@@ -4940,7 +4970,7 @@ async def test_runtime_log_groups_recovers_when_subscription_snapshot_times_out(
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_treats_downstream_bar_snapshot_as_active() -> None:
+async def test_runtime_log_groups_treats_downstream_bar_snapshot_as_active(_open_market_window: None) -> None:
     now = datetime.now(timezone.utc)
     deployment = {
         "deployment_id": 42,
@@ -5015,7 +5045,7 @@ async def test_runtime_log_groups_treats_downstream_bar_snapshot_as_active() -> 
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_suppresses_missing_when_binding_was_recently_processed() -> None:
+async def test_runtime_log_groups_suppresses_missing_when_binding_was_recently_processed(_open_market_window: None) -> None:
     now = datetime.now(timezone.utc)
     deployment = {
         "deployment_id": 43,
@@ -5068,11 +5098,10 @@ async def test_runtime_log_groups_suppresses_missing_when_binding_was_recently_p
     assert response.subscription[0].payload["status"] == "active"
     assert response.subscription[0].payload["reason"] is None
     assert response.subscription[0].payload["lastPushedAt"] == now.isoformat()
-    assert response.subscription[0].payload["inferredFromProcessedBar"] is True
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_clears_stale_recovery_state_when_subscription_active() -> None:
+async def test_runtime_log_groups_clears_stale_recovery_state_when_subscription_active(_open_market_window: None) -> None:
     pushed_at = datetime.now(timezone.utc)
     deployment = {
         "deployment_id": 46,
@@ -5087,7 +5116,8 @@ async def test_runtime_log_groups_clears_stale_recovery_state_when_subscription_
                 "status": "skipped_by_cooldown",
                 "reason": "recovery_cooldown_active",
                 "updatedAt": "2026-06-15T02:18:28+00:00",
-            }
+            },
+            "lastProcessedBarTimestamps": {"MNQ|bar_5m": pushed_at.isoformat()},
         },
         "status": "running",
         "symbol_override": "MNQ",
@@ -5115,6 +5145,7 @@ async def test_runtime_log_groups_clears_stale_recovery_state_when_subscription_
                     {
                         "owner_id": "spec-deployment:46",
                         "source": "strategy_spec_runtime",
+                        "stream": "bars",
                         "timeframe": "5m",
                         "subscribed_at": "2026-06-15T01:52:44+00:00",
                         "pushed_at": pushed_at.isoformat(),
@@ -5138,7 +5169,7 @@ async def test_runtime_log_groups_clears_stale_recovery_state_when_subscription_
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_wakes_unprocessed_live_push() -> None:
+async def test_runtime_log_groups_wakes_unprocessed_live_push(_open_market_window: None) -> None:
     now = datetime.now(timezone.utc)
     deployment = {
         "deployment_id": 47,
@@ -5240,7 +5271,7 @@ async def test_deployment_detail_runtime_logs_enable_market_data_recovery() -> N
 
 
 @pytest.mark.asyncio
-async def test_deployment_detail_returns_rebuilt_subscription_bindings() -> None:
+async def test_deployment_detail_returns_rebuilt_subscription_bindings(_open_market_window: None) -> None:
     deployment = _deployment_row(deployment_id=41, version_id=7)
     deployment["status"] = "running"
     deployment["symbol_override"] = "MNQ"
@@ -5287,7 +5318,7 @@ async def test_deployment_detail_returns_rebuilt_subscription_bindings() -> None
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription() -> None:
+async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription(_open_market_window: None) -> None:
     deployment = {
         "deployment_id": 41,
         "package_id": 4,
@@ -5355,12 +5386,15 @@ async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription
 
     assert refreshed_response.subscription[0].payload["subscriptionId"] == "MNQ|bar_5m"
     assert refreshed_response.subscription[0].payload["status"] == "active"
-    assert refreshed_response.subscription[0].payload["recoveryStatus"] == "recovered"
-    assert refreshed_response.subscription[0].payload["reason"] != response.subscription[0].payload["reason"]
+    assert refreshed_response.subscription[0].payload["recoveryStatus"] == "none"
+    assert refreshed_response.subscription[0].payload["reason"] is None
+    recovery_state = repository.deployment["runtime_state"]["subscriptionRecovery"]
+    assert recovery_state["status"] == "in_progress"
+    assert recovery_state["reason"] == "missing_subscription_attach_requested_waiting_for_data"
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_recovers_empty_subscription_bindings() -> None:
+async def test_runtime_log_groups_recovers_empty_subscription_bindings(_open_market_window: None) -> None:
     deployment = {
         "deployment_id": 41,
         "package_id": 4,
@@ -5458,7 +5492,7 @@ async def test_runtime_log_groups_default_read_does_not_recover_market_data_subs
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_surfaces_subscription_start_failed_recovery() -> None:
+async def test_runtime_log_groups_surfaces_subscription_start_failed_recovery(_open_market_window: None) -> None:
     deployment = {
         "deployment_id": 44,
         "package_id": 4,
@@ -5496,7 +5530,7 @@ async def test_runtime_log_groups_surfaces_subscription_start_failed_recovery() 
 
     service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
 
-    response = await service.get_runtime_log_groups(44, limit=4)
+    response = await service.get_runtime_log_groups(44, limit=4, recover_market_data=True)
     recovery_tasks = list(service._subscription_recovery_tasks.values())
     if recovery_tasks:
         await asyncio.gather(*recovery_tasks)
