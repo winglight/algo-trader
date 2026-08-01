@@ -54,6 +54,9 @@ def test_workflow_node_backed_rules_reference_known_node_types() -> None:
 
 def test_business_nodes_have_shared_semantic_backing() -> None:
     expected_business_nodes = {
+        "feature.state_machine",
+        "feature.asof_join",
+        "feature.market_regime_classifier",
         "decision.signal_rule_engine",
         "decision.coded_signal",
         "decision.ee_signal_engine",
