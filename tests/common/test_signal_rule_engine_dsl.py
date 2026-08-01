@@ -180,6 +180,30 @@ def test_combine_any_allows_any_required_rule_to_emit() -> None:
     assert [item["matchedRuleIds"] for item in evaluation.signals] == [["signal_lt_zero"], ["signal_gt_zero"]]
 
 
+def test_n_of_all_and_must_match_shared_runtime_semantics() -> None:
+    config = _config(
+        _rule("positive", "gt", {"type": "constant", "value": 0}, required=False),
+        _rule("above_one", "gt", {"type": "constant", "value": 1}),
+        _rule("below_three", "lt", {"type": "constant", "value": 3}),
+        combine="n_of_all",
+    )
+    config["minimumMatches"] = 2
+    config["must"] = ["below_three"]
+
+    evaluation = evaluate_signal_rule_engine_vectorized(
+        _bars([1, 2, 3]),
+        _features([1, 2, 3]),
+        config,
+        symbol="MNQ",
+        timeframe="1m",
+        runtime_mode="backtest",
+    )
+
+    assert [item["barIndex"] for item in evaluation.signals] == [0, 1]
+    assert evaluation.rule_traces["minimumMatches"] == 2
+    assert evaluation.rule_traces["must"] == ["below_three"]
+
+
 def test_direction_filters_long_short_and_runtime_latest_signal() -> None:
     evaluation = evaluate_signal_rule_engine_vectorized(
         _bars([1, 2]),
