@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import pytest
 
+from ati_shared_sdk.common.basket_oms import (
+    create_basket_portfolio_state,
+    replay_basket_oms_lifecycle,
+)
 from ati_shared_sdk.common.effective_runtime_plan import (
     EffectiveRuntimePlanCompileRequestV1,
     compile_effective_runtime_plan_shadow,
 )
-from ati_shared_sdk.common.runtime_parity import RuntimeParityArtifactV1
+from ati_shared_sdk.common.runtime_parity import (
+    RuntimeParityArtifactV1,
+    RuntimeParityShadowInputV1,
+)
 from ati_shared_sdk.common.runtime_profiles import build_runtime_model_profile_snapshot
 from ati_shared_sdk.common.schemas.unified_runtime import (
     RunManifestV1,
@@ -675,6 +682,7 @@ def _shadow_input(
     deployment_id: int = 42,
     run_id: str = "paper-run:001",
     profile_configs: dict | None = None,
+    basket: bool = False,
 ) -> dict:
     policy_types = (
         "strategy_risk",
@@ -735,6 +743,58 @@ def _shadow_input(
             },
         ]
     )
+    instruments = [
+        {
+            "schemaVersion": "instrument.v1",
+            "instrumentId": "future:MNQ:202609:CME",
+            "assetClass": "FUTURE",
+            "displaySymbol": "MNQU6",
+            "rootSymbol": "MNQ",
+            "venue": "CME",
+            "quoteCurrency": "USD",
+            "settlementCurrency": "USD",
+            "expiry": "2026-09-18",
+            "contractMultiplier": "2",
+            "tickSize": "0.25",
+            "quantityStep": "1",
+            "minimumQuantity": "1",
+            "tradingCalendarId": "CME_EQUITY_INDEX",
+            "valuationPolicyId": "future.usd.v1",
+            "metadataVersion": 4,
+        }
+    ]
+    binding_snapshots = [
+        {
+            "schemaVersion": "instrument-binding-snapshot.v1",
+            "bindingId": "binding:mnq:paper:v1",
+            "instrumentId": "future:MNQ:202609:CME",
+            "executionTargetId": "execution-target:paper:001",
+            "marketDataTargetId": "market-data-target:local:001",
+            "adapterId": "ibkr_paper",
+            "brokerSymbol": "MNQU6",
+            "metadataVersion": 4,
+            "capabilityHash": HASH_C,
+            "resolvedAt": "2026-08-02T00:00:00Z",
+        }
+    ]
+    if basket:
+        instruments.append(
+            {
+                **instruments[0],
+                "instrumentId": "future:MES:202609:CME",
+                "displaySymbol": "MESU6",
+                "rootSymbol": "MES",
+                "contractMultiplier": "5",
+            }
+        )
+        binding_snapshots.append(
+            {
+                **binding_snapshots[0],
+                "bindingId": "binding:mes:paper:v1",
+                "instrumentId": "future:MES:202609:CME",
+                "brokerSymbol": "MESU6",
+            }
+        )
     plan = compile_effective_runtime_plan_shadow(
         EffectiveRuntimePlanCompileRequestV1.model_validate(
             {
@@ -747,40 +807,8 @@ def _shadow_input(
                 "deploymentId": f"spec-deployment:{deployment_id}",
                 "accountId": "account:paper:001",
                 "deploymentBindingHash": HASH_B,
-                "instruments": [
-                    {
-                        "schemaVersion": "instrument.v1",
-                        "instrumentId": "future:MNQ:202609:CME",
-                        "assetClass": "FUTURE",
-                        "displaySymbol": "MNQU6",
-                        "rootSymbol": "MNQ",
-                        "venue": "CME",
-                        "quoteCurrency": "USD",
-                        "settlementCurrency": "USD",
-                        "expiry": "2026-09-18",
-                        "contractMultiplier": "2",
-                        "tickSize": "0.25",
-                        "quantityStep": "1",
-                        "minimumQuantity": "1",
-                        "tradingCalendarId": "CME_EQUITY_INDEX",
-                        "valuationPolicyId": "future.usd.v1",
-                        "metadataVersion": 4,
-                    }
-                ],
-                "bindingSnapshots": [
-                    {
-                        "schemaVersion": "instrument-binding-snapshot.v1",
-                        "bindingId": "binding:mnq:paper:v1",
-                        "instrumentId": "future:MNQ:202609:CME",
-                        "executionTargetId": "execution-target:paper:001",
-                        "marketDataTargetId": "market-data-target:local:001",
-                        "adapterId": "ibkr_paper",
-                        "brokerSymbol": "MNQU6",
-                        "metadataVersion": 4,
-                        "capabilityHash": HASH_C,
-                        "resolvedAt": "2026-08-02T00:00:00Z",
-                    }
-                ],
+                "instruments": instruments,
+                "bindingSnapshots": binding_snapshots,
                 "policyRefs": [
                     {
                         "policyType": policy_type,
@@ -807,7 +835,11 @@ def _shadow_input(
             "strategySpecHash": HASH_A,
             "workflowEngineVersion": "workflow-engine.v1",
             "nodeRegistryVersion": "node-registry.v1",
-            "datasetSnapshotIds": ["dataset:paper:mnq:5m-1h-1d:001"],
+            "datasetSnapshotIds": (
+                ["dataset:paper:mnq:5m-1h-1d:001", "dataset:paper:mes:5m:001"]
+                if basket
+                else ["dataset:paper:mnq:5m-1h-1d:001"]
+            ),
             "effectiveRuntimePlanId": plan.plan_id,
             "effectiveRuntimePlanHash": plan.plan_hash,
             "portfolioModelVersion": "legacy-paper-shadow.v1",
@@ -816,7 +848,9 @@ def _shadow_input(
             "costModelVersion": "cost:paper:v1",
             "fillModelVersion": "fill:ibkr-paper:v1",
             "executionModelVersion": "execution:ibkr-paper:v1",
-            "instrumentMetadataVersions": {"future:MNQ:202609:CME": 4},
+            "instrumentMetadataVersions": {
+                item["instrumentId"]: item["metadataVersion"] for item in instruments
+            },
             "codeCommits": {"algo-trader": "1" * 40, "ati-shared-sdk": "2" * 40},
             "sharedSdkProtocolFingerprint": HASH_D,
             "createdAt": "2026-08-02T00:00:00Z",
@@ -831,6 +865,126 @@ def _shadow_input(
         result["profileSnapshots"] = [
             snapshot.model_dump(mode="json", by_alias=True, exclude_none=True)
             for snapshot in profile_snapshots
+        ]
+    if basket:
+        instrument_ids = [item["instrumentId"] for item in instruments]
+        result["instrumentRefs"] = instruments
+        result["multiAssetDataPlan"] = {
+            "schemaVersion": "multi-asset-data-plan.v2",
+            "executionMode": "basket",
+            "universe": {
+                "schemaVersion": "strategy-universe.v2",
+                "observationUniverse": instrument_ids,
+                "decisionUniverse": instrument_ids,
+                "executionUniverse": instrument_ids,
+            },
+            "subscriptions": [
+                {
+                    "schemaVersion": "market-data-subscription.v2",
+                    "subscriptionId": f"bars:{symbol.lower()}:5m",
+                    "instrumentId": instrument_id,
+                    "role": "primary" if symbol == "MNQ" else "tradable",
+                    "dataType": "bars",
+                    "timeframe": "5m",
+                    "priceField": "trade",
+                    "calendarId": "CME_EQUITY_INDEX",
+                    "realtimeRequired": True,
+                    "freshnessLimit": "10m",
+                    "alignmentPolicy": "primary_clock",
+                }
+                for symbol, instrument_id in zip(("MNQ", "MES"), instrument_ids)
+            ],
+        }
+        strategy_intent = {
+            "schemaVersion": "strategy-intent.v2",
+            "strategyIntentId": "strategy-intent:paper-basket:001",
+            "workflowId": "workflow:mtf",
+            "deploymentId": f"spec-deployment:{deployment_id}",
+            "operation": "ENTER",
+            "positionGroupId": "position-group:paper-basket:001",
+            "targets": [
+                {
+                    "instrumentId": "future:MNQ:202609:CME",
+                    "targetQuantityDecimal": "1",
+                    "reason": "long",
+                },
+                {
+                    "instrumentId": "future:MES:202609:CME",
+                    "targetQuantityDecimal": "2",
+                    "reason": "short",
+                },
+            ],
+            "groupPolicy": {"coordinated": True, "failurePolicy": "unwind"},
+            "eventTime": "2026-08-02T00:00:00Z",
+            "availableAt": "2026-08-02T00:00:00Z",
+        }
+        result["basketStrategyIntent"] = strategy_intent
+
+        def order(
+            leg: str,
+            phase: str,
+            instrument_id: str,
+            side: str,
+            quantity: str,
+        ) -> dict:
+            return {
+                "schemaVersion": "order-intent.v2",
+                "intentId": f"order-intent:{leg}:{phase}",
+                "commandId": f"command:{leg}:{phase}",
+                "clientOrderId": f"client-order:{leg}:{phase}",
+                "strategyIntentId": strategy_intent["strategyIntentId"],
+                "positionGroupId": strategy_intent["positionGroupId"],
+                "legId": f"leg:{leg}",
+                "instrumentId": instrument_id,
+                "executionTargetId": "execution-target:paper:001",
+                "side": side,
+                "quantityDecimal": quantity,
+                "orderType": "MARKET",
+                "timeInForce": "DAY",
+                "reduceOnly": phase == "exit",
+                "riskDecisionId": f"risk-decision:{leg}:{phase}",
+                "executionPolicyId": "execution-policy:paper-basket:001",
+                "effectiveRuntimePlanHash": plan.plan_hash,
+                "eventTime": (
+                    "2026-08-02T00:01:00Z"
+                    if phase == "exit"
+                    else "2026-08-02T00:00:00Z"
+                ),
+                "availableAt": (
+                    "2026-08-02T00:01:00Z"
+                    if phase == "exit"
+                    else "2026-08-02T00:00:00Z"
+                ),
+            }
+
+        orders = [
+            order("mnq", "entry", instrument_ids[0], "BUY", "1"),
+            order("mes", "entry", instrument_ids[1], "SELL", "2"),
+            order("mnq", "exit", instrument_ids[0], "SELL", "1"),
+            order("mes", "exit", instrument_ids[1], "BUY", "2"),
+        ]
+        result["orderIntents"] = orders
+        rows = (
+            (orders[0], "1", "20000", "2", "2026-08-02T00:00:01Z"),
+            (orders[1], "2", "6000", "5", "2026-08-02T00:00:02Z"),
+            (orders[2], "1", "20010", "2", "2026-08-02T00:01:01Z"),
+            (orders[3], "2", "5995", "5", "2026-08-02T00:01:02Z"),
+        )
+        result["basketOmsEvents"] = [
+            {
+                "schemaVersion": "basket-oms-event.v1",
+                "eventId": f"event:{item['intentId']}:fill",
+                "eventType": "FILL",
+                "commandId": item["commandId"],
+                "clientOrderId": item["clientOrderId"],
+                "quantityDecimal": quantity,
+                "priceDecimal": price,
+                "feeDecimal": "1",
+                "priceMultiplierDecimal": multiplier,
+                "eventTime": timestamp,
+                "availableAt": timestamp,
+            }
+            for item, quantity, price, multiplier, timestamp in rows
         ]
     return result
 
@@ -917,6 +1071,52 @@ def _paper_capabilities() -> dict:
         "time_in_force": ["DAY", "GTC"],
         "supports_partial_fills": True,
     }
+
+
+def test_paper_basket_capture_reconciles_persisted_group_and_emits_native_layers() -> None:
+    shadow = _shadow_input(basket=True)
+    parsed = RuntimeParityShadowInputV1.model_validate(shadow)
+    assert parsed.basket_strategy_intent is not None
+    initial = create_basket_portfolio_state(
+        state_id="paper-run:001:basket-shadow",
+        run_id="paper-run:001",
+        strategy_intent=parsed.basket_strategy_intent,
+        order_intents=parsed.order_intents,
+    )
+    final = replay_basket_oms_lifecycle(initial, parsed.basket_oms_events)
+
+    result = capture_paper_runtime_parity_shadow(
+        deployment_id=42,
+        run_id="paper-run:001",
+        adapter_id="ibkr_paper",
+        adapter_environment="PAPER",
+        shadow_input=shadow,
+        runtime_events=[],
+        signal_events=[],
+        risk_events=[],
+        orders=[],
+        fills=[],
+        position_groups=[
+            {
+                "group_key": "u2basket:fixture",
+                "status": "closed",
+                "metadata": {
+                    "groupType": "basket",
+                    "basketPortfolioState": final.model_dump(
+                        mode="json", by_alias=True, exclude_none=True
+                    ),
+                },
+            }
+        ],
+        captured_at="2026-08-02T00:02:00Z",
+    )
+
+    assert result["status"] == "captured", result
+    layers = _layer_map(result)
+    assert layers["orders"]["evidenceLevel"] == "native_trace"
+    assert layers["fills"]["evidenceLevel"] == "native_trace"
+    assert layers["positions"]["evidenceLevel"] == "native_trace"
+    assert layers["pnl"]["evidenceLevel"] == "native_trace"
 
 
 def test_paper_capture_is_read_only_and_reports_current_evidence_gaps() -> None:
