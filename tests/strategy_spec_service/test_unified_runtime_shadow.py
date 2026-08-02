@@ -14,6 +14,9 @@ from ati_shared_sdk.common.runtime_parity import (
     RuntimeParityArtifactV1,
     RuntimeParityShadowInputV1,
 )
+from ati_shared_sdk.common.portfolio_projection import project_worst_case_portfolio
+from ati_shared_sdk.common.portfolio_risk import build_portfolio_risk_policy
+from ati_shared_sdk.common.portfolio_state import build_portfolio_state_snapshot
 from ati_shared_sdk.common.runtime_profiles import build_runtime_model_profile_snapshot
 from ati_shared_sdk.common.schemas.unified_runtime import (
     RunManifestV1,
@@ -36,6 +39,8 @@ HASH_D = "d" * 64
 RISK_ALLOW_TRACE_HASH = "3ac3238725d67b783f5f8e1b0ddf7c40fe26980e161ddf58c1609a6576c4e3be"
 SIGNAL_NATIVE_TRACE_HASH = "4802985de48eae770841f365b4b46246057ed187545779632b59ec7cf5e812c2"
 OMS_PARTIAL_REJECT_HASH = "b95d1ac992237b5ae971a8a1867f794d378e1a70c4a90998f2f2b95c63017003"
+U3_PORTFOLIO_RISK_INPUT_HASH = "242c5f9335e3fac6b40860d5d2b03238798858b21fde546e8e5a6bea44c104f8"
+U3_PORTFOLIO_RISK_DECISION_HASH = "efe2ccc5d0ae2a57d844b67daad23939f75daf976bd668bf9b4f8dc74b86d33e"
 
 
 def _layer_map(result: dict) -> dict[str, dict]:
@@ -1063,6 +1068,19 @@ def _capture(**overrides):
     return capture_paper_runtime_parity_shadow(**payload)
 
 
+def test_paper_capture_uses_exact_u3_portfolio_risk_shadow_bundle() -> None:
+    result = _capture(
+        shadow_input=_with_u3_portfolio_risk_bundle(_shadow_input()),
+    )
+
+    assert result["status"] == "captured"
+    assert result["artifact"]["portfolioRiskInputHash"] == U3_PORTFOLIO_RISK_INPUT_HASH
+    layers = {item["layer"]: item for item in result["artifact"]["layers"]}
+    assert layers["riskDecisions"]["evidenceLevel"] == "exact"
+    assert layers["riskDecisions"]["itemCount"] == 1
+    assert layers["riskDecisions"]["contentHash"] == U3_PORTFOLIO_RISK_DECISION_HASH
+
+
 def _paper_capabilities() -> dict:
     return {
         "environment": "PAPER",
@@ -1071,6 +1089,74 @@ def _paper_capabilities() -> dict:
         "time_in_force": ["DAY", "GTC"],
         "supports_partial_fills": True,
     }
+
+
+def _with_u3_portfolio_risk_bundle(shadow: dict) -> dict:
+    snapshot = build_portfolio_state_snapshot(
+        snapshot_id="portfolio-snapshot:runner-parity:1",
+        state_version=1,
+        account_id="account:runner-parity:1",
+        base_currency="USD",
+        cash="100000",
+        equity="100000",
+        buying_power="200000",
+        margin_used="0",
+        physical_positions=[],
+        strategy_allocations=[],
+        position_groups=[],
+        as_of="2026-08-02T00:00:00Z",
+        available_at="2026-08-02T00:00:01Z",
+    )
+    projection = project_worst_case_portfolio(
+        projection_id="projection:runner-parity:1",
+        snapshot=snapshot,
+        requested_exposures=[
+            {
+                "schemaVersion": "portfolio-requested-exposure.v1",
+                "requestId": "request:runner-parity:1",
+                "strategyIntentId": "strategy-intent:runner-parity:1",
+                "deploymentId": "deployment:runner-parity:1",
+                "positionGroupId": "position-group:runner-parity:1",
+                "instrumentId": "future:MNQ:202609:CME",
+                "side": "BUY",
+                "quantityDecimal": "1",
+                "worstCasePriceDecimal": "100",
+                "priceMultiplierDecimal": "1",
+                "marginRequirementDecimal": "10",
+                "reduceOnly": False,
+            }
+        ],
+    )
+    policy = build_portfolio_risk_policy(
+        policy_id="portfolio-risk:runner-parity:1",
+        version="1",
+        rules=[
+            {
+                "schemaVersion": "portfolio-risk-rule.v1",
+                "ruleId": "rule:runner-parity:gross",
+                "ruleType": "max_gross_exposure",
+                "subjectScope": "account_portfolio",
+                "phase": "pre_trade",
+                "action": "block",
+                "params": {"limitDecimal": "50"},
+                "sourcePolicyId": "portfolio-risk:runner-parity:1",
+                "sourcePolicyVersion": "1",
+            }
+        ],
+    )
+    shadow.update(
+        portfolioStateSnapshot=snapshot.model_dump(mode="json", by_alias=True),
+        projectedPortfolio=projection.model_dump(mode="json", by_alias=True),
+        portfolioRiskPolicy=policy.model_dump(mode="json", by_alias=True),
+        portfolioRiskSubject={
+            "schemaVersion": "risk-subject-ref.v1",
+            "subjectScope": "account_portfolio",
+            "subjectId": "account-portfolio:runner-parity:1",
+            "accountId": "account:runner-parity:1",
+        },
+        portfolioRiskPhase="pre_trade",
+    )
+    return shadow
 
 
 def test_paper_basket_capture_reconciles_persisted_group_and_emits_native_layers() -> None:
