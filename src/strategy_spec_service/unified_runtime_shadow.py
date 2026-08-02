@@ -25,6 +25,8 @@ from ati_shared_sdk.common.runtime_parity import (
     canonicalize_runtime_parity_value,
     canonicalize_runtime_risk_decision_trace,
     canonicalize_runtime_signal_trace,
+    compute_runtime_portfolio_risk_input_hash,
+    project_runtime_portfolio_risk_shadow,
     project_runtime_fill_cost_attribution,
 )
 from ati_shared_sdk.common.schemas import OrderIntentV2, project_runtime_exit_order_intent
@@ -834,6 +836,10 @@ def capture_paper_runtime_parity_shadow(
             signals_payload, risk_payload = cycle_traces
             signals_level = "native_trace"
             risk_level = "native_trace"
+        portfolio_risk_payload = project_runtime_portfolio_risk_shadow(parsed)
+        if portfolio_risk_payload is not None:
+            risk_payload = portfolio_risk_payload
+            risk_level = "exact"
         order_payload = (
             _semantic_order_projection(attributed_orders)
             if attributed_orders
@@ -1036,6 +1042,7 @@ def capture_paper_runtime_parity_shadow(
             evidence_levels=evidence_levels,
             captured_at=captured_at,
             multi_asset_data_plan=parsed.multi_asset_data_plan,
+            portfolio_risk_input_hash=compute_runtime_portfolio_risk_input_hash(parsed),
             notes={
                 "features": (
                     "Complete canonical outputs for every explicitly expected Paper feature node."
@@ -1048,7 +1055,9 @@ def capture_paper_runtime_parity_shadow(
                     else "Persisted signal events are limited to runtime-triggered observations."
                 ),
                 "riskDecisions": (
-                    "Complete canonical entry-risk decisions sealed per authoritative Workflow cycle."
+                    "Exact Shared U3 Portfolio Risk shadow evaluation from the supplied snapshot, projection, policy, subject, and model inputs."
+                    if risk_level == "exact"
+                    else "Complete canonical entry-risk decisions sealed per authoritative Workflow cycle."
                     if risk_level == "native_trace"
                     else "Persisted risk events may mix native checks and legacy projections."
                 ),
