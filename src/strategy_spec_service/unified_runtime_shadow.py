@@ -8,6 +8,11 @@ from typing import Any, Mapping, Sequence
 
 from pydantic import ValidationError
 
+from ati_shared_sdk.common.basket_oms import (
+    BasketPortfolioStateV1,
+    project_basket_parity_state,
+    project_basket_runtime_parity_layers,
+)
 from ati_shared_sdk.common.runtime_parity import (
     EvidenceLevel,
     ParityLayer,
@@ -786,7 +791,7 @@ def capture_paper_runtime_parity_shadow(
                 "paper fill evidence contains duplicate adapter execution identity"
             )
         attributed_orders = [dict(order) for order in orders]
-        if parsed.order_intents:
+        if parsed.order_intents and parsed.basket_strategy_intent is None:
             parsed, attributed_orders = _expand_paper_runtime_exit_intents(
                 parsed,
                 attributed_orders,
@@ -859,7 +864,7 @@ def capture_paper_runtime_parity_shadow(
         pnl_level: EvidenceLevel = (
             "aggregate_only" if pnl_payload is not None else "missing"
         )
-        if parsed.order_intents:
+        if parsed.order_intents and parsed.basket_strategy_intent is None:
             intent_instruments = {intent.instrument_id for intent in parsed.order_intents}
             intent_targets = {intent.execution_target_id for intent in parsed.order_intents}
             position_group_ids = {intent.position_group_id for intent in parsed.order_intents}
@@ -969,6 +974,41 @@ def capture_paper_runtime_parity_shadow(
             )
             orders_level = "native_trace"
 
+        if parsed.basket_strategy_intent is not None:
+            basket_layers = project_basket_runtime_parity_layers(
+                state_id=f"{run_id}:basket-shadow",
+                run_id=run_id,
+                strategy_intent=parsed.basket_strategy_intent,
+                order_intents=parsed.order_intents,
+                events=parsed.basket_oms_events,
+            )
+            persisted_basket_states = [
+                BasketPortfolioStateV1.model_validate(state_payload)
+                for group in position_groups
+                if isinstance(group.get("metadata"), Mapping)
+                and isinstance(
+                    state_payload := group["metadata"].get("basketPortfolioState"),
+                    Mapping,
+                )
+            ]
+            if len(persisted_basket_states) != 1:
+                raise UnifiedRuntimeContractError(
+                    "Paper basket parity requires exactly one persisted canonical position-group state"
+                )
+            if project_basket_parity_state(persisted_basket_states[0]) != basket_layers[
+                "positions"
+            ][0]:
+                raise UnifiedRuntimeContractError(
+                    "persisted Paper basket position-group state drifted from OMS replay"
+                )
+            order_payload = basket_layers["orders"]
+            fills_payload = basket_layers["fills"]
+            positions_payload = basket_layers["positions"]
+            pnl_payload = basket_layers["pnl"]
+            orders_level = "native_trace"
+            positions_level = "native_trace"
+            pnl_level = "native_trace"
+
         layer_payloads: dict[ParityLayer, Any | None] = {
             "features": features_payload,
             "signals": signals_payload,
@@ -995,6 +1035,7 @@ def capture_paper_runtime_parity_shadow(
             layer_payloads=layer_payloads,
             evidence_levels=evidence_levels,
             captured_at=captured_at,
+            multi_asset_data_plan=parsed.multi_asset_data_plan,
             notes={
                 "features": (
                     "Complete canonical outputs for every explicitly expected Paper feature node."
