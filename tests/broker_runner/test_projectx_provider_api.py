@@ -28,7 +28,7 @@ def write_flat_dry_run(path: Path) -> None:
                 "adapterId": "projectx_topstep",
                 "executionMode": "dry_run",
                 "account": "TOPSTEP-DRYRUN-50K",
-                "feeProfileId": "fee_profile.topstepx.2026_07_20",
+                "feeProfileId": "fee_profile.topstepx_index_futures.2026_08_02",
                 "positions": [],
                 "orders": [],
             }

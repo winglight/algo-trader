@@ -15,9 +15,12 @@ from ati_shared_sdk.common.runtime_parity import (
     build_runtime_parity_artifact,
     canonicalize_runtime_decimal_value,
     canonicalize_runtime_feature_trace,
+    canonicalize_runtime_fill_trace,
     canonicalize_runtime_order_trace,
     canonicalize_runtime_parity_value,
     canonicalize_runtime_risk_decision_trace,
+    canonicalize_runtime_signal_trace,
+    project_runtime_fill_cost_attribution,
 )
 from ati_shared_sdk.common.schemas import OrderIntentV2, project_runtime_exit_order_intent
 from ati_shared_sdk.common.schemas.unified_runtime import (
@@ -80,6 +83,54 @@ def _canonical_paper_feature_trace(
             "paper feature trace must cover every expected feature node exactly"
         )
     return trace
+
+
+def _canonical_paper_cycle_traces(
+    runtime_events: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+    cycles = [
+        (index, event)
+        for index, event in enumerate(runtime_events)
+        if str(event.get("event_name") or event.get("eventName") or "").strip()
+        == "runtime.parity.cycle_completed"
+    ]
+    if not cycles:
+        return None
+    ordered = sorted(
+        cycles,
+        key=lambda item: (
+            int(item[1].get("id") or 0),
+            str(item[1].get("occurred_at") or item[1].get("occurredAt") or ""),
+            item[0],
+        ),
+    )
+    signals: list[Mapping[str, Any]] = []
+    risk_decisions: list[Mapping[str, Any]] = []
+    for _index, event in ordered:
+        payload = event.get("payload")
+        if (
+            not isinstance(payload, Mapping)
+            or payload.get("schemaVersion") != "paper-runtime-parity-cycle.v1"
+            or not isinstance(payload.get("signalTrace"), list)
+            or not isinstance(payload.get("riskDecisionTrace"), list)
+        ):
+            raise UnifiedRuntimeContractError(
+                "paper runtime parity cycle evidence is incomplete"
+            )
+        if any(not isinstance(row, Mapping) for row in payload["signalTrace"]):
+            raise UnifiedRuntimeContractError(
+                "paper runtime parity signal cycle contains an invalid row"
+            )
+        if any(not isinstance(row, Mapping) for row in payload["riskDecisionTrace"]):
+            raise UnifiedRuntimeContractError(
+                "paper runtime parity risk cycle contains an invalid row"
+            )
+        signals.extend(payload["signalTrace"])
+        risk_decisions.extend(payload["riskDecisionTrace"])
+    return (
+        canonicalize_runtime_signal_trace(signals),
+        canonicalize_runtime_risk_decision_trace(risk_decisions),
+    )
 
 
 def _capability_values(
@@ -762,11 +813,22 @@ def capture_paper_runtime_parity_shadow(
             )
             features_level = "native_trace"
         signals_payload = _semantic_event_projection(signal_events) if signal_events else None
+        signals_level: EvidenceLevel = (
+            "triggered_only" if signals_payload is not None else "missing"
+        )
         risk_payload = (
             canonicalize_runtime_risk_decision_trace(risk_events)
             if risk_events
             else None
         )
+        risk_level: EvidenceLevel = (
+            "triggered_only" if risk_payload is not None else "missing"
+        )
+        cycle_traces = _canonical_paper_cycle_traces(runtime_events)
+        if cycle_traces is not None:
+            signals_payload, risk_payload = cycle_traces
+            signals_level = "native_trace"
+            risk_level = "native_trace"
         order_payload = (
             _semantic_order_projection(attributed_orders)
             if attributed_orders
@@ -813,6 +875,40 @@ def capture_paper_runtime_parity_shadow(
                 parsed.order_intents,
                 key=lambda intent: parse_utc_datetime(intent.available_at),
             )
+            intents_by_order_identity = {
+                (intent.command_id, intent.client_order_id): intent
+                for intent in parsed.order_intents
+            }
+            orders_by_id = {
+                int(order["orderId"]): order
+                for order in attributed_orders
+                if order.get("orderId") is not None
+            }
+            attributed_fills: list[dict[str, Any]] = []
+            for fill in fills:
+                order = orders_by_id.get(int(fill["orderId"]))
+                identity = (
+                    str((order or {}).get("commandId") or "").strip(),
+                    str((order or {}).get("clientOrderId") or "").strip(),
+                )
+                intent = intents_by_order_identity.get(identity)
+                if order is None or intent is None:
+                    raise UnifiedRuntimeContractError(
+                        "paper fill trace lacks explicit OrderIntentV2 attribution"
+                    )
+                attributed_fills.append(
+                    {
+                        **fill,
+                        "intentId": intent.intent_id,
+                        "commandId": intent.command_id,
+                        "clientOrderId": intent.client_order_id,
+                        "strategyIntentId": intent.strategy_intent_id,
+                        "instrumentId": intent.instrument_id,
+                        "side": intent.side,
+                        "reduceOnly": intent.reduce_only,
+                    }
+                )
+            fills_payload = canonicalize_runtime_fill_trace(attributed_fills)
             initial_state = create_single_asset_portfolio_state(
                 state_id=f"{run_id}:paper-oms-shadow",
                 run_id=run_id,
@@ -843,7 +939,22 @@ def capture_paper_runtime_parity_shadow(
                 position_groups=position_groups,
                 allowed_symbols=allowed_symbols,
             )
-            oms_pnl_projection = project_single_asset_oms_pnl_parity(oms_projection)
+            oms_pnl_projection = project_single_asset_oms_pnl_parity(
+                oms_projection,
+                mark_observation=parsed.mark_observation,
+                allowed_dataset_snapshot_ids=(
+                    manifest.dataset_snapshot_ids
+                    if parsed.mark_observation is not None
+                    else None
+                ),
+            )
+            if parsed.fill_cost_observations:
+                oms_pnl_projection["executionCostAttribution"] = (
+                    project_runtime_fill_cost_attribution(
+                        parsed.fill_cost_observations,
+                        fills=fills_payload,
+                    )
+                )
             _reconcile_paper_realized_pnl_snapshot(
                 oms_pnl_projection=oms_pnl_projection,
                 position_groups=position_groups,
@@ -869,8 +980,8 @@ def capture_paper_runtime_parity_shadow(
         }
         evidence_levels: dict[ParityLayer, EvidenceLevel] = {
             "features": features_level,
-            "signals": "triggered_only" if signals_payload is not None else "missing",
-            "riskDecisions": "triggered_only" if risk_payload is not None else "missing",
+            "signals": signals_level,
+            "riskDecisions": risk_level,
             "orders": orders_level,
             "fills": "native_trace" if fills_payload is not None else "missing",
             "positions": positions_level,
@@ -890,8 +1001,16 @@ def capture_paper_runtime_parity_shadow(
                     if features_level == "native_trace"
                     else "Only persisted feature node-completion summaries are available."
                 ),
-                "signals": "Persisted signal events are limited to runtime-triggered observations.",
-                "riskDecisions": "Persisted risk events may mix native checks and legacy projections.",
+                "signals": (
+                    "Complete canonical signal outputs sealed per authoritative Workflow cycle."
+                    if signals_level == "native_trace"
+                    else "Persisted signal events are limited to runtime-triggered observations."
+                ),
+                "riskDecisions": (
+                    "Complete canonical entry-risk decisions sealed per authoritative Workflow cycle."
+                    if risk_level == "native_trace"
+                    else "Persisted risk events may mix native checks and legacy projections."
+                ),
                 "orders": (
                     "Canonical lifecycle trace for every explicit OrderIntentV2."
                     if orders_level == "native_trace"
@@ -904,7 +1023,17 @@ def capture_paper_runtime_parity_shadow(
                     else "Latest position-group snapshots, not a complete position event log."
                 ),
                 "pnl": (
-                    "Shared OMS gross realized PnL, authoritative fill fees, and net realized PnL; persisted realized PnL reconciled when present."
+                    "Shared OMS PnL with snapshot-bound MTM and explicit fill-cost attribution; persisted realized PnL reconciled when present."
+                    if pnl_level == "native_trace"
+                    and parsed.mark_observation is not None
+                    and parsed.fill_cost_observations
+                    else "Shared OMS realized, fee, and snapshot-bound mark-to-market PnL; persisted realized PnL reconciled when present."
+                    if pnl_level == "native_trace"
+                    and parsed.mark_observation is not None
+                    else "Shared OMS realized PnL with explicit fill-cost attribution; persisted realized PnL reconciled when present."
+                    if pnl_level == "native_trace"
+                    and parsed.fill_cost_observations
+                    else "Shared OMS gross realized PnL, authoritative fill fees, and net realized PnL; persisted realized PnL reconciled when present."
                     if pnl_level == "native_trace"
                     else "Aggregate realized/unrealized values from orders and position-group snapshots."
                 ),

@@ -7,6 +7,7 @@ import pytest
 from ati_shared_sdk.common.risk_runtime import (
     SUPPORTED_RUNTIME_RISK_RULE_SCOPES,
     evaluate_runtime_risk_rule,
+    historical_market_close_protection_exit,
 )
 
 
@@ -169,6 +170,34 @@ def test_market_close_protection_blocks_entries_and_flattens_before_mnq_break() 
     assert flatten is not None and flatten["decision"] == "block"
     assert flatten["action"] == "flatten"
     assert reopened is not None and reopened["decision"] == "allow"
+
+
+def test_historical_market_close_protection_uses_last_causal_bar_open() -> None:
+    params = {
+        "timezone": "America/Chicago",
+        "marketCloseTime": "15:10",
+        "marketReopenTime": "17:00",
+        "noEntryBeforeCloseMinutes": 5,
+        "forceCloseBeforeCloseMinutes": 2,
+        "forceClosePosition": True,
+    }
+    before = historical_market_close_protection_exit(
+        {"timestamp": "2026-07-08T20:00:00Z", "open": 22000},
+        "5m",
+        params,
+        symbol="MNQ",
+    )
+    exit_intent = historical_market_close_protection_exit(
+        {"timestamp": "2026-07-08T20:05:00Z", "open": 22010},
+        "5m",
+        params,
+        symbol="MNQ",
+    )
+
+    assert before is None
+    assert exit_intent is not None
+    assert exit_intent["timestamp"].isoformat() == "2026-07-08T20:05:00+00:00"
+    assert exit_intent["price"] == 22010
 
 
 def test_market_close_protection_uses_symbol_specific_sessions() -> None:

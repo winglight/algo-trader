@@ -24,7 +24,11 @@ from ati_shared_sdk.common.license_state import (
     LocalLicenseManager,
     default_cloud_gateway_url,
 )
-from ati_shared_sdk.common.runtime_parity import canonicalize_runtime_feature_trace
+from ati_shared_sdk.common.runtime_parity import (
+    canonicalize_runtime_feature_trace,
+    canonicalize_runtime_risk_decision_trace,
+    canonicalize_runtime_signal_trace,
+)
 from ati_shared_sdk.common.strategy_bundle_signing import (
     sign_release_metadata,
     verify_release_metadata_signature,
@@ -2473,6 +2477,97 @@ class StrategySpecService:
             if all(identity.values()):
                 matches.append(identity)
         return matches[0] if len(matches) == 1 else None
+
+    @staticmethod
+    def _paper_runtime_parity_shadow_enabled(
+        deployment: Mapping[str, Any],
+    ) -> bool:
+        runtime_override = deployment.get("runtime_override")
+        shadow_input = (
+            runtime_override.get("unifiedRuntimeShadow")
+            if isinstance(runtime_override, Mapping)
+            else None
+        )
+        manifest = (
+            shadow_input.get("runManifest")
+            if isinstance(shadow_input, Mapping)
+            else None
+        )
+        plan = (
+            shadow_input.get("effectiveRuntimePlan")
+            if isinstance(shadow_input, Mapping)
+            else None
+        )
+        return (
+            isinstance(manifest, Mapping)
+            and isinstance(plan, Mapping)
+            and str(manifest.get("environment") or "").strip().lower() == "paper"
+            and str(plan.get("environment") or "").strip().lower() == "paper"
+        )
+
+    async def _record_paper_runtime_parity_cycle(
+        self,
+        *,
+        deployment: Mapping[str, Any],
+        workflow_id: str,
+        trigger: Mapping[str, Any] | None,
+        signals: Sequence[Mapping[str, Any]],
+        risk_decisions: Sequence[Mapping[str, Any]],
+    ) -> None:
+        """Seal one authoritative Paper Workflow cycle for shadow-only parity."""
+
+        if not self._paper_runtime_parity_shadow_enabled(deployment):
+            return
+        try:
+            signal_trace = canonicalize_runtime_signal_trace(signals)
+            risk_trace = canonicalize_runtime_risk_decision_trace(risk_decisions)
+            run_id = str(deployment.get("run_id") or "").strip()
+            cycle_identity = {
+                "runId": run_id,
+                "workflowId": workflow_id,
+                "trigger": self._runtime_trigger_payload(trigger),
+            }
+            cycle_hash = hashlib.sha256(
+                json.dumps(
+                    cycle_identity,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    default=str,
+                ).encode("utf-8")
+            ).hexdigest()
+            trace_id = f"paper-runtime-parity:{cycle_hash}"
+            if await self.repository.runtime_event_exists(
+                trace_type="runtime_parity_cycle",
+                trace_id=trace_id,
+                event_name="runtime.parity.cycle_completed",
+            ):
+                return
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=int(deployment["deployment_id"]),
+                run_id=run_id,
+                event_scope="runtime",
+                event_type="runtime",
+                event_name="runtime.parity.cycle_completed",
+                trace_type="runtime_parity_cycle",
+                trace_id=trace_id,
+                severity="info",
+                payload={
+                    "schemaVersion": "paper-runtime-parity-cycle.v1",
+                    "workflowId": workflow_id,
+                    "trigger": cycle_identity["trigger"],
+                    "signalTrace": signal_trace,
+                    "riskDecisionTrace": risk_trace,
+                },
+            )
+        except Exception:
+            LOGGER.warning(
+                "Paper runtime parity cycle could not be sealed",
+                extra={"deployment_id": deployment.get("deployment_id")},
+                exc_info=True,
+            )
 
     @staticmethod
     def _normalize_signal_action(value: Any) -> str | None:
@@ -5758,6 +5853,8 @@ class StrategySpecService:
             else None
         )
         signals = self._extract_runtime_signal_list(workflow_run.output)
+        parity_signals = [dict(signal) for signal in signals]
+        parity_risk_decisions: list[dict[str, Any]] = []
         mark_stage("extract_signals")
         if prepared_contract_identity is not None:
             for signal in signals:
@@ -5799,6 +5896,13 @@ class StrategySpecService:
                 trace_id=f"signal:none:{deployment['deployment_id']}:{uuid.uuid4().hex[:12]}",
                 severity="info",
                 payload=not_generated_payload,
+            )
+            await self._record_paper_runtime_parity_cycle(
+                deployment=deployment,
+                workflow_id=workflow.workflow_id,
+                trigger=trigger,
+                signals=parity_signals,
+                risk_decisions=parity_risk_decisions,
             )
             mark_stage("record_signal_not_generated")
             log_flow("completed", signal_count=0)
@@ -6000,6 +6104,12 @@ class StrategySpecService:
                 "contractIdentity": contract_identity,
             }
             if quantity <= 0:
+                zero_quantity_risk_payload = {
+                    **risk_payload,
+                    "riskDecision": "SKIP",
+                    "reason": "effective quantity is zero",
+                }
+                parity_risk_decisions.append(zero_quantity_risk_payload)
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -6014,11 +6124,7 @@ class StrategySpecService:
                     position_group_id=int(position_group["position_group_id"]),
                     correlation_id=correlation_id,
                     severity="info",
-                    payload={
-                        **risk_payload,
-                        "riskDecision": "SKIP",
-                        "reason": "effective quantity is zero",
-                    },
+                    payload=zero_quantity_risk_payload,
                 )
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
@@ -6047,6 +6153,17 @@ class StrategySpecService:
                     effective_spec=effective_spec,
                 )
             except Exception as exc:
+                daily_limit_error_payload = {
+                    **risk_payload,
+                    "riskDecision": "ERROR",
+                    "ruleId": (
+                        configured_daily_trade_rule.get("ruleId")
+                        if configured_daily_trade_rule
+                        else None
+                    ),
+                    "reason": str(exc),
+                }
+                parity_risk_decisions.append(daily_limit_error_payload)
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -6061,12 +6178,7 @@ class StrategySpecService:
                     position_group_id=int(position_group["position_group_id"]),
                     correlation_id=correlation_id,
                     severity="error",
-                    payload={
-                        **risk_payload,
-                        "riskDecision": "ERROR",
-                        "ruleId": configured_daily_trade_rule.get("ruleId") if configured_daily_trade_rule else None,
-                        "reason": str(exc),
-                    },
+                    payload=daily_limit_error_payload,
                 )
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
@@ -6116,6 +6228,7 @@ class StrategySpecService:
                         }
                     ],
                 }
+                parity_risk_decisions.append(event_payload)
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -6192,6 +6305,7 @@ class StrategySpecService:
                         "reason": "risk client is not configured",
                     }
                 )
+                parity_risk_decisions.append(dict(risk_payload))
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -6270,6 +6384,12 @@ class StrategySpecService:
                     )
                 )
             except Exception as exc:
+                risk_error_payload = {
+                    **risk_payload,
+                    "riskDecision": "ERROR",
+                    "reason": str(exc),
+                }
+                parity_risk_decisions.append(risk_error_payload)
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -6284,11 +6404,7 @@ class StrategySpecService:
                     position_group_id=int(position_group["position_group_id"]),
                     correlation_id=correlation_id,
                     severity="error",
-                    payload={
-                        **risk_payload,
-                        "riskDecision": "ERROR",
-                        "reason": str(exc),
-                    },
+                    payload=risk_error_payload,
                 )
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
@@ -6314,6 +6430,7 @@ class StrategySpecService:
                     "events": [event.model_dump(mode="json") for event in risk_decision.events],
                 }
             )
+            parity_risk_decisions.append(dict(risk_payload))
             await self.repository.record_event(
                 package_id=int(deployment["package_id"]),
                 version_id=int(deployment["version_id"]),
@@ -6608,6 +6725,13 @@ class StrategySpecService:
                     "lastIntentId": intent_id,
                 },
             )
+        await self._record_paper_runtime_parity_cycle(
+            deployment=deployment,
+            workflow_id=workflow.workflow_id,
+            trigger=trigger,
+            signals=parity_signals,
+            risk_decisions=parity_risk_decisions,
+        )
         return deployment
 
     async def _ensure_runtime_projection(

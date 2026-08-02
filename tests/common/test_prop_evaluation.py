@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from ati_shared_sdk.common.execution_templates import RISK_TOPSTEP_50K, RUN_TEMPLATE_TOPSTEP_50K
-from ati_shared_sdk.common.prop_evaluation import AccountRuleState, evaluate_account_path, run_prop_compliance_monte_carlo, run_prop_program_lifecycle_monte_carlo
+from ati_shared_sdk.common.prop_evaluation import AccountRuleState, evaluate_account_path, historical_account_limit_fill_price, historical_position_equity_observation, run_prop_compliance_monte_carlo, run_prop_program_lifecycle_monte_carlo
 
 
 def _point(timestamp: str, equity: float) -> dict[str, object]:
@@ -143,6 +143,48 @@ def test_incremental_account_state_flattens_on_mll_and_resets_only_session_lock(
     assert hard.new_hard_breach is True and hard.action == "flatten_and_halt"
 
 
+def test_historical_account_limit_observes_intrabar_adverse_excursion() -> None:
+    bar = {"open": 20000, "high": 20020, "low": 19750, "close": 19950}
+    close_equity, adverse_equity = historical_position_equity_observation(
+        cash=50000,
+        entry_price=20000,
+        side="LONG",
+        quantity=1,
+        point_value=2,
+        bar=bar,
+    )
+
+    assert close_equity == 49900
+    assert adverse_equity == 49500
+
+
+def test_historical_account_limit_fills_at_threshold_or_worse_gap_open() -> None:
+    normal_bar = {"open": 20000, "high": 20020, "low": 19400, "close": 19950}
+    gap_bar = {"open": 19400, "high": 19500, "low": 19300, "close": 19450}
+
+    normal_fill = historical_account_limit_fill_price(
+        cash=50000,
+        entry_price=20000,
+        side="LONG",
+        quantity=1,
+        point_value=2,
+        trigger_equity=49000,
+        bar=normal_bar,
+    )
+    gap_fill = historical_account_limit_fill_price(
+        cash=50000,
+        entry_price=20000,
+        side="LONG",
+        quantity=1,
+        point_value=2,
+        trigger_equity=49000,
+        bar=gap_bar,
+    )
+
+    assert normal_fill == 19500
+    assert gap_fill == 19400
+
+
 def test_topstep_lifecycle_mc_reports_combine_payout_and_cost_decisions() -> None:
     start = datetime(2026, 1, 5, 15, tzinfo=UTC)
     path = []
@@ -164,6 +206,9 @@ def test_topstep_lifecycle_mc_reports_combine_payout_and_cost_decisions() -> Non
     assert 0 <= result["combine"]["passProbability"] <= 1
     assert {"standard", "consistency"} == set(result["payoutPaths"])
     assert result["economics"]["standard"]["paths"]["standard"]["projectXApiMonthly"] == 14.5
+    assert "p50SessionsToPassEndToEnd" in result["combine"]
+    assert "p50SessionsFromPurchaseToFirstPayoutEndToEnd" in result["payoutPaths"]["standard"]
+    assert "medianInitialPurchaserNetCashOutcome" in result["economics"]["standard"]["paths"]["standard"]
     assert result["recommendation"]["preferredPurchasePlan"] in result["economics"]
     assert result["definitions"]["probabilityScope"].startswith("one purchase attempt")
     assert [item["months"] for item in result["timeBuckets"]] == [1, 2, 4, 5, 6, 9, 12]
@@ -172,3 +217,29 @@ def test_topstep_lifecycle_mc_reports_combine_payout_and_cost_decisions() -> Non
     standard_cost = six_months["plans"]["standard"]["costIfCombinePassesInThisMonth"]
     assert standard_cost["total"] == 6 * 49 + 149 + 6 * 14.5
     assert set(six_months["payoutPaths"]) == {"standard", "consistency"}
+
+
+def test_topstep_lifecycle_mc_does_not_present_success_only_timing_as_all_purchaser_median() -> None:
+    start = datetime(2026, 1, 5, 15, tzinfo=UTC)
+    equity = 50000.0
+    path = []
+    for index in range(20):
+        path.append({"timestamp": start + timedelta(days=index), "equity": equity - 100})
+        equity -= 100
+        path.append({"timestamp": start + timedelta(days=index, hours=3), "equity": equity})
+
+    result = run_prop_program_lifecycle_monte_carlo(
+        equity_path=path,
+        initial_balance=50000,
+        program_config=RUN_TEMPLATE_TOPSTEP_50K.program_analysis_defaults,
+        iteration_count=100,
+        seed=19,
+    )
+
+    economics = result["economics"]["standard"]["paths"]["standard"]
+    assert result["combine"]["passProbability"] < 0.5
+    assert result["combine"]["p50SessionsToPassEndToEnd"] is None
+    assert result["payoutPaths"]["standard"]["p50SessionsFromPurchaseToFirstPayoutEndToEnd"] is None
+    assert economics["medianInitialPurchaserNetCashOutcome"] < 0
+    assert economics["probabilityOfPositiveNetCashOutcome"] == 0
+    assert result["recommendation"]["worthIt"] is False

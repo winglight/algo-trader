@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from ati_shared_sdk.common.execution_templates import TOPSTEP_SUPPORTED_FUTURE_ROOTS
+
 from src.broker_runner.profile_models import AdapterProfileError
 
 
@@ -191,13 +193,21 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
             )
         allowed_roots = tuple(
             item.strip().upper()
-            for item in str(source.get(f"{prefix}ALLOWED_ROOTS") or "MNQ").split(",")
+            for item in str(
+                source.get(f"{prefix}ALLOWED_ROOTS")
+                or (
+                    ",".join(TOPSTEP_SUPPORTED_FUTURE_ROOTS)
+                    if execution_mode == "dry_run"
+                    else "MNQ"
+                )
+            ).split(",")
             if item.strip()
         )
-        if not allowed_roots or any(root != "MNQ" for root in allowed_roots):
+        unsupported_roots = sorted(set(allowed_roots) - set(TOPSTEP_SUPPORTED_FUTURE_ROOTS))
+        if not allowed_roots or unsupported_roots:
             raise AdapterProfileError(
                 "broker_profile_configuration_invalid",
-                f"{prefix}ALLOWED_ROOTS currently permits MNQ only",
+                f"{prefix}ALLOWED_ROOTS contains unsupported roots: {unsupported_roots or ['<empty>']}",
             )
         settings: dict[str, object] = {
             "execution_mode": execution_mode,
@@ -210,7 +220,7 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
                 default=50_000.0,
                 minimum=1.0,
             ),
-            "fee_profile_id": "fee_profile.topstepx.2026_07_20",
+            "fee_profile_id": "fee_profile.topstepx_index_futures.2026_08_02",
             "allowed_roots": allowed_roots,
             "state_path": str(
                 source.get(f"{prefix}DRY_RUN_STATE_PATH")

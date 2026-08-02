@@ -6,7 +6,9 @@ import pytest
 
 from ati_shared_sdk.common.execution_templates import (
     FEE_PROFILE_ALPACA_US_EQUITY_PAPER,
+    FEE_PROFILE_TOPSTEP_FUTURES,
     FEE_PROFILE_TOPSTEP_MNQ,
+    RISK_TOPSTEP_50K,
     RUN_TEMPLATE_ALPACA_PAPER,
     RUN_TEMPLATE_DEFAULT,
     RUN_TEMPLATE_TOPSTEP_50K,
@@ -37,27 +39,32 @@ def test_versioned_catalog_contains_required_phase_zero_templates() -> None:
     assert {item.fee_profile_id for item in get_fee_profiles()} == {
         "fee_profile.ibkr_default.v1",
         "fee_profile.topstepx.2026_07_20",
+        "fee_profile.topstepx_index_futures.2026_08_02",
         "fee_profile.alpaca_us_equity_paper.2026_06",
     }
     assert RUN_TEMPLATE_DEFAULT.defaults_for("backtest")["execution"]["initialCash"] == 100000
     assert RUN_TEMPLATE_TOPSTEP_50K.defaults_for("simulation")["execution"]["initialCash"] == 50000
-    assert RUN_TEMPLATE_TOPSTEP_50K.instrument_policy.allowed_roots == ["MNQ"]
-    assert RUN_TEMPLATE_TOPSTEP_50K.template_version == "2026.07.21"
+    assert RUN_TEMPLATE_TOPSTEP_50K.instrument_policy.allowed_roots == [
+        "ES", "MES", "NQ", "MNQ", "RTY", "M2K", "YM", "MYM"
+    ]
+    assert RUN_TEMPLATE_TOPSTEP_50K.template_version == "2026.08.02.1"
     assert RUN_TEMPLATE_TOPSTEP_50K.program_analysis_defaults["projectXApiMonthly"] == 14.5
     assert RUN_TEMPLATE_ALPACA_PAPER.instrument_policy.asset_classes == ["STK"]
 
 
 def test_template_hashes_are_stable_and_materialization_is_isolated() -> None:
-    template = resolve_spec_template("risk_template.topstep_50k_combine", version="2026.07.21")
+    template = resolve_spec_template("risk_template.topstep_50k_combine", version="2026.08.02.1")
     expected = content_hash(template.model_dump(by_alias=True, exclude={"template_hash"}, mode="json"))
     assert template.template_hash == expected
     materialized = template.materialize()
     materialized["target"]["symbols"] = ["NQ"]
-    assert resolve_spec_template("risk_template.topstep_50k_combine").spec["target"]["symbols"] == ["MNQ"]
+    assert resolve_spec_template("risk_template.topstep_50k_combine").spec["target"]["symbols"] == [
+        "ES", "MES", "NQ", "MNQ", "RTY", "M2K", "YM", "MYM"
+    ]
 
 
 def test_topstep_ee_template_is_complete_and_uses_generic_rules() -> None:
-    template = resolve_spec_template("ee_template.topstep_50k_combine", version="2026.07.21")
+    template = resolve_spec_template("ee_template.topstep_50k_combine", version="2026.08.02.1")
     layers = template.spec["strategyEESpec"]["layers"]
 
     assert [rule["type"] for rule in layers["risk"]] == ["hardStop"]
@@ -65,6 +72,19 @@ def test_topstep_ee_template_is_complete_and_uses_generic_rules() -> None:
     assert [rule["type"] for rule in layers["state"]] == ["emergencyExit"]
     assert layers["state"][0]["params"]["trigger"] == "account_risk_exit_intent"
     assert all(not rule["type"].lower().startswith("topstep") for rules in layers.values() for rule in rules)
+
+
+def test_topstep_risk_template_enables_responsible_daily_loss_limit() -> None:
+    account_rules = RISK_TOPSTEP_50K.spec["rules"]["account"]
+    daily_loss = next(rule for rule in account_rules if rule["ruleId"] == "period_loss_limit.trading_session")
+    trailing_mll = next(rule for rule in account_rules if rule["ruleId"] == "equity_floor.trailing_eod_balance")
+
+    assert daily_loss["enabled"] is True
+    assert daily_loss["params"]["amount"] == 1000
+    assert daily_loss["params"]["maximumLossLimitRatio"] == 0.5
+    assert trailing_mll["params"]["thresholdMode"] == "trailing_eod_balance"
+    assert trailing_mll["params"]["amount"] == 2000
+    assert trailing_mll["params"]["upperLock"] == 50000
 
 
 def test_topstep_mnq_fee_uses_round_turn_rate_and_rejects_unknown_product() -> None:
@@ -84,6 +104,26 @@ def test_topstep_mnq_fee_uses_round_turn_rate_and_rejects_unknown_product() -> N
             FEE_PROFILE_TOPSTEP_MNQ,
             FeeFill(product="NQ", assetClass="FUT", side="buy", quantity=1, price=20000),
         )
+
+
+@pytest.mark.parametrize(
+    ("product", "round_turn"),
+    [("ES", "3.78"), ("MES", "1.22"), ("NQ", "3.78"), ("MNQ", "1.22"),
+     ("RTY", "3.78"), ("M2K", "1.22"), ("YM", "3.78"), ("MYM", "1.22")],
+)
+def test_topstep_index_future_fee_profile_uses_official_product_rates(
+    product: str,
+    round_turn: str,
+) -> None:
+    buy = calculate_fill_fees(
+        FEE_PROFILE_TOPSTEP_FUTURES,
+        FeeFill(product=product, assetClass="FUT", side="buy", quantity=1, price=20000),
+    )
+    sell = calculate_fill_fees(
+        FEE_PROFILE_TOPSTEP_FUTURES,
+        FeeFill(product=f"{product}Z26", assetClass="FUT", side="sell", quantity=1, price=20000),
+    )
+    assert buy.total + sell.total == Decimal(round_turn).quantize(Decimal("0.00000001"))
 
 
 def test_alpaca_fee_profile_applies_sell_only_regulatory_fees() -> None:

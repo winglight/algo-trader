@@ -129,8 +129,8 @@ def test_projectx_topstep_defaults_to_isolated_dry_run_settings() -> None:
         "account": "TOPSTEP-DRYRUN-50K",
         "currency": "USD",
         "initial_cash": 50_000.0,
-        "fee_profile_id": "fee_profile.topstepx.2026_07_20",
-        "allowed_roots": ("MNQ",),
+        "fee_profile_id": "fee_profile.topstepx_index_futures.2026_08_02",
+        "allowed_roots": ("ES", "MES", "NQ", "MNQ", "RTY", "M2K", "YM", "MYM"),
         "state_path": "logs/projectx_topstep/dry_run_state.json",
         "slippage_bps": 0.0,
         "seed": 20260721,
@@ -183,11 +183,11 @@ def test_projectx_rejects_implicit_or_ambiguous_execution_modes(value: str) -> N
     assert exc_info.value.code == "broker_profile_configuration_invalid"
 
 
-def test_projectx_rejects_instrument_allowlist_wider_than_template() -> None:
+def test_projectx_rejects_instrument_outside_template_allowlist() -> None:
     with pytest.raises(AdapterProfileError) as exc_info:
         profile_settings(
             "projectx_topstep",
-            {"BROKER_RUNNER_PROJECTX_ALLOWED_ROOTS": "MNQ,ES"},
+            {"BROKER_RUNNER_PROJECTX_ALLOWED_ROOTS": "MNQ,QQQ"},
         )
 
     assert exc_info.value.code == "broker_profile_configuration_invalid"

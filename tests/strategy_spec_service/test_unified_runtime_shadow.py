@@ -27,6 +27,7 @@ HASH_B = "b" * 64
 HASH_C = "c" * 64
 HASH_D = "d" * 64
 RISK_ALLOW_TRACE_HASH = "3ac3238725d67b783f5f8e1b0ddf7c40fe26980e161ddf58c1609a6576c4e3be"
+SIGNAL_NATIVE_TRACE_HASH = "4802985de48eae770841f365b4b46246057ed187545779632b59ec7cf5e812c2"
 OMS_PARTIAL_REJECT_HASH = "b95d1ac992237b5ae971a8a1867f794d378e1a70c4a90998f2f2b95c63017003"
 
 
@@ -280,8 +281,66 @@ def test_paper_capture_rejects_position_snapshot_drift_from_oms() -> None:
     assert "does not reconcile with Shared OMS replay" in result["error"]["message"]
 
 
-def test_paper_capture_matches_simulation_closed_futures_oms_hash() -> None:
+def test_paper_capture_matches_cross_runner_closed_futures_mtm_hash() -> None:
     shadow_input = _shadow_input()
+    manifest_payload = dict(shadow_input["runManifest"])
+    manifest_payload.pop("manifestHash", None)
+    manifest_payload["datasetSnapshotIds"] = ["dataset:mnq:5m-1h-1d:001"]
+    manifest_payload["portfolioModelVersion"] = "legacy-shadow.v1"
+    manifest_payload["riskModelVersion"] = "legacy-shadow.v1"
+    manifest = RunManifestV1.model_validate(manifest_payload).with_computed_hash()
+    shadow_input["runManifest"] = manifest.model_dump(
+        mode="json", by_alias=True, exclude_none=True
+    )
+    shadow_input["markObservation"] = {
+        "schemaVersion": "runtime-mark-observation.v1",
+        "instrumentId": "future:MNQ:202609:CME",
+        "datasetSnapshotId": "dataset:mnq:5m-1h-1d:001",
+        "markPriceDecimal": "105",
+        "priceMultiplierDecimal": "2",
+        "eventTime": "2026-08-02T00:00:04Z",
+        "availableAt": "2026-08-02T00:00:04Z",
+    }
+    shadow_input["fillCostObservations"] = [
+        {
+            "schemaVersion": "runtime-fill-cost-observation.v1",
+            "commandId": "command:entry",
+            "clientOrderId": "client-order:entry",
+            "instrumentId": "future:MNQ:202609:CME",
+            "costProfileId": "cost:paper:v1",
+            "fillOrdinal": 0,
+            "side": "BUY",
+            "quantityDecimal": "1",
+            "referencePriceDecimal": "99.75",
+            "fillPriceDecimal": "100",
+            "priceMultiplierDecimal": "2",
+            "benchmarkType": "model_reference",
+            "marketImpactCostDecimal": "0",
+            "eventTime": "2026-08-02T00:00:02Z",
+            "availableAt": "2026-08-02T00:00:02Z",
+        },
+        {
+            "schemaVersion": "runtime-fill-cost-observation.v1",
+            "commandId": "command:exit",
+            "clientOrderId": "client-order:exit",
+            "instrumentId": "future:MNQ:202609:CME",
+            "costProfileId": "cost:paper:v1",
+            "fillOrdinal": 0,
+            "side": "SELL",
+            "quantityDecimal": "1",
+            "referencePriceDecimal": "105.25",
+            "fillPriceDecimal": "105",
+            "priceMultiplierDecimal": "2",
+            "benchmarkType": "model_reference",
+            "marketImpactCostDecimal": "0",
+            "eventTime": "2026-08-02T00:00:04Z",
+            "availableAt": "2026-08-02T00:00:04Z",
+        },
+    ]
+    shadow_input["expectedFeatureNodes"] = [
+        {"nodeId": "features_5m", "nodeType": "feature.indicator_pack"},
+        {"nodeId": "features_1h", "nodeType": "feature.indicator_pack"},
+    ]
     plan_hash = shadow_input["effectiveRuntimePlan"]["planHash"]
     shadow_input["orderIntents"] = [
         _oms_intent(
@@ -301,6 +360,80 @@ def test_paper_capture_matches_simulation_closed_futures_oms_hash() -> None:
     ]
     result = _capture(
         shadow_input=shadow_input,
+        runtime_events=[
+            {
+                "id": 1,
+                "event_name": "runtime.parity.feature_completed",
+                "payload": {
+                    "featureTrace": {
+                        "nodeId": "features_5m",
+                        "nodeType": "feature.indicator_pack",
+                        "output": {
+                            "timeframe": "5m",
+                            "data": [
+                                {
+                                    "timestamp": "2026-08-01T14:30:00Z",
+                                    "rsi": 50.0,
+                                }
+                            ],
+                        },
+                    }
+                },
+            },
+            {
+                "id": 2,
+                "event_name": "runtime.parity.feature_completed",
+                "payload": {
+                    "featureTrace": {
+                        "nodeId": "features_1h",
+                        "nodeType": "feature.indicator_pack",
+                        "output": {
+                            "timeframe": "1h",
+                            "data": [
+                                {
+                                    "timestamp": "2026-08-01T14:00:00Z",
+                                    "rsi": 55,
+                                }
+                            ],
+                        },
+                    }
+                },
+            },
+            {
+                "id": 3,
+                "event_name": "runtime.parity.cycle_completed",
+                "payload": {
+                    "schemaVersion": "paper-runtime-parity-cycle.v1",
+                    "signalTrace": [
+                        {
+                            "timestamp": "2026-08-01T14:30:00Z",
+                            "symbol": "MNQ",
+                            "timeframe": "1h",
+                            "action": "BUY",
+                            "score": 0.75,
+                        }
+                    ],
+                    "riskDecisionTrace": [
+                        {
+                            "timestamp": "2026-08-02T00:02:01Z",
+                            "symbol": "MNQ",
+                            "side": "BUY",
+                            "decision": "ALLOW",
+                            "reasons": [],
+                            "ruleResults": [
+                                {
+                                    "ruleId": "max_position",
+                                    "decision": "ALLOW",
+                                }
+                            ],
+                            "signal": {"quantity": 1},
+                        }
+                    ],
+                },
+            },
+        ],
+        signal_events=[],
+        risk_events=[],
         orders=[
             {
                 "orderId": 7,
@@ -358,13 +491,27 @@ def test_paper_capture_matches_simulation_closed_futures_oms_hash() -> None:
         ],
     )
     artifact = RuntimeParityArtifactV1.model_validate(result["artifact"])
+    assert artifact.parity_input_hash == (
+        "fa07dfd9e6c5f7f9b81c81434d68592f8851fa9a054e0e134a93b24991baf7b6"
+    )
     order_layer = next(layer for layer in artifact.layers if layer.layer == "orders")
+    fill_layer = next(layer for layer in artifact.layers if layer.layer == "fills")
     position_layer = next(layer for layer in artifact.layers if layer.layer == "positions")
     pnl_layer = next(layer for layer in artifact.layers if layer.layer == "pnl")
 
+    assert all(layer.evidence_level == "native_trace" for layer in artifact.layers)
+    assert _layer_map(result)["features"]["contentHash"] == (
+        "53144c71a33be49700800b5b4f1319cb52d75c3a9883ac70f9c22bb24d716bfe"
+    )
+    assert _layer_map(result)["signals"]["contentHash"] == SIGNAL_NATIVE_TRACE_HASH
+    assert _layer_map(result)["riskDecisions"]["contentHash"] == RISK_ALLOW_TRACE_HASH
     assert order_layer.evidence_level == "native_trace"
     assert order_layer.content_hash == (
         "adc28bbc75723f5a694cab2a5605b132200b068746ad1fe3633bf4d73f54f1dc"
+    )
+    assert fill_layer.evidence_level == "native_trace"
+    assert fill_layer.content_hash == (
+        "4f7ac95cecdd031b76f21a3a940367b2116e25bb1865c282f252e152634cc884"
     )
     assert position_layer.evidence_level == "native_trace"
     assert position_layer.content_hash == (
@@ -372,7 +519,7 @@ def test_paper_capture_matches_simulation_closed_futures_oms_hash() -> None:
     )
     assert pnl_layer.evidence_level == "native_trace"
     assert pnl_layer.content_hash == (
-        "f3e1344cf06b721f6b5aca36d269aa6a2b9a8ca71bc0d4a2dbcf0b8e8c1c8c43"
+        "737c8fedee04a500599d0af5a0191faaad40ecb3d433390aada1fae3540427e4"
     )
 
 
@@ -473,10 +620,10 @@ def test_paper_system_exit_uses_entry_order_link_and_ignores_broker_ids() -> Non
     assert first_layers["orders"]["contentHash"] == second_layers["orders"]["contentHash"]
     assert first_layers["positions"]["contentHash"] == second_layers["positions"]["contentHash"]
     assert first_layers["orders"]["contentHash"] == (
-        "8f1d78a1376b8ce0da714d10e6b1d83061ba8853dde61c8640adcf864dd4eec7"
+        "8e4058413eaf07bd92084ce69fe58ca97fdfff9b563548c973d8d73846606a2b"
     )
     assert first_layers["positions"]["contentHash"] == (
-        "7264766239f1567ed9f4df25b4e4292f32f9fc284a7e76fc5394584424f44909"
+        "5e3642c55353c0ef186580fd1cda5c6b239012dccfe152725400ed6f5ca23c43"
     )
 
 
@@ -1001,6 +1148,120 @@ def test_paper_capture_hash_is_stable_across_read_times() -> None:
     assert first["artifact"]["artifactHash"] == second["artifact"]["artifactHash"]
 
 
+def test_paper_cycle_seal_promotes_complete_signal_and_risk_traces() -> None:
+    signal_trace = [
+        {
+            "timestamp": "2026-08-01T14:30:00Z",
+            "symbol": "MNQ",
+            "timeframe": "1h",
+            "action": "BUY",
+            "score": "0.75",
+        }
+    ]
+    risk_trace = [
+        {
+            "decision": "ALLOW",
+            "timestamp": "2026-08-02T00:02:01Z",
+            "symbol": "MNQ",
+            "side": "BUY",
+            "quantity": "1",
+            "reasons": [],
+            "ruleResults": [],
+        }
+    ]
+    result = _capture(
+        runtime_events=[
+            {
+                "id": 9,
+                "event_name": "runtime.parity.cycle_completed",
+                "payload": {
+                    "schemaVersion": "paper-runtime-parity-cycle.v1",
+                    "workflowId": "workflow:paper:001",
+                    "trigger": {"timestamp": "2026-08-02T00:02:01Z"},
+                    "signalTrace": signal_trace,
+                    "riskDecisionTrace": risk_trace,
+                },
+            }
+        ],
+        signal_events=[{"payload": {"action": "SELL"}}],
+        risk_events=[{"payload": {"riskDecision": "BLOCK"}}],
+    )
+    layers = _layer_map(result)
+
+    assert layers["signals"]["evidenceLevel"] == "native_trace"
+    assert layers["signals"]["contentHash"] == SIGNAL_NATIVE_TRACE_HASH
+    assert layers["riskDecisions"]["evidenceLevel"] == "native_trace"
+    assert layers["riskDecisions"]["contentHash"] == compute_runtime_contract_hash(
+        risk_trace
+    )
+
+
+def test_paper_cycle_seal_rejects_incomplete_trace_payload() -> None:
+    result = _capture(
+        runtime_events=[
+            {
+                "event_name": "runtime.parity.cycle_completed",
+                "payload": {
+                    "schemaVersion": "paper-runtime-parity-cycle.v1",
+                    "signalTrace": [],
+                },
+            }
+        ]
+    )
+
+    assert result["status"] == "failed"
+    assert "cycle evidence is incomplete" in result["error"]["message"]
+
+
+def test_paper_cycle_seals_merge_in_authoritative_event_order() -> None:
+    def cycle(event_id: int, timestamp: str) -> dict:
+        return {
+            "id": event_id,
+            "event_name": "runtime.parity.cycle_completed",
+            "payload": {
+                "schemaVersion": "paper-runtime-parity-cycle.v1",
+                "workflowId": "workflow:paper:001",
+                "trigger": {"timestamp": timestamp},
+                "signalTrace": [
+                    {
+                        "timestamp": timestamp,
+                        "symbol": "MNQ",
+                        "timeframe": "5m",
+                        "action": "BUY",
+                    }
+                ],
+                "riskDecisionTrace": [],
+            },
+        }
+
+    result = _capture(
+        runtime_events=[
+            cycle(20, "2026-08-02T00:10:00Z"),
+            cycle(10, "2026-08-02T00:05:00Z"),
+        ]
+    )
+    signal_layer = _layer_map(result)["signals"]
+    expected_trace = [
+        {
+            "timestamp": "2026-08-02T00:05:00Z",
+            "symbol": "MNQ",
+            "timeframe": "5m",
+            "action": "BUY",
+        },
+        {
+            "timestamp": "2026-08-02T00:10:00Z",
+            "symbol": "MNQ",
+            "timeframe": "5m",
+            "action": "BUY",
+        },
+    ]
+
+    assert signal_layer["evidenceLevel"] == "native_trace"
+    assert signal_layer["contentHash"] == compute_runtime_contract_hash(
+        expected_trace
+    )
+
+
 def test_paper_risk_trace_matches_shared_cross_runner_fixture_hash() -> None:
     result = _capture(
         risk_events=[
@@ -1090,6 +1351,71 @@ class _Repository:
 
     async def list_position_groups(self, **_kwargs):
         return [{"group_key": "group:001", "symbol": "MNQ", "net_quantity": 1.0}]
+
+
+class _CycleRepository:
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    async def runtime_event_exists(self, **_kwargs):
+        return False
+
+    async def record_event(self, **kwargs):
+        self.events.append(kwargs)
+
+
+@pytest.mark.asyncio
+async def test_service_seals_cycle_only_for_explicit_paper_shadow() -> None:
+    repository = _CycleRepository()
+    service = StrategySpecService(repository=repository)
+    deployment = {
+        "deployment_id": 42,
+        "package_id": 1,
+        "version_id": 2,
+        "run_id": "paper-run:001",
+        "runtime_override": {"unifiedRuntimeShadow": _shadow_input()},
+    }
+    await service._record_paper_runtime_parity_cycle(
+        deployment=deployment,
+        workflow_id="workflow:paper:001",
+        trigger={"timestamp": "2026-08-02T00:02:01Z", "timeframe": "5m"},
+        signals=[
+            {
+                "timestamp": "2026-08-02T00:02:01+00:00",
+                "symbol": "mnq",
+                "timeframe": "5m",
+                "action": "BUY",
+                "score": 0.75,
+            }
+        ],
+        risk_decisions=[
+            {
+                "timestamp": "2026-08-02T00:02:01+00:00",
+                "symbol": "mnq",
+                "side": "buy",
+                "quantity": 1.0,
+                "riskDecision": "allowed",
+            }
+        ],
+    )
+
+    assert len(repository.events) == 1
+    event = repository.events[0]
+    assert event["event_type"] == "runtime"
+    assert event["event_name"] == "runtime.parity.cycle_completed"
+    assert event["payload"]["signalTrace"][0]["timestamp"].endswith("Z")
+    assert event["payload"]["riskDecisionTrace"][0]["decision"] == "ALLOW"
+
+    repository.events.clear()
+    deployment["runtime_override"] = {}
+    await service._record_paper_runtime_parity_cycle(
+        deployment=deployment,
+        workflow_id="workflow:paper:001",
+        trigger=None,
+        signals=[],
+        risk_decisions=[],
+    )
+    assert repository.events == []
 
 
 def test_order_normalization_preserves_shadow_identity_and_entry_links() -> None:

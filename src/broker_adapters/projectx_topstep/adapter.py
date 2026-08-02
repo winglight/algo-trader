@@ -30,6 +30,8 @@ from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerOrd
 from ati_shared_sdk.common.execution_templates import (
     FeeFill,
     RISK_TOPSTEP_50K,
+    TOPSTEP_PRODUCT_MULTIPLIERS,
+    TOPSTEP_SUPPORTED_FUTURE_ROOTS,
     calculate_fill_fees,
     resolve_fee_profile,
 )
@@ -47,7 +49,8 @@ DRY_RUN = "dry_run"
 READ_ONLY = "read_only"
 PROVIDER_API = "provider_api"
 SUPPORTED_EXECUTION_MODES = {DRY_RUN, READ_ONLY, PROVIDER_API}
-DEFAULT_FEE_PROFILE_ID = "fee_profile.topstepx.2026_07_20"
+DEFAULT_FEE_PROFILE_ID = "fee_profile.topstepx_index_futures.2026_08_02"
+LEGACY_FEE_PROFILE_ID = "fee_profile.topstepx.2026_07_20"
 STATE_SCHEMA_VERSION = 1
 CHICAGO = ZoneInfo("America/Chicago")
 NO_ENTRY_START = time(15, 5)
@@ -81,10 +84,15 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
         if fee_profile_id != DEFAULT_FEE_PROFILE_ID:
             raise ValueError(f"dry-run requires fee profile {DEFAULT_FEE_PROFILE_ID}")
         allowed_roots = tuple(
-            str(item).strip().upper() for item in settings.get("allowed_roots", ("MNQ",))
+            str(item).strip().upper()
+            for item in settings.get("allowed_roots", TOPSTEP_SUPPORTED_FUTURE_ROOTS)
         )
-        if not allowed_roots or any(root != "MNQ" for root in allowed_roots):
-            raise ValueError("Topstep 50K dry-run currently permits MNQ only")
+        unsupported_roots = sorted(set(allowed_roots) - set(TOPSTEP_SUPPORTED_FUTURE_ROOTS))
+        if not allowed_roots or unsupported_roots:
+            raise ValueError(
+                f"Topstep 50K dry-run unsupported roots: {unsupported_roots or ['<empty>']}"
+            )
+        self._allowed_roots = tuple(dict.fromkeys(allowed_roots))
 
         self._fee_profile = resolve_fee_profile(fee_profile_id)
         self._fee_profile_id = fee_profile_id
@@ -114,9 +122,9 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
             "seed": int(settings.get("seed") or 20260721),
         }
         super().__init__(sim_settings)
-        self._instruments = {"MNQ": self._instruments["MNQ"]}
-        self._bars = {"MNQ": self._bars["MNQ"]}
-        self._generated_sessions = {"MNQ": self._generated_sessions["MNQ"]}
+        self._instruments = {root: self._instruments[root] for root in self._allowed_roots}
+        self._bars = {root: self._bars[root] for root in self._allowed_roots}
+        self._generated_sessions = {root: self._generated_sessions[root] for root in self._allowed_roots}
         self._restore_state_if_present()
 
     @property
@@ -157,7 +165,7 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
             default_asset_class="FUT",
             symbol_examples={"FUT": ["MNQ", "MES", "M2K"]},
             native={
-                "symbols": ["MNQ"],
+                "symbols": list(self._allowed_roots),
                 "executionMode": self.execution_mode,
                 "feeProfileId": self._fee_profile_id,
                 "providerOrderApiEnabled": False,
@@ -167,9 +175,9 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
 
     async def place_stock_order(self, request: StockOrderRequest) -> Any:
         raise BrokerCapabilityError(
-            "Topstep 50K dry-run permits MNQ futures only",
+            "Topstep 50K dry-run permits futures only",
             code="unsupported_instrument",
-            details={"symbol": request.symbol, "supported": ["MNQ"]},
+            details={"symbol": request.symbol, "supported": list(self._allowed_roots)},
         )
 
     async def _place_order(self, **kwargs: Any) -> Any:
@@ -185,21 +193,23 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
                 code="account_session_locked",
             )
         symbol = str(kwargs.get("symbol") or "").strip().upper()
-        if symbol != "MNQ":
+        if symbol not in self._allowed_roots:
             raise BrokerCapabilityError(
                 f"Unsupported Topstep dry-run instrument: {symbol or '<empty>'}",
                 code="unsupported_instrument",
-                details={"symbol": symbol, "supported": ["MNQ"]},
+                details={"symbol": symbol, "supported": list(self._allowed_roots)},
             )
         if self._no_entry_window() and self._would_increase_exposure(
+            symbol=symbol,
             side=str(kwargs.get("side") or ""),
             quantity=float(kwargs.get("quantity") or 0.0),
         ):
             raise BrokerOrderError(
-                "New MNQ exposure is blocked from 15:05 until 17:00 America/Chicago",
+                f"New {symbol} exposure is blocked from 15:05 until 17:00 America/Chicago",
                 code="market_close_entry_blocked",
             )
         self._validate_projected_position(
+            symbol=symbol,
             side=str(kwargs.get("side") or ""),
             quantity=float(kwargs.get("quantity") or 0.0),
         )
@@ -410,8 +420,10 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
         self._risk_points.append(point)
         self._risk_transitions.append(transition_payload)
 
-        position = self._positions.get("MNQ")
-        if position is None or abs(position.quantity) <= 1e-9:
+        open_positions = [
+            position for position in self._positions.values() if abs(position.quantity) > 1e-9
+        ]
+        if not open_positions:
             return
         local_time = now.astimezone(CHICAGO).time().replace(tzinfo=None)
         close_window = FORCE_FLATTEN_START <= local_time < SESSION_REOPEN
@@ -430,44 +442,50 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
         transition_payload["reason"] = reason
         self._emergency_flattening = True
         try:
-            await super()._place_order(
-                symbol="MNQ",
-                sec_type="FUT",
-                side="SELL" if position.quantity > 0 else "BUY",
-                quantity=abs(position.quantity),
-                order_type="MKT",
-                limit_price=None,
-                stop_price=None,
-                exchange=position.exchange,
-                currency=position.currency,
-                client_order_id=f"dry-run-emergency-{reason}-{int(now.timestamp())}",
-                account=self._account,
-                order_id=None,
-                local_symbol=position.local_symbol,
-                trading_class=position.trading_class,
-                contract_id=position.contract_id,
-            )
+            for position in open_positions:
+                await super()._place_order(
+                    symbol=position.symbol,
+                    sec_type="FUT",
+                    side="SELL" if position.quantity > 0 else "BUY",
+                    quantity=abs(position.quantity),
+                    order_type="MKT",
+                    limit_price=None,
+                    stop_price=None,
+                    exchange=position.exchange,
+                    currency=position.currency,
+                    client_order_id=f"dry-run-emergency-{reason}-{position.symbol}-{int(now.timestamp())}",
+                    account=self._account,
+                    order_id=None,
+                    local_symbol=position.local_symbol,
+                    trading_class=position.trading_class,
+                    contract_id=position.contract_id,
+                )
         finally:
             self._emergency_flattening = False
         self._persist_state()
 
-    def _validate_projected_position(self, *, side: str, quantity: float) -> None:
+    def _validate_projected_position(self, *, symbol: str, side: str, quantity: float) -> None:
         if quantity <= 0:
             return
-        existing = self._positions.get("MNQ")
+        existing = self._positions.get(symbol)
         current = existing.quantity if existing is not None else 0.0
         signed = quantity if side.upper() == "BUY" else -quantity
         projected = current + signed
         max_mini_equivalent = 5.0
-        micro_multiplier = 0.1
-        if abs(projected) * micro_multiplier > max_mini_equivalent:
+        projected_mini_equivalent = sum(
+            abs(position.quantity) * TOPSTEP_PRODUCT_MULTIPLIERS[product]
+            for product, position in self._positions.items()
+            if product != symbol
+        )
+        projected_mini_equivalent += abs(projected) * TOPSTEP_PRODUCT_MULTIPLIERS[symbol]
+        if projected_mini_equivalent > max_mini_equivalent:
             raise BrokerOrderError(
-                "Projected MNQ position exceeds the Topstep 50K position limit",
+                f"Projected {symbol} position exceeds the Topstep 50K position limit",
                 code="position_limit_exceeded",
             )
 
-    def _would_increase_exposure(self, *, side: str, quantity: float) -> bool:
-        existing = self._positions.get("MNQ")
+    def _would_increase_exposure(self, *, symbol: str, side: str, quantity: float) -> bool:
+        existing = self._positions.get(symbol)
         current = existing.quantity if existing is not None else 0.0
         signed = quantity if side.upper() == "BUY" else -quantity
         return abs(current + signed) > abs(current)
@@ -512,16 +530,22 @@ class ProjectXTopstepAdapter(SimBrokerAdapter):
             payload.get("adapterId"),
             payload.get("executionMode"),
             payload.get("account"),
-            payload.get("feeProfileId"),
         )
         expected = (
             STATE_SCHEMA_VERSION,
             self.adapter_id,
             DRY_RUN,
             self._account,
-            self._fee_profile_id,
         )
-        if identity != expected or float(payload.get("initialBalance")) != self._initial_cash:
+        compatible_fee_profile = payload.get("feeProfileId") in {
+            self._fee_profile_id,
+            LEGACY_FEE_PROFILE_ID,
+        }
+        if (
+            identity != expected
+            or not compatible_fee_profile
+            or float(payload.get("initialBalance")) != self._initial_cash
+        ):
             raise ValueError("ProjectX dry-run state identity does not match adapter settings")
         self._settled_balance = float(payload.get("settledBalance"))
         self._cash = float(payload.get("engineCash"))
