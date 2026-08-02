@@ -466,12 +466,10 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
             payload.get("executionMode"),
             payload.get("feeProfileId"),
         )
-        if identity != (
-            1,
-            "projectx_topstep",
-            "dry_run",
+        if identity[:3] != (1, "projectx_topstep", "dry_run") or identity[3] not in {
             "fee_profile.topstepx.2026_07_20",
-        ):
+            "fee_profile.topstepx_index_futures.2026_08_02",
+        }:
             raise BrokerContractError("The persisted dry-run state identity is invalid")
         open_orders = [item for item in payload.get("orders", []) if item.get("status") in {"Submitted", "PendingSubmit"}]
         if payload.get("positions") or open_orders:

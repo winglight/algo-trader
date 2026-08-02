@@ -27,7 +27,7 @@ def adapter_settings(path: Path, **overrides: object) -> dict[str, object]:
         "execution_mode": "dry_run",
         "account": "TOPSTEP-TEST-50K",
         "initial_cash": 50_000.0,
-        "fee_profile_id": "fee_profile.topstepx.2026_07_20",
+        "fee_profile_id": "fee_profile.topstepx_index_futures.2026_08_02",
         "allowed_roots": ("MNQ",),
         "state_path": str(path),
         "slippage_bps": 0.0,
@@ -70,6 +70,28 @@ async def test_dry_run_executes_locally_with_topstep_fee_and_zero_provider_calls
     assert adapter.provider_call_count == 0
     assert transport.calls == []
     assert (tmp_path / "state.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_dry_run_supports_topstep_mini_product_fee_and_position_limit(
+    tmp_path: Path,
+) -> None:
+    adapter = ProjectXTopstepAdapter(
+        adapter_settings(tmp_path / "nq-state.json", allowed_roots=("NQ",))
+    )
+    await adapter.place_future_order(
+        FutureOrderRequest(symbol="NQ", side="BUY", quantity=1, order_type="MKT")
+    )
+    await adapter.place_future_order(
+        FutureOrderRequest(symbol="NQ", side="SELL", quantity=1, order_type="MKT")
+    )
+    assert adapter.dry_run_snapshot()["feesPaid"] == pytest.approx(3.78)
+
+    with pytest.raises(BrokerOrderError) as size_error:
+        await adapter.place_future_order(
+            FutureOrderRequest(symbol="NQ", side="BUY", quantity=6, order_type="MKT")
+        )
+    assert size_error.value.code == "position_limit_exceeded"
 
 
 @pytest.mark.asyncio
@@ -259,7 +281,7 @@ def test_broker_runner_exposes_dry_run_mode_report_and_confirmed_reset(
     assert order.json()["adapter_id"] == "projectx_topstep"
     assert report.status_code == 200
     assert report.json()["providerCallCount"] == 0
-    assert report.json()["feeProfileId"] == "fee_profile.topstepx.2026_07_20"
+    assert report.json()["feeProfileId"] == "fee_profile.topstepx_index_futures.2026_08_02"
     assert report.json()["firmRequirementResult"]["status"] in {"incomplete", "failed"}
     assert same_mode.status_code == 200
     assert same_mode.json()["already_active"] is True

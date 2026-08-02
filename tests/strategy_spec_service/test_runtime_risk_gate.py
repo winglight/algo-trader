@@ -1720,6 +1720,7 @@ async def test_runtime_order_is_blocked_when_risk_service_rejects() -> None:
     service._resolve_runtime_quantity = lambda *_args, **_kwargs: 1.0  # type: ignore[method-assign]
     service._normalize_order_type = lambda *_args, **_kwargs: "market"  # type: ignore[method-assign]
     service._extract_signal_list = lambda output: list(output.get("signals", []))  # type: ignore[method-assign]
+    service._paper_runtime_parity_shadow_enabled = lambda _deployment: True  # type: ignore[method-assign]
 
     deployment = {
         "deployment_id": 3,
@@ -1736,6 +1737,13 @@ async def test_runtime_order_is_blocked_when_risk_service_rejects() -> None:
     assert len(risk_client.requests) == 1
     assert orders_client.intents == []
     assert any(event["event_name"] == "order.submit_blocked" for event in repository.events)
+    parity_cycle = next(
+        event
+        for event in repository.events
+        if event["event_name"] == "runtime.parity.cycle_completed"
+    )
+    assert parity_cycle["payload"]["signalTrace"][0]["action"] == "buy"
+    assert parity_cycle["payload"]["riskDecisionTrace"][0]["decision"] == "BLOCK"
 
 
 @pytest.mark.asyncio
