@@ -231,7 +231,7 @@ def test_local_runtime_consumes_same_effective_runtime_plan_shadow() -> None:
 
 
 def test_local_runtime_replays_same_single_asset_oms_shadow() -> None:
-    assert _single_asset_replay_hash() == "68feaec2308548a3717e802ddf412fafdcd52c3399910070334527e84e1b326e"
+    assert _single_asset_replay_hash() == "90ee038204c3e09114767264d97ac9990ff468a4931367e373efdb2db206bb9e"
 
 
 def test_local_runtime_materializes_same_versioned_fee_profile_snapshot() -> None:

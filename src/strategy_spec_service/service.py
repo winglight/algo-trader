@@ -24,6 +24,7 @@ from ati_shared_sdk.common.license_state import (
     LocalLicenseManager,
     default_cloud_gateway_url,
 )
+from ati_shared_sdk.common.runtime_parity import canonicalize_runtime_feature_trace
 from ati_shared_sdk.common.strategy_bundle_signing import (
     sign_release_metadata,
     verify_release_metadata_signature,
@@ -117,6 +118,7 @@ from .schemas import (
     StrategySpecRuntimeEventListResponse,
     StrategySpecRuntimeLogGroupsResponse,
     StrategySpecRuntimeEventSummary,
+    StrategySpecRuntimeParityShadowResponse,
     StrategySpecRuntimeSummaryResponse,
     StrategySpecRiskEEApplyResponse,
     StrategySpecRiskEEEditableApplyRequest,
@@ -134,6 +136,7 @@ from .schemas import (
     StrategySpecUpdateCheckResponse,
     StrategySpecVersionSummary,
 )
+from .unified_runtime_shadow import capture_paper_runtime_parity_shadow
 
 _RUNTIME_HEARTBEAT_BUCKET_SECONDS = 30
 _DEFAULT_ENTRY_COOLDOWN_SECONDS = 120.0
@@ -2428,6 +2431,50 @@ class StrategySpecService:
         return normalized
 
     @staticmethod
+    def _resolve_runtime_v2_order_identity(
+        deployment: Mapping[str, Any],
+        *,
+        strategy_intent_ids: Sequence[str | None],
+    ) -> dict[str, str] | None:
+        runtime_override = deployment.get("runtime_override")
+        shadow_input = (
+            runtime_override.get("unifiedRuntimeShadow")
+            if isinstance(runtime_override, Mapping)
+            else None
+        )
+        raw_intents = (
+            shadow_input.get("orderIntents")
+            if isinstance(shadow_input, Mapping)
+            else None
+        )
+        if not isinstance(raw_intents, Sequence) or isinstance(
+            raw_intents, (str, bytes, bytearray)
+        ):
+            return None
+        candidates = {
+            str(value).strip() for value in strategy_intent_ids if str(value or "").strip()
+        }
+        matches: list[dict[str, str]] = []
+        for raw_intent in raw_intents:
+            if not isinstance(raw_intent, Mapping) or raw_intent.get("reduceOnly") is True:
+                continue
+            strategy_intent_id = str(raw_intent.get("strategyIntentId") or "").strip()
+            if strategy_intent_id not in candidates:
+                continue
+            identity = {
+                key: str(raw_intent.get(key) or "").strip()
+                for key in (
+                    "intentId",
+                    "commandId",
+                    "clientOrderId",
+                    "strategyIntentId",
+                )
+            }
+            if all(identity.values()):
+                matches.append(identity)
+        return matches[0] if len(matches) == 1 else None
+
+    @staticmethod
     def _normalize_signal_action(value: Any) -> str | None:
         text = str(value or "").strip().upper()
         if text in {"BUY", "SELL"}:
@@ -4257,6 +4304,42 @@ class StrategySpecService:
         version_id = int(deployment["version_id"])
         deployment_id = int(deployment["deployment_id"])
         trigger_payload = self._runtime_trigger_payload(trigger)
+        runtime_override = deployment.get("runtime_override")
+        shadow_input = (
+            runtime_override.get("unifiedRuntimeShadow")
+            if isinstance(runtime_override, Mapping)
+            else None
+        )
+        manifest_payload = (
+            shadow_input.get("runManifest")
+            if isinstance(shadow_input, Mapping)
+            else None
+        )
+        plan_payload = (
+            shadow_input.get("effectiveRuntimePlan")
+            if isinstance(shadow_input, Mapping)
+            else None
+        )
+        paper_feature_shadow_enabled = (
+            isinstance(manifest_payload, Mapping)
+            and isinstance(plan_payload, Mapping)
+            and str(manifest_payload.get("environment") or "").strip().lower() == "paper"
+            and str(plan_payload.get("environment") or "").strip().lower() == "paper"
+        )
+        expected_feature_nodes = {
+            (
+                str(item.get("nodeId") or "").strip(),
+                str(item.get("nodeType") or "").strip().lower(),
+            )
+            for item in (
+                shadow_input.get("expectedFeatureNodes", [])
+                if paper_feature_shadow_enabled and isinstance(shadow_input, Mapping)
+                else []
+            )
+            if isinstance(item, Mapping)
+            and str(item.get("nodeId") or "").strip()
+            and str(item.get("nodeType") or "").strip().lower().startswith("feature.")
+        }
         nodes_by_id = {
             str(getattr(node, "node_id", "") or ""): node
             for node in list(getattr(workflow, "nodes", []) or [])
@@ -4283,6 +4366,7 @@ class StrategySpecService:
             explain = dict(metrics.get("explain") or {})
             summary = dict(explain.get("summary") or {})
             decision = dict(explain.get("decision") or {})
+            is_expected_feature = (str(node_id or ""), node_type) in expected_feature_nodes
             if node_type in {"source.market_bars", "input.market_bars"} and kind == "node_completed":
                 latest_bar_end_at = None
                 latest_bar_timeframe = None
@@ -4328,6 +4412,7 @@ class StrategySpecService:
             elif kind == "node_completed" and (
                 node_type.startswith("decision.")
                 or node_type.startswith("execution.")
+                or is_expected_feature
                 or bool(summary)
                 or bool(decision)
             ):
@@ -4353,6 +4438,29 @@ class StrategySpecService:
                 guardrails = explain.get("guardrails")
                 if isinstance(guardrails, Mapping):
                     payload["guardrails"] = dict(guardrails)
+                if is_expected_feature:
+                    feature_output = node_run_outputs.get(str(node_id or ""))
+                    if feature_output is not None:
+                        try:
+                            payload["featureTrace"] = canonicalize_runtime_feature_trace(
+                                [
+                                    {
+                                        "nodeId": node_id,
+                                        "nodeType": node_type,
+                                        "output": feature_output,
+                                    }
+                                ]
+                            )[0]
+                        except Exception:
+                            LOGGER.warning(
+                                "Paper feature shadow output could not be canonicalized",
+                                extra={
+                                    "deployment_id": deployment_id,
+                                    "run_id": run_id,
+                                    "node_id": node_id,
+                                },
+                                exc_info=True,
+                            )
                 await self.repository.record_event(
                     package_id=package_id,
                     version_id=version_id,
@@ -5817,6 +5925,14 @@ class StrategySpecService:
             signal_id = f"signal-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
             intent_id = f"intent-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
             correlation_id = f"spec-corr-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
+            runtime_v2_identity = self._resolve_runtime_v2_order_identity(
+                deployment,
+                strategy_intent_ids=(
+                    self._string_or_none(signal.get("strategyIntentId")),
+                    signal_id,
+                    intent_id,
+                ),
+            )
             if await self.repository.runtime_event_exists(
                 trace_type="signal",
                 trace_id=signal_id,
@@ -5876,6 +5992,7 @@ class StrategySpecService:
             )
             risk_payload: dict[str, Any] = {
                 "deploymentId": int(deployment["deployment_id"]),
+                "timestamp": signal_payload["ts"],
                 "symbol": symbol,
                 "side": side.lower(),
                 "quantity": quantity,
@@ -6356,6 +6473,11 @@ class StrategySpecService:
                     "notes": simulation_note,
                     "metricsOwnerId": f"spec-deployment:{deployment['deployment_id']}",
                     "strategyName": package_display_name,
+                    **(
+                        {"runtimeV2Identity": runtime_v2_identity}
+                        if runtime_v2_identity is not None
+                        else {}
+                    ),
                     **contract_identity,
                 },
             ).model_dump(by_alias=True, mode="json")
@@ -8547,6 +8669,152 @@ class StrategySpecService:
             items=[StrategySpecRuntimeEventSummary.model_validate(row) for row in rows]
         )
 
+    async def get_runtime_parity_shadow(
+        self,
+        deployment_id: int,
+    ) -> StrategySpecRuntimeParityShadowResponse:
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None:
+            raise KeyError("deployment not found")
+        runtime_override = deployment.get("runtime_override")
+        shadow_input = (
+            runtime_override.get("unifiedRuntimeShadow")
+            if isinstance(runtime_override, Mapping)
+            else None
+        )
+        if not isinstance(shadow_input, Mapping):
+            return StrategySpecRuntimeParityShadowResponse(
+                schemaVersion="unified-runtime-shadow-result.v1",
+                authorityMode="shadow",
+                runnerEnvironment="paper",
+                status="not_configured",
+                error={
+                    "code": "PAPER_RUNTIME_PARITY_NOT_CONFIGURED",
+                    "message": "Deployment runtimeOverride has no explicit unifiedRuntimeShadow input.",
+                },
+            )
+
+        adapter_id = ""
+        adapter_environment = ""
+        adapter_capabilities: Mapping[str, Any] | None = None
+        if self._broker_capability_provider is not None:
+            try:
+                adapter_id, capabilities = await self._broker_capability_provider()
+                adapter_capabilities = capabilities
+                adapter_environment = str(capabilities.get("environment") or "")
+            except Exception:
+                LOGGER.exception(
+                    "Paper runtime parity could not read broker capability",
+                    extra={"deployment_id": deployment_id},
+                )
+                return StrategySpecRuntimeParityShadowResponse(
+                    schemaVersion="unified-runtime-shadow-result.v1",
+                    authorityMode="shadow",
+                    runnerEnvironment="paper",
+                    status="failed",
+                    error={
+                        "code": "PAPER_ADAPTER_CAPABILITY_UNAVAILABLE",
+                        "message": "Paper adapter capability could not be verified.",
+                    },
+                )
+
+        run_id = str(deployment.get("run_id") or "")
+        runtime_events, signal_events, risk_events, order_rows, position_groups = await asyncio.gather(
+            self.repository.list_runtime_events(
+                deployment_id=deployment_id,
+                run_id=run_id,
+                event_type="runtime",
+                limit=10001,
+            ),
+            self.repository.list_runtime_events(
+                deployment_id=deployment_id,
+                run_id=run_id,
+                event_type="signal",
+                limit=10001,
+            ),
+            self.repository.list_runtime_events(
+                deployment_id=deployment_id,
+                run_id=run_id,
+                event_type="risk",
+                limit=10001,
+            ),
+            self._list_all_orders_for_spec(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=deployment_id,
+                start_time=None,
+                end_time=None,
+            ),
+            self.repository.list_position_groups(
+                deployment_id=deployment_id,
+                limit=10000,
+            ),
+        )
+        if any(
+            len(events) > 10000
+            for events in (runtime_events, signal_events, risk_events)
+        ):
+            return StrategySpecRuntimeParityShadowResponse(
+                schemaVersion="unified-runtime-shadow-result.v1",
+                authorityMode="shadow",
+                runnerEnvironment="paper",
+                adapterId=adapter_id or None,
+                status="failed",
+                error={
+                    "code": "PAPER_RUNTIME_PARITY_EVIDENCE_TRUNCATED",
+                    "message": "Run-scoped Paper runtime evidence exceeds the verified capture window.",
+                },
+            )
+        scoped_order_ids = [
+            int(row["id"])
+            for row in order_rows
+            if row.get("id") is not None and int(row["id"]) > 0
+        ]
+        fill_rows = await self.repository.list_fills_for_order_ids(scoped_order_ids)
+        result = capture_paper_runtime_parity_shadow(
+            deployment_id=deployment_id,
+            run_id=run_id,
+            adapter_id=adapter_id,
+            adapter_environment=adapter_environment,
+            adapter_capabilities=adapter_capabilities,
+            shadow_input=shadow_input,
+            runtime_events=runtime_events,
+            signal_events=signal_events,
+            risk_events=risk_events,
+            orders=[
+                {
+                    **self._normalize_order_row(row),
+                    "adapterId": self._string_or_none(
+                        row.get("adapter_id") or row.get("adapterId")
+                    ),
+                }
+                for row in order_rows
+            ],
+            fills=[
+                {
+                    "orderId": self._coerce_int(row.get("order_id")),
+                    "adapterId": self._string_or_none(row.get("adapter_id")),
+                    "fillId": self._string_or_none(row.get("adapter_execution_id")),
+                    "timestamp": self._string_or_none(row.get("fill_time")),
+                    "quantity": self._coerce_float(row.get("quantity")),
+                    "price": self._coerce_float(row.get("price")),
+                    "commission": self._coerce_float(row.get("commission")),
+                    "realizedPnl": self._coerce_float(row.get("realized_pnl")),
+                    "currency": self._string_or_none(row.get("currency")),
+                    "commissionCurrency": self._string_or_none(
+                        row.get("commission_currency")
+                    ),
+                    "pnlCurrency": self._string_or_none(row.get("pnl_currency")),
+                    "sourceHash": self._string_or_none(row.get("source_hash")),
+                    "priceMultiplier": self._coerce_float(row.get("price_multiplier")),
+                }
+                for row in fill_rows
+            ],
+            position_groups=position_groups,
+            captured_at=datetime.now(timezone.utc),
+        )
+        return StrategySpecRuntimeParityShadowResponse.model_validate(result)
+
     @staticmethod
     def _is_runtime_heartbeat_event(event: Mapping[str, Any]) -> bool:
         event_name = str(event.get("event_name") or "").strip().lower()
@@ -10483,8 +10751,17 @@ class StrategySpecService:
             return None
         notes = self._string_or_none(pick("notes", "submission_notes", "submissionNotes"))
         order_runner = pick("order_runner", "orderRunner", "order_runner_exit_protection", "orderRunnerExitProtection")
+        runtime_v2_identity = pick("runtime_v2_identity", "runtimeV2Identity")
+        entry_order_links = pick("entry_order_links", "entryOrderLinks")
         return {
             "orderId": int(row.get("id") or 0),
+            "commandId": self._string_or_none(pick("command_id", "commandId")),
+            "clientOrderId": self._string_or_none(
+                pick("client_order_id", "clientOrderId")
+            ),
+            "adapterOrderId": self._string_or_none(
+                pick("adapter_order_id", "adapterOrderId")
+            ),
             "packageVersionId": self._coerce_int(
                 pick("package_version_id", "packageVersionId", "version_id", "versionId")
             ),
@@ -10492,6 +10769,9 @@ class StrategySpecService:
             "symbol": str(pick("symbol") or ""),
             "side": self._string_or_none(pick("side", "action")),
             "status": self._string_or_none(pick("status")),
+            "rejectionReason": self._string_or_none(
+                pick("rejection_reason", "rejectionReason")
+            ),
             "quantity": self._coerce_float(pick("quantity")),
             "filledQuantity": self._coerce_float(pick("filled_quantity", "filledQuantity")),
             "avgFillPrice": self._coerce_float(pick("avg_fill_price", "fill_price", "limit_price")),
@@ -10504,7 +10784,27 @@ class StrategySpecService:
             "signalNodeId": self._string_or_none(pick("signal_node_id", "signalNodeId")),
             "eeRuleId": self._string_or_none(pick("ee_rule_id", "rule_id", "ruleId")),
             "correlationId": self._string_or_none(pick("correlation_id", "decision_trace_id", "correlationId")),
+            "runtimeV2Identity": (
+                dict(runtime_v2_identity)
+                if isinstance(runtime_v2_identity, Mapping)
+                else None
+            ),
+            "runtimeExitTriggerType": self._string_or_none(
+                pick("runtime_exit_trigger_type", "runtimeExitTriggerType")
+            ),
+            "runtimeExitTriggerId": self._string_or_none(
+                pick("runtime_exit_trigger_id", "runtimeExitTriggerId")
+            ),
+            "entryOrderLinks": (
+                list(entry_order_links)
+                if isinstance(entry_order_links, Sequence)
+                and not isinstance(entry_order_links, (str, bytes, bytearray))
+                else None
+            ),
             "executedAt": self._string_or_none(pick("executed_at", "updated_at", "created_at")),
+            "orderTimestamp": self._string_or_none(
+                pick("order_timestamp", "orderTimestamp", "created_at")
+            ),
             "updatedAt": self._string_or_none(pick("updated_at", "created_at")),
             "metadata": {
                 "strategy": self._string_or_none(pick("strategy")),

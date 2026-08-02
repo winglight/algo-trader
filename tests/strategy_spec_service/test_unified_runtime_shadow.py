@@ -1,0 +1,1204 @@
+from __future__ import annotations
+
+import pytest
+
+from ati_shared_sdk.common.effective_runtime_plan import (
+    EffectiveRuntimePlanCompileRequestV1,
+    compile_effective_runtime_plan_shadow,
+)
+from ati_shared_sdk.common.runtime_parity import RuntimeParityArtifactV1
+from ati_shared_sdk.common.runtime_profiles import build_runtime_model_profile_snapshot
+from ati_shared_sdk.common.schemas.unified_runtime import (
+    RunManifestV1,
+    compute_runtime_contract_hash,
+)
+from ati_shared_sdk.common.single_asset_oms import create_single_asset_portfolio_state
+from src.strategy_spec_service.service import StrategySpecService
+from src.strategy_spec_service.unified_runtime_shadow import (
+    _reconcile_paper_realized_pnl_snapshot,
+    capture_paper_runtime_parity_shadow,
+    paper_runtime_profile_configs,
+    project_paper_single_asset_oms_parity,
+)
+
+
+HASH_A = "a" * 64
+HASH_B = "b" * 64
+HASH_C = "c" * 64
+HASH_D = "d" * 64
+RISK_ALLOW_TRACE_HASH = "3ac3238725d67b783f5f8e1b0ddf7c40fe26980e161ddf58c1609a6576c4e3be"
+OMS_PARTIAL_REJECT_HASH = "b95d1ac992237b5ae971a8a1867f794d378e1a70c4a90998f2f2b95c63017003"
+
+
+def _layer_map(result: dict) -> dict[str, dict]:
+    artifact = RuntimeParityArtifactV1.model_validate(result["artifact"])
+    return {
+        layer.layer: layer.model_dump(mode="json", by_alias=True)
+        for layer in artifact.layers
+    }
+
+
+def _oms_intent(
+    suffix: str,
+    *,
+    quantity: str,
+    available_at: str,
+    plan_hash: str = HASH_A,
+    side: str = "BUY",
+    reduce_only: bool = False,
+) -> dict:
+    return {
+        "schemaVersion": "order-intent.v2",
+        "intentId": f"order-intent:{suffix}",
+        "commandId": f"command:{suffix}",
+        "clientOrderId": f"client-order:{suffix}",
+        "strategyIntentId": f"strategy-intent:{suffix}",
+        "positionGroupId": "position-group:paper:mnq",
+        "instrumentId": "future:MNQ:202609:CME",
+        "executionTargetId": "execution-target:paper:001",
+        "side": side,
+        "quantityDecimal": quantity,
+        "orderType": "MARKET",
+        "timeInForce": "DAY",
+        "reduceOnly": reduce_only,
+        "riskDecisionId": f"risk-decision:{suffix}",
+        "riskReservationId": f"risk-reservation:{suffix}",
+        "executionPolicyId": "execution-policy:paper:001",
+        "effectiveRuntimePlanHash": plan_hash,
+        "eventTime": available_at,
+        "availableAt": available_at,
+    }
+
+
+def test_paper_lifecycle_maps_to_shared_partial_reject_golden() -> None:
+    initial_state = create_single_asset_portfolio_state(
+        state_id="state:paper:001",
+        run_id="run:paper:oms",
+        deployment_id="deployment:paper:001",
+        position_group_id="position-group:paper:mnq",
+        instrument_id="future:MNQ:202609:CME",
+        execution_target_id="execution-target:paper:001",
+        event_time="2026-08-02T00:00:00Z",
+    )
+    projection = project_paper_single_asset_oms_parity(
+        initial_state=initial_state,
+        order_intents=[
+            _oms_intent("second", quantity="1", available_at="2026-08-02T00:00:03Z"),
+            _oms_intent("entry", quantity="2", available_at="2026-08-02T00:00:01Z"),
+        ],
+        orders=[
+            {
+                "orderId": 8,
+                "adapterOrderId": "paper-order:second",
+                "commandId": "command:second",
+                "clientOrderId": "client-order:second",
+                "status": "Rejected",
+                "rejectionReason": "fixture rejection",
+                "executedAt": "2026-08-02T00:00:04Z",
+            },
+            {
+                "orderId": 7,
+                "adapterOrderId": "paper-order:entry",
+                "commandId": "command:entry",
+                "clientOrderId": "client-order:entry",
+                "status": "PartiallyFilled",
+                "executedAt": "2026-08-02T00:00:01.500000Z",
+            },
+        ],
+        fills=[
+            {
+                "orderId": 7,
+                "fillId": "paper-execution:entry:1",
+                "quantity": 1.0,
+                "price": 100.25,
+                "commission": 0.5,
+                "timestamp": "2026-08-02T00:00:02Z",
+            }
+        ],
+    )
+
+    assert compute_runtime_contract_hash(projection) == OMS_PARTIAL_REJECT_HASH
+
+
+def test_paper_oms_shadow_refuses_fill_without_scoped_order_identity() -> None:
+    initial_state = create_single_asset_portfolio_state(
+        state_id="state:paper:missing-fill-order",
+        run_id="run:paper:oms",
+        deployment_id="deployment:paper:001",
+        position_group_id="position-group:paper:mnq",
+        instrument_id="future:MNQ:202609:CME",
+        execution_target_id="execution-target:paper:001",
+        event_time="2026-08-02T00:00:00Z",
+    )
+
+    with pytest.raises(ValueError, match="unknown attributed order"):
+        project_paper_single_asset_oms_parity(
+            initial_state=initial_state,
+            order_intents=[
+                _oms_intent("entry", quantity="1", available_at="2026-08-02T00:00:01Z")
+            ],
+            orders=[
+                {
+                    "orderId": 7,
+                    "adapterOrderId": "paper-order:entry",
+                    "commandId": "command:entry",
+                    "clientOrderId": "client-order:entry",
+                    "status": "PartiallyFilled",
+                    "executedAt": "2026-08-02T00:00:02Z",
+                }
+            ],
+            fills=[
+                {
+                    "orderId": 99,
+                    "fillId": "paper-execution:outside",
+                    "quantity": 1,
+                    "price": 100,
+                    "timestamp": "2026-08-02T00:00:03Z",
+                }
+            ],
+        )
+
+
+def test_paper_capture_promotes_position_only_with_explicit_oms_intents() -> None:
+    shadow_input = _shadow_input()
+    plan_hash = shadow_input["effectiveRuntimePlan"]["planHash"]
+    shadow_input["orderIntents"] = [
+        _oms_intent(
+            "second",
+            quantity="1",
+            available_at="2026-08-02T00:00:03Z",
+            plan_hash=plan_hash,
+        ),
+        _oms_intent(
+            "entry",
+            quantity="2",
+            available_at="2026-08-02T00:00:01Z",
+            plan_hash=plan_hash,
+        ),
+    ]
+    result = _capture(
+        shadow_input=shadow_input,
+        orders=[
+            {
+                "orderId": 8,
+                "symbol": "MNQ",
+                "adapterId": "ibkr_paper",
+                "adapterOrderId": "paper-order:second",
+                "commandId": "command:second",
+                "clientOrderId": "client-order:second",
+                "status": "Rejected",
+                "rejectionReason": "fixture rejection",
+                "executedAt": "2026-08-02T00:00:04Z",
+            },
+            {
+                "orderId": 7,
+                "symbol": "MNQ",
+                "adapterId": "ibkr_paper",
+                "adapterOrderId": "paper-order:entry",
+                "commandId": "command:entry",
+                "clientOrderId": "client-order:entry",
+                "status": "PartiallyFilled",
+                "orderTimestamp": "2026-08-02T00:00:01.500000Z",
+                "executedAt": "2026-08-02T00:00:02Z",
+            },
+        ],
+        fills=[
+            {
+                "orderId": 7,
+                "symbol": "MNQ",
+                "adapterId": "ibkr_paper",
+                "fillId": "paper-execution:entry:1",
+                "quantity": 1,
+                "price": 100.25,
+                "commission": 0.5,
+                "timestamp": "2026-08-02T00:00:02Z",
+            }
+        ],
+        position_groups=[
+            {
+                "group_key": "group:mnq:open",
+                "symbol": "MNQ",
+                "status": "open",
+                "net_quantity": 1,
+            }
+        ],
+    )
+    artifact = RuntimeParityArtifactV1.model_validate(result["artifact"])
+    position_layer = next(layer for layer in artifact.layers if layer.layer == "positions")
+
+    assert position_layer.evidence_level == "native_trace"
+    assert position_layer.content_hash == (
+        "04b6e777bd7c7bcfd6859d9c3ee2645c9230ab01a528eb38d31a444e245dea8f"
+    )
+
+
+def test_paper_capture_rejects_position_snapshot_drift_from_oms() -> None:
+    shadow_input = _shadow_input()
+    plan_hash = shadow_input["effectiveRuntimePlan"]["planHash"]
+    shadow_input["orderIntents"] = [
+        _oms_intent(
+            "entry",
+            quantity="1",
+            available_at="2026-08-02T00:00:01Z",
+            plan_hash=plan_hash,
+        )
+    ]
+    result = _capture(
+        shadow_input=shadow_input,
+        orders=[
+            {
+                "orderId": 7,
+                "symbol": "MNQ",
+                "adapterId": "ibkr_paper",
+                "adapterOrderId": "paper-order:entry",
+                "commandId": "command:entry",
+                "clientOrderId": "client-order:entry",
+                "status": "Filled",
+                "orderTimestamp": "2026-08-02T00:00:01.500000Z",
+            }
+        ],
+        fills=[
+            {
+                "orderId": 7,
+                "adapterId": "ibkr_paper",
+                "fillId": "paper-execution:entry",
+                "quantity": 1,
+                "price": 100,
+                "timestamp": "2026-08-02T00:00:02Z",
+            }
+        ],
+        position_groups=[
+            {
+                "group_key": "group:mnq:drifted",
+                "symbol": "MNQ",
+                "net_quantity": 0,
+            }
+        ],
+    )
+
+    assert result["status"] == "failed"
+    assert "does not reconcile with Shared OMS replay" in result["error"]["message"]
+
+
+def test_paper_capture_matches_simulation_closed_futures_oms_hash() -> None:
+    shadow_input = _shadow_input()
+    plan_hash = shadow_input["effectiveRuntimePlan"]["planHash"]
+    shadow_input["orderIntents"] = [
+        _oms_intent(
+            "entry",
+            quantity="1",
+            available_at="2026-08-02T00:00:01Z",
+            plan_hash=plan_hash,
+        ),
+        _oms_intent(
+            "exit",
+            quantity="1",
+            available_at="2026-08-02T00:00:03Z",
+            plan_hash=plan_hash,
+            side="SELL",
+            reduce_only=True,
+        ),
+    ]
+    result = _capture(
+        shadow_input=shadow_input,
+        orders=[
+            {
+                "orderId": 7,
+                "adapterId": "ibkr_paper",
+                "adapterOrderId": "paper-order:entry",
+                "commandId": "command:entry",
+                "clientOrderId": "client-order:entry",
+                "status": "Filled",
+                "orderTimestamp": "2026-08-02T00:00:01.500000Z",
+                "executedAt": "2026-08-02T00:00:02Z",
+            },
+            {
+                "orderId": 8,
+                "symbol": "MNQ",
+                "adapterId": "ibkr_paper",
+                "adapterOrderId": "paper-order:exit",
+                "commandId": "command:exit",
+                "clientOrderId": "client-order:exit",
+                "status": "Filled",
+                "orderTimestamp": "2026-08-02T00:00:03.500000Z",
+                "executedAt": "2026-08-02T00:00:04Z",
+            },
+        ],
+        fills=[
+            {
+                "orderId": 7,
+                "adapterId": "ibkr_paper",
+                "fillId": "paper-execution:entry",
+                "quantity": 1,
+                "price": 100,
+                "commission": 0.62,
+                "priceMultiplier": 2,
+                "timestamp": "2026-08-02T00:00:02Z",
+            },
+            {
+                "orderId": 8,
+                "adapterId": "ibkr_paper",
+                "fillId": "paper-execution:exit",
+                "quantity": 1,
+                "price": 105,
+                "commission": 0.62,
+                "priceMultiplier": 2,
+                "timestamp": "2026-08-02T00:00:04Z",
+            },
+        ],
+        position_groups=[
+            {
+                "group_key": "group:mnq:closed",
+                "symbol": "MNQ",
+                "status": "closed",
+                "net_quantity": 0,
+                "realized_pnl": 10,
+                "unrealized_pnl": 0,
+            }
+        ],
+    )
+    artifact = RuntimeParityArtifactV1.model_validate(result["artifact"])
+    order_layer = next(layer for layer in artifact.layers if layer.layer == "orders")
+    position_layer = next(layer for layer in artifact.layers if layer.layer == "positions")
+    pnl_layer = next(layer for layer in artifact.layers if layer.layer == "pnl")
+
+    assert order_layer.evidence_level == "native_trace"
+    assert order_layer.content_hash == (
+        "adc28bbc75723f5a694cab2a5605b132200b068746ad1fe3633bf4d73f54f1dc"
+    )
+    assert position_layer.evidence_level == "native_trace"
+    assert position_layer.content_hash == (
+        "814406a95eb5a4d909f0b45682530d878d15e17d4b35090f5dfbaee59ee484b2"
+    )
+    assert pnl_layer.evidence_level == "native_trace"
+    assert pnl_layer.content_hash == (
+        "f3e1344cf06b721f6b5aca36d269aa6a2b9a8ca71bc0d4a2dbcf0b8e8c1c8c43"
+    )
+
+
+def test_paper_system_exit_uses_entry_order_link_and_ignores_broker_ids() -> None:
+    shadow_input = _shadow_input()
+    plan_hash = shadow_input["effectiveRuntimePlan"]["planHash"]
+    entry_intent = _oms_intent(
+        "entry",
+        quantity="1",
+        available_at="2026-08-02T00:00:01Z",
+        plan_hash=plan_hash,
+    )
+    shadow_input["orderIntents"] = [entry_intent]
+
+    def capture(entry_command: str, exit_command: str) -> dict:
+        return _capture(
+            shadow_input=shadow_input,
+            orders=[
+                {
+                    "orderId": 7,
+                    "symbol": "MNQ",
+                    "adapterId": "ibkr_paper",
+                    "commandId": entry_command,
+                    "clientOrderId": f"{entry_command}:client",
+                    "adapterOrderId": f"broker:{entry_command}",
+                    "status": "Filled",
+                    "quantity": 1,
+                    "orderTimestamp": "2026-08-02T00:00:01.500000Z",
+                    "runtimeV2Identity": {
+                        key: entry_intent[key]
+                        for key in (
+                            "intentId",
+                            "commandId",
+                            "clientOrderId",
+                            "strategyIntentId",
+                        )
+                    },
+                },
+                {
+                    "orderId": 8,
+                    "symbol": "MNQ",
+                    "adapterId": "ibkr_paper",
+                    "commandId": exit_command,
+                    "clientOrderId": f"{exit_command}:client",
+                    "adapterOrderId": f"broker:{exit_command}",
+                    "status": "Filled",
+                    "quantity": 1,
+                    "positionEffect": "CLOSE",
+                    "eeRuleId": "hard-stop",
+                    "runtimeExitTriggerType": "exit_engine",
+                    "runtimeExitTriggerId": "hard-stop:EXIT_POSITION",
+                    "entryOrderLinks": [{"order_id": "7", "quantity": 1}],
+                    "orderTimestamp": "2026-08-02T00:00:03.500000Z",
+                },
+            ],
+            fills=[
+                {
+                    "orderId": 7,
+                    "adapterId": "ibkr_paper",
+                    "fillId": "paper-execution:entry",
+                    "quantity": 1,
+                    "price": 100,
+                    "commission": 0.62,
+                    "priceMultiplier": 2,
+                    "timestamp": "2026-08-02T00:00:02Z",
+                },
+                {
+                    "orderId": 8,
+                    "adapterId": "ibkr_paper",
+                    "fillId": "paper-execution:exit",
+                    "quantity": 1,
+                    "price": 105,
+                    "commission": 0.62,
+                    "priceMultiplier": 2,
+                    "timestamp": "2026-08-02T00:00:04Z",
+                },
+            ],
+            position_groups=[
+                {
+                    "group_key": "group:mnq:closed",
+                    "symbol": "MNQ",
+                    "status": "closed",
+                    "net_quantity": 0,
+                    "realized_pnl": 10,
+                }
+            ],
+        )
+
+    first = capture("legacy-entry:a", "risk-exit:a")
+    second = capture("legacy-entry:b", "risk-exit:b")
+    assert first["status"] == "captured", first.get("error")
+    assert second["status"] == "captured", second.get("error")
+    first_layers = _layer_map(first)
+    second_layers = _layer_map(second)
+
+    assert first_layers["orders"]["evidenceLevel"] == "native_trace"
+    assert first_layers["positions"]["evidenceLevel"] == "native_trace"
+    assert first_layers["orders"]["contentHash"] == second_layers["orders"]["contentHash"]
+    assert first_layers["positions"]["contentHash"] == second_layers["positions"]["contentHash"]
+    assert first_layers["orders"]["contentHash"] == (
+        "8f1d78a1376b8ce0da714d10e6b1d83061ba8853dde61c8640adcf864dd4eec7"
+    )
+    assert first_layers["positions"]["contentHash"] == (
+        "7264766239f1567ed9f4df25b4e4292f32f9fc284a7e76fc5394584424f44909"
+    )
+
+
+def test_paper_system_exit_refuses_missing_entry_order_link() -> None:
+    shadow_input = _shadow_input()
+    plan_hash = shadow_input["effectiveRuntimePlan"]["planHash"]
+    shadow_input["orderIntents"] = [
+        _oms_intent(
+            "entry",
+            quantity="1",
+            available_at="2026-08-02T00:00:01Z",
+            plan_hash=plan_hash,
+        )
+    ]
+    result = _capture(
+        shadow_input=shadow_input,
+        orders=[
+            {
+                "orderId": 8,
+                "symbol": "MNQ",
+                "adapterId": "ibkr_paper",
+                "commandId": "risk-exit:a",
+                "clientOrderId": "risk-exit:a:client",
+                "status": "Filled",
+                "quantity": 1,
+                "runtimeExitTriggerType": "exit_engine",
+                "runtimeExitTriggerId": "hard-stop:EXIT_POSITION",
+                "orderTimestamp": "2026-08-02T00:00:03.500000Z",
+            }
+        ],
+        fills=[],
+        position_groups=[],
+    )
+
+    assert result["status"] == "failed"
+    assert "one explicit entry order link" in result["error"]["message"]
+
+
+def test_paper_realized_pnl_snapshot_drift_fails_closed() -> None:
+    with pytest.raises(ValueError, match="realized PnL does not reconcile"):
+        _reconcile_paper_realized_pnl_snapshot(
+            oms_pnl_projection={"grossRealizedPnlDecimal": "10"},
+            position_groups=[{"realized_pnl": 9.99}],
+        )
+
+
+def _shadow_input(
+    *,
+    deployment_id: int = 42,
+    run_id: str = "paper-run:001",
+    profile_configs: dict | None = None,
+) -> dict:
+    policy_types = (
+        "strategy_risk",
+        "account_risk",
+        "asset_risk",
+        "strategy_exit",
+        "asset_exit",
+        "account_execution",
+        "execution_quality",
+        "simulation_environment",
+    )
+    profile_ids = {
+        "fee": "fee:ibkr:v1",
+        "cost": "cost:paper:v1",
+        "fill": "fill:ibkr-paper:v1",
+        "execution": "execution:ibkr-paper:v1",
+    }
+    profile_snapshots = (
+        [
+            build_runtime_model_profile_snapshot(
+                kind=kind,
+                profile_id=profile_ids[kind],
+                version="1",
+                config=config,
+            )
+            for kind, config in profile_configs.items()
+        ]
+        if profile_configs is not None
+        else []
+    )
+    profile_refs = (
+        [snapshot.to_ref() for snapshot in profile_snapshots]
+        if profile_snapshots
+        else [
+            {
+                "kind": "fee",
+                "profileId": "fee:ibkr:v1",
+                "version": "1",
+                "contentHash": HASH_A,
+            },
+            {
+                "kind": "cost",
+                "profileId": "cost:paper:v1",
+                "version": "1",
+                "contentHash": HASH_B,
+            },
+            {
+                "kind": "fill",
+                "profileId": "fill:ibkr-paper:v1",
+                "version": "1",
+                "contentHash": HASH_C,
+            },
+            {
+                "kind": "execution",
+                "profileId": "execution:ibkr-paper:v1",
+                "version": "1",
+                "contentHash": HASH_D,
+            },
+        ]
+    )
+    plan = compile_effective_runtime_plan_shadow(
+        EffectiveRuntimePlanCompileRequestV1.model_validate(
+            {
+                "schemaVersion": "effective-runtime-plan-compile-request.v1",
+                "planId": "runtime-plan:paper:001",
+                "environment": "paper",
+                "workflowId": "workflow:mtf",
+                "workflowVersion": 3,
+                "strategySpecHash": HASH_A,
+                "deploymentId": f"spec-deployment:{deployment_id}",
+                "accountId": "account:paper:001",
+                "deploymentBindingHash": HASH_B,
+                "instruments": [
+                    {
+                        "schemaVersion": "instrument.v1",
+                        "instrumentId": "future:MNQ:202609:CME",
+                        "assetClass": "FUTURE",
+                        "displaySymbol": "MNQU6",
+                        "rootSymbol": "MNQ",
+                        "venue": "CME",
+                        "quoteCurrency": "USD",
+                        "settlementCurrency": "USD",
+                        "expiry": "2026-09-18",
+                        "contractMultiplier": "2",
+                        "tickSize": "0.25",
+                        "quantityStep": "1",
+                        "minimumQuantity": "1",
+                        "tradingCalendarId": "CME_EQUITY_INDEX",
+                        "valuationPolicyId": "future.usd.v1",
+                        "metadataVersion": 4,
+                    }
+                ],
+                "bindingSnapshots": [
+                    {
+                        "schemaVersion": "instrument-binding-snapshot.v1",
+                        "bindingId": "binding:mnq:paper:v1",
+                        "instrumentId": "future:MNQ:202609:CME",
+                        "executionTargetId": "execution-target:paper:001",
+                        "marketDataTargetId": "market-data-target:local:001",
+                        "adapterId": "ibkr_paper",
+                        "brokerSymbol": "MNQU6",
+                        "metadataVersion": 4,
+                        "capabilityHash": HASH_C,
+                        "resolvedAt": "2026-08-02T00:00:00Z",
+                    }
+                ],
+                "policyRefs": [
+                    {
+                        "policyType": policy_type,
+                        "policyId": f"policy:{policy_type}:001",
+                        "version": "1",
+                        "contentHash": HASH_A,
+                    }
+                    for policy_type in policy_types
+                ],
+                "profileRefs": profile_refs,
+                "compiledAt": "2026-08-02T00:00:00Z",
+            }
+        )
+    )
+    manifest = RunManifestV1.model_validate(
+        {
+            "schemaVersion": "run-manifest.v1",
+            "runId": run_id,
+            "environment": "paper",
+            "clockMode": "wall_clock",
+            "randomSeed": 7,
+            "workflowId": "workflow:mtf",
+            "workflowVersion": 3,
+            "strategySpecHash": HASH_A,
+            "workflowEngineVersion": "workflow-engine.v1",
+            "nodeRegistryVersion": "node-registry.v1",
+            "datasetSnapshotIds": ["dataset:paper:mnq:5m-1h-1d:001"],
+            "effectiveRuntimePlanId": plan.plan_id,
+            "effectiveRuntimePlanHash": plan.plan_hash,
+            "portfolioModelVersion": "legacy-paper-shadow.v1",
+            "riskModelVersion": "risk-service.v1",
+            "feeProfileRef": "fee:ibkr:v1",
+            "costModelVersion": "cost:paper:v1",
+            "fillModelVersion": "fill:ibkr-paper:v1",
+            "executionModelVersion": "execution:ibkr-paper:v1",
+            "instrumentMetadataVersions": {"future:MNQ:202609:CME": 4},
+            "codeCommits": {"algo-trader": "1" * 40, "ati-shared-sdk": "2" * 40},
+            "sharedSdkProtocolFingerprint": HASH_D,
+            "createdAt": "2026-08-02T00:00:00Z",
+        }
+    ).with_computed_hash()
+    result = {
+        "schemaVersion": "unified-runtime-shadow-input.v1",
+        "runManifest": manifest.model_dump(mode="json", by_alias=True, exclude_none=True),
+        "effectiveRuntimePlan": plan.model_dump(mode="json", by_alias=True, exclude_none=True),
+    }
+    if profile_snapshots:
+        result["profileSnapshots"] = [
+            snapshot.model_dump(mode="json", by_alias=True, exclude_none=True)
+            for snapshot in profile_snapshots
+        ]
+    return result
+
+
+def _capture(**overrides):
+    payload = {
+        "deployment_id": 42,
+        "run_id": "paper-run:001",
+        "adapter_id": "ibkr_paper",
+        "adapter_environment": "PAPER",
+        "shadow_input": _shadow_input(),
+        "runtime_events": [
+            {
+                "event_name": "workflow.node_completed",
+                "trace_type": "workflow_node",
+                "trace_id": "feature:001",
+                "payload": {"nodeType": "feature.indicator_pack", "timeframe": "1h"},
+                "occurred_at": "2026-08-02T00:01:00Z",
+            }
+        ],
+        "signal_events": [
+            {
+                "event_name": "signal.generated",
+                "trace_id": "signal:001",
+                "payload": {"action": "BUY", "timeframe": "1h"},
+                "occurred_at": "2026-08-02T00:02:00Z",
+            }
+        ],
+        "risk_events": [
+            {
+                "event_name": "risk.checked",
+                "trace_id": "risk:001",
+                "payload": {"riskDecision": "ALLOW"},
+                "occurred_at": "2026-08-02T00:02:01Z",
+            }
+        ],
+        "orders": [
+            {
+                "orderId": 7,
+                "symbol": "MNQ",
+                "adapterId": "ibkr_paper",
+                "side": "BUY",
+                "status": "Filled",
+                "quantity": 1.0,
+                "filledQuantity": 1.0,
+                "avgFillPrice": 20000.25,
+                "realizedPnl": 12.5,
+                "intentId": "intent:001",
+                "executedAt": "2026-08-02T00:02:02Z",
+            }
+        ],
+        "fills": [
+            {
+                "orderId": 7,
+                "adapterId": "ibkr_paper",
+                "fillId": "execution:paper:001",
+                "timestamp": "2026-08-02T00:02:02Z",
+                "quantity": 1.0,
+                "price": 20000.25,
+                "commission": 0.5,
+            }
+        ],
+        "position_groups": [
+            {
+                "group_key": "group:mnq:001",
+                "symbol": "MNQ",
+                "status": "closed",
+                "net_quantity": 0.0,
+                "realized_pnl": 12.5,
+                "unrealized_pnl": 0.0,
+            }
+        ],
+        "captured_at": "2026-08-02T00:10:00Z",
+    }
+    payload.update(overrides)
+    return capture_paper_runtime_parity_shadow(**payload)
+
+
+def _paper_capabilities() -> dict:
+    return {
+        "environment": "PAPER",
+        "asset_classes": ["STK", "FUT"],
+        "order_types": ["MKT", "LMT", "STP", "STP LMT"],
+        "time_in_force": ["DAY", "GTC"],
+        "supports_partial_fills": True,
+    }
+
+
+def test_paper_capture_is_read_only_and_reports_current_evidence_gaps() -> None:
+    result = _capture()
+    artifact = RuntimeParityArtifactV1.model_validate(result["artifact"])
+    levels = {item.layer: item.evidence_level for item in artifact.layers}
+
+    assert result["status"] == "captured"
+    assert result["authorityMode"] == "shadow"
+    assert artifact.artifact_hash == artifact.compute_artifact_hash()
+    assert levels == {
+        "features": "triggered_only",
+        "signals": "triggered_only",
+        "riskDecisions": "triggered_only",
+        "orders": "projection",
+        "fills": "native_trace",
+        "positions": "aggregate_only",
+        "pnl": "aggregate_only",
+    }
+
+
+def test_paper_profile_snapshots_match_only_authoritative_runtime_ownership() -> None:
+    capabilities = _paper_capabilities()
+    configs = paper_runtime_profile_configs(
+        adapter_id="ibkr_paper",
+        adapter_environment="PAPER",
+        adapter_capabilities=capabilities,
+    )
+    assert configs["cost"] == {
+        "marketImpactEvidence": "missing",
+        "slippageEvidence": "missing",
+    }
+    shadow_input = _shadow_input(profile_configs=configs)
+
+    matching = _capture(
+        shadow_input=shadow_input,
+        adapter_capabilities=capabilities,
+    )
+    drifted = _capture(
+        shadow_input=shadow_input,
+        adapter_capabilities={**capabilities, "supports_partial_fills": False},
+    )
+    missing = _capture(shadow_input=shadow_input)
+
+    assert matching["status"] == "captured"
+    assert drifted["status"] == "failed"
+    assert "execution profile config does not match" in drifted["error"]["message"]
+    assert missing["status"] == "failed"
+    assert "require broker capability evidence" in missing["error"]["message"]
+
+
+def test_strategy_spec_entry_attaches_v2_identity_only_by_explicit_strategy_id() -> None:
+    deployment = {
+        "runtime_override": {
+            "unifiedRuntimeShadow": {
+                "orderIntents": [
+                    {
+                        "intentId": "order-intent:entry",
+                        "commandId": "command:entry",
+                        "clientOrderId": "client-order:entry",
+                        "strategyIntentId": "signal:entry",
+                        "reduceOnly": False,
+                    }
+                ]
+            }
+        }
+    }
+
+    identity = StrategySpecService._resolve_runtime_v2_order_identity(
+        deployment,
+        strategy_intent_ids=("signal:entry",),
+    )
+
+    assert identity == {
+        "intentId": "order-intent:entry",
+        "commandId": "command:entry",
+        "clientOrderId": "client-order:entry",
+        "strategyIntentId": "signal:entry",
+    }
+    assert (
+        StrategySpecService._resolve_runtime_v2_order_identity(
+            deployment,
+            strategy_intent_ids=("signal:other",),
+        )
+        is None
+    )
+
+
+def test_paper_capture_promotes_complete_explicit_feature_trace() -> None:
+    shadow_input = _shadow_input()
+    shadow_input["expectedFeatureNodes"] = [
+        {"nodeId": "features_5m", "nodeType": "feature.indicator_pack"},
+        {"nodeId": "features_1h", "nodeType": "feature.indicator_pack"},
+    ]
+    result = _capture(
+        shadow_input=shadow_input,
+        runtime_events=[
+            {
+                "event_name": "workflow.node_completed",
+                "payload": {
+                    "nodeId": "features_5m",
+                    "nodeType": "feature.indicator_pack",
+                    "featureTrace": {
+                        "nodeId": "features_5m",
+                        "nodeType": "feature.indicator_pack",
+                        "output": {
+                            "timeframe": "5m",
+                            "data": [
+                                {
+                                    "timestamp": "2026-08-01T14:30:00Z",
+                                    "rsi": 50.0,
+                                }
+                            ],
+                        },
+                    },
+                },
+            },
+            {
+                "event_name": "workflow.node_completed",
+                "payload": {
+                    "nodeId": "features_1h",
+                    "nodeType": "feature.indicator_pack",
+                    "featureTrace": {
+                        "nodeId": "features_1h",
+                        "nodeType": "feature.indicator_pack",
+                        "output": {
+                            "timeframe": "1h",
+                            "data": [
+                                {
+                                    "timestamp": "2026-08-01T14:00:00Z",
+                                    "rsi": 55,
+                                }
+                            ],
+                        },
+                    },
+                },
+            }
+        ],
+    )
+    artifact = RuntimeParityArtifactV1.model_validate(result["artifact"])
+    feature_layer = next(layer for layer in artifact.layers if layer.layer == "features")
+
+    assert feature_layer.evidence_level == "native_trace"
+    assert feature_layer.content_hash == (
+        "53144c71a33be49700800b5b4f1319cb52d75c3a9883ac70f9c22bb24d716bfe"
+    )
+
+    shadow_input["expectedFeatureNodes"].append(
+        {"nodeId": "features_1d", "nodeType": "feature.indicator_pack"}
+    )
+    failed = _capture(shadow_input=shadow_input, runtime_events=[])
+    assert failed["status"] == "failed"
+    assert "every expected feature node" in failed["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"adapter_environment": "LIVE"}, "requires an explicitly reported PAPER"),
+        ({"adapter_id": "other_paper"}, "absent from EffectiveRuntimePlan"),
+        ({"run_id": "paper-run:other"}, "runId does not match"),
+        ({"deployment_id": 99}, "deploymentId must be spec-deployment:99"),
+    ],
+)
+def test_paper_capture_fails_closed_for_wrong_runtime_identity(overrides, message) -> None:
+    result = _capture(**overrides)
+
+    assert result["status"] == "failed"
+    assert message in result["error"]["message"]
+
+
+def test_paper_capture_rejects_order_evidence_without_adapter_attribution() -> None:
+    result = _capture(
+        orders=[{"symbol": "MNQ", "status": "Filled", "filledQuantity": 1.0}],
+        fills=[],
+    )
+
+    assert result["status"] == "failed"
+    assert "missing adapterId" in result["error"]["message"]
+
+
+def test_paper_capture_rejects_fill_outside_scoped_orders() -> None:
+    result = _capture(
+        fills=[
+            {
+                "orderId": 99,
+                "adapterId": "ibkr_paper",
+                "fillId": "execution:paper:outside",
+                "timestamp": "2026-08-02T00:02:02Z",
+                "quantity": 1,
+                "price": 20000.25,
+            }
+        ]
+    )
+
+    assert result["status"] == "failed"
+    assert "outside the deployment scope" in result["error"]["message"]
+
+
+def test_paper_capture_rejects_duplicate_adapter_execution_identity() -> None:
+    duplicate = {
+        "orderId": 7,
+        "adapterId": "ibkr_paper",
+        "fillId": "execution:paper:duplicate",
+        "timestamp": "2026-08-02T00:02:02Z",
+        "quantity": 1,
+        "price": 20000.25,
+    }
+
+    result = _capture(fills=[duplicate, {**duplicate, "price": 20001.0}])
+
+    assert result["status"] == "failed"
+    assert "duplicate adapter execution identity" in result["error"]["message"]
+
+
+def test_paper_capture_does_not_infer_fills_from_filled_order_summary() -> None:
+    result = _capture(fills=[])
+    artifact = RuntimeParityArtifactV1.model_validate(result["artifact"])
+    fill_layer = next(layer for layer in artifact.layers if layer.layer == "fills")
+
+    assert fill_layer.evidence_level == "missing"
+    assert fill_layer.content_hash is None
+
+
+def test_paper_capture_hash_is_stable_across_read_times() -> None:
+    first = _capture()
+    second = _capture(captured_at="2026-08-02T00:20:00Z")
+
+    assert first["artifact"]["artifactHash"] == second["artifact"]["artifactHash"]
+
+
+def test_paper_risk_trace_matches_shared_cross_runner_fixture_hash() -> None:
+    result = _capture(
+        risk_events=[
+            {
+                "event_name": "risk.checked",
+                "occurred_at": "2026-08-02T00:02:02Z",
+                "payload": {
+                    "timestamp": "2026-08-02T00:02:01+00:00",
+                    "symbol": "mnq",
+                    "side": "buy",
+                    "quantity": 1.0,
+                    "riskDecision": "allowed",
+                    "events": [
+                        {"id": "max_position", "decision": "ALLOW"}
+                    ],
+                },
+            }
+        ]
+    )
+    artifact = RuntimeParityArtifactV1.model_validate(result["artifact"])
+    risk_layer = next(
+        layer for layer in artifact.layers if layer.layer == "riskDecisions"
+    )
+
+    assert risk_layer.evidence_level == "triggered_only"
+    assert risk_layer.content_hash == RISK_ALLOW_TRACE_HASH
+
+
+class _Repository:
+    def __init__(self, shadow_input: dict) -> None:
+        self.runtime_event_queries = []
+        self.deployment = {
+            "deployment_id": 42,
+            "package_id": 1,
+            "version_id": 2,
+            "run_id": "paper-run:001",
+            "runtime_override": {"unifiedRuntimeShadow": shadow_input},
+        }
+
+    async def get_deployment(self, deployment_id):
+        return self.deployment if deployment_id == 42 else None
+
+    async def list_runtime_events(self, *, event_type, **kwargs):
+        self.runtime_event_queries.append({"event_type": event_type, **kwargs})
+        return {
+            "runtime": [
+                {
+                    "event_name": "workflow.node_completed",
+                    "trace_id": "feature:001",
+                    "payload": {"nodeType": "feature.indicator_pack"},
+                }
+            ],
+            "signal": [{"event_name": "signal.generated", "payload": {"action": "BUY"}}],
+            "risk": [{"event_name": "risk.checked", "payload": {"riskDecision": "ALLOW"}}],
+        }[event_type]
+
+    async def list_orders_for_spec(self, **kwargs):
+        if kwargs.get("offset"):
+            return []
+        return [
+            {
+                "id": 7,
+                "adapter_id": "ibkr_paper",
+                "symbol": "MNQ",
+                "side": "BUY",
+                "status": "Filled",
+                "quantity": 1.0,
+                "filled_quantity": 1.0,
+                "avg_fill_price": 20000.25,
+                "raw_payload": {"intentId": "intent:001"},
+            }
+        ]
+
+    async def list_fills_for_order_ids(self, order_ids):
+        assert order_ids == [7]
+        return [
+            {
+                "order_id": 7,
+                "adapter_id": "ibkr_paper",
+                "adapter_execution_id": "execution:paper:001",
+                "fill_time": "2026-08-02T00:02:02Z",
+                "quantity": 1.0,
+                "price": 20000.25,
+                "commission": 0.5,
+            }
+        ]
+
+    async def list_position_groups(self, **_kwargs):
+        return [{"group_key": "group:001", "symbol": "MNQ", "net_quantity": 1.0}]
+
+
+def test_order_normalization_preserves_shadow_identity_and_entry_links() -> None:
+    service = StrategySpecService(repository=_Repository(_shadow_input()))
+    normalized = service._normalize_order_row(
+        {
+            "id": 8,
+            "entry_order_links": [{"order_id": "7", "quantity": 1}],
+            "raw_payload": {
+                "metadata": {
+                    "runtimeV2Identity": {
+                        "intentId": "order-intent:entry",
+                        "commandId": "command:entry",
+                        "clientOrderId": "client-order:entry",
+                        "strategyIntentId": "strategy-intent:entry",
+                    },
+                    "runtime_exit_trigger_type": "exit_engine",
+                    "runtime_exit_trigger_id": "hard-stop:EXIT_POSITION",
+                }
+            },
+        }
+    )
+
+    assert normalized["runtimeV2Identity"]["commandId"] == "command:entry"
+    assert normalized["runtimeExitTriggerType"] == "exit_engine"
+    assert normalized["runtimeExitTriggerId"] == "hard-stop:EXIT_POSITION"
+    assert normalized["entryOrderLinks"] == [{"order_id": "7", "quantity": 1}]
+
+
+@pytest.mark.asyncio
+async def test_service_exposes_paper_snapshot_without_submitting_orders() -> None:
+    repository = _Repository(_shadow_input())
+
+    async def capability_provider():
+        return "ibkr_paper", {"environment": "PAPER"}
+
+    service = StrategySpecService(
+        repository=repository,
+        broker_capability_provider=capability_provider,
+    )
+    result = await service.get_runtime_parity_shadow(42)
+
+    assert result.status == "captured"
+    assert result.adapter_id == "ibkr_paper"
+    assert result.artifact is not None
+    assert {
+        (query["event_type"], query["run_id"], query["limit"])
+        for query in repository.runtime_event_queries
+    } == {
+        ("runtime", "paper-run:001", 10001),
+        ("signal", "paper-run:001", 10001),
+        ("risk", "paper-run:001", 10001),
+    }
+
+
+@pytest.mark.asyncio
+async def test_service_fails_when_run_scoped_runtime_evidence_is_truncated() -> None:
+    repository = _Repository(_shadow_input())
+
+    async def truncated_events(*, event_type, **kwargs):
+        repository.runtime_event_queries.append({"event_type": event_type, **kwargs})
+        if event_type == "runtime":
+            return [{}] * 10001
+        return []
+
+    repository.list_runtime_events = truncated_events
+
+    async def capability_provider():
+        return "ibkr_paper", {"environment": "PAPER"}
+
+    service = StrategySpecService(
+        repository=repository,
+        broker_capability_provider=capability_provider,
+    )
+    result = await service.get_runtime_parity_shadow(42)
+
+    assert result.status == "failed"
+    assert result.error["code"] == "PAPER_RUNTIME_PARITY_EVIDENCE_TRUNCATED"
+
+
+@pytest.mark.asyncio
+async def test_service_passes_broker_capabilities_to_profile_reconciliation() -> None:
+    capabilities = _paper_capabilities()
+    configs = paper_runtime_profile_configs(
+        adapter_id="ibkr_paper",
+        adapter_environment="PAPER",
+        adapter_capabilities=capabilities,
+    )
+    repository = _Repository(_shadow_input(profile_configs=configs))
+
+    async def capability_provider():
+        return "ibkr_paper", capabilities
+
+    service = StrategySpecService(
+        repository=repository,
+        broker_capability_provider=capability_provider,
+    )
+    result = await service.get_runtime_parity_shadow(42)
+
+    assert result.status == "captured"
+
+
+@pytest.mark.asyncio
+async def test_service_returns_not_configured_without_explicit_shadow_input() -> None:
+    repository = _Repository(_shadow_input())
+    repository.deployment["runtime_override"] = {}
+    service = StrategySpecService(repository=repository)
+
+    result = await service.get_runtime_parity_shadow(42)
+
+    assert result.status == "not_configured"
+    assert result.error["code"] == "PAPER_RUNTIME_PARITY_NOT_CONFIGURED"
