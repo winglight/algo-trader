@@ -139,6 +139,59 @@ def test_studio_worker_pool_reconcile_runs_configured_script(tmp_path: Path) -> 
     }
 
 
+def test_studio_worker_pool_periodic_reconcile_uses_watchdog_owned_config(tmp_path: Path) -> None:
+    marker = tmp_path / "marker.txt"
+    script = tmp_path / "run_studio_worker_pool.sh"
+    marker_path = str(marker).replace("'", "'\\''")
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s %s %s' \"$1\" \"${{2:-}}\" \"$STRATEGY_STUDIO_WORKER_POOL_CONTAINER_CONCURRENCY\" > '{marker_path}'\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    config = service_watchdog.StudioWorkerPoolConfig(
+        enabled=True,
+        script_path=str(script),
+        cwd=str(tmp_path),
+        timeout=5.0,
+        container_count=3,
+        container_concurrency=7,
+        reconcile_interval_seconds=17.0,
+    )
+    collector = service_watchdog.EventCollector(
+        service_watchdog.CollectorConfig(
+            enabled=False,
+            host="127.0.0.1",
+            port=0,
+            max_buffer=100,
+            flush_batch_size=10,
+            forward_timeout=1.0,
+            audit_service_url="",
+            queue_path=str(tmp_path / "queue.jsonl"),
+        ),
+        studio_worker_pool=config,
+    )
+
+    result = collector.reconcile_studio_worker_pool_from_config()
+
+    assert result["succeeded"] is True
+    assert result["reason"] == "watchdog_periodic_reconcile"
+    assert result["source"] == "service-watchdog"
+    assert marker.read_text(encoding="utf-8") == "reconcile 3 7"
+
+
+def test_studio_worker_pool_config_reads_reconcile_interval() -> None:
+    config = service_watchdog._build_studio_worker_pool_config_from_env(
+        {
+            "SERVICE_WATCHDOG_STUDIO_WORKER_POOL_ENABLED": "1",
+            "SERVICE_WATCHDOG_STUDIO_WORKER_POOL_RECONCILE_INTERVAL_SECONDS": "17",
+        }
+    )
+
+    assert config.enabled is True
+    assert config.reconcile_interval_seconds == 17.0
+
+
 def test_studio_worker_pool_actions_are_serialized(tmp_path: Path) -> None:
     collector = service_watchdog.EventCollector(
         service_watchdog.CollectorConfig(

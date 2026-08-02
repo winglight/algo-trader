@@ -32,6 +32,7 @@ from .schemas import (
     StrategySpecPerformanceSummaryResponse,
     StrategySpecRuntimeEventListResponse,
     StrategySpecRuntimeLogGroupsResponse,
+    StrategySpecRuntimeParityShadowResponse,
     StrategySpecRuntimeSummaryResponse,
     StrategySpecRiskEEApplyResponse,
     StrategySpecRiskEEEditableApplyRequest,
@@ -716,6 +717,23 @@ async def list_runtime_events(
         event_type=event_type,
         limit=limit,
     )
+
+
+@router.get(
+    "/spec/deployments/{deployment_id}/runtime-parity-shadow",
+    response_model=StrategySpecRuntimeParityShadowResponse,
+)
+async def get_runtime_parity_shadow(
+    deployment_id: int,
+    request: Request,
+) -> StrategySpecRuntimeParityShadowResponse:
+    try:
+        return await _get_service(request).get_runtime_parity_shadow(deployment_id)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Deployment not found",
+        ) from exc
 
 
 @router.get(

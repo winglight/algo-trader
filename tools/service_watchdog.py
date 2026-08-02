@@ -463,6 +463,7 @@ class StudioWorkerPoolConfig:
     script_path: str
     cwd: str
     timeout: float
+    reconcile_interval_seconds: float = 30.0
     min_count: int = 0
     max_count: int = 64
     container_count: int = 4
@@ -1244,6 +1245,26 @@ class EventCollector:
     ) -> dict[str, Any]:
         return self._run_studio_worker_pool_action(config, payload, action="reconcile")
 
+    def reconcile_studio_worker_pool_from_config(self) -> dict[str, Any]:
+        config = self._studio_worker_pool
+        if config is None or not config.enabled:
+            return {
+                "succeeded": False,
+                "blocked": True,
+                "detail": "studio worker pool watchdog disabled",
+            }
+        return self._reconcile_studio_worker_pool(
+            config,
+            {
+                "enabled": True,
+                "poolEnabled": True,
+                "containerCount": config.container_count,
+                "containerConcurrency": config.container_concurrency,
+                "reason": "watchdog_periodic_reconcile",
+                "source": "service-watchdog",
+            },
+        )
+
     def _restart_studio_worker_pool(
         self,
         config: StudioWorkerPoolConfig,
@@ -1692,6 +1713,15 @@ def _build_studio_worker_pool_config_from_env(env: Mapping[str, str]) -> StudioW
         timeout=max(
             1.0,
             float(env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_TIMEOUT_SECONDS", "120")),
+        ),
+        reconcile_interval_seconds=max(
+            1.0,
+            float(
+                env.get(
+                    "SERVICE_WATCHDOG_STUDIO_WORKER_POOL_RECONCILE_INTERVAL_SECONDS",
+                    "30",
+                )
+            ),
         ),
         min_count=max(0, int(env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_MIN_COUNT", "0"))),
         max_count=max(1, int(env.get("SERVICE_WATCHDOG_STUDIO_WORKER_POOL_MAX_COUNT", "64"))),
@@ -3306,7 +3336,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ib_gateway_watchdog=ib_gateway_watchdog,
             studio_worker_pool=studio_worker_pool_config,
         )
-        if collector_config.enabled
+        if collector_config.enabled or studio_worker_pool_config.enabled
         else None
     )
 
@@ -3362,6 +3392,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"(script={studio_worker_pool_config.script_path}, "
             f"cwd={studio_worker_pool_config.cwd}, "
             f"timeout={studio_worker_pool_config.timeout:.1f}s, "
+            f"reconcile_interval={studio_worker_pool_config.reconcile_interval_seconds:.1f}s, "
             f"max_count={studio_worker_pool_config.max_count})"
         )
     if collector is not None:
@@ -3375,6 +3406,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     async def _loop() -> None:
         active_scheduled_jobs = list(scheduled_jobs)
         next_strategy_stream_probe_at: float = 0.0
+        next_studio_worker_pool_reconcile_at: float = 0.0
+        studio_worker_pool_reconcile_task: asyncio.Task[dict[str, Any]] | None = None
+        studio_worker_pool_last_result: dict[str, Any] | None = None
         last_ib_gateway_restart_at: datetime | None = None
         next_ib_gateway_restart_attempt_at: datetime | None = None
         license_watchdog_suspended_last = False
@@ -3405,6 +3439,46 @@ def main(argv: Sequence[str] | None = None) -> int:
                 states.setdefault(target_name, ServiceState()).seen_healthy = True
 
         while True:
+            if studio_worker_pool_config.enabled and collector is not None:
+                now_monotonic = time.monotonic()
+                if (
+                    studio_worker_pool_reconcile_task is not None
+                    and studio_worker_pool_reconcile_task.done()
+                ):
+                    try:
+                        studio_worker_pool_last_result = studio_worker_pool_reconcile_task.result()
+                    except Exception as exc:
+                        studio_worker_pool_last_result = {
+                            "succeeded": False,
+                            "detail": str(exc).strip() or type(exc).__name__,
+                            "reason": "watchdog_periodic_reconcile",
+                            "source": "service-watchdog",
+                        }
+                    if studio_worker_pool_last_result.get("succeeded"):
+                        _log(
+                            "studio worker pool reconcile completed "
+                            f"(duration_ms={studio_worker_pool_last_result.get('duration_ms')})"
+                        )
+                    else:
+                        _log(
+                            "studio worker pool reconcile failed "
+                            f"(detail={studio_worker_pool_last_result.get('detail')})"
+                        )
+                    studio_worker_pool_reconcile_task = None
+                if (
+                    studio_worker_pool_reconcile_task is None
+                    and now_monotonic >= next_studio_worker_pool_reconcile_at
+                ):
+                    studio_worker_pool_reconcile_task = asyncio.create_task(
+                        asyncio.to_thread(
+                            collector.reconcile_studio_worker_pool_from_config,
+                        ),
+                        name="studio-worker-pool-reconcile",
+                    )
+                    next_studio_worker_pool_reconcile_at = (
+                        now_monotonic
+                        + studio_worker_pool_config.reconcile_interval_seconds
+                    )
             dynamic_scheduled_jobs = await _load_dynamic_scheduled_jobs_from_redis()
             if dynamic_scheduled_jobs is not None:
                 active_scheduled_jobs = _merge_scheduled_jobs(
@@ -3563,6 +3637,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "ib_gateway_readiness_timeout_seconds": ib_gateway_watchdog.readiness_timeout_seconds,
                         "ib_gateway_readiness_stable_successes": ib_gateway_watchdog.readiness_stable_successes,
                         "ib_gateway_restart_attempts": ib_gateway_watchdog.restart_attempts,
+                        "studio_worker_pool_watchdog_enabled": studio_worker_pool_config.enabled,
+                        "studio_worker_pool_reconcile_interval_seconds": studio_worker_pool_config.reconcile_interval_seconds,
                         "scheduled_jobs_enabled": bool(scheduled_jobs),
                         "scheduled_jobs": [job.name for job in scheduled_jobs],
                     },
@@ -3579,6 +3655,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                             if last_ib_gateway_restart_at is not None
                             else None
                         ),
+                    },
+                    "studio_worker_pool_watchdog": {
+                        "enabled": studio_worker_pool_config.enabled,
+                        "reconcile_interval_seconds": studio_worker_pool_config.reconcile_interval_seconds,
+                        "reconcile_active": bool(
+                            studio_worker_pool_reconcile_task is not None
+                            and not studio_worker_pool_reconcile_task.done()
+                        ),
+                        "last_result": studio_worker_pool_last_result,
                     },
                 }
             )

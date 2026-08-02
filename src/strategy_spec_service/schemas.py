@@ -386,6 +386,18 @@ class StrategySpecRuntimeEventListResponse(BaseModel):
     items: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list)
 
 
+class StrategySpecRuntimeParityShadowResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    schema_version: Literal["unified-runtime-shadow-result.v1"] = Field(alias="schemaVersion")
+    authority_mode: Literal["shadow"] = Field(alias="authorityMode")
+    runner_environment: Literal["paper"] = Field(alias="runnerEnvironment")
+    adapter_id: str | None = Field(default=None, alias="adapterId")
+    status: Literal["not_configured", "captured", "failed"]
+    artifact: dict[str, Any] | None = None
+    error: dict[str, Any] | None = None
+
+
 class StrategySpecRuntimeLogGroupsResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 

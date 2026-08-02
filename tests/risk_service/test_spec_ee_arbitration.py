@@ -2170,3 +2170,36 @@ async def test_spec_virtual_stop_breach_exits_after_trailing_move(monkeypatch) -
     assert orders.submissions[-1].side.value == "SELL"
     assert orders.submissions[-1].position_effect == "CLOSE"
     assert "stop_crossed" in (orders.submissions[-1].notes or "")
+    trigger_metadata = orders.submissions[-1].raw_payload["metadata"]
+    assert trigger_metadata["runtime_exit_trigger_type"] == "exit_engine"
+    assert trigger_metadata["runtime_exit_trigger_id"].endswith(":EXIT_POSITION")
+
+
+def test_spec_protective_order_carries_shadow_runtime_exit_trigger() -> None:
+    service = RiskService(RiskServiceSettings())
+    record = _registry().records_for_symbol("MNQ")[0]
+    submission = service._build_spec_stop_submission(
+        record=record,
+        context=PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=99.0,
+        ),
+        decision={
+            "action": {
+                "type": "PLACE_STOP",
+                "targetPrice": 95.0,
+                "reason": "protective_stop",
+            },
+            "source": {"ruleId": "hard_stop.fixed_points"},
+            "explanation": {},
+        },
+        decision_trace_id="dt-protective-stop",
+        target_price=95.0,
+    )
+
+    trigger_metadata = submission.raw_payload["metadata"]
+    assert trigger_metadata["runtime_exit_trigger_type"] == "protective_order"
+    assert trigger_metadata["runtime_exit_trigger_id"] == "hard_stop.fixed_points"

@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.runtime_parity import canonicalize_runtime_risk_decision_trace
+from ati_shared_sdk.common.schemas.unified_runtime import compute_runtime_contract_hash
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service import spec_runtime
 from src.risk_service.routes.evaluation import evaluate_order, evaluate_pre_entry
@@ -182,9 +184,91 @@ async def test_evaluate_order_uses_strategy_spec_v2_without_handling_legacy_even
     assert response.events[0].metrics["workflowId"] == "wf-1"
     assert response.events[0].metrics["specHash"] == "hash-1"
     assert response.events[0].metrics["decisionTraceId"] == "dt-1"
+    paper_trace = canonicalize_runtime_risk_decision_trace(
+        [
+            {
+                "payload": {
+                    "timestamp": "2026-04-27T04:35:00Z",
+                    "symbol": "MNQ",
+                    "side": "BUY",
+                    "quantity": 2.0,
+                    "riskDecision": "BLOCK",
+                    "reason": response.reason,
+                    "events": [
+                        event.model_dump(mode="json") for event in response.events
+                    ],
+                }
+            }
+        ]
+    )
+    assert compute_runtime_contract_hash(
+        paper_trace
+    ) == "eb58ce6f69e198a61f2887bcd9e7642f0ae9d14e1b193c4911b5d503a13ac0e3"
     assert risk_service.preview_calls == 1
     assert risk_service.evaluate_calls == 0
     assert len(registry.registered) == 1
+
+
+@pytest.mark.asyncio
+async def test_evaluate_order_v2_allow_matches_simulation_golden() -> None:
+    risk_service = _RiskServiceV2Stub()
+    registry = _SpecRuntimeRegistryStub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=registry,
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=2.0,
+        workflowId="wf-1",
+        strategyId="pkg-1",
+        specHash="hash-1",
+        decisionTraceId="dt-allow",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.pkg-1",
+            "enabled": True,
+            "rules": {
+                "order": [
+                    {
+                        "ruleId": "max_order_quantity.default",
+                        "type": "max_order_quantity",
+                        "enabled": True,
+                        "params": {"maxQuantity": 10},
+                    }
+                ]
+            },
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+    paper_trace = canonicalize_runtime_risk_decision_trace(
+        [
+            {
+                "payload": {
+                    "timestamp": "2026-04-27T04:35:00Z",
+                    "symbol": "MNQ",
+                    "side": "BUY",
+                    "quantity": 2.0,
+                    "riskDecision": "ALLOW",
+                    "events": [
+                        event.model_dump(mode="json") for event in response.events
+                    ],
+                }
+            }
+        ]
+    )
+
+    assert response.permitted is True
+    assert response.events == []
+    assert compute_runtime_contract_hash(
+        paper_trace
+    ) == "1e6ff0d6b1298a24e4f7cf77dfd3147994a494bdaa04ab501744830b1d30fc8c"
 
 
 @pytest.mark.asyncio

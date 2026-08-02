@@ -21,6 +21,28 @@ class _RecordingRepository(StrategySpecRepository):
         return None
 
 
+class _FillRepository(StrategySpecRepository):
+    def __init__(self) -> None:
+        super().__init__(lambda: None)  # type: ignore[arg-type]
+        self.queries: list[tuple[str, tuple[object, ...]]] = []
+
+    async def _table_exists(self, table_name: str) -> bool:
+        return table_name == "order_fills"
+
+    async def fetch_all(self, statement, parameters=None):
+        params = tuple(parameters or ())
+        self.queries.append((str(statement), params))
+        return [
+            {
+                "id": order_id,
+                "order_id": order_id,
+                "adapter_execution_id": f"fill:{order_id}",
+                "fill_time": f"2026-08-02 00:00:{order_id % 60:02d}",
+            }
+            for order_id in reversed(params)
+        ]
+
+
 @pytest.mark.asyncio
 async def test_record_event_defaults_occurred_at_when_missing() -> None:
     repository = _RecordingRepository()
@@ -78,3 +100,14 @@ async def test_record_event_skips_heartbeat_events() -> None:
     )
 
     assert repository.calls == []
+
+
+@pytest.mark.asyncio
+async def test_fill_query_is_limited_to_normalized_scoped_order_ids() -> None:
+    repository = _FillRepository()
+
+    rows = await repository.list_fills_for_order_ids([3, 1, 3, 0, -1])
+
+    assert repository.queries[0][1] == (1, 3)
+    assert [row["order_id"] for row in rows] == [1, 3]
+    assert "WHERE order_id IN (?, ?)" in repository.queries[0][0]

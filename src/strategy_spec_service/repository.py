@@ -1387,6 +1387,7 @@ class StrategySpecRepository(BaseRepository):
         self,
         *,
         deployment_id: int | None = None,
+        run_id: str | None = None,
         event_type: str | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
@@ -1395,6 +1396,10 @@ class StrategySpecRepository(BaseRepository):
         if deployment_id is not None:
             filters.append("deployment_id = ?")
             params.append(deployment_id)
+        normalized_run_id = str(run_id or "").strip()
+        if normalized_run_id:
+            filters.append("run_id = ?")
+            params.append(normalized_run_id)
         normalized_event_type = str(event_type or "").strip().lower()
         if normalized_event_type:
             filters.append("event_type = ?")
@@ -1579,6 +1584,42 @@ class StrategySpecRepository(BaseRepository):
             (*params, limit, offset),
         )
         return [dict(row) for row in rows]
+
+    async def list_fills_for_order_ids(
+        self,
+        order_ids: list[int],
+    ) -> list[dict[str, Any]]:
+        """Read authoritative fills for an already-scoped set of order rows."""
+
+        if not await self._table_exists("order_fills"):
+            return []
+        normalized_ids = sorted({int(order_id) for order_id in order_ids if int(order_id) > 0})
+        if not normalized_ids:
+            return []
+
+        rows: list[dict[str, Any]] = []
+        # Keep the query below conservative database placeholder limits.  Scope is
+        # inherited from list_orders_for_spec; no unscoped fill scan is performed.
+        for start in range(0, len(normalized_ids), 500):
+            batch = normalized_ids[start : start + 500]
+            placeholders = ", ".join("?" for _ in batch)
+            batch_rows = await self.fetch_all(
+                f"""
+                SELECT *
+                FROM order_fills
+                WHERE order_id IN ({placeholders})
+                ORDER BY fill_time ASC, id ASC
+                """,
+                tuple(batch),
+            )
+            rows.extend(dict(row) for row in batch_rows)
+        return sorted(
+            rows,
+            key=lambda row: (
+                self._stringify_datetime(row.get("fill_time")) or "",
+                int(row.get("id") or 0),
+            ),
+        )
 
     async def find_latest_attributed_exit_order_for_spec(
         self,

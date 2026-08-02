@@ -7198,6 +7198,8 @@ class RiskService:
                 "mfe_points": explanation.get("mfePoints"),
                 "metrics_owner_id": owner_id,
                 "strategy_id": owner_id,
+                "runtime_exit_trigger_type": "protective_order",
+                "runtime_exit_trigger_id": ee_rule_id,
             }
         }
         submission = OrderSubmissionRequest(
@@ -7287,6 +7289,8 @@ class RiskService:
                 "take_profit_role": explanation.get("takeProfitRole"),
                 "metrics_owner_id": owner_id,
                 "strategy_id": owner_id,
+                "runtime_exit_trigger_type": "protective_order",
+                "runtime_exit_trigger_id": ee_rule_id,
             }
         }
         submission = OrderSubmissionRequest(
@@ -8441,6 +8445,11 @@ class RiskService:
                 value = self._to_float(metrics.get(key))
                 if value is not None:
                     metadata[key] = value
+            ee_rule_id = self._to_text(metrics.get("ee_rule_id"))
+            ee_action_type = self._to_text(metrics.get("ee_action_type"))
+            if ee_rule_id and ee_action_type:
+                metadata["runtime_exit_trigger_type"] = "exit_engine"
+                metadata["runtime_exit_trigger_id"] = f"{ee_rule_id}:{ee_action_type}"
             entry_price_hint = None
             if position is not None:
                 entry_price_hint = self._to_float(position.avg_cost)

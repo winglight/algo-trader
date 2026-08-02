@@ -1797,6 +1797,7 @@ async def test_runtime_order_is_blocked_when_daily_trade_limit_reached() -> None
     assert orders_client.intents == []
     risk_event = next(event for event in repository.events if event["event_name"] == "risk.checked")
     assert risk_event["payload"]["riskDecision"] == "BLOCK"
+    assert risk_event["payload"]["timestamp"] == "2026-06-08T14:00:00Z"
     assert risk_event["payload"]["ruleId"] == "daily_trade_limit.default"
     assert risk_event["payload"]["events"][0]["metrics"]["currentTrades"] == 5
     blocked_event = next(event for event in repository.events if event["event_name"] == "order.submit_blocked")
@@ -1933,6 +1934,7 @@ async def test_runtime_order_is_skipped_when_workflow_risk_effective_quantity_is
     assert orders_client.intents == []
     risk_event = next(event for event in repository.events if event["event_name"] == "risk.checked")
     assert risk_event["payload"]["riskDecision"] == "SKIP"
+    assert risk_event["payload"]["timestamp"] == "2026-06-11T11:00:19Z"
     assert risk_event["payload"]["quantity"] == 0.0
     skipped_event = next(event for event in repository.events if event["event_name"] == "order.submit_skipped")
     assert skipped_event["payload"]["reason"] == "effective quantity is zero"
@@ -2031,6 +2033,66 @@ async def test_record_workflow_runtime_events_keeps_node_summaries() -> None:
     assert event["event_type"] == "runtime"
     assert event["payload"]["summary"]["reason"] == "direction_filter_blocked_short"
     assert event["payload"]["decision"]["action"] == "HOLD"
+
+
+@pytest.mark.asyncio
+async def test_record_workflow_runtime_events_persists_only_explicit_paper_feature_trace() -> None:
+    repository = _FakeRepository()
+    service = StrategySpecService(repository=repository)
+    feature_output = {
+        "type": "feature_set",
+        "data": {
+            "featureRows": [
+                {
+                    "timestamp": "2026-08-02T00:00:00Z",
+                    "symbol": "MNQ",
+                    "timeframe": "1h",
+                    "hma": "100.25",
+                }
+            ]
+        },
+        "meta": {"hmaLen": 21},
+    }
+
+    await service._record_workflow_runtime_events(
+        deployment={
+            "deployment_id": 7,
+            "package_id": 3,
+            "version_id": 5,
+            "runtime_override": {
+                "unifiedRuntimeShadow": {
+                    "runManifest": {"environment": "paper"},
+                    "effectiveRuntimePlan": {"environment": "paper"},
+                    "expectedFeatureNodes": [
+                        {
+                            "nodeId": "feature-fast",
+                            "nodeType": "feature.indicator_pack",
+                        }
+                    ],
+                }
+            },
+        },
+        run_id="run-paper-1",
+        workflow_events=[
+            {
+                "nodeId": "feature-fast",
+                "nodeType": "feature.indicator_pack",
+                "kind": "node_completed",
+                "timestamp": "2026-08-02T00:00:01Z",
+                "metrics": {},
+            }
+        ],
+        workflow_node_runs=[
+            SimpleNamespace(node_id="feature-fast", output=feature_output)
+        ],
+    )
+
+    event = next(item for item in repository.events if item["event_name"] == "workflow.node_completed")
+    assert event["payload"]["featureTrace"] == {
+        "nodeId": "feature-fast",
+        "nodeType": "feature.indicator_pack",
+        "output": feature_output,
+    }
 
 
 @pytest.mark.asyncio
