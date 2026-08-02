@@ -4761,6 +4761,67 @@ class StrategySpecService:
                     )
                     continue
             workflow_inputs[node_id] = bars[-lookback_bars:]
+        position_nodes = [
+            node
+            for node in list(getattr(workflow, "nodes", []) or [])
+            if str(node.type or "").strip().lower()
+            in {"source.position_context", "source.account_positions"}
+        ]
+        if position_nodes:
+            groups = await self.repository.list_position_groups(
+                deployment_id=int(deployment["deployment_id"]),
+                limit=50,
+            )
+            positions: list[dict[str, Any]] = []
+            for group in groups:
+                if str(group.get("status") or "").strip().lower() != "open":
+                    continue
+                quantity = self._coerce_float(group.get("net_quantity")) or 0.0
+                if abs(quantity) <= 1e-9:
+                    continue
+                metadata = (
+                    dict(group.get("metadata"))
+                    if isinstance(group.get("metadata"), Mapping)
+                    else {}
+                )
+                side = str(metadata.get("entrySide") or "").strip().lower()
+                if side not in {"long", "short"}:
+                    side = "long" if quantity > 0 else "short"
+                positions.append(
+                    {
+                        "symbol": str(group.get("symbol") or "").strip().upper(),
+                        "isFlat": False,
+                        "side": side,
+                        "quantity": abs(quantity),
+                        "entryTime": group.get("opened_at"),
+                        "ownerRouteKey": metadata.get("ownerRouteKey"),
+                        "entryRouteEpisodeId": metadata.get("entryRouteEpisodeId"),
+                        "entryProducerNodeId": metadata.get("entryProducerNodeId"),
+                        "positionGroupId": group.get("position_group_id"),
+                    }
+                )
+            position_context = next(
+                (
+                    item
+                    for item in positions
+                    if not default_symbol or item.get("symbol") == default_symbol
+                ),
+                {
+                    "symbol": default_symbol,
+                    "isFlat": True,
+                    "quantity": 0.0,
+                    "ownerRouteKey": None,
+                    "entryRouteEpisodeId": None,
+                    "entryProducerNodeId": None,
+                },
+            )
+            workflow_inputs["positions"] = positions
+            workflow_inputs["positionContext"] = position_context
+            for node in position_nodes:
+                node_type = str(node.type or "").strip().lower()
+                workflow_inputs[node.node_id] = (
+                    positions if node_type == "source.account_positions" else position_context
+                )
         return workflow_inputs
 
     def _workflow_market_input_issues(
@@ -6573,6 +6634,9 @@ class StrategySpecService:
                     "specHash": effective_spec.spec_hash if effective_spec is not None else None,
                     "positionGroupId": int(position_group["position_group_id"]),
                     "signalNodeId": signal_node_id,
+                    "routeKey": signal.get("routeKey"),
+                    "routeEpisodeId": signal.get("routeEpisodeId"),
+                    "producerNodeId": signal.get("producerNodeId"),
                     "intentType": "ENTRY",
                     "positionEffect": "OPEN",
                     "ibOpenClose": "O",
@@ -6721,8 +6785,17 @@ class StrategySpecService:
                 unrealized_pnl=float(order.unrealized_pnl or 0.0) if order.unrealized_pnl is not None else 0.0,
                 entry_order_id=int(order.id),
                 metadata={
+                    **(
+                        dict(position_group.get("metadata") or {})
+                        if isinstance(position_group.get("metadata"), Mapping)
+                        else {}
+                    ),
                     "signalNodeId": signal_node_id,
                     "lastIntentId": intent_id,
+                    "entrySide": "long" if side == "BUY" else "short",
+                    "ownerRouteKey": signal.get("routeKey"),
+                    "entryRouteEpisodeId": signal.get("routeEpisodeId"),
+                    "entryProducerNodeId": signal.get("producerNodeId"),
                 },
             )
         await self._record_paper_runtime_parity_cycle(
