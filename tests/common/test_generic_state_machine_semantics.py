@@ -74,6 +74,28 @@ def test_window_dsl_is_causal_and_rejects_future_shift() -> None:
         compile_expression("shift(close, -1)")
 
 
+def test_window_dsl_accepts_json_style_literals_in_state_machine_expressions() -> None:
+    rows = _bars(1)
+
+    assert evaluate_window_program(rows, compile_window_program({"value": "true"}))[0]["value"] is True
+    assert evaluate_window_program(rows, compile_window_program({"value": "false"}))[0]["value"] is False
+    assert evaluate_window_program(rows, compile_window_program({"value": "null"}))[0]["value"] is None
+
+
+def test_state_machine_json_boolean_assignments_remain_boolean() -> None:
+    config = _config()
+    machine = config["machines"][0]
+    machine["variables"]["triggered"] = {"type": "boolean", "initial": False}
+    machine["transitions"][0]["set"]["triggered"] = "true"
+    machine["transitions"][1]["set"]["triggered"] = "false"
+    config["exports"]["triggered"] = "machine.setup.variables.triggered"
+
+    result = scan_state_machine(_bars(), config)
+
+    assert any(row["triggered"] is True for row in result.feature_rows)
+    assert all(isinstance(row["triggered"], bool) for row in result.feature_rows)
+
+
 def test_state_machine_batch_chunk_and_incremental_are_equal() -> None:
     rows = _bars()
     compiled = compile_state_machine_config(_config())
