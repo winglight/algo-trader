@@ -38,7 +38,6 @@ def test_versioned_catalog_contains_required_phase_zero_templates() -> None:
     }
     assert {item.fee_profile_id for item in get_fee_profiles()} == {
         "fee_profile.ibkr_default.v1",
-        "fee_profile.topstepx.2026_07_20",
         "fee_profile.topstepx_index_futures.2026_08_02",
         "fee_profile.alpaca_us_equity_paper.2026_06",
     }
@@ -50,6 +49,19 @@ def test_versioned_catalog_contains_required_phase_zero_templates() -> None:
     assert RUN_TEMPLATE_TOPSTEP_50K.template_version == "2026.08.02.1"
     assert RUN_TEMPLATE_TOPSTEP_50K.program_analysis_defaults["projectXApiMonthly"] == 14.5
     assert RUN_TEMPLATE_ALPACA_PAPER.instrument_policy.asset_classes == ["STK"]
+
+
+def test_fee_catalog_exposes_latest_topstep_profile_and_resolves_legacy_id() -> None:
+    topstep_catalog_ids = {
+        profile.fee_profile_id
+        for profile in get_fee_profiles()
+        if "topstepx" in profile.fee_profile_id
+    }
+
+    assert topstep_catalog_ids == {"fee_profile.topstepx_index_futures.2026_08_02"}
+    assert resolve_fee_profile("fee_profile.topstepx.2026_07_20").fee_profile_id == (
+        "fee_profile.topstepx.2026_07_20"
+    )
 
 
 def test_template_hashes_are_stable_and_materialization_is_isolated() -> None:
