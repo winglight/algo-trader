@@ -90,5 +90,7 @@ async def test_prompt_store_persists_builtin_templates_when_config_row_is_missin
     await store.initialize()
 
     modules = {template.module for template in repository.saved}
+    assert "agents_strategy_studio_v2_intent" in modules
+    assert "agents_strategy_studio_v2_intent_with_algorithm" in modules
     assert "agents_strategy_studio_v2_workflow_generation" in modules
     assert "agents_strategy_studio_v2_workflow_revision" in modules
