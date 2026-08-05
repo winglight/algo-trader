@@ -370,6 +370,72 @@ def test_runtime_rule_summary_revalidates_declared_legacy_exit_engine() -> None:
     assert compute_strategy_spec_hash(normalized)
 
 
+def test_runtime_rule_payload_compiles_strategy_v3_projection_for_local_runner() -> None:
+    spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "wf-v3-local-runtime", "name": "V3 local runtime"},
+            "dataSubscriptionSpec": {
+                "subscriptions": [
+                    {
+                        "subscriptionId": "bars:MNQ:5m",
+                        "stream": "bars",
+                        "symbol": "MNQ",
+                        "timeframe": "5m",
+                    }
+                ]
+            },
+            "specLayeringMode": "strategy_v3",
+            "strategyV3Projection": {
+                "riskOverlay": {"schemaVersion": "strategy-risk-overlay.v3", "rules": []},
+                "exitLifecycle": {
+                    "schemaVersion": "strategy-exit-lifecycle.v3",
+                    "rules": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "layer": "risk",
+                            "semantic": "hard_stop.atr_multiple",
+                            "triggerParams": {
+                                "mode": "atr_multiple",
+                                "unit": "atr",
+                                "value": 1,
+                                "atrPeriod": 14,
+                            },
+                        },
+                        {
+                            "ruleId": "take_profit.rr",
+                            "layer": "profit",
+                            "semantic": "take_profit.rr",
+                            "triggerParams": {"rr": 2},
+                        },
+                    ],
+                },
+                "executionPreference": {
+                    "schemaVersion": "strategy-execution-preference.v3",
+                    "preferences": [],
+                },
+                "validationRequirements": {
+                    "schemaVersion": "strategy-validation-requirements.v3",
+                    "requirements": [],
+                },
+            },
+        }
+    )
+
+    assert spec.exit_engine_spec is None
+    payload = StrategySpecService._runtime_rule_payload_from_spec(spec)
+    normalized = StrategySpecService._spec_with_runtime_rule_payload(spec, payload)
+
+    assert payload.exit_engine_spec is not None
+    assert payload.exit_engine_spec["strategyEESpec"]["runtime"]["timeframe"] == "5m"
+    assert [
+        rule["ruleId"]
+        for layer in payload.exit_engine_spec["strategyEESpec"]["layers"].values()
+        for rule in layer
+    ] == ["hard_stop.atr_multiple", "take_profit.rr"]
+    assert normalized.exit_engine_spec is not None
+    assert normalized.exit_engine_spec.enabled is True
+
+
 @pytest.mark.asyncio
 async def test_risk_runtime_registration_uses_effective_spec_hash() -> None:
     risk_client = _FakeRiskClient(permitted=True)
