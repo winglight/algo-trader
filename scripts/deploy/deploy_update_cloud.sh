@@ -419,6 +419,11 @@ deploy_cloud() {
   verify_production_frontend "BroYu Studio official website" "http://127.0.0.1:5272/"
 }
 
+prune_docker_system() {
+  # Keep the deployment script non-interactive when pruning unused Docker data.
+  run docker system prune -f
+}
+
 main() {
   local root_before cloud_before sdk_before ib_before website_before
   local root_after cloud_after sdk_after ib_after website_after
@@ -463,6 +468,7 @@ main() {
   fi
   if [[ "$FORCE_DEPLOY" -eq 1 || "$changed" -eq 1 ]]; then
     deploy_cloud
+    prune_docker_system
   else
     log "No cloud repository change; cloud containers were not redeployed."
   fi
