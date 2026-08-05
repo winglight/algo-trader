@@ -52,6 +52,7 @@ from ati_shared_sdk.common.schemas import (
     StrategySpecReleaseMetadata,
     TradeSignal,
     build_subscription_item_id,
+    build_strategy_spec_identity,
     compute_strategy_spec_hash,
 )
 from ati_shared_sdk.common.risk_ee_spec import (
@@ -59,6 +60,11 @@ from ati_shared_sdk.common.risk_ee_spec import (
     validate_strategy_spec_risk_ee,
 )
 from ati_shared_sdk.common.risk_runtime import evaluate_runtime_risk_rule
+from ati_shared_sdk.common.strategy_v3_runtime import (
+    compile_strategy_v3_exit,
+    compile_strategy_v3_order,
+    compile_strategy_v3_risk,
+)
 from ati_shared_sdk.common.strategy_runtime_simulation import (
     RuntimeSimulationDecision,
     evaluate_strategy_runtime_simulation,
@@ -7744,6 +7750,64 @@ class StrategySpecService:
 
     @staticmethod
     def _runtime_rule_payload_from_spec(spec: StrategySpecDocument) -> StrategySpecRiskEESpecPayload:
+        if spec.spec_layering_mode == "strategy_v3":
+            projection = spec.strategy_v3_projection
+            if not isinstance(projection, Mapping):
+                raise ValueError("strategy_v3 StrategySpec is missing strategyV3Projection.")
+            timeframe = next(
+                (
+                    item.timeframe
+                    for item in spec.data_subscription_spec.subscriptions
+                    if item.stream == "bars" and item.timeframe
+                ),
+                None,
+            )
+            if not timeframe:
+                raise ValueError(
+                    "strategy_v3 StrategySpec requires a bars subscription timeframe "
+                    "to compile exitLifecycle."
+                )
+            risk_payload = compile_strategy_v3_risk(
+                StrategySpecService._mapping_or_attr(projection, "riskOverlay", "risk_overlay") or {}
+            )
+            risk_payload["riskSpecId"] = build_strategy_spec_identity(
+                spec.metadata.workflow_id,
+                "risk",
+            )
+            exit_engine = compile_strategy_v3_exit(
+                StrategySpecService._mapping_or_attr(projection, "exitLifecycle", "exit_lifecycle") or {},
+                timeframe=timeframe,
+            )
+            exit_engine.ee_spec_id = build_strategy_spec_identity(
+                spec.metadata.workflow_id,
+                "ee",
+            )
+            order_payload = compile_strategy_v3_order(
+                StrategySpecService._mapping_or_attr(
+                    projection,
+                    "executionPreference",
+                    "execution_preference",
+                )
+                or {}
+            )
+            order_payload["orderSpecId"] = build_strategy_spec_identity(
+                spec.metadata.workflow_id,
+                "order",
+            )
+            return StrategySpecRiskEESpecPayload(
+                riskManagementSpec=risk_payload,
+                exitEngineSpec=exit_engine.model_dump(
+                    by_alias=True,
+                    exclude_none=True,
+                    mode="json",
+                ),
+                orderSpec=order_payload,
+                simulationSpec=spec.simulation_spec.model_dump(
+                    by_alias=True,
+                    exclude_none=True,
+                    mode="json",
+                ),
+            )
         return StrategySpecRiskEESpecPayload(
             riskManagementSpec=spec.risk_management_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
             exitEngineSpec=(
