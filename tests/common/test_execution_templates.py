@@ -46,7 +46,7 @@ def test_versioned_catalog_contains_required_phase_zero_templates() -> None:
     assert RUN_TEMPLATE_TOPSTEP_50K.instrument_policy.allowed_roots == [
         "ES", "MES", "NQ", "MNQ", "RTY", "M2K", "YM", "MYM"
     ]
-    assert RUN_TEMPLATE_TOPSTEP_50K.template_version == "2026.08.02.1"
+    assert RUN_TEMPLATE_TOPSTEP_50K.template_version == "2026.08.03.1"
     assert RUN_TEMPLATE_TOPSTEP_50K.program_analysis_defaults["projectXApiMonthly"] == 14.5
     assert RUN_TEMPLATE_ALPACA_PAPER.instrument_policy.asset_classes == ["STK"]
 
