@@ -60,6 +60,7 @@ class _FakeRepository:
         self.events: list[dict] = []
         self.runtime_state: dict = {}
         self.entry_order_count = 0
+        self.position_snapshots: list[dict] = []
 
     async def get_position_group_by_key(self, _key: str):
         return {"position_group_id": 7}
@@ -70,7 +71,8 @@ class _FakeRepository:
     async def record_event(self, **payload):
         self.events.append(payload)
 
-    async def update_position_group_snapshot(self, *_args, **_kwargs):
+    async def update_position_group_snapshot(self, *_args, **kwargs):
+        self.position_snapshots.append(dict(kwargs))
         return None
 
     async def update_deployment_runtime(self, _deployment_id: int, *, runtime_state=None, **_kwargs):
@@ -168,6 +170,24 @@ class _RejectingOrdersClient:
         from src.server.orders import OrderServiceError
 
         raise OrderServiceError(self.reason)
+
+
+class _PendingOrdersClient:
+    def __init__(self) -> None:
+        self.intents = []
+
+    async def submit_order_intent(self, payload):
+        self.intents.append(payload)
+        return SimpleNamespace(
+            order=SimpleNamespace(
+                id=92,
+                status="Submitted",
+                filled_quantity=0.0,
+                quantity=1.0,
+                realized_pnl=None,
+                unrealized_pnl=None,
+            )
+        )
 
 
 class _FakeEventPublisher:
@@ -2440,6 +2460,66 @@ async def test_runtime_order_intent_carries_strategy_name_for_display() -> None:
     assert len(orders_client.intents) == 1
     metadata = orders_client.intents[0]["metadata"]
     assert metadata["strategyName"] == "Stock Swing Trend Breakout Research v2"
+
+
+@pytest.mark.asyncio
+async def test_runtime_pending_order_does_not_establish_route_owner_before_fill() -> None:
+    repository = _FakeRepository()
+    service = StrategySpecService(
+        repository=repository,
+        orders_client=_PendingOrdersClient(),
+        risk_client=_FakeRiskClient(True),
+    )
+
+    async def _workflow_run(*_args, **_kwargs):
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={
+                "signals": [
+                    {
+                        "action": "buy",
+                        "symbol": "MNQ",
+                        "timestamp": "2026-06-16T01:00:00Z",
+                        "routeKey": "A",
+                        "routeEpisodeId": "episode-a",
+                        "producerNodeId": "branch-a",
+                    }
+                ]
+            },
+        )
+
+    original_run = StrategyStudioWorkflowEngine.run
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-route-owner",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+    service._resolve_signal_node_id = lambda *_args, **_kwargs: "branch-a"  # type: ignore[method-assign]
+    service._resolve_runtime_quantity = lambda *_args, **_kwargs: 1.0  # type: ignore[method-assign]
+    service._normalize_order_type = lambda *_args, **_kwargs: "market"  # type: ignore[method-assign]
+    service._extract_signal_list = lambda output: list(output.get("signals", []))  # type: ignore[method-assign]
+    try:
+        await service._emit_runtime_signal_flow(
+            deployment={
+                "deployment_id": 3,
+                "package_id": 3,
+                "version_id": 3,
+                "package_key": "pkg-key",
+                "package_name": "Generic Routed Strategy",
+                "runtime_override": {},
+                "symbol_override": "MNQ",
+            },
+            bundle=_bundle_stub(),
+        )
+    finally:
+        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+
+    snapshot = repository.position_snapshots[-1]
+    assert snapshot["status"] == "pending"
+    assert snapshot["net_quantity"] == 0.0
+    assert snapshot["metadata"]["ownerRouteKey"] is None
+    assert snapshot["metadata"]["pendingOwnerRouteKey"] == "A"
 
 
 @pytest.mark.asyncio

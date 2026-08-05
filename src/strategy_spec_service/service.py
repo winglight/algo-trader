@@ -6783,25 +6783,51 @@ class StrategySpecService:
                 started_at=datetime.now(timezone.utc),
                 cooldown_seconds=cooldown_seconds,
             )
+            filled_quantity = max(self._coerce_float(order.filled_quantity) or 0.0, 0.0)
+            raw_order_status = getattr(order, "status", None)
+            order_status = str(
+                getattr(raw_order_status, "value", raw_order_status) or ""
+            ).strip().lower()
+            fill_confirmed = filled_quantity > 1e-9
+            existing_metadata = (
+                dict(position_group.get("metadata") or {})
+                if isinstance(position_group.get("metadata"), Mapping)
+                else {}
+            )
             await self.repository.update_position_group_snapshot(
                 int(position_group["position_group_id"]),
-                status="open",
-                net_quantity=float(order.filled_quantity or order.quantity or quantity),
+                status=(
+                    "open"
+                    if fill_confirmed
+                    else "closed"
+                    if order_status in {"rejected", "cancelled", "apicancelled", "inactive"}
+                    else "pending"
+                ),
+                net_quantity=filled_quantity,
                 realized_pnl=float(order.realized_pnl or 0.0) if order.realized_pnl is not None else 0.0,
                 unrealized_pnl=float(order.unrealized_pnl or 0.0) if order.unrealized_pnl is not None else 0.0,
                 entry_order_id=int(order.id),
                 metadata={
-                    **(
-                        dict(position_group.get("metadata") or {})
-                        if isinstance(position_group.get("metadata"), Mapping)
-                        else {}
-                    ),
+                    **existing_metadata,
                     "signalNodeId": signal_node_id,
                     "lastIntentId": intent_id,
-                    "entrySide": "long" if side == "BUY" else "short",
-                    "ownerRouteKey": signal.get("routeKey"),
-                    "entryRouteEpisodeId": signal.get("routeEpisodeId"),
-                    "entryProducerNodeId": signal.get("producerNodeId"),
+                    "pendingOwnerRouteKey": None if fill_confirmed else signal.get("routeKey"),
+                    "pendingRouteEpisodeId": None if fill_confirmed else signal.get("routeEpisodeId"),
+                    "pendingProducerNodeId": None if fill_confirmed else signal.get("producerNodeId"),
+                    **(
+                        {
+                            "entrySide": "long" if side == "BUY" else "short",
+                            "ownerRouteKey": signal.get("routeKey"),
+                            "entryRouteEpisodeId": signal.get("routeEpisodeId"),
+                            "entryProducerNodeId": signal.get("producerNodeId"),
+                        }
+                        if fill_confirmed
+                        else {
+                            "ownerRouteKey": existing_metadata.get("ownerRouteKey"),
+                            "entryRouteEpisodeId": existing_metadata.get("entryRouteEpisodeId"),
+                            "entryProducerNodeId": existing_metadata.get("entryProducerNodeId"),
+                        }
+                    ),
                 },
             )
         await self._record_paper_runtime_parity_cycle(
@@ -6914,7 +6940,18 @@ class StrategySpecService:
             deployment_id=int(deployment["deployment_id"]),
             limit=200,
         )
-        for order in orders:
+        position_groups_by_id: dict[int, dict[str, Any]] = {}
+        if hasattr(self.repository, "list_position_groups"):
+            groups = await self.repository.list_position_groups(
+                deployment_id=int(deployment["deployment_id"]),
+                limit=200,
+            )
+            position_groups_by_id = {
+                int(group.get("position_group_id") or 0): dict(group)
+                for group in groups
+                if int(group.get("position_group_id") or 0) > 0
+            }
+        for order in sorted(orders, key=lambda item: int(item.get("id") or 0)):
             order_id = int(order.get("id") or 0)
             if order_id <= 0:
                 continue
@@ -6925,6 +6962,13 @@ class StrategySpecService:
             correlation_id = order_payload.get("correlationId")
             signal_node_id = order_payload.get("signalNodeId")
             position_group_id = order_payload.get("positionGroupId")
+            if position_group_id in position_groups_by_id:
+                position_groups_by_id[position_group_id] = (
+                    await self._reconcile_position_group_order_fill(
+                        position_groups_by_id[position_group_id],
+                        order_payload,
+                    )
+                )
             order_trace_prefix = f"{deployment['deployment_id']}:{order_id}"
             intent_trace_id = order_payload.get("intentId") or correlation_id or order_trace_prefix
             if signal_node_id and not await self.repository.runtime_event_exists(
@@ -7002,6 +7046,121 @@ class StrategySpecService:
                     payload=order_payload,
                     occurred_at=event_occurred_at,
                 )
+
+    async def _reconcile_position_group_order_fill(
+        self,
+        group: Mapping[str, Any],
+        order: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Project idempotent broker fills into route ownership and position quantity."""
+
+        group_id = int(group.get("position_group_id") or 0)
+        if group_id <= 0:
+            return dict(group)
+        metadata = dict(group.get("metadata") or {}) if isinstance(group.get("metadata"), Mapping) else {}
+        reconciled = (
+            dict(metadata.get("reconciledOrderFills") or {})
+            if isinstance(metadata.get("reconciledOrderFills"), Mapping)
+            else {}
+        )
+        order_id = str(int(order.get("orderId") or 0))
+        filled = max(self._coerce_float(order.get("filledQuantity")) or 0.0, 0.0)
+        previous_filled = max(self._coerce_float(reconciled.get(order_id)) or 0.0, 0.0)
+        delta = max(filled - previous_filled, 0.0)
+        current_quantity = max(self._coerce_float(group.get("net_quantity")) or 0.0, 0.0)
+        intent_type = str(order.get("intentType") or "").strip().upper()
+        position_effect = str(order.get("positionEffect") or "").strip().upper()
+        status = str(order.get("status") or "").strip().lower()
+        is_entry = intent_type == "ENTRY" or position_effect in {"OPEN", "INCREASE"}
+        is_exit = intent_type == "EXIT" or position_effect in {"CLOSE", "REDUCE"}
+
+        if delta <= 1e-12:
+            if (
+                current_quantity <= 1e-12
+                and str(group.get("status") or "").strip().lower() == "pending"
+                and status in {"rejected", "cancelled", "apicancelled", "inactive"}
+            ):
+                metadata.update(
+                    {
+                        "pendingOwnerRouteKey": None,
+                        "pendingRouteEpisodeId": None,
+                        "pendingProducerNodeId": None,
+                    }
+                )
+                updated = await self.repository.update_position_group_snapshot(
+                    group_id,
+                    status="closed",
+                    net_quantity=0.0,
+                    realized_pnl=self._coerce_float(group.get("realized_pnl")) or 0.0,
+                    unrealized_pnl=0.0,
+                    metadata=metadata,
+                    close_group=True,
+                )
+                return dict(updated or {**dict(group), "status": "closed", "net_quantity": 0.0, "metadata": metadata})
+            return dict(group)
+
+        reconciled[order_id] = filled
+        metadata["reconciledOrderFills"] = reconciled
+        next_quantity = current_quantity
+        next_status = str(group.get("status") or "pending")
+        close_group = False
+        entry_order_id: int | None = None
+        exit_order_id: int | None = None
+        if is_entry:
+            next_quantity = current_quantity + delta
+            next_status = "open"
+            entry_order_id = int(order.get("orderId") or 0) or None
+            metadata.update(
+                {
+                    "entrySide": str(order.get("side") or "").strip().lower(),
+                    "ownerRouteKey": order.get("routeKey") or metadata.get("pendingOwnerRouteKey"),
+                    "entryRouteEpisodeId": order.get("routeEpisodeId") or metadata.get("pendingRouteEpisodeId"),
+                    "entryProducerNodeId": order.get("producerNodeId") or metadata.get("pendingProducerNodeId"),
+                    "pendingOwnerRouteKey": None,
+                    "pendingRouteEpisodeId": None,
+                    "pendingProducerNodeId": None,
+                }
+            )
+        elif is_exit:
+            next_quantity = max(current_quantity - delta, 0.0)
+            exit_order_id = int(order.get("orderId") or 0) or None
+            if next_quantity <= 1e-12:
+                next_status = "closed"
+                close_group = True
+                metadata.update(
+                    {
+                        "ownerRouteKey": None,
+                        "entryRouteEpisodeId": None,
+                        "entryProducerNodeId": None,
+                    }
+                )
+            else:
+                next_status = "open"
+        else:
+            return dict(group)
+
+        updated = await self.repository.update_position_group_snapshot(
+            group_id,
+            status=next_status,
+            net_quantity=next_quantity,
+            realized_pnl=self._coerce_float(order.get("realizedPnl"))
+            or self._coerce_float(group.get("realized_pnl"))
+            or 0.0,
+            unrealized_pnl=self._coerce_float(order.get("unrealizedPnl")) or 0.0,
+            entry_order_id=entry_order_id,
+            exit_order_id=exit_order_id,
+            metadata=metadata,
+            close_group=close_group,
+        )
+        return dict(
+            updated
+            or {
+                **dict(group),
+                "status": next_status,
+                "net_quantity": next_quantity,
+                "metadata": metadata,
+            }
+        )
 
     async def create_package_from_spec(
         self,
@@ -11041,6 +11200,13 @@ class StrategySpecService:
             "commission": self._coerce_float(pick("commission")),
             "intentType": self._string_or_none(pick("intent_type")),
             "positionEffect": self._string_or_none(pick("position_effect", "positionEffect")),
+            "routeKey": self._string_or_none(pick("route_key", "routeKey")),
+            "routeEpisodeId": self._string_or_none(
+                pick("route_episode_id", "routeEpisodeId")
+            ),
+            "producerNodeId": self._string_or_none(
+                pick("producer_node_id", "producerNodeId")
+            ),
             "intentId": self._string_or_none(pick("intent_id", "intentId")),
             "signalNodeId": self._string_or_none(pick("signal_node_id", "signalNodeId")),
             "eeRuleId": self._string_or_none(pick("ee_rule_id", "rule_id", "ruleId")),
