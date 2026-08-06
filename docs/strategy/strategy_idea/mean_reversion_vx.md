@@ -1,5 +1,7 @@
 这个均值回归-VX期货跨市场套利策略，本质上是利用波动率期货（VX）与股指期货（如ES期货）之间存在的**强烈的负相关性和协整关系**来构建一个统计套利模型。
 
+> **Strategy Studio 执行适配：** 本文后续的 ES/VX 双腿说明保留为研究来源，但生成 Workflow 时采用“跨市场信号、MES 单腿执行”模式：MES 与 VX 只用于计算合成价差和 Z-Score，最终仅交易整数数量的 MES，不生成 VX 订单。统计组合中用 `10 × MES` 近似 1 份 ES 的名义乘数；实际订单固定为 1 份 MES。该适配是方向性研究代理，不再声称市场中性或配对套利收益。
+
 以下将详细解释该策略的原理、条件、进入退出方法、伪代码及风控措施，主要依据来源中对VX期货和ES期货跨市场套利策略的分析。
 
 ---
@@ -21,7 +23,7 @@
 由于VX期货和ES期货的合约价值（点值）不同，必须进行标准化处理以确保对冲比例的准确性。
 
 *   **VX期货：** 一点价值为 \$1000。
-*   **ES期货：** 一点价值为 \$50（迷你S&P 500指数期货）。
+*   **MES期货：** 一点价值为 \$5；统计信号使用10份MES的名义价值近似原研究中的1份ES，但执行端只交易1份MES。
 *   **价格数据：** 必须使用结算价格（Settlement Price），而非当日的最后交易价格，这有助于构建配对交易策略。
 
 #### 2. 对冲比率 (Hedge Ratio, $\beta$)
@@ -30,7 +32,7 @@
 *   **计算方法：** 使用历史价格数据（例如，来源中使用2008年后的数据作为训练集）对两个标准化价格进行回归拟合。
 *   **具体数值：** 来源测试发现，构建平稳投资组合的对冲比率约为**0.3906**份VX期货合约对应**1**份ES期货合约。
 *   **投资组合构建：** 合成投资组合的价值 $P$ 可以表示为：
-    $$ P = (\text{Price}_{ES} \times 50) + \beta \times (\text{Price}_{VX} \times 1000) $$
+    $$ P = (\text{Price}_{MES} \times 5 \times 10) + \beta \times (\text{Price}_{VX} \times 1000) $$
     其中 $\beta = 0.3906$。
 
 #### 3. 均值与标准差
@@ -44,15 +46,15 @@
 
 | 条件 | 信号类型 | 行为 | 解释 |
 | :--- | :--- | :--- | :--- |
-| $\text{Z-Score} > +1.0$ | **入场信号 (空头)** | **做空** 投资组合 | 组合价值高于均值1个标准差（即VX/ES价差过高）。同时做空VX和做空ES。 |
-| $\text{Z-Score} < -1.0$ | **入场信号 (多头)** | **做多** 投资组合 | 组合价值低于均值1个标准差（即VX/ES价差过低）。同时做多VX和做多ES。 |
-| $\text{Z-Score} \approx 0$ | **退出信号 (平仓)** | 平仓所有头寸 | 组合价值回归到均值（0标准差偏离）。 |
+| $\text{Z-Score} > +1.0$ | **入场信号 (空头)** | 做空 1 份 MES | 组合价值高于均值1个标准差；VX只提供信号，不下单。 |
+| $\text{Z-Score} < -1.0$ | **入场信号 (多头)** | 做多 1 份 MES | 组合价值低于均值1个标准差；VX只提供信号，不下单。 |
+| $\text{Z-Score} \approx 0$ | **退出信号 (平仓)** | 平仓 MES | 组合价值回归到均值（0标准差偏离）。 |
 
 其中，Z-Score（标准分数）的计算方式为：
 $$ \text{Z-Score} = (P - \text{Mean}_P) / \text{SD}_P $$
 
-*   **做空投资组合 ($\text{Z-Score} > +1.0$)：** 意味着做空 ES 期货 1 份，同时做空 VX 期货 0.3906 份。
-*   **做多投资组合 ($\text{Z-Score} < -1.0$)：** 意味着做多 ES 期货 1 份，同时做多 VX 期货 0.3906 份。
+*   **空头信号 ($\text{Z-Score} > +1.0$)：** 做空 MES 期货 1 份，不交易 VX。
+*   **多头信号 ($\text{Z-Score} < -1.0$)：** 做多 MES 期货 1 份，不交易 VX。
 
 **注意：** 来源中的测试结果显示，采用 $\text{Z-Score} = 1$ 作为入场阈值，年化收益率可达 $12.3\%$，夏普比率高达 $1.4$。
 
@@ -64,26 +66,26 @@ $$ \text{Z-Score} = (P - \text{Mean}_P) / \text{SD}_P $$
 // 均值回归 - VX期货/ES期货 跨市场套利策略
 
 // --- 预处理和参数设定 ---
-HEDGE_RATIO = 0.3906; // 对冲比率 (VX/ES)
+HEDGE_RATIO = 0.3906; // 原研究的VX/ES统计权重，仅用于信号
 VX_POINT_VALUE = 1000;
-ES_POINT_VALUE = 50;
+MES_POINT_VALUE = 5;
 LOOKBACK = 500; // 回溯期 (例如 500 天)
 ENTRY_SD_THRESHOLD = 1.0; // 入场 Z-Score 阈值
 EXIT_SD_THRESHOLD = 0.0; // 退出 Z-Score 阈值 (回归至均值)
 
 // --- 数据处理与标准化 ---
-FUNCTION Standardize_Price(P_ES, P_VX):
-    P_ES_std = P_ES * ES_POINT_VALUE;
+FUNCTION Standardize_Price(P_MES, P_VX):
+    P_MES_std = P_MES * MES_POINT_VALUE * 10; // 仅用于信号标准化
     P_VX_std = P_VX * VX_POINT_VALUE;
-    RETURN P_ES_std, P_VX_std
+    RETURN P_MES_std, P_VX_std
 
 // --- 主循环 (每日/每周期执行) ---
 FOR t = 1 TO Total_Days:
     // 1. 获取标准化价格
-    P_ES_std, P_VX_std = Standardize_Price(Price_ES[t], Price_VX[t]);
+    P_MES_std, P_VX_std = Standardize_Price(Price_MES[t], Price_VX[t]);
 
     // 2. 计算合成投资组合价值 P
-    P[t] = P_ES_std + HEDGE_RATIO * P_VX_std;
+    P[t] = P_MES_std + HEDGE_RATIO * P_VX_std;
 
     // 3. 计算移动平均和标准差 (基于回溯期)
     Mean_P[t] = MovingAverage(P, t, LOOKBACK);
@@ -98,16 +100,12 @@ FOR t = 1 TO Total_Days:
     // --- 入场条件 ---
     IF Z_Score[t] > ENTRY_SD_THRESHOLD AND Current_Position <= 0:
         // 组合价值过高 -> 组合做空 (Short ES, Short VX)
-        Units_ES = -1;
-        Units_VX = -HEDGE_RATIO;
-        Enter_Trade(Units_ES, Units_VX);
+        Enter_MES_Trade(-1); // VX不下单
         Position[t] = -1;
 
     ELSE IF Z_Score[t] < -ENTRY_SD_THRESHOLD AND Current_Position >= 0:
         // 组合价值过低 -> 组合做多 (Long ES, Long VX)
-        Units_ES = 1;
-        Units_VX = HEDGE_RATIO;
-        Enter_Trade(Units_ES, Units_VX);
+        Enter_MES_Trade(1); // VX不下单
         Position[t] = 1;
 
     // --- 退出条件 (回归均值平仓) ---
