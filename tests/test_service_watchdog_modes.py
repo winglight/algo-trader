@@ -919,6 +919,49 @@ def test_run_once_skips_restart_until_service_seen_healthy(monkeypatch) -> None:
     assert restart_calls["count"] == 0
 
 
+def test_run_once_can_restart_selected_docker_service_before_first_healthy(monkeypatch) -> None:
+    target = service_watchdog.ServiceTarget(
+        name="cloud-strategy-studio",
+        health_url="http://cloud-strategy-studio-service:8112/healthz",
+        restart_mode="docker",
+        docker_container="cloud-strategy-studio-service",
+        restart_before_first_healthy=True,
+    )
+    states: dict[str, service_watchdog.ServiceState] = {}
+    restart_calls = {"count": 0}
+
+    async def _fake_check(
+        _: service_watchdog.ServiceTarget, timeout: float
+    ) -> service_watchdog.HealthResult:
+        return service_watchdog.HealthResult(False, None, "connection refused", 1.0)
+
+    def _fake_restart(
+        _: service_watchdog.ServiceTarget, *, timeout: float
+    ) -> tuple[bool, str | None]:
+        restart_calls["count"] += 1
+        return True, None
+
+    monkeypatch.setattr(service_watchdog, "_check_health", _fake_check)
+    monkeypatch.setattr(service_watchdog, "_restart_service", _fake_restart)
+    monkeypatch.setattr(service_watchdog, "_license_allows_target_restart", lambda _: True)
+
+    asyncio.run(
+        service_watchdog._run_once(
+            targets=[target],
+            states=states,
+            timeout=1.0,
+            check_interval=5.0,
+            max_failures=1,
+            restart_timeout=1.0,
+            restart_cooldown=0.0,
+            post_restart_grace=0.0,
+            min_uptime_before_restart=0.0,
+        )
+    )
+
+    assert restart_calls["count"] == 1
+
+
 def test_run_once_restarts_after_service_seen_healthy(monkeypatch) -> None:
     target = service_watchdog.ServiceTarget(
         name="api",

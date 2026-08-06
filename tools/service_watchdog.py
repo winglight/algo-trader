@@ -348,6 +348,7 @@ class ServiceTarget:
     restart_mode: str = "command"
     docker_container: str | None = None
     docker_host: str | None = None
+    restart_before_first_healthy: bool = False
 
 
 @dataclass
@@ -2310,6 +2311,11 @@ def _parse_services(raw: str | None) -> list[ServiceTarget]:
     text = (raw or "").strip()
     if not text:
         text = DEFAULT_SERVICES
+    restart_before_first_healthy_names = {
+        item.strip()
+        for item in str(os.getenv("SERVICE_WATCHDOG_RESTART_BEFORE_FIRST_HEALTHY") or "").split(",")
+        if item.strip()
+    }
     targets: list[ServiceTarget] = []
     for raw_entry in text.split(";"):
         entry = raw_entry.strip()
@@ -2364,6 +2370,11 @@ def _parse_services(raw: str | None) -> list[ServiceTarget]:
                 restart_mode=restart_mode,
                 docker_container=docker_container,
                 docker_host=docker_host,
+                restart_before_first_healthy=(
+                    str(metadata.get("restart_before_first_healthy") or "").strip().lower()
+                    in {"1", "true", "yes", "on"}
+                    or name in restart_before_first_healthy_names
+                ),
             )
         )
     deduped: dict[str, ServiceTarget] = {}
@@ -2591,7 +2602,7 @@ async def _run_once(
             state.last_error = None
             continue
 
-        if not state.seen_healthy:
+        if not state.seen_healthy and not target.restart_before_first_healthy:
             state.last_error = result.error
             should_probe = (
                 state.prehealthy_next_check_at is None or now >= state.prehealthy_next_check_at
