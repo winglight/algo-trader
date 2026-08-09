@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import pytest
 
 from algo_trader_broker_sdk import (
+    BrokerAdapterV2Extension,
     BrokerAdapterManifest,
     BrokerCapabilities,
     BrokerContractError,
@@ -15,6 +16,10 @@ from algo_trader_broker_sdk import (
     dataclass_to_payload,
     validate_adapter_metadata,
 )
+
+
+def test_v2_extension_is_public_without_importing_host_schemas() -> None:
+    assert BrokerAdapterV2Extension.__name__ == "BrokerAdapterV2Extension"
 
 
 EMPTY_METADATA = {

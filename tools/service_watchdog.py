@@ -66,6 +66,7 @@ _LICENSE_SERVICE_NAME_MAP = {
     "market-data": "market_data",
     "broker-runner": "broker_runner",
     "broker-runner-service": "broker_runner",
+    "broker-runner-crypto-paper": "broker_runner",
 }
 
 _strategy_stream_watchdog_module: Any | None = None

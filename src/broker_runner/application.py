@@ -6,10 +6,11 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager, suppress
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
 from ati_shared_sdk.app_logging.environment import build_logging_config
 from ati_shared_sdk.app_logging.setup import setup_logging
@@ -34,6 +35,11 @@ from ati_shared_sdk.common.broker.errors import (
     BrokerError,
     IBError,
     BrokerContractError,
+)
+from ati_shared_sdk.common.schemas import (
+    BrokerOrderRequestV2,
+    BrokerOrderUpdateV2,
+    BrokerReconciliationV1,
 )
 from src.ib.exceptions import IBConnectionError, IBMarketDataError, IBOrderError
 from ati_shared_sdk.common.service_config import (
@@ -119,6 +125,27 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 )
             payloads.append(trade_update_to_payload(result))
         return payloads
+
+    def _v2_payload(model: Any) -> dict[str, Any]:
+        return model.model_dump(by_alias=True, mode="json")
+
+    def _v2_method(name: str) -> Callable[..., Any]:
+        method = getattr(_active_adapter(), name, None)
+        if not callable(method):
+            raise BrokerCapabilityError(
+                f"The active adapter does not implement {name}",
+                details={"adapter_id": _active_adapter().adapter_id, "operation": name},
+            )
+        return method
+
+    def _parse_v2(model: type[Any], payload: Mapping[str, Any]) -> Any:
+        try:
+            return model.model_validate(payload)
+        except (ValidationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "broker_v2_contract_invalid", "message": str(exc)},
+            ) from exc
 
     async def _handle_positions(positions: list[Any]) -> None:
         await _publish("position_snapshots", {"positions": dataclass_to_payload(positions)})
@@ -769,7 +796,12 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.get("/broker/connection")
     async def connection() -> dict[str, Any]:
-        return dataclass_to_payload(_active_adapter().connection_state_snapshot())
+        active = _active_adapter()
+        payload = dataclass_to_payload(active.connection_state_snapshot())
+        diagnostics = getattr(active, "connection_diagnostics", None)
+        if callable(diagnostics):
+            payload["diagnostics"] = dataclass_to_payload(diagnostics())
+        return payload
 
     @app.post("/broker/connect")
     async def connect() -> dict[str, Any]:
@@ -812,6 +844,43 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     @app.get("/broker/account/positions")
     async def positions() -> list[dict[str, Any]]:
         return dataclass_to_payload(await _active_adapter().get_positions())
+
+    @app.post("/broker/v2/orders")
+    async def v2_order(payload: Mapping[str, Any]) -> dict[str, Any]:
+        request = _parse_v2(BrokerOrderRequestV2, payload)
+        result = await _v2_method("place_order_v2")(
+            request.model_dump(by_alias=True, mode="json")
+        )
+        return _v2_payload(_parse_v2(BrokerOrderUpdateV2, result))
+
+    @app.post("/broker/v2/orders/cancel")
+    async def v2_cancel(payload: Mapping[str, Any]) -> dict[str, Any]:
+        required = {
+            "commandId": str(payload.get("commandId") or "").strip(),
+            "executionTargetId": str(payload.get("executionTargetId") or "").strip(),
+            "brokerOrderId": str(payload.get("brokerOrderId") or "").strip(),
+            "instrumentId": str(payload.get("instrumentId") or "").strip(),
+        }
+        if not all(required.values()):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "broker_v2_contract_invalid",
+                    "message": "commandId, executionTargetId, brokerOrderId, and instrumentId are required",
+                },
+            )
+        result = await _v2_method("cancel_order_v2")(required)
+        return _v2_payload(_parse_v2(BrokerOrderUpdateV2, result))
+
+    @app.get("/broker/v2/reconciliation")
+    async def v2_reconciliation() -> dict[str, Any]:
+        result = await _v2_method("reconcile_v2")()
+        return _v2_payload(_parse_v2(BrokerReconciliationV1, result))
+
+    @app.get("/broker/v2/market-metadata")
+    async def v2_market_metadata() -> list[dict[str, Any]]:
+        result = await _v2_method("market_metadata_v2")()
+        return dataclass_to_payload(result)
 
     @app.post("/broker/orders/stock")
     async def stock_order(payload: Mapping[str, Any]) -> dict[str, Any]:

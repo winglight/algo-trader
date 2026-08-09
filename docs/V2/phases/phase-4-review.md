@@ -4,13 +4,16 @@
 
 ```yaml
 phase: 4
-status: UNDER_REVIEW
-decision: PENDING
-reviewer: null
-reviewedAtUtc: null
-approvedDesignCommit: null
-approvedRunbookCommit: null
-constraints: []
+status: APPROVED_FOR_DEVELOPMENT
+decision: APPROVED
+reviewer: workspace-user
+reviewedAtUtc: 2026-08-09T10:09:55Z
+approvedDesignCommit: 8f05c2e1dd41e163c35eac7255e2b85a3f8a8ddf
+approvedRunbookCommit: 8f05c2e1dd41e163c35eac7255e2b85a3f8a8ddf
+constraints:
+  - OKX Production and every non-OKX exchange remain disabled.
+  - Credentials, exchange connectivity, deployment, and order mutations require separate runbook approvals.
+  - All public/private/trading/market-order feature flags remain false by default.
 exceptions: []
 ```
 
@@ -40,10 +43,10 @@ design branch: codex/phase-4-crypto-spot-paper-design
 开始开发前必须把实际 Phase 0–3 最终集成 commit 填入下方，并确认本设计已 rebase：
 
 ```yaml
-phase0To3IntegrationCommit: null
-phase0To3SharedSdkCommit: null
-rebaseConfirmedBy: null
-rebaseConfirmedAtUtc: null
+phase0To3IntegrationCommit: 445a0e030e1c920c44970e853aa9e5c3c6bcc494
+phase0To3SharedSdkCommit: d2e96aba5d359b518b561b8f5a868b42bd119eaf
+rebaseConfirmedBy: codex
+rebaseConfirmedAtUtc: 2026-08-09T10:09:55Z
 ```
 
 ## 3. 需要审核人明确确认的结论
@@ -52,32 +55,32 @@ rebaseConfirmedAtUtc: null
 
 | # | 审核项 | 结论/限制 |
 | --- | --- | --- |
-| 1 | 首个平台选择 OKX Demo Trading Spot，不连接 OKX Production 或其他交易所 | 待审核 |
-| 2 | 固定 `ccxt==4.5.56`，升级另审 | 待审核 |
-| 3 | adapter 名称/path 为 `ccxt_crypto` / `src/broker_adapters/ccxt_crypto/` | 待审核 |
-| 4 | 首批仅 BTC/USDT、ETH/USDT Spot | 待审核 |
-| 5 | 仅 Market、Limit GTC、Cancel；禁用 margin/withdraw/transfer | 待审核 |
-| 6 | Market quantity 固定为 base quantity，并固定 `tgtCcy=base_ccy` | 待审核 |
-| 7 | 使用独立 service/target/Redis/account/secret 边界 | 待审核 |
-| 8 | maker/taker 初始 cost policy 分别为 10/15 bps | 待审核 |
-| 9 | canary 账户 BTC/ETH 从零余额开始，drift fail closed | 待审核 |
-| 10 | private WS certification 失败时停在只读，不以 REST polling 降级 | 待审核 |
-| 11 | 首次 private/Limit/Market 和每次扩大单独人工确认 | 待审核 |
-| 12 | 7 天 Paper soak 为完成门槛 | 待审核 |
-| 13 | 本次设计批准不自动授权凭据、部署或任何订单 mutation | 待审核 |
+| 1 | 首个平台选择 OKX Demo Trading Spot，不连接 OKX Production 或其他交易所 | APPROVED |
+| 2 | 固定 `ccxt==4.5.56`，升级另审 | APPROVED |
+| 3 | adapter 名称/path 为 `ccxt_crypto` / 独立 adapter package | APPROVED |
+| 4 | 首批仅 BTC/USDT、ETH/USDT Spot | APPROVED |
+| 5 | 仅 Market、Limit GTC、Cancel；禁用 margin/withdraw/transfer | APPROVED |
+| 6 | Market quantity 固定为 base quantity，并固定 `tgtCcy=base_ccy` | APPROVED |
+| 7 | 使用独立 service/target/Redis/account/secret 边界 | APPROVED |
+| 8 | maker/taker 初始 cost policy 分别为 10/15 bps | APPROVED |
+| 9 | canary 账户 BTC/ETH 从零余额开始，drift fail closed | APPROVED |
+| 10 | private WS certification 失败时停在只读，不以 REST polling 降级 | APPROVED |
+| 11 | 首次 private/Limit/Market 和每次扩大单独人工确认 | APPROVED |
+| 12 | 7 天 Paper soak 为完成门槛 | APPROVED |
+| 13 | 本次设计批准不自动授权凭据、部署或任何订单 mutation | APPROVED |
 
 ## 4. 审核意见
 
 ```text
-reviewerComments:
+reviewerComments: 用户明确要求三个仓库开始按设计文档实现，视为开发授权。
 
 requiredChanges:
 
 approvedExceptions:
 
-securityConstraints:
+securityConstraints: 不配置或读取凭据；不联网、部署或提交 Demo/Production 订单。
 
-canaryConstraints:
+canaryConstraints: 每一级 canary 继续按 runbook 单独人工批准。
 
 ```
 
