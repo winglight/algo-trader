@@ -263,6 +263,13 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
                 minimum=1,
                 maximum=4,
             ),
+            "request_timeout_ms": _strict_int(
+                source.get(f"{prefix}REQUEST_TIMEOUT_MS"),
+                name=f"{prefix}REQUEST_TIMEOUT_MS",
+                default=30000,
+                minimum=5000,
+                maximum=60000,
+            ),
             "reconcile_interval_seconds": _strict_int(
                 source.get(f"{prefix}RECONCILE_INTERVAL_SECONDS"),
                 name=f"{prefix}RECONCILE_INTERVAL_SECONDS",

@@ -67,6 +67,7 @@ BROKER_RUNNER_CCXT_CRYPTO_ALLOWED_SYMBOLS=BTC/USDT,ETH/USDT
 BROKER_RUNNER_CCXT_CRYPTO_EXECUTION_TARGET_ID=okx-spot-demo-paper-1
 BROKER_RUNNER_CCXT_CRYPTO_MARKET_DATA_TARGET_ID=okx-spot-demo-market-1
 BROKER_RUNNER_CCXT_CRYPTO_REST_MAX_CONCURRENCY=4
+BROKER_RUNNER_CCXT_CRYPTO_REQUEST_TIMEOUT_MS=30000
 BROKER_RUNNER_CCXT_CRYPTO_RECONCILE_INTERVAL_SECONDS=60
 BROKER_RUNNER_CCXT_CRYPTO_FULL_RECONCILE_INTERVAL_SECONDS=900
 BROKER_RUNNER_CCXT_CRYPTO_CLOCK_SKEW_BLOCK_MS=1000
@@ -121,6 +122,7 @@ BROKER_RUNNER_CCXT_CRYPTO_LIVE=false
 BROKER_RUNNER_CCXT_CRYPTO_ALLOWED_SYMBOLS=BTC/USDT,ETH/USDT
 BROKER_RUNNER_CCXT_CRYPTO_EXECUTION_TARGET_ID=okx-spot-demo-paper-1
 BROKER_RUNNER_CCXT_CRYPTO_MARKET_DATA_TARGET_ID=okx-spot-demo-market-1
+BROKER_RUNNER_CCXT_CRYPTO_REQUEST_TIMEOUT_MS=30000
 BROKER_RUNNER_CCXT_CRYPTO_PUBLIC_DATA_ENABLED=false
 BROKER_RUNNER_CCXT_CRYPTO_PRIVATE_READ_ENABLED=false
 BROKER_RUNNER_CCXT_CRYPTO_TRADING_ENABLED=false
@@ -129,12 +131,16 @@ BROKER_RUNNER_CCXT_CRYPTO_MARKET_ORDER_ENABLED=false
 
 如果当前是内置 IBKR profile，`<current-profile-id>` 使用 `ibkr_paper`，并保留 `BROKER_RUNNER_IBKR_PAPER_PROVIDER=core`。去重后的 enabled list 不得包含空值或重复 profile。
 
-在 root `.env` 中开启现有受控切换控制面，但仍保持交易门禁关闭：
+在 root `.env` 中统一开启现有受控切换控制面、下游 mutation gate、资产能力 gate 和前端 selector。不要在 Orders、Strategy、Strategy Spec 的 service env 中重复定义这些值；adapter 自身交易门禁仍保持关闭：
 
 ```text
 BROKER_ADAPTER_SWITCH_ENABLED=true
+BROKER_ADAPTER_SWITCH_GATE_ENABLED=true
 BROKER_ASSET_CAPABILITY_GATE_ENABLED=true
+VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=true
 ```
+
+修改 `VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED` 后必须重新 build/recreate frontend；普通容器 restart 不会改变已经编译进 Vite bundle 的值。顶部栏仍只显示静态 badge 时，先检查 `/runtime/broker-adapters` 返回 200 且 `registry_mode=true`，再检查 frontend bundle 的构建开关。
 
 到 Gate B 才在 `config/broker_runner_service.env` 的本地私有副本或部署 secret 注入层中设置下列值，并把文件权限限制为仅部署用户可读：
 

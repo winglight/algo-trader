@@ -19,6 +19,17 @@ except Exception:  # pragma: no cover - redis is optional during generation
 ROOT_DIR = Path(__file__).resolve().parents[2]
 CLOUD_ENV_PATH = ROOT_DIR / "cloud" / ".env"
 
+# Generators are documented as directly executable from a source checkout.
+# Make both local SDK source trees available before any service config module
+# is imported, without requiring callers to preconfigure PYTHONPATH.
+_LOCAL_SDK_SOURCES = (
+    ROOT_DIR.parent / "ati-shared-sdk" / "src",
+    ROOT_DIR / "packages" / "broker-sdk" / "src",
+)
+for sdk_source in _LOCAL_SDK_SOURCES:
+    if sdk_source.exists() and str(sdk_source) not in sys.path:
+        sys.path.insert(0, str(sdk_source))
+
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 

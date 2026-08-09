@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from algo_trader_broker_sdk import BrokerError as SDKBrokerError
 
 from ati_shared_sdk.app_logging.environment import build_logging_config
 from ati_shared_sdk.app_logging.setup import setup_logging
@@ -494,6 +495,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 "positions": dataclass_to_payload(positions),
             }
         except AdapterProfileError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": exc.code, "message": str(exc)},
+            ) from exc
+        except SDKBrokerError as exc:
             raise HTTPException(
                 status_code=409,
                 detail={"code": exc.code, "message": str(exc)},

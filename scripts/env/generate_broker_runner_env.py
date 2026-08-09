@@ -19,7 +19,6 @@ if BROKER_SDK_SRC.exists() and str(BROKER_SDK_SRC) not in sys.path:
 
 from scripts.env._env_shared import (  # noqa: E402
     apply_overrides,
-    apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
     resolve_service_registry_host,
@@ -36,9 +35,10 @@ def _default_content() -> str:
     template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
     config: dict[str, str] = dict(template_values)
     base_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
-    env = dict(base_env)
-
-    settings = BrokerRunnerSettings.from_env(env)
+    # Runner-specific settings are owned by this service template. Root .env
+    # owns only shared infrastructure and cross-service gates, so a stale root
+    # value cannot silently disable the profile registry during regeneration.
+    settings = BrokerRunnerSettings.from_env(load_env_file(TEMPLATE_PATH))
     computed = {
         "BROKER_RUNNER_APP_NAME": settings.app_name,
         "BROKER_RUNNER_APP_VERSION": settings.version,
@@ -89,8 +89,6 @@ def _default_content() -> str:
         prefer_env=False,
     )
     apply_overrides(config, shared)
-    apply_root_env_overrides(config)
-
     content = render_env_template(TEMPLATE_PATH, config)
     redis_url = base_env.get("REDIS_URL") or config.get("REDIS_URL")
     if redis_url:

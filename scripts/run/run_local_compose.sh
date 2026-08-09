@@ -86,6 +86,7 @@ build_local_env() {
 
 generate_service_envs() {
   local generators=(
+    generate_broker_runner_env.py
     generate_audit_service_env.py
     generate_account_env.py
     generate_orders_env.py
@@ -110,6 +111,7 @@ generate_service_envs() {
   fi
   mkdir -p "${LOCAL_CONFIG_DIR}"
   local examples=(
+    broker_runner_service.env
     ai_model_ops_service.env
     news_service.env
     audit_service.env
@@ -174,6 +176,13 @@ wait_container() {
 
 wait_container "algo-trader-backend" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-backend" "/app/.env"
+
+# Broker Runner uses the same root cross-service gates plus its dedicated
+# profile configuration. Keep this in the same generation/copy path as every
+# other managed service.
+wait_container "algo-trader-broker-runner" || true
+copy_or_warn "${LOCAL_ENV}" "algo-trader-broker-runner" "/app/.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/broker_runner_service.env" "algo-trader-broker-runner" "/app/config/broker_runner_service.env"
 
 # service envs into /app/config
 wait_container "algo-trader-account" || true

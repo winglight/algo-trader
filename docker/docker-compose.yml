@@ -47,6 +47,8 @@ services:
     environment:
       BROKER_RUNNER_SERVICE_REGISTRY_HOST: broker-runner-service
       BROKER_RUNNER_IB_QUALIFICATION_TIMEOUT: "8"
+      # Local source mount wins over the adapter wheel baked into the image.
+      PYTHONPATH: /app/adapters/packages/ccxt-crypto/src
     command: ["./scripts/run/backend.sh", "--no-reload", "broker_runner"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8115/healthz', timeout=3).read()"]
@@ -255,7 +257,7 @@ services:
       PORT: "5173"
       FRONTEND_MODE: "${FRONTEND_MODE:-serve}"
       VITE_DEV_PROXY_TARGET: http://backend:8000
-      VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED: "${VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED:-false}"
+      VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED: "${VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED:-true}"
     ports:
       - "5173:5173"
     volumes:
@@ -278,7 +280,6 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-service-watchdog
     env_file:
-      - path: ../config/service_watchdog.env.example
       - path: ../config/service_watchdog.env
         required: false
     command: ["python3", "tools/service_watchdog.py"]

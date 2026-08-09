@@ -36,6 +36,10 @@ _MIGRATION_FROM_LEGACY_DEFAULTS: dict[str, tuple[str, ...]] = {
         _LEGACY_APP_MANAGED_SERVICES,
         _LEGACY_APP_MANAGED_SERVICES_WITH_HYPHEN,
     ),
+    "BROKER_ADAPTER_SWITCH_ENABLED": ("false",),
+    "BROKER_ADAPTER_SWITCH_GATE_ENABLED": ("false",),
+    "BROKER_ASSET_CAPABILITY_GATE_ENABLED": ("false",),
+    "VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED": ("false",),
 }
 
 
@@ -59,7 +63,7 @@ def generate_root_env(output_path: Path = OUTPUT_PATH) -> str:
     """Render the project `.env` file preserving local overrides."""
 
     template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
-    current_values = load_env_file(OUTPUT_PATH, keep_quotes=True)
+    current_values = load_env_file(output_path, keep_quotes=True)
     current_values = _apply_legacy_default_migrations(template_values, current_values)
 
     merged_values = dict(template_values)
