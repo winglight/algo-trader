@@ -18,10 +18,10 @@ exceptions: []
 
 - 不得把 Phase 4 状态改为 `IN_PROGRESS`。
 - 不得实现或安装 CCXT adapter。
-- 不得接收、查看或配置真实/Testnet API key。
+- 不得接收、查看或配置任何 OKX Production/Demo API key、secret 或 passphrase。
 - 不得启用公共/私有 exchange 连接。
 - 不得部署 Crypto Runner。
-- 不得提交 Testnet/Paper 或 Live 订单。
+- 不得提交 Demo/Paper 或 Production 订单。
 
 ## 2. 提交审核的材料
 
@@ -52,14 +52,14 @@ rebaseConfirmedAtUtc: null
 
 | # | 审核项 | 结论/限制 |
 | --- | --- | --- |
-| 1 | 首个平台选择 Binance Spot Testnet，不使用 Live/Demo | 待审核 |
+| 1 | 首个平台选择 OKX Demo Trading Spot，不连接 OKX Production 或其他交易所 | 待审核 |
 | 2 | 固定 `ccxt==4.5.56`，升级另审 | 待审核 |
 | 3 | adapter 名称/path 为 `ccxt_crypto` / `src/broker_adapters/ccxt_crypto/` | 待审核 |
 | 4 | 首批仅 BTC/USDT、ETH/USDT Spot | 待审核 |
 | 5 | 仅 Market、Limit GTC、Cancel；禁用 margin/withdraw/transfer | 待审核 |
-| 6 | Market quantity 固定为 base quantity，禁用 `quoteOrderQty` | 待审核 |
+| 6 | Market quantity 固定为 base quantity，并固定 `tgtCcy=base_ccy` | 待审核 |
 | 7 | 使用独立 service/target/Redis/account/secret 边界 | 待审核 |
-| 8 | maker/taker 初始 cost policy 各 10 bps | 待审核 |
+| 8 | maker/taker 初始 cost policy 分别为 10/15 bps | 待审核 |
 | 9 | canary 账户 BTC/ETH 从零余额开始，drift fail closed | 待审核 |
 | 10 | private WS certification 失败时停在只读，不以 REST polling 降级 | 待审核 |
 | 11 | 首次 private/Limit/Market 和每次扩大单独人工确认 | 待审核 |
@@ -94,8 +94,8 @@ reviewedAtUtc: <YYYY-MM-DDTHH:MM:SSZ>
 approvedDesignCommit: <git-commit>
 approvedRunbookCommit: <git-commit>
 constraints:
-  - Live capability must remain disabled.
-  - Testnet credentials, deployment, and mutations require separate runbook approvals.
+  - Production capability must remain disabled.
+  - OKX Demo credentials, deployment, and mutations require separate runbook approvals.
 exceptions: []
 ```
 

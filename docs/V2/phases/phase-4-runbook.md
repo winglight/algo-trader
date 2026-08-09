@@ -5,7 +5,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 状态 | `UNDER_REVIEW` |
-| 适用环境 | Binance Spot Testnet only |
+| 适用环境 | OKX Demo Trading Spot only |
 | 适用资产 | BTC/USDT、ETH/USDT Spot |
 | 设计文档 | `docs/V2/phases/phase-4-design.md` |
 | 当前授权 | 仅审核 runbook；未授权实现、凭据、部署或订单 mutation |
@@ -16,8 +16,8 @@
 
 ```text
 adapterId             = ccxt_crypto
-executionTargetId     = binance-spot-testnet-paper-1
-marketDataTargetId    = binance-spot-testnet-market-1
+executionTargetId     = okx-spot-demo-paper-1
+marketDataTargetId    = okx-spot-demo-market-1
 riskDomainId          = crypto_spot_24x7
 serviceRegistryName   = broker-runner-crypto-paper
 redisChannelPrefix    = broker_runner.crypto.paper.1
@@ -37,9 +37,9 @@ Crypto Runner 必须和 `broker-runner-service` 使用不同端口、service nam
 - Python 3.11；固定 `ccxt==4.5.56`，wheel hash/SBOM 已记录。
 - Broker SDK、Shared SDK、Orders、Account、Market Data、Risk、Strategy Spec 使用审核的兼容版本。
 - `BTC/USDT`、`ETH/USDT` InstrumentRef/binding/metadata fixture 已批准。
-- 专属 Binance Spot Testnet account 已建立，BTC/ETH 初始 total 为零；没有 BNB 或其他非零资产。
-- 专属 Testnet API key 已确认读取和 Spot trade 权限；withdraw/transfer/margin 不可用。
-- 运行地区、网络出口和 Binance Testnet 使用条件已经人工确认。
+- 专属 OKX Demo Trading account 已建立并固定 Spot mode；BTC/ETH 初始 total 为零，没有 OKB 或其他未批准资产，所有 liabilities 为零。
+- 专属 Demo API key/secret/passphrase 已确认读取和 Spot trade 权限；withdraw/transfer/margin/borrow 不可用。
+- 运行地区、网络出口和 OKX Demo Trading 使用条件已经人工确认。
 - service-watchdog 已配置 `broker-runner-crypto-paper` action；业务服务没有 Docker socket/API 权限。
 - Legacy IBKR/Sim characterization 和 Phase 0–3 回归通过。
 
@@ -60,12 +60,12 @@ BROKER_RUNNER_ACTIVE_ADAPTER_REDIS_KEY=broker_runner:crypto:paper:1:active_adapt
 BROKER_RUNNER_EVENT_CHANNEL_PREFIX=broker_runner.crypto.paper.1
 BROKER_RUNNER_SERVICE_REGISTRY_NAME=broker-runner-crypto-paper
 BROKER_RUNNER_SERVICE_REGISTRY_PORT=8125
-BROKER_RUNNER_CCXT_CRYPTO_EXCHANGE_ID=binance
+BROKER_RUNNER_CCXT_CRYPTO_EXCHANGE_ID=okx
 BROKER_RUNNER_CCXT_CRYPTO_SANDBOX=true
 BROKER_RUNNER_CCXT_CRYPTO_LIVE=false
 BROKER_RUNNER_CCXT_CRYPTO_ALLOWED_SYMBOLS=BTC/USDT,ETH/USDT
-BROKER_RUNNER_CCXT_CRYPTO_EXECUTION_TARGET_ID=binance-spot-testnet-paper-1
-BROKER_RUNNER_CCXT_CRYPTO_MARKET_DATA_TARGET_ID=binance-spot-testnet-market-1
+BROKER_RUNNER_CCXT_CRYPTO_EXECUTION_TARGET_ID=okx-spot-demo-paper-1
+BROKER_RUNNER_CCXT_CRYPTO_MARKET_DATA_TARGET_ID=okx-spot-demo-market-1
 BROKER_RUNNER_CCXT_CRYPTO_REST_MAX_CONCURRENCY=4
 BROKER_RUNNER_CCXT_CRYPTO_RECONCILE_INTERVAL_SECONDS=60
 BROKER_RUNNER_CCXT_CRYPTO_FULL_RECONCILE_INTERVAL_SECONDS=900
@@ -83,13 +83,14 @@ BROKER_RUNNER_CCXT_CRYPTO_MARKET_ORDER_ENABLED=false
 ```text
 BROKER_RUNNER_CCXT_CRYPTO_API_KEY
 BROKER_RUNNER_CCXT_CRYPTO_SECRET
+BROKER_RUNNER_CCXT_CRYPTO_PASSPHRASE
 ```
 
 不得：
 
 - 写入 git tracked `.env`、数据库配置、Redis、Workflow 或 deployment payload。
 - 在命令行参数、shell history、日志、exception detail、health/profile API 中显示。
-- 与 Binance Live/Demo、IBKR、Alpaca 或其他 Runner 共用。
+- 与 OKX Production、IBKR、Alpaca 或其他 Runner 共用。
 - 把 signed request/query 或 CCXT verbose raw payload写入日志。
 
 Secret rotation 后记录不可逆 fingerprint 变化，重启 Runner 并完成 full reconciliation；不得直接恢复 trading-ready。
@@ -122,7 +123,7 @@ HAVING COUNT(*) > 1;
 SELECT id, instrument_id, asset_class, execution_target_id,
        broker_order_id, quantity_decimal, price_decimal, status
 FROM orders
-WHERE execution_target_id = 'binance-spot-testnet-paper-1'
+WHERE execution_target_id = 'okx-spot-demo-paper-1'
 ORDER BY id DESC
 LIMIT 20;
 ```
@@ -136,7 +137,7 @@ LIMIT 20;
 ```bash
 python -m pip show ccxt
 python -c 'import ccxt; assert ccxt.__version__ == "4.5.56"'
-python -c 'import ccxt.pro as ccxtpro; assert hasattr(ccxtpro, "binance")'
+python -c 'import ccxt.pro as ccxtpro; assert hasattr(ccxtpro, "okx")'
 
 pytest -q tests/broker_runner/test_ccxt_crypto_profile.py
 pytest -q tests/broker_runner/test_ccxt_crypto_adapter.py
@@ -157,7 +158,7 @@ pytest -q
 构建镜像并生成 SBOM 后验证：
 
 - 镜像内只存在审核的 CCXT 版本。
-- 无 Live/Demo 默认 URL 或 secret 被烘焙进镜像。
+- 无 OKX Production URL override 或 secret 被烘焙进镜像。
 - `ccxt_crypto` 未显式 enable 时不会成为 active adapter。
 - IBKR/Sim Runner 镜像和默认 profile 行为不变。
 
@@ -249,18 +250,18 @@ broker_runner.crypto.paper.1.reconciliation
 公共行情：
 
 ```text
-market.v2.ticker.crypto-spot:BTC-USDT:BINANCE
-market.v2.ticker.crypto-spot:ETH-USDT:BINANCE
-market.v2.trade.crypto-spot:BTC-USDT:BINANCE
-market.v2.trade.crypto-spot:ETH-USDT:BINANCE
+market.v2.ticker.crypto-spot:BTC-USDT:OKX
+market.v2.ticker.crypto-spot:ETH-USDT:OKX
+market.v2.trade.crypto-spot:BTC-USDT:OKX
+market.v2.trade.crypto-spot:ETH-USDT:OKX
 market.v2.bar.<instrumentId>.<timeframe>
 ```
 
 内部 reconciliation key 必须含 target：
 
 ```text
-broker:reconciliation:binance-spot-testnet-paper-1:cursor
-broker:reconciliation:binance-spot-testnet-paper-1:generation
+broker:reconciliation:okx-spot-demo-paper-1:cursor
+broker:reconciliation:okx-spot-demo-paper-1:generation
 ```
 
 验证任何 Crypto private event 都没有进入 Legacy `broker_runner.*` channel；任何 IBKR event 也没有进入 Crypto prefix。
@@ -281,7 +282,7 @@ broker.crypto.balance_drift
 broker.crypto.rate_limited
 ```
 
-日志扫描必须证明不存在 API key、secret、signature、signed query、Authorization header 或完整 account id。
+日志扫描必须证明不存在 API key、secret、passphrase、signature、signed query、认证 header 或完整 account id。
 
 ## 10. Canary 执行步骤
 
@@ -299,7 +300,7 @@ MARKET_ORDER_ENABLED=false
 至少观察 24 小时：
 
 - BTC/ETH ticker、trade、bar freshness 满足契约。
-- metadata hash 稳定，无未知 filter。
+- metadata hash 稳定，无未知交易语义字段。
 - WS reconnect/轮换可恢复，无持续 drop。
 - 无 private REST/WS 和 order mutation。
 
@@ -321,11 +322,11 @@ TRADING_ENABLED=false
 - 断线/重启后先 reconciled 再 private_read_ready。
 - provider mutation count=0。
 
-人工门禁 B：确认 key 权限、secret redaction、余额 baseline，批准签名/order-test probe。
+人工门禁 B：确认 key 权限、secret redaction、余额 baseline，批准离线订单映射与鉴权只读 probe。
 
 ### Gate C：无撮合 mutation probe
 
-只调用 Testnet 提供的 order validation/test 能力或固定 CCXT 的等价签名 probe；不得进入撮合。验证 BTC/ETH 两个 symbol 的最小 quantity/tick/notional。
+离线验证 BTC/ETH 两个 symbol 的 quantity/tick/notional 边界以及 `tdMode=cash`、`tgtCcy=base_ccy`、`clOrdId` 映射。在线仅调用鉴权只读 API，验证签名、Spot mode、余额/liabilities、account instruments、trade fee 与最大可用数量；不得调用 place/amend/cancel order endpoint。
 
 人工门禁 C：批准首个可撤 Limit canary，记录 account/deployment/instrument/最大 notional。
 
@@ -374,11 +375,11 @@ Phase 4 完成要求 unknown order、unexplained fill/position/balance drift、s
 
 立即停止扩大并关闭新开仓：
 
-- sandbox host 不在 allowlist 或 Live flag/URL 出现。
+- `sandboxMode`/`x-simulated-trading: 1` 缺失、WebSocket host 不是 `wspap.okx.com`，或 Production flag/URL 出现。
 - key permission 不符合，或怀疑 secret 泄漏。
-- metadata/filter 不兼容变化。
+- metadata/precision/limit 不兼容变化。
 - clock skew 超过 1 秒。
-- 429 持续、任何 418、WS queue drop、私有流无法恢复。
+- `50011` 持续、WS connection/control-message 限额逼近、WS queue drop、私有流无法恢复。
 - UNKNOWN order 未在规定窗口内解释。
 - 任一 unexplained order/fill/balance/position。
 - 跨 Runner channel/identifier 污染。
@@ -394,8 +395,9 @@ Phase 4 完成要求 unknown order、unexplained fill/position/balance drift、s
 | reconciliation lag | >60s | >180s 或 diff 非零 |
 | full reconciliation duration | >20s | >30s |
 | WS queue usage | >50% | drop 或 >90% |
-| HTTP 429 | 任一次告警并 backoff | 持续三次/窗口 |
-| HTTP 418 | 不适用 | 立即 blocked |
+| OKX `50011` | 任一次告警并 backoff | 持续三次/窗口 |
+| WS 新建连接 | 接近 3 次/秒/IP | 达到或超过官方限额 |
+| WS 控制消息 | 接近 480 次/小时/连接 | 达到或超过官方限额 |
 | UNKNOWN order | 任一次 | 未按 SLA 解释 |
 | balance/position drift | 任意非零 | 立即 blocked |
 | metadata hash change | 任意 | 交易语义字段变化立即 blocked |
@@ -407,9 +409,9 @@ Phase 4 完成要求 unknown order、unexplained fill/position/balance drift、s
 ### 13.1 Sandbox host 错误
 
 - 关闭 `TRADING_ENABLED` 和 private read。
-- 检查解析后的 CCXT URLs 只显示 host，不输出 query/secret。
-- 确认 `set_sandbox_mode(True)` 是 exchange 创建后的第一个调用。
-- 不允许手工覆盖到 Live host 继续测试。
+- 检查解析后的 CCXT URLs 只显示 host，不输出 query/secret；REST host 只能是 allowlist 中的 `www.okx.com`/`openapi.okx.com`，Demo WebSocket 必须为 `wspap.okx.com`，不得为 `ws.okx.com`。
+- 确认 `set_sandbox_mode(True)` 是 exchange 创建后的第一个调用，并确认所有 Demo REST 请求带 `x-simulated-trading: 1`；REST host 本身不能证明处于 Demo。
+- 不允许手工覆盖到 Production host 或移除 simulated header 继续测试。
 
 ### 13.2 Order status UNKNOWN
 
@@ -426,7 +428,7 @@ Phase 4 完成要求 unknown order、unexplained fill/position/balance drift、s
 - 重连后执行 full reconciliation，再恢复 readiness。
 - 发生 drop 时本 gate 证据失效，观察窗口重新计时。
 
-### 13.4 Metadata/filter drift
+### 13.4 Metadata/precision/limit drift
 
 - 保存新旧 normalized diff 和 hash。
 - 禁止 BTC/ETH 新订单；已有 open orders 由人工决定 cancel。
@@ -435,13 +437,13 @@ Phase 4 完成要求 unknown order、unexplained fill/position/balance drift、s
 ### 13.5 Balance drift
 
 - 关闭新开仓，快照 free/used/total、open orders、fills。
-- 区分订单锁定、fee、Testnet reset、外部手工操作。
+- 区分订单锁定、fee、Demo 资产重置/调整、外部手工操作。
 - 不能解释时不自动修正 OMS position，不恢复 trading-ready。
 
-### 13.6 Rate limit/ban
+### 13.6 Rate limit
 
-- 429 尊重 `Retry-After`，停止非必要 reconciliation。
-- 418 立即停止全部非健康检查请求，人工确认解除时间和根因。
+- 收到 `50011` 后停止非必要 reconciliation，按 endpoint/user/instrument 维度进行 bounded backoff。
+- 检查下单 60 次/2 秒、余额 10 次/2 秒、账户 instruments 20 次/2 秒与 sub-account 订单总量 1000 次/2 秒预算；WS 同时检查连接及控制消息预算。
 - 不轮换 key/IP 规避交易所限制。
 
 ## 14. 回滚
@@ -454,7 +456,7 @@ Phase 4 完成要求 unknown order、unexplained fill/position/balance drift、s
 4. 如有 BTC/ETH position，由人工选择受控卖出归零或保持只读 Runner；禁止直接遗留无人管理 position。
 5. 解除 canary deployment 的 execution/market-data/risk binding。
 6. `PRIVATE_READ_ENABLED=false`，必要时保留公共行情诊断。
-7. 撤销 Testnet API key。
+7. 撤销 Demo API key。
 8. 通过 service-watchdog 停止 `broker-runner-crypto-paper`。
 9. 验证 IBKR/Sim Runner health 和 channels 未变化。
 
@@ -496,7 +498,7 @@ notes:
 在 `phase-4-review.md` 或部署记录中填写，不在仓库中写个人 secret/contact token：
 
 - 设计审核人：待填写。
-- Testnet key/权限负责人：待填写。
+- OKX Demo key/权限负责人：待填写。
 - 首次 private read 批准人：待填写。
 - 首次 Limit mutation 批准人：待填写。
 - 首次 Market mutation 批准人：待填写。
