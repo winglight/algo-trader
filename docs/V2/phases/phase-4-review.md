@@ -1,0 +1,122 @@
+# Phase 4：Crypto Spot Paper Adapter 审核记录
+
+## 1. 当前状态
+
+```yaml
+phase: 4
+status: UNDER_REVIEW
+decision: PENDING
+reviewer: null
+reviewedAtUtc: null
+approvedDesignCommit: null
+approvedRunbookCommit: null
+constraints: []
+exceptions: []
+```
+
+在 `decision` 变为 `APPROVED` 且 reviewer、UTC 时间、批准 commit/hash、限制条件/例外完整之前：
+
+- 不得把 Phase 4 状态改为 `IN_PROGRESS`。
+- 不得实现或安装 CCXT adapter。
+- 不得接收、查看或配置真实/Testnet API key。
+- 不得启用公共/私有 exchange 连接。
+- 不得部署 Crypto Runner。
+- 不得提交 Testnet/Paper 或 Live 订单。
+
+## 2. 提交审核的材料
+
+- [Phase 4 设计方案](phase-4-design.md)
+- [Phase 4 部署与运行 Runbook](phase-4-runbook.md)
+- 总体方案：`docs/V2/multi_asset_trading_infrastructure_final_plan.md`
+
+设计基线：
+
+```text
+algo-trader: 445a0e030e1c920c44970e853aa9e5c3c6bcc494
+ati-shared-sdk: 9c205f9
+design branch: codex/phase-4-crypto-spot-paper-design
+```
+
+开始开发前必须把实际 Phase 0–3 最终集成 commit 填入下方，并确认本设计已 rebase：
+
+```yaml
+phase0To3IntegrationCommit: null
+phase0To3SharedSdkCommit: null
+rebaseConfirmedBy: null
+rebaseConfirmedAtUtc: null
+```
+
+## 3. 需要审核人明确确认的结论
+
+请逐项填写 `APPROVED`、`REJECTED` 或限制条件：
+
+| # | 审核项 | 结论/限制 |
+| --- | --- | --- |
+| 1 | 首个平台选择 Binance Spot Testnet，不使用 Live/Demo | 待审核 |
+| 2 | 固定 `ccxt==4.5.56`，升级另审 | 待审核 |
+| 3 | adapter 名称/path 为 `ccxt_crypto` / `src/broker_adapters/ccxt_crypto/` | 待审核 |
+| 4 | 首批仅 BTC/USDT、ETH/USDT Spot | 待审核 |
+| 5 | 仅 Market、Limit GTC、Cancel；禁用 margin/withdraw/transfer | 待审核 |
+| 6 | Market quantity 固定为 base quantity，禁用 `quoteOrderQty` | 待审核 |
+| 7 | 使用独立 service/target/Redis/account/secret 边界 | 待审核 |
+| 8 | maker/taker 初始 cost policy 各 10 bps | 待审核 |
+| 9 | canary 账户 BTC/ETH 从零余额开始，drift fail closed | 待审核 |
+| 10 | private WS certification 失败时停在只读，不以 REST polling 降级 | 待审核 |
+| 11 | 首次 private/Limit/Market 和每次扩大单独人工确认 | 待审核 |
+| 12 | 7 天 Paper soak 为完成门槛 | 待审核 |
+| 13 | 本次设计批准不自动授权凭据、部署或任何订单 mutation | 待审核 |
+
+## 4. 审核意见
+
+```text
+reviewerComments:
+
+requiredChanges:
+
+approvedExceptions:
+
+securityConstraints:
+
+canaryConstraints:
+
+```
+
+## 5. 决策填写模板
+
+批准时将第 1 节 YAML 更新为类似：
+
+```yaml
+phase: 4
+status: APPROVED_FOR_DEVELOPMENT
+decision: APPROVED
+reviewer: <name-or-id>
+reviewedAtUtc: <YYYY-MM-DDTHH:MM:SSZ>
+approvedDesignCommit: <git-commit>
+approvedRunbookCommit: <git-commit>
+constraints:
+  - Live capability must remain disabled.
+  - Testnet credentials, deployment, and mutations require separate runbook approvals.
+exceptions: []
+```
+
+如果需要修改设计，保持 `UNDER_REVIEW/PENDING`，先修订 design/runbook 并生成新的审核 commit；不得批准旧 hash 后继续修改关键语义。
+
+## 6. 开发后验收占位
+
+以下内容不在设计批准时填写：
+
+```yaml
+implementationCommit: null
+sharedSdkImplementationCommit: null
+ccxtWheelSha256: null
+imageDigest: null
+offlineTests: null
+publicReadOnlyGate: null
+privateReadOnlyGate: null
+limitCanaryGate: null
+marketCanaryGate: null
+sevenDaySoak: null
+secretScan: null
+reconciliationResult: null
+finalDecision: PENDING
+```
