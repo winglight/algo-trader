@@ -120,6 +120,56 @@ def test_alpaca_profile_rejects_incomplete_or_fallback_configuration(env) -> Non
     assert exc_info.value.code == "broker_profile_configuration_invalid"
 
 
+def test_ccxt_crypto_profile_defaults_to_inactive_okx_demo_without_secrets() -> None:
+    settings = profile_settings("ccxt_crypto", {})
+
+    assert settings["exchange_id"] == "okx"
+    assert settings["sandbox"] is True
+    assert settings["live"] is False
+    assert settings["allowed_symbols"] == ("BTC/USDT", "ETH/USDT")
+    assert settings["execution_target_id"] == "okx-spot-demo-paper-1"
+    assert settings["market_data_target_id"] == "okx-spot-demo-market-1"
+    assert settings["public_data_enabled"] is False
+    assert settings["private_read_enabled"] is False
+    assert settings["trading_enabled"] is False
+    assert settings["market_order_enabled"] is False
+    assert settings["api_key"] == ""
+    assert settings["secret"] == ""
+    assert settings["passphrase"] == ""
+
+
+def test_ccxt_crypto_private_profile_requires_okx_demo_credential_triplet() -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        profile_settings(
+            "ccxt_crypto",
+            {
+                "BROKER_RUNNER_CCXT_CRYPTO_PRIVATE_READ_ENABLED": "true",
+                "BROKER_RUNNER_CCXT_CRYPTO_API_KEY": "key",
+                "BROKER_RUNNER_CCXT_CRYPTO_SECRET": "secret",
+            },
+        )
+
+    assert exc_info.value.code == "broker_profile_configuration_invalid"
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"BROKER_RUNNER_CCXT_CRYPTO_EXCHANGE_ID": "binance"},
+        {"BROKER_RUNNER_CCXT_CRYPTO_SANDBOX": "false"},
+        {"BROKER_RUNNER_CCXT_CRYPTO_LIVE": "true"},
+        {"BROKER_RUNNER_CCXT_CRYPTO_ALLOWED_SYMBOLS": "SOL/USDT"},
+        {"BROKER_RUNNER_CCXT_CRYPTO_TRADING_ENABLED": "true"},
+        {"BROKER_RUNNER_CCXT_CRYPTO_MARKET_ORDER_ENABLED": "true"},
+    ],
+)
+def test_ccxt_crypto_rejects_unsafe_or_unreviewed_configuration(env) -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        profile_settings("ccxt_crypto", env)
+
+    assert exc_info.value.code == "broker_profile_configuration_invalid"
+
+
 def test_projectx_topstep_defaults_to_isolated_dry_run_settings() -> None:
     settings = profile_settings("projectx_topstep", {})
 

@@ -1,6 +1,6 @@
 """Public Broker SDK 1.0 surface."""
 
-from .adapter import BrokerAdapter
+from .adapter import BrokerAdapter, BrokerAdapterV2Extension
 from .capabilities import BrokerAdapterManifest, BrokerCapabilities, BrokerConnectionState
 from .dto import (
     AccountSummaryItem, BrokerStreamEnvelope, DOMLevel, DOMSnapshot,

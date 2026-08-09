@@ -12,6 +12,9 @@ COPY src/broker_adapters/__init__.py ./src/broker_adapters/__init__.py
 COPY src/broker_adapters/sim ./src/broker_adapters/sim
 COPY src/server ./src/server
 COPY src/ib ./src/ib
+COPY packages/broker-sdk ./packages/broker-sdk
+COPY adapters/packages/ccxt-crypto ./packages/ccxt-crypto
+RUN python -m pip install --no-cache-dir ./packages/broker-sdk ./packages/ccxt-crypto
 RUN rm -rf ./src/server/routes
 
 RUN mkdir -p ./config

@@ -164,6 +164,135 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
             ),
         }
 
+    if profile_id == "ccxt_crypto":
+        prefix = "BROKER_RUNNER_CCXT_CRYPTO_"
+        exchange_id = str(source.get(f"{prefix}EXCHANGE_ID") or "okx").strip().lower()
+        sandbox = parse_strict_bool(
+            source.get(f"{prefix}SANDBOX"), name=f"{prefix}SANDBOX", default=True
+        )
+        live = parse_strict_bool(
+            source.get(f"{prefix}LIVE"), name=f"{prefix}LIVE", default=False
+        )
+        if exchange_id != "okx" or not sandbox or live:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                "CCXT Crypto Phase 4 requires exchange=okx, SANDBOX=true, LIVE=false",
+            )
+        allowed_symbols = tuple(
+            item.strip().upper()
+            for item in str(
+                source.get(f"{prefix}ALLOWED_SYMBOLS") or "BTC/USDT,ETH/USDT"
+            ).split(",")
+            if item.strip()
+        )
+        if not allowed_symbols or set(allowed_symbols) - {"BTC/USDT", "ETH/USDT"}:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                f"{prefix}ALLOWED_SYMBOLS must be a subset of BTC/USDT,ETH/USDT",
+            )
+        public_data_enabled = parse_strict_bool(
+            source.get(f"{prefix}PUBLIC_DATA_ENABLED"),
+            name=f"{prefix}PUBLIC_DATA_ENABLED",
+            default=False,
+        )
+        private_read_enabled = parse_strict_bool(
+            source.get(f"{prefix}PRIVATE_READ_ENABLED"),
+            name=f"{prefix}PRIVATE_READ_ENABLED",
+            default=False,
+        )
+        trading_enabled = parse_strict_bool(
+            source.get(f"{prefix}TRADING_ENABLED"),
+            name=f"{prefix}TRADING_ENABLED",
+            default=False,
+        )
+        market_order_enabled = parse_strict_bool(
+            source.get(f"{prefix}MARKET_ORDER_ENABLED"),
+            name=f"{prefix}MARKET_ORDER_ENABLED",
+            default=False,
+        )
+        if trading_enabled and not private_read_enabled:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                f"{prefix}TRADING_ENABLED requires PRIVATE_READ_ENABLED",
+            )
+        if market_order_enabled and not trading_enabled:
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                f"{prefix}MARKET_ORDER_ENABLED requires TRADING_ENABLED",
+            )
+        api_key = str(source.get(f"{prefix}API_KEY") or "").strip()
+        secret = str(source.get(f"{prefix}SECRET") or "").strip()
+        passphrase = str(source.get(f"{prefix}PASSPHRASE") or "").strip()
+        if private_read_enabled and not all((api_key, secret, passphrase)):
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                "OKX Demo private access requires API_KEY, SECRET, and PASSPHRASE",
+            )
+        execution_target_id = str(
+            source.get(f"{prefix}EXECUTION_TARGET_ID") or "okx-spot-demo-paper-1"
+        ).strip()
+        market_data_target_id = str(
+            source.get(f"{prefix}MARKET_DATA_TARGET_ID") or "okx-spot-demo-market-1"
+        ).strip()
+        if (
+            execution_target_id != "okx-spot-demo-paper-1"
+            or market_data_target_id != "okx-spot-demo-market-1"
+        ):
+            raise AdapterProfileError(
+                "broker_profile_configuration_invalid",
+                "CCXT Crypto target IDs must match the reviewed Phase 4 identities",
+            )
+        return {
+            "exchange_id": exchange_id,
+            "sandbox": sandbox,
+            "live": live,
+            "api_key": api_key,
+            "secret": secret,
+            "passphrase": passphrase,
+            "allowed_symbols": allowed_symbols,
+            "execution_target_id": execution_target_id,
+            "market_data_target_id": market_data_target_id,
+            "public_data_enabled": public_data_enabled,
+            "private_read_enabled": private_read_enabled,
+            "trading_enabled": trading_enabled,
+            "market_order_enabled": market_order_enabled,
+            "rest_max_concurrency": _strict_int(
+                source.get(f"{prefix}REST_MAX_CONCURRENCY"),
+                name=f"{prefix}REST_MAX_CONCURRENCY",
+                default=4,
+                minimum=1,
+                maximum=4,
+            ),
+            "reconcile_interval_seconds": _strict_int(
+                source.get(f"{prefix}RECONCILE_INTERVAL_SECONDS"),
+                name=f"{prefix}RECONCILE_INTERVAL_SECONDS",
+                default=60,
+                minimum=15,
+                maximum=3600,
+            ),
+            "full_reconcile_interval_seconds": _strict_int(
+                source.get(f"{prefix}FULL_RECONCILE_INTERVAL_SECONDS"),
+                name=f"{prefix}FULL_RECONCILE_INTERVAL_SECONDS",
+                default=900,
+                minimum=60,
+                maximum=86400,
+            ),
+            "clock_skew_block_ms": _strict_int(
+                source.get(f"{prefix}CLOCK_SKEW_BLOCK_MS"),
+                name=f"{prefix}CLOCK_SKEW_BLOCK_MS",
+                default=1000,
+                minimum=250,
+                maximum=5000,
+            ),
+            "minimum_notional": _strict_float(
+                source.get(f"{prefix}MINIMUM_NOTIONAL"),
+                name=f"{prefix}MINIMUM_NOTIONAL",
+                default=5.0,
+                minimum=0.01,
+                maximum=1000.0,
+            ),
+        }
+
     if profile_id == "projectx_topstep":
         prefix = "BROKER_RUNNER_PROJECTX_"
         execution_mode = str(source.get(f"{prefix}EXECUTION_MODE") or "dry_run").strip().lower()

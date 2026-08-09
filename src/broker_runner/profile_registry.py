@@ -58,6 +58,15 @@ EXTERNAL_PROFILES = {
         settings_namespace="BROKER_RUNNER_ALPACA_",
         environment="PAPER",
     ),
+    "ccxt_crypto": AdapterProfileDefinition(
+        profile_id="ccxt_crypto",
+        display_name="OKX Demo Spot (CCXT)",
+        plugin_name="ccxt_crypto",
+        source_kind="package",
+        entrypoint="algo_trader_broker_adapter_ccxt_crypto:create_adapter",
+        settings_namespace="BROKER_RUNNER_CCXT_CRYPTO_",
+        environment="PAPER",
+    ),
 }
 
 
@@ -75,6 +84,7 @@ class AdapterProfileRegistry:
         definitions = dict(BUILTIN_PROFILES)
         package_ibkr_entrypoint = discovered.pop("ibkr_paper", None)
         package_alpaca_entrypoint = discovered.pop("alpaca_paper", None)
+        package_ccxt_crypto_entrypoint = discovered.pop("ccxt_crypto", None)
 
         if "ibkr_paper" in enabled_profile_ids:
             provider = str(env.get(IBKR_PAPER_PROVIDER_ENV, "core")).strip().lower()
@@ -111,6 +121,17 @@ class AdapterProfileRegistry:
         elif "alpaca_paper" in enabled_profile_ids:
             definitions["alpaca_paper"] = alpaca_definition
 
+        ccxt_definition = EXTERNAL_PROFILES["ccxt_crypto"]
+        if package_ccxt_crypto_entrypoint:
+            if package_ccxt_crypto_entrypoint != ccxt_definition.entrypoint:
+                raise AdapterProfileError(
+                    "broker_profile_plugin_invalid",
+                    "CCXT Crypto package entry point does not match the allowlist",
+                )
+            definitions["ccxt_crypto"] = ccxt_definition
+        elif "ccxt_crypto" in enabled_profile_ids:
+            definitions["ccxt_crypto"] = ccxt_definition
+
         for profile_id in discovered:
             if profile_id in definitions:
                 raise AdapterProfileError(
@@ -130,7 +151,11 @@ class AdapterProfileRegistry:
                     f"Unknown enabled broker adapter profile: {profile_id}",
                 )
             state = AdapterProfileState(definition=definition)
-            if profile_id == "alpaca_paper" and not package_alpaca_entrypoint:
+            package_available = {
+                "alpaca_paper": package_alpaca_entrypoint,
+                "ccxt_crypto": package_ccxt_crypto_entrypoint,
+            }.get(profile_id, True)
+            if profile_id in EXTERNAL_PROFILES and not package_available:
                 state.installed = False
                 state.configuration_status = "unavailable"
                 state.diagnostic_codes.append("broker_profile_plugin_unavailable")
@@ -168,12 +193,12 @@ class AdapterProfileRegistry:
                 "broker_profile_configuration_invalid",
                 f"Broker adapter profile {profile_id} configuration is invalid",
             )
-        if profile_id == "alpaca_paper" and str(
+        if profile_id in {"alpaca_paper", "ccxt_crypto"} and str(
             self._env.get(ASSET_CAPABILITY_GATE_ENV, "false")
         ).strip().lower() not in {"1", "true", "yes", "on"}:
             raise AdapterProfileError(
                 "broker_asset_capability_gate_required",
-                f"{ASSET_CAPABILITY_GATE_ENV} must be enabled when Alpaca Paper is active",
+                f"{ASSET_CAPABILITY_GATE_ENV} must be enabled for external asset adapters",
             )
         try:
             adapter = load_adapter(

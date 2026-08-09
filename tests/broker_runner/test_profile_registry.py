@@ -65,6 +65,40 @@ def test_registry_knows_uninstalled_alpaca_profile_without_treating_it_as_unknow
     assert state.diagnostic_codes == ["broker_profile_plugin_unavailable"]
 
 
+def test_registry_knows_uninstalled_ccxt_crypto_profile() -> None:
+    registry = AdapterProfileRegistry(("ccxt_crypto",), {}, discovered={})
+
+    state = registry.state("ccxt_crypto")
+    assert state.installed is False
+    assert state.configuration_status == "unavailable"
+    assert state.definition.environment == "PAPER"
+
+
+def test_registry_accepts_only_exact_allowlisted_ccxt_crypto_entrypoint() -> None:
+    registry = AdapterProfileRegistry(
+        ("ccxt_crypto",),
+        {},
+        discovered={
+            "ccxt_crypto": "algo_trader_broker_adapter_ccxt_crypto:create_adapter"
+        },
+    )
+
+    state = registry.state("ccxt_crypto")
+    assert state.installed is True
+    assert state.configuration_status == "valid"
+
+
+def test_registry_rejects_spoofed_ccxt_crypto_entrypoint() -> None:
+    with pytest.raises(AdapterProfileError) as exc_info:
+        AdapterProfileRegistry(
+            ("sim",),
+            {},
+            discovered={"ccxt_crypto": "unreviewed:create_adapter"},
+        )
+
+    assert exc_info.value.code == "broker_profile_plugin_invalid"
+
+
 def test_registry_rejects_unknown_enabled_profile() -> None:
     with pytest.raises(AdapterProfileError) as exc_info:
         AdapterProfileRegistry(("unknown_broker",), {}, discovered={})
