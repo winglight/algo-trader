@@ -13,6 +13,7 @@ from src.server.broker_switch import (
     BrokerAdapterSwitchOrchestrator,
     BrokerSwitchConflict,
     HttpBrokerSwitchControl,
+    _target_probe_blockers,
 )
 
 
@@ -210,6 +211,22 @@ async def test_validate_passes_when_target_and_full_preflight_are_ready() -> Non
         "valid": True,
         "blockers": [],
     }
+
+
+def test_target_probe_preserves_safe_provider_failure_details() -> None:
+    blockers = _target_probe_blockers(
+        {
+            "valid": False,
+            "error": {
+                "code": "broker_connection_error",
+                "message": "OKX Demo load_markets request failed",
+            },
+        }
+    )
+
+    assert [(item.code, item.message) for item in blockers] == [
+        ("broker_connection_error", "OKX Demo load_markets request failed")
+    ]
 
 
 @pytest.mark.asyncio

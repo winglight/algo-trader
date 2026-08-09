@@ -2,6 +2,7 @@ from scripts.env.generate_root_env import (
     _LEGACY_APP_MANAGED_SERVICES,
     _LEGACY_APP_MANAGED_SERVICES_WITH_HYPHEN,
     _apply_legacy_default_migrations,
+    generate_root_env,
 )
 
 
@@ -45,3 +46,28 @@ def test_custom_app_managed_services_is_preserved() -> None:
 
     assert migrated["APP_MANAGED_SERVICES"] == custom_value
     assert migrated["APP_MANAGED_SERVICES"] != _LEGACY_APP_MANAGED_SERVICES
+
+
+def test_legacy_disabled_broker_switch_defaults_follow_the_new_template() -> None:
+    template = {
+        "BROKER_ADAPTER_SWITCH_ENABLED": "true",
+        "BROKER_ADAPTER_SWITCH_GATE_ENABLED": "true",
+        "BROKER_ASSET_CAPABILITY_GATE_ENABLED": "true",
+        "VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED": "true",
+    }
+    current = {key: "false" for key in template}
+
+    migrated = _apply_legacy_default_migrations(template, current)
+
+    assert all(key not in migrated for key in template)
+
+
+def test_new_root_env_enables_the_complete_broker_switch_contract(tmp_path) -> None:
+    output = tmp_path / ".env"
+
+    rendered = generate_root_env(output)
+
+    assert "BROKER_ADAPTER_SWITCH_ENABLED=true" in rendered
+    assert "BROKER_ADAPTER_SWITCH_GATE_ENABLED=true" in rendered
+    assert "BROKER_ASSET_CAPABILITY_GATE_ENABLED=true" in rendered
+    assert "VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=true" in rendered

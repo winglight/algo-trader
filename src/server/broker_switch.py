@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from contextlib import suppress
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping, Sequence
@@ -17,7 +16,6 @@ from ati_shared_sdk.common.broker_switch import (
     BrokerSwitchOperation,
     BrokerSwitchStatus,
     BrokerSwitchStore,
-    BrokerSwitchStoreError,
 )
 
 
@@ -52,11 +50,13 @@ class HttpBrokerSwitchControl:
         watchdog_url: str,
         service_urls: Mapping[str, str],
         timeout: float = 10.0,
+        target_probe_timeout: float = 300.0,
     ) -> None:
         self.broker_runner_url = broker_runner_url.rstrip("/")
         self.watchdog_url = watchdog_url.rstrip("/")
         self.service_urls = {key: value.rstrip("/") for key, value in service_urls.items() if value}
         self.timeout = max(float(timeout), 1.0)
+        self.target_probe_timeout = max(float(target_probe_timeout), self.timeout)
 
     async def _get(self, url: str, **kwargs: Any) -> Any:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -100,7 +100,7 @@ class HttpBrokerSwitchControl:
         return await self._post_json("/broker/provider/flatten", {"confirm": True})
 
     async def validate_target(self, target: str) -> dict[str, Any]:
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with httpx.AsyncClient(timeout=self.target_probe_timeout) as client:
             response = await client.post(
                 f"{self.broker_runner_url}/broker/profiles/{quote(target, safe='')}/validate"
             )
@@ -945,6 +945,11 @@ def _profile_blockers(state: Mapping[str, Any] | None, target: str) -> list[Brok
 
 def _target_probe_blockers(probe: Mapping[str, Any]) -> list[BrokerSwitchBlocker]:
     if not probe.get("valid"):
+        error = probe.get("error")
+        if isinstance(error, Mapping):
+            code = str(error.get("code") or "broker_switch_target_probe_failed")
+            message = str(error.get("message") or "Target broker read-only probe failed")
+            return [_blocker(code, "target-broker", message)]
         return [_blocker("broker_switch_target_probe_failed", "target-broker", "Target broker read-only probe failed")]
     connection = probe.get("connection")
     if not isinstance(connection, Mapping) or not bool(connection.get("connected")):
