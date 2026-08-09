@@ -7,7 +7,7 @@ usage() {
 Usage: scripts/run/backend.sh [--reload|--no-reload] <command> [service...] [uvicorn-args...]
 
 Commands:
-  start [service...]    Start selected services: broker_runner, broker_runner_crypto, market_data, account, orders, risk, strategy, audit, sim, strategy_spec, api
+  start [service...]    Start selected services: broker_runner, market_data, account, orders, risk, strategy, audit, sim, strategy_spec, api
   main                  Start only core services: market_data, account, strategy, audit, sim, strategy_spec, orders, risk, api
   stop                  Stop all backend microservices started via this script
   restart [service]     Stop then start selected services (or a single service)
@@ -23,7 +23,6 @@ Commands:
   audit                 Run only the Audit service (alias: audit_service)
   sim                   Run only the Simulation service (alias: simulation_service)
   strategy_spec         Run only the Strategy Spec service (alias: strategy-spec-service)
-  broker_runner_crypto  Run only the Phase 4 OKX Demo Crypto Paper Runner
   -h, --help            Show this help message
 
 Options:
@@ -122,7 +121,6 @@ RELOAD_ENABLED=0
 
 SERVICE_ORDER=(
   broker_runner
-  broker_runner_crypto
   market_data
   account
   orders
@@ -219,7 +217,7 @@ next_service_restart_backoff_seconds() {
 
 is_service_key() {
   case "$1" in
-    api|broker_runner|broker_runner_crypto|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_spec) return 0 ;;
+    api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_spec) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -248,9 +246,6 @@ canonical_service_key() {
       ;;
     broker_runner_service)
       candidate="broker_runner"
-      ;;
-    broker_runner_crypto_paper|broker_runner_crypto_service)
-      candidate="broker_runner_crypto"
       ;;
   esac
   if is_service_key "$candidate"; then
@@ -383,7 +378,6 @@ get_service_module() {
   case "$1" in
     api) echo "src.server.application:create_app" ;;
     broker_runner) echo "src.broker_runner.application:create_app" ;;
-    broker_runner_crypto) echo "src.broker_runner.application:create_app" ;;
     account) echo "src.account.application:create_app" ;;
     orders) echo "src.orders.application:create_app" ;;
     market_data) echo "src.market_data.application:create_app" ;;
@@ -403,7 +397,6 @@ get_service_default_port() {
   case "$1" in
     api) echo 8000 ;;
     broker_runner) echo 8115 ;;
-    broker_runner_crypto) echo 8125 ;;
     account) echo 8100 ;;
     orders) echo 8101 ;;
     market_data) echo 8102 ;;
@@ -423,7 +416,6 @@ get_service_display_name() {
   case "$1" in
     api) echo "API Gateway" ;;
     broker_runner) echo "Broker Runner Service" ;;
-    broker_runner_crypto) echo "Crypto Paper Broker Runner" ;;
     account) echo "Account Service" ;;
     orders) echo "Orders Service" ;;
     market_data) echo "Market Data Service" ;;
@@ -444,7 +436,6 @@ get_service_default_env() {
   case "$1" in
     api) echo "${project_root}/.env" ;;
     broker_runner) echo "${project_root}/config/broker_runner_service.env" ;;
-    broker_runner_crypto) echo "${project_root}/config/broker_runner_crypto_paper.env" ;;
     account) echo "${project_root}/config/account_service.env" ;;
     orders) echo "${project_root}/config/orders_service.env" ;;
     market_data) echo "${project_root}/config/market_data_service.env" ;;
@@ -465,7 +456,6 @@ get_service_fallback_env() {
   case "$1" in
     api) echo "${project_root}/.env.example" ;;
     broker_runner) echo "${project_root}/config/broker_runner_service.env.example" ;;
-    broker_runner_crypto) echo "${project_root}/config/broker_runner_crypto_paper.env.example" ;;
     account) echo "${project_root}/config/account_service.env.example" ;;
     orders) echo "${project_root}/config/orders_service.env.example" ;;
     market_data) echo "${project_root}/config/market_data_service.env.example" ;;
@@ -496,7 +486,6 @@ get_service_default_log() {
   case "$1" in
     api) log_path="${project_root}/logs/algo_trader_backend/algo_trader_backend.log" ;;
     broker_runner) log_path="${project_root}/logs/broker_runner/broker_runner.log" ;;
-    broker_runner_crypto) log_path="${project_root}/logs/broker_runner_crypto/broker_runner_crypto.log" ;;
     account) log_path="${project_root}/logs/account_service/account_service.log" ;;
     orders) log_path="${project_root}/logs/orders_service/orders_service.log" ;;
     market_data) log_path="${project_root}/logs/market_data_service/market_data_service.log" ;;
@@ -1574,7 +1563,7 @@ start_selected_services_in_background() {
   for key in "${SERVICE_ORDER[@]}"; do
     local should_start=0
     case "$key" in
-      api|broker_runner|broker_runner_crypto|account|orders|market_data|risk|strategy|audit|sim|strategy_spec)
+      api|broker_runner|account|orders|market_data|risk|strategy|audit|sim|strategy_spec)
         if [ "${#requested_services[@]}" -eq 0 ]; then
           should_start=1
         else
@@ -2152,7 +2141,7 @@ fi
 
 need_runtime_tools=1
 case "$command" in
-  api|broker_runner|broker_runner_crypto|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_spec)
+  api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_spec)
     if [ "${1:-}" = "status" ]; then
       need_runtime_tools=0
     fi
@@ -2213,7 +2202,7 @@ case "$command" in
     monitor_services
     exit $?
     ;;
-  api|broker_runner|broker_runner_crypto|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_spec)
+  api|broker_runner|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_spec)
     if [ "${1:-}" = "status" ]; then
       service_status "$command"
       exit $?

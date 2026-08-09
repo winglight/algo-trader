@@ -37,7 +37,7 @@
 2. 只支持 `BTC/USDT`、`ETH/USDT`，只支持 Market、Limit GTC、Cancel。
 3. 同时支持公共行情与私有订单、成交、余额更新；WebSocket 丢失时通过 REST reconciliation 恢复。
 4. 所有价格、数量、余额、手续费和成本以十进制字符串/`Decimal` 处理。
-5. 将 Crypto Runner 与 IBKR/其他 Runner 的服务发现、Redis、secret、限速和故障域完全隔离。
+5. 将 Crypto 作为原有 `broker-runner-service` 的 allowlisted profile 接入，并以 target、account、secret 和限速边界隔离；不新增 Runner 服务。
 6. 完成 adapter certification、故障演练和至少 7 天 Paper soak；整个阶段不具备 Live capability。
 
 ## 4. 非目标
@@ -48,7 +48,7 @@
 - OCO、iceberg、stop、stop-limit、IOC、FOK、post-only、quote-order-quantity。
 - 跨交易所路由、订单拆分、smart order routing 或异常时 fallback。
 - 允许 Workflow、前端或普通 API 传递 CCXT/OKX native params。
-- 复用 IBKR Runner 的 service name、channel prefix、account 或 secret。
+- 新建 Crypto 专用 Runner service、container、port、Watchdog target 或启动脚本逻辑服务。
 - 在本阶段重构 Legacy 股票/期货链路。
 
 ## 5. 统一库和目标环境选择
@@ -115,8 +115,8 @@ executionTargetId = okx-spot-demo-paper-1
 marketDataTargetId = okx-spot-demo-market-1
 riskDomainId = crypto_spot_24x7
 adapterId = ccxt_crypto
-serviceRegistryName = broker-runner-crypto-paper
-redisChannelPrefix = broker_runner.crypto.paper.1
+serviceRegistryName = broker-runner
+redisChannelPrefix = broker_runner
 ```
 
 metadata 来源为 OKX Demo/Public `GET /api/v5/public/instruments?instType=SPOT`、账户可交易 instruments 和 CCXT normalized market。平台 fixture 保存经过规范化的：
@@ -137,10 +137,10 @@ metadata 来源为 OKX Demo/Public `GET /api/v5/public/instruments?instType=SPOT
 
 ## 7. Adapter 结构与文件级范围
 
-建议采用内置、显式 allowlist 的 `ccxt_crypto` adapter，保持 CCXT 依赖仅在该目录导入：
+采用 adapters 仓库中的独立、显式 allowlist 的 `ccxt_crypto` package，保持 CCXT 依赖只存在于该 package：
 
 ```text
-src/broker_adapters/ccxt_crypto/
+adapters/packages/ccxt-crypto/
   __init__.py
   adapter.py
   client.py
@@ -155,18 +155,16 @@ src/broker_adapters/ccxt_crypto/
 
 | 文件/目录 | 设计变更 |
 | --- | --- |
-| `requirements.txt` | 精确增加 `ccxt==4.5.56` |
-| `src/broker_adapters/ccxt_crypto/` | CCXT 封装、mapping、quantizer、stream、reconciliation、fee policy |
+| `adapters/packages/ccxt-crypto/` | 独立 package；精确固定 CCXT，封装 mapping、quantizer、stream、reconciliation、fee policy |
 | `src/broker_runner/profile_registry.py` | allowlist `ccxt_crypto`，environment 固定 `PAPER` |
 | `src/broker_runner/profile_settings.py` | 严格解析 `BROKER_RUNNER_CCXT_CRYPTO_*`，secret 不进入 view |
 | `src/broker_runner/settings.py` | 仅增加 Crypto profile 所需非 secret settings 接缝；不改变 Legacy default |
 | `src/broker_runner/application.py` 或 Phase 2 已有 V2 router | 只做 adapter-neutral V2 绑定，不增加交易所分支 |
 | `config/broker_runner_service.env.example` | 仅非 secret 示例和空 secret 变量 |
-| `config/service_watchdog*.env.example` | 增加独立 Crypto Runner watchdog service |
-| `scripts/env/generate_broker_runner_env.py` | 支持生成专属 Crypto Paper env；不输出 secret 到 stdout |
-| `scripts/run/backend.sh` | 增加 `broker_runner_crypto` 本地逻辑服务、独立 PID/log/port |
-| `docker/Dockerfile.broker_runner` | 安装固定 CCXT；包含 adapter；保留单 adapter 镜像语义 |
-| `docker/docker-compose.yml` | 增加独立 Crypto Paper Runner，默认 profile disabled/unbound |
+| `scripts/env/generate_broker_runner_env.py` | 继续生成原有 Runner env；不输出 secret 到 stdout |
+| `scripts/run/backend.sh` | 保持原有 `broker_runner` 逻辑服务，不新增依赖项 |
+| `docker/Dockerfile.broker_runner` | 在原有 Runner 镜像中安装独立 adapter package |
+| `docker/docker-compose.yml` | 保持单一 `broker-runner-service` 拓扑，不新增容器或依赖 |
 | `tests/broker_runner/` | adapter、profile、V2 mapping、reconciliation、secret redaction 测试 |
 | `tests/fixtures/crypto_spot/` | 审核后的脱敏 OKX instruments/order/trade/balance/WS fixtures |
 | Strategy/Simulation cost fixture | 增加版本化 Crypto Spot fee/slippage policy，不导入 CCXT |
@@ -308,10 +306,10 @@ market:v2:bars:<instrumentId>:<timeframe>
 
 ```text
 BROKER_RUNNER_PROFILE_REGISTRY_ENABLED=true
-BROKER_RUNNER_ENABLED_ADAPTERS=ccxt_crypto
-BROKER_RUNNER_DEFAULT_ADAPTER_ID=ccxt_crypto
-BROKER_RUNNER_SERVICE_REGISTRY_NAME=broker-runner-crypto-paper
-BROKER_RUNNER_EVENT_CHANNEL_PREFIX=broker_runner.crypto.paper.1
+BROKER_RUNNER_ENABLED_ADAPTERS=sim,ccxt_crypto
+BROKER_RUNNER_DEFAULT_ADAPTER_ID=sim
+BROKER_RUNNER_SERVICE_REGISTRY_NAME=broker-runner
+BROKER_RUNNER_EVENT_CHANNEL_PREFIX=broker_runner
 BROKER_RUNNER_CCXT_CRYPTO_EXCHANGE_ID=okx
 BROKER_RUNNER_CCXT_CRYPTO_SANDBOX=true
 BROKER_RUNNER_CCXT_CRYPTO_LIVE=false
@@ -328,7 +326,7 @@ BROKER_RUNNER_CCXT_CRYPTO_CLOCK_SKEW_BLOCK_MS=1000
 BROKER_RUNNER_CCXT_CRYPTO_TRADING_ENABLED=false
 ```
 
-`API_KEY`、`SECRET`、`PASSPHRASE` 只存在于 Crypto Runner 专属 secret store/env，不写数据库、Redis、Workflow、binding snapshot、普通配置 API、日志或前端。profile view 只显示 `configured=true/false` 和 secret fingerprint 的不可逆短摘要；禁止返回长度、前后缀或原值。
+`API_KEY`、`SECRET`、`PASSPHRASE` 只存在于原 Runner 的 `ccxt_crypto` profile 专属 secret namespace/env，不与其他 profile 共用，也不写数据库、Redis、Workflow、binding snapshot、普通配置 API、日志或前端。profile view 只显示 `configured=true/false` 和 secret fingerprint 的不可逆短摘要；禁止返回长度、前后缀或原值。
 
 权限门禁：
 
@@ -344,7 +342,7 @@ Strategy/Spec
   -> OrderIntentV2 + binding snapshot
   -> Orders V2 compiler / risk gate
   -> explicit executionTargetId
-  -> broker-runner-crypto-paper
+  -> broker-runner-service (active profile: ccxt_crypto)
   -> ccxt_crypto adapter
   -> CCXT Pro okx sandbox
   -> OKX Demo Trading (Spot)
@@ -434,7 +432,7 @@ Canary 顺序：
 - WS idle ping、连接限额、断线、漏事件、重复事件、队列溢出。
 - REST `50011`/`50004`/5xx/timeout、clock skew、metadata drift、数据库/Redis 短暂不可用。
 - Runner 重启后先 reconciliation 再 trading-ready。
-- IBKR Runner 与 Crypto Runner 同时运行，验证 service/channel/identifier 隔离。
+- 在原 Runner 中切换 `sim`/既有 profile 与 `ccxt_crypto`，验证 profile、target 和 identifier 隔离且服务拓扑不变。
 
 ### 18.4 回归、性能与 soak
 
@@ -462,13 +460,13 @@ Canary 顺序：
 
 ## 20. 部署与回滚
 
-- 新 Runner 独立 service/container/port/Redis prefix/account，不替换现有 `broker-runner-service`。
-- 首次部署不绑定 deployment、不启用 private/trading。
-- 所有容器 start/stop/restart 通过 service-watchdog action。
+- 只升级现有 `broker-runner-service` 镜像；不得新增 Runner service/container/port/Watchdog target。
+- 首次部署保持当前 active profile，不绑定 Crypto deployment，也不启用 private/trading。
+- 通过现有 profile switch/readiness gate 激活 `ccxt_crypto`；容器操作继续使用原 `broker-runner` Watchdog action。
 - 回滚顺序：关闭新开仓 → 撤销/确认 open orders → 完整 reconciliation → 解除 deployment binding → 关闭 private/public flag → 撤销 Demo key → 由 watchdog 停止 Runner。
 - 不删除 schema、不回滚 Phase 0–3 nullable 字段；保留 order/fill/audit 记录。
 - 如果存在 Demo position，不能直接停服务。先由人工决定用受控卖单归零或保留只读 Runner 管理，随后再次 reconciliation。
-- 回滚 Crypto Runner 不得重启或修改 IBKR Runner。
+- 回滚时先完成 Crypto 对账和解除 binding，再通过原 Runner 的受控 profile switch 恢复先前 profile。
 
 ## 21. 已知风险与缓解
 
@@ -484,7 +482,7 @@ Canary 顺序：
 | fee currency 不同 | 显式 feeCurrency 和新鲜 FX；缺失即 valuation blocked |
 | secret 泄漏 | 专属 secret、结构化 redaction、日志扫描、权限最小化 |
 | 地域/条款限制 | 部署前人工确认运行地区和 OKX Demo Trading 使用条件 |
-| 多 Runner 事件串线 | 独立 service/prefix/target，consumer 校验 target identity |
+| 多 profile 事件串线 | 单一 active profile、组合 target identity、切换前后 reconciliation，consumer 校验 target identity |
 
 ## 22. 人工审核选择项
 
@@ -492,10 +490,10 @@ Canary 顺序：
 
 1. 选择 OKX Demo Trading Spot 作为首个平台，不连接 OKX Production 或其他交易所。
 2. 固定 `ccxt==4.5.56`，升级必须另审。
-3. adapter 最终命名为 `ccxt_crypto`，代码位于 `src/broker_adapters/ccxt_crypto/`。
+3. adapter 最终命名为 `ccxt_crypto`，代码位于 adapters 仓库独立 `packages/ccxt-crypto/`。
 4. 首批仅 BTC/USDT、ETH/USDT；仅 Market、Limit GTC、Cancel。
 5. Market order 使用 base quantity，并固定 `tgtCcy=base_ccy`。
-6. execution/market-data target、service name、Redis prefix 使用第 6 节冻结值。
+6. execution/market-data target 使用第 6 节冻结值；复用原 `broker-runner-service` 和 Redis prefix。
 7. 初始 fee policy 使用 maker 10 bps、taker 15 bps。
 8. canary 账户从 BTC/ETH 零余额开始，任何无法归因余额变化阻止交易。
 9. 私有 WebSocket certification 失败时停在只读，不用 REST polling 降级完成门禁。

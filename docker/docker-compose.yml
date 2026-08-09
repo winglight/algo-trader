@@ -22,7 +22,7 @@ services:
       # to grace_offline when its short-lived runtime lease expires, which also
       # prevents non-bootstrap services from registering in Redis.
       ATI_CLOUD_LICENSE_SYNC_ENABLED: "1"
-      APP_MANAGED_SERVICES: "api|http://backend:8000/healthz|||restart_mode=watchdog;broker-runner|http://broker-runner-service:8115/healthz|||restart_mode=watchdog;broker-runner-crypto-paper|http://broker-runner-crypto-paper:8125/healthz|||restart_mode=watchdog;account|http://account-service:8100/healthz|||restart_mode=watchdog;orders|http://orders-service:8101/healthz|||restart_mode=watchdog;market-data|http://market-data-service:8102/healthz|||restart_mode=watchdog;risk|http://risk-service:8103/healthz|||restart_mode=watchdog;strategy|http://strategy-service:8104/healthz|||restart_mode=watchdog;simulation|http://simulation-service:8111/healthz|||restart_mode=watchdog;audit|http://audit-service:8109/healthz|||restart_mode=watchdog;strategy-spec|http://strategy-spec-service:8114/healthz|||restart_mode=watchdog"
+      APP_MANAGED_SERVICES: "api|http://backend:8000/healthz|||restart_mode=watchdog;broker-runner|http://broker-runner-service:8115/healthz|||restart_mode=watchdog;account|http://account-service:8100/healthz|||restart_mode=watchdog;orders|http://orders-service:8101/healthz|||restart_mode=watchdog;market-data|http://market-data-service:8102/healthz|||restart_mode=watchdog;risk|http://risk-service:8103/healthz|||restart_mode=watchdog;strategy|http://strategy-service:8104/healthz|||restart_mode=watchdog;simulation|http://simulation-service:8111/healthz|||restart_mode=watchdog;audit|http://audit-service:8109/healthz|||restart_mode=watchdog;strategy-spec|http://strategy-spec-service:8114/healthz|||restart_mode=watchdog"
       SERVICE_WATCHDOG_URL: http://service-watchdog:8110
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       OPTIONAL_DISCOVERY_SERVICES: audit,simulation,strategy-spec
@@ -58,39 +58,6 @@ services:
     networks:
       default:
         ipv4_address: 172.21.0.35
-
-  # Phase 4 Crypto Paper Runner. All exchange/network/trading flags are false
-  # in the committed example; credentials are injected separately after review.
-  broker-runner-crypto-paper:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.broker_runner
-      additional_contexts: *ati-shared-sdk-build-contexts
-    container_name: algo-trader-broker-runner-crypto-paper
-    ports:
-      - "8125:8125"
-    volumes:
-      - ../:/app
-      - *ati-shared-sdk-volume
-    env_file:
-      - path: ../config/broker_runner_crypto_paper.env.example
-      - path: ../config/broker_runner_crypto_paper.env
-        required: false
-    environment:
-      BROKER_RUNNER_SERVICE_REGISTRY_HOST: broker-runner-crypto-paper
-      BROKER_RUNNER_PORT: "8125"
-      REDIS_URL: redis://redis:6379/0
-    command: ["./scripts/run/backend.sh", "--no-reload", "broker_runner_crypto"]
-    healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8125/healthz', timeout=3).read()"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
-      start_period: 10s
-    restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.36
 
   # Account service
   account-service:
@@ -325,8 +292,6 @@ services:
     restart: unless-stopped
     depends_on:
       backend:
-        condition: service_started
-      broker-runner-crypto-paper:
         condition: service_started
       account-service:
         condition: service_started

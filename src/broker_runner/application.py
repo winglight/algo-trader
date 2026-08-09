@@ -470,11 +470,20 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             connection_payload = dataclass_to_payload(
                 candidate.connection_state_snapshot()
             )
-            open_orders = await candidate.request_open_orders()
-            positions = await candidate.get_positions()
+            private_reads_enabled = _profile_private_reads_enabled(manifest_payload)
+            if private_reads_enabled:
+                open_orders = await candidate.request_open_orders()
+                positions = await candidate.get_positions()
+            else:
+                # An inactive, no-I/O profile can be staged for public-data
+                # certification without pretending that account state was
+                # verified. The switch response exposes this distinction.
+                open_orders = []
+                positions = []
             return {
                 "profile_id": profile_id,
                 "valid": True,
+                "private_state_verified": private_reads_enabled,
                 "manifest": {
                     "adapter_id": manifest_payload.get("adapter_id"),
                     "protocol_version": manifest_payload.get("protocol_version"),
@@ -1049,6 +1058,16 @@ def _public_capabilities(value: Any) -> dict[str, Any] | None:
         for key, item in value.items()
         if str(key).strip().lower() != "native"
     }
+
+
+def _profile_private_reads_enabled(manifest: Mapping[str, Any]) -> bool:
+    """Return false only when a profile explicitly declares private reads disabled."""
+
+    capabilities = manifest.get("capabilities")
+    native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
+    return not (
+        isinstance(native, Mapping) and native.get("privateReadEnabled") is False
+    )
 
 
 def _market_kwargs(payload: Mapping[str, Any]) -> dict[str, Any]:

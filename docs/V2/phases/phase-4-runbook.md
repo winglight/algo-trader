@@ -4,11 +4,11 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | `UNDER_REVIEW` |
+| 状态 | `APPROVED_FOR_DEVELOPMENT` |
 | 适用环境 | OKX Demo Trading Spot only |
 | 适用资产 | BTC/USDT、ETH/USDT Spot |
 | 设计文档 | `docs/V2/phases/phase-4-design.md` |
-| 当前授权 | 仅审核 runbook；未授权实现、凭据、部署或订单 mutation |
+| 当前授权 | 代码实现；未授权凭据、联网、部署或订单 mutation |
 
 本 runbook 中带有“人工门禁”的动作，必须在执行记录中填写操作者、UTC 时间、证据位置和结论。不得因为测试通过而自动执行下一阶段。
 
@@ -19,14 +19,14 @@ adapterId             = ccxt_crypto
 executionTargetId     = okx-spot-demo-paper-1
 marketDataTargetId    = okx-spot-demo-market-1
 riskDomainId          = crypto_spot_24x7
-serviceRegistryName   = broker-runner-crypto-paper
-redisChannelPrefix    = broker_runner.crypto.paper.1
-localPort             = 8125
-containerName         = algo-trader-broker-runner-crypto-paper
-watchdogService       = broker-runner-crypto-paper
+serviceRegistryName   = broker-runner
+redisChannelPrefix    = broker_runner
+localPort             = 8115
+containerName         = algo-trader-broker-runner
+watchdogService       = broker-runner
 ```
 
-Crypto Runner 必须和 `broker-runner-service` 使用不同端口、service name、container、PID/log、Redis prefix、active adapter key 和 secret。
+Crypto 通过原有 `broker-runner-service` 的 `ccxt_crypto` profile 运行。不得新增 Runner port、service、container、PID/log、Watchdog target 或其他服务依赖；隔离边界由 active profile、组合 target identity、account、secret namespace 和 adapter limiter 提供。
 
 ## 3. 前置条件
 
@@ -40,26 +40,26 @@ Crypto Runner 必须和 `broker-runner-service` 使用不同端口、service nam
 - 专属 OKX Demo Trading account 已建立并固定 Spot mode；BTC/ETH 初始 total 为零，没有 OKB 或其他未批准资产，所有 liabilities 为零。
 - 专属 Demo API key/secret/passphrase 已确认读取和 Spot trade 权限；withdraw/transfer/margin/borrow 不可用。
 - 运行地区、网络出口和 OKX Demo Trading 使用条件已经人工确认。
-- service-watchdog 已配置 `broker-runner-crypto-paper` action；业务服务没有 Docker socket/API 权限。
+- service-watchdog 原有 `broker-runner` action 正常；业务服务没有 Docker socket/API 权限。
 - Legacy IBKR/Sim characterization 和 Phase 0–3 回归通过。
 
 ## 4. 配置清单
 
 ### 4.1 非 secret 配置
 
-实现后以 `config/broker_runner_crypto_paper.env.example` 为模板生成本地私有文件 `config/broker_runner_crypto_paper.env`。示例文件只能包含空 secret：
+继续使用 `config/broker_runner_service.env.example` 和本地 `config/broker_runner_service.env`。不要创建第二份 Runner env。示例文件只能包含空 secret：
 
 ```text
-BROKER_RUNNER_APP_NAME=Crypto Paper Broker Runner
+BROKER_RUNNER_APP_NAME=Broker Runner Service
 BROKER_RUNNER_HOST=127.0.0.1
-BROKER_RUNNER_PORT=8125
+BROKER_RUNNER_PORT=8115
 BROKER_RUNNER_PROFILE_REGISTRY_ENABLED=true
-BROKER_RUNNER_ENABLED_ADAPTERS=ccxt_crypto
-BROKER_RUNNER_DEFAULT_ADAPTER_ID=ccxt_crypto
-BROKER_RUNNER_ACTIVE_ADAPTER_REDIS_KEY=broker_runner:crypto:paper:1:active_adapter_id
-BROKER_RUNNER_EVENT_CHANNEL_PREFIX=broker_runner.crypto.paper.1
-BROKER_RUNNER_SERVICE_REGISTRY_NAME=broker-runner-crypto-paper
-BROKER_RUNNER_SERVICE_REGISTRY_PORT=8125
+BROKER_RUNNER_ENABLED_ADAPTERS=sim,ccxt_crypto
+BROKER_RUNNER_DEFAULT_ADAPTER_ID=sim
+BROKER_RUNNER_ACTIVE_ADAPTER_REDIS_KEY=broker_runner:active_adapter_id
+BROKER_RUNNER_EVENT_CHANNEL_PREFIX=broker_runner
+BROKER_RUNNER_SERVICE_REGISTRY_NAME=broker-runner
+BROKER_RUNNER_SERVICE_REGISTRY_PORT=8115
 BROKER_RUNNER_CCXT_CRYPTO_EXCHANGE_ID=okx
 BROKER_RUNNER_CCXT_CRYPTO_SANDBOX=true
 BROKER_RUNNER_CCXT_CRYPTO_LIVE=false
@@ -78,7 +78,7 @@ BROKER_RUNNER_CCXT_CRYPTO_MARKET_ORDER_ENABLED=false
 
 ### 4.2 Secret
 
-只在 Runner 专属 secret store/env 注入：
+只在原 Runner 的 `ccxt_crypto` profile 专属 secret namespace/env 注入：
 
 ```text
 BROKER_RUNNER_CCXT_CRYPTO_API_KEY
@@ -90,10 +90,61 @@ BROKER_RUNNER_CCXT_CRYPTO_PASSPHRASE
 
 - 写入 git tracked `.env`、数据库配置、Redis、Workflow 或 deployment payload。
 - 在命令行参数、shell history、日志、exception detail、health/profile API 中显示。
-- 与 OKX Production、IBKR、Alpaca 或其他 Runner 共用。
+- 与 OKX Production、IBKR、Alpaca 或其他 profile 共用。
 - 把 signed request/query 或 CCXT verbose raw payload写入日志。
 
 Secret rotation 后记录不可逆 fingerprint 变化，重启 Runner 并完成 full reconciliation；不得直接恢复 trading-ready。
+
+### 4.3 OKX Demo 凭据准备
+
+1. 登录 OKX，进入 **Trade → Demo Trading → Personal Center → Demo Trading API**，创建 Demo API key；不得使用 Production key。
+2. 账户模式设为 Spot。首个 private-read gate 只授予 `Read`；到 Limit canary 人工门禁后才增加 `Trade`。永不授予 `Withdraw`。
+3. 保存 API key、secret 和创建时填写的 passphrase；passphrase 丢失时创建新 key，不尝试恢复。
+4. 推荐绑定部署出口 IP。确认 Demo 账户 BTC/ETH 为零、无 OKB/其他非零资产、liability 为零。
+5. OKX Demo private request 必须携带 `x-simulated-trading: 1`；本 adapter 通过 `set_sandbox_mode(True)` 自动设置并在任何 I/O 前验证，运维人员不得手工覆盖 URL/header。
+
+OKX 官方说明见 [API guide](https://www.okx.com/docs-v5/en/)；CCXT 要求 sandbox mode 必须是 exchange 创建后的第一个调用，见 [CCXT Manual](https://github.com/ccxt/ccxt/wiki/Manual#testnets-and-sandbox-environments)。
+
+### 4.4 原 Runner 配置步骤
+
+修改 gitignored 的 `config/broker_runner_service.env`，不要创建 `broker_runner_crypto_paper.env`。保留当前 profile，并把 `ccxt_crypto` 加到 allowlist；首次部署仍以当前 profile 为默认：
+
+```text
+BROKER_RUNNER_PROFILE_REGISTRY_ENABLED=true
+BROKER_RUNNER_ENABLED_ADAPTERS=<current-profile-id>,sim,ccxt_crypto
+BROKER_RUNNER_DEFAULT_ADAPTER_ID=<current-profile-id>
+BROKER_RUNNER_ACTIVE_ADAPTER_REDIS_KEY=broker_runner:active_adapter_id
+
+BROKER_RUNNER_CCXT_CRYPTO_EXCHANGE_ID=okx
+BROKER_RUNNER_CCXT_CRYPTO_SANDBOX=true
+BROKER_RUNNER_CCXT_CRYPTO_LIVE=false
+BROKER_RUNNER_CCXT_CRYPTO_ALLOWED_SYMBOLS=BTC/USDT,ETH/USDT
+BROKER_RUNNER_CCXT_CRYPTO_EXECUTION_TARGET_ID=okx-spot-demo-paper-1
+BROKER_RUNNER_CCXT_CRYPTO_MARKET_DATA_TARGET_ID=okx-spot-demo-market-1
+BROKER_RUNNER_CCXT_CRYPTO_PUBLIC_DATA_ENABLED=false
+BROKER_RUNNER_CCXT_CRYPTO_PRIVATE_READ_ENABLED=false
+BROKER_RUNNER_CCXT_CRYPTO_TRADING_ENABLED=false
+BROKER_RUNNER_CCXT_CRYPTO_MARKET_ORDER_ENABLED=false
+```
+
+如果当前是内置 IBKR profile，`<current-profile-id>` 使用 `ibkr_paper`，并保留 `BROKER_RUNNER_IBKR_PAPER_PROVIDER=core`。去重后的 enabled list 不得包含空值或重复 profile。
+
+在 root `.env` 中开启现有受控切换控制面，但仍保持交易门禁关闭：
+
+```text
+BROKER_ADAPTER_SWITCH_ENABLED=true
+BROKER_ASSET_CAPABILITY_GATE_ENABLED=true
+```
+
+到 Gate B 才在 `config/broker_runner_service.env` 的本地私有副本或部署 secret 注入层中设置下列值，并把文件权限限制为仅部署用户可读：
+
+```text
+BROKER_RUNNER_CCXT_CRYPTO_API_KEY=<OKX Demo API key>
+BROKER_RUNNER_CCXT_CRYPTO_SECRET=<OKX Demo secret>
+BROKER_RUNNER_CCXT_CRYPTO_PASSPHRASE=<OKX Demo passphrase>
+```
+
+不得把真实值写入 `.env.example`、命令行、Compose YAML、截图或审核记录。
 
 ## 5. Schema 与数据验证
 
@@ -160,26 +211,26 @@ pytest -q
 - 镜像内只存在审核的 CCXT 版本。
 - 无 OKX Production URL override 或 secret 被烘焙进镜像。
 - `ccxt_crypto` 未显式 enable 时不会成为 active adapter。
-- IBKR/Sim Runner 镜像和默认 profile 行为不变。
+- 原 Runner 默认 active profile、service identity 和依赖拓扑不变。
 
 ## 7. 本地启动、停止和健康检查
 
-实现阶段为 `scripts/run/backend.sh` 增加独立逻辑服务 `broker_runner_crypto`。预期命令：
+使用原有 `broker_runner` 逻辑服务。切换 `ccxt_crypto` 必须走现有 profile switch/readiness gate，不能通过启动第二个进程实现：
 
 ```bash
-./scripts/run/backend.sh start broker_runner_crypto
-./scripts/run/backend.sh status broker_runner_crypto
-curl -fsS http://127.0.0.1:8125/healthz
-curl -fsS http://127.0.0.1:8125/broker/manifest
-curl -fsS http://127.0.0.1:8125/broker/capabilities
-curl -fsS http://127.0.0.1:8125/broker/connection
-./scripts/run/backend.sh stop broker_runner_crypto
+./scripts/run/backend.sh start broker_runner
+./scripts/run/backend.sh status broker_runner
+curl -fsS http://127.0.0.1:8115/healthz
+curl -fsS http://127.0.0.1:8115/broker/manifest
+curl -fsS http://127.0.0.1:8115/broker/capabilities
+curl -fsS http://127.0.0.1:8115/broker/connection
+./scripts/run/backend.sh stop broker_runner
 ```
 
 预期日志：
 
 ```text
-logs/broker_runner_crypto/broker_runner_crypto.log
+logs/broker_runner/broker_runner.log
 ```
 
 健康状态分层：
@@ -200,27 +251,68 @@ logs/broker_runner_crypto/broker_runner_crypto.log
 容器服务固定：
 
 ```text
-service: broker-runner-crypto-paper
-container: algo-trader-broker-runner-crypto-paper
-health: http://broker-runner-crypto-paper:8125/healthz
-watchdog action: /watchdog/actions/services/broker-runner-crypto-paper/{start|stop|restart}
+service: broker-runner-service
+container: algo-trader-broker-runner
+health: http://broker-runner-service:8115/healthz
+watchdog action: /watchdog/actions/services/broker-runner/{start|stop|restart}
 ```
 
 只能通过 service-watchdog 执行容器操作。例如，经人工批准后：
 
 ```bash
 curl -fsS -X POST \
-  http://service-watchdog:8110/watchdog/actions/services/broker-runner-crypto-paper/restart
+  http://service-watchdog:8110/watchdog/actions/services/broker-runner/restart
 ```
 
-禁止 backend、Orders、Market Data、adapter 或运维脚本直接调用 Docker API/CLI。Crypto Runner restart action 不得匹配或重启 `broker-runner-service`。
+禁止 backend、Orders、Market Data、adapter 或运维脚本直接调用 Docker API/CLI。不得注册第二个 Crypto Runner restart action。
+
+部署前先确认原栈依赖可用，尤其是外部 `stack` network、Redis、backend、service-watchdog，以及当前 active profile 自身依赖。Redis/license 不可用时 Watchdog 会按现有策略停止非 bootstrap 服务，此时不得继续 profile 切换。
+
+只构建并重建原 Runner：
+
+```bash
+docker compose -f docker/docker-compose.yml config --quiet
+docker compose -f docker/docker-compose.yml build broker-runner-service
+docker compose -f docker/docker-compose.yml up -d --no-deps broker-runner-service
+curl -fsS http://127.0.0.1:8115/healthz
+curl -fsS http://127.0.0.1:8115/broker/profiles
+```
+
+确认当前 profile 仍然 active、`ccxt_crypto` 显示 `installed=true/configured=true`、四个 Crypto flag 均为 false。随后通过 API Gateway 只读验证目标：
+
+```bash
+curl -fsS -X POST \
+  http://127.0.0.1:8000/runtime/broker-adapters/ccxt_crypto/validate
+```
+
+Gate B 前响应必须为 `valid=true`、`private_state_verified=false`；这只证明 profile 可加载且没有触发交易所 I/O，不代表私有账户已经验证。Gate B 开启 private read 后重新验证，响应才应为 `private_state_verified=true`。
+
+只有在当前 profile 无 working order/position、Redis/license/Watchdog 正常且审核人批准切换后，才能执行受控 activation；该调用会复用并重启原 Runner，不创建新容器：
+
+```bash
+curl -fsS -X POST \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: <unique-reviewed-operation-id>' \
+  -d '{}' \
+  http://127.0.0.1:8000/runtime/broker-adapters/ccxt_crypto/activate
+```
+
+activation 完成后验证：
+
+```bash
+curl -fsS http://127.0.0.1:8115/broker/manifest
+curl -fsS http://127.0.0.1:8115/broker/capabilities
+curl -fsS http://127.0.0.1:8115/broker/connection
+```
+
+此时 flags 仍全关闭，connection state 应为 `installed`，不会访问 OKX。按 Gate A 将 `PUBLIC_DATA_ENABLED=true` 后，使用现有 `broker-runner` Watchdog restart action 重启，再调用 `/broker/v2/market-metadata` 并验证 public readiness；按 Gate B 注入 Demo 三元凭据、设置 `PRIVATE_READ_ENABLED=true` 后再次重启并完成 reconciliation。`TRADING_ENABLED` 和 `MARKET_ORDER_ENABLED` 只能分别在 Gate D/F 的独立人工批准后开启。
 
 首次部署：
 
-1. 部署独立 Runner，所有 Crypto flags 为 false，无 deployment binding。
-2. 验证 process health、manifest、profile identity、service registration 和 Redis prefix。
-3. 确认 IBKR Runner health、service registration、event lag 不受影响。
-4. 进入公共行情门禁。
+1. 升级原 Runner 镜像，保持当前 active profile，所有 Crypto flags 为 false且无 Crypto deployment binding。
+2. 验证原 service/container/port、现有依赖服务和当前 profile health 不变。
+3. 通过现有受控 profile switch 选择 `ccxt_crypto`，验证 manifest、target identity 和 readiness。
+4. 进入公共行情门禁；失败时切回先前 profile，不启动第二个 Runner。
 
 ## 9. 接口、Redis 和日志验证
 
@@ -236,15 +328,13 @@ curl -fsS -X POST \
 
 ### 9.2 Redis channel/key
 
-预期专属 channel：
+继续使用原 Runner channel；Crypto 事件必须在 payload/identity 中携带 `okx-spot-demo-paper-1`，consumer 不得只靠 channel 判断 broker：
 
 ```text
-broker_runner.crypto.paper.1.v2.order_updates
-broker_runner.crypto.paper.1.v2.fills
-broker_runner.crypto.paper.1.v2.balances
-broker_runner.crypto.paper.1.v2.positions
-broker_runner.crypto.paper.1.connection_state
-broker_runner.crypto.paper.1.reconciliation
+broker_runner.trade_updates
+broker_runner.position_snapshots
+broker_runner.account_summaries
+broker_runner.connection_state
 ```
 
 公共行情：
@@ -264,7 +354,7 @@ broker:reconciliation:okx-spot-demo-paper-1:cursor
 broker:reconciliation:okx-spot-demo-paper-1:generation
 ```
 
-验证任何 Crypto private event 都没有进入 Legacy `broker_runner.*` channel；任何 IBKR event 也没有进入 Crypto prefix。
+验证切换后不存在旧 profile 的继续发布；每个 Crypto order/fill/reconciliation 事件都以组合 target identity 去重。切换回先前 profile 前必须停止 Crypto stream 并完成 reconciliation。
 
 ### 9.3 日志
 
@@ -382,7 +472,7 @@ Phase 4 完成要求 unknown order、unexplained fill/position/balance drift、s
 - `50011` 持续、WS connection/control-message 限额逼近、WS queue drop、私有流无法恢复。
 - UNKNOWN order 未在规定窗口内解释。
 - 任一 unexplained order/fill/balance/position。
-- 跨 Runner channel/identifier 污染。
+- 跨 profile generation/identifier 污染。
 - database/Redis 不可用导致幂等或 reconciliation 无法证明。
 
 ## 12. 关键指标与建议告警
@@ -457,8 +547,8 @@ Phase 4 完成要求 unknown order、unexplained fill/position/balance drift、s
 5. 解除 canary deployment 的 execution/market-data/risk binding。
 6. `PRIVATE_READ_ENABLED=false`，必要时保留公共行情诊断。
 7. 撤销 Demo API key。
-8. 通过 service-watchdog 停止 `broker-runner-crypto-paper`。
-9. 验证 IBKR/Sim Runner health 和 channels 未变化。
+8. 通过原 Runner 的受控 profile switch 恢复先前 profile；如需容器重启，只调用现有 `broker-runner` Watchdog action。
+9. 验证原 service/container/port、依赖服务和恢复后的 profile health 正常。
 
 ### 14.2 回滚后数据
 

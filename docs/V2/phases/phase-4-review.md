@@ -23,7 +23,7 @@ exceptions: []
 - 不得实现或安装 CCXT adapter。
 - 不得接收、查看或配置任何 OKX Production/Demo API key、secret 或 passphrase。
 - 不得启用公共/私有 exchange 连接。
-- 不得部署 Crypto Runner。
+- 不得部署或切换到 `ccxt_crypto` profile。
 - 不得提交 Demo/Paper 或 Production 订单。
 
 ## 2. 提交审核的材料
@@ -61,7 +61,7 @@ rebaseConfirmedAtUtc: 2026-08-09T10:09:55Z
 | 4 | 首批仅 BTC/USDT、ETH/USDT Spot | APPROVED |
 | 5 | 仅 Market、Limit GTC、Cancel；禁用 margin/withdraw/transfer | APPROVED |
 | 6 | Market quantity 固定为 base quantity，并固定 `tgtCcy=base_ccy` | APPROVED |
-| 7 | 使用独立 service/target/Redis/account/secret 边界 | APPROVED |
+| 7 | 复用原 `broker-runner-service`；使用独立 target/account/secret/rate-limit 边界 | APPROVED（按用户复审修订） |
 | 8 | maker/taker 初始 cost policy 分别为 10/15 bps | APPROVED |
 | 9 | canary 账户 BTC/ETH 从零余额开始，drift fail closed | APPROVED |
 | 10 | private WS certification 失败时停在只读，不以 REST polling 降级 | APPROVED |
