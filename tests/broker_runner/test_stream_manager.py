@@ -30,6 +30,8 @@ async def test_stream_manager_retries_with_same_stream_channel() -> None:
         adapter_id="test",
         channel_prefix="broker_runner",
         publisher=publisher,  # type: ignore[arg-type]
+        execution_target_id="execution-target-1",
+        market_data_target_id="market-data-target-1",
     )
     attempts = 0
 
@@ -60,4 +62,6 @@ async def test_stream_manager_retries_with_same_stream_channel() -> None:
     assert channel == handle.channel
     assert envelope["stream_id"] == handle.stream_id
     assert envelope["sequence"] == 1
+    assert envelope["executionTargetId"] == "execution-target-1"
+    assert envelope["marketDataTargetId"] == "market-data-target-1"
     assert envelope["payload"] == {"value": 2}

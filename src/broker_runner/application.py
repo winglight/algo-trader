@@ -88,6 +88,22 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail="Broker adapter is not initialized")
         return adapter
 
+    def _active_target_identity() -> dict[str, str]:
+        active = _active_adapter()
+        capabilities = active.capabilities()
+        native = getattr(capabilities, "native", None)
+        if not isinstance(native, Mapping):
+            return {}
+        identity: dict[str, str] = {}
+        for source, target in (
+            ("executionTargetId", "executionTargetId"),
+            ("marketDataTargetId", "marketDataTargetId"),
+        ):
+            value = str(native.get(source) or "").strip()
+            if value:
+                identity[target] = value
+        return identity
+
     redis_settings = settings.redis_settings()
     if redis_settings is not None:
         redis_manager = RedisClientManager(redis_settings)
@@ -95,7 +111,13 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     async def _publish(channel_name: str, payload: Mapping[str, Any]) -> None:
         if publisher is not None:
-            await publisher.publish(f"{settings.event_channel_prefix}.{channel_name}", payload)
+            event_payload = dict(payload)
+            event_payload.setdefault("adapterId", _active_adapter().adapter_id)
+            for key, value in _active_target_identity().items():
+                event_payload.setdefault(key, value)
+            await publisher.publish(
+                f"{settings.event_channel_prefix}.{channel_name}", event_payload
+            )
 
     async def _handle_trade_update(update: Any) -> None:
         active = _active_adapter()
@@ -292,6 +314,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             adapter_id=active_adapter.adapter_id,
             channel_prefix=settings.event_channel_prefix,
             publisher=publisher,
+            execution_target_id=_active_target_identity().get("executionTargetId"),
+            market_data_target_id=_active_target_identity().get("marketDataTargetId"),
         )
         app.state.adapter = active_adapter
         app.state.profile_registry = profile_registry
