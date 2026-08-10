@@ -380,6 +380,17 @@ broker.crypto.rate_limited
 
 日志扫描必须证明不存在 API key、secret、passphrase、signature、signed query、认证 header 或完整 account id。
 
+对每个 gate/soak 使用该窗口的准确 UTC 起点导出日志，并把日志流传给独立审计器。审计器从权限为 `0600` 的 Runner 专属 env 读取凭据，仅做内存中的字面值比较，不输出 secret：
+
+```bash
+docker logs --since <gate-started-at-utc> algo-trader-broker-runner 2>&1 | \
+  python scripts/validation/phase4_log_audit.py \
+    --expected-mutations 0 \
+    --output logs/phase4/<run-id>/log-audit.json
+```
+
+Gate A/B 必须得到 `decision=PASS`、secret/header/signature/anomaly/mutation count 全为零。WS iterator retry 单独计数，由公共流连续记录器证明是否在 freshness/gap 预算内恢复，不能仅凭 retry count 判通过或失败。
+
 ## 10. Canary 执行步骤
 
 ### Gate A：公共行情只读
