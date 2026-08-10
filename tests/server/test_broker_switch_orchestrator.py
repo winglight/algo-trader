@@ -229,6 +229,20 @@ def test_target_probe_preserves_safe_provider_failure_details() -> None:
     ]
 
 
+def test_target_probe_does_not_block_non_zero_asset_holdings() -> None:
+    blockers = _target_probe_blockers(
+        {
+            "valid": True,
+            "manifest": {"adapter_id": "any", "protocol_version": "1.0"},
+            "connection": {"connected": True},
+            "open_orders": [],
+            "positions": [{"symbol": "BTC/USDT", "position": 1}],
+        }
+    )
+
+    assert blockers == []
+
+
 @pytest.mark.asyncio
 async def test_switch_success_is_serialized_and_releases_gate() -> None:
     store, control, events = _Store(), _Control(), []
@@ -426,7 +440,7 @@ async def test_execution_mode_manual_intervention_keeps_gate_until_controlled_re
 @pytest.mark.asyncio
 async def test_preflight_blocker_never_writes_selection_or_restarts() -> None:
     blocker = BrokerSwitchBlocker(
-        code="broker_switch_positions_present", source="account", message="position"
+        code="broker_switch_strategy_running", source="strategy", message="running"
     )
     store, control = _Store(), _Control(blockers=[blocker])
     orchestrator = BrokerAdapterSwitchOrchestrator(store=store, control=control)
@@ -461,7 +475,7 @@ async def test_first_switch_initializes_missing_selection_from_active_profile() 
 
 
 @pytest.mark.asyncio
-async def test_authorized_current_position_override_keeps_other_blockers() -> None:
+async def test_current_position_holdings_do_not_require_an_override() -> None:
     current_position = BrokerSwitchBlocker(
         code="broker_switch_positions_present",
         source="current-broker",
@@ -483,13 +497,13 @@ async def test_authorized_current_position_override_keeps_other_blockers() -> No
         actor="test",
         correlation_id="corr-position-override",
         authorized_overrides=("current_positions",),
-        override_reason="market closed; approved switch test",
+        override_reason="legacy position override",
     )
     terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
 
     assert terminal.status is BrokerSwitchStatus.COMPLETED
-    assert terminal.authorized_overrides == ["current_positions"]
-    assert terminal.override_reason == "market closed; approved switch test"
+    assert terminal.authorized_overrides == []
+    assert terminal.override_reason is None
 
 
 @pytest.mark.asyncio

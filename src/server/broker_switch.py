@@ -132,21 +132,16 @@ class HttpBrokerSwitchControl:
             ready = await self._get(f"{self.broker_runner_url}/readyz")
             manifest = await self._get(f"{self.broker_runner_url}/broker/manifest")
             open_orders = await self._get(f"{self.broker_runner_url}/broker/orders/open")
-            positions = await self._get(
-                f"{self.broker_runner_url}/broker/account/positions"
-            )
             if str(manifest.get("adapter_id") or "") != expected_adapter:
                 blockers.append(_blocker("broker_switch_manifest_mismatch", "broker-runner", "Current broker manifest does not match selection"))
             if str(ready.get("status") or "") != "ready":
                 blockers.append(_blocker("broker_switch_current_not_ready", "broker-runner", "Current broker is not ready"))
             blockers.extend(_order_blockers(open_orders, source="current-broker"))
-            blockers.extend(_position_blockers(positions, source="current-broker"))
         except Exception:
             blockers.append(_blocker("broker_switch_preflight_unavailable", "broker-runner", "Current broker preflight is unavailable"))
 
         service_checks = (
             self._orders_blockers(),
-            self._account_blockers(),
             self._strategy_blockers(),
             self._deployment_blockers(),
             self._health_blockers("risk"),
@@ -166,10 +161,6 @@ class HttpBrokerSwitchControl:
             params=[("status", status) for status in ACTIVE_ORDER_STATUSES] + [("page_size", "1")],
         )
         return [_blocker("broker_switch_open_orders_present", "orders", "Orders database contains active orders", {"count": int(payload.get("total") or 0)})] if int(payload.get("total") or 0) else []
-
-    async def _account_blockers(self) -> list[BrokerSwitchBlocker]:
-        payload = await self._get(f"{self.service_urls['account']}/positions", params={"refresh": "true"})
-        return _position_blockers(payload.get("positions", payload), source="account")
 
     async def _strategy_blockers(self) -> list[BrokerSwitchBlocker]:
         payload = await self._get(f"{self.service_urls['strategy']}/strategies", params={"compact": "true"})
@@ -602,7 +593,11 @@ class BrokerAdapterSwitchOrchestrator:
                 )
             )
         if current:
-            blockers.extend(await self.control.current_preflight(current))
+            blockers.extend(
+                _without_position_blockers(
+                    await self.control.current_preflight(current)
+                )
+            )
         else:
             blockers.append(
                 _blocker(
@@ -729,6 +724,9 @@ class BrokerAdapterSwitchOrchestrator:
         if not previous:
             profiles = await self.control.profiles()
             previous = str(profiles.get("active_profile_id") or "")
+        effective_overrides = [
+            item for item in authorized_overrides if item != "current_positions"
+        ]
         operation = BrokerSwitchOperation.create(
             operation_id=f"bsw_{uuid4().hex}",
             previous_adapter_id=previous,
@@ -736,8 +734,8 @@ class BrokerAdapterSwitchOrchestrator:
             actor=actor,
             correlation_id=correlation_id,
             idempotency_key=idempotency_key,
-            authorized_overrides=list(authorized_overrides),
-            override_reason=override_reason,
+            authorized_overrides=effective_overrides,
+            override_reason=override_reason if effective_overrides else None,
         )
         created, existing_id, existing_target = await self.store.claim_idempotency(idempotency_key, target, operation.operation_id)
         if not created:
@@ -809,16 +807,7 @@ class BrokerAdapterSwitchOrchestrator:
             current_blockers = await self.control.current_preflight(
                 operation.previous_adapter_id
             )
-            if "current_positions" in operation.authorized_overrides:
-                current_blockers = [
-                    blocker
-                    for blocker in current_blockers
-                    if not (
-                        blocker.code == "broker_switch_positions_present"
-                        and blocker.source in {"current-broker", "account"}
-                    )
-                ]
-            blockers.extend(current_blockers)
+            blockers.extend(_without_position_blockers(current_blockers))
             probe = await self.control.validate_target(operation.target_adapter_id) if not blockers else None
             if probe is not None:
                 blockers.extend(_target_probe_blockers(probe))
@@ -958,7 +947,6 @@ def _target_probe_blockers(probe: Mapping[str, Any]) -> list[BrokerSwitchBlocker
     if not isinstance(manifest, Mapping) or not str(manifest.get("protocol_version") or ""):
         return [_blocker("broker_switch_target_probe_failed", "target-broker", "Target broker protocol manifest is unavailable")]
     blockers = _order_blockers(probe.get("open_orders") or [], source="target-broker")
-    blockers.extend(_position_blockers(probe.get("positions") or [], source="target-broker"))
     return blockers
 
 
@@ -971,12 +959,16 @@ def _order_blockers(items: Any, *, source: str) -> list[BrokerSwitchBlocker]:
     return [_blocker(code, source, "Broker contains open or partially-filled orders", {"count": len(items), "partial_count": len(partial)})]
 
 
-def _position_blockers(items: Any, *, source: str) -> list[BrokerSwitchBlocker]:
-    if isinstance(items, Mapping):
-        items = items.get("positions") or items.get("items") or []
-    items = items if isinstance(items, Sequence) and not isinstance(items, (str, bytes, Mapping)) else []
-    nonzero = [item for item in items if abs(_number(item, "position", "quantity", "qty")) >= 1e-9]
-    return [_blocker("broker_switch_positions_present", source, "Broker contains non-zero positions", {"count": len(nonzero)})] if nonzero else []
+def _without_position_blockers(
+    blockers: Sequence[BrokerSwitchBlocker],
+) -> list[BrokerSwitchBlocker]:
+    """Asset holdings are account state, not an Adapter-switch side effect."""
+
+    return [
+        blocker
+        for blocker in blockers
+        if blocker.code != "broker_switch_positions_present"
+    ]
 
 
 def _number(item: Any, *keys: str) -> float:

@@ -37,7 +37,7 @@ Crypto 通过原有 `broker-runner-service` 的 `ccxt_crypto` profile 运行。�
 - Python 3.11；固定 `ccxt==4.5.56`，wheel hash/SBOM 已记录。
 - Broker SDK、Shared SDK、Orders、Account、Market Data、Risk、Strategy Spec 使用审核的兼容版本。
 - `BTC/USDT`、`ETH/USDT` InstrumentRef/binding/metadata fixture 已批准。
-- 专属 OKX Demo Trading account 已建立并固定 Spot mode；BTC/ETH 初始 total 为零，允许 OKX Demo 自动预置但不参与交易/估值的 OKB，没有其他未批准资产，所有 liabilities 为零。
+- 专属 OKX Demo Trading account 已建立并固定 Spot mode；已有资产无需归零，未支持资产保留在 OKX 且不进入本阶段交易 universe，所有 liabilities 为零。
 - 专属 Demo API key/secret/passphrase 已确认读取和 Spot trade 权限；withdraw/transfer/margin/borrow 不可用。
 - 运行地区、网络出口和 OKX Demo Trading 使用条件已经人工确认。
 - service-watchdog 原有 `broker-runner` action 正常；业务服务没有 Docker socket/API 权限。
@@ -101,7 +101,7 @@ Secret rotation 后记录不可逆 fingerprint 变化，重启 Runner 并完成 
 1. 登录 OKX，进入 **Trade → Demo Trading → Personal Center → Demo Trading API**，创建 Demo API key；不得使用 Production key。
 2. 账户模式设为 Spot。首个 private-read gate 只授予 `Read`；到 Limit canary 人工门禁后才增加 `Trade`。永不授予 `Withdraw`。
 3. 保存 API key、secret 和创建时填写的 passphrase；passphrase 丢失时创建新 key，不尝试恢复。
-4. 推荐绑定部署出口 IP。确认 Demo 账户 BTC/ETH 为零；允许平台自动预置但不参与交易/估值的 OKB；确认没有其他非零资产且 liability 为零。
+4. 推荐绑定部署出口 IP。记录 Demo 账户已有资产作为只读 baseline；确认 liability 为零。已有资产不影响 Adapter 切换，也不会被安装或切换流程修改。
 5. OKX Demo private request 必须携带 `x-simulated-trading: 1`；本 adapter 通过 `set_sandbox_mode(True)` 自动设置并在任何 I/O 前验证，运维人员不得手工覆盖 URL/header。
 
 OKX 官方说明见 [API guide](https://www.okx.com/docs-v5/en/)；CCXT 要求 sandbox mode 必须是 exchange 创建后的第一个调用，见 [CCXT Manual](https://github.com/ccxt/ccxt/wiki/Manual#testnets-and-sandbox-environments)。
@@ -293,7 +293,7 @@ curl -fsS -X POST \
 
 Gate B 前响应必须为 `valid=true`、`private_state_verified=false`；这只证明 profile 可加载且没有触发交易所 I/O，不代表私有账户已经验证。Gate B 开启 private read 后重新验证，响应才应为 `private_state_verified=true`。
 
-只有在当前 profile 无 working order/position、Redis/license/Watchdog 正常且审核人批准切换后，才能执行受控 activation；该调用会复用并重启原 Runner，不创建新容器：
+只有在当前和目标 profile 无 working/partial-fill order、Redis/license/Watchdog 正常且审核人批准切换后，才能执行受控 activation；已有资产或仓位无需归零。该调用会复用并重启原 Runner，不创建新容器，也不会平仓、转移或修改资产：
 
 ```bash
 curl -fsS -X POST \
@@ -413,7 +413,7 @@ TRADING_ENABLED=false
 
 至少观察 24 小时：
 
-- BTC/ETH 初始 total=0；USDT baseline 已确认；平台自动预置的 OKB 已记录并从 Phase 4 balance/position 投影中排除。
+- BTC/ETH/USDT 只读 baseline 已确认；无本系统成交历史的 BTC/ETH 使用 `external-asset-baseline` 估值；未支持资产已记录并从 Phase 4 可交易 balance/position 投影中排除。
 - open orders、my trades、balance 和 WS stream 可完整 reconciliation。
 - 断线/重启后先 reconciled 再 private_read_ready。
 - provider mutation count=0。
@@ -549,7 +549,7 @@ Phase 4 完成要求 unknown order、unexplained fill/position/balance drift、s
 1. `TRADING_ENABLED=false`、`MARKET_ORDER_ENABLED=false`。
 2. 获取并核对 open orders；由人工批准后逐一 cancel。
 3. full reconciliation，确认 order/fill/balance/position 状态。
-4. 如有 BTC/ETH position，由人工选择受控卖出归零或保持只读 Runner；禁止直接遗留无人管理 position。
+4. 如有 BTC/ETH position，记录最新只读 baseline；是否继续持有或卖出由用户决定，回滚和 Adapter 切换不得自动平仓。
 5. 解除 canary deployment 的 execution/market-data/risk binding。
 6. `PRIVATE_READ_ENABLED=false`，必要时保留公共行情诊断。
 7. 撤销 Demo API key。

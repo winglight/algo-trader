@@ -214,10 +214,10 @@ fill key = (executionTargetId, brokerExecutionId/tradeId)
 ### 8.3 余额与 Spot position
 
 - `BrokerBalanceV2(CASH)` 使用 OKX `cashBal`；`AVAILABLE` 使用 `availBal`；locked/used 由 `frozenBal`/`ordFrozen` 交叉验证，不扩展 V2 enum。
-- 首批只发布 `BTC`、`ETH`、`USDT`。OKX Demo 自动预置的 `OKB` 不映射为余额或 position，也不参与手续费折扣；除此之外，意外出现其他非零资产时记录 drift 并阻止扩大风险。
-- Spot position 以 instrument 的 base asset total 表示。由于交易所 balance 不提供可靠成本价，Phase 4 canary 账户必须从 BTC/ETH 零余额开始，成本价由本 target 的已对账 fills 确定。
+- 首批只发布 `BTC`、`ETH`、`USDT`。OKB 或其他不在本阶段交易 universe 中的既有资产保留在 OKX，不映射为可交易余额/position，也不阻断 Adapter 切换。
+- Spot position 以 instrument 的 base asset total 表示。已有 BTC/ETH 不要求归零：有已对账 fills 时使用成交成本；没有本系统成交历史时，以首次只读探测的最新价建立 `external-asset-baseline` 估值基线。该基线只服务于协议投影，不代表税务或用户实际成本。
 - `liab`、借币或 margin 相关余额必须为零；否则 readiness blocked。
-- 出现外部余额调整、手工交易或无法归因的非零 base 余额时，position 标记 unexplained，readiness 降级并禁止新开仓；允许撤单和人工处置。
+- 外部余额调整或手工交易必须在 reconciliation/audit 中可见，但资产是否继续持有由用户决定，不得作为 Adapter 切换条件；挂单、部分成交订单和负债仍按各自安全规则处理。
 
 ## 9. Price/quantity quantizer
 
@@ -495,7 +495,7 @@ Canary 顺序：
 5. Market order 使用 base quantity，并固定 `tgtCcy=base_ccy`。
 6. execution/market-data target 使用第 6 节冻结值；复用原 `broker-runner-service` 和 Redis prefix。
 7. 初始 fee policy 使用 maker 10 bps、taker 15 bps。
-8. canary 账户从 BTC/ETH 零余额开始，任何无法归因余额变化阻止交易。
+8. canary 账户允许保留 BTC/ETH 等既有资产；首次探测建立只读估值 baseline，资产持有不阻止 Adapter 切换。
 9. 私有 WebSocket certification 失败时停在只读，不用 REST polling 降级完成门禁。
 10. 首次 Demo mutation、Market canary 和每一级扩大都需要独立人工确认。
 11. 7 天 soak 是阶段完成门槛，不因自动测试通过而缩短。
