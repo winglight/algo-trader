@@ -9,9 +9,18 @@ WORKDIR /build
 ARG ADAPTER_PIP_INDEX_URL=https://pypi.org/simple
 COPY packages/broker-sdk ./packages/broker-sdk
 COPY adapters/packages/ccxt-crypto ./packages/ccxt-crypto
-RUN python -m pip wheel \
-        --no-cache-dir \
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    python -m pip wheel \
         --index-url "${ADAPTER_PIP_INDEX_URL}" \
+        --only-binary=:all: \
+        --prefer-binary \
+        --retries 10 \
+        --timeout 60 \
+        --wheel-dir /wheelhouse \
+        --requirement ./packages/ccxt-crypto/wheelhouse-requirements.lock \
+    && python -m pip wheel \
+        --no-deps \
+        --no-build-isolation \
         --wheel-dir /wheelhouse \
         ./packages/broker-sdk \
         ./packages/ccxt-crypto
