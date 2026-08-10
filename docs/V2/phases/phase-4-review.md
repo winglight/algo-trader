@@ -111,7 +111,7 @@ exceptions: []
 ```yaml
 implementationCommit: 847ae1c432516ac3392aa4ad31c9c3742e062ddd
 sharedSdkImplementationCommit: 2c08165f444ee9048b66fc64f90f537025cfdaf2
-adapterImplementationCommit: c7145d1ce866880ef0bf3fd6e7e93e203757bd0a
+adapterImplementationCommit: c9a7893193c195753cfaa8f1ab7dcea8ab5dbc19
 frontendImplementationCommit: 462f268ad8df2bacfaabcbca82f504dbebc2b202
 ccxtWheelSha256: "1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d"
 ccxtAdapterWheelSha256: "7f2e3695b0d0114fd135c1a46d74201ef54b2dd3ffbcc5b98b5999d85587763e"
@@ -235,7 +235,46 @@ publicStreamRetries: 112
   `7f2e3695b0d0114fd135c1a46d74201ef54b2dd3ffbcc5b98b5999d85587763e`，CCXT wheel
   SHA-256 保持 `1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d`。
 
+### 6.5 Gate A v4 正式观察（失败，证据保留）
+
+```yaml
+decision: FAIL
+restAndMetadataRunId: gate-a-v4-20260810T142100Z
+restAndMetadataStartedAtUtc: 2026-08-10T14:21:21.681215Z
+restAndMetadataFailedAtUtc: 2026-08-10T14:40:51.745708Z
+restAndMetadataFailure: maximum continuous outage exceeded
+restAndMetadataSamples: 15
+restAndMetadataTransientFailures: 5
+restAndMetadataMaxConsecutiveFailures: 3
+publicStreamRunId: gate-a-stream-v4-20260810T142100Z
+publicStreamFailedAtUtc: 2026-08-10T15:07:49.412929Z
+publicStreamDurationSeconds: 2787.471
+publicStreamFailure: maximum continuous gap exceeded for BTC/USDT:ticker
+runtimeImageDigest: sha256:f81821fac2e3288d9a94ceab8c9df350e5dae3d644c3ff035899a7cb4825af92
+logAuditDecision: PASS
+logAuditLines: 570
+mutationRequests: 0
+mutationEvents: 0
+exactSecretMatches: 0
+publicStreamRetries: 142
+```
+
+- REST/metadata 记录器在最后一次成功样本后连续三次达到 30 秒请求超时，超过 120 秒
+  outage 门限并 fail closed；未提高或绕过门限。配对六流随后停止，不能作为 PASS 证据。
+- 准确 REST 失败窗口日志审计为 PASS：570 行，secret/header/signature/anomaly/mutation
+  均为零。两份 FAIL summary 和原始 evidence 保持不变。
+- 日志确认正式六流之外，常驻 `algo-trader-market-data`（`172.21.0.43`）还维护
+  BTC/ETH ticker 消费流；这是完整平台的正常消费者，不应通过停止依赖服务规避。
+- 同一 CCXT Pro exchange 同时承载 REST 与全部 WebSocket iterator。失败窗口内 OKX Demo
+  WebSocket 多次集中发生 ping-pong timeout/reconnect；隔离只读探测中 BTC snapshot 曾耗时
+  21.553 秒，其余连续六轮 BTC/ETH snapshot 均恢复为 2.689 秒以内。
+- Adapter 已准备把 REST 与 WebSocket 拆分为两个独立、均强制 OKX Demo sandbox 的 CCXT
+  exchange，避免 WS reconnect 阻塞 REST semaphore/事件循环边界；验证器同时增加仅包含固定
+  route、绝不包含 payload 的超时标注。Adapter `39 passed`、相关验证器 `8 passed`、Ruff PASS。
+- 该 Adapter 改动进入正式镜像并记录新 digest 前不得启动 Gate A v5；新一轮仍必须在完整平台
+  消费者运行的条件下，从两个全新 run ID 同步观察四小时。
+
 仍为 HOLD 的项目：
 
-1. Gate A v3 已失败，正在等待包含 Adapter `c7145d1` 的最终镜像重建后从零重跑。Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。Gate C–F 已获得按第 6.3 节约束生效的分阶段人工批准，但任何前序 gate 未通过时不得执行后续 mutation。
+1. Gate A v4 已失败，正在等待 REST/WS client 隔离改动提交并重建最终镜像后从零重跑。Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。Gate C–F 已获得按第 6.3 节约束生效的分阶段人工批准，但任何前序 gate 未通过时不得执行后续 mutation。
 2. 全量核心套件仍有两个非 Phase 4 失败：ProjectX MLL reason code 期望不一致，以及 latest-price bar source 期望 `bar_close_1s`、实际 `bar_close_5s`。

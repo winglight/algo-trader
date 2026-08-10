@@ -80,8 +80,14 @@ class LoopbackClient:
             data=data,
             headers={"Content-Type": "application/json"} if data is not None else {},
         )
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
-            return json.loads(response.read())
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                return json.loads(response.read())
+        except (OSError, urllib.error.URLError) as exc:
+            # Include only the fixed route, never request payloads or query strings.
+            # This keeps evidence safe while identifying the read-only operation
+            # that exhausted its request budget.
+            raise OSError(f"read-only request failed for {path}: {exc}") from exc
 
 
 @dataclass
