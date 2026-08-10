@@ -10,7 +10,6 @@
       ],
       "adapter_name": "ibkr_paper",
       "asset_classes": [
-        "CRYPTO",
         "FUT",
         "STK"
       ],
@@ -36,10 +35,6 @@
       "supports_scanner": true,
       "supports_shorting": true,
       "symbol_examples": {
-        "CRYPTO": [
-          "BTCUSD",
-          "ETHUSD"
-        ],
         "FUT": [
           "MNQ",
           "MES",
