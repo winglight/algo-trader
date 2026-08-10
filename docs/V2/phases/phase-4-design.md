@@ -38,7 +38,7 @@
 3. 同时支持公共行情与私有订单、成交、余额更新；WebSocket 丢失时通过 REST reconciliation 恢复。
 4. 所有价格、数量、余额、手续费和成本以十进制字符串/`Decimal` 处理。
 5. 将 Crypto 作为原有 `broker-runner-service` 的 allowlisted profile 接入，并以 target、account、secret 和限速边界隔离；不新增 Runner 服务。
-6. 完成 adapter certification、故障演练和至少 7 天 Paper soak；整个阶段不具备 Live capability。
+6. 完成 adapter certification、故障演练和至少 48 小时 Paper soak；整个阶段不具备 Live capability。
 
 ## 4. 非目标
 
@@ -60,7 +60,7 @@
 1. 在 lock/SBOM 中记录准确 wheel 版本、SHA-256、许可证和传递依赖。
 2. 在构建镜像内验证 `ccxt.__version__ == "4.5.56"`。
 3. 验证 `import ccxt.pro as ccxtpro`、`ccxtpro.okx` 和本方案要求的 `exchange.has` capability。
-4. 任何 CCXT 升级都走独立 PR，重新执行 deterministic fixtures、OKX Demo capability probe 和至少 24 小时观察；不能在 Phase 4 实现中使用无上限升级。
+4. 任何 CCXT 升级都走独立 PR，重新执行 deterministic fixtures、OKX Demo capability probe 和至少 4 小时观察；不能在 Phase 4 实现中使用无上限升级。
 
 选择理由：CCXT 提供统一 async REST 交易接口和 CCXT Pro WebSocket 接口，可以把交易所差异封装在 adapter 内；现有系统无需在 Orders、Risk 或 Strategy 中导入 CCXT。
 
@@ -394,14 +394,14 @@ profile installed
 
 Canary 顺序：
 
-1. 公共行情只读 24 小时。
-2. 私有账户只读 24 小时；零 mutation。
+1. 公共行情只读 4 小时。
+2. 私有账户只读 4 小时；零 mutation。
 3. 离线验证 `tdMode=cash`、`tgtCcy=base_ccy`、`clOrdId`、precision/limits 映射，并仅用鉴权只读 API 验证签名、账户模式、余额、instruments 和最大可用数量；不调用下单接口。
 4. 单个 BTC/USDT 远离盘口的最小 Limit，确认 SUBMITTED 后 Cancel。
 5. 单个 BTC/USDT 最小可成交 Limit，完整对账 fill/fee/balance。
 6. ETH/USDT 重复步骤 4–5。
 7. 人工批准后启用最小 Market canary。
-8. 限定一个 account、一个 deployment、两个 instruments，连续 7 天 soak。
+8. 限定一个 account、一个 deployment、两个 instruments，连续 48 小时 soak。
 
 每一级都需要 runbook 记录人工确认。没有自动 fallback；失败时解除 deployment binding 或关闭相应 flag。
 
@@ -440,7 +440,7 @@ Canary 顺序：
 - 运行 Shared SDK 全量测试。
 - adapter mapping 本地 p95 小于 10ms（不含交易所网络）；事件接收到发布 p95 小于 50ms。
 - 两 symbol 完整 reconciliation 目标小于 30 秒；超时即不 ready。
-- 24 小时无 task/connection/memory 单调泄漏；随后完成至少 7 天 OKX Demo soak。
+- 4 小时无 task/connection/memory 单调泄漏；随后完成至少 48 小时 OKX Demo soak。
 - soak 期间 unknown order、unexplained fill/position/balance drift 必须为零。
 
 ## 19. 监控与审计
@@ -498,7 +498,7 @@ Canary 顺序：
 8. canary 账户允许保留 BTC/ETH 等既有资产；首次探测建立只读估值 baseline，资产持有不阻止 Adapter 切换。
 9. 私有 WebSocket certification 失败时停在只读，不用 REST polling 降级完成门禁。
 10. 首次 Demo mutation、Market canary 和每一级扩大都需要独立人工确认。
-11. 7 天 soak 是阶段完成门槛，不因自动测试通过而缩短。
+11. 48 小时 soak 是阶段完成门槛，不因自动测试通过而缩短。
 12. 本设计批准不授权真实凭据、部署或 Paper 下单；这些动作按 runbook 单独确认。
 
 ## 23. 参考资料

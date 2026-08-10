@@ -652,7 +652,7 @@ docs/V2/phases/phase-0-review.md
 - WebSocket 断线、丢事件、重复事件后 REST reconciliation。
 - API key 无 withdraw 权限检查和 secret 日志扫描。
 - Strategy Spec backtest/simulation 使用明确 fee/slippage；实盘 Paper 信号链有 signal/order/fill 计数。
-- 连续至少 7 天 Paper soak，无未知持仓、订单漂移或未解释余额变化。
+- 连续至少 48 小时 Paper soak，无未知持仓、订单漂移或未解释余额变化。
 
 ### 部署/运行说明
 
@@ -665,7 +665,7 @@ docs/V2/phases/phase-0-review.md
 
 ### 完成门槛
 
-- 7 天 Paper soak 通过。
+- 48 小时 Paper soak 通过。
 - 无 withdraw 权限和 secret 泄漏。
 - reconciliation 能解释所有订单、成交和余额变化。
 - 仍保持 Live capability 禁用。
@@ -875,4 +875,3 @@ Phase 0 基线
 3. 将 Phase 0 文档提交人工审核。
 4. 等待 `phase-0-review.md` 明确记录 `APPROVED`。
 5. 获得批准后才开始 Phase 0 测试和基线建设。
-

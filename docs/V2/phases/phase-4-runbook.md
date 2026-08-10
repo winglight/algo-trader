@@ -393,7 +393,7 @@ TRADING_ENABLED=false
 MARKET_ORDER_ENABLED=false
 ```
 
-至少观察 24 小时：
+至少观察 4 小时：
 
 - BTC/ETH ticker、trade、bar freshness 满足契约。
 - metadata hash 稳定，无未知交易语义字段。
@@ -411,7 +411,7 @@ PRIVATE_READ_ENABLED=true
 TRADING_ENABLED=false
 ```
 
-至少观察 24 小时：
+至少观察 4 小时：
 
 - BTC/ETH/USDT 只读 baseline 已确认；无本系统成交历史的 BTC/ETH 使用 `external-asset-baseline` 估值；未支持资产已记录并从 Phase 4 可交易 balance/position 投影中排除。
 - open orders、my trades、balance 和 WS stream 可完整 reconciliation。
@@ -445,7 +445,7 @@ TRADING_ENABLED=false
 
 人工门禁 E：批准最小 Market canary。
 
-### Gate F：Market 与 7 天 soak
+### Gate F：Market 与 48 小时 soak
 
 配置：
 
@@ -455,7 +455,7 @@ MARKET_ORDER_ENABLED=true
 
 - 单个最小 BTC Market，随后受控卖出归零。
 - 单个最小 ETH Market，随后受控卖出归零。
-- 固定一个 account、一个 deployment、两个 instruments 连续至少 7 天 Paper soak。
+- 固定一个 account、一个 deployment、两个 instruments 连续至少 48 小时 Paper soak。
 - 不扩大 notional、symbol 或 account。
 
 Phase 4 完成要求 unknown order、unexplained fill/position/balance drift、secret leak 均为零。

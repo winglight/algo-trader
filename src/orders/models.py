@@ -6,6 +6,7 @@ from typing import Any, ClassVar, Mapping, MutableMapping, Sequence, Optional
 
 from ati_shared_sdk.database import BaseModel
 from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.schemas import canonical_decimal_string
 from algo_trader_broker_sdk.metadata import empty_adapter_metadata
 
 
@@ -150,6 +151,15 @@ class OrderRecord(BaseModel):
     adapter_order_id: str | None = None
     adapter_order_ref: str | None = None
     adapter_metadata: Mapping[str, Any] = field(default_factory=empty_adapter_metadata)
+    instrument_id: str | None = None
+    asset_class: str | None = None
+    venue: str | None = None
+    execution_target_id: str | None = None
+    broker_order_id: str | None = None
+    broker_permanent_id: str | None = None
+    broker_native_status: str | None = None
+    quantity_decimal: str | None = None
+    price_decimal: str | None = None
     symbol: str = ""
     action: str | None = None
     side: OrderSide | None = None
@@ -226,6 +236,15 @@ class OrderRecord(BaseModel):
         "adapter_order_id": "adapter_order_id",
         "adapter_order_ref": "adapter_order_ref",
         "adapter_metadata": "adapter_metadata",
+        "instrument_id": "instrument_id",
+        "asset_class": "asset_class",
+        "venue": "venue",
+        "execution_target_id": "execution_target_id",
+        "broker_order_id": "broker_order_id",
+        "broker_permanent_id": "broker_permanent_id",
+        "broker_native_status": "broker_native_status",
+        "quantity_decimal": "quantity_decimal",
+        "price_decimal": "price_decimal",
         "symbol": "symbol",
         "action": "action",
         "side": "side",
@@ -349,6 +368,8 @@ class OrderRecord(BaseModel):
                 data[field_name] = _load_json(value)
             elif field_name == "is_deleted":
                 data[field_name] = bool(value)
+            elif field_name in {"quantity_decimal", "price_decimal"} and value is not None:
+                data[field_name] = canonical_decimal_string(value)
             else:
                 data[field_name] = value
 
