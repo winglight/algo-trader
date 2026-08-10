@@ -400,6 +400,16 @@ MARKET_ORDER_ENABLED=false
 - WS reconnect/轮换可恢复，无持续 drop。
 - 无 private REST/WS 和 order mutation。
 
+使用只读记录器持续采样 health、connection、metadata、BTC/ETH ticker/bar freshness；证据目录和文件权限分别为 `0700`/`0600`：
+
+```bash
+python scripts/validation/phase4_read_only_gate.py \
+  --gate gate-a \
+  --run-id <reviewed-gate-a-run-id> \
+  --duration-seconds 14400 \
+  --interval-seconds 60
+```
+
 人工门禁 A：记录证据并批准进入 private read。
 
 ### Gate B：私有账户只读
@@ -417,6 +427,16 @@ TRADING_ENABLED=false
 - open orders、my trades、balance 和 WS stream 可完整 reconciliation。
 - 断线/重启后先 reconciled 再 private_read_ready。
 - provider mutation count=0。
+
+Gate B 使用同一 fail-closed 记录器额外验证 target-scoped reconciliation、open orders/executions/fills 为零以及 balance/position identity 稳定：
+
+```bash
+python scripts/validation/phase4_read_only_gate.py \
+  --gate gate-b \
+  --run-id <reviewed-gate-b-run-id> \
+  --duration-seconds 14400 \
+  --interval-seconds 60
+```
 
 人工门禁 B：确认 key 权限、secret redaction、余额 baseline，批准离线订单映射与鉴权只读 probe。
 
