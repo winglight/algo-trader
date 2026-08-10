@@ -142,15 +142,19 @@ finalDecision: PENDING
 - Gate A/B 最短观察时间经用户复审调整为各 4 小时；最终 Paper soak 经用户复审调整为 48 小时。
 - `docker-broker-runner-service:latest` 曾于 2026-08-10 构建为 `sha256:d1197924f17879490d4442759be74f076fb6b986e37e5c25da9b21eddcea936d`（linux/arm64），镜像内验证 `ccxt==4.5.56`、`algo-trader-broker-adapter-ccxt-crypto==0.1.0`。此 digest 早于账户聚合估值修复，当前标记为 stale；构建 wheelhouse 中 `ccxt-4.5.56-py2.py3-none-any.whl` 的 SHA-256 仍为 `1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d`。
 
-### 6.2 Gate A 正式观察（进行中）
+### 6.2 Gate A 首次正式观察（失败，证据保留）
 
 ```yaml
-decision: IN_PROGRESS
+decision: FAIL
 restAndMetadataRunId: gate-a-20260810T041530Z
 restAndMetadataStartedAtUtc: 2026-08-10T04:17:45.153505Z
+restAndMetadataLastSampleAtUtc: 2026-08-10T06:29:50.144754Z
+restAndMetadataResult: INCOMPLETE_NO_SUMMARY
 publicStreamRunId: gate-a-stream-20260810T052220Z
 publicStreamStartedAtUtc: 2026-08-10T05:23:25.601111Z
-effectiveFourHourDeadlineUtc: 2026-08-10T09:23:25.601111Z
+publicStreamFailedAtUtc: 2026-08-10T05:52:20.413045Z
+publicStreamDurationSeconds: 1734.805
+failure: stale trade payload for BTC/USDT:trade
 runtimeImageDigest: sha256:d1197924f17879490d4442759be74f076fb6b986e37e5c25da9b21eddcea936d
 publicDataEnabled: true
 privateReadEnabled: false
@@ -158,12 +162,13 @@ tradingEnabled: false
 marketOrderEnabled: false
 ```
 
-- REST/metadata 记录器持续验证 health、PAPER/sandbox identity、两个 metadata hash、BTC/ETH ticker 与 1m bar freshness。
-- Redis 公共流记录器持续验证 BTC/ETH ticker/trade/bar 六条 channel 的 adapter/target identity、sequence 单调性、payload freshness 和最大连续间隔。
-- 已观察到 OKX Demo public WS ping/pong timeout；Runner 以 1 秒初始 backoff 重建 iterator。该现象不提前判 PASS，最终以完整四小时流记录器是否出现超过 ticker/trade 120 秒、bar 180 秒的持续 gap 为准。
-- 任何一个记录器 FAIL、容器重启、flags 漂移、metadata hash 变化或流 identity/sequence 异常，Gate A 均保持 HOLD 并重新开始观察窗口。
+- REST/metadata 记录器累计写入 134 条事件，最后一次成功样本为 `2026-08-10T06:29:50.144754Z`；未达到四小时且没有 `summary.json`，不能作为 PASS 证据。
+- 六条公共流记录器在 1,734.805 秒时检测到 BTC/USDT trade payload 超过 120 秒 freshness 上限，按 fail-closed 规则写入 `decision=FAIL`。失败前其余五条流的 identity、sequence 和 gap 检查没有触发失败。
+- 根因是 CCXT Pro `watch_trades` 返回的缓存批次被 Adapter 重复发布；Adapter 提交 `eaf4db6` 已增加 bounded 去重并丢弃超过 freshness 上限的缓存成交。真实无新成交时不会伪造事件，记录器仍会按持续 gap fail closed。
+- 主程序提交 `07e4ce02` 已将 CCXT 完整传递依赖锁定在 Adapter wheelhouse，启用 Builder 缓存和有界下载重试；新最终镜像尚待构建并记录 digest。
+- 修复镜像部署后必须创建新的 REST/metadata 与六流 run id，从共同有效起点重新连续观察四小时；本次失败窗口不得拼接或续跑。
 
 仍为 HOLD 的项目：
 
-1. Gate A 的 REST/metadata 与六条公共流四小时观察正在执行；Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。任何订单 mutation 仍需人工单独批准。
+1. Gate A 首次窗口已失败，正在等待修复镜像构建后从零重跑；Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。任何订单 mutation 仍需人工单独批准。
 2. 全量核心套件仍有两个非 Phase 4 失败：ProjectX MLL reason code 期望不一致，以及 latest-price bar source 期望 `bar_close_1s`、实际 `bar_close_5s`。
