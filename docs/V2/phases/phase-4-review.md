@@ -111,8 +111,8 @@ exceptions: []
 ```yaml
 implementationCommit: e1c44dc1937c5be94461fd1ecdf9dc423daec158
 sharedSdkImplementationCommit: d2e96aba5d359b518b561b8f5a868b42bd119eaf
-ccxtWheelSha256: null
-imageDigest: null
+ccxtWheelSha256: "1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d"
+imageDigest: "sha256:d1197924f17879490d4442759be74f076fb6b986e37e5c25da9b21eddcea936d"
 offlineTests: "Phase 4 + Orders 组合套件 254 passed；CCXT Adapter 35 passed；Shared SDK 320 passed；静态检查通过；完整 Broker Runner 保留 1 个非 Phase 4 ProjectX 既有失败"
 publicReadOnlyGate: "HOLD：OKX Demo metadata/ticker/bar/trade 即时验证通过；尚未完成连续 4 小时观察"
 privateReadOnlyGate: "HOLD：private probe/reconciliation 通过，0 open orders/0 executions，允许保留 BTC/ETH；尚未完成连续 4 小时观察"
@@ -137,9 +137,9 @@ finalDecision: PENDING
 - Redis 已生成 `broker:reconciliation:okx-spot-demo-paper-1:{cursor,generation}`；cursor 仅保存 target、generation、时间、各集合计数和 snapshot hash，不保存账户明细。
 - 默认 `LOG_LEVEL=WARNING` 下已在线观察 sandbox、metadata、reconciliation、readiness、private/public stream 结构化事件；rate-limit、unknown order、balance drift 异常事件通过单测验证，在线未发生。
 - Gate A/B 最短观察时间经用户复审调整为各 4 小时；最终 Paper soak 经用户复审调整为 48 小时。
+- 最终 `docker-broker-runner-service:latest` 已于 2026-08-10 重新构建；镜像内容 digest 为 `sha256:d1197924f17879490d4442759be74f076fb6b986e37e5c25da9b21eddcea936d`（linux/arm64），镜像内验证 `ccxt==4.5.56`、`algo-trader-broker-adapter-ccxt-crypto==0.1.0`。构建 wheelhouse 中 `ccxt-4.5.56-py2.py3-none-any.whl` 的 SHA-256 为 `1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d`。
 
 仍为 HOLD 的项目：
 
 1. Gate A/B 各 4 小时观察、Gate D/E/F mutation canary 和 48 小时 soak 均未执行；任何订单 mutation 仍需人工单独批准。
-2. 最终 Broker Runner 镜像尚未按本提交重新构建，`ccxtWheelSha256` 和最终 `imageDigest` 待构建后填写。
-3. 全量核心套件仍有两个非 Phase 4 失败：ProjectX MLL reason code 期望不一致，以及 latest-price bar source 期望 `bar_close_1s`、实际 `bar_close_5s`。
+2. 全量核心套件仍有两个非 Phase 4 失败：ProjectX MLL reason code 期望不一致，以及 latest-price bar source 期望 `bar_close_1s`、实际 `bar_close_5s`。
