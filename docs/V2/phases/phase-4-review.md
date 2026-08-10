@@ -114,10 +114,10 @@ sharedSdkImplementationCommit: 2c08165f444ee9048b66fc64f90f537025cfdaf2
 adapterImplementationCommit: c9a7893193c195753cfaa8f1ab7dcea8ab5dbc19
 frontendImplementationCommit: 462f268ad8df2bacfaabcbca82f504dbebc2b202
 ccxtWheelSha256: "1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d"
-ccxtAdapterWheelSha256: "7f2e3695b0d0114fd135c1a46d74201ef54b2dd3ffbcc5b98b5999d85587763e"
-brokerSdkWheelSha256: "25fa37344168b44a0d861909da6362c01256a62f194ab29c5d4125597ea1984f"
-imageDigest: "sha256:f81821fac2e3288d9a94ceab8c9df350e5dae3d644c3ff035899a7cb4825af92"
-imageDigestStatus: "STALE_PENDING_REST_WS_ISOLATION_REBUILD"
+ccxtAdapterWheelSha256: "31ec9c5614b885cf5fd45db7e9884bab531dc1133d0f677ff18cd0c7761c9dbc"
+brokerSdkWheelSha256: "f9d111923f6ddc16417125f3fbe40afb380ce75a9a78ff4bc0362d17c0bc3e13"
+imageDigest: "sha256:cd40ad7346b30d709447924768bef656f6f5a99dc57fef68a67a57666f6985fb"
+imageDigestStatus: "CURRENT_AFTER_REST_WS_ISOLATION"
 offlineTests: "Phase 4 + Orders 组合套件 254 passed；CCXT Adapter 36 passed；Shared SDK 320 passed；前端 typecheck/lint/功能测试/生产构建通过；完整 Broker Runner 保留 1 个非 Phase 4 ProjectX 既有失败"
 publicReadOnlyGate: "HOLD：OKX Demo metadata/ticker/bar/trade 即时验证通过；尚未完成连续 4 小时观察"
 privateReadOnlyGate: "HOLD：private probe/reconciliation 通过，0 open orders/0 executions，允许保留 BTC/ETH；尚未完成连续 4 小时观察"
@@ -273,6 +273,13 @@ publicStreamRetries: 142
   route、绝不包含 payload 的超时标注。Adapter `39 passed`、相关验证器 `8 passed`、Ruff PASS。
 - 该 Adapter 改动进入正式镜像并记录新 digest 前不得启动 Gate A v5；新一轮仍必须在完整平台
   消费者运行的条件下，从两个全新 run ID 同步观察四小时。
+- 用户已完成包含 Adapter `c9a7893` 的最终镜像构建；新镜像 digest 为
+  `sha256:cd40ad7346b30d709447924768bef656f6f5a99dc57fef68a67a57666f6985fb`。
+  镜像内核验 Adapter `0.1.0`、CCXT `4.5.56`、aiohttp `3.14.3` 且
+  `rest_ws_isolated=true`。同次 wheelhouse SHA-256：Adapter
+  `31ec9c5614b885cf5fd45db7e9884bab531dc1133d0f677ff18cd0c7761c9dbc`、CCXT
+  `1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d`、Broker SDK
+  `f9d111923f6ddc16417125f3fbe40afb380ce75a9a78ff4bc0362d17c0bc3e13`。
 
 仍为 HOLD 的项目：
 
