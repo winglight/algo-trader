@@ -63,7 +63,7 @@ rebaseConfirmedAtUtc: 2026-08-09T10:09:55Z
 | 6 | Market quantity 固定为 base quantity，并固定 `tgtCcy=base_ccy` | APPROVED |
 | 7 | 复用原 `broker-runner-service`；使用独立 target/account/secret/rate-limit 边界 | APPROVED（按用户复审修订） |
 | 8 | maker/taker 初始 cost policy 分别为 10/15 bps | APPROVED |
-| 9 | canary 账户 BTC/ETH 从零余额开始，drift fail closed | APPROVED |
+| 9 | canary 账户允许保留既有资产；切换不得要求清仓，非零 liability 和未解释 drift 仍 fail closed | APPROVED（按用户复审修订） |
 | 10 | private WS certification 失败时停在只读，不以 REST polling 降级 | APPROVED |
 | 11 | 首次 private/Limit/Market 和每次扩大单独人工确认 | APPROVED |
 | 12 | 7 天 Paper soak 为完成门槛 | APPROVED |
@@ -78,7 +78,7 @@ requiredChanges:
 
 approvedExceptions:
 
-securityConstraints: 不配置或读取凭据；不联网、部署或提交 Demo/Production 订单。
+securityConstraints: Demo 凭据仅从 Broker Runner 专属 env 读取；允许公共与私有只读验证，不提交 Demo/Production 订单。
 
 canaryConstraints: 每一级 canary 继续按 runbook 单独人工批准。
 
@@ -109,17 +109,35 @@ exceptions: []
 以下内容不在设计批准时填写：
 
 ```yaml
-implementationCommit: null
-sharedSdkImplementationCommit: null
+implementationCommit: 60c58a87c1af3f25e6ac573dbe72515fc2877a2d
+sharedSdkImplementationCommit: d2e96aba5d359b518b561b8f5a868b42bd119eaf
 ccxtWheelSha256: null
-imageDigest: null
-offlineTests: null
-publicReadOnlyGate: null
-privateReadOnlyGate: null
+imageDigest: sha256:3c8ef936c84aaab1542beb90a3b77f8d132adcde76708d3e4c6d82a82b66d5fa
+offlineTests: "Phase 4 专项 119 passed；Shared SDK 320 passed；核心套件 507 passed + 2 个只读日志目录复测 passed，另有 2 个非 Phase 4 既有回归失败"
+publicReadOnlyGate: "HOLD：OKX Demo metadata/ticker/bar/trade 即时验证通过；尚未完成连续 24 小时观察"
+privateReadOnlyGate: "HOLD：private probe/reconciliation 通过，0 open orders/0 executions，允许保留 BTC/ETH；尚未完成连续 24 小时观察"
 limitCanaryGate: null
 marketCanaryGate: null
 sevenDaySoak: null
-secretScan: null
-reconciliationResult: null
+secretScan: "PASS：Broker Runner 日志中 API key/secret/passphrase 字面值及认证 header/signature/signed-query 匹配均为 0"
+reconciliationResult: "即时 PASS：executionTargetId=okx-spot-demo-paper-1，0 order updates/0 fills；数据库 broker-neutral 字段、Redis reconciliation keys 和规定的 broker.crypto.* 结构化事件仍待补齐/审核"
 finalDecision: PENDING
 ```
+
+### 6.1 2026-08-10 开发后验证记录
+
+- 四个仓库已在本地合并到同名 `main`；未推送远端。
+- 运行拓扑保持单一 `algo-trader-broker-runner`，未创建专用 Crypto Runner。
+- 当前 active profile 为 `ccxt_crypto`，environment=`PAPER`，sandbox/Demo REST 与 WebSocket 证据通过。
+- `PUBLIC_DATA_ENABLED=true`、`PRIVATE_READ_ENABLED=true`；`TRADING_ENABLED=false`、`MARKET_ORDER_ENABLED=false`。
+- 公共流协议已修复为 Runner 既有 awaitable stream contract；BTC/ETH ticker、BTC bar、ETH trade 在线只读 probe 均通过。
+- Broker Redis channel 和临时 market stream envelope 均携带 `adapterId`、`executionTargetId`、`marketDataTargetId`；短时复测 6/6 broker 事件、38/38 ticker 事件身份完整。
+- OKX `50102` 启动故障已通过 CCXT `adjustForTimeDifference` 修复，重启后 readiness 恢复。
+
+仍为 HOLD 的项目：
+
+1. 目标数据库 `orders` 表没有 runbook 要求的 `instrument_id`、`asset_class`、`execution_target_id`、`broker_order_id`、`quantity_decimal`、`price_decimal`，现有 Legacy 字段不能构成完整等价映射。
+2. Redis 中尚无 `broker:reconciliation:okx-spot-demo-paper-1:{cursor,generation}` 证据 key。
+3. 日志未产生 runbook 规定的 `broker.crypto.*` 结构化生命周期事件；虽然 secret scan 通过，但可观测性验收未完成。
+4. Gate A/B 各 24 小时观察、Gate D/E/F mutation canary 和 7 天 soak 均未执行；任何订单 mutation 仍需人工单独批准。
+5. 全量核心套件仍有两个非 Phase 4 失败：ProjectX MLL reason code 期望不一致，以及 latest-price bar source 期望 `bar_close_1s`、实际 `bar_close_5s`。
