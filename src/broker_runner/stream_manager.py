@@ -31,10 +31,14 @@ class BrokerStreamManager:
         adapter_id: str,
         channel_prefix: str,
         publisher: PubSubChannel | None,
+        execution_target_id: str | None = None,
+        market_data_target_id: str | None = None,
     ) -> None:
         self._adapter_id = adapter_id
         self._channel_prefix = channel_prefix.strip() or "broker_runner"
         self._publisher = publisher
+        self._execution_target_id = str(execution_target_id or "").strip() or None
+        self._market_data_target_id = str(market_data_target_id or "").strip() or None
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._sequence: dict[str, int] = {}
 
@@ -120,6 +124,10 @@ class BrokerStreamManager:
                             "event_time": datetime.now(timezone.utc).isoformat(),
                             "payload": dataclass_to_payload(item),
                         }
+                        if self._execution_target_id is not None:
+                            envelope["executionTargetId"] = self._execution_target_id
+                        if self._market_data_target_id is not None:
+                            envelope["marketDataTargetId"] = self._market_data_target_id
                         if self._publisher is not None:
                             await self._publisher.publish(channel, envelope)
                     return
