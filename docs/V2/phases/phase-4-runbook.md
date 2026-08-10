@@ -410,6 +410,20 @@ python scripts/validation/phase4_read_only_gate.py \
   --interval-seconds 60
 ```
 
+同时把启动六条 Runner 公共流时返回的 channel 传给 Redis 流记录器；该窗口也必须连续满 4 小时，用于证明 WS 重连后的真实事件恢复、identity、sequence 和最大事件间隔，而不以 REST freshness 代替 WS 证据：
+
+```bash
+python scripts/validation/phase4_public_stream_gate.py \
+  --run-id <reviewed-gate-a-stream-run-id> \
+  --duration-seconds 14400 \
+  --stream 'BTC/USDT:ticker=<btc-ticker-channel>' \
+  --stream 'ETH/USDT:ticker=<eth-ticker-channel>' \
+  --stream 'BTC/USDT:trade=<btc-trade-channel>' \
+  --stream 'ETH/USDT:trade=<eth-trade-channel>' \
+  --stream 'BTC/USDT:bar=<btc-bar-channel>' \
+  --stream 'ETH/USDT:bar=<eth-bar-channel>'
+```
+
 人工门禁 A：记录证据并批准进入 private read。
 
 ### Gate B：私有账户只读
