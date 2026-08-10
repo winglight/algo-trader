@@ -23,6 +23,20 @@ def test_ccxt_crypto_reuses_the_existing_broker_runner_topology() -> None:
     assert not (ROOT / "config" / "broker_runner_crypto_paper.env.example").exists()
 
 
+def test_ccxt_crypto_is_installed_from_its_isolated_wheelhouse() -> None:
+    dockerfile = (ROOT / "docker" / "Dockerfile.broker_runner").read_text(
+        encoding="utf-8"
+    )
+
+    assert "AS ccxt-crypto-wheel-builder" in dockerfile
+    assert "ADAPTER_PIP_INDEX_URL=https://pypi.org/simple" in dockerfile
+    assert "--wheel-dir /wheelhouse" in dockerfile
+    assert "--no-index" in dockerfile
+    assert "--find-links=/tmp/ccxt-crypto-wheelhouse" in dockerfile
+    assert '"algo-trader-broker-adapter-ccxt-crypto==0.1.0"' in dockerfile
+    assert "pip install --no-cache-dir ./packages/ccxt-crypto" not in dockerfile
+
+
 def test_existing_runner_exposes_ccxt_as_an_inactive_optional_profile() -> None:
     config = (ROOT / "config" / "broker_runner_service.env.example").read_text(
         encoding="utf-8"

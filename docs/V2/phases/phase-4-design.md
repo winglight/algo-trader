@@ -214,7 +214,7 @@ fill key = (executionTargetId, brokerExecutionId/tradeId)
 ### 8.3 余额与 Spot position
 
 - `BrokerBalanceV2(CASH)` 使用 OKX `cashBal`；`AVAILABLE` 使用 `availBal`；locked/used 由 `frozenBal`/`ordFrozen` 交叉验证，不扩展 V2 enum。
-- 首批只发布 `BTC`、`ETH`、`USDT`；意外出现其他非零资产时记录 drift 并阻止扩大风险。
+- 首批只发布 `BTC`、`ETH`、`USDT`。OKX Demo 自动预置的 `OKB` 不映射为余额或 position，也不参与手续费折扣；除此之外，意外出现其他非零资产时记录 drift 并阻止扩大风险。
 - Spot position 以 instrument 的 base asset total 表示。由于交易所 balance 不提供可靠成本价，Phase 4 canary 账户必须从 BTC/ETH 零余额开始，成本价由本 target 的已对账 fills 确定。
 - `liab`、借币或 margin 相关余额必须为零；否则 readiness blocked。
 - 出现外部余额调整、手工交易或无法归因的非零 base 余额时，position 标记 unexplained，readiness 降级并禁止新开仓；允许撤单和人工处置。
@@ -286,7 +286,7 @@ market:v2:bars:<instrumentId>:<timeframe>
 - fill fee currency 允许 base 或 quote；非 BTC/ETH/USDT fee currency 需要新鲜 USDT conversion，否则 PnL/valuation blocked。
 - Demo 回报的零 fee 或不现实 fee 不覆盖 simulation policy；二者分别记录 `reportedFee` 与 `policyEstimatedFee` 并产生 diff 指标。
 - 启动时使用鉴权后的 account trade-fee 查询记录实际 maker/taker tier；实际费率变化只影响 Paper 回报，不能静默改写已审核的 simulation policy。
-- 不假设 OKB discount、VIP tier 或返佣；本阶段账户不持有 OKB。
+- 不假设 OKB discount、VIP tier 或返佣；OKX Demo 自动预置的 OKB 只作为被忽略的平台资产，不得交易、估值或映射为本阶段账户余额。
 
 手续费数值属于本次人工选择项。若审核人不同意 maker 10 bps / taker 15 bps，批准时必须写明替代 policy 值和版本。
 

@@ -37,7 +37,7 @@ Crypto 通过原有 `broker-runner-service` 的 `ccxt_crypto` profile 运行。�
 - Python 3.11；固定 `ccxt==4.5.56`，wheel hash/SBOM 已记录。
 - Broker SDK、Shared SDK、Orders、Account、Market Data、Risk、Strategy Spec 使用审核的兼容版本。
 - `BTC/USDT`、`ETH/USDT` InstrumentRef/binding/metadata fixture 已批准。
-- 专属 OKX Demo Trading account 已建立并固定 Spot mode；BTC/ETH 初始 total 为零，没有 OKB 或其他未批准资产，所有 liabilities 为零。
+- 专属 OKX Demo Trading account 已建立并固定 Spot mode；BTC/ETH 初始 total 为零，允许 OKX Demo 自动预置但不参与交易/估值的 OKB，没有其他未批准资产，所有 liabilities 为零。
 - 专属 Demo API key/secret/passphrase 已确认读取和 Spot trade 权限；withdraw/transfer/margin/borrow 不可用。
 - 运行地区、网络出口和 OKX Demo Trading 使用条件已经人工确认。
 - service-watchdog 原有 `broker-runner` action 正常；业务服务没有 Docker socket/API 权限。
@@ -101,7 +101,7 @@ Secret rotation 后记录不可逆 fingerprint 变化，重启 Runner 并完成 
 1. 登录 OKX，进入 **Trade → Demo Trading → Personal Center → Demo Trading API**，创建 Demo API key；不得使用 Production key。
 2. 账户模式设为 Spot。首个 private-read gate 只授予 `Read`；到 Limit canary 人工门禁后才增加 `Trade`。永不授予 `Withdraw`。
 3. 保存 API key、secret 和创建时填写的 passphrase；passphrase 丢失时创建新 key，不尝试恢复。
-4. 推荐绑定部署出口 IP。确认 Demo 账户 BTC/ETH 为零、无 OKB/其他非零资产、liability 为零。
+4. 推荐绑定部署出口 IP。确认 Demo 账户 BTC/ETH 为零；允许平台自动预置但不参与交易/估值的 OKB；确认没有其他非零资产且 liability 为零。
 5. OKX Demo private request 必须携带 `x-simulated-trading: 1`；本 adapter 通过 `set_sandbox_mode(True)` 自动设置并在任何 I/O 前验证，运维人员不得手工覆盖 URL/header。
 
 OKX 官方说明见 [API guide](https://www.okx.com/docs-v5/en/)；CCXT 要求 sandbox mode 必须是 exchange 创建后的第一个调用，见 [CCXT Manual](https://github.com/ccxt/ccxt/wiki/Manual#testnets-and-sandbox-environments)。
@@ -413,7 +413,7 @@ TRADING_ENABLED=false
 
 至少观察 24 小时：
 
-- BTC/ETH 初始 total=0；USDT baseline 已确认。
+- BTC/ETH 初始 total=0；USDT baseline 已确认；平台自动预置的 OKB 已记录并从 Phase 4 balance/position 投影中排除。
 - open orders、my trades、balance 和 WS stream 可完整 reconciliation。
 - 断线/重启后先 reconciled 再 private_read_ready。
 - provider mutation count=0。
