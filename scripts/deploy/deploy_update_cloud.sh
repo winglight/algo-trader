@@ -392,6 +392,10 @@ install_runtime_log_prune_task() {
 deploy_cloud() {
   local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
 
+  # Service env files retain deployment secrets, but tracked platform-owned
+  # jobs and cross-service endpoints must be migrated on every deployment.
+  run "$CLOUD_DIR/scripts/env/generate_all_envs.sh"
+
   # Build both browser applications explicitly. Their runtime images must be
   # Nginx production stages; the post-deploy checks below reject Vite dev HTML.
   verify_frontend_build_definitions

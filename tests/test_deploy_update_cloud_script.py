@@ -46,6 +46,16 @@ def test_cloud_deploy_script_recreates_and_verifies_waffo_payment_adapter() -> N
     assert "credits_6000" in source
 
 
+def test_cloud_deploy_script_migrates_service_envs_before_recreate() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    deploy_block = source[source.index("deploy_cloud()") : source.index("main()")]
+
+    assert 'run "$CLOUD_DIR/scripts/env/generate_all_envs.sh"' in deploy_block
+    assert deploy_block.index("generate_all_envs.sh") < deploy_block.index(
+        'run docker compose -f "$compose_file" up'
+    )
+
+
 def test_external_repositories_are_not_updated_as_submodules() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
     root_update = source[source.index("update_root_submodules()") : source.index("verify_all_submodules()")]
