@@ -169,7 +169,35 @@ marketOrderEnabled: false
 - 主程序提交 `07e4ce02` 已将 CCXT 完整传递依赖锁定在 Adapter wheelhouse，启用 Builder 缓存和有界下载重试；新最终镜像尚待构建并记录 digest。
 - 修复镜像部署后必须创建新的 REST/metadata 与六流 run id，从共同有效起点重新连续观察四小时；本次失败窗口不得拼接或续跑。
 
+### 6.3 Gate C–F 分阶段人工批准
+
+```yaml
+decision: APPROVED_TO_EXECUTE_GATES_C_THROUGH_F_CONDITIONALLY
+approvedBy: workspace-user
+approvedAtUtc: 2026-08-10T12:54:44.938699Z
+approvalSource: explicit-user-instruction
+executionTargetId: okx-spot-demo-paper-1
+environment: OKX_DEMO_PAPER_ONLY
+instruments:
+  - crypto-spot:BTC-USDT:OKX
+  - crypto-spot:ETH-USDT:OKX
+maxNotionalUsdtPerCanary: 10
+constraints:
+  - Gate A 和 Gate B 的两份四小时 summary 及各自零 mutation 日志审计必须先 PASS。
+  - 严格按 Gate C、D、E、F 顺序执行；任一 gate 未通过时不得扩大。
+  - 每次只允许一个 canary order，使用交易所允许的最小有效 quantity/notional，且名义价值不得超过 10 USDT。
+  - Gate D 仅执行远离盘口的 GTC Limit submit/cancel；Gate E/F 仅执行规定的最小成交与受控归零。
+  - 仅允许 Spot cash；margin、borrow、transfer、withdraw 和所有 Production endpoint 永久禁止。
+  - 适用 runbook 的全部 fail-closed、reconciliation、secret redaction、日志审计和停止条件。
+  - 48 小时 soak 只能在 Market canary、受控归零和 full reconciliation 全部 PASS 后启动。
+```
+
+该批准是按 runbook 前置条件生效的分阶段批准，不是立即开启交易的授权。记录批准时 Gate A
+`gate-a-v3-20260810T113800Z` 与 `gate-a-stream-v3-20260810T113800Z` 仍在运行；四个
+Adapter flag 继续保持 Gate A 的公共只读配置。执行每个 mutation gate 时必须记录实际订单、
+最大名义价值、UTC 窗口和独立日志审计，但不得记录凭据或完整账户标识。
+
 仍为 HOLD 的项目：
 
-1. Gate A 首次窗口已失败，正在等待修复镜像构建后从零重跑；Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。任何订单 mutation 仍需人工单独批准。
+1. Gate A 首次窗口已失败；新的 Gate A v3 正在从零重跑。Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。Gate C–F 已获得按第 6.3 节约束生效的分阶段人工批准，但任何前序 gate 未通过时不得执行后续 mutation。
 2. 全量核心套件仍有两个非 Phase 4 失败：ProjectX MLL reason code 期望不一致，以及 latest-price bar source 期望 `bar_close_1s`、实际 `bar_close_5s`。
