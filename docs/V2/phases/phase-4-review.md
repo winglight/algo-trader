@@ -197,7 +197,36 @@ constraints:
 Adapter flag 继续保持 Gate A 的公共只读配置。执行每个 mutation gate 时必须记录实际订单、
 最大名义价值、UTC 窗口和独立日志审计，但不得记录凭据或完整账户标识。
 
+### 6.4 Gate A v3 正式观察（失败，证据保留）
+
+```yaml
+decision: FAIL
+restAndMetadataRunId: gate-a-v3-20260810T113800Z
+restAndMetadataStartedAtUtc: 2026-08-10T11:40:13.521199Z
+restAndMetadataResult: INCOMPLETE_NO_SUMMARY_STOPPED_AFTER_STREAM_FAILURE
+publicStreamRunId: gate-a-stream-v3-20260810T113800Z
+publicStreamStartedAtUtc: 2026-08-10T11:40:13.851730Z
+publicStreamFailedAtUtc: 2026-08-10T13:06:13.286301Z
+publicStreamDurationSeconds: 5159.512
+failure: stale ticker payload for ETH/USDT:ticker
+runtimeImageDigest: sha256:8c72e1154f002384e781630140e706a581bd15ce5096f538322e403cc608c08f
+logAuditDecision: PASS
+mutationRequests: 0
+mutationEvents: 0
+exactSecretMatches: 0
+publicStreamRetries: 112
+```
+
+- 六流在 OKX Demo WebSocket ping-pong timeout 后收到 CCXT 缓存中的旧 ticker；ETH/USDT
+  payload age 超过 120 秒时记录器按契约 fail closed。失败前六流 identity 与 sequence 检查通过。
+- 配套 REST/metadata 记录器在六流失败后停止，不生成或补写 summary；两份证据不得拼接。
+- Adapter 提交 `c7145d1` 对 ticker 增加 timestamp 必填、120 秒 freshness 过滤和缓存重复
+  去重，相关 Adapter 回归测试 `14 passed` 且 Ruff 通过。
+- 精确失败窗口日志审计为 PASS：1,940 行，secret/header/signature/anomaly/mutation 均为零。
+- 必须按包含 `c7145d1` 的当前 commits 重建最终 Broker Runner 镜像并记录新 digest，随后使用
+  两个全新 run ID 从零重跑 Gate A；旧镜像或当前失败窗口不得继续使用。
+
 仍为 HOLD 的项目：
 
-1. Gate A 首次窗口已失败；新的 Gate A v3 正在从零重跑。Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。Gate C–F 已获得按第 6.3 节约束生效的分阶段人工批准，但任何前序 gate 未通过时不得执行后续 mutation。
+1. Gate A v3 已失败，正在等待包含 Adapter `c7145d1` 的最终镜像重建后从零重跑。Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。Gate C–F 已获得按第 6.3 节约束生效的分阶段人工批准，但任何前序 gate 未通过时不得执行后续 mutation。
 2. 全量核心套件仍有两个非 Phase 4 失败：ProjectX MLL reason code 期望不一致，以及 latest-price bar source 期望 `bar_close_1s`、实际 `bar_close_5s`。
