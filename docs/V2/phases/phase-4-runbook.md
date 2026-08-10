@@ -503,6 +503,37 @@ MARKET_ORDER_ENABLED=true
 - 固定一个 account、一个 deployment、两个 instruments 连续至少 48 小时 Paper soak。
 - 不扩大 notional、symbol 或 account。
 
+Market canary、受控归零和 full reconciliation 全部完成后，使用独立的新 run ID 启动
+fail-closed soak 记录器。记录器固定验证 OKX Demo/Paper/target/symbol identity、四个 Gate F
+flag、`trading_ready`、零 working order、无 `UNKNOWN`、metadata 稳定、账户 baseline 稳定和
+BTC/ETH 行情 freshness：
+
+```bash
+python scripts/validation/phase4_soak.py \
+  --run-id <reviewed-phase4-soak-run-id> \
+  --duration-seconds 172800 \
+  --interval-seconds 60
+```
+
+同时沿用 Gate A/B 的六流记录器，传入 Gate F 重启后新建的六条 stream channel，并把窗口
+延长至完整 48 小时：
+
+```bash
+python scripts/validation/phase4_public_stream_gate.py \
+  --run-id <reviewed-phase4-soak-stream-run-id> \
+  --duration-seconds 172800 \
+  --stream 'BTC/USDT:ticker=<btc-ticker-channel>' \
+  --stream 'ETH/USDT:ticker=<eth-ticker-channel>' \
+  --stream 'BTC/USDT:trade=<btc-trade-channel>' \
+  --stream 'ETH/USDT:trade=<eth-trade-channel>' \
+  --stream 'BTC/USDT:bar=<btc-bar-channel>' \
+  --stream 'ETH/USDT:bar=<eth-bar-channel>'
+```
+
+两份 summary 都必须为 `PASS`；随后对准确 48 小时窗口执行
+`phase4_log_audit.py --expected-mutations 0`。Market canary 本身必须使用 soak 开始前的独立
+日志窗口和已批准 mutation 数量审计，不得混入 soak 的零 mutation 证明。
+
 Phase 4 完成要求 unknown order、unexplained fill/position/balance drift、secret leak 均为零。
 
 ## 11. 扩大和停止条件
