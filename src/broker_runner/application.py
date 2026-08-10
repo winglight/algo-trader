@@ -21,6 +21,7 @@ from src.broker_runner.profile_models import AdapterProfileError
 from src.broker_runner.profile_registry import AdapterProfileRegistry
 from src.broker_runner.settings import BrokerRunnerSettings
 from src.broker_runner.stream_manager import BrokerStreamManager
+from src.broker_runner.reconciliation_store import RedisBrokerReconciliationStore
 from ati_shared_sdk.common.broker.dto import (
     AccountSummaryItem,
     FutureOrderRequest,
@@ -82,6 +83,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     redis_manager: RedisClientManager | None = None
     publisher: PubSubChannel | None = None
     stream_manager: BrokerStreamManager | None = None
+    reconciliation_store: RedisBrokerReconciliationStore | None = None
 
     def _active_adapter() -> Any:
         if adapter is None:
@@ -108,6 +110,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     if redis_settings is not None:
         redis_manager = RedisClientManager(redis_settings)
         publisher = PubSubChannel(redis_manager)
+        reconciliation_store = RedisBrokerReconciliationStore(redis_manager)
 
     async def _publish(channel_name: str, payload: Mapping[str, Any]) -> None:
         if publisher is not None:
@@ -205,6 +208,18 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             "account_summaries",
             {"summary": dataclass_to_payload(_account_summary_with_adapter_identity(summary))},
         )
+
+    async def _handle_reconciliation(
+        snapshot: Mapping[str, Any], generation: int
+    ) -> None:
+        expected_target = _active_target_identity().get("executionTargetId")
+        actual_target = str(snapshot.get("executionTargetId") or "").strip()
+        if not expected_target or actual_target != expected_target:
+            raise BrokerContractError(
+                "reconciliation executionTargetId does not match active adapter"
+            )
+        if reconciliation_store is not None:
+            await reconciliation_store.record(snapshot, generation=generation)
 
     def _handle_connection(state: str, payload: Mapping[str, Any]) -> None:
         asyncio.create_task(
@@ -309,6 +324,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         account_setter = getattr(active_adapter, "set_account_update_handler", None)
         if callable(account_setter):
             account_setter(_handle_account_summary)
+        reconciliation_setter = getattr(
+            active_adapter, "set_reconciliation_handler", None
+        )
+        if callable(reconciliation_setter):
+            reconciliation_setter(_handle_reconciliation)
         active_adapter.add_connection_listener(_handle_connection)
         stream_manager = BrokerStreamManager(
             adapter_id=active_adapter.adapter_id,
@@ -350,6 +370,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             account_setter = getattr(active_adapter, "set_account_update_handler", None)
             if callable(account_setter):
                 account_setter(None)
+            if callable(reconciliation_setter):
+                reconciliation_setter(None)
             adapter_start_task.cancel()
             with suppress(asyncio.CancelledError):
                 await adapter_start_task

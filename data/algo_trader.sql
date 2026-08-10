@@ -153,6 +153,15 @@ CREATE TABLE IF NOT EXISTS orders (
     adapter_order_id VARCHAR(191) NULL,
     adapter_order_ref VARCHAR(191) NULL,
     adapter_metadata JSON NOT NULL,
+    instrument_id VARCHAR(191) NULL,
+    asset_class VARCHAR(64) NULL,
+    venue VARCHAR(64) NULL,
+    execution_target_id VARCHAR(191) NULL,
+    broker_order_id VARCHAR(191) NULL,
+    broker_permanent_id VARCHAR(191) NULL,
+    broker_native_status VARCHAR(64) NULL,
+    quantity_decimal DECIMAL(38,18) NULL,
+    price_decimal DECIMAL(38,18) NULL,
     symbol VARCHAR(64) NOT NULL,
     action VARCHAR(64) NULL,
     side VARCHAR(16) NULL,
@@ -225,6 +234,9 @@ CREATE TABLE IF NOT EXISTS orders (
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
     CONSTRAINT uq_orders_adapter_ref UNIQUE KEY (adapter_id, adapter_order_ref),
     CONSTRAINT uq_orders_adapter_order UNIQUE KEY (adapter_id, adapter_order_id),
+    CONSTRAINT uq_orders_execution_target_broker_order UNIQUE KEY (execution_target_id, broker_order_id),
+    KEY idx_orders_instrument_created (instrument_id, created_at, id),
+    KEY idx_orders_execution_target_created (execution_target_id, created_at, id),
     KEY idx_orders_adapter_created (adapter_id, created_at, id)
 );
 

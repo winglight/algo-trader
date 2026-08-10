@@ -2,11 +2,13 @@
 import json
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, List, Mapping, Sequence
 
 import asyncio
 import logging
 from ati_shared_sdk.common.accounting.rounding import MoneyRoundingPolicy
+from ati_shared_sdk.common.schemas import canonical_decimal_string
 from enum import Enum
 
 from sqlalchemy.exc import IntegrityError
@@ -50,6 +52,15 @@ class OrderRepository(BaseRepository):
         "adapter_order_id",
         "adapter_order_ref",
         "adapter_metadata",
+        "instrument_id",
+        "asset_class",
+        "venue",
+        "execution_target_id",
+        "broker_order_id",
+        "broker_permanent_id",
+        "broker_native_status",
+        "quantity_decimal",
+        "price_decimal",
         "parent_order_id",
         "account",
         "symbol",
@@ -153,6 +164,15 @@ class OrderRepository(BaseRepository):
             "adapter_order_id",
             "adapter_order_ref",
             "adapter_metadata",
+            "instrument_id",
+            "asset_class",
+            "venue",
+            "execution_target_id",
+            "broker_order_id",
+            "broker_permanent_id",
+            "broker_native_status",
+            "quantity_decimal",
+            "price_decimal",
             "position_effect",
         }
         required_fills = {
@@ -278,11 +298,116 @@ class OrderRepository(BaseRepository):
         self._orders_columns: set[str] | None = None
         self._columns_lock = asyncio.Lock()
 
+    @staticmethod
+    def _metadata_identity_value(metadata: Any, *keys: str) -> Any:
+        if not isinstance(metadata, Mapping):
+            return None
+        candidates: list[Mapping[str, Any]] = [metadata]
+        for container_name in ("native", "extensions", "diagnostics"):
+            container = metadata.get(container_name)
+            if isinstance(container, Mapping):
+                candidates.append(container)
+                broker_v2 = container.get("brokerV2") or container.get("broker_v2")
+                if isinstance(broker_v2, Mapping):
+                    candidates.append(broker_v2)
+        for candidate in candidates:
+            for key in keys:
+                value = candidate.get(key)
+                if value not in (None, ""):
+                    return value
+        return None
+
+    @staticmethod
+    def _asset_class_from_sec_type(value: Any) -> str | None:
+        normalized = str(value or "").strip().upper()
+        if not normalized:
+            return None
+        return {
+            "STK": "EQUITY",
+            "EQUITY": "EQUITY",
+            "FUT": "FUTURE",
+            "FUTURE": "FUTURE",
+            "OPT": "OPTION",
+            "OPTION": "OPTION",
+            "CRYPTO": "CRYPTO_SPOT",
+            "CRYPTO_SPOT": "CRYPTO_SPOT",
+        }.get(normalized, normalized)
+
+    @staticmethod
+    def _canonical_legacy_decimal(value: Any) -> str:
+        if isinstance(value, float):
+            value = Decimal(str(value))
+        return canonical_decimal_string(value)
+
+    @classmethod
+    def _hydrate_broker_neutral_fields(cls, fields: dict[str, Any]) -> None:
+        metadata = fields.get("adapter_metadata")
+
+        def set_from_alias(target: str, *aliases: str) -> None:
+            if fields.get(target) not in (None, ""):
+                return
+            value = cls._metadata_identity_value(metadata, *aliases)
+            if value not in (None, ""):
+                fields[target] = str(value).strip()
+
+        set_from_alias("instrument_id", "instrumentId", "instrument_id")
+        set_from_alias("execution_target_id", "executionTargetId", "execution_target_id")
+        set_from_alias("broker_order_id", "brokerOrderId", "broker_order_id")
+        set_from_alias("broker_permanent_id", "brokerPermanentId", "broker_permanent_id")
+        set_from_alias("broker_native_status", "brokerNativeStatus", "broker_native_status")
+        set_from_alias("asset_class", "assetClass", "asset_class")
+        set_from_alias("venue", "venue")
+
+        if "adapter_order_id" in fields and fields.get("broker_order_id") in (None, ""):
+            fields["broker_order_id"] = fields.get("adapter_order_id")
+        if "adapter_order_ref" in fields and fields.get("broker_permanent_id") in (None, ""):
+            fields["broker_permanent_id"] = fields.get("adapter_order_ref")
+        if fields.get("venue") in (None, "") and fields.get("exchange") not in (None, ""):
+            fields["venue"] = str(fields["exchange"]).strip().upper()
+        if fields.get("asset_class") in (None, "") and fields.get("sec_type") not in (None, ""):
+            fields["asset_class"] = cls._asset_class_from_sec_type(fields["sec_type"])
+        if "status" in fields and fields.get("broker_native_status") in (None, ""):
+            status = fields.get("status")
+            fields["broker_native_status"] = (
+                status.value if isinstance(status, Enum) else str(status)
+            )
+
+        if "quantity" in fields and fields.get("quantity_decimal") in (None, ""):
+            quantity = fields.get("quantity")
+            if quantity is not None:
+                fields["quantity_decimal"] = cls._canonical_legacy_decimal(quantity)
+        if fields.get("price_decimal") in (None, ""):
+            for key in ("limit_price", "price"):
+                if key in fields and fields.get(key) is not None:
+                    fields["price_decimal"] = cls._canonical_legacy_decimal(fields[key])
+                    break
+
+    @classmethod
+    def _hydrate_broker_neutral_order(cls, order: OrderRecord) -> None:
+        fields = {
+            field_name: getattr(order, field_name)
+            for field_name in OrderRecord._COLUMN_MAP
+        }
+        cls._hydrate_broker_neutral_fields(fields)
+        for field_name in (
+            "instrument_id",
+            "asset_class",
+            "venue",
+            "execution_target_id",
+            "broker_order_id",
+            "broker_permanent_id",
+            "broker_native_status",
+            "quantity_decimal",
+            "price_decimal",
+        ):
+            setattr(order, field_name, fields.get(field_name))
+
     async def create(self, order: OrderRecord) -> OrderRecord:
         order.adapter_id = self._normalise_identifier(order.adapter_id) or ""
         if not order.adapter_id:
             raise ValueError("adapter_id is required for order persistence")
         order.adapter_metadata = validate_adapter_metadata(order.adapter_metadata)
+        self._hydrate_broker_neutral_order(order)
         columns, values = self._build_order_insert_columns(order)
         available = await self._get_available_columns()
 
@@ -562,6 +687,7 @@ class OrderRepository(BaseRepository):
             fields["adapter_metadata"] = validate_adapter_metadata(
                 fields.get("adapter_metadata")
             )
+        self._hydrate_broker_neutral_fields(fields)
         perm_value = None
         if "adapter_order_ref" in fields:
             perm_value = self._normalise_identifier(fields.get("adapter_order_ref"))
@@ -1534,6 +1660,80 @@ class OrderRepository(BaseRepository):
                 await self.execute(idx_sql)
             except Exception:
                 pass
+
+        self._orders_columns = None
+        await self._get_available_columns()
+
+    async def ensure_broker_neutral_columns(self) -> None:
+        """Apply the additive Phase 2 broker-neutral order schema."""
+
+        available = await self._get_available_columns()
+        desired_columns = {
+            "instrument_id": "VARCHAR(191) NULL",
+            "asset_class": "VARCHAR(64) NULL",
+            "venue": "VARCHAR(64) NULL",
+            "execution_target_id": "VARCHAR(191) NULL",
+            "broker_order_id": "VARCHAR(191) NULL",
+            "broker_permanent_id": "VARCHAR(191) NULL",
+            "broker_native_status": "VARCHAR(64) NULL",
+            "quantity_decimal": "DECIMAL(38,18) NULL",
+            "price_decimal": "DECIMAL(38,18) NULL",
+        }
+        for column, definition in desired_columns.items():
+            if column in available:
+                continue
+            sql = f"ALTER TABLE orders ADD COLUMN {column} {definition}"
+            try:
+                await self.execute(sql)
+            except Exception:
+                self._LOGGER.exception(
+                    "Failed to apply broker-neutral orders schema migration sql=%s",
+                    sql,
+                )
+
+        self._orders_columns = None
+        available = await self._get_available_columns()
+        backfills = (
+            ("broker_order_id", "adapter_order_id"),
+            ("broker_permanent_id", "adapter_order_ref"),
+            ("broker_native_status", "status"),
+            ("venue", "exchange"),
+            ("quantity_decimal", "quantity"),
+            ("price_decimal", "COALESCE(limit_price, price)"),
+        )
+        for target, source in backfills:
+            source_columns = {
+                token
+                for token in source.replace("COALESCE(", "").replace(")", "").split(", ")
+            }
+            if target not in available or not source_columns.issubset(available):
+                continue
+            try:
+                await self.execute(
+                    f"UPDATE orders SET {target} = {source} "
+                    f"WHERE {target} IS NULL AND {source} IS NOT NULL"
+                )
+            except Exception:
+                self._LOGGER.exception(
+                    "Failed to backfill broker-neutral orders field target=%s",
+                    target,
+                )
+
+        for index_sql in (
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_execution_target_broker_order "
+            "ON orders (execution_target_id, broker_order_id)",
+            "CREATE INDEX IF NOT EXISTS idx_orders_instrument_created "
+            "ON orders (instrument_id, created_at, id)",
+            "CREATE INDEX IF NOT EXISTS idx_orders_execution_target_created "
+            "ON orders (execution_target_id, created_at, id)",
+        ):
+            try:
+                await self.execute(index_sql)
+            except Exception:
+                self._LOGGER.exception(
+                    "Failed to apply broker-neutral orders index sql=%s",
+                    index_sql,
+                )
 
         self._orders_columns = None
         await self._get_available_columns()
