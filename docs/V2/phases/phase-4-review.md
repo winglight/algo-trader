@@ -109,7 +109,7 @@ exceptions: []
 以下内容不在设计批准时填写：
 
 ```yaml
-implementationCommit: 847ae1c432516ac3392aa4ad31c9c3742e062ddd
+implementationCommit: 1c370f4afeea48facb167bd921ae4becf6d49d4e
 sharedSdkImplementationCommit: 2c08165f444ee9048b66fc64f90f537025cfdaf2
 adapterImplementationCommit: c9a7893193c195753cfaa8f1ab7dcea8ab5dbc19
 frontendImplementationCommit: 462f268ad8df2bacfaabcbca82f504dbebc2b202
@@ -117,7 +117,7 @@ ccxtWheelSha256: "1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b
 ccxtAdapterWheelSha256: "7f2e3695b0d0114fd135c1a46d74201ef54b2dd3ffbcc5b98b5999d85587763e"
 brokerSdkWheelSha256: "25fa37344168b44a0d861909da6362c01256a62f194ab29c5d4125597ea1984f"
 imageDigest: "sha256:f81821fac2e3288d9a94ceab8c9df350e5dae3d644c3ff035899a7cb4825af92"
-imageDigestStatus: "CURRENT_AFTER_CACHED_TICKER_FILTER"
+imageDigestStatus: "STALE_PENDING_REST_WS_ISOLATION_REBUILD"
 offlineTests: "Phase 4 + Orders 组合套件 254 passed；CCXT Adapter 36 passed；Shared SDK 320 passed；前端 typecheck/lint/功能测试/生产构建通过；完整 Broker Runner 保留 1 个非 Phase 4 ProjectX 既有失败"
 publicReadOnlyGate: "HOLD：OKX Demo metadata/ticker/bar/trade 即时验证通过；尚未完成连续 4 小时观察"
 privateReadOnlyGate: "HOLD：private probe/reconciliation 通过，0 open orders/0 executions，允许保留 BTC/ETH；尚未完成连续 4 小时观察"
