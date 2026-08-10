@@ -109,13 +109,15 @@ exceptions: []
 以下内容不在设计批准时填写：
 
 ```yaml
-implementationCommit: c449a113df90b3b44a9bad47a3cbd94d13abd45c
-sharedSdkImplementationCommit: d2e96aba5d359b518b561b8f5a868b42bd119eaf
-adapterImplementationCommit: acb221f1b6dbd843c765ea9a88e2f73fdd221b63
+implementationCommit: 847ae1c432516ac3392aa4ad31c9c3742e062ddd
+sharedSdkImplementationCommit: 2c08165f444ee9048b66fc64f90f537025cfdaf2
+adapterImplementationCommit: c7145d1ce866880ef0bf3fd6e7e93e203757bd0a
 frontendImplementationCommit: 462f268ad8df2bacfaabcbca82f504dbebc2b202
 ccxtWheelSha256: "1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d"
-imageDigest: "sha256:d1197924f17879490d4442759be74f076fb6b986e37e5c25da9b21eddcea936d"
-imageDigestStatus: "STALE_AFTER_ACCOUNT_VALUATION_CHANGE：需按当前 commits 重新构建后替换"
+ccxtAdapterWheelSha256: "7f2e3695b0d0114fd135c1a46d74201ef54b2dd3ffbcc5b98b5999d85587763e"
+brokerSdkWheelSha256: "25fa37344168b44a0d861909da6362c01256a62f194ab29c5d4125597ea1984f"
+imageDigest: "sha256:f81821fac2e3288d9a94ceab8c9df350e5dae3d644c3ff035899a7cb4825af92"
+imageDigestStatus: "CURRENT_AFTER_CACHED_TICKER_FILTER"
 offlineTests: "Phase 4 + Orders 组合套件 254 passed；CCXT Adapter 36 passed；Shared SDK 320 passed；前端 typecheck/lint/功能测试/生产构建通过；完整 Broker Runner 保留 1 个非 Phase 4 ProjectX 既有失败"
 publicReadOnlyGate: "HOLD：OKX Demo metadata/ticker/bar/trade 即时验证通过；尚未完成连续 4 小时观察"
 privateReadOnlyGate: "HOLD：private probe/reconciliation 通过，0 open orders/0 executions，允许保留 BTC/ETH；尚未完成连续 4 小时观察"
@@ -225,6 +227,13 @@ publicStreamRetries: 112
 - 精确失败窗口日志审计为 PASS：1,940 行，secret/header/signature/anomaly/mutation 均为零。
 - 必须按包含 `c7145d1` 的当前 commits 重建最终 Broker Runner 镜像并记录新 digest，随后使用
   两个全新 run ID 从零重跑 Gate A；旧镜像或当前失败窗口不得继续使用。
+- 用户于 `2026-08-10T13:57:40Z` 后确认构建完成。新镜像
+  `sha256:f81821fac2e3288d9a94ceab8c9df350e5dae3d644c3ff035899a7cb4825af92`
+  已于 `2026-08-10T14:16:07Z` 前部署到原 `algo-trader-broker-runner`；镜像内验证
+  `ccxt==4.5.56`、`aiohttp==3.14.3` 和 ticker freshness/duplicate filter。新构建的
+  CCXT Adapter wheel SHA-256 为
+  `7f2e3695b0d0114fd135c1a46d74201ef54b2dd3ffbcc5b98b5999d85587763e`，CCXT wheel
+  SHA-256 保持 `1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d`。
 
 仍为 HOLD 的项目：
 
