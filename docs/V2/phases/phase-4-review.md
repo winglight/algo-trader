@@ -109,11 +109,14 @@ exceptions: []
 以下内容不在设计批准时填写：
 
 ```yaml
-implementationCommit: e1c44dc1937c5be94461fd1ecdf9dc423daec158
+implementationCommit: c449a113df90b3b44a9bad47a3cbd94d13abd45c
 sharedSdkImplementationCommit: d2e96aba5d359b518b561b8f5a868b42bd119eaf
+adapterImplementationCommit: acb221f1b6dbd843c765ea9a88e2f73fdd221b63
+frontendImplementationCommit: 462f268ad8df2bacfaabcbca82f504dbebc2b202
 ccxtWheelSha256: "1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d"
 imageDigest: "sha256:d1197924f17879490d4442759be74f076fb6b986e37e5c25da9b21eddcea936d"
-offlineTests: "Phase 4 + Orders 组合套件 254 passed；CCXT Adapter 35 passed；Shared SDK 320 passed；静态检查通过；完整 Broker Runner 保留 1 个非 Phase 4 ProjectX 既有失败"
+imageDigestStatus: "STALE_AFTER_ACCOUNT_VALUATION_CHANGE：需按当前 commits 重新构建后替换"
+offlineTests: "Phase 4 + Orders 组合套件 254 passed；CCXT Adapter 36 passed；Shared SDK 320 passed；前端 typecheck/lint/功能测试/生产构建通过；完整 Broker Runner 保留 1 个非 Phase 4 ProjectX 既有失败"
 publicReadOnlyGate: "HOLD：OKX Demo metadata/ticker/bar/trade 即时验证通过；尚未完成连续 4 小时观察"
 privateReadOnlyGate: "HOLD：private probe/reconciliation 通过，0 open orders/0 executions，允许保留 BTC/ETH；尚未完成连续 4 小时观察"
 limitCanaryGate: null
@@ -129,7 +132,7 @@ finalDecision: PENDING
 - 四个仓库已在本地合并到同名 `main`；未推送远端。
 - 运行拓扑保持单一 `algo-trader-broker-runner`，未创建专用 Crypto Runner。
 - 当前 active profile 为 `ccxt_crypto`，environment=`PAPER`，sandbox/Demo REST 与 WebSocket 证据通过。
-- `PUBLIC_DATA_ENABLED=true`、`PRIVATE_READ_ENABLED=true`；`TRADING_ENABLED=false`、`MARKET_ORDER_ENABLED=false`。
+- Gate A 当前为 `PUBLIC_DATA_ENABLED=true`、`PRIVATE_READ_ENABLED=false`；`TRADING_ENABLED=false`、`MARKET_ORDER_ENABLED=false`。
 - 公共流协议已修复为 Runner 既有 awaitable stream contract；BTC/ETH ticker、BTC bar、ETH trade 在线只读 probe 均通过。
 - Broker Redis channel 和临时 market stream envelope 均携带 `adapterId`、`executionTargetId`、`marketDataTargetId`；短时复测 6/6 broker 事件、38/38 ticker 事件身份完整。
 - OKX `50102` 启动故障已通过 CCXT `adjustForTimeDifference` 修复，重启后 readiness 恢复。
@@ -137,9 +140,30 @@ finalDecision: PENDING
 - Redis 已生成 `broker:reconciliation:okx-spot-demo-paper-1:{cursor,generation}`；cursor 仅保存 target、generation、时间、各集合计数和 snapshot hash，不保存账户明细。
 - 默认 `LOG_LEVEL=WARNING` 下已在线观察 sandbox、metadata、reconciliation、readiness、private/public stream 结构化事件；rate-limit、unknown order、balance drift 异常事件通过单测验证，在线未发生。
 - Gate A/B 最短观察时间经用户复审调整为各 4 小时；最终 Paper soak 经用户复审调整为 48 小时。
-- 最终 `docker-broker-runner-service:latest` 已于 2026-08-10 重新构建；镜像内容 digest 为 `sha256:d1197924f17879490d4442759be74f076fb6b986e37e5c25da9b21eddcea936d`（linux/arm64），镜像内验证 `ccxt==4.5.56`、`algo-trader-broker-adapter-ccxt-crypto==0.1.0`。构建 wheelhouse 中 `ccxt-4.5.56-py2.py3-none-any.whl` 的 SHA-256 为 `1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d`。
+- `docker-broker-runner-service:latest` 曾于 2026-08-10 构建为 `sha256:d1197924f17879490d4442759be74f076fb6b986e37e5c25da9b21eddcea936d`（linux/arm64），镜像内验证 `ccxt==4.5.56`、`algo-trader-broker-adapter-ccxt-crypto==0.1.0`。此 digest 早于账户聚合估值修复，当前标记为 stale；构建 wheelhouse 中 `ccxt-4.5.56-py2.py3-none-any.whl` 的 SHA-256 仍为 `1c6dc6a6f7a7f98d4db40c904f9c2f656e4a6c0dba287faf9469c98f17238b9d`。
+
+### 6.2 Gate A 正式观察（进行中）
+
+```yaml
+decision: IN_PROGRESS
+restAndMetadataRunId: gate-a-20260810T041530Z
+restAndMetadataStartedAtUtc: 2026-08-10T04:17:45.153505Z
+publicStreamRunId: gate-a-stream-20260810T052220Z
+publicStreamStartedAtUtc: 2026-08-10T05:23:25.601111Z
+effectiveFourHourDeadlineUtc: 2026-08-10T09:23:25.601111Z
+runtimeImageDigest: sha256:d1197924f17879490d4442759be74f076fb6b986e37e5c25da9b21eddcea936d
+publicDataEnabled: true
+privateReadEnabled: false
+tradingEnabled: false
+marketOrderEnabled: false
+```
+
+- REST/metadata 记录器持续验证 health、PAPER/sandbox identity、两个 metadata hash、BTC/ETH ticker 与 1m bar freshness。
+- Redis 公共流记录器持续验证 BTC/ETH ticker/trade/bar 六条 channel 的 adapter/target identity、sequence 单调性、payload freshness 和最大连续间隔。
+- 已观察到 OKX Demo public WS ping/pong timeout；Runner 以 1 秒初始 backoff 重建 iterator。该现象不提前判 PASS，最终以完整四小时流记录器是否出现超过 ticker/trade 120 秒、bar 180 秒的持续 gap 为准。
+- 任何一个记录器 FAIL、容器重启、flags 漂移、metadata hash 变化或流 identity/sequence 异常，Gate A 均保持 HOLD 并重新开始观察窗口。
 
 仍为 HOLD 的项目：
 
-1. Gate A/B 各 4 小时观察、Gate D/E/F mutation canary 和 48 小时 soak 均未执行；任何订单 mutation 仍需人工单独批准。
+1. Gate A 的 REST/metadata 与六条公共流四小时观察正在执行；Gate B、Gate D/E/F mutation canary 和 48 小时 soak 尚未完成。任何订单 mutation 仍需人工单独批准。
 2. 全量核心套件仍有两个非 Phase 4 失败：ProjectX MLL reason code 期望不一致，以及 latest-price bar source 期望 `bar_close_1s`、实际 `bar_close_5s`。
