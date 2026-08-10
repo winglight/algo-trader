@@ -20,8 +20,7 @@ class RecoverRequest(BaseModel):
 
 
 class ActivateRequest(BaseModel):
-    allow_current_positions: bool = False
-    override_reason: str | None = None
+    pass
 
 
 class ProviderArmRequest(BaseModel):
@@ -399,31 +398,14 @@ async def activate_broker_adapter(
     payload: ActivateRequest | None = None,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
-    payload = payload or ActivateRequest()
-    overrides: list[str] = []
-    if payload.allow_current_positions:
-        override_enabled = str(
-            os.environ.get(
-                "BROKER_ADAPTER_SWITCH_POSITION_OVERRIDE_ENABLED", "false"
-            )
-        ).strip().lower() in {"1", "true", "yes", "on"}
-        if not override_enabled or not str(payload.override_reason or "").strip():
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={
-                    "code": "broker_switch_position_override_not_authorized",
-                    "message": "Current-position override requires an enabled maintenance flag and an audit reason",
-                },
-            )
-        overrides.append("current_positions")
     try:
         operation, started = await _orchestrator(request).activate(
             target=adapter_id,
             idempotency_key=idempotency_key or "",
             actor=str(getattr(request.state, "username", None) or "local-user"),
             correlation_id=str(getattr(request.state, "request_id", None) or ""),
-            authorized_overrides=overrides,
-            override_reason=payload.override_reason,
+            authorized_overrides=(),
+            override_reason=None,
         )
         payload = operation.to_dict()
         payload["started"] = started
