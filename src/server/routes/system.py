@@ -28,6 +28,7 @@ from src.server.notification_localization import (
     attach_localized_content,
     build_ib_gateway_restart_content,
 )
+from src.server.license import screeners_admin_preview_allowed
 
 router = APIRouter(prefix="/system", tags=["system"])
 LOGGER = logging.getLogger(__name__)
@@ -458,6 +459,7 @@ async def build_system_info_payload(app, request_id: str | None = None) -> dict[
         if image_tag:
             display_version = image_tag
     app_env = os.environ.get("APP_ENV", "").strip()
+    screeners_enabled = screeners_admin_preview_allowed(app)
     return {
         "name": settings.app_name,
         "version": settings.version,
@@ -472,6 +474,13 @@ async def build_system_info_payload(app, request_id: str | None = None) -> dict[
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "service_discovery": discovery_snapshot,
         "broker_adapter": await _build_broker_adapter_info(app),
+        "features": {
+            "screeners": {
+                "enabled": screeners_enabled,
+                "visible": screeners_enabled,
+                "adminPreview": screeners_enabled,
+            }
+        },
     }
 
 

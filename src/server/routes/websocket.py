@@ -27,6 +27,8 @@ from src.server.market_data import (
     MarketDataServiceResponseError,
 )
 from src.server.routes.license import publish_license_snapshot
+from src.server.license import screeners_admin_preview_allowed
+from src.server.routes.screeners import screeners_client_for_app
 from src.server.routes.strategy_spec import _resolve_service_url
 from src.server.routes.system import build_system_info_payload
 from src.server.security import (
@@ -41,6 +43,48 @@ LOGGER = logging.getLogger(__name__)
 ACCOUNT_UPDATE_TOPICS = frozenset(
     {"account.snapshot", "positions.update", "positions.pricing"}
 )
+SCREENERS_TOPICS = frozenset(
+    {"screener.runtime.summary", "screener.runtime.event"}
+)
+
+
+def _requested_topics(payload: Mapping[str, Any]) -> set[str]:
+    raw = payload.get("topics") or payload.get("topic")
+    if isinstance(raw, str):
+        return {raw}
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, bytearray)):
+        return {str(item) for item in raw if isinstance(item, str)}
+    return set()
+
+
+async def _push_screeners_runtime_snapshot(
+    app: Any, hub: WebSocketHub, client_id: str
+) -> None:
+    try:
+        snapshots = await screeners_client_for_app(app).runtime_snapshots()
+    except Exception:
+        LOGGER.exception(
+            "Failed to push Screeners runtime snapshot to WebSocket client %s",
+            client_id,
+        )
+        return
+    timestamp = datetime.now(timezone.utc).isoformat()
+    for snapshot in snapshots:
+        await hub.send_direct(
+            client_id,
+            {
+                "type": "event",
+                "event": "screener.runtime.summary",
+                "payload": {
+                    "schemaVersion": "screener.gateway-snapshot.v1",
+                    "eventType": "screener.runtime.summary",
+                    "screenerId": snapshot.screenerId,
+                    "payload": snapshot.runtime,
+                    "snapshot": True,
+                },
+                "timestamp": timestamp,
+            },
+        )
 
 
 def _compact_exit_summary_payload(payload: Any) -> dict[str, Any]:
@@ -297,6 +341,21 @@ async def websocket_events(websocket: WebSocket) -> None:
 
             action = str(payload.get("action") or "").lower()
 
+            if action in {"subscribe", "unsubscribe"} and SCREENERS_TOPICS.intersection(
+                _requested_topics(payload)
+            ):
+                if not screeners_admin_preview_allowed(app):
+                    await _send_json_safe(
+                        websocket,
+                        {
+                            "type": "error",
+                            "action": action,
+                            "code": "screeners_admin_preview_forbidden",
+                            "message": "Screeners admin preview is unavailable",
+                        },
+                    )
+                    continue
+
             if action == "services.refresh":
                 refresh_callback = getattr(
                     app.state, "refresh_service_status_cache", None
@@ -508,6 +567,8 @@ async def websocket_events(websocket: WebSocket) -> None:
                     await _push_exit_summary_snapshot(app, hub, client_id)
                 if "strategy_spec.runtime" in topics:
                     await _push_strategy_spec_runtime_snapshot(app, hub, client_id)
+                if "screener.runtime.summary" in topics:
+                    await _push_screeners_runtime_snapshot(app, hub, client_id)
                 if "services.status" in topics:
                     cache = getattr(app.state, "service_status_cache", None) or {}
                     cache_updated_at = cache.get("updated_at")

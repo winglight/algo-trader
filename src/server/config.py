@@ -136,6 +136,9 @@ class AppSettings:
     strategy_studio_request_timeout: float = 10.0
     strategy_spec_service_url: str | None = None
     strategy_spec_request_timeout: float = 10.0
+    screeners_admin_preview_enabled: bool = False
+    screeners_request_timeout: float = 10.0
+    screeners_gateway_shared_secret: str | None = None
     optimizer_service_url: str | None = None
     optimizer_request_timeout: float = 5.0
     ai_model_ops_service_url: str | None = None
@@ -266,6 +269,8 @@ class AppSettings:
         websocket_channels.add("strategy_spec.runtime")
         websocket_channels.add("strategy_spec.subscription_status")
         websocket_channels.add("strategy_spec.metrics")
+        websocket_channels.add("screeners:runtime:summaries")
+        websocket_channels.add("screeners:runtime:*:events")
         channel_mappings.setdefault("strategy.status", "strategy.status")
         channel_mappings.setdefault("strategy.metric", "strategy.metric")
         channel_mappings.setdefault("strategy.market_data", "strategy.market_data")
@@ -274,6 +279,12 @@ class AppSettings:
         channel_mappings.setdefault("market_data.backfill_log", "market_data.backfill_log")
         channel_mappings.setdefault("strategy_spec.runtime", "strategy_spec.runtime")
         channel_mappings.setdefault("strategy_spec.metrics", "strategy_spec.metrics")
+        channel_mappings.setdefault(
+            "screeners:runtime:summaries", "screener.runtime.summary"
+        )
+        channel_mappings.setdefault(
+            "screeners:runtime:*:events", "screener.runtime.event"
+        )
         channel_mappings.setdefault(
             "strategy_spec.subscription_status",
             "strategy_spec.subscription_status",
@@ -880,6 +891,17 @@ def load_app_settings(
         env.get("STRATEGY_SPEC_SERVICE_TIMEOUT"),
         defaults.strategy_spec_request_timeout,
     )
+    screeners_admin_preview_enabled = _coerce_bool(
+        env.get("SCREENERS_ADMIN_PREVIEW_ENABLED"),
+        defaults.screeners_admin_preview_enabled,
+    )
+    screeners_request_timeout = _coerce_float(
+        env.get("SCREENERS_SERVICE_TIMEOUT"),
+        defaults.screeners_request_timeout,
+    )
+    screeners_gateway_shared_secret = _coerce_str(
+        env.get("SCREENERS_GATEWAY_SHARED_SECRET"), ""
+    ) or None
     optimizer_fallback = env.get("OPTIMIZER_SERVICE_URL") or None
     optimizer_service_url = _service_url_from_discovery(
         "optimizer", discovered_services, optimizer_fallback
@@ -991,6 +1013,9 @@ def load_app_settings(
         strategy_studio_request_timeout=strategy_studio_request_timeout,
         strategy_spec_service_url=strategy_spec_service_url,
         strategy_spec_request_timeout=strategy_spec_request_timeout,
+        screeners_admin_preview_enabled=screeners_admin_preview_enabled,
+        screeners_request_timeout=screeners_request_timeout,
+        screeners_gateway_shared_secret=screeners_gateway_shared_secret,
         optimizer_service_url=optimizer_service_url,
         optimizer_request_timeout=optimizer_request_timeout,
         ai_model_ops_service_url=ai_model_ops_service_url,
