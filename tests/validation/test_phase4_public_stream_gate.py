@@ -65,3 +65,50 @@ def test_stale_trade_payload_remains_fail_closed() -> None:
             received_monotonic=1.0,
             received_at=received_at,
         )
+
+
+def _bar_envelope(received_at: datetime, *, age_seconds: int) -> dict[str, object]:
+    return {
+        "stream_type": "historical_bars",
+        "adapter_id": "ccxt_crypto",
+        "executionTargetId": "okx-spot-demo-paper-1",
+        "marketDataTargetId": "okx-spot-demo-market-1",
+        "sequence": 1,
+        "payload": {
+            "time": (received_at - timedelta(seconds=age_seconds)).isoformat(),
+        },
+    }
+
+
+def test_live_five_minute_bar_accepts_candle_start_timestamp() -> None:
+    received_at = datetime(2026, 8, 11, 0, 4, 59, tzinfo=UTC)
+    stat = StreamStats(
+        label="BTC/USDT:bar",
+        channel="broker_runner.stream." + "d" * 32,
+    )
+
+    _record_message(
+        stat,
+        _bar_envelope(received_at, age_seconds=299),
+        received_monotonic=1.0,
+        received_at=received_at,
+    )
+
+    assert stat.count == 1
+    assert stat.max_payload_age_seconds == 299
+
+
+def test_bar_payload_older_than_timeframe_budget_fails_closed() -> None:
+    received_at = datetime(2026, 8, 11, 0, 6, 1, tzinfo=UTC)
+    stat = StreamStats(
+        label="BTC/USDT:bar",
+        channel="broker_runner.stream." + "e" * 32,
+    )
+
+    with pytest.raises(GateFailure, match="stale bar payload"):
+        _record_message(
+            stat,
+            _bar_envelope(received_at, age_seconds=361),
+            received_monotonic=1.0,
+            received_at=received_at,
+        )

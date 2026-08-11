@@ -45,6 +45,13 @@ _MAX_GAP_SECONDS = {
     "trade": 120.0,
     "bar": 180.0,
 }
+_MAX_PAYLOAD_AGE_SECONDS = {
+    "ticker": 120.0,
+    "trade": 120.0,
+    # OKX timestamps a live 5-minute candle at its opening boundary. Its age
+    # therefore legitimately approaches 300 seconds while updates continue.
+    "bar": 360.0,
+}
 _CONTINUOUS_LIVENESS_KINDS = {"ticker", "bar"}
 _LABEL_PATTERN = re.compile(r"^(BTC|ETH)/USDT:(ticker|trade|bar)$")
 _CHANNEL_PATTERN = re.compile(r"^broker_runner\.stream\.[0-9a-f]{32}$")
@@ -130,7 +137,7 @@ def _record_message(
     payload_age = 0.0
     if payload_time is not None:
         payload_age = max(0.0, (received_at - payload_time).total_seconds())
-        if payload_age > _MAX_GAP_SECONDS[stat.kind]:
+        if payload_age > _MAX_PAYLOAD_AGE_SECONDS[stat.kind]:
             raise GateFailure(f"stale {stat.kind} payload for {stat.label}")
     if stat.last_received_monotonic is not None:
         stat.max_gap_seconds = max(
