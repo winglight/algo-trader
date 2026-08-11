@@ -3968,6 +3968,7 @@ class MarketDataService:
             enable_ticker=False,
             enable_bars=False,
         )
+        await self._prepare_latest_price_snapshot_contract(snapshot_config)
         bar_snapshot_config = replace(
             _latest_price_bar_config(snapshot_config),
             keep_up_to_date=False,
@@ -4008,6 +4009,37 @@ class MarketDataService:
                 "IB client unavailable for latest price snapshot",
                 reason="ib_unavailable",
             )
+
+        if self._is_ccxt_crypto_snapshot_config(snapshot_config):
+            try:
+                ticker = await client.request_market_snapshot(contract)
+            except Exception as exc:
+                LOGGER.exception(
+                    "Failed to fetch CCXT latest price snapshot for symbol lookup: %s",
+                    snapshot_config.subscription_id,
+                )
+                raise RealTimeDataUnavailableError(
+                    f"Failed to fetch latest price snapshot from broker for {snapshot_config.symbol}",
+                    reason="broker_request_failed",
+                ) from exc
+            ticker_payload = {
+                **dict(ticker),
+                "subscription_id": snapshot_config.subscription_id,
+                "symbol": snapshot_config.symbol,
+                "sec_type": snapshot_config.sec_type,
+                "exchange": snapshot_config.exchange,
+                "currency": snapshot_config.currency,
+                "local_symbol": snapshot_config.local_symbol,
+            }
+            latest_price_payload = _build_latest_price_payload(
+                ticker_payload,
+                observed_at=datetime.now(UTC),
+            )
+            async with self._state_lock:
+                self._latest_price[snapshot_config.subscription_id] = latest_price_payload
+            if not is_active:
+                await self._store_passive_config(snapshot_config)
+            return latest_price_payload
 
         timeframe = _LATEST_PRICE_BAR_TIMEFRAME
         async with self._live_request_lock(
@@ -5352,6 +5384,78 @@ class MarketDataService:
         adapter_id = str(manifest.get("adapter_id") or "").strip().lower()
         environment = str(manifest.get("environment") or "").strip().upper()
         return adapter_id == "sim" or environment == "SIMULATED"
+
+    async def _prepare_latest_price_snapshot_contract(
+        self,
+        config: MarketDataSubscription,
+    ) -> None:
+        """Preserve the canonical CCXT symbol when building an ad-hoc snapshot.
+
+        The shared contract factory applies Interactive Brokers crypto defaults and
+        turns ``BTC/USDT`` into an IB-style ``BTC`` contract.  CCXT adapters use the
+        slash-delimited symbol as their instrument key, so that transformation makes
+        a valid allowlisted pair fail contract qualification.
+        """
+
+        symbol = str(config.symbol or "").strip().upper()
+        if "/" not in symbol:
+            return
+
+        manifest = self._broker_manifest_cache
+        if manifest is None:
+            try:
+                client = await self._ensure_ib_client()
+                getter = getattr(client, "get_manifest", None)
+                if not callable(getter):
+                    return
+                payload = await getter()
+            except Exception:
+                return
+            if not isinstance(payload, Mapping):
+                return
+            manifest = payload
+            self._broker_manifest_cache = manifest
+
+        adapter_id = str(manifest.get("adapter_id") or "").strip().lower()
+        if adapter_id != "ccxt_crypto":
+            return
+
+        base, separator, quote = symbol.partition("/")
+        if not separator or not base or not quote:
+            return
+
+        capabilities = manifest.get("capabilities")
+        native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
+        native_exchange = (
+            str(native.get("exchangeId") or "").strip().upper()
+            if isinstance(native, Mapping)
+            else ""
+        )
+        exchange = str(config.exchange or native_exchange or "OKX").strip().upper()
+        local_symbol = str(config.local_symbol or symbol.replace("/", "-")).strip().upper()
+
+        config.symbol = symbol
+        config.sec_type = "CRYPTO_SPOT"
+        config.exchange = exchange
+        config.currency = quote
+        config.local_symbol = local_symbol
+        config.contract = Contract(
+            symbol=symbol,
+            secType="CRYPTO_SPOT",
+            exchange=exchange,
+            currency=quote,
+            localSymbol=local_symbol,
+        )
+
+    def _is_ccxt_crypto_snapshot_config(
+        self,
+        config: MarketDataSubscription,
+    ) -> bool:
+        manifest = self._broker_manifest_cache
+        if not isinstance(manifest, Mapping):
+            return False
+        adapter_id = str(manifest.get("adapter_id") or "").strip().lower()
+        return adapter_id == "ccxt_crypto" and config.sec_type == "CRYPTO_SPOT"
 
     async def _broker_cache_source(self) -> str | None:
         """Return a lightweight source marker without changing Redis key layout."""

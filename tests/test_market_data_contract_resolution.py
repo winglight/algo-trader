@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from ib_async import Future
+from ib_async import Contract, Future
 
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
 from src.market_data.service import (
@@ -19,6 +19,77 @@ from ati_shared_sdk.common.broker import BrokerConnectionError
 class _EmptyHistoricalClient:
     async def get_historical_data(self, *args, **kwargs):
         return []
+
+
+@pytest.mark.asyncio
+async def test_latest_price_snapshot_preserves_ccxt_crypto_pair_symbol() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    qualified_symbols: list[str] = []
+    snapshot_symbols: list[str] = []
+
+    class _CcxtClient:
+        async def get_manifest(self):
+            return {
+                "adapter_id": "ccxt_crypto",
+                "environment": "PAPER",
+                "capabilities": {"native": {"exchangeId": "okx"}},
+            }
+
+        async def qualify_contract(self, contract):
+            qualified_symbols.append(str(getattr(contract, "symbol", "")))
+            qualified = Contract(
+                symbol=contract.symbol,
+                secType="CRYPTO_SPOT",
+                exchange="OKX",
+                currency="USDT",
+                localSymbol="BTC-USDT",
+            )
+            qualified.conId = 1
+            return qualified
+
+        async def request_market_snapshot(self, contract):
+            snapshot_symbols.append(str(getattr(contract, "symbol", "")))
+            return {
+                "symbol": contract.symbol,
+                "bid": 119999.0,
+                "ask": 120001.0,
+                "last": 120000.0,
+                "timestamp": "2026-08-11T01:00:00Z",
+            }
+
+        async def get_historical_data(self, *args, **kwargs):
+            raise AssertionError("CCXT latest price must not use IB historical bars")
+
+    service._ib_client = _CcxtClient()
+    config = MarketDataSubscription(
+        symbol="BTC/USDT",
+        enable_latest_price=True,
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=False,
+    )
+
+    await service._prepare_latest_price_snapshot_contract(config)
+    contract = await service._resolve_contract(config)
+    latest = await service._fetch_latest_price_snapshot(
+        config=None,
+        is_active=False,
+        symbol="BTC/USDT",
+        sec_type=None,
+        exchange=None,
+        currency=None,
+        local_symbol=None,
+    )
+
+    assert qualified_symbols == ["BTC/USDT", "BTC/USDT"]
+    assert contract.symbol == "BTC/USDT"
+    assert contract.secType == "CRYPTO_SPOT"
+    assert contract.exchange == "OKX"
+    assert contract.currency == "USDT"
+    assert contract.localSymbol == "BTC-USDT"
+    assert snapshot_symbols == ["BTC/USDT"]
+    assert latest["price"] == 120000.0
+    assert latest["subscription_id"] == "BTC/USDT"
 
 
 @pytest.mark.asyncio
