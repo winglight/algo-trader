@@ -45,17 +45,7 @@ from src.strategy.repository import (
     StrategyRepository,
     StrategyRiskSettingsRepository,
 )
-from src.strategy.screener_repository import ScreenerResultRepository
-from src.strategy.screener_service import ScreenerService
 from src.strategy.watchlist_repository import WatchlistRepository
-from src.strategy.screener_ai import (
-    ScreenerAiConfigRepository,
-    ScreenerAiConfigStore,
-    ScreenerAiGenerationService,
-    ScreenerAiLogStore,
-    resolve_screener_ai_config_path,
-    resolve_screener_ai_log_path,
-)
 from src.strategy.types import normalize_strategy_identifier
 from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
@@ -66,10 +56,7 @@ from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrationError,
 )
 from ati_shared_sdk.common.discovery import RedisServiceDiscovery
-from ati_shared_sdk.common.market_data.api import (
-    MarketDataServiceClient,
-    MarketDataServiceUnavailable,
-)
+from ati_shared_sdk.common.market_data.api import MarketDataServiceUnavailable
 from ati_shared_sdk.data_layer import reset_data_source_manager
 from src.strategy.resources import StrategyServiceResources, ProtectiveStopHandler
 from src.strategy.runner import StrategyRunner
@@ -689,19 +676,12 @@ def create_app(
         performance_service = resources.performance_service
         repository = resources.repository
         risk_repository = resources.risk_repository
-        screener_repository: ScreenerResultRepository | None = getattr(
-            resources, "screener_repository", None
-        )
         watchlist_repository: WatchlistRepository | None = getattr(
             resources, "watchlist_repository", None
         )
         news_trade_execution_repository: NewsTradeExecutionRepository | None = getattr(
             resources, "news_trade_execution_repository", None
         )
-        screener_service: ScreenerService | None = None
-        screener_ai_config_store: ScreenerAiConfigStore | None = None
-        screener_ai_log_store: ScreenerAiLogStore | None = None
-        screener_ai_service: ScreenerAiGenerationService | None = None
         llm_config_store: LlmProviderConfigStore | None = None
         llm_template_store: LlmPromptTemplateStore | None = None
         llm_log_store: LlmLogStore | None = None
@@ -766,8 +746,6 @@ def create_app(
                 session_factory = database_engine.session_factory()
                 repository = StrategyRepository(session_factory)
                 resources.repository = repository
-                if screener_repository is None:
-                    screener_repository = ScreenerResultRepository(session_factory)
                 if watchlist_repository is None:
                     watchlist_repository = WatchlistRepository(session_factory)
                     resources.watchlist_repository = watchlist_repository
@@ -790,8 +768,6 @@ def create_app(
         if repository is not None and risk_repository is None:
             risk_repository = StrategyRiskSettingsRepository(repository.session_factory)
             resources.risk_repository = risk_repository
-        if repository is not None and screener_repository is None:
-            screener_repository = ScreenerResultRepository(repository.session_factory)
         if repository is not None and watchlist_repository is None:
             watchlist_repository = WatchlistRepository(repository.session_factory)
             resources.watchlist_repository = watchlist_repository
@@ -1031,66 +1007,6 @@ def create_app(
             if active_runner is not None:
                 active_runner.set_start_validator(_validate_strategy_start)
 
-        if repository is not None and screener_repository is not None:
-            market_data_client = None
-            candidate_market_url = await _resolve_endpoint_url(
-                market_data_config_resolver.endpoint
-                if market_data_config_resolver is not None
-                else None,
-                settings.market_data_rest_base_url,
-            )
-            if candidate_market_url:
-                market_data_client = MarketDataServiceClient(
-                    candidate_market_url,
-                    timeout=settings.market_data_rest_timeout,
-                )
-            screener_service = ScreenerService(
-                strategy_repository=repository,
-                screener_repository=screener_repository,
-                watchlist_repository=watchlist_repository,
-                market_data_client=market_data_client,
-                pubsub_channel=resources.pubsub_channel,
-                metadata_cache_path=settings.screener_metadata_cache_path,
-                results_channel=settings.screener_results_channel,
-                market_timezone=settings.market_timezone,
-                default_profile={
-                    "scan_code": settings.screener_defaults.scan_code,
-                    "location_code": settings.screener_defaults.location_code,
-                    "instrument": settings.screener_defaults.instrument,
-                    "number_of_rows": settings.screener_defaults.selection_limit,
-                },
-            )
-            app.state.screener_service = screener_service
-            app.state.screener_repository = screener_repository
-            await screener_service.start()
-
-        try:
-            screener_ai_config_repository: ScreenerAiConfigRepository | None = None
-            if repository is not None:
-                screener_ai_config_repository = ScreenerAiConfigRepository(
-                    repository.session_factory
-                )
-            screener_ai_config_store = ScreenerAiConfigStore(
-                resolve_screener_ai_config_path(),
-                repository=screener_ai_config_repository,
-            )
-            await screener_ai_config_store.initialize()
-            screener_ai_log_store = ScreenerAiLogStore(resolve_screener_ai_log_path())
-            if screener_service is not None:
-                screener_ai_service = ScreenerAiGenerationService(
-                    config_store=screener_ai_config_store,
-                    log_store=screener_ai_log_store,
-                    metadata_provider=screener_service.get_metadata,
-                )
-        except Exception:
-            LOGGER.exception("Failed to initialize Screener AI services")
-
-        if screener_ai_config_store is not None:
-            app.state.screener_ai_config_store = screener_ai_config_store
-        if screener_ai_log_store is not None:
-            app.state.screener_ai_log_store = screener_ai_log_store
-        if screener_ai_service is not None:
-            app.state.screener_ai_service = screener_ai_service
         if watchlist_repository is not None:
             app.state.watchlist_repository = watchlist_repository
 
@@ -1516,10 +1432,6 @@ def create_app(
                 config = record.to_config()
                 if runner is not None:
                     runner.register_config(strategy_id, config.model_dump())
-                if screener_service is not None:
-                    screener_service.register_strategy(
-                        record.id, config.screener_schedule
-                    )
             if loaded:
                 try:
                     actions = resources.manager.synchronize()
@@ -2388,8 +2300,6 @@ def create_app(
                 await runner.shutdown()
             if metrics_scheduler is not None:
                 await metrics_scheduler.shutdown()
-            if screener_service is not None:
-                await screener_service.shutdown()
             if orders_event_bridge is not None:
                 await orders_event_bridge.stop()
             # Stop position subscriber if available

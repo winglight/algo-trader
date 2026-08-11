@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "screener.phase-0-contract-examples.v1",
+  "definition": {
+    "schemaVersion": "screener.definition.v1",
+    "id": "fixture-screener-1",
+    "revision": 1,
+    "name": "Fixture HOD Momentum",
+    "adapterBinding": {
+      "bindingId": "binding-ib-paper-1",
+      "adapterId": "ibkr_paper",
+      "provider": "ib",
+      "environment": "PAPER",
+      "connectionProfileId": "fixture-profile",
+      "createdWithCapabilityVersion": "ibkr_paper:unverified"
+    },
+    "discoverySources": [
+      {"id": "source-1", "catalogKey": "TOP_PERC_GAIN", "parameters": {"priceAbove": 2, "priceBelow": 20}}
+    ],
+    "combination": "ALL",
+    "fields": ["price", "change_pct", "volume", "relative_volume", "float_shares", "has_news", "high_of_day"],
+    "customFields": [],
+    "filters": [],
+    "detector": {"type": "NEW_HIGH_OF_DAY"},
+    "runtime": {"mode": "SESSION", "timezone": "America/New_York"},
+    "actions": {"mode": "MANUAL"}
+  },
+  "immutableUpdateRejection": {
+    "httpStatus": 409,
+    "code": "screener_adapter_binding_immutable"
+  },
+  "crossAdapterReferenceRejection": {
+    "httpStatus": 422,
+    "code": "screener_cross_adapter_reference"
+  },
+  "physicalTask": {
+    "taskType": "DISCOVERY_SUBSCRIPTION",
+    "logicalStageKey": "discovery.source.1",
+    "adapterBindingId": "binding-ib-paper-1",
+    "input": {"sourceKey": "TOP_PERC_GAIN", "parameters": {"priceAbove": 2, "priceBelow": 20}},
+    "schedule": {"mode": "SUBSCRIPTION"},
+    "budget": {},
+    "semanticProfile": {"session": "UNVERIFIED"},
+    "outputContract": "screener.symbol_snapshot.v1"
+  },
+  "redisEnvelope": {
+    "schemaVersion": "screener.event-envelope.v1",
+    "eventId": "fixture-event-1",
+    "eventType": "screener.runtime.snapshot",
+    "occurredAt": "2026-08-11T09:30:00Z",
+    "screenerId": "fixture-screener-1",
+    "sessionId": "fixture-session-1",
+    "sequence": 1,
+    "traceId": "fixture-trace-1",
+    "payload": {"outputContract": "screener.symbol_snapshot.v1", "rows": []}
+  },
+  "errorNamespace": {
+    "prefix": "screener_",
+    "examples": [
+      "screener_adapter_binding_immutable",
+      "screener_cross_adapter_reference",
+      "screener_adapter_unavailable",
+      "screener_capability_not_verified",
+      "screener_field_unavailable",
+      "screener_broker_pacing_limited"
+    ]
+  }
+}

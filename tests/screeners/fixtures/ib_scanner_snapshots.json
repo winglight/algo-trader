@@ -1,0 +1,58 @@
+{
+  "schemaVersion": "screener.discovery-snapshot.v1",
+  "fixtureSource": "LIVE_IB_PAPER_SANITIZED",
+  "liveVerified": true,
+  "identifiersSanitized": true,
+  "replaceSemantics": true,
+  "nativeUpdateHasSequence": false,
+  "normalizedSequenceAssignedByRunner": true,
+  "observedAt": "2026-08-11T01:26:40Z",
+  "observations": {
+    "scanCode": "TOP_PERC_GAIN",
+    "instrument": "STK",
+    "locationCode": "STK.US.MAJOR",
+    "numberOfRows": 10,
+    "observationSeconds": 12,
+    "nativeUpdateEventCount": 1,
+    "explicitFinalSnapshotCount": 1,
+    "uniqueSnapshotCount": 1
+  },
+  "snapshots": [
+    {
+      "streamId": "sanitized-live-stream-1",
+      "sequence": 1,
+      "receivedAt": "2026-08-11T01:26:28.421669Z",
+      "sourceKey": "discovery.source.top-gainers",
+      "rowCount": 10,
+      "rankMin": 0,
+      "rankMax": 9,
+      "rows": [
+        {"rank": 0, "symbol": "SYMBOL_01", "conId": 900000001, "exchange": "SMART", "currency": "USD", "secType": "STK"}
+      ]
+    },
+    {
+      "streamId": "sanitized-live-stream-1",
+      "sequence": 2,
+      "receivedAt": "2026-08-11T01:26:39.574281Z",
+      "sourceKey": "discovery.source.top-gainers",
+      "rowCount": 10,
+      "rankMin": 0,
+      "rankMax": 9,
+      "rows": [
+        {"rank": 0, "symbol": "SYMBOL_01", "conId": 900000001, "exchange": "SMART", "currency": "USD", "secType": "STK"}
+      ]
+    }
+  ],
+  "rowLimitProbe": {
+    "requested": 100,
+    "received": 50,
+    "rankMin": 0,
+    "rankMax": 49
+  },
+  "concurrencyProbe": {
+    "requested": 11,
+    "successful": 10,
+    "nativeErrorCode": 322,
+    "message": "Only 10 simultaneous API scanner subscriptions are allowed."
+  }
+}

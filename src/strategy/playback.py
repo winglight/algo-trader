@@ -126,8 +126,7 @@ class StrategyPlaybackEngine:
                 await self._runner.stop_strategy(strategy_id)
 
             summary: Mapping[str, Any] = {}
-            is_screener = getattr(strategy, "is_screener", False)
-            if self._performance is not None and not is_screener:
+            if self._performance is not None:
                 summary = await self._performance.summarize(strategy_id, "all")
             else:
                 summary = {

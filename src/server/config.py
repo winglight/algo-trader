@@ -136,7 +136,6 @@ class AppSettings:
     strategy_studio_request_timeout: float = 10.0
     strategy_spec_service_url: str | None = None
     strategy_spec_request_timeout: float = 10.0
-    strategy_screener_results_channel: str = "strategy.screener"
     optimizer_service_url: str | None = None
     optimizer_request_timeout: float = 5.0
     ai_model_ops_service_url: str | None = None
@@ -279,12 +278,6 @@ class AppSettings:
             "strategy_spec.subscription_status",
             "strategy_spec.subscription_status",
         )
-        if self.strategy_screener_results_channel:
-            websocket_channels.add(self.strategy_screener_results_channel)
-            channel_mappings.setdefault(
-                self.strategy_screener_results_channel, "strategy.screener"
-            )
-
         if self.strategy_studio_service_url:
             base_url = self.strategy_studio_service_url.rstrip("/")
             if base_url:
@@ -887,10 +880,6 @@ def load_app_settings(
         env.get("STRATEGY_SPEC_SERVICE_TIMEOUT"),
         defaults.strategy_spec_request_timeout,
     )
-    strategy_screener_results_channel = _coerce_str(
-        env.get("STRATEGY_SCREENER_RESULTS_CHANNEL"),
-        defaults.strategy_screener_results_channel,
-    )
     optimizer_fallback = env.get("OPTIMIZER_SERVICE_URL") or None
     optimizer_service_url = _service_url_from_discovery(
         "optimizer", discovered_services, optimizer_fallback
@@ -1002,7 +991,6 @@ def load_app_settings(
         strategy_studio_request_timeout=strategy_studio_request_timeout,
         strategy_spec_service_url=strategy_spec_service_url,
         strategy_spec_request_timeout=strategy_spec_request_timeout,
-        strategy_screener_results_channel=strategy_screener_results_channel,
         optimizer_service_url=optimizer_service_url,
         optimizer_request_timeout=optimizer_request_timeout,
         ai_model_ops_service_url=ai_model_ops_service_url,

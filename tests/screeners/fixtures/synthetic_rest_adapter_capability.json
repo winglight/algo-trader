@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "screener.capability-profile.v1",
+  "profileId": "synthetic_rest:1.0.0:contract-only",
+  "adapter": {
+    "id": "synthetic_rest",
+    "provider": "synthetic",
+    "displayName": "Synthetic REST Adapter",
+    "environment": "PAPER",
+    "plan": "FIXTURE_ONLY"
+  },
+  "verification": {
+    "state": "SYNTHETIC_CONTRACT_ONLY",
+    "liveVerified": false,
+    "verifiedAt": null
+  },
+  "supported": true,
+  "definitionSchemaVersion": "screener.definition.v1",
+  "steps": {
+    "basics": {"supported": true},
+    "discovery": {
+      "supported": true,
+      "catalogKind": "discovery_source",
+      "multiple": true,
+      "combination": ["ALL"],
+      "executionModes": ["INTERVAL"],
+      "maxSources": 2
+    },
+    "fields": {"supported": true, "catalog": true},
+    "customFields": {"supported": true, "expressionVersion": "formula_feature_expression.v1"},
+    "filters": {"supported": true, "combination": ["ALL"]},
+    "detector": {"supported": true, "types": ["NEW_HIGH_OF_DAY"]},
+    "runtime": {"supported": true, "scheduleModes": ["SESSION", "INTERVAL"]},
+    "actions": {"supported": true}
+  },
+  "limits": {
+    "maxConcurrentDiscoverySources": 2,
+    "maxRowsPerSnapshot": 50,
+    "requestsPerMinute": 100,
+    "source": "SYNTHETIC_FIXTURE"
+  },
+  "physicalTaskExample": {
+    "taskType": "DISCOVERY_REST_REFRESH",
+    "logicalStageKey": "discovery.source.1",
+    "adapterBindingId": "binding-synthetic-1",
+    "input": {"sourceKey": "synthetic.top_movers"},
+    "schedule": {"mode": "INTERVAL", "intervalSeconds": 60},
+    "budget": {"requestsPerMinute": 1},
+    "semanticProfile": {"feed": "SYNTHETIC", "coverage": "FIXTURE_ONLY"},
+    "outputContract": "screener.symbol_snapshot.v1"
+  },
+  "v1StartAllowed": false,
+  "v1StartBlockers": ["V1 only permits an IB physical executor."]
+}

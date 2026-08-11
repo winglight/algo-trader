@@ -604,18 +604,6 @@ class StrategyServiceClient:
                 pass
             raise StrategyServiceResponseError(502, "Invalid files payload") from exc
 
-    async def get_screener_metadata(self) -> Mapping[str, Any]:
-        payload = await self._request(
-            "GET",
-            "/strategies/screener/metadata",
-            timeout=self._long_request_timeout,
-        )
-        if not isinstance(payload, Mapping):
-            raise StrategyServiceResponseError(
-                502, "Strategy service returned an unexpected payload"
-            )
-        return dict(payload)
-
     async def get_llm_config(self) -> Mapping[str, Any]:
         payload = await self._request(
             "GET",
@@ -760,107 +748,6 @@ class StrategyServiceClient:
             json=dict(body),
             timeout=llm_timeout,
             retry_attempts=0,
-        )
-        if not isinstance(payload, Mapping):
-            raise StrategyServiceResponseError(
-                502, "Strategy service returned an unexpected payload"
-            )
-        return dict(payload)
-
-    async def get_screener_ai_config(self) -> Mapping[str, Any]:
-        payload = await self._request(
-            "GET",
-            "/strategies/screener/ai/config",
-            timeout=self._long_request_timeout,
-        )
-        if not isinstance(payload, Mapping):
-            raise StrategyServiceResponseError(
-                502, "Strategy service returned an unexpected payload"
-            )
-        return dict(payload)
-
-    async def update_screener_ai_config(
-        self, body: Mapping[str, Any]
-    ) -> Mapping[str, Any]:
-        payload = await self._request(
-            "PUT",
-            "/strategies/screener/ai/config",
-            json=dict(body),
-            timeout=self._long_request_timeout,
-        )
-        if not isinstance(payload, Mapping):
-            raise StrategyServiceResponseError(
-                502, "Strategy service returned an unexpected payload"
-            )
-        return dict(payload)
-
-    async def list_screener_ai_logs(
-        self, *, limit: int = 10, day: str | None = None
-    ) -> Mapping[str, Any]:
-        params: dict[str, Any] = {"limit": int(limit)}
-        if day:
-            params["day"] = day
-        payload = await self._request(
-            "GET",
-            "/strategies/screener/ai/logs",
-            params=params,
-            timeout=self._long_request_timeout,
-        )
-        if not isinstance(payload, Mapping):
-            raise StrategyServiceResponseError(
-                502, "Strategy service returned an unexpected payload"
-            )
-        return dict(payload)
-
-    async def stream_screener_ai_generate(
-        self, body: Mapping[str, Any]
-    ) -> AsyncIterator[bytes]:
-        stream_timeout = httpx.Timeout(
-            connect=max(float(self._timeout), 1.0),
-            read=None,
-            write=max(float(self._timeout), 1.0),
-            pool=max(float(self._timeout), 1.0),
-        )
-        return await self._stream_request(
-            "POST",
-            "/strategies/screener/ai/generate",
-            json=dict(body),
-            timeout=stream_timeout,
-        )
-
-    async def run_screener(self, strategy_id: StrategyIdentifier) -> Mapping[str, Any]:
-        payload = await self._request(
-            "POST",
-            f"/strategies/{self._encode_id(strategy_id)}/run",
-            timeout=self._long_request_timeout,
-        )
-        if not isinstance(payload, Mapping):
-            raise StrategyServiceResponseError(
-                502, "Strategy service returned an unexpected payload"
-            )
-        return dict(payload)
-
-    async def list_screener_results(
-        self, strategy_id: StrategyIdentifier
-    ) -> Mapping[str, Any]:
-        payload = await self._request(
-            "GET",
-            f"/strategies/{self._encode_id(strategy_id)}/screener/results",
-            timeout=self._long_request_timeout,
-        )
-        if not isinstance(payload, Mapping):
-            raise StrategyServiceResponseError(
-                502, "Strategy service returned an unexpected payload"
-            )
-        return dict(payload)
-
-    async def get_screener_result(
-        self, strategy_id: StrategyIdentifier, run_id: str
-    ) -> Mapping[str, Any]:
-        payload = await self._request(
-            "GET",
-            f"/strategies/{self._encode_id(strategy_id)}/screener/results/{quote(str(run_id), safe='')}",
-            timeout=self._long_request_timeout,
         )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(

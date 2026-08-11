@@ -815,12 +815,6 @@ class StrategyOrderExecutor:
     async def handle_orders(
         self, strategy: BaseStrategy, orders: list[Mapping[str, Any]]
     ) -> None:
-        if strategy.is_screener:
-            self.logger.info(
-                "Skipping order execution for screener strategy %s", strategy.name
-            )
-            return
-
         order_count = len(orders)
         if not order_count:
             self.logger.debug(
@@ -3378,23 +3372,6 @@ class OrdersEventBridge:
             metadata=metadata or None,
             strategy_name=strategy_name,
         )
-        if self._strategy_repository:
-            # Check if strategy is screener
-            try:
-                # owner_identifier is usually int (strategy_id)
-                if isinstance(owner_identifier, int):
-                    strategy = await self._strategy_repository.get(owner_identifier)
-                    if strategy and strategy.strategy_type == "screener":
-                        return
-            except Exception:
-                # If we can't determine, proceed safely or log? 
-                # For now, if repository lookup fails, we assume it's safe to proceed 
-                # or we might skip to avoid crashing. 
-                # Given the requirement "block all", maybe better to log and skip if uncertain?
-                # But blocking valid strategies on error is bad.
-                # Let's just log and proceed if error, but here we just pass.
-                pass
-
         await self._performance.update_on_fill(owner_identifier, fill_event)
         await self._publish_metrics_update(
             owner_identifier,

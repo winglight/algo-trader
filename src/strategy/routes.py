@@ -15,10 +15,10 @@ from importlib import import_module
 from pathlib import Path
 import time
 from types import ModuleType
-from typing import Any, AsyncIterator, Iterable, Mapping, Optional, Sequence
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .metrics import StrategyMetricsScheduler, StrategyPerformanceService
@@ -31,24 +31,11 @@ from .repository import (
     StrategyRiskSettingsModel,
     StrategyRiskSettingsRepository,
 )
-from .screener_repository import (
-    ScreenerResultRecord,
-    ScreenerResultRepository,
-    ScreenerResultSymbolRecord,
-)
 from .watchlist_repository import (
     WatchlistGroupRecord,
     WatchlistItemRecord,
     WatchlistRepository,
 )
-from .screener_ai import (
-    ScreenerAiConfig,
-    ScreenerAiConfigStore,
-    ScreenerAiGenerationService,
-    ScreenerAiLogEntry,
-    ScreenerAiLogStore,
-)
-from .screener_service import ScreenerRunSummary, ScreenerService
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .code_validation import source_matches_validation, validate_strategy_file
@@ -360,12 +347,6 @@ async def health(request: Request) -> dict[str, object]:
 router = APIRouter(prefix="/strategies", tags=["strategies"])
 
 
-@router.get("/screener/metadata", summary="Fetch IB screener metadata")
-async def get_screener_metadata(request: Request) -> dict[str, Any]:
-    service = _get_screener_service(request, required=True)
-    return await service.get_metadata()
-
-
 class WatchlistGroupCreatePayload(BaseModel):
     name: str = Field(..., description="Watchlist group name")
 
@@ -390,27 +371,6 @@ class WatchlistItemMovePayload(BaseModel):
     item_id: int = Field(..., description="Watchlist item identifier")
     target_group_id: int = Field(..., description="Target watchlist group identifier")
     target_index: int = Field(0, description="Zero-based target position in the group")
-
-
-class ScreenerAiConfigPayload(BaseModel):
-    url: str = Field(default="", description="Screener AI API URL")
-    token: str = Field(default="", description="Screener AI API token")
-    model: str = Field(default="gpt-4", description="Model name")
-    timeout_seconds: int = Field(
-        default=120, ge=1, le=600, description="AI request timeout in seconds"
-    )
-    is_new_session: bool = Field(
-        default=True,
-        description="Whether each request starts a new upstream chat session",
-    )
-    attach_filter_list_file: bool = Field(
-        default=False,
-        description="Whether to attach full IB filter definitions as a file to upstream AI",
-    )
-
-
-class ScreenerAiConfigUpdatePayload(BaseModel):
-    config: ScreenerAiConfigPayload
 
 
 class LlmProviderConfigPayload(BaseModel):
@@ -478,18 +438,6 @@ class LlmRunPayload(BaseModel):
     request_id: str | None = None
 
 
-class ScreenerAiGeneratePayload(BaseModel):
-    user_input: str = Field(..., description="Natural language input from user")
-    images: list[str] = Field(
-        default_factory=list,
-        description="Uploaded image data URIs to assist AI conversion",
-    )
-    current_profile: dict[str, Any] | None = Field(
-        default=None,
-        description="Current screener profile for contextual conversion",
-    )
-
-
 def _serialize_watchlist_item(record: WatchlistItemRecord) -> dict[str, Any]:
     return {
         "id": record.id,
@@ -514,17 +462,6 @@ def _serialize_watchlist_group(record: WatchlistGroupRecord) -> dict[str, Any]:
     }
 
 
-def _serialize_screener_ai_config(config: ScreenerAiConfig) -> dict[str, Any]:
-    return {
-        "url": config.url,
-        "token": config.token,
-        "model": config.model,
-        "timeout_seconds": int(config.timeout_seconds),
-        "is_new_session": bool(config.is_new_session),
-        "attach_filter_list_file": bool(config.attach_filter_list_file),
-    }
-
-
 def _serialize_llm_provider_config(config: LlmProviderConfig) -> dict[str, Any]:
     return {
         "url": config.url,
@@ -532,19 +469,6 @@ def _serialize_llm_provider_config(config: LlmProviderConfig) -> dict[str, Any]:
         "model": config.model,
         "timeout_seconds": int(config.timeout_seconds),
         "is_new_session": bool(config.is_new_session),
-    }
-
-
-def _serialize_screener_ai_log(entry: ScreenerAiLogEntry) -> dict[str, Any]:
-    return {
-        "id": entry.id,
-        "timestamp": entry.timestamp.isoformat(),
-        "status": entry.status,
-        "duration_ms": entry.duration_ms,
-        "request_payload": entry.request_payload,
-        "response_payload": entry.response_payload,
-        "error": entry.error,
-        "model": entry.model,
     }
 
 
@@ -850,174 +774,6 @@ async def run_llm_prompt(payload: LlmRunPayload, request: Request) -> dict[str, 
     }
 
 
-@router.get("/screener/ai/config", summary="Fetch Screener AI configuration")
-async def get_screener_ai_config(request: Request) -> dict[str, Any]:
-    llm_store = _get_llm_config_store(request, required=False)
-    if llm_store is not None:
-        config = llm_store.get_config()
-        return {
-            "config": {
-                **_serialize_llm_provider_config(config),
-                "attach_filter_list_file": False,
-            },
-            "updated_at": llm_store.updated_at,
-        }
-    store = _get_screener_ai_config_store(request, required=True)
-    config = store.get_config()
-    return {
-        "config": _serialize_screener_ai_config(config),
-        "updated_at": store.updated_at,
-    }
-
-
-@router.put("/screener/ai/config", summary="Update Screener AI configuration")
-async def update_screener_ai_config(
-    payload: ScreenerAiConfigUpdatePayload,
-    request: Request,
-) -> dict[str, Any]:
-    llm_store = _get_llm_config_store(request, required=False)
-    if llm_store is not None:
-        provider_config_cls, _ = _require_local_llm_types()
-        existing = llm_store.get_config()
-        raw_token = payload.config.token.strip()
-        token = raw_token if raw_token else existing.token
-        config = provider_config_cls(
-            url=payload.config.url.strip(),
-            token=token,
-            model=payload.config.model.strip() or "gpt-4o-mini",
-            timeout_seconds=max(int(payload.config.timeout_seconds), 1),
-            is_new_session=bool(payload.config.is_new_session),
-        )
-        saved, updated_at = await llm_store.save_config(config)
-        return {
-            "config": {
-                **_serialize_llm_provider_config(saved),
-                "attach_filter_list_file": bool(payload.config.attach_filter_list_file),
-            },
-            "updated_at": updated_at,
-        }
-    store = _get_screener_ai_config_store(request, required=True)
-    existing = store.get_config()
-    raw_token = payload.config.token.strip()
-    token = raw_token if raw_token else existing.token
-    config = ScreenerAiConfig(
-        url=payload.config.url.strip(),
-        token=token,
-        model=payload.config.model.strip() or "gpt-4",
-        timeout_seconds=max(int(payload.config.timeout_seconds), 1),
-        is_new_session=bool(payload.config.is_new_session),
-        attach_filter_list_file=bool(payload.config.attach_filter_list_file),
-    )
-    saved, updated_at = await store.save_config(config)
-    return {"config": _serialize_screener_ai_config(saved), "updated_at": updated_at}
-
-
-@router.get("/screener/ai/logs", summary="List recent Screener AI request logs")
-async def list_screener_ai_logs(
-    request: Request,
-    limit: int = Query(10, ge=1, le=50),
-    day: date | None = Query(
-        None, description="Optional local date filter in YYYY-MM-DD format"
-    ),
-) -> dict[str, Any]:
-    llm_log_store = _get_llm_log_store(request, required=False)
-    if llm_log_store is not None:
-        selected_day = day or datetime.now().astimezone().date()
-        entries = llm_log_store.fetch_recent(
-            limit=limit,
-            day=selected_day,
-            module="screener",
-        )
-        return {
-            "items": [_serialize_llm_log(entry) for entry in entries],
-            "total": len(entries),
-            "day": selected_day.isoformat(),
-        }
-    store = _get_screener_ai_log_store(request, required=True)
-    selected_day = day or datetime.now().astimezone().date()
-    entries = store.fetch_recent(limit=limit, day=selected_day)
-    return {
-        "items": [_serialize_screener_ai_log(entry) for entry in entries],
-        "total": len(entries),
-        "day": selected_day.isoformat(),
-    }
-
-
-@router.post(
-    "/screener/ai/generate",
-    summary="Generate Screener filters from natural language with AI",
-    response_class=StreamingResponse,
-)
-async def generate_screener_ai_conditions(
-    payload: ScreenerAiGeneratePayload,
-    request: Request,
-) -> StreamingResponse:
-    llm_service = _get_llm_service(request, required=False)
-    if llm_service is not None:
-        user_input = payload.user_input.strip()
-        if not user_input:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "User input is required")
-        metadata_payload: dict[str, Any] = {}
-        screener_service = _get_screener_service(request, required=False)
-        if screener_service is not None:
-            try:
-                metadata_payload = dict(await screener_service.get_metadata())
-            except Exception:
-                metadata_payload = {}
-
-        async def _llm_iterator() -> AsyncIterator[bytes]:
-            context_attachment = {
-                "name": "screener_context.json",
-                "mime_type": "application/json",
-                "content": json.dumps(
-                    {
-                        "currentProfile": payload.current_profile or {},
-                        "filterDefinitions": metadata_payload.get("filterDefinitions", []),
-                    },
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                    default=str,
-                ),
-            }
-            result = await llm_service.run(
-                module="screener",
-                variables={
-                    "user_input": user_input,
-                    "files": [context_attachment],
-                },
-            )
-            if result.ok:
-                if result.text:
-                    yield f"{json.dumps({'type': 'delta', 'content': result.text}, ensure_ascii=False)}\n".encode("utf-8")
-                conditions = result.json_payload if isinstance(result.json_payload, Mapping) else None
-                yield f"{json.dumps({'type': 'result', 'raw_text': result.text or '', 'conditions': conditions}, ensure_ascii=False)}\n".encode("utf-8")
-            else:
-                yield f"{json.dumps({'type': 'error', 'message': result.error or 'Screener AI failed'}, ensure_ascii=False)}\n".encode("utf-8")
-
-        return StreamingResponse(_llm_iterator(), media_type="application/x-ndjson")
-
-    service = _get_screener_ai_service(request, required=True)
-    config_store = _get_screener_ai_config_store(request, required=True)
-    user_input = payload.user_input.strip()
-    if not user_input:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "User input is required")
-    if not config_store.get_config().url:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, "Screener AI URL is not configured"
-        )
-
-    async def _iterator() -> AsyncIterator[bytes]:
-        async for event in service.stream_generate(
-            user_input=user_input,
-            images=payload.images,
-            current_profile=payload.current_profile,
-        ):
-            line = json.dumps(event, ensure_ascii=False)
-            yield f"{line}\n".encode("utf-8")
-
-    return StreamingResponse(_iterator(), media_type="application/x-ndjson")
-
-
 class StrategyCreatePayload(BaseModel):
     strategy_id: str | None = Field(None, description="Unique identifier for the strategy instance")
     strategy_type: str = Field(..., description="Registered strategy template identifier")
@@ -1045,12 +801,6 @@ class StrategyCreatePayload(BaseModel):
     enabled: bool = Field(True, description="Whether the strategy should be enabled")
     parameters: dict[str, Any] = Field(default_factory=dict, description="Initial parameter overrides")
     schedule: StrategyScheduleModel | None = Field(None, description="Trading schedule configuration")
-    screener_profile: dict[str, Any] | None = Field(
-        None, description="Screener profile payload for IB scanner integrations"
-    )
-    screener_schedule: dict[str, Any] | None = Field(
-        None, description="Scheduling metadata for screener runs"
-    )
     auto_start: bool = Field(False, description="Whether to start the strategy immediately")
     ignore_schedule: bool = Field(
         False, description="Start immediately even if outside the configured schedule"
@@ -1073,8 +823,6 @@ class StrategyCreatePayload(BaseModel):
             enabled=self.enabled,
             parameters=parameters,
             schedule=self.schedule,
-            screener_profile=self.screener_profile,
-            screener_schedule=self.screener_schedule,
             primary_symbol=(symbol or None),
             data_source=data_source,
             trigger_count=trigger_count,
@@ -1237,12 +985,6 @@ def _serialize_strategy_config(
         "enabled": config.enabled,
         "parameters": parameters,
         "schedule": _serialize_schedule_model(config.schedule),
-        "screener_profile": dict(config.screener_profile)
-        if config.screener_profile is not None
-        else None,
-        "screener_schedule": dict(config.screener_schedule)
-        if config.screener_schedule is not None
-        else None,
         "strategy_origin": config.strategy_origin,
         "primary_symbol": config.primary_symbol,
         "secondary_symbol": secondary_symbol,
@@ -1359,56 +1101,7 @@ def _compact_strategy_payload(payload: Mapping[str, Any], *, sections: set[str])
                     "period": performance.get("period") or "day",
                     "summary": summary,
                 }
-    if payload.get("screener_profile") is not None:
-        compact["screener_profile"] = {"enabled": True}
-    if payload.get("screener_schedule") is not None:
-        compact["screener_schedule"] = {"enabled": True}
     return compact
-
-
-def _serialize_screener_result(
-    record: ScreenerResultRecord,
-    *,
-    symbols: list[ScreenerResultSymbolRecord] | None = None,
-) -> dict[str, Any]:
-    payload = {
-        "id": record.id,
-        "strategy_id": record.strategy_ref_id,
-        "run_id": record.run_id,
-        "run_at": _isoformat(record.run_at),
-        "trading_date": record.trading_date.isoformat(),
-        "screener_profile": dict(record.screener_profile or {}),
-        "screener_schedule": dict(record.screener_schedule or {}),
-        "created_at": _isoformat(record.created_at),
-        "updated_at": _isoformat(record.updated_at),
-    }
-    if symbols is not None:
-        payload["symbols"] = [
-            {
-                "id": symbol.id,
-                "symbol": symbol.symbol,
-                "rank": symbol.rank,
-                "metadata": dict(symbol.metadata or {}),
-                "open_price": symbol.open_price,
-                "close_price": symbol.close_price,
-                "return_rate": symbol.return_rate,
-                "created_at": _isoformat(symbol.created_at),
-                "updated_at": _isoformat(symbol.updated_at),
-            }
-            for symbol in symbols
-        ]
-    return payload
-
-
-def _serialize_screener_run_summary(summary: ScreenerRunSummary) -> dict[str, Any]:
-    return {
-        "run_id": summary.run_id,
-        "strategy_id": summary.strategy_id,
-        "run_at": _isoformat(summary.run_at),
-        "trading_date": summary.trading_date.isoformat(),
-        "result_count": summary.result_count,
-        "symbols": list(summary.symbols),
-    }
 
 
 def _normalise_parameter_definitions(
@@ -1560,8 +1253,6 @@ def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigMode
         enabled=strategy.enabled,
         parameters=_snapshot_parameters(strategy),
         schedule=_snapshot_schedule(strategy),
-        screener_profile=None,
-        screener_schedule=None,
         strategy_origin=origin,
         primary_symbol=symbol_value,
         data_source=data_source,
@@ -1609,17 +1300,6 @@ def _resolve_registry(request: Request, *, refresh: bool = True) -> StrategyRegi
                 _REGISTRY_REFRESHED_AT = now
         return resources.registry
     return _get_registry(request)
-
-
-def _ensure_screener_template(registry: StrategyRegistry, strategy_type: str | None) -> None:
-    if strategy_type != "screener":
-        return
-    if registry.get_template("screener") is not None:
-        return
-    LOGGER.warning(
-        "Screener strategy template is unavailable or failed source validation",
-        extra={"event": "strategy.template.unavailable", "strategy_type": "screener"},
-    )
 
 
 def _get_runner(request: Request) -> StrategyRunner:
@@ -1723,10 +1403,6 @@ def _get_runtime_simulation_repository(request: Request) -> Any | None:
     return getattr(request.app.state, "strategy_runtime_simulation_repository", None)
 
 
-def _get_screener_repository(request: Request) -> ScreenerResultRepository | None:
-    return getattr(request.app.state, "screener_repository", None)
-
-
 def _get_watchlist_repository(
     request: Request, *, required: bool = False
 ) -> WatchlistRepository | None:
@@ -1736,39 +1412,6 @@ def _get_watchlist_repository(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Watchlist repository unavailable"
         )
     return repository
-
-
-def _get_screener_ai_config_store(
-    request: Request, *, required: bool = False
-) -> ScreenerAiConfigStore | None:
-    store = getattr(request.app.state, "screener_ai_config_store", None)
-    if store is None and required:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "Screener AI config store unavailable"
-        )
-    return store
-
-
-def _get_screener_ai_log_store(
-    request: Request, *, required: bool = False
-) -> ScreenerAiLogStore | None:
-    store = getattr(request.app.state, "screener_ai_log_store", None)
-    if store is None and required:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "Screener AI log store unavailable"
-        )
-    return store
-
-
-def _get_screener_ai_service(
-    request: Request, *, required: bool = False
-) -> ScreenerAiGenerationService | None:
-    service = getattr(request.app.state, "screener_ai_service", None)
-    if service is None and required:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "Screener AI service unavailable"
-        )
-    return service
 
 
 def _get_llm_config_store(request: Request, *, required: bool = False):
@@ -1833,13 +1476,6 @@ def _get_feedback_repository(request: Request) -> StrategyFeedbackRepository | N
         if repository is not None:
             return repository
     return getattr(request.app.state, "strategy_feedback_repository", None)
-
-
-def _get_screener_service(request: Request, *, required: bool = False) -> ScreenerService | None:
-    service = getattr(request.app.state, "screener_service", None)
-    if service is None and required:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Screener service unavailable")
-    return service
 
 
 def _get_risk_repository(
@@ -2094,12 +1730,6 @@ def _strategy_schedule_state(
     *,
     moment: datetime | None = None,
 ) -> dict[str, Any]:
-    if bool(getattr(strategy, "is_screener", False)) or getattr(strategy, "strategy_type", None) == "screener":
-        return {
-            "is_market_open": None,
-            "is_available_now": True,
-            "next_open_at": None,
-        }
     runtime_config = getattr(strategy, "runtime_config", None)
     schedule = getattr(runtime_config, "schedule", None)
     now = moment or datetime.now(timezone.utc)
@@ -2819,7 +2449,6 @@ async def _persist_registered_strategy(
     strategy: BaseStrategy,
     config: StrategyConfigModel,
     *,
-    screener_service: ScreenerService | None,
     auto_start: bool,
     ignore_schedule: bool,
 ) -> dict[str, Any]:
@@ -2844,8 +2473,6 @@ async def _persist_registered_strategy(
             persisted_config = record.to_config()
             runtime_name = record.title
             record_id = record.id
-            if screener_service is not None:
-                screener_service.register_strategy(record.id, persisted_config.screener_schedule)
 
     if resources is not None:
         resources.record_strategy_identity(
@@ -3351,7 +2978,6 @@ async def _create_strategy_internal(
             description_text = description.strip()
             if description_text:
                 config.description = description_text
-    _ensure_screener_template(registry, config.strategy_type)
     try:
         strategy = registry.create_instance(config)
     except StrategyRegistrationError as exc:
@@ -3377,7 +3003,6 @@ async def _create_strategy_internal(
         resources,
         strategy,
         config,
-        screener_service=_get_screener_service(request),
         auto_start=payload.auto_start,
         ignore_schedule=payload.ignore_schedule,
     )
@@ -3478,7 +3103,6 @@ async def _update_strategy_internal(
         resources,
         strategy,
         config,
-        screener_service=_get_screener_service(request),
         auto_start=payload.auto_start,
         ignore_schedule=payload.ignore_schedule,
     )
@@ -3499,60 +3123,6 @@ async def update_strategy(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Update strategy failed: {exc}",
         ) from exc
-
-
-@router.post("/{strategy_id:int}/run", summary="Run screener manually")
-async def run_screener(strategy_id: int, request: Request) -> dict[str, Any]:
-    repository = _get_repository(request)
-    await _require_strategy_record(repository, strategy_id)
-    screener_service = _get_screener_service(request, required=True)
-    summary = await screener_service.run_screener(strategy_id, manual=True)
-    return {"run": _serialize_screener_run_summary(summary)}
-
-
-@router.get(
-    "/{strategy_id:int}/screener/results",
-    summary="List screener run history",
-)
-async def list_screener_results(strategy_id: int, request: Request) -> dict[str, Any]:
-    repository = _get_repository(request)
-    await _require_strategy_record(repository, strategy_id)
-    screener_repository = _get_screener_repository(request)
-    if screener_repository is None:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Screener repository unavailable",
-        )
-    results = await screener_repository.list_results(strategy_id)
-    return {
-        "strategy_id": strategy_id,
-        "results": [_serialize_screener_result(result) for result in results],
-    }
-
-
-@router.get(
-    "/{strategy_id:int}/screener/results/{run_id}",
-    summary="Fetch screener run details",
-)
-async def get_screener_result(
-    strategy_id: int, run_id: str, request: Request
-) -> dict[str, Any]:
-    repository = _get_repository(request)
-    await _require_strategy_record(repository, strategy_id)
-    screener_repository = _get_screener_repository(request)
-    if screener_repository is None:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Screener repository unavailable",
-        )
-    result = await screener_repository.get_result_by_run_id(strategy_id, run_id)
-    if result is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Screener run not found")
-    symbols = await screener_repository.list_symbols(result.id)
-    return {
-        "strategy_id": strategy_id,
-        "result": _serialize_screener_result(result, symbols=symbols),
-    }
 
 
 @router.post("/{strategy_id:int}/start", summary="Start a registered strategy")
@@ -3611,14 +3181,11 @@ async def start_strategy(
         ) from exc
     except StrategyError as exc:
         detail = str(exc)
-        is_screener = bool(getattr(strategy, "is_screener", False)) or (
-            getattr(strategy, "strategy_type", None) == "screener"
-        )
         if not ignore_schedule:
             schedule = getattr(strategy.runtime_config, "schedule", None)
             moment = getattr(manager, "_clock", datetime.now)()
             skip_weekends = bool(getattr(schedule, "skip_weekends", False)) if schedule else False
-            if (not is_screener) and skip_weekends and schedule is not None:
+            if skip_weekends and schedule is not None:
                 symbol = getattr(strategy.runtime_config, "primary_symbol", None)
                 exchange = getattr(strategy.runtime_config, "primary_exchange", None)
                 sec_type = getattr(strategy.runtime_config, "primary_sec_type", None)
@@ -3935,9 +3502,6 @@ async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     _invalidate_strategy_list_cache()
     manager = _get_manager(request)
     repository = _get_repository(request)
-    screener_service = _get_screener_service(request)
-    screener_repository = _get_screener_repository(request)
-    watchlist_repository = _get_watchlist_repository(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
@@ -3958,15 +3522,9 @@ async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     # Delete risk settings and strategy from database
     if repository:
         risk_repository = _get_risk_repository(request)
-        if watchlist_repository is not None:
-            await watchlist_repository.delete_screener_group_by_strategy(strategy_id)
-        if screener_repository is not None:
-            await screener_repository.delete_by_strategy(strategy_id)
         if risk_repository is not None:
             await risk_repository.delete(strategy_id)
         await repository.delete(strategy_id)
-    if screener_service is not None:
-        screener_service.unregister_strategy(strategy_id)
 
     return {"message": f"Strategy '{runtime_name}' deleted successfully"}
 
@@ -4499,11 +4057,6 @@ async def get_performance(
     record: StrategyRecord | None = None
     try:
         record = await _require_strategy_record(repository, strategy_id)
-        if record.strategy_type == "screener":
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND,
-                "Performance summary is not available for screener strategies",
-            )
         runtime_name = record.name
 
         # Use the available methods from StrategyPerformanceService
@@ -4561,11 +4114,6 @@ async def get_performance_orders(
     performance = _get_performance(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    if record.strategy_type == "screener":
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            "Performance orders are not available for screener strategies",
-        )
     
     # Get orders data from the performance service with date filtering
     orders_data = await performance.list_orders(
@@ -4596,11 +4144,6 @@ async def get_performance_charts(
     performance = _get_performance(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    if record.strategy_type == "screener":
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            "Performance charts are not available for screener strategies",
-        )
     charts = await performance.get_visual_metrics(record.id, period)
 
     return {
@@ -4624,11 +4167,6 @@ async def get_performance_calendar(
     performance = _get_performance(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    if record.strategy_type == "screener":
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            "Calendar is not available for screener strategies",
-        )
     calendar = await performance.get_pnl_calendar(record.id, period)
 
     return {
@@ -4667,7 +4205,7 @@ async def evaluate_performance_range(
         target_ids: set[int] = set(strategy_ids or [])
         selected = [
             r for r in records 
-            if (not target_ids or r.id in target_ids) and r.strategy_type != "screener"
+            if not target_ids or r.id in target_ids
         ]
 
         def _tz(v: Optional[datetime]) -> Optional[datetime]:
@@ -4725,11 +4263,6 @@ async def get_realtime_metrics(
 
     try:
         record = await _require_strategy_record(repository, strategy_id)
-        if record.strategy_type == "screener":
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND,
-                "Metrics are not available for screener strategies",
-            )
         resolved_period = (period or "day").strip()
         if not resolved_period:
             resolved_period = "day"

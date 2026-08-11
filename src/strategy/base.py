@@ -51,19 +51,7 @@ class BaseStrategy:
     _logger: logging.Logger = field(init=False, repr=False, default=None)  # type: ignore
     _parameter_definitions: Dict[str, Dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
     _dependencies: Dict[str, Any] = field(default_factory=dict, init=False, repr=False)
-    _scanner_filter_definitions: Dict[str, Dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
     _exit_state: ExitRuntimeState = field(default_factory=ExitRuntimeState, init=False, repr=False)
-
-    @property
-    def is_screener(self) -> bool:
-        """Check if the strategy is a scanner/screener."""
-        # Check for explicit screener type or profile
-        if getattr(self, "strategy_type", "") == "screener":
-            return True
-        if getattr(self, "screener_profile", None) is not None:
-            return True
-        # Check for scanner spec or definitions (GenericScannerStrategy)
-        return getattr(self, "scanner_spec", None) is not None or bool(self._scanner_filter_definitions)
 
     def __post_init__(self) -> None:
         if not self.description:
@@ -77,7 +65,6 @@ class BaseStrategy:
         self._logger = logging.getLogger(f"strategy.{self.name}")
         self._parameter_definitions: Dict[str, Dict[str, Any]] = {}
         self._dependencies: Dict[str, Any] = {}
-        self._scanner_filter_definitions: Dict[str, Dict[str, Any]] = {}
         self._exit_state = ExitRuntimeState()
 
     # ------------------------------------------------------------------
@@ -309,92 +296,6 @@ class BaseStrategy:
             descriptions.append(entry)
         return descriptions
 
-    # ------------------------------------------------------------------
-    def set_scanner_filter_definitions(
-        self, definitions: Mapping[str, Mapping[str, Any]] | None
-    ) -> None:
-        """Register metadata for scanner filter options."""
-
-        cleaned: Dict[str, Dict[str, Any]] = {}
-        if not definitions:
-            self._scanner_filter_definitions = cleaned
-            return
-
-        for name, metadata in definitions.items():
-            if not isinstance(metadata, MutableMapping):
-                continue
-            key = str(name)
-            if not key:
-                continue
-            entry = dict(metadata)
-            entry.setdefault("type", "float")
-            cleaned[key] = entry
-        self._scanner_filter_definitions = cleaned
-
-    # ------------------------------------------------------------------
-    def describe_scanner_filters(self) -> List[Dict[str, Any]]:
-        """Return metadata describing configurable scanner filters."""
-
-        filters: Dict[str, Any] = {}
-        spec = getattr(self, "scanner_spec", None)
-        if isinstance(spec, Mapping):
-            mapping_filters = spec.get("filters") if isinstance(spec, Mapping) else None
-            if isinstance(mapping_filters, Mapping):
-                for key, value in mapping_filters.items():
-                    filters[str(key)] = value
-            for key, value in spec.items():
-                if key == "filters":
-                    continue
-                if not isinstance(key, str):
-                    continue
-                if key.lower() in {
-                    "instrument",
-                    "location_code",
-                    "locationcode",
-                    "scan_code",
-                    "scancode",
-                    "number_of_rows",
-                    "numberofrows",
-                }:
-                    continue
-                filters.setdefault(str(key), value)
-        else:
-            spec_filters = getattr(spec, "filters", None)
-            if isinstance(spec_filters, Mapping):
-                for key, value in spec_filters.items():
-                    filters[str(key)] = value
-            to_payload = getattr(spec, "to_ib_payload", None)
-            if callable(to_payload):
-                try:
-                    payload = to_payload()
-                except Exception:  # pragma: no cover - defensive
-                    payload = None
-                if isinstance(payload, Mapping):
-                    for key, value in payload.items():
-                        if not isinstance(key, str):
-                            continue
-                        if key in {"instrument", "locationCode", "scanCode", "numberOfRows"}:
-                            continue
-                        filters.setdefault(key, value)
-
-        descriptions: List[Dict[str, Any]] = []
-        for name, meta in self._scanner_filter_definitions.items():
-            entry = dict(meta)
-            entry["name"] = name
-            if name in filters:
-                entry["value"] = filters[name]
-            elif "default" in entry:
-                entry.setdefault("value", entry["default"])
-            descriptions.append(entry)
-
-        for name, value in filters.items():
-            if name in self._scanner_filter_definitions:
-                continue
-            descriptions.append({"name": name, "value": value})
-
-        return descriptions
-
-    # ------------------------------------------------------------------
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
         if not updates:
             return {}
@@ -1194,9 +1095,6 @@ class StrategyManager:
     # ------------------------------------------------------------------
     def start(self, name: str, *, ignore_schedule: bool = False) -> bool:
         strategy = self.get(name)
-        is_screener = bool(getattr(strategy, "is_screener", False)) or (
-            getattr(strategy, "strategy_type", None) == "screener"
-        )
         if hasattr(strategy, "symbol"):
             symbol = getattr(strategy, "symbol")
             symbol_missing = symbol is None
@@ -1224,7 +1122,7 @@ class StrategyManager:
         runtime_sec_type = getattr(strategy, "sec_type", None) or getattr(
             strategy.runtime_config, "primary_sec_type", None
         )
-        if (not ignore_schedule) and (not is_screener) and not strategy.runtime_config.is_available(
+        if (not ignore_schedule) and not strategy.runtime_config.is_available(
             self._clock(),
             symbol=runtime_symbol,
             exchange=runtime_exchange,
@@ -1284,9 +1182,6 @@ class StrategyManager:
                     strategy.stop()
                     actions[name] = "stopped"
                 continue
-            is_screener = bool(getattr(strategy, "is_screener", False)) or (
-                getattr(strategy, "strategy_type", None) == "screener"
-            )
             runtime_symbol = getattr(strategy, "symbol", None) or getattr(
                 strategy.runtime_config, "primary_symbol", None
             )
@@ -1296,7 +1191,7 @@ class StrategyManager:
             runtime_sec_type = getattr(strategy, "sec_type", None) or getattr(
                 strategy.runtime_config, "primary_sec_type", None
             )
-            should_run = True if is_screener else strategy.runtime_config.is_available(
+            should_run = strategy.runtime_config.is_available(
                 moment,
                 symbol=runtime_symbol,
                 exchange=runtime_exchange,

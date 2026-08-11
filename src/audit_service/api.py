@@ -694,7 +694,6 @@ async def _run_strategy_subscription_runtime_check(
         strategy_id = _to_text(item.get("id"))
         strategy_name = _to_text(item.get("name") or item.get("title") or item.get("runtime_name")) or strategy_id
         strategy_type = _to_text(item.get("strategy_type")).lower()
-        is_screener = strategy_type == "screener" or item.get("screener_profile") is not None
         active = bool(item.get("active"))
         enabled = bool(item.get("enabled", True))
         if only_active and (not active or not enabled):
@@ -735,7 +734,7 @@ async def _run_strategy_subscription_runtime_check(
         output.append(
             f"[runtime] {strategy_name}({strategy_id}) targets={len(targets)} symbols={','.join(symbols) or '-'} unhealthy={len(unhealthy_targets)}"
         )
-        if active and (not is_screener) and len(targets) == 0:
+        if active and len(targets) == 0:
             findings.append(f"{strategy_name}({strategy_id}) 运行中但未发现订阅目标")
         if unhealthy_targets:
             findings.append(f"{strategy_name}({strategy_id}) 存在 {len(unhealthy_targets)} 个异常订阅状态")
