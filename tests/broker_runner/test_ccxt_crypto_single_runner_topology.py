@@ -37,7 +37,7 @@ def test_ccxt_crypto_is_installed_from_its_isolated_wheelhouse() -> None:
     assert "pip install --no-cache-dir ./packages/ccxt-crypto" not in dockerfile
 
 
-def test_existing_runner_exposes_ccxt_as_an_inactive_optional_profile() -> None:
+def test_existing_runner_exposes_ccxt_as_an_optional_profile_without_feature_gates() -> None:
     config = (ROOT / "config" / "broker_runner_service.env.example").read_text(
         encoding="utf-8"
     )
@@ -45,10 +45,11 @@ def test_existing_runner_exposes_ccxt_as_an_inactive_optional_profile() -> None:
     assert 'BROKER_RUNNER_ENABLED_ADAPTERS="sim,ccxt_crypto"' in config
     assert "BROKER_RUNNER_PROFILE_REGISTRY_ENABLED=true" in config
     assert 'BROKER_RUNNER_DEFAULT_ADAPTER_ID="sim"' in config
-    assert "BROKER_RUNNER_CCXT_CRYPTO_PUBLIC_DATA_ENABLED=false" in config
-    assert "BROKER_RUNNER_CCXT_CRYPTO_PRIVATE_READ_ENABLED=false" in config
     assert "BROKER_RUNNER_CCXT_CRYPTO_REQUEST_TIMEOUT_MS=30000" in config
-    assert "BROKER_RUNNER_CCXT_CRYPTO_TRADING_ENABLED=false" in config
+    assert "BROKER_RUNNER_CCXT_CRYPTO_PUBLIC_DATA_ENABLED" not in config
+    assert "BROKER_RUNNER_CCXT_CRYPTO_PRIVATE_READ_ENABLED" not in config
+    assert "BROKER_RUNNER_CCXT_CRYPTO_TRADING_ENABLED" not in config
+    assert "BROKER_RUNNER_CCXT_CRYPTO_MARKET_ORDER_ENABLED" not in config
 
 
 def test_broker_switch_gates_have_one_cross_service_source_of_truth() -> None:
@@ -104,11 +105,5 @@ def test_local_frontend_proxies_broker_runtime_to_backend() -> None:
     assert "proxy: frontendProxy" in vite_config
 
 
-def test_profile_validation_skips_private_probe_only_when_explicitly_disabled() -> None:
-    assert not _profile_private_reads_enabled(
-        {"capabilities": {"native": {"privateReadEnabled": False}}}
-    )
-    assert _profile_private_reads_enabled(
-        {"capabilities": {"native": {"privateReadEnabled": True}}}
-    )
+def test_profile_validation_always_checks_the_real_read_contract() -> None:
     assert _profile_private_reads_enabled({"capabilities": {}})

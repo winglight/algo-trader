@@ -137,10 +137,6 @@ set_public_env_default BROKER_RUNNER_CCXT_CRYPTO_ALLOWED_SYMBOLS BTC/USDT,ETH/US
 set_public_env_default BROKER_RUNNER_CCXT_CRYPTO_EXECUTION_TARGET_ID okx-spot-demo-paper-1
 set_public_env_default BROKER_RUNNER_CCXT_CRYPTO_MARKET_DATA_TARGET_ID okx-spot-demo-market-1
 set_public_env_default BROKER_RUNNER_CCXT_CRYPTO_REQUEST_TIMEOUT_MS 30000
-set_public_env_default BROKER_RUNNER_CCXT_CRYPTO_PUBLIC_DATA_ENABLED false
-set_public_env_default BROKER_RUNNER_CCXT_CRYPTO_PRIVATE_READ_ENABLED false
-set_public_env_default BROKER_RUNNER_CCXT_CRYPTO_TRADING_ENABLED false
-set_public_env_default BROKER_RUNNER_CCXT_CRYPTO_MARKET_ORDER_ENABLED false
 
 # List of files to process
 FILES_TO_PROCESS=("${PUBLIC_DIR}/.env.example")

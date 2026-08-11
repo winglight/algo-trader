@@ -120,8 +120,15 @@ def test_alpaca_profile_rejects_incomplete_or_fallback_configuration(env) -> Non
     assert exc_info.value.code == "broker_profile_configuration_invalid"
 
 
-def test_ccxt_crypto_profile_defaults_to_inactive_okx_demo_without_secrets() -> None:
-    settings = profile_settings("ccxt_crypto", {})
+def test_ccxt_crypto_profile_uses_okx_demo_credentials_without_feature_gates() -> None:
+    settings = profile_settings(
+        "ccxt_crypto",
+        {
+            "BROKER_RUNNER_CCXT_CRYPTO_API_KEY": "key",
+            "BROKER_RUNNER_CCXT_CRYPTO_SECRET": "secret",
+            "BROKER_RUNNER_CCXT_CRYPTO_PASSPHRASE": "passphrase",
+        },
+    )
 
     assert settings["exchange_id"] == "okx"
     assert settings["sandbox"] is True
@@ -129,21 +136,17 @@ def test_ccxt_crypto_profile_defaults_to_inactive_okx_demo_without_secrets() -> 
     assert settings["allowed_symbols"] == ("BTC/USDT", "ETH/USDT")
     assert settings["execution_target_id"] == "okx-spot-demo-paper-1"
     assert settings["market_data_target_id"] == "okx-spot-demo-market-1"
-    assert settings["public_data_enabled"] is False
-    assert settings["private_read_enabled"] is False
-    assert settings["trading_enabled"] is False
-    assert settings["market_order_enabled"] is False
-    assert settings["api_key"] == ""
-    assert settings["secret"] == ""
-    assert settings["passphrase"] == ""
+    assert settings["api_key"] == "key"
+    assert settings["secret"] == "secret"
+    assert settings["passphrase"] == "passphrase"
+    assert not any(name.endswith("_enabled") for name in settings)
 
 
-def test_ccxt_crypto_private_profile_requires_okx_demo_credential_triplet() -> None:
+def test_ccxt_crypto_profile_requires_okx_demo_credential_triplet() -> None:
     with pytest.raises(AdapterProfileError) as exc_info:
         profile_settings(
             "ccxt_crypto",
             {
-                "BROKER_RUNNER_CCXT_CRYPTO_PRIVATE_READ_ENABLED": "true",
                 "BROKER_RUNNER_CCXT_CRYPTO_API_KEY": "key",
                 "BROKER_RUNNER_CCXT_CRYPTO_SECRET": "secret",
             },
@@ -159,8 +162,6 @@ def test_ccxt_crypto_private_profile_requires_okx_demo_credential_triplet() -> N
         {"BROKER_RUNNER_CCXT_CRYPTO_SANDBOX": "false"},
         {"BROKER_RUNNER_CCXT_CRYPTO_LIVE": "true"},
         {"BROKER_RUNNER_CCXT_CRYPTO_ALLOWED_SYMBOLS": "SOL/USDT"},
-        {"BROKER_RUNNER_CCXT_CRYPTO_TRADING_ENABLED": "true"},
-        {"BROKER_RUNNER_CCXT_CRYPTO_MARKET_ORDER_ENABLED": "true"},
     ],
 )
 def test_ccxt_crypto_rejects_unsafe_or_unreviewed_configuration(env) -> None:

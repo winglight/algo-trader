@@ -13,7 +13,8 @@ approvedRunbookCommit: 8f05c2e1dd41e163c35eac7255e2b85a3f8a8ddf
 constraints:
   - OKX Production and every non-OKX exchange remain disabled.
   - Credentials, exchange connectivity, deployment, and order mutations require separate runbook approvals.
-  - All public/private/trading/market-order feature flags remain false by default.
+  - Phase 4 public/private/trading/market-order test flags were removed on 2026-08-11;
+    deployed capability is determined by the configured OKX Demo profile and real readiness.
 exceptions: []
 ```
 

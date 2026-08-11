@@ -1,5 +1,9 @@
 # Phase 4：Crypto Spot Paper Adapter 设计方案
 
+> 2026-08-11 运行时修订：四个 Phase 4 测试 feature flags 已删除。安装完成且
+> OKX Demo 三元凭据完整的 profile 直接使用真实公共、私有和订单契约；readiness
+> 由连接与 reconciliation 状态产生，不再由测试门禁开关产生。
+
 ## 1. 文档信息
 
 | 项目 | 内容 |

@@ -1,5 +1,12 @@
 # Phase 4：Crypto Spot Paper Adapter 部署与运行 Runbook
 
+> 2026-08-11 部署契约更新：Gate A–F 及
+> `PUBLIC_DATA_ENABLED` / `PRIVATE_READ_ENABLED` / `TRADING_ENABLED` /
+> `MARKET_ORDER_ENABLED` 仅属于早期认证流程，已从实际部署配置与运行时代码删除。
+> 下文门禁记录只保留为历史证据，不再用于启动、账户、订单或行情接口的可用性判断。
+> 当前 OKX Demo profile 在三元凭据完整后直接执行 metadata、账户、订单与
+> reconciliation 初始化，并由真实连接状态决定 readiness。
+
 ## 1. 状态与授权边界
 
 | 项目 | 内容 |
