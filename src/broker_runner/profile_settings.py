@@ -190,43 +190,13 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
                 "broker_profile_configuration_invalid",
                 f"{prefix}ALLOWED_SYMBOLS must be a subset of BTC/USDT,ETH/USDT",
             )
-        public_data_enabled = parse_strict_bool(
-            source.get(f"{prefix}PUBLIC_DATA_ENABLED"),
-            name=f"{prefix}PUBLIC_DATA_ENABLED",
-            default=False,
-        )
-        private_read_enabled = parse_strict_bool(
-            source.get(f"{prefix}PRIVATE_READ_ENABLED"),
-            name=f"{prefix}PRIVATE_READ_ENABLED",
-            default=False,
-        )
-        trading_enabled = parse_strict_bool(
-            source.get(f"{prefix}TRADING_ENABLED"),
-            name=f"{prefix}TRADING_ENABLED",
-            default=False,
-        )
-        market_order_enabled = parse_strict_bool(
-            source.get(f"{prefix}MARKET_ORDER_ENABLED"),
-            name=f"{prefix}MARKET_ORDER_ENABLED",
-            default=False,
-        )
-        if trading_enabled and not private_read_enabled:
-            raise AdapterProfileError(
-                "broker_profile_configuration_invalid",
-                f"{prefix}TRADING_ENABLED requires PRIVATE_READ_ENABLED",
-            )
-        if market_order_enabled and not trading_enabled:
-            raise AdapterProfileError(
-                "broker_profile_configuration_invalid",
-                f"{prefix}MARKET_ORDER_ENABLED requires TRADING_ENABLED",
-            )
         api_key = str(source.get(f"{prefix}API_KEY") or "").strip()
         secret = str(source.get(f"{prefix}SECRET") or "").strip()
         passphrase = str(source.get(f"{prefix}PASSPHRASE") or "").strip()
-        if private_read_enabled and not all((api_key, secret, passphrase)):
+        if not all((api_key, secret, passphrase)):
             raise AdapterProfileError(
                 "broker_profile_configuration_invalid",
-                "OKX Demo private access requires API_KEY, SECRET, and PASSPHRASE",
+                "OKX Demo requires API_KEY, SECRET, and PASSPHRASE",
             )
         execution_target_id = str(
             source.get(f"{prefix}EXECUTION_TARGET_ID") or "okx-spot-demo-paper-1"
@@ -252,10 +222,6 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
             "allowed_symbols": allowed_symbols,
             "execution_target_id": execution_target_id,
             "market_data_target_id": market_data_target_id,
-            "public_data_enabled": public_data_enabled,
-            "private_read_enabled": private_read_enabled,
-            "trading_enabled": trading_enabled,
-            "market_order_enabled": market_order_enabled,
             "rest_max_concurrency": _strict_int(
                 source.get(f"{prefix}REST_MAX_CONCURRENCY"),
                 name=f"{prefix}REST_MAX_CONCURRENCY",

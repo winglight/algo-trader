@@ -124,7 +124,7 @@ def test_public_installer_shows_non_password_credential_input() -> None:
     assert 'env_set "$ROOT_CANDIDATE" BROKER_RUNNER_PROFILE_REGISTRY_ENABLED true' in setup
     assert "sim,ccxt_crypto" in setup
     assert 'ccxt_crypto) echo "  ${index}) OKX Demo Spot (CCXT)"' in setup
-    assert 'BROKER_RUNNER_CCXT_CRYPTO_PUBLIC_DATA_ENABLED false' in setup
+    assert 'BROKER_RUNNER_CCXT_CRYPTO_PUBLIC_DATA_ENABLED' not in setup
     assert 'env_set_quoted "$ROOT_CANDIDATE" BROKER_RUNNER_PROFILE_REGISTRY_ENABLED' not in setup
     assert 'resolve_secret "$CURRENT_IB_PASSWORD"' in setup
     assert 'resolve_secret "$CURRENT_ALPACA_SECRET"' in setup
@@ -292,9 +292,11 @@ def test_public_runner_receives_okx_profile_settings_from_the_root_env() -> None
 
     assert "BROKER_RUNNER_CCXT_CRYPTO_EXCHANGE_ID:" in compose
     assert "BROKER_RUNNER_CCXT_CRYPTO_API_KEY:" in compose
-    assert "BROKER_RUNNER_CCXT_CRYPTO_PUBLIC_DATA_ENABLED:" in compose
     assert "BROKER_RUNNER_CCXT_CRYPTO_REQUEST_TIMEOUT_MS:" in compose
-    assert "BROKER_RUNNER_CCXT_CRYPTO_TRADING_ENABLED:" in compose
+    assert "BROKER_RUNNER_CCXT_CRYPTO_PUBLIC_DATA_ENABLED:" not in compose
+    assert "BROKER_RUNNER_CCXT_CRYPTO_PRIVATE_READ_ENABLED:" not in compose
+    assert "BROKER_RUNNER_CCXT_CRYPTO_TRADING_ENABLED:" not in compose
+    assert "BROKER_RUNNER_CCXT_CRYPTO_MARKET_ORDER_ENABLED:" not in compose
 
 
 def test_all_public_application_images_are_published_by_the_ghcr_release() -> None:
