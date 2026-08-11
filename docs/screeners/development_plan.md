@@ -1,6 +1,6 @@
 # Screeners V1（IB）开发计划
 
-状态：Planned
+状态：In Progress（Phase 0–1 已完成；Phase 2 进行中）
 交付策略：先 contract/fixture，再 IB Adapter 与 Broker Runner，再独立服务和 Catalog，最后 Gateway/UI 与 Admin Preview
 首个验收目标：Small Cap - High of Day Momentum 在 IB Paper 完成持续筛选、HOD 通知和手动/自动 Paper deployment
 
